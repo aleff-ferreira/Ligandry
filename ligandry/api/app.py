@@ -9,14 +9,16 @@ from fastapi import FastAPI, HTTPException
 from .. import __version__
 from ..components import Catalog, rate
 from ..engines import REGISTRY
-from ..installer import DEFAULT_PREFIX, Prefix
+from ..installer import Prefix, get_home
+from .runs import router as runs_router
 from ..system import detect
 
 app = FastAPI(title="Ligandry", version=__version__)
+app.include_router(runs_router)
 
 
 def _prefix() -> Prefix:
-    return Prefix(DEFAULT_PREFIX)
+    return Prefix(get_home())
 
 
 @app.get("/api/health")

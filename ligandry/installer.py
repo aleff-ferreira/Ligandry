@@ -43,6 +43,11 @@ from .system import SystemInfo, detect, find_conda_like
 
 DEFAULT_PREFIX = Path(os.environ.get("LIGANDRY_HOME", Path.home() / ".ligandry"))
 
+
+def get_home() -> Path:
+    """Prefix resolved at call time so tests and the API honour LIGANDRY_HOME changes."""
+    return Path(os.environ.get("LIGANDRY_HOME", Path.home() / ".ligandry"))
+
 Log = Callable[[str], None]
 
 
