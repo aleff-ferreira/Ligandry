@@ -3,8 +3,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from screenforge.api.app import app
-from screenforge.engines import REGISTRY, JobSpec, Ligand
+from ligandry.api.app import app
+from ligandry.engines import REGISTRY, JobSpec, Ligand
 
 DLG = "DOCKED: USER    Estimated Free Energy of Binding    =   -8.39 kcal/mol  [=(1)+(2)+(3)-(4)]\n" \
       "DOCKED: USER    Estimated Free Energy of Binding    =   -7.10 kcal/mol  [=(1)+(2)+(3)-(4)]\n"

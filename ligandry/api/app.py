@@ -12,7 +12,7 @@ from ..engines import REGISTRY
 from ..installer import DEFAULT_PREFIX, Prefix
 from ..system import detect
 
-app = FastAPI(title="ScreenForge", version=__version__)
+app = FastAPI(title="Ligandry", version=__version__)
 
 
 def _prefix() -> Prefix:

@@ -1,10 +1,10 @@
 #!/usr/bin/env sh
-# ScreenForge bootstrap: works on a machine with no usable Python, no root, no python3-venv.
-# Usage: ./install.sh [screenforge install args]   e.g. ./install.sh --profile docking
+# Ligandry bootstrap: works on a machine with no usable Python, no root, no python3-venv.
+# Usage: ./install.sh [ligandry install args]   e.g. ./install.sh --profile docking
 #        ./install.sh            (interactive component picker)
 set -eu
 
-PREFIX="${SCREENFORGE_HOME:-$HOME/.screenforge}"
+PREFIX="${LIGANDRY_HOME:-$HOME/.ligandry}"
 SRC="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$PREFIX/bin"
 
@@ -23,7 +23,7 @@ fi
 LAUNCHER="$PREFIX/envs/launcher"
 "$UV" venv --allow-existing --python 3.12 "$LAUNCHER" >/dev/null
 "$UV" pip install --quiet --python "$LAUNCHER/bin/python" "$SRC"
-ln -sf "$LAUNCHER/bin/screenforge" "$PREFIX/bin/screenforge"
+ln -sf "$LAUNCHER/bin/ligandry" "$PREFIX/bin/ligandry"
 
-echo "Launcher ready: $PREFIX/bin/screenforge  (add $PREFIX/bin to PATH)"
-exec "$PREFIX/bin/screenforge" --prefix "$PREFIX" install "$@"
+echo "Launcher ready: $PREFIX/bin/ligandry  (add $PREFIX/bin to PATH)"
+exec "$PREFIX/bin/ligandry" --prefix "$PREFIX" install "$@"

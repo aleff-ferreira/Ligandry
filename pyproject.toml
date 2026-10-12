@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "screenforge"
+name = "ligandry"
 version = "0.1.0"
 description = "Unified multi-engine virtual screening platform"
 readme = "README.md"
@@ -18,13 +18,13 @@ server = ["fastapi>=0.110", "uvicorn[standard]>=0.29", "pydantic>=2", "python-mu
 dev = ["pytest>=8", "httpx"]
 
 [project.scripts]
-screenforge = "screenforge.cli:main"
+ligandry = "ligandry.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["screenforge*"]
+include = ["ligandry*"]
 
 [tool.setuptools.package-data]
-screenforge = ["components/*.toml"]
+ligandry = ["components/*.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

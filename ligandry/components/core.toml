@@ -1,5 +1,5 @@
 id = "core"
-name = "ScreenForge Core"
+name = "Ligandry Core"
 group = "core"
 description = "API server, job scheduler and the prebuilt web UI."
 size_mb = 120

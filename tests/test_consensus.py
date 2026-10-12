@@ -1,4 +1,4 @@
-from screenforge.consensus import PRESETS, Term, combine, minmax, rank_normalize
+from ligandry.consensus import PRESETS, Term, combine, minmax, rank_normalize
 
 
 def test_minmax_direction():

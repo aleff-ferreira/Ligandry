@@ -1,4 +1,4 @@
-"""`screenforge` command line: detect, list, install, uninstall, status, doctor, serve."""
+"""`ligandry` command line: detect, list, install, uninstall, status, doctor, serve."""
 
 from __future__ import annotations
 
@@ -140,7 +140,7 @@ def cmd_doctor(args) -> int:
         missing = [p for p in (prefix.component_dir(cid),) if not p.exists()]
         if comp is None or missing:
             bad += 1
-            print(f"  ✗ {cid}: files missing — reinstall with `screenforge uninstall {cid} && screenforge install --with {cid}`")
+            print(f"  ✗ {cid}: files missing — reinstall with `ligandry uninstall {cid} && ligandry install --with {cid}`")
         else:
             print(f"  ✓ {cid}")
     return 1 if bad else 0
@@ -148,12 +148,12 @@ def cmd_doctor(args) -> int:
 
 def cmd_serve(args) -> int:
     import uvicorn
-    uvicorn.run("screenforge.api.app:app", host=args.host, port=args.port, reload=False)
+    uvicorn.run("ligandry.api.app:app", host=args.host, port=args.port, reload=False)
     return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="screenforge", description="ScreenForge installer and launcher")
+    p = argparse.ArgumentParser(prog="ligandry", description="Ligandry installer and launcher")
     p.add_argument("--version", action="version", version=__version__)
     p.add_argument("--prefix", help=f"install location (default {DEFAULT_PREFIX})")
     sub = p.add_subparsers(dest="cmd", required=True)

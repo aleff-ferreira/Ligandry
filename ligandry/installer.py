@@ -14,7 +14,7 @@ Supported step types (declared in component manifests):
 
 Any step may carry `when = [caps]` (all must be present on the host) and `unless = [caps]`
 (skipped if any is present), so one manifest can pick the right variant (e.g. CUDA vs OpenCL).
-Resolved host capability tokens come from screenforge.system.SystemInfo.capabilities.
+Resolved host capability tokens come from ligandry.system.SystemInfo.capabilities.
 A `run` step may carry `env = {NAME = "value"}`; github_release may set `extract = true`.
 """
 
@@ -36,7 +36,7 @@ from typing import Callable, Dict, List, Optional
 from .components import Catalog, Component
 from .system import SystemInfo, detect, find_conda_like
 
-DEFAULT_PREFIX = Path(os.environ.get("SCREENFORGE_HOME", Path.home() / ".screenforge"))
+DEFAULT_PREFIX = Path(os.environ.get("LIGANDRY_HOME", Path.home() / ".ligandry"))
 
 Log = Callable[[str], None]
 
@@ -140,7 +140,7 @@ def _github_release(step: dict, dest_dir: Path, log: Log, dry_run: bool) -> None
     log(f"Resolving latest release of {repo} (asset '{pattern}')")
     if dry_run:
         return
-    with urllib.request.urlopen(urllib.request.Request(api, headers={"User-Agent": "screenforge"})) as r:
+    with urllib.request.urlopen(urllib.request.Request(api, headers={"User-Agent": "ligandry"})) as r:
         release = json.load(r)
     matches = [a for a in release.get("assets", []) if fnmatch.fnmatch(a["name"], pattern)]
     if not matches:

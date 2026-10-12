@@ -1,8 +1,8 @@
 import pytest
 
-from screenforge.components import PROFILES, Catalog, rate
-from screenforge.installer import step_applies
-from screenforge.system import GPU, SystemInfo
+from ligandry.components import PROFILES, Catalog, rate
+from ligandry.installer import step_applies
+from ligandry.system import GPU, SystemInfo
 
 
 def host(**kw):
