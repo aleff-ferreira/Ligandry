@@ -1,0 +1,13 @@
+id = "openbabel"
+name = "Open Babel"
+group = "prep"
+description = "Format conversion and force-field minimization (GAFF, MMFF94)."
+size_mb = 200
+requires = ["core"]
+[platform]
+needs = ["conda-like"]
+[notes]
+conda-like = "Open Babel installs from conda-forge; install conda/mamba/micromamba or use the container backend."
+[[install]]
+type = "conda_env"
+packages = ["openbabel"]

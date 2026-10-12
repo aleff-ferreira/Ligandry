@@ -1,0 +1,30 @@
+id = "autodock-gpu"
+name = "AutoDock-GPU"
+group = "engine"
+description = "Massively parallel Lamarckian GA docking (CUDA or OpenCL). Prebuilt binaries from the official release."
+size_mb = 15
+requires = ["core"]
+[platform]
+os = ["linux"]
+needs = ["gpu:nvidia"]
+[notes]
+"gpu:nvidia" = "No NVIDIA GPU detected here: the OpenCL build is installed (works on CPUs and other GPUs), or target a remote GPU backend."
+[[install]]
+type = "github_release"
+repo = "ccsb-scripps/AutoDock-GPU"
+asset_glob = "adgpu-v*_linux_x64_cuda12_128wi"
+rename = "autodock_gpu"
+when = ["arch:x86_64", "gpu:nvidia"]
+[[install]]
+type = "github_release"
+repo = "ccsb-scripps/AutoDock-GPU"
+asset_glob = "adgpu-v*_linux_x64_ocl_128wi"
+rename = "autodock_gpu"
+when = ["arch:x86_64"]
+unless = ["gpu:nvidia"]
+[[install]]
+type = "github_release"
+repo = "ccsb-scripps/AutoDock-GPU"
+asset_glob = "adgpu-v*_linux_aarch64_ocl_128wi"
+rename = "autodock_gpu"
+when = ["arch:aarch64"]

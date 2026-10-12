@@ -1,0 +1,9 @@
+id = "rdkit-meeko"
+name = "RDKit + Meeko"
+group = "prep"
+description = "Ligand preparation: SMILES to 3D, protonation, PDBQT writing, receptor handling."
+size_mb = 450
+requires = ["core"]
+[[install]]
+type = "venv"
+packages = ["rdkit", "meeko", "gemmi", "scipy", "numpy"]

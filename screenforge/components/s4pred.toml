@@ -1,0 +1,12 @@
+id = "s4pred"
+name = "S4PRED"
+group = "prep"
+description = "Single-sequence secondary structure prediction for the peptide pipeline."
+size_mb = 450
+requires = ["core"]
+[[install]]
+type = "git"
+url = "https://github.com/psipred/s4pred.git"
+[[install]]
+type = "venv"
+packages = ["torch", "numpy"]

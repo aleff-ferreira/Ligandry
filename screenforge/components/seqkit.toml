@@ -1,0 +1,20 @@
+id = "seqkit"
+name = "SeqKit"
+group = "prep"
+description = "FASTA/FASTQ toolkit used for peptide library handling."
+size_mb = 20
+requires = ["core"]
+[platform]
+os = ["linux"]
+[[install]]
+type = "github_release"
+repo = "shenwei356/seqkit"
+asset_glob = "seqkit_linux_amd64.tar.gz"
+extract = true
+when = ["arch:x86_64"]
+[[install]]
+type = "github_release"
+repo = "shenwei356/seqkit"
+asset_glob = "seqkit_linux_arm64.tar.gz"
+extract = true
+when = ["arch:aarch64"]

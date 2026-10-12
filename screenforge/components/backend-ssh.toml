@@ -1,0 +1,10 @@
+id = "backend-ssh"
+name = "SSH remote backend"
+group = "backend"
+description = "Run engines on remote GPU servers over SSH (rsync + ssh)."
+size_mb = 1
+requires = ["core"]
+[platform]
+needs = ["ssh"]
+[notes]
+ssh = "An ssh client is required."

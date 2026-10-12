@@ -1,0 +1,17 @@
+id = "gnina"
+name = "GNINA"
+group = "engine"
+description = "Docking with CNN scoring (CNNscore, CNNaffinity). Official static CUDA 12.8 binary."
+size_mb = 1960
+requires = ["core"]
+[platform]
+os = ["linux"]
+arch = ["x86_64"]
+needs = ["gpu:nvidia"]
+[notes]
+"gpu:nvidia" = "GNINA runs on CPU but CNN scoring is much faster on an NVIDIA GPU; consider a remote GPU backend."
+[[install]]
+type = "github_release"
+repo = "gnina/gnina"
+asset_glob = "gnina*"
+rename = "gnina"

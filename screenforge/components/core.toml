@@ -1,0 +1,8 @@
+id = "core"
+name = "ScreenForge Core"
+group = "core"
+description = "API server, job scheduler and the prebuilt web UI."
+size_mb = 120
+[[install]]
+type = "venv"
+packages = ["fastapi>=0.110", "uvicorn[standard]>=0.29", "pydantic>=2", "python-multipart", "numpy", "pandas"]

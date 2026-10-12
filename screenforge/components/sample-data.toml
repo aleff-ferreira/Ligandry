@@ -1,0 +1,6 @@
+id = "sample-data"
+name = "Sample datasets"
+group = "extra"
+description = "Trypanothione reductase receptor and peptide/small-molecule example libraries."
+size_mb = 40
+requires = ["core"]

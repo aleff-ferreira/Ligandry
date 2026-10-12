@@ -1,0 +1,10 @@
+id = "backend-container"
+name = "Container backend"
+group = "backend"
+description = "Run each engine inside Docker or Apptainer/Singularity images."
+size_mb = 1
+requires = ["core"]
+[platform]
+needs = ["hpc-container"]
+[notes]
+hpc-container = "No Apptainer/Singularity found; Docker also works if present. Install one to use this backend."

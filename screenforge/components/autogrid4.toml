@@ -1,0 +1,28 @@
+id = "autogrid4"
+name = "AutoGrid4"
+group = "prep"
+description = "Affinity grid map generation for AutoDock-GPU."
+size_mb = 30
+requires = ["core"]
+[platform]
+os = ["linux", "macos"]
+needs = ["gcc"]
+[notes]
+gcc = "A C++ compiler is required to build AutoGrid4 from source."
+[[install]]
+type = "git"
+url = "https://github.com/ccsb-scripps/AutoGrid.git"
+dest = "{component_dir}/AutoGrid"
+[[install]]
+type = "venv"
+packages = ["meson", "ninja"]
+[[install]]
+type = "run"
+cmd = ["{env_dir}/bin/meson", "setup", "build"]
+cwd = "{component_dir}/AutoGrid"
+env = { PATH = "{env_dir}/bin:/usr/local/bin:/usr/bin:/bin" }
+[[install]]
+type = "run"
+cmd = ["{env_dir}/bin/meson", "compile", "-C", "build"]
+cwd = "{component_dir}/AutoGrid"
+env = { PATH = "{env_dir}/bin:/usr/local/bin:/usr/bin:/bin" }

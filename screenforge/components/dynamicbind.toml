@@ -1,0 +1,19 @@
+id = "dynamicbind"
+name = "DynamicBind"
+group = "engine"
+description = "Flexible-protein docking via equivariant diffusion; the engine behind DBSA screening."
+size_mb = 8000
+requires = ["core"]
+[platform]
+os = ["linux"]
+needs = ["conda-like", "gpu:nvidia"]
+[notes]
+conda-like = "DynamicBind ships a conda environment spec; conda/mamba/micromamba is required."
+"gpu:nvidia" = "DynamicBind needs a CUDA GPU; on very new GPU architectures its pinned torch stack may need updating. Use a remote backend if needed."
+[[install]]
+type = "git"
+url = "https://github.com/luwei0917/DynamicBind.git"
+dest = "{component_dir}/DynamicBind"
+[[install]]
+type = "conda_env"
+env_file = "{component_dir}/DynamicBind/environment.yml"

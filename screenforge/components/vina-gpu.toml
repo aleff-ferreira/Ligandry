@@ -1,0 +1,36 @@
+id = "vina-gpu"
+name = "AutoDock-Vina-GPU 2.1"
+group = "engine"
+description = "OpenCL-accelerated Vina (also QuickVina2-GPU / QuickVina-W-GPU variants), built from source."
+size_mb = 900
+requires = ["core"]
+[platform]
+os = ["linux"]
+needs = ["conda-like", "opencl"]
+[notes]
+conda-like = "The build toolchain (Boost, OpenCL headers, compiler) is fetched through conda-forge."
+opencl = "No OpenCL runtime detected here (NVIDIA WSL2 drivers expose CUDA only). Build still works; run it on a host with OpenCL, or use a remote backend."
+[[install]]
+type = "conda_env"
+packages = ["cxx-compiler", "make", "ocl-icd", "opencl-headers"]
+[[install]]
+type = "git"
+url = "https://github.com/DeltaGroupNJUPT/Vina-GPU-2.1.git"
+dest = "{component_dir}/Vina-GPU-2.1"
+[[install]]
+type = "download"
+url = "https://archives.boost.io/release/1.84.0/source/boost_1_84_0.tar.gz"
+extract = true
+[[install]]
+type = "run"
+cmd = ["./bootstrap.sh", "--with-libraries=program_options,system,filesystem,thread"]
+cwd = "{component_dir}/boost_1_84_0"
+[[install]]
+type = "run"
+cmd = ["./b2", "stage", "link=shared", "-j4"]
+cwd = "{component_dir}/boost_1_84_0"
+[[install]]
+type = "run"
+cmd = ["make", "source", "WORK_DIR={component_dir}/Vina-GPU-2.1/AutoDock-Vina-GPU-2.1", "BOOST_LIB_PATH={component_dir}/boost_1_84_0", "OPENCL_LIB_PATH={env_dir}", "OPENCL_VERSION=-DOPENCL_3_0", "LIB_PATH=-L{component_dir}/boost_1_84_0/stage/lib -L{env_dir}/lib"]
+cwd = "{component_dir}/Vina-GPU-2.1/AutoDock-Vina-GPU-2.1"
+env = { PATH = "{env_dir}/bin:/usr/local/bin:/usr/bin:/bin", CC = "{env_dir}/bin/gcc" }
