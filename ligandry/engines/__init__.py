@@ -1,4 +1,6 @@
-from .base import REGISTRY, Box, Engine, EngineStatus, JobSpec, Ligand, Result, register
-from . import autodock_gpu  # noqa: F401  (registers the engine)
+from .base import (REGISTRY, BatchEngine, BatchSpec, Box, Engine, EngineStatus, JobSpec, Ligand,
+                   Result, register)
+from . import autodock_gpu, boltz2, dynamicbind, gnina, vina_gpu  # noqa: F401  (register engines)
 
-__all__ = ["REGISTRY", "Box", "Engine", "EngineStatus", "JobSpec", "Ligand", "Result", "register"]
+__all__ = ["REGISTRY", "BatchEngine", "BatchSpec", "Box", "Engine", "EngineStatus", "JobSpec", "Ligand",
+           "Result", "register"]

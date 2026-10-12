@@ -1,0 +1,174 @@
+import gzip
+import json
+from pathlib import Path
+
+import pytest
+
+from ligandry.engines import REGISTRY, BatchSpec, Box, JobSpec, Ligand
+from ligandry.seq import pdb_chain_sequences, sequence_from_pdb
+
+PDB = """\
+ATOM      1  N   MET A   1      0.0 0.0 0.0  1.00  0.00           N
+ATOM      2  CA  MET A   1      0.0 0.0 0.0  1.00  0.00           C
+ATOM      3  CA  GLY A   2      0.0 0.0 0.0  1.00  0.00           C
+ATOM      4  CA  HIS B   1      0.0 0.0 0.0  1.00  0.00           C
+ENDMDL
+ATOM      5  CA  TRP A   9      0.0 0.0 0.0  1.00  0.00           C
+"""
+BOX = Box((1.0, 2.0, 3.0), (20.0, 20.0, 20.0))
+
+
+@pytest.fixture
+def receptor(tmp_path):
+    p = tmp_path / "rec.pdb"
+    p.write_text(PDB)
+    return p
+
+
+# ---- sequence helper -------------------------------------------------------------------------
+def test_pdb_sequences_first_model_only():
+    assert pdb_chain_sequences(PDB) == {"A": "MG", "B": "H"}
+
+
+def test_sequence_chain_selection(receptor):
+    assert sequence_from_pdb(receptor) == "MG"
+    assert sequence_from_pdb(receptor, "B") == "H"
+    with pytest.raises(ValueError, match="Chain 'Z'"):
+        sequence_from_pdb(receptor, "Z")
+
+
+# ---- GNINA -----------------------------------------------------------------------------------
+SDF = """mol
+$$$$
+x
+> <minimizedAffinity>
+-6.10
+
+> <CNNscore>
+0.40
+
+> <CNNaffinity>
+5.00
+
+$$$$
+x
+> <minimizedAffinity>
+-7.52
+
+> <CNNscore>
+0.93
+
+> <CNNaffinity>
+6.40
+
+$$$$
+"""
+
+
+def test_gnina_command_box_and_flags(tmp_path, receptor):
+    job = JobSpec(receptor, Ligand("l1", path=Path("l.sdf")), tmp_path, BOX,
+                  {"cnn_scoring": "refinement", "exhaustiveness": 32, "cpu": 4})
+    cmd = REGISTRY["gnina"].build_command(job, Path("/x/gnina"))
+    assert cmd[:2] == ["/x/gnina", "-r"] and "--center_x" in cmd and "--autobox_ligand" not in cmd
+    assert cmd[cmd.index("--cnn_scoring") + 1] == "refinement" and cmd[cmd.index("--cpu") + 1] == "4"
+
+
+def test_gnina_autobox_overrides_box_and_validates(tmp_path, receptor):
+    eng = REGISTRY["gnina"]
+    job = JobSpec(receptor, Ligand("l1", path=Path("l.sdf")), tmp_path, BOX, {"autobox_ligand": "ref.sdf"})
+    assert "--autobox_ligand" in eng.build_command(job, Path("g")) and "--center_x" not in eng.build_command(job, Path("g"))
+    with pytest.raises(ValueError, match="docking box"):
+        eng.build_command(JobSpec(receptor, Ligand("l", path=Path("l.sdf")), tmp_path), Path("g"))
+    with pytest.raises(ValueError, match="cnn_scoring"):
+        eng.build_command(JobSpec(receptor, Ligand("l", path=Path("l.sdf")), tmp_path, BOX,
+                                  {"cnn_scoring": "bogus"}), Path("g"))
+
+
+def test_gnina_parse_picks_best_vina_pose(tmp_path, receptor):
+    (tmp_path / "l1.sdf.gz").write_bytes(gzip.compress(SDF.encode()))
+    res = REGISTRY["gnina"].parse(JobSpec(receptor, Ligand("l1", path=Path("l.sdf")), tmp_path, BOX), "")
+    assert res.score == -7.52 and res.extras["cnn_score"] == 0.93 and res.extras["cnn_affinity"] == 6.4
+    assert res.extras["n_poses"] == 2
+
+
+# ---- Vina-GPU --------------------------------------------------------------------------------
+def test_vina_gpu_command_and_parse(tmp_path, receptor):
+    eng = REGISTRY["vina-gpu"]
+    job = JobSpec(receptor, Ligand("l1", path=tmp_path / "l1.pdbqt"), tmp_path, BOX,
+                  {"thread": 4000, "search_depth": 7})
+    cmd = eng.build_command(job, Path("/x/vina"))
+    assert cmd[cmd.index("--thread") + 1] == "4000" and cmd[cmd.index("--search_depth") + 1] == "7"
+    (tmp_path / "l1_out.pdbqt").write_text("REMARK VINA RESULT:    -8.1      0.0      0.0\n"
+                                           "REMARK VINA RESULT:    -7.3      1.2      2.0\n")
+    assert eng.parse(job, "").score == -8.1
+    with pytest.raises(ValueError, match="box"):
+        eng.build_command(JobSpec(receptor, Ligand("l", path=Path("l.pdbqt")), tmp_path), Path("v"))
+
+
+# ---- Boltz-2 ---------------------------------------------------------------------------------
+def boltz_job(tmp_path, receptor, **params):
+    return JobSpec(receptor, Ligand("lig", smiles="CC(=O)O#[N+]"), tmp_path, params=params)
+
+
+def test_boltz_yaml_is_valid_and_quotes_smiles(tmp_path, receptor):
+    yaml = REGISTRY["boltz2"].render_yaml(boltz_job(tmp_path, receptor, pocket_residues=[3, 5]))
+    assert 'sequence: "MG"' in yaml and 'smiles: "CC(=O)O#[N+]"' in yaml
+    assert "contacts: [[A, 3], [A, 5]]" in yaml and "binder: B" in yaml and "affinity" in yaml
+
+
+def test_boltz_msa_modes_and_command(tmp_path, receptor):
+    eng = REGISTRY["boltz2"]
+    assert "msa: empty" in eng.render_yaml(boltz_job(tmp_path, receptor, msa="empty"))
+    cmd = eng.build_command(boltz_job(tmp_path, receptor, no_kernels=True, seed=7), Path("/x/boltz"))
+    assert cmd[1] == "predict" and "--use_msa_server" in cmd and "--no_kernels" in cmd and "--sampling_steps_affinity" in cmd
+    local = eng.build_command(boltz_job(tmp_path, receptor, msa="empty"), Path("b"))
+    assert "--use_msa_server" not in local
+
+
+def test_boltz_parse_affinity_and_confidence(tmp_path, receptor):
+    pred = tmp_path / "boltz_results_lig" / "predictions" / "lig"
+    pred.mkdir(parents=True)
+    (pred / "affinity_lig.json").write_text(json.dumps(
+        {"affinity_pred_value": 0.84, "affinity_probability_binary": 0.91}))
+    (pred / "confidence_lig_model_0.json").write_text(json.dumps({"confidence_score": 0.8, "iptm": 0.7}))
+    (pred / "lig_model_0.pdb").write_text("")
+    eng = REGISTRY["boltz2"]
+    res = eng.parse(boltz_job(tmp_path, receptor), "")
+    assert res.score == 0.91 and res.score_direction == "higher_better" and res.pose_path.name == "lig_model_0.pdb"
+    assert res.extras["affinity_value"] == 0.84 and res.extras["iptm"] == 0.7
+    alt = eng.parse(boltz_job(tmp_path, receptor, primary_score="affinity_value"), "")
+    assert alt.score == 0.84 and alt.score_direction == "lower_better"
+
+
+def test_boltz_missing_affinity_reports_error(tmp_path, receptor):
+    assert "no affinity output" in REGISTRY["boltz2"].parse(boltz_job(tmp_path, receptor), "").error
+
+
+# ---- DynamicBind -----------------------------------------------------------------------------
+def test_dynamicbind_batch_end_to_end(tmp_path, receptor):
+    eng = REGISTRY["dynamicbind"]
+    ligs = [Ligand("A", smiles="CCO"), Ligand("B", smiles="c1ccccc1")]
+    batch = BatchSpec(receptor, ligs, tmp_path, params={"header": "my run!"})
+    eng.prepare_batch(batch)
+    assert (tmp_path / "ligands.csv").read_text().splitlines() == ["ligand", "CCO", "c1ccccc1"]
+    exe = tmp_path / "prefix" / "components" / "dynamicbind" / "DynamicBind" / "run_single_protein_inference.py"
+    cmd = eng.build_batch_command(batch, exe)
+    assert "--hts" in cmd and cmd[cmd.index("--header") + 1] == "my_run_"
+    assert cmd[cmd.index("--relax_python") + 1].endswith("envs/dynamicbind-relax/bin/python")
+    out = tmp_path / "results" / "my_run_"
+    out.mkdir(parents=True)
+    (out / "affinity_prediction.csv").write_text("name,affinity\nindex0_idx_0,5.5\nindex1_idx_1,8.0\n")
+    (out / "complete_affinity_prediction.csv").write_text(
+        "name,lddt,affinity\nindex0_idx_0,0.6,5.0\nindex0_idx_0,0.8,6.0\nindex1_idx_1,0.5,8.0\n")
+    a, b = eng.parse_batch(batch, "")
+    assert a.score == 5.5 and a.score_direction == "higher_better"
+    assert a.extras["lddt"] == 0.8 and a.extras["affinity_best_pose"] == 6.0 and a.extras["n_poses"] == 2
+    assert b.score == 8.0
+
+
+def test_dynamicbind_requires_smiles_and_reports_missing_output(tmp_path, receptor):
+    eng = REGISTRY["dynamicbind"]
+    with pytest.raises(ValueError, match="SMILES"):
+        eng.prepare_batch(BatchSpec(receptor, [Ligand("A")], tmp_path))
+    res = eng.parse_batch(BatchSpec(receptor, [Ligand("A", smiles="C")], tmp_path), "")
+    assert "missing DynamicBind output" in res[0].error

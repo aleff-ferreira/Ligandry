@@ -12,6 +12,9 @@ Supported step types (declared in component manifests):
   run           run a command (argument list, never a shell string): {type, cmd=[...], cwd?}
   copy_bundled  copy files shipped inside this package: {type, src, dest}
 
+Steps that create environments accept `name` to create a secondary env (path token `{env:<name>}`),
+e.g. DynamicBind's separate relaxation env. `download` extracts .tar.* and .zip archives.
+
 Any step may carry `when = [caps]` (all must be present on the host) and `unless = [caps]`
 (skipped if any is present), so one manifest can pick the right variant (e.g. CUDA vs OpenCL).
 Resolved host capability tokens come from ligandry.system.SystemInfo.capabilities.
@@ -27,8 +30,10 @@ import shutil
 import stat
 import subprocess
 import sys
+import re
 import tarfile
 import urllib.request
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
@@ -52,8 +57,8 @@ class Prefix:
     def component_dir(self, cid: str) -> Path:
         return self.root / "components" / cid
 
-    def env_dir(self, cid: str) -> Path:
-        return self.root / "envs" / cid
+    def env_dir(self, cid: str, name: str = "") -> Path:
+        return self.root / "envs" / (f"{cid}-{name}" if name else cid)
 
     def read_state(self) -> Dict[str, dict]:
         if self.state_file.exists():
@@ -111,6 +116,7 @@ def ensure_uv(prefix: "Prefix", log: Log, dry_run: bool = False) -> str:
 
 def _subst(value, prefix: Prefix, comp: Component):
     if isinstance(value, str):
+        value = re.sub(r"\{env:([\w-]+)\}", lambda m: str(prefix.env_dir(comp.id, m.group(1))), value)
         return (value.replace("{prefix}", str(prefix.root))
                      .replace("{component_dir}", str(prefix.component_dir(comp.id)))
                      .replace("{env_dir}", str(prefix.env_dir(comp.id)))
@@ -167,7 +173,7 @@ def run_step(step: dict, comp: Component, prefix: Prefix, log: Log, dry_run: boo
 
     if kind == "venv":
         uv = ensure_uv(prefix, log, dry_run)
-        env = prefix.env_dir(comp.id)
+        env = prefix.env_dir(comp.id, step.get("name", ""))
         venv_cmd = [uv, "venv", "--allow-existing", str(env)]
         if step.get("python"):
             venv_cmd += ["--python", step["python"]]
@@ -181,7 +187,7 @@ def run_step(step: dict, comp: Component, prefix: Prefix, log: Log, dry_run: boo
         tool = find_conda_like()
         if not tool:
             raise InstallError("conda/mamba/micromamba is required for this component")
-        env = str(prefix.env_dir(comp.id))
+        env = str(prefix.env_dir(comp.id, step.get("name", "")))
         if step.get("env_file"):
             base = ["create"] if Path(tool).name == "micromamba" else ["env", "create"]
             _run([tool] + base + ["-y", "-p", env, "-f", step["env_file"]], log, dry_run=dry_run)
@@ -206,8 +212,12 @@ def run_step(step: dict, comp: Component, prefix: Prefix, log: Log, dry_run: boo
             target = dest / name
             urllib.request.urlretrieve(step["url"], target)
             if step.get("extract"):
-                with tarfile.open(target) as tf:
-                    tf.extractall(dest, filter="data") if sys.version_info >= (3, 12) else tf.extractall(dest)
+                if zipfile.is_zipfile(target):
+                    with zipfile.ZipFile(target) as zf:
+                        zf.extractall(dest)
+                else:
+                    with tarfile.open(target) as tf:
+                        tf.extractall(dest, filter="data") if sys.version_info >= (3, 12) else tf.extractall(dest)
                 target.unlink()
     elif kind == "git":
         dest = step.get("dest") or str(cdir / Path(step["url"]).stem)

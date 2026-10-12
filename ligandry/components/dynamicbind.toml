@@ -1,15 +1,15 @@
 id = "dynamicbind"
 name = "DynamicBind"
 group = "engine"
-description = "Flexible-protein docking via equivariant diffusion; the engine behind DBSA screening."
-size_mb = 8000
+description = "Flexible-protein docking via equivariant diffusion; the engine behind DBSA screening. Includes both required conda envs and the v2 model checkpoints."
+size_mb = 9000
 requires = ["core"]
 [platform]
 os = ["linux"]
 needs = ["conda-like", "gpu:nvidia"]
 [notes]
-conda-like = "DynamicBind ships a conda environment spec; conda/mamba/micromamba is required."
-"gpu:nvidia" = "DynamicBind needs a CUDA GPU; on very new GPU architectures its pinned torch stack may need updating. Use a remote backend if needed."
+conda-like = "DynamicBind ships conda environment specs (inference + relax); conda/mamba/micromamba is required."
+"gpu:nvidia" = "DynamicBind needs a CUDA GPU. Its pinned torch 2.0 / cu117 stack predates the newest GPU architectures; on those, use a remote backend or the container image."
 [[install]]
 type = "git"
 url = "https://github.com/luwei0917/DynamicBind.git"
@@ -17,3 +17,15 @@ dest = "{component_dir}/DynamicBind"
 [[install]]
 type = "conda_env"
 env_file = "{component_dir}/DynamicBind/environment.yml"
+[[install]]
+type = "conda_env"
+name = "relax"
+python = "3.8"
+channels = ["conda-forge"]
+packages = ["openmm", "pdbfixer", "libstdcxx-ng", "openmmforcefields", "openff-toolkit", "ambertools=22", "compilers", "biopython"]
+[[install]]
+type = "download"
+url = "https://zenodo.org/api/records/10183369/files/workdir.zip/content"
+name = "workdir.zip"
+extract = true
+dest = "{component_dir}/DynamicBind"

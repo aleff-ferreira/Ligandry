@@ -1,7 +1,8 @@
 """Cross-engine score normalisation and weighted consensus ranking.
 
-Presets reproduce published or existing workflows, e.g. DBSA's
-``0.5 * (1 - norm_affinity) + 0.5 * norm_lddt``.
+Presets reproduce published or existing workflows. Score direction is part of each term because
+engines disagree: Vina/AutoDock kcal/mol and Boltz-2 log10(IC50) are lower-is-better, while
+DynamicBind pKd, GNINA CNNaffinity and LDDT are higher-is-better.
 """
 
 from __future__ import annotations
@@ -18,9 +19,14 @@ class Term:
 
 
 PRESETS: Dict[str, List[Term]] = {
-    # DBSA: lower affinity value is better, higher LDDT is better, equal weights.
-    "dbsa": [Term("dynamicbind.score", 0.5, higher_better=False),
+    # DynamicBind's `affinity` is a predicted pKd (higher = stronger binder) and LDDT is a pose
+    # confidence (higher = better), so both are higher-is-better. Equal weights as in DBSA.
+    "dbsa": [Term("dynamicbind.score", 0.5, higher_better=True),
              Term("dynamicbind.lddt", 0.5, higher_better=True)],
+    # Exact reproduction of the original DBSA script, which computed 1 - minmax(affinity) and
+    # therefore ranked the *weakest* predicted binders first. Kept only to reproduce old results.
+    "dbsa-legacy": [Term("dynamicbind.score", 0.5, higher_better=False),
+                    Term("dynamicbind.lddt", 0.5, higher_better=True)],
     "vina+cnn": [Term("gnina.score", 0.4, higher_better=False),
                  Term("gnina.cnn_affinity", 0.6, higher_better=True)],
 }

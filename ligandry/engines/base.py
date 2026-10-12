@@ -73,6 +73,35 @@ class Engine(ABC):
     @abstractmethod
     def parse(self, job: JobSpec, stdout: str) -> Result: ...
 
+    def prepare(self, job: JobSpec) -> None:
+        """Optional: write input files (YAML, CSV, grids) into job.workdir before the command runs."""
+
+    def working_directory(self, job: JobSpec, executable: Path) -> Optional[Path]:
+        """Optional: directory the command must run in (some tools use cwd-relative paths)."""
+        return None
+
+
+@dataclass
+class BatchSpec:
+    receptor: Path
+    ligands: List[Ligand]
+    workdir: Path
+    box: Optional[Box] = None
+    params: Dict[str, Any] = field(default_factory=dict)
+
+
+class BatchEngine(Engine):
+    """Engines that screen a whole library in one process (model loaded once), e.g. DynamicBind."""
+
+    @abstractmethod
+    def prepare_batch(self, batch: BatchSpec) -> None: ...
+
+    @abstractmethod
+    def build_batch_command(self, batch: BatchSpec, executable: Path) -> List[str]: ...
+
+    @abstractmethod
+    def parse_batch(self, batch: BatchSpec, stdout: str) -> List[Result]: ...
+
 
 REGISTRY: Dict[str, Engine] = {}
 

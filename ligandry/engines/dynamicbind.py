@@ -1,0 +1,132 @@
+"""DynamicBind adapter (the engine behind DBSA), batch-oriented.
+
+DynamicBind's `--hts` mode screens a whole CSV in one process, loading the ESM model once. DBSA
+ran one process per ligand; this adapter screens the full library in a single call.
+
+Output semantics: `affinity` is a predicted pKd (higher = stronger binder) and `lddt` is a pose
+confidence (higher = better). `affinity_prediction.csv` holds the official per-ligand affinity
+(lddt-weighted mean over poses, capped at 15); `complete_affinity_prediction.csv` has one row per pose.
+"""
+
+from __future__ import annotations
+
+import csv
+import re
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from .base import BatchEngine, BatchSpec, EngineStatus, JobSpec, Ligand, Result, register
+
+_IDX = re.compile(r"idx_(\d+)")
+SCRIPT = "run_single_protein_inference.py"
+
+
+def _safe_header(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", text) or "run"
+
+
+class DynamicBind(BatchEngine):
+    id = "dynamicbind"
+    name = "DynamicBind"
+    component = "dynamicbind"
+    capabilities = frozenset({"flexible_protein", "returns_pose", "needs_smiles", "batch", "predicts_pkd"})
+
+    def detect(self, prefix: Path) -> EngineStatus:
+        script = prefix / "components" / self.component / "DynamicBind" / SCRIPT
+        weights = script.parent / "workdir"
+        if not script.exists():
+            return EngineStatus(False, message="component not installed")
+        msg = "" if weights.exists() else "model checkpoints (workdir/) missing"
+        return EngineStatus(weights.exists(), executable=script, message=msg)
+
+    def schema(self) -> Dict[str, Any]:
+        return {"type": "object", "properties": {
+            "savings_per_complex": {"type": "integer", "default": 3, "title": "Poses saved per complex"},
+            "samples_per_complex": {"type": "integer", "default": 10},
+            "inference_steps": {"type": "integer", "default": 20},
+            "device": {"type": "integer", "default": 0, "title": "GPU index"},
+            "num_workers": {"type": "integer", "default": 4, "title": "Relaxation workers"},
+            "no_relax": {"type": "boolean", "default": False},
+            "rigid_protein": {"type": "boolean", "default": False},
+            "seed": {"type": "integer", "default": 42},
+            "python": {"type": "string", "title": "Inference env python (auto-detected)"},
+            "relax_python": {"type": "string", "title": "Relax env python (auto-detected)"},
+        }}
+
+    # ---- batch API -----------------------------------------------------------------------------
+    def prepare_batch(self, batch: BatchSpec) -> None:
+        batch.workdir.mkdir(parents=True, exist_ok=True)
+        missing = [l.name for l in batch.ligands if not l.smiles]
+        if missing:
+            raise ValueError(f"dynamicbind requires SMILES for every ligand; missing for: {missing[:5]}")
+        with open(batch.workdir / "ligands.csv", "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["ligand"])
+            for lig in batch.ligands:
+                w.writerow([lig.smiles])             # row order defines the idx_N in result names
+
+    def _header(self, batch: BatchSpec) -> str:
+        return _safe_header(batch.params.get("header", "ligandry"))
+
+    def working_directory(self, job, executable: Path) -> Optional[Path]:
+        return executable.parent                      # script uses cwd-relative data/ and workdir/
+
+    def build_batch_command(self, batch: BatchSpec, executable: Path) -> List[str]:
+        p = batch.params
+        prefix = executable.parents[3]
+        python = p.get("python") or str(prefix / "envs" / "dynamicbind" / "bin" / "python")
+        relax = p.get("relax_python") or str(prefix / "envs" / "dynamicbind-relax" / "bin" / "python")
+        cmd = [python, str(executable), str(batch.receptor), str((batch.workdir / "ligands.csv").resolve()),
+               "--hts", "--header", self._header(batch), "--results", str((batch.workdir / "results").resolve()),
+               "--savings_per_complex", str(p.get("savings_per_complex", 3)),
+               "--samples_per_complex", str(p.get("samples_per_complex", 10)),
+               "--inference_steps", str(p.get("inference_steps", 20)),
+               "--device", str(p.get("device", 0)), "--num_workers", str(p.get("num_workers", 4)),
+               "--seed", str(p.get("seed", 42)),
+               "--python", python, "--relax_python", relax]
+        for flag in ("no_relax", "rigid_protein"):
+            if p.get(flag):
+                cmd.append(f"--{flag}")
+        return cmd
+
+    def parse_batch(self, batch: BatchSpec, stdout: str) -> List[Result]:
+        import pandas as pd
+        out_dir = batch.workdir / "results" / self._header(batch)
+        official = out_dir / "affinity_prediction.csv"
+        complete = out_dir / "complete_affinity_prediction.csv"
+        if not official.exists() or not complete.exists():
+            return [Result(l.name, self.id, error=f"missing DynamicBind output in {out_dir}") for l in batch.ligands]
+        off = pd.read_csv(official)
+        com = pd.read_csv(complete)
+        for df in (off, com):
+            df["_row"] = df["name"].astype(str).str.extract(_IDX)[0].astype("Int64")
+        results: List[Result] = []
+        for i, lig in enumerate(batch.ligands):
+            o = off[off["_row"] == i]
+            c = com[com["_row"] == i]
+            if o.empty or c.empty:
+                results.append(Result(lig.name, self.id, error="no prediction for this ligand"))
+                continue
+            best = c.loc[c["lddt"].idxmax()]
+            results.append(Result(
+                lig.name, self.id, score=float(o["affinity"].iloc[0]), score_direction="higher_better",
+                extras={"lddt": float(c["lddt"].max()), "lddt_mean": float(c["lddt"].mean()),
+                        "affinity_best_pose": float(best["affinity"]), "n_poses": float(len(c))}))
+        return results
+
+    # ---- single-ligand API (satisfies Engine; a batch of one) ----------------------------------
+    def _single(self, job: JobSpec) -> BatchSpec:
+        return BatchSpec(job.receptor, [job.ligand], job.workdir, job.box,
+                         {**job.params, "header": job.ligand.name})
+
+    def prepare(self, job: JobSpec) -> None:
+        self.prepare_batch(self._single(job))
+
+    def build_command(self, job: JobSpec, executable: Path) -> List[str]:
+        return self.build_batch_command(self._single(job), executable)
+
+    def parse(self, job: JobSpec, stdout: str) -> Result:
+        return self.parse_batch(self._single(job), stdout)[0]
+
+
+register(DynamicBind())
