@@ -1,31 +1,64 @@
 id = "dynamicbind"
 name = "DynamicBind"
+title = "DynamicBind"
 group = "engine"
-description = "Flexible-protein docking via equivariant diffusion; the engine behind DBSA screening. Includes both required conda envs and the v2 model checkpoints."
+description = "Flexible-protein docking via equivariant diffusion; the engine behind DBSA screening. Two conda envs plus the v2 model checkpoints. Never run by this project: Not verified."
+why = "Docks with a flexible protein using a diffusion model."
+verified = false
 size_mb = 9000
+download_mb = 4000     # [I] not measured
+disk_mb = 9000         # [I]
+vram_min_mb = 8000     # [I]
+relocatable = false
+rebuild_on = ["prefix_moved"]
+hosts = ["github.com", "conda.anaconda.org", "zenodo.org"]
+check = ["{env_dir}/bin/python", "-c", "import torch; print('torch', torch.__version__)"]
 requires = ["core"]
 [platform]
 os = ["linux"]
-needs = ["conda-like", "gpu:nvidia"]
-[notes]
-conda-like = "DynamicBind ships conda environment specs (inference + relax); conda/mamba/micromamba is required."
-"gpu:nvidia" = "DynamicBind needs a CUDA GPU. Its pinned torch 2.0 / cu117 stack predates the newest GPU architectures; on those, use a remote backend or the container image."
+needs = ["gpu:nvidia"]
+[caveats]
+"gpu:nvidia" = "DynamicBind needs a CUDA GPU; without one it can only be installed for use on another computer."
+[blocked_when]
+"gpu:blackwell" = "DynamicBind's pinned PyTorch 2.0 / CUDA 11.7 stack predates this GPU generation, so it cannot run here (owner decision OD5)."
+
 [[install]]
 type = "git"
+title = "Get the DynamicBind source"
+why = "The source code and its environment specification, pinned to a known commit."
 url = "https://github.com/luwei0917/DynamicBind.git"
+commit = "817f565c70be95a53bc5ce9ee6125ffc9aeb6555"
 dest = "{component_dir}/DynamicBind"
+download_mb = 20
+est_seconds = [5, 120]
+
 [[install]]
 type = "conda_env"
+title = "Create the inference environment"
+why = "DynamicBind's own environment file: PyTorch 2.0 with CUDA 11.7 and the geometric libraries."
 env_file = "{component_dir}/DynamicBind/environment.yml"
+download_mb = 3000
+est_seconds = [600, 3600]
+
 [[install]]
 type = "conda_env"
 name = "relax"
+title = "Create the relaxation environment"
+why = "A second environment (OpenMM, AmberTools) that relaxes the predicted complexes."
 python = "3.8"
 channels = ["conda-forge"]
 packages = ["openmm", "pdbfixer", "libstdcxx-ng", "openmmforcefields", "openff-toolkit", "ambertools=22", "compilers", "biopython"]
+download_mb = 900
+est_seconds = [300, 3600]
+
 [[install]]
 type = "download"
+title = "Download the model weights (Zenodo)"
+why = "The trained v2 checkpoints; Zenodo answered 504 during research, so this step may need a retry."
 url = "https://zenodo.org/api/records/10183369/files/workdir.zip/content"
 name = "workdir.zip"
+unverified = true      # Zenodo publishes an md5 only; no sha256 is known for this archive
 extract = true
 dest = "{component_dir}/DynamicBind"
+download_mb = 300
+est_seconds = [60, 1800]

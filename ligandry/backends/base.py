@@ -16,6 +16,7 @@ class CancelledError(RuntimeError):
 
 class Backend(ABC):
     name: str = ""
+    local: bool = False          # True when commands run on this host, i.e. against this host's install prefix
 
     @abstractmethod
     def run(self, cmd: List[str], cwd: Optional[Path], env: Optional[Dict[str, str]], log: LogFn,

@@ -1,0 +1,279 @@
+"""The rules the server enforces on engine settings, each producing a notice with a stable id (UX_SPEC 4.4, 4.8).
+
+The browser renders what comes back; it holds none of these thresholds (L2, L11). Every rule reads its numbers from
+engine metadata (the engine's own constants, the measured tables in engine-params.md) and says where they come from.
+Notices are the one error object of 11.1 rule 2, built from the catalogue, so the CLI and exports say the same words.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional, Sequence
+
+from ..messages import notice
+from .evidence import ENGINE_DOCS, ESTIMATE, NOTES_HOST, UNVERIFIED
+
+# AutoDock-GPU: local-search methods that only refine (engine-params 3.1.1 `lsmet`), and the run-count rule.
+ADG_REFINE_ONLY = ("sd", "fire", "adam")
+ADG_RUNS_LOW_BELOW = 50                      # fewer runs than this with flexible molecules: ADG-RUNS-LOW
+ADG_RUNS_LOW_FREE_BONDS = 10                 # ... where "flexible" means this many free bonds or more
+ADG_NEV_WITHOUT_HEURISTICS = 2_500_000       # the engine's own budget once the automatic one is off
+# GNINA: slow CNN modes with their measured or documented slowdown against `rescore` (engine-params 3.2.3).
+GNINA_SLOW_MODES: Dict[str, Optional[float]] = {"refinement": 64.0, "metrorescore": None, "metrorefine": None,
+                                                "all": 1000.0}
+GNINA_SLOW_EVIDENCE = {"refinement": ESTIMATE, "all": ENGINE_DOCS}
+GNINA_BASE_SECONDS = 9.8                     # rescore, exhaustiveness 8, TR protein (notes, measured on similar)
+# GNINA: exhaustiveness the upstream examples use per box volume (engine-params 3.2.1 [U][I]).
+GNINA_EXHAUSTIVENESS_BY_VOLUME = ((27_000.0, 8), (64_000.0, 16), (216_000.0, 32), (None, 64))
+# Boltz-2 affinity head: documented limits (engine-params 3.4 [U]).
+BOLTZ_AFFINITY_MAX_ATOMS = 128
+BOLTZ_AFFINITY_TRAINED_ATOMS = 56
+BLACKWELL_CC_MAJOR = 10                      # compute capability 10.x and 12.x: DynamicBind's PyTorch 2.0 stack has no kernels
+
+
+@dataclass
+class Context:
+    """What a rule may look at. Everything optional: a rule that lacks its inputs stays silent."""
+    params: Dict[str, Any] = field(default_factory=dict)
+    free_bonds: Sequence[int] = ()                 # written torsions per molecule, from the audit
+    ligand_atoms: Sequence[int] = ()               # atoms per molecule (hydrogens included), for Boltz-2
+    n_molecules: Optional[int] = None
+    box_size: Optional[Sequence[float]] = None     # angstrom
+    has_reference: bool = False                    # a reference molecule exists for autobox / flexdist
+    receptor_chains: int = 1
+    receptor_chain_used: Optional[str] = None
+    workers: int = 1
+    cpu_count: Optional[int] = None
+    gpu_compute_capabilities: Sequence[str] = ()   # "12.0", ...
+    opencl_available: Optional[bool] = None        # None: not detected
+    wsl: bool = False
+    online: bool = True
+    msa_choice: Optional[str] = None               # "server" | "file" | "empty" | None (not decided yet)
+
+    @property
+    def n(self) -> int:
+        return self.n_molecules if self.n_molecules is not None else len(self.free_bonds)
+
+
+Rule = Callable[[Context], Optional[Dict[str, Any]]]
+
+
+def _subject(engine_id: str) -> Dict[str, str]:
+    return {"kind": "engine", "id": engine_id}
+
+
+# ---- AutoDock-GPU ------------------------------------------------------------------------------------------------------
+def adg_ls_heur(ctx: Context) -> Optional[Dict[str, Any]]:
+    """A refinement-only local search with the automatic budget aborts the whole batch (exit 255): block, with a fix."""
+    lsmet = ctx.params.get("lsmet", "ad")
+    if lsmet in ADG_REFINE_ONLY and ctx.params.get("heuristics", True):
+        patch = [{"op": "replace", "path": "/heuristics", "value": False},
+                 {"op": "replace", "path": "/nev", "value": ADG_NEV_WITHOUT_HEURISTICS}]
+        return notice("ADG-LS-HEUR", "blocker", subject=_subject("autodock-gpu"), lsmet=lsmet,
+                      nev=f"{ADG_NEV_WITHOUT_HEURISTICS:,}", fixes={"switch_budget_off": {"kind": "apply", "patch": patch}})
+    return None
+
+
+def adg_ls_not_docking(ctx: Context) -> Optional[Dict[str, Any]]:
+    lsmet = ctx.params.get("lsmet", "ad")
+    if lsmet in ("sd", "fire"):
+        return notice("ADG-LS-NOT-DOCKING", "heads_up", subject=_subject("autodock-gpu"), evidence=ESTIMATE, lsmet=lsmet)
+    return None
+
+
+def adg_runs_low(ctx: Context) -> Optional[Dict[str, Any]]:
+    nrun = int(ctx.params.get("nrun", 20) or 20)
+    flexible = sum(1 for fb in ctx.free_bonds if fb >= ADG_RUNS_LOW_FREE_BONDS)
+    if nrun < ADG_RUNS_LOW_BELOW and flexible:
+        patch = [{"op": "replace", "path": "/nrun", "value": ADG_RUNS_LOW_BELOW}]
+        return notice("ADG-RUNS-LOW", "heads_up", subject=_subject("autodock-gpu"), evidence=ESTIMATE, nrun=nrun,
+                      runs=ADG_RUNS_LOW_BELOW, free_bonds=ADG_RUNS_LOW_FREE_BONDS, n=flexible,
+                      fixes={"raise_runs": {"kind": "apply", "patch": patch}})
+    return None
+
+
+# ---- GNINA -------------------------------------------------------------------------------------------------------------
+def gn_flex_pair(ctx: Context) -> Optional[Dict[str, Any]]:
+    has_dist = ctx.params.get("flexdist") is not None
+    has_ref = bool(ctx.params.get("flexdist_ligand"))
+    if has_dist != has_ref:
+        return notice("GN-FLEX-PAIR", "blocker", subject=_subject("gnina"), only=["set_both"],
+                      missing="a reference molecule" if has_dist else "a distance")
+    return None
+
+
+def _duration(seconds: float) -> str:
+    if seconds < 3600:
+        return f"{seconds / 60:.0f} min"
+    if seconds < 2 * 86400:
+        return f"{seconds / 3600:.1f} h"
+    return f"{seconds / 86400:.1f} days"
+
+
+def gn_cnn_slow(ctx: Context) -> Optional[Dict[str, Any]]:
+    mode = ctx.params.get("cnn_scoring", "rescore")
+    if mode not in GNINA_SLOW_MODES:
+        return None
+    factor = GNINA_SLOW_MODES[mode]
+    n = ctx.n or 1
+    if factor is None:
+        return notice("GN-CNN-SLOW", "heads_up", subject=_subject("gnina"), evidence=ESTIMATE, mode=mode,
+                      estimate="its speed could not be measured: one molecule had not finished after 5 minutes",
+                      basis=NOTES_HOST)
+    projected = n * GNINA_BASE_SECONDS * factor
+    return notice("GN-CNN-SLOW", "heads_up", subject=_subject("gnina"), evidence=GNINA_SLOW_EVIDENCE.get(mode, ESTIMATE),
+                  mode=mode, estimate=f"about {factor:g} times slower here: {n:,} molecules would take about {_duration(projected)}",
+                  basis=NOTES_HOST if mode == "refinement" else "upstream documentation")
+
+
+def gn_cpu_oversub(ctx: Context) -> Optional[Dict[str, Any]]:
+    if not ctx.cpu_count or ctx.workers <= 1 and ctx.params.get("cpu") is None:
+        return None
+    cpu = int(ctx.params.get("cpu") or ctx.cpu_count)
+    if ctx.workers * cpu > ctx.cpu_count:
+        suggested = max(1, ctx.cpu_count // ctx.workers)
+        patch = [{"op": "replace", "path": "/cpu", "value": suggested}]
+        return notice("GN-CPU-OVERSUB", "heads_up", subject=_subject("gnina"), evidence=ESTIMATE, workers=ctx.workers,
+                      cpu=cpu, cores=ctx.cpu_count, suggested=suggested, fixes={"set_cpu": {"kind": "apply", "patch": patch}})
+    return None
+
+
+def gnina_exhaustiveness_for(volume: float) -> int:
+    for limit, exhaustiveness in GNINA_EXHAUSTIVENESS_BY_VOLUME:
+        if limit is None or volume <= limit:
+            return exhaustiveness
+    return GNINA_EXHAUSTIVENESS_BY_VOLUME[-1][1]
+
+
+def gn_exh_box(ctx: Context) -> Optional[Dict[str, Any]]:
+    if not ctx.box_size or len(ctx.box_size) != 3:
+        return None
+    volume = ctx.box_size[0] * ctx.box_size[1] * ctx.box_size[2]
+    wanted = gnina_exhaustiveness_for(volume)
+    have = int(ctx.params.get("exhaustiveness", 8) or 8)
+    if have < wanted:
+        patch = [{"op": "replace", "path": "/exhaustiveness", "value": wanted}]
+        return notice("GN-EXH-BOX", "heads_up", subject=_subject("gnina"), evidence=UNVERIFIED, have=have, wanted=wanted,
+                      volume=f"{volume:,.0f}", fixes={"raise_exhaustiveness": {"kind": "apply", "patch": patch}})
+    return None
+
+
+def gn_rank(ctx: Context) -> Optional[Dict[str, Any]]:
+    return notice("GN-RANK", "info", subject=_subject("gnina"), evidence=ESTIMATE, persistent=True)
+
+
+# ---- Vina-GPU ----------------------------------------------------------------------------------------------------------
+def vg_no_opencl(ctx: Context) -> Optional[Dict[str, Any]]:
+    if ctx.opencl_available is False:
+        return notice("VG-NO-OPENCL", "blocker", subject=_subject("vina-gpu"), evidence=ESTIMATE, persistent=True,
+                      wsl=" On WSL2 the NVIDIA driver offers CUDA only." if ctx.wsl else "")
+    return None
+
+
+def vg_box(ctx: Context) -> Optional[Dict[str, Any]]:
+    from .vina_gpu import BOX_LIMIT_A, VARIANTS
+
+    if not ctx.box_size:
+        return None
+    variant = ctx.params.get("variant") or next(iter(VARIANTS))
+    limit = BOX_LIMIT_A.get(variant)
+    if limit and max(ctx.box_size) >= limit:
+        return notice("VG-BOX", "blocker", subject=_subject("vina-gpu"), evidence=UNVERIFIED, variant=variant, limit=limit,
+                      edge=f"{max(ctx.box_size):g}")
+    return None
+
+
+# ---- Boltz-2 -----------------------------------------------------------------------------------------------------------
+def b2_chains(ctx: Context) -> Optional[Dict[str, Any]]:
+    if ctx.receptor_chains > 1:
+        chain = ctx.params.get("protein_chain") or ctx.receptor_chain_used or "the first chain"
+        return notice("B2-CHAINS", "heads_up", subject=_subject("boltz2"), evidence=ENGINE_DOCS, chain=chain,
+                      chains=ctx.receptor_chains)
+    return None
+
+
+def b2_lig_size(ctx: Context) -> Optional[Dict[str, Any]]:
+    if not ctx.ligand_atoms or not ctx.params.get("predict_affinity", True):
+        return None
+    over = sum(1 for a in ctx.ligand_atoms if a > BOLTZ_AFFINITY_MAX_ATOMS)
+    large = sum(1 for a in ctx.ligand_atoms if BOLTZ_AFFINITY_TRAINED_ATOMS < a <= BOLTZ_AFFINITY_MAX_ATOMS)
+    if over:
+        return notice("B2-LIG-SIZE", "blocker", subject=_subject("boltz2"), evidence=ENGINE_DOCS, n=over,
+                      limit=BOLTZ_AFFINITY_MAX_ATOMS, trained=BOLTZ_AFFINITY_TRAINED_ATOMS)
+    if large:
+        return notice("B2-LIG-SIZE", "heads_up", subject=_subject("boltz2"), evidence=ENGINE_DOCS, n=large,
+                      limit=BOLTZ_AFFINITY_MAX_ATOMS, trained=BOLTZ_AFFINITY_TRAINED_ATOMS)
+    return None
+
+
+def msa_server_decision(ctx: Context) -> Optional[Dict[str, Any]]:
+    """The Boltz-2 alignment Decision (UX_SPEC 4.4): no default, three options, the server one disabled offline."""
+    if ctx.msa_choice in ("server", "file", "empty"):
+        return None
+    from ..messages import load
+
+    cat = load()
+    options = []
+    for option_id, value in (("server", "server"), ("file", None), ("empty", "empty")):
+        patch = [{"op": "replace", "path": "/msa", "value": value}] if value else [{"op": "replace", "path": "/msa", "value": "{file}"}]
+        option = {"id": option_id, "label": cat.text(f"engines.msa_server.option.{option_id}.label"),
+                  "consequence": cat.text(f"engines.msa_server.option.{option_id}.consequence"),
+                  "patch": patch, "recommended": False}
+        if option_id == "server" and not ctx.online:
+            option["available"] = False
+            option["reason"] = cat.text("engines.msa_server.option.server.offline")
+        options.append(option)
+    return {"id": "msa_server", "kind": "msa_server", "question": cat.text("engines.msa_server.question"),
+            "required": True, "options": options, "affects": {"ligands": ctx.n, "engines": ["boltz2"]}}
+
+
+# ---- DynamicBind -------------------------------------------------------------------------------------------------------
+def db_blackwell(ctx: Context) -> Optional[Dict[str, Any]]:
+    newer = [cc for cc in ctx.gpu_compute_capabilities if cc and int(cc.split(".")[0]) >= BLACKWELL_CC_MAJOR]
+    if newer:
+        return notice("DB-BLACKWELL", "blocker", subject=_subject("dynamicbind"), evidence=UNVERIFIED, persistent=True,
+                      cc=", ".join(newer))
+    return None
+
+
+def db_poses_lost(ctx: Context) -> Optional[Dict[str, Any]]:
+    return notice("DB-POSES-LOST", "info", subject=_subject("dynamicbind"), persistent=True)
+
+
+def db_no_relax(ctx: Context) -> Optional[Dict[str, Any]]:
+    return notice("DB-NO-RELAX", "info", subject=_subject("dynamicbind"), evidence=ENGINE_DOCS, persistent=True)
+
+
+def db_score_dir(ctx: Context) -> Optional[Dict[str, Any]]:
+    return notice("DB-SCORE-DIR", "info", subject=_subject("dynamicbind"), persistent=True)
+
+
+RULES: Dict[str, Sequence[Rule]] = {
+    "autodock-gpu": (adg_ls_heur, adg_ls_not_docking, adg_runs_low),
+    "gnina": (gn_flex_pair, gn_cnn_slow, gn_cpu_oversub, gn_exh_box, gn_rank),
+    "vina-gpu": (vg_no_opencl, vg_box),
+    "boltz2": (b2_chains, b2_lig_size),
+    "dynamicbind": (db_blackwell, db_poses_lost, db_no_relax, db_score_dir),
+}
+ALWAYS: Dict[str, Sequence[str]] = {          # notices that hold regardless of settings (shown on the engine card)
+    "gnina": ("GN-RANK",), "dynamicbind": ("DB-POSES-LOST", "DB-NO-RELAX", "DB-SCORE-DIR"),
+}
+
+
+def check(engine_id: str, ctx: Context) -> List[Dict[str, Any]]:
+    """Every notice the engine's rules raise for this context, blockers first, in a stable order."""
+    found = [n for rule in RULES.get(engine_id, ()) for n in [rule(ctx)] if n]
+    order = {"blocker": 0, "decision": 1, "failure": 2, "invalid": 3, "heads_up": 4, "info": 5}
+    return sorted(found, key=lambda n: order.get(n["severity"], 9))
+
+
+def decisions(engine_id: str, ctx: Context) -> List[Dict[str, Any]]:
+    """Decisions an engine raises before Start (today only Boltz-2's alignment choice)."""
+    if engine_id == "boltz2":
+        d = msa_server_decision(ctx)
+        return [d] if d else []
+    return []
+
+
+def blockers(engine_id: str, ctx: Context) -> List[Dict[str, Any]]:
+    return [n for n in check(engine_id, ctx) if n["severity"] == "blocker"]

@@ -1,0 +1,22 @@
+/* The one self-hosted subset of UX_SPEC 8.5. No web-font host is ever contacted (CSP, 9.3). */
+@font-face {
+  font-family: "Ligandry Sans";
+  src: url("/fonts/inter-ligandry.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Ligandry Mono";
+  src: url("/fonts/mono-ligandry-regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Ligandry Mono";
+  src: url("/fonts/mono-ligandry-bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}

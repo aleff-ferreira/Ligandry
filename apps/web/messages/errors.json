@@ -1,0 +1,66 @@
+{
+  "errors.E_INTERNAL.title": "Something unexpected happened",
+  "errors.E_INTERNAL.cause": "Ligandry hit a fault it did not expect (id {id}).",
+  "errors.E_INTERNAL.effect": "Your screens and files are safe: nothing was changed.",
+  "errors.E_INTERNAL.todo": "Reload this view. If it happens again, copy the details and open Doctor.",
+
+  "errors.NETWORK.title": "Ligandry is not responding.",
+  "errors.NETWORK.cause": "The browser could not reach the server at {origin}.",
+  "errors.NETWORK.effect": "Nothing was changed. Your draft is kept in this tab.",
+  "errors.NETWORK.todo": "Start it again from a terminal with ligandry open.",
+
+  "errors.NOT_SIGNED_IN.title": "This window is not signed in.",
+  "errors.NOT_SIGNED_IN.cause": "The link that opened this window was used already, or more than 24 hours passed.",
+  "errors.NOT_SIGNED_IN.effect": "Nothing can be read or started from here until it is signed in.",
+  "errors.NOT_SIGNED_IN.todo": "Press Enter in the terminal where Ligandry is running to get a fresh link, or run ligandry open.",
+
+  "errors.FORBIDDEN.title": "Ligandry refused this request.",
+  "errors.FORBIDDEN.cause": "It did not come from Ligandry's own page on this computer.",
+  "errors.FORBIDDEN.effect": "Nothing was changed.",
+  "errors.FORBIDDEN.todo": "Open Ligandry from the link the terminal printed.",
+
+  "errors.NOT_FOUND.title": "Not found",
+  "errors.NOT_FOUND.cause": "{detail}",
+  "errors.NOT_FOUND.effect": "The page shows what it still has.",
+  "errors.NOT_FOUND.todo": "Go back to the list and open it from there.",
+
+  "errors.VALIDATION.title": "Ligandry could not accept this request.",
+  "errors.VALIDATION.cause": "{detail}",
+  "errors.VALIDATION.effect": "Nothing was changed.",
+  "errors.VALIDATION.todo": "Change the value and try again.",
+
+  "errors.CONFLICT.title": "This cannot happen right now.",
+  "errors.CONFLICT.cause": "{detail}",
+  "errors.CONFLICT.effect": "Nothing was changed.",
+  "errors.CONFLICT.todo": "Look at what changed, then try again.",
+
+  "errors.PLAN_STALE.title": "The plan changed. Review the changes.",
+  "errors.PLAN_STALE.cause": "An input changed after this plan was computed.",
+  "errors.PLAN_STALE.effect": "Nothing started.",
+  "errors.PLAN_STALE.todo": "Read the differences, then press Start again.",
+
+  "errors.DECISIONS_OPEN.title": { "one": "{count} decision to make first", "other": "{count} decisions to make first" },
+  "errors.DECISIONS_OPEN.cause": "The plan has questions only you can answer.",
+  "errors.DECISIONS_OPEN.effect": "Nothing started.",
+  "errors.DECISIONS_OPEN.todo": "Answer each open Decision, then press Start again.",
+
+  "errors.SERVER.title": "Ligandry ran into a problem on the server.",
+  "errors.SERVER.cause": "{detail}",
+  "errors.SERVER.effect": "This request did not go through.",
+  "errors.SERVER.todo": "Try again. If it keeps happening, open Doctor and copy the support report.",
+
+  "errors.UNKNOWN.title": "Something went wrong.",
+  "errors.UNKNOWN.cause": "{detail}",
+  "errors.UNKNOWN.effect": "This request did not go through.",
+  "errors.UNKNOWN.todo": "Try again, or open Doctor.",
+
+  "errors.run.engine_unhealthy.title": "{engine} cannot start",
+  "errors.run.engine_unhealthy.cause": "Missing library {lib}, provided by {component}.",
+  "errors.run.engine_unhealthy.effect": "Screens that use {engine} cannot start.",
+  "errors.run.engine_unhealthy.todo": "Repair",
+
+  "errors.net.unreachable.title": "Cannot reach {host}",
+  "errors.net.unreachable.cause": "No answer after {n} tries.",
+  "errors.net.unreachable.effect": "Anything that needs {host} waits.",
+  "errors.net.unreachable.todo": "Retry, check Network settings, or use a bundle."
+}

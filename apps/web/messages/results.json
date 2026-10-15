@@ -1,0 +1,23 @@
+{
+  "results.reason.engine_did_not_report": "engine did not report",
+  "results.reason.no_box": "{engine} has no box",
+  "results.reason.waiting": "{engine}",
+  "results.reason.over_limit": "over the limit ({n} > {limit})",
+  "results.reason.not_docked": "not docked",
+  "results.reason.engine_not_run": "{engine} did not run in this screen",
+  "results.reason.rigid_body": "the torsional term of a rigid body",
+  "results.reason.no_breakdown": "the engine wrote no energy breakdown",
+  "results.summary.finished": "Finished: {ad} of {n} molecules docked by AutoDock-GPU, {gn} by GNINA. {problems} have problems.",
+  "results.summary.open_problems": "See the problems",
+  "results.hit_rule.control": "better than the control by more than its spread between seeds",
+  "results.hit_rule.top_percent": "top {percent}% by the main ranking",
+  "results.comparable.same_protein": "same protein",
+  "results.comparable.same_box": "same box",
+  "results.comparable.same_flex": "same flexibility settings",
+  "results.comparable.same_versions": "same engine versions",
+  "results.comparable.same_seeds": "same seeds",
+  "results.comparable.torsion_models": "{n} engines on different torsion models (info)",
+  "results.not_valid": "Not valid",
+  "results.excluded_from_ranking": "Excluded from the ranking",
+  "results.explain.unavailable": "The provenance of this number is not available yet."
+}

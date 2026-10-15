@@ -1,0 +1,28 @@
+id = "cuda-core"
+name = "CUDA core runtime"
+title = "GPU runtime (CUDA core)"
+group = "runtime"
+description = "cudart and cuRAND from NVIDIA's CUDA 12 pip wheels, in an isolated env. The ready-made AutoDock-GPU and GNINA load them from here; no system CUDA toolkit or root is needed."
+why = "Lets ready-made GPU programs talk to your graphics card."
+version = "12.9"
+size_mb = 72
+download_mb = 72       # cudart 3.5 MB + cuRAND 68.3 MB [V PyPI wheel sizes, 2026-10-14]
+disk_mb = 170          # [I] unpacked wheels; not measured
+cuda_min = "12.0"
+relocatable = true
+hosts = ["pypi.org", "files.pythonhosted.org"]
+check = ["{env_dir}/bin/python", "-c", "import nvidia.cuda_runtime, nvidia.curand"]
+requires = ["core"]
+[platform]
+os = ["linux"]
+needs = ["gpu:nvidia"]
+[caveats]
+"gpu:nvidia" = "No NVIDIA GPU detected here; these libraries only matter on a CUDA host (or for a remote GPU backend that shares this prefix)."
+
+[[install]]
+type = "venv"
+title = "Install cudart and cuRAND (72 MB)"
+why = "The two CUDA libraries the ready-made AutoDock-GPU links to."
+python = "3.12"
+packages = ["nvidia-cuda-runtime-cu12==12.9.79", "nvidia-curand-cu12==10.3.10.19"]
+est_seconds = [10, 120]

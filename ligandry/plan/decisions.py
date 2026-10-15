@@ -1,0 +1,209 @@
+"""Decision cards with their final copy (UX_SPEC 5.7, 4.1, 4.4, 4.6) and the rules for answering them.
+
+A Decision is never auto-applied and no risky option is ever preselected; the recommended option, when one exists, is
+marked and is always the safe one. Answers come from the draft (`decisions[id] = {option, at, reason}`) or from a named
+Policy; an answer that opens the rigid path needs the acknowledgement record (I4).
+"""
+
+from __future__ import annotations
+
+from typing import Dict, List, Optional, Sequence
+
+from . import copy
+from .models import Ack, Affects, AnsweredBy, Decision, DecisionAnswer, DecisionOption, Fix, RIGID_ACK_TEXT_VERSION
+
+NON_RESOLVING = {"freeze_to_fit"}               # an answer that opens the assistant; the Decision stays open until the molecules fit
+MAX_NAMES = 50
+
+
+def _patch(decision_id: str, option_id: str) -> List[dict]:
+    return [{"op": "add", "path": f"/decisions/{decision_id}", "value": {"option": option_id}}]
+
+
+def _option(decision_id: str, option_id: str, label: str, consequence: str, **kw) -> DecisionOption:
+    return DecisionOption(id=option_id, label=label, consequence=consequence, patch=_patch(decision_id, option_id), **kw)
+
+
+def _names(names: Sequence[str]) -> List[str]:
+    return list(names)[:MAX_NAMES]
+
+
+def rigid_body_found(name: str, candidates: int, has_structure: bool, cause: Optional[str] = None) -> Decision:
+    did = f"rigid_body_found:{name}"
+    question = "This molecule would be docked as one rigid piece. What should happen?"
+    if cause:
+        question = f"{cause} This molecule would be docked as one rigid piece. What should happen?"
+    return Decision(
+        id=did, kind="rigid_body_found", question=question, affects=Affects(ligands=1), ligands=[name],
+        options=[
+            _option(did, "re_prepare", "Re-prepare it from the structure",
+                    f"Ligandry builds the file itself; its {candidates} bonds that can twist become free.",
+                    recommended=True, available=has_structure,
+                    why_not=None if has_structure else "needs a structure or SMILES"),
+            _option(did, "dock_rigid", "Dock it as a rigid body (your choice)",
+                    "One fixed piece; the result carries the stamp \"Rigid body (your choice)\".", needs_ack=True),
+            _option(did, "leave_out", "Leave it out", "Not docked by any engine; listed as left out."),
+        ])
+
+
+def supplied_pdbqt(names: Sequence[str], zero_free: int, without_structure: int, ranges: Optional[str]) -> Decision:
+    n = len(names)
+    did = "supplied_pdbqt"
+    if n == 1:
+        question = "This file was prepared elsewhere."
+    else:
+        question = f"{n:,} molecules came as PDBQT files from you."
+        if zero_free:
+            question += f" {zero_free} of them have 0 free bonds."
+            if ranges:
+                question += f" Their structures have {ranges} rotatable bonds."
+            question += " They would be docked as rigid pieces."
+    return Decision(
+        id=did, kind="supplied_pdbqt", question=question, affects=Affects(ligands=n), ligands=_names(names),
+        options=[
+            _option(did, "re_prepare", "Re-prepare from the structure", "Ligandry builds and audits each file itself.",
+                    recommended=True, available=without_structure == 0,
+                    why_not=None if without_structure == 0 else f"{without_structure} of these files carry no structure or SMILES"),
+            _option(did, "dock_as_is", "Dock as is (marked \"prepared elsewhere\")",
+                    "Used exactly as supplied; every row is stamped \"Prepared elsewhere\"."),
+            _option(did, "leave_out", "Leave it out" if n == 1 else "Leave them out", "Not docked by any engine; listed as left out."),
+        ])
+
+
+def over_limit(engine_id: str, engine_name: str, names: Sequence[str], what: str, limit: int, worst: int,
+               checked_at: str, source: str) -> Decision:
+    n = len(names)
+    did = f"over_limit:{engine_id}:{what}" if what != "free bonds" else f"over_limit:{engine_id}"
+    unit = {"free bonds": "free bonds", "atoms": "atoms", "atom types": "atom types"}[what]
+    question = (f"{n:,} molecules have more {unit} than {engine_name} can take." if n != 1
+                else f"1 molecule has more {unit} than {engine_name} can take.")
+    question += f" The limit here is {limit} ({source}, checked {checked_at[:10]})."
+    return Decision(
+        id=did, kind="over_limit", question=question, affects=Affects(ligands=n, engines=[engine_id]), ligands=_names(names),
+        options=[
+            _option(did, "skip_engine", f"Skip them only for {engine_name}", "The other engines still dock them."),
+            _option(did, "skip_all", "Skip them everywhere", "No engine docks them; they stay listed as skipped."),
+            _option(did, "freeze_to_fit", "Freeze bonds so they fit", "Opens the assistant; nothing is applied until you accept a proposal."),
+            _option(did, "fail_visibly", "Let them fail visibly", f"Rows read \"{worst} {unit} > {limit}\" with the engine's own message."),
+        ],
+        link=Fix(id="change_engines", label="Change engines", kind="navigate", to="engines"))
+
+
+def engine_cannot_honour_rings(engine_id: str, engine_name: str, names: Sequence[str]) -> Decision:
+    n = len(names)
+    did = f"engine_cannot_honour:{engine_id}"
+    return Decision(
+        id=did, kind="engine_cannot_honour", affects=Affects(ligands=n, engines=[engine_id]), ligands=_names(names),
+        question=f"{engine_name} cannot bend large rings. {n:,} molecule{'s have' if n != 1 else ' has'} one.",
+        options=[
+            _option(did, "run_with_change", f"Run {engine_name} with these rings fixed (marked in results)",
+                    "The ring keeps its starting shape in this engine; every result says so."),
+            _option(did, "skip_engine", f"Skip these for {engine_name}", "The other engines still dock them."),
+        ])
+
+
+def engine_cannot_honour_internal(engine_id: str, engine_name: str, names: Sequence[str]) -> Decision:
+    n = len(names)
+    did = f"engine_cannot_honour:{engine_id}"
+    return Decision(
+        id=did, kind="engine_cannot_honour", affects=Affects(ligands=n, engines=[engine_id]), ligands=_names(names),
+        question=f"{engine_name} decides how the molecule moves; a rigid body or frozen bonds cannot be requested.",
+        options=[
+            _option(did, "run_with_change", "Run it anyway (the engine decides)", "Your flexibility settings do not apply in this engine."),
+            _option(did, "skip_engine", "Exclude", f"These molecules are not sent to {engine_name}."),
+        ])
+
+
+def rigid_ack(n: int) -> Decision:
+    did = "rigid_ack"
+    return Decision(
+        id=did, kind="rigid_ack", affects=Affects(ligands=n), question=copy.RIGID_ACK["title"].format(n=f"{n:,}"),
+        options=[
+            DecisionOption(id="keep_free", label=copy.RIGID_ACK["safe"], recommended=True,
+                           consequence="Every bond that can twist stays free.",
+                           patch=[{"op": "replace", "path": "/flexibility/mode", "value": "flexible"}]),
+            DecisionOption(id="dock_rigid", label=copy.RIGID_ACK["confirm"].format(n=f"{n:,}"), needs_ack=True,
+                           consequence=copy.RIGID_ACK["body"], patch=[]),
+        ])
+
+
+def over_limit_remainder(engine_names: str, limit: str) -> Decision:
+    did = "over_limit_remainder"
+    return Decision(
+        id=did, kind="over_limit", affects=Affects(ligands=0), required=True,
+        question=copy.REMAINDER_QUESTION.format(engines=engine_names, limit=limit),
+        options=[
+            _option(did, "skip_and_list", "skip them and list them", "They stay in the tables as skipped (your choice)."),
+            _option(did, "fail_visibly", "fail them visibly", "They get a failed row with the engine's own message."),
+            _option(did, "pause_and_ask", "pause the screen and ask me", "The screen waits with the open Decision on its Live page."),
+        ])
+
+
+def hetero_group(group: str, count: int, role: Optional[str]) -> Decision:
+    did = f"hetero_group:{group}"
+    what = f"{group} x{count}" + (f" ({role})" if role else "")
+    return Decision(
+        id=did, kind="hetero_group", affects=Affects(ligands=0),
+        question=f"{what} found. Cofactors shape many pockets. Keep them as part of the protein?",
+        options=[
+            DecisionOption(id="keep", label="Keep as part of the protein",
+                           consequence="AutoDock-GPU, GNINA, Vina-GPU: part of the receptor. DynamicBind: always removes them. "
+                                       "Boltz-2: reads the sequence only, ignores them.",
+                           patch=[{"op": "add", "path": f"/target/hetero/{group}", "value": "keep"}]),
+            DecisionOption(id="remove", label="Remove", consequence="Taken out of the protein before docking.",
+                           patch=[{"op": "add", "path": f"/target/hetero/{group}", "value": "remove"}]),
+        ])
+
+
+def nonstandard_residue(residue: str, count: int, standard: Optional[str]) -> Decision:
+    did = f"nonstandard_residue:{residue}"
+    as_what = f"Treat them as {standard}" if standard else "Treat them as the closest standard residue"
+    return Decision(
+        id=did, kind="nonstandard_residue", affects=Affects(ligands=0), question=f"{residue} x{count} found. {as_what}?",
+        options=[_option(did, "treat_as_standard", as_what, "The residue is renamed before preparation."),
+                 _option(did, "remove", "Remove", "Taken out of the protein before docking.")])
+
+
+def msa_server(engine_id: str) -> Decision:
+    did = f"msa_server:{engine_id}"
+    return Decision(
+        id=did, kind="msa_server", affects=Affects(ligands=0, engines=[engine_id]),
+        question="Boltz-2 needs an evolutionary alignment of your protein. Use the free ColabFold server (your protein's "
+                 "sequence is sent to api.colabfold.com), choose your own alignment file, or skip it (less accurate).",
+        options=[_option(did, "colabfold", "Use the ColabFold server", "Your protein's sequence is sent to api.colabfold.com."),
+                 _option(did, "own_file", "Use my own alignment file", "Nothing leaves this computer."),
+                 _option(did, "skip", "Skip the alignment", "Less accurate predictions.")])
+
+
+def box_conflict(engine_id: str, engine_name: str) -> Decision:
+    did = f"box_conflict:{engine_id}"
+    return Decision(
+        id=did, kind="box_conflict", affects=Affects(ligands=0, engines=[engine_id]),
+        question=f"{engine_name} was given both a box and a reference molecule. Which defines where it searches?",
+        options=[_option(did, "box", "The box from the Pocket step", "The reference molecule is ignored for the box."),
+                 _option(did, "reference", "The reference molecule (autobox)", "The box from the Pocket step is ignored.")])
+
+
+def apply_answers(decisions: List[Decision], answers: Dict[str, DecisionAnswer], ack: Optional[Ack]) -> List[str]:
+    """Record the draft's answers on the Decisions. Returns problems (an unknown option, a rigid answer without the
+    acknowledgement) as sentences; such a Decision stays open."""
+    problems = []
+    for decision in decisions:
+        answer = answers.get(decision.id)
+        if answer is None:
+            continue
+        option = next((o for o in decision.options if o.id == answer.option), None)
+        if option is None or not option.available:
+            problems.append(f"{decision.id}: '{answer.option}' is not one of its options")
+            continue
+        if option.needs_ack and not (ack and ack.ack == "user" and ack.text_version == RIGID_ACK_TEXT_VERSION):
+            problems.append(f"{decision.id}: '{answer.option}' needs the rigid-body acknowledgement")
+            continue
+        if option.id in NON_RESOLVING:
+            continue
+        decision.answered_by = AnsweredBy(option=option.id, at=answer.at, reason=answer.reason)
+    return problems
+
+
+def open_decisions(decisions: Sequence[Decision]) -> List[Decision]:
+    return [d for d in decisions if d.required and d.answered_by is None]

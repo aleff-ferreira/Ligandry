@@ -1,0 +1,312 @@
+@import "tailwindcss";
+@import "./tokens.css";
+@import "./fonts.css";
+@import "./forced-colors.css";
+
+/* Tailwind mapping (UX_SPEC 8.14): semantic names only; components never write a raw colour. */
+@theme inline {
+  --color-canvas: var(--bg-canvas);
+  --color-surface-1: var(--bg-1);
+  --color-surface-2: var(--bg-2);
+  --color-surface-3: var(--bg-3);
+  --color-inset: var(--bg-inset);
+  --color-ink: var(--ink-1);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-ink-disabled: var(--ink-disabled);
+  --color-line: var(--line-1);
+  --color-line-2: var(--line-2);
+  --color-line-input: var(--line-input);
+  --color-focus: var(--focus);
+  --color-hover: var(--hover);
+  --color-press: var(--press);
+  --color-scrim: var(--scrim);
+  --color-glass: var(--glass);
+  --color-ad: var(--eng-ad);
+  --color-gn: var(--eng-gn);
+  --color-vg: var(--eng-vg);
+  --color-b2: var(--eng-b2);
+  --color-db: var(--eng-db);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-serious: var(--serious);
+  --color-crit: var(--crit);
+  --color-ok-text: var(--ok-text);
+  --color-warn-text: var(--warn-text);
+  --color-serious-text: var(--serious-text);
+  --color-crit-text: var(--crit-text);
+  --color-bond-free: var(--bond-free);
+  --color-bond-frozen: var(--bond-frozen);
+  --color-bond-cut: var(--bond-cut);
+  --font-sans: "Ligandry Sans", system-ui, "Segoe UI", sans-serif;
+  --font-mono: "Ligandry Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --radius-1: var(--r-1);
+  --radius-2: var(--r-2);
+  --radius-3: var(--r-3);
+  --radius-pill: var(--r-pill);
+  --shadow-pop: var(--shadow-pop);
+  --shadow-modal: var(--shadow-modal);
+  --text-xs: var(--text-xs);
+  --text-xs--line-height: var(--leading-xs);
+  --text-sm: var(--text-sm);
+  --text-sm--line-height: var(--leading-sm);
+  --text-base: var(--text-base);
+  --text-base--line-height: var(--leading-base);
+  --text-md: var(--text-md);
+  --text-md--line-height: var(--leading-md);
+  --text-lg: var(--text-lg);
+  --text-lg--line-height: var(--leading-lg);
+  --text-xl: var(--text-xl);
+  --text-xl--line-height: var(--leading-xl);
+  --text-2xl: var(--text-2xl);
+  --text-2xl--line-height: var(--leading-2xl);
+  --text-num: var(--text-num);
+  --text-num--line-height: var(--leading-num);
+  --text-gauge: var(--text-gauge);
+  --text-gauge--line-height: var(--leading-gauge);
+  --breakpoint-sm: 640px;
+  --breakpoint-md: 1024px;
+  --breakpoint-lg: 1280px;
+  --breakpoint-xl: 1680px;
+  --ease-out: var(--ease-out);
+  --ease-in-out: var(--ease-in-out);
+  --ease-in: var(--ease-in);
+}
+
+@layer base {
+  html {
+    background: var(--bg-canvas);
+    color: var(--ink-1);
+    font-family: var(--font-sans);
+    font-size: calc(16px * var(--text-scale, 1));
+    font-synthesis: none;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    height: 100%;
+  }
+  body {
+    margin: 0;
+    height: 100%;
+    background: var(--bg-canvas);
+    color: var(--ink-1);
+    font-size: var(--text-base);
+    line-height: var(--leading-base);
+    font-weight: var(--weight-body);
+    letter-spacing: var(--tracking-normal);
+    overflow: hidden; /* the shell scrolls inside panels, never the whole window (8.6) */
+  }
+  #root {
+    height: 100%;
+  }
+  /* Focus (8.2 rule 3): never removed, 2 px ring on every surface. Sticky bars set scroll-padding. */
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  :focus:not(:focus-visible) {
+    outline: none;
+  }
+  * {
+    scroll-padding-top: calc(var(--layout-top-bar) + var(--s-5));
+    scroll-padding-bottom: calc(var(--layout-status-strip) + var(--s-5));
+  }
+  a {
+    color: var(--ink-1);
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+  }
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+  code,
+  kbd,
+  pre,
+  samp,
+  .mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: initial;
+  }
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-weight: var(--weight-title);
+    margin: 0;
+  }
+  p {
+    margin: 0;
+    max-width: var(--prose-max);
+  }
+  ::selection {
+    background: var(--bg-3);
+    color: var(--ink-1);
+  }
+  /* The More-contrast setting (8.2 rule 6). */
+  :root[data-contrast="more"] {
+    --line-1: var(--line-input);
+    --line-2: var(--line-input);
+    --ink-3: var(--ink-2);
+  }
+}
+
+@layer components {
+  .num {
+    font-variant-numeric: tabular-nums slashed-zero;
+  }
+  .unit {
+    font-weight: var(--weight-body);
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+  .hairline {
+    border: 1px solid var(--line-1);
+  }
+  .glass {
+    background: var(--glass);
+    backdrop-filter: blur(12px) saturate(1.1);
+  }
+  @supports not (backdrop-filter: blur(1px)) {
+    .glass {
+      background: var(--bg-2);
+    }
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    .glass {
+      backdrop-filter: none;
+      background: var(--bg-2);
+    }
+  }
+  :root[data-contrast="more"] .glass {
+    backdrop-filter: none;
+    background: var(--bg-2);
+  }
+  .control {
+    height: var(--control-h);
+    min-height: var(--target-min);
+    border-radius: var(--r-2);
+    border: 1px solid var(--line-input);
+    background: var(--bg-inset);
+    color: var(--ink-1);
+    padding: 0 var(--s-4);
+  }
+  .control::placeholder {
+    color: var(--ink-3);
+  }
+  .control[aria-invalid="true"] {
+    border-color: var(--crit);
+    border-width: 2px;
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  .skeleton {
+    background: var(--bg-3);
+    border-radius: var(--r-1);
+    position: relative;
+    overflow: hidden;
+    color: transparent;
+  }
+  .skeleton::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, var(--hover), transparent);
+    transform: translateX(-100%);
+    animation: skeleton-shimmer 1.4s var(--ease-in-out) infinite;
+  }
+  .engine-bar {
+    display: inline-block;
+    width: 3px;
+    align-self: stretch;
+    border-radius: 1px;
+    background: var(--engine-accent, var(--ink-3));
+  }
+  .state-mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    flex: none;
+  }
+  /* Light mode: filled state shapes carry a 1.5 px ink outline for 3:1 (8.2 rule 2). */
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) .state-mark[data-filled="true"] svg {
+      stroke: var(--ink-1);
+      stroke-width: 1.5;
+    }
+  }
+  :root[data-theme="light"] .state-mark[data-filled="true"] svg {
+    stroke: var(--ink-1);
+    stroke-width: 1.5;
+  }
+  .panel-scroll {
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .row-selected {
+    background: var(--bg-3);
+    box-shadow: inset 2px 0 0 var(--ink-1);
+  }
+}
+
+@keyframes skeleton-shimmer {
+  to {
+    transform: translateX(100%);
+  }
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes progress-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}
+
+/* Reduced motion twins (8.8): static skeleton, static running marker, no transform animation anywhere. */
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) *,
+  :root:not([data-motion="full"]) *::before,
+  :root:not([data-motion="full"]) *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+:root[data-motion="reduce"] *,
+:root[data-motion="reduce"] *::before,
+:root[data-motion="reduce"] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
+@media print {
+  body {
+    overflow: visible;
+    background: white;
+  }
+  .no-print {
+    display: none !important;
+  }
+}

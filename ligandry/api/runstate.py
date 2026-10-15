@@ -1,0 +1,120 @@
+"""Process-wide run state shared by the run, results, pose and export routers.
+
+One `RunStore` per database path, the campaigns this process is running, one event ring and one persisted log per
+run, and the helpers every router needs: the run snapshot or a 404, where a run's files live, and the redaction of
+server paths out of anything public (UX_SPEC 11.1 rule 3). Opening a store reconciles runs that a previous process
+left `running` to `interrupted`, so a snapshot never claims work that no process is doing (11.6).
+"""
+
+from __future__ import annotations
+
+import re
+import threading
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from ..installer import get_home
+from ..runner import Campaign
+from ..runstore import RunStore
+from .errors import LigandryError, Subject
+from .events import EventBuffer, LogStore
+
+_LOCK = threading.RLock()
+_STORES: Dict[Path, RunStore] = {}
+_ACTIVE: Dict[str, Campaign] = {}
+_EVENTS: Dict[str, EventBuffer] = {}
+_LOGS: Dict[str, LogStore] = {}
+LAUNCH_LOCK = threading.Lock()              # check-then-launch is atomic under it (11.2 restart)
+_RUN_ID = re.compile(r"[0-9a-f]{12}")
+
+
+def data_dir() -> Path:
+    """Where runs live. The same folder as the install prefix today: other streams (targets) read the database there."""
+    return get_home()
+
+
+def run_dir(run_id: str) -> Path:
+    return data_dir() / "runs" / run_id
+
+
+def store() -> RunStore:
+    db = data_dir() / "ligandry.db"
+    with _LOCK:
+        if db not in _STORES:
+            _STORES[db] = RunStore(db)
+            _STORES[db].reconcile_interrupted(active=list(_ACTIVE))
+        return _STORES[db]
+
+
+def not_found(run_id: str) -> LigandryError:
+    return LigandryError(404, "E_RUN_NOT_FOUND", "That screen does not exist.",
+                         cause=f"No screen has the id '{run_id}'.", effect="Nothing was changed.",
+                         subject=Subject(kind="run", id=run_id))
+
+
+def get_run(run_id: str) -> Dict[str, Any]:
+    """The run row, or a 404 error object. A `running` row without a process in this one is reconciled first."""
+    if not _RUN_ID.fullmatch(run_id):
+        raise not_found(run_id)
+    run = store().get_run(run_id)
+    if run is None:
+        raise not_found(run_id)
+    if run["status"] in ("running", "queued") and run_id not in _ACTIVE:
+        store().reconcile_interrupted(active=list(_ACTIVE))
+        run = store().get_run(run_id) or run
+    return run
+
+
+def active() -> Dict[str, Campaign]:
+    return _ACTIVE
+
+
+def campaign(run_id: str) -> Optional[Campaign]:
+    return _ACTIVE.get(run_id)
+
+
+def events_for(run_id: str, create: bool = False, epoch: Optional[int] = None) -> Optional[EventBuffer]:
+    with _LOCK:
+        if run_id not in _EVENTS and create:
+            _EVENTS[run_id] = EventBuffer(epoch=epoch)
+        return _EVENTS.get(run_id)
+
+
+def new_events(run_id: str, epoch: int) -> EventBuffer:
+    """A fresh ring for a (re)started run: numbering restarts, so the epoch changes (10.6)."""
+    with _LOCK:
+        _EVENTS[run_id] = EventBuffer(epoch=epoch)
+        return _EVENTS[run_id]
+
+
+def log_for(run_id: str) -> LogStore:
+    with _LOCK:
+        if run_id not in _LOGS:
+            _LOGS[run_id] = LogStore(run_dir(run_id) / "log.jsonl")
+        return _LOGS[run_id]
+
+
+def forget(run_id: str) -> None:
+    with _LOCK:
+        _EVENTS.pop(run_id, None)
+        _LOGS.pop(run_id, None)
+        _ACTIVE.pop(run_id, None)
+
+
+def redact(value: Any) -> Any:
+    """Replace server paths with stable placeholders in strings, lists and dicts (nothing public names a folder)."""
+    roots = [(str(data_dir()), "<ligandry>"), (str(Path.home()), "<home>")]
+    if isinstance(value, str):
+        for root, placeholder in roots:
+            if root and root in value:
+                value = value.replace(root, placeholder)
+        return value
+    if isinstance(value, list):
+        return [redact(v) for v in value]
+    if isinstance(value, dict):
+        return {k: redact(v) for k, v in value.items()}
+    return value
+
+
+def public_commands(commands: Dict[str, List[str]]) -> Dict[str, List[str]]:
+    return {engine: [redact(part) for part in cmd] for engine, cmd in (commands or {}).items()}

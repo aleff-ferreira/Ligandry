@@ -1,0 +1,674 @@
+"""Targets (receptors): storage, analysis, choices, Decisions, notices, cleaning, preparation and named boxes.
+
+One target lives in `<home>/targets/<id>/`:
+
+    original.<ext>     the file as uploaded or fetched (never changed; its sha256 is the target identity)
+    target.json        this document: analysis, choices, decisions, prepared card, saved boxes
+    atoms.json         the atom table the box tools read (`ligandry.pocket.AtomTable`)
+    cleaned.pdb        the structure after the choices (the viewer's "As prepared" view, the preparation input)
+    prepared/          `<stem>.pdbqt` written by `ligandry.prep.receptor.prepare_receptor`, plus PDB2PQR output
+
+Rules from UX_SPEC 4.1 and 4.7: water and the listed additives default to Remove and are named; every other
+non-protein group and every non-standard residue is a Decision with no default; hydrogens are kept when the file
+has them (the 20 percent rule of `prep/receptor.py`), else added at the chosen pH; the file is never changed in place.
+"""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import math
+import re
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from .paths import get_data, get_home
+from .pocket import AtomTable
+from .prep import receptor_analysis as ra
+from .prep.receptor import MIN_H_FRACTION, has_hydrogens, prepare_receptor
+from .prep.tools import PrepError, find_tool, run_tool
+
+WORKER = Path(ra.__file__)
+MAX_UPLOAD_BYTES = 64 << 20
+ID_RE = re.compile(r"[0-9a-f]{12}")
+DEFAULT_PH = 7.4
+RECOMMENDED_PH = (6.0, 8.0)
+HIS_STATES = ("HID", "HIE", "HIP")
+RIGID_ENGINES = "AutoDock-GPU, Vina-GPU and GNINA"
+_LOCK = threading.Lock()
+_TABLES: Dict[str, Tuple[float, AtomTable]] = {}
+
+
+class TargetError(Exception):
+    """A request about a target that cannot be honoured; carries the stable code and the HTTP status."""
+
+    def __init__(self, status: int, code: str, title: str, cause: Optional[str] = None, effect: Optional[str] = None,
+                 line: Optional[int] = None):
+        super().__init__(title)
+        self.status, self.code, self.title, self.cause, self.effect, self.line = status, code, title, cause, effect, line
+
+
+def root() -> Path:
+    """Targets live in the data folder (OD6), never in the software prefix."""
+    return get_data() / "targets"
+
+
+def target_dir(target_id: str) -> Path:
+    if not ID_RE.fullmatch(target_id) or not (root() / target_id / "target.json").is_file():
+        raise TargetError(404, "E_TARGET_UNKNOWN", f"No target '{target_id}' exists.")
+    return root() / target_id
+
+
+def load(target_id: str) -> Dict[str, Any]:
+    return json.loads((target_dir(target_id) / "target.json").read_text())
+
+
+def save(doc: Dict[str, Any]) -> None:
+    d = root() / doc["id"]
+    tmp = d / "target.json.tmp"
+    tmp.write_text(json.dumps(doc))
+    tmp.replace(d / "target.json")
+
+
+def list_targets() -> List[Dict[str, Any]]:
+    out = []
+    for f in sorted(root().glob("*/target.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+        out.append(summary(json.loads(f.read_text())))
+    return out
+
+
+def summary(doc: Dict[str, Any]) -> Dict[str, Any]:
+    a = doc.get("analysis") or {}
+    return {"id": doc["id"], "name": doc["name"], "created": doc["created"], "created_at": doc["created_at"],
+            "format": doc["format"], "sha256": doc["sha256"], "bytes": doc["bytes"], "source": doc["source"],
+            "chains": len(a.get("chains", [])), "residues": a.get("residues", 0), "atoms": (a.get("atoms") or {}).get("total", 0),
+            "status": doc["status"], "prepared": bool(doc.get("prepared") and doc["prepared"].get("state") == "done"),
+            "open_decisions": sum(1 for d in doc.get("decisions", []) if not d.get("answered_by")),
+            "saved_boxes": len(doc.get("saved_boxes", [])), "used_by": referenced_by(doc["id"])}
+
+
+# ---- intake ----------------------------------------------------------------------------------------
+def detect_format(filename: str, data: bytes) -> Tuple[str, bool]:
+    """(`pdb`|`pdbqt`|`cif`, gzipped) from the name, else from the content."""
+    name = filename.lower()
+    gz = name.endswith(".gz") or data[:2] == b"\x1f\x8b"
+    if gz:
+        name = name[:-3] if name.endswith(".gz") else name
+    for ext, fmt in ((".pdbqt", "pdbqt"), (".pdb", "pdb"), (".ent", "pdb"), (".cif", "cif"), (".mmcif", "cif")):
+        if name.endswith(ext):
+            return fmt, gz
+    head = (gzip.decompress(data[:4096 + 1024]) if gz and data[:2] == b"\x1f\x8b" else data[:4096])
+    try:
+        text = head.decode("utf-8", errors="replace")
+    except Exception:            # noqa: BLE001
+        text = ""
+    if "data_" in text[:200] or "_atom_site." in text:
+        return "cif", gz
+    if "TORSDOF" in text or re.search(r"^(ATOM|HETATM).{70}\s*[-+]?\d\.\d{3} ", text, re.M):
+        return "pdbqt", gz
+    return "pdb", gz
+
+
+def create(filename: str, data: bytes, source: Dict[str, Any], prefix: Optional[Path] = None,
+           name: Optional[str] = None) -> Dict[str, Any]:
+    """Store a receptor file, analyse it and write the first document; blockers become notices, not exceptions."""
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise TargetError(413, "T-TOO-BIG", f"This file is larger than the {MAX_UPLOAD_BYTES >> 20} MB limit.")
+    if not data.strip():
+        raise TargetError(422, "T-EMPTY", "No atoms were found in this file.")
+    fmt, gz = detect_format(filename, data)
+    target_id = uuid.uuid4().hex[:12]
+    d = root() / target_id
+    d.mkdir(parents=True)
+    original = d / f"original.{fmt}{'.gz' if gz else ''}"
+    original.write_bytes(data)
+    doc: Dict[str, Any] = {
+        "id": target_id, "name": name or Path(filename).name or "target", "filename": Path(filename).name,
+        "created": time.time(), "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "format": fmt, "gzipped": gz,
+        "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "source": source, "status": "analysing",
+        "analysis": None, "choices": None, "decisions": [], "notices": [], "prepared": None, "saved_boxes": [],
+        "pockets": None, "analysis_backend": None,
+    }
+    try:
+        analysis, backend = analyse(original, prefix)
+        doc["analysis"], doc["analysis_backend"] = analysis, backend
+        doc["choices"] = default_choices(analysis, fmt)
+        doc["status"] = "ready"
+    except ra.Unreadable as exc:
+        doc["status"] = "error"
+        doc["notices"] = [_notice("T-UNREADABLE", "blocker",
+                                  f"That file is not a protein structure we can read: line {exc.line or '?'}: {exc.reason}.")]
+        save(doc)
+        return doc
+    refresh(doc)
+    save(doc)
+    return doc
+
+
+def analyse(original: Path, prefix: Optional[Path]) -> Tuple[Dict[str, Any], str]:
+    """The analysis document plus the atom table on disk; the worker env when present, else in-process."""
+    python = _worker_python(prefix)
+    if python and not original.name.startswith("original.pdbqt"):
+        proc = subprocess.run([str(python), str(WORKER), "analyse", str(original), "--atoms"], capture_output=True,
+                              text=True, timeout=600)
+        if proc.returncode != 0 or not proc.stdout.strip():
+            raise ra.Unreadable("the analysis worker failed: " + " | ".join(proc.stderr.strip().splitlines()[-2:]))
+        out = json.loads(proc.stdout.splitlines()[-1])
+        if not out.get("ok"):
+            raise ra.Unreadable(out.get("reason", "unreadable"), out.get("line"))
+        analysis, backend = out["analysis"], "worker"
+    else:
+        analysis, backend = ra.analyse_file(original, with_atoms=True), "in-process"
+    (original.parent / "atoms.json").write_text(json.dumps(analysis.pop("atom_table")))
+    return analysis, backend
+
+
+def _worker_python(prefix: Optional[Path]) -> Optional[Path]:
+    try:
+        return find_tool(prefix or get_home(), "meeko-python")
+    except PrepError:
+        return None
+
+
+def atom_table(doc: Dict[str, Any]) -> AtomTable:
+    """The target's atoms as arrays, cached per file version."""
+    path = root() / doc["id"] / "atoms.json"
+    stamp = path.stat().st_mtime
+    with _LOCK:
+        cached = _TABLES.get(doc["id"])
+        if cached and cached[0] == stamp:
+            return cached[1]
+    table = AtomTable(json.loads(path.read_text()))
+    with _LOCK:
+        _TABLES[doc["id"]] = (stamp, table)
+    return table
+
+
+# ---- choices, decisions and notices ------------------------------------------------------------------
+def default_choices(analysis: Dict[str, Any], fmt: str) -> Dict[str, Any]:
+    """Safe, reversible, recorded defaults (4.7); anything without a safe value is left `null` (a Decision)."""
+    protein_chains = [c["id"] for c in analysis["chains"] if c["kind"] in ("protein", "peptide")]
+    additives = {g["resname"]: "remove" for g in analysis["hetero_groups"] if g.get("additive")}
+    hetero: Dict[str, Optional[str]] = {g["resname"]: None for g in analysis["hetero_groups"] if not g.get("additive")}
+    hetero.update({g["resname"]: None for g in analysis["ions"]})
+    return {"chains": protein_chains, "model": analysis.get("model_used", 1), "altloc": "highest_occupancy",
+            "waters": "remove", "additives": additives, "hetero": hetero,
+            "nonstandard": {r["resname"]: None for r in analysis["nonstandard_residues"]},
+            "ph": DEFAULT_PH, "histidines": {}, "as_is": fmt == "pdbqt"}
+
+
+def _notice(code: str, severity: str, title: str, cause: Optional[str] = None, effect: Optional[str] = None,
+            fixes: Optional[List[Dict[str, Any]]] = None, evidence: Optional[str] = None, persistent: bool = False) -> Dict[str, Any]:
+    return {"id": code, "severity": severity, "title": title, "cause": cause, "effect": effect, "raw": None,
+            "subject": None, "fixes": fixes or [], "evidence": evidence, "persistent": persistent}
+
+
+def _fix(fix_id: str, label: str, patch: List[Dict[str, Any]]) -> Dict[str, Any]:
+    return {"id": fix_id, "label": label, "kind": "apply", "patch": patch}
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n:,} {word}{'' if n == 1 else 's'}"
+
+
+def refresh(doc: Dict[str, Any]) -> None:
+    """Recompute notices and Decisions from the analysis and the current choices."""
+    a, ch = doc["analysis"], doc["choices"]
+    notices: List[Dict[str, Any]] = []
+    decisions: List[Dict[str, Any]] = []
+    polymer = [c for c in a["chains"] if c["kind"] in ("protein", "peptide", "nucleic")]
+    protein = [c for c in a["chains"] if c["kind"] in ("protein", "peptide")]
+    small = [g for g in a["hetero_groups"] if g["heavy_atoms_each"] < 100]
+    if a["atoms"]["total"] == 0:
+        notices.append(_notice("T-EMPTY", "blocker", "No atoms were found in this file."))
+    elif not polymer and len(a["hetero_groups"]) + len(a["ions"]) >= 1 and len(small) == len(a["hetero_groups"]):
+        notices.append(_notice("T-NOT-PROTEIN", "blocker",
+                               "This file looks like a small molecule, not a protein. Add it in the Molecules step."))
+    elif not protein:
+        others = len(a["hetero_groups"]) + len(a["ions"])
+        nucleic = sum(1 for c in a["chains"] if c["kind"] == "nucleic")
+        notices.append(_notice("T-NO-PROTEIN", "blocker",
+                               f"No protein found in this file: it contains {_plural(nucleic, 'DNA or RNA chain')} and "
+                               f"{_plural(others, 'other group')}. Ligandry docks into proteins."))
+    elif a["ca_only"]:
+        notices.append(_notice("T-CA-ONLY", "blocker", "Only backbone atoms were found. Docking needs side chains."))
+    if a["models"] > 1:
+        notices.append(_notice("T-NMR", "heads_up", f"This file holds {a['models']} models of the same protein. Using model {ch['model']}.",
+                               fixes=[_fix("choose-model", "Choose another", [{"op": "replace", "path": "/model", "value": ch["model"]}])]))
+    if a["altlocs"]["atoms"]:
+        which = "the more likely one (A)" if ch["altloc"] == "highest_occupancy" else f"position {ch['altloc']}"
+        notices.append(_notice("T-ALTLOC", "info", f"{a['altlocs']['atoms']} atoms have two possible positions. Using {which}."))
+    if a["waters"]["count"]:
+        if ch["waters"] == "remove":
+            notices.append(_notice("T-WATER", "info", f"{a['waters']['count']:,} waters are removed. Keep crystallographic waters "
+                                   "only if you know a bridging water matters.",
+                                   fixes=[_fix("keep-waters", "Keep waters", [{"op": "replace", "path": "/waters", "value": "keep"}])]))
+        else:
+            notices.append(_notice("T-WATER", "heads_up", f"{a['waters']['count']:,} waters are kept as part of the protein.",
+                                   fixes=[_fix("remove-waters", "Remove waters", [{"op": "replace", "path": "/waters", "value": "remove"}])]))
+    additives = [g for g in a["hetero_groups"] if g.get("additive")]
+    removed = [g for g in additives if ch["additives"].get(g["resname"], "remove") == "remove"]
+    kept = [g for g in additives if ch["additives"].get(g["resname"]) == "keep"]
+    if removed:
+        names = ", ".join(f"{g['role']['label']} ({g['resname']}) x{g['count']}" for g in removed)
+        notices.append(_notice("T-ADDITIVES", "info", f"Removed as crystallisation additives: {names}.",
+                               fixes=[_fix(f"keep-{g['resname']}", f"Keep {g['resname']}",
+                                           [{"op": "add", "path": f"/additives/{g['resname']}", "value": "keep"}]) for g in removed]))
+    if kept:
+        names = ", ".join(f"{g['role']['label']} ({g['resname']}) x{g['count']}" for g in kept)
+        notices.append(_notice("T-ADDITIVES-KEPT", "heads_up", f"Kept although usually an additive: {names}."))
+    for g in list(a["hetero_groups"]) + list(a["ions"]):
+        if g.get("additive"):
+            continue
+        answer = ch["hetero"].get(g["resname"])
+        role = g["role"]
+        what = f"{role['label']}" + (" (guess)" if role.get("guess") else "")
+        lead = "Cofactors shape many pockets. " if role["kind"] in ("cofactor", "nucleotide") else (
+            "Metal ions often sit in the active site. " if role["kind"] == "ion" else "")
+        decisions.append({
+            "id": f"hetero_group:{g['resname']}", "kind": "hetero_group",
+            "question": f"{g['resname']} x{g['count']} found ({what}). {lead}Keep {'it' if g['count'] == 1 else 'them'} as part of the protein?",
+            "required": True,
+            "options": [
+                {"id": "keep", "label": "Keep as part of the protein",
+                 "consequence": "AutoDock-GPU, GNINA, Vina-GPU: part of the receptor · DynamicBind: always removes them · "
+                                "Boltz-2: reads the sequence only, ignores them. Not verified: how receptor preparation treats kept cofactors.",
+                 "patch": [{"op": "add", "path": f"/hetero/{g['resname']}", "value": "keep"}]},
+                {"id": "remove", "label": "Remove",
+                 "consequence": "The pocket is searched as if the group were absent.",
+                 "patch": [{"op": "add", "path": f"/hetero/{g['resname']}", "value": "remove"}]}],
+            "affects": {"ligands": 0, "engines": ["autodock-gpu", "gnina", "vina-gpu"]},
+            "answered_by": {"option": answer, "at": ch.get("answered_at", {}).get(f"hetero:{g['resname']}", "")} if answer else None})
+        if answer == "keep":
+            notices.append(_notice("T-HETERO-KEEP-UNVERIFIED", "heads_up",
+                                   f"{g['resname']} is kept as part of the protein. Not verified: how receptor preparation treats kept cofactors.",
+                                   evidence="unverified", persistent=True))
+    for r in a["nonstandard_residues"]:
+        answer = ch["nonstandard"].get(r["resname"])
+        treat = r.get("treat_as")
+        label = {"MET": "methionine", "SER": "serine", "THR": "threonine", "TYR": "tyrosine", "CYS": "cysteine",
+                 "PRO": "proline", "LYS": "lysine", "GLU": "glutamate", "ALA": "alanine"}.get(treat or "", treat or "the standard residue")
+        decisions.append({
+            "id": f"nonstandard_residue:{r['resname']}", "kind": "nonstandard_residue",
+            "question": f"{r['resname']} x{r['count']} found. Treat them as {label}?", "required": True,
+            "options": [
+                {"id": "treat", "label": f"Treat as {label}",
+                 "consequence": f"The residue is renamed {treat} and its extra atom replaced (MSE: selenium becomes sulfur).",
+                 "patch": [{"op": "add", "path": f"/nonstandard/{r['resname']}", "value": treat}]},
+                {"id": "remove", "label": "Remove", "consequence": "The residue is deleted, leaving a gap in the chain.",
+                 "patch": [{"op": "add", "path": f"/nonstandard/{r['resname']}", "value": "remove"}]}],
+            "affects": {"ligands": 0, "engines": ["autodock-gpu", "gnina", "vina-gpu"]},
+            "answered_by": {"option": "treat" if answer and answer != "remove" else answer,
+                            "at": ch.get("answered_at", {}).get(f"nonstandard:{r['resname']}", "")} if answer else None})
+    for gap in a["gaps"]:
+        if gap["source"] == "numbering":
+            notices.append(_notice("T-GAPS", "heads_up", f"Chain {gap['chain']}: residues {gap['after'] + 1} to {gap['before'] - 1} are missing in the file."))
+        else:
+            notices.append(_notice("T-GAPS", "heads_up", f"Chain {gap['chain']}: the chain breaks between residues {gap['after']} and "
+                                   f"{gap['before']} ({gap['ca_distance_angstrom']} Å between their backbones)."))
+    h = a["hydrogens"]
+    if doc["format"] == "pdbqt":
+        notices.append(_notice("T-PDBQT-AS-IS", "info", "This file is already prepared (PDBQT). Ligandry uses it as it is: "
+                               "its hydrogens, charges and atom types are kept."))
+    elif h["present"]:
+        notices.append(_notice("T-HYDROGENS", "info", f"Found in your file ({h['count']:,}). Kept as they are. "
+                               "Your file already has hydrogens, so pH is not used."))
+    else:
+        notices.append(_notice("T-HYDROGENS", "info", f"Hydrogens will be added at pH {ch['ph']:g} with PDB2PQR and PROPKA."))
+    if ch["histidines"] and not h["present"]:
+        notices.append(_notice("T-HIS-OVERRIDE", "info", f"{len(ch['histidines'])} histidine forms chosen by you; applied after "
+                               "hydrogens are added."))
+    if not ch["chains"] and protein:
+        notices.append(_notice("T-CHAINS-NONE", "blocker", "Keep at least one protein chain."))
+    nucleic = [c["id"] for c in a["chains"] if c["kind"] == "nucleic"]
+    if nucleic and protein:
+        notices.append(_notice("T-NUCLEIC", "info", f"DNA or RNA chain{'s' if len(nucleic) > 1 else ''} {', '.join(nucleic)} "
+                               "listed separately, off."))
+    notices.append(_notice("X-REC-RIGID", "info", f"The protein is held still for {RIGID_ENGINES}. Flexible side chains are not "
+                           "available yet.", persistent=True))
+    if doc.get("prepared") and doc["prepared"].get("state") == "done" and doc["prepared"].get("hydrogens_added"):
+        notices.append(_notice("T-NOH-ADDED", "info", "Hydrogens were added."))
+    doc["notices"], doc["decisions"] = notices, decisions
+    blockers = [n for n in notices if n["severity"] == "blocker"]
+    doc["status"] = "blocked" if blockers else "needs_you" if any(not d["answered_by"] for d in decisions) else "ready"
+
+
+def apply_choices(doc: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
+    """Merge a choices patch (validated) into the document; invalidates the prepared receptor when something changed."""
+    a, ch = doc["analysis"], dict(doc["choices"])
+    before = json.dumps(doc["choices"], sort_keys=True)
+    now = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    answered = dict(ch.get("answered_at") or {})
+    if "chains" in patch:
+        chains = list(patch["chains"] or [])
+        known = {c["id"] for c in a["chains"]}
+        bad = [c for c in chains if c not in known]
+        if bad:
+            raise TargetError(422, "T-CHAIN-UNKNOWN", f"No chain {', '.join(bad)} in this file.")
+        if not any(c["id"] in chains and c["kind"] in ("protein", "peptide") for c in a["chains"]):
+            raise TargetError(422, "T-CHAINS-NONE", "Keep at least one protein chain.")
+        ch["chains"] = chains
+    if "model" in patch:
+        model = int(patch["model"])
+        if not (1 <= model <= a["models"]):
+            raise TargetError(422, "T-MODEL", f"This file holds {a['models']} model{'s' if a['models'] != 1 else ''}.")
+        ch["model"] = model
+    if "altloc" in patch:
+        alt = str(patch["altloc"])
+        if alt != "highest_occupancy" and alt not in a["altlocs"]["labels"]:
+            raise TargetError(422, "T-ALTLOC-UNKNOWN", f"No alternate position '{alt}' in this file.")
+        ch["altloc"] = alt
+    if "waters" in patch:
+        if patch["waters"] not in ("remove", "keep"):
+            raise TargetError(422, "T-WATER-CHOICE", "Waters can be 'remove' or 'keep'.")
+        ch["waters"] = patch["waters"]
+    for field, allowed, known_names, prefix in (
+            ("additives", ("keep", "remove"), {g["resname"] for g in a["hetero_groups"] if g.get("additive")}, "additives"),
+            ("hetero", ("keep", "remove"), {g["resname"] for g in a["hetero_groups"] if not g.get("additive")} | {g["resname"] for g in a["ions"]}, "hetero")):
+        for resname, value in (patch.get(field) or {}).items():
+            resname = resname.upper()
+            if resname not in known_names:
+                raise TargetError(422, "T-GROUP-UNKNOWN", f"No group {resname} in this file.")
+            if value not in allowed:
+                raise TargetError(422, "T-GROUP-CHOICE", f"{resname} can be {' or '.join(allowed)}.")
+            ch[field] = {**ch[field], resname: value}
+            answered[f"{prefix}:{resname}"] = now
+    for resname, value in (patch.get("nonstandard") or {}).items():
+        resname = resname.upper()
+        known = {r["resname"]: r for r in a["nonstandard_residues"]}
+        if resname not in known:
+            raise TargetError(422, "T-RESIDUE-UNKNOWN", f"No residue {resname} in this file.")
+        treat = known[resname].get("treat_as")
+        if value == "treat":
+            value = treat
+        if value not in ("remove", treat):
+            raise TargetError(422, "T-RESIDUE-CHOICE", f"{resname} can be treated as {treat} or removed.")
+        ch["nonstandard"] = {**ch["nonstandard"], resname: value}
+        answered[f"nonstandard:{resname}"] = now
+    if "ph" in patch:
+        ph = float(patch["ph"])
+        if not (0.0 <= ph <= 14.0):
+            raise TargetError(422, "T-PH", "pH must be between 0 and 14 (6.0 to 8.0 is recommended).")
+        ch["ph"] = ph
+    for his_id, state in (patch.get("histidines") or {}).items():
+        known_his = {h["id"] for h in a["histidines"]}
+        if his_id not in known_his:
+            raise TargetError(422, "T-HIS-UNKNOWN", f"No histidine {his_id} in this file.")
+        if state is None:
+            ch["histidines"] = {k: v for k, v in ch["histidines"].items() if k != his_id}
+            continue
+        if state not in HIS_STATES:
+            raise TargetError(422, "T-HIS-STATE", f"A histidine can be {', '.join(HIS_STATES)}.")
+        ch["histidines"] = {**ch["histidines"], his_id: state}
+    ch["answered_at"] = answered
+    doc["choices"] = ch
+    if json.dumps(ch, sort_keys=True) != before:
+        if doc.get("prepared") and doc["prepared"].get("state") == "done":
+            doc["prepared"] = {"state": "stale", "text": "The choices changed after the protein was prepared. Prepare it again."}
+        for stale in ("cleaned.pdb",):
+            p = root() / doc["id"] / stale
+            if p.exists():
+                p.unlink()
+    refresh(doc)
+    return doc
+
+
+# ---- cleaning and preparation ---------------------------------------------------------------------------
+def clean_choices(doc: Dict[str, Any]) -> Dict[str, Any]:
+    ch = doc["choices"]
+    hetero = {**{k: v for k, v in ch["hetero"].items() if v}, **{k: v for k, v in ch["additives"].items()}}
+    for g in doc["analysis"]["hetero_groups"]:
+        if g.get("additive"):
+            hetero.setdefault(g["resname"], "remove")
+    return {"model": ch["model"], "chains": ch["chains"], "altloc": ch["altloc"], "waters": ch["waters"], "hetero": hetero,
+            "nonstandard": {k: v for k, v in ch["nonstandard"].items() if v}}
+
+
+def original_path(doc: Dict[str, Any]) -> Path:
+    d = root() / doc["id"]
+    return next(d.glob("original.*"))
+
+
+def cleaned_pdb(doc: Dict[str, Any], prefix: Optional[Path] = None) -> Tuple[Path, Dict[str, Any]]:
+    """The structure after the choices (rebuilt when the choices changed), with the "what we changed" counts."""
+    d = root() / doc["id"]
+    out = d / "cleaned.pdb"
+    changes_file = d / "cleaned.json"
+    if out.is_file() and changes_file.is_file():
+        return out, json.loads(changes_file.read_text())
+    original = original_path(doc)
+    python = _worker_python(prefix)
+    choices = clean_choices(doc)
+    if python and doc["format"] != "pdbqt":
+        cj = d / "choices.json"
+        cj.write_text(json.dumps(choices))
+        proc = subprocess.run([str(python), str(WORKER), "clean", str(original), str(cj), str(out)], capture_output=True,
+                              text=True, timeout=600)
+        if proc.returncode != 0 or not proc.stdout.strip():
+            raise TargetError(500, "E_CLEAN_FAILED", "Cleaning the structure failed.", cause=proc.stderr[-400:])
+        changes = json.loads(proc.stdout.splitlines()[-1])["changes"]
+    else:
+        changes = ra.clean_file(original, choices, out)
+    changes_file.write_text(json.dumps(changes))
+    return out, changes
+
+
+def open_decisions(doc: Dict[str, Any]) -> List[str]:
+    return [d["id"] for d in doc.get("decisions", []) if not d.get("answered_by")]
+
+
+def prepare(doc: Dict[str, Any], prefix: Optional[Path] = None, log: Optional[Any] = None) -> Dict[str, Any]:
+    """Prepare the receptor with the choices applied; the prepared card says exactly what changed."""
+    if open_decisions(doc):
+        raise TargetError(409, "E_DECISIONS_OPEN", f"{len(open_decisions(doc))} decision{'s' if len(open_decisions(doc)) != 1 else ''} "
+                          "to make first.", effect="The protein is not prepared until every non-protein group has a Keep or Remove answer.")
+    blockers = [n for n in doc["notices"] if n["severity"] == "blocker"]
+    if blockers:
+        raise TargetError(409, blockers[0]["id"], blockers[0]["title"])
+    prefix = prefix or get_home()
+    d = root() / doc["id"]
+    outdir = d / "prepared"
+    shutil.rmtree(outdir, ignore_errors=True)
+    t0 = time.time()
+    doc["prepared"] = {"state": "running", "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    save(doc)
+    try:
+        if doc["format"] == "pdbqt":
+            original = original_path(doc)
+            src = outdir / f"{Path(doc['filename']).stem or 'receptor'}.pdbqt"
+            outdir.mkdir(parents=True)
+            src.write_bytes(gzip.decompress(original.read_bytes()) if doc["gzipped"] else original.read_bytes())
+            pdbqt = prepare_receptor(src, outdir, prefix, log=log)
+            changes, hydrogens_added, his_applied = {"as_is": True}, False, {}
+        else:
+            cleaned, changes = cleaned_pdb(doc, prefix)
+            stem = re.sub(r"[^A-Za-z0-9_-]", "_", Path(doc["filename"]).stem) or "receptor"
+            source = outdir / f"{stem}.pdb"
+            outdir.mkdir(parents=True)
+            shutil.copy2(cleaned, source)
+            hydrogens_added = not has_hydrogens(source)
+            his_applied: Dict[str, str] = {}
+            if doc["choices"]["histidines"]:
+                if hydrogens_added:
+                    source = _protonate(source, outdir, prefix, doc["choices"]["ph"], log)
+                his_applied = apply_histidine_states(source, doc["choices"]["histidines"])
+            pdbqt = prepare_receptor(source, outdir, prefix, ph=doc["choices"]["ph"], log=log)
+    except (PrepError, OSError, TargetError) as exc:
+        doc["prepared"] = {"state": "failed", "error": str(exc), "text": f"Preparation failed: {exc}"}
+        refresh(doc)
+        save(doc)
+        return doc
+    data = pdbqt.read_bytes()
+    lines = [l for l in data.decode(errors="ignore").splitlines() if l.startswith(("ATOM", "HETATM"))]
+    types = sorted({l[77:].strip() for l in lines if len(l) > 77} - {""})
+    doc["prepared"] = {
+        "state": "done", "file": pdbqt.name, "sha256": hashlib.sha256(data).hexdigest(), "atoms": len(lines),
+        "atom_types": types, "polar_hydrogens": sum(1 for l in lines if l[77:].strip() == "HD"),
+        "hydrogens_added": hydrogens_added, "ph_used": doc["choices"]["ph"] if hydrogens_added else None,
+        "histidines_applied": his_applied, "changes": changes, "seconds": round(time.time() - t0, 2),
+        "text": what_we_changed(doc, changes, hydrogens_added, hashlib.sha256(data).hexdigest()),
+        "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "evidence": "measured_here",
+    }
+    refresh(doc)
+    save(doc)
+    return doc
+
+
+def what_we_changed(doc: Dict[str, Any], changes: Dict[str, Any], hydrogens_added: bool, sha: str) -> str:
+    """`What we changed: removed 312 waters and 4 additives; kept FAD x2, NDP x2; kept your hydrogens. Prepared protein sha256 c41a...`"""
+    if changes.get("as_is"):
+        return f"What we changed: nothing, the file was already prepared. Prepared protein sha256 {sha[:8]}..."
+    a = doc["analysis"]
+    additive_names = {g["resname"] for g in a["hetero_groups"] if g.get("additive")}
+    removed: List[str] = []
+    if changes.get("removed_waters"):
+        removed.append(_plural(changes["removed_waters"], "water"))
+    n_add = sum(v for k, v in changes.get("removed_groups", {}).items() if k in additive_names)
+    if n_add:
+        removed.append(_plural(n_add, "additive"))
+    other = [f"{k} x{v}" for k, v in changes.get("removed_groups", {}).items() if k not in additive_names]
+    if other:
+        removed.append(", ".join(other))
+    if changes.get("removed_chains"):
+        removed.append("chain" + ("s " if len(changes["removed_chains"]) > 1 else " ") + ", ".join(changes["removed_chains"]))
+    for k, v in changes.get("removed_residues", {}).items():
+        removed.append(f"{k} x{v}")
+    kept = [f"{k} x{v}" for k, v in changes.get("kept_groups", {}).items()]
+    parts = []
+    parts.append("removed " + " and ".join(removed) if removed else "removed nothing")
+    if kept:
+        parts.append("kept " + ", ".join(kept))
+    for k, v in changes.get("converted_residues", {}).items():
+        parts.append(f"treated {k} x{v} as {doc['choices']['nonstandard'].get(k)}")
+    if changes.get("altloc_atoms_resolved"):
+        parts.append(f"chose one position for {_plural(changes['altloc_atoms_resolved'], 'atom')} with alternates")
+    parts.append(f"added hydrogens at pH {doc['choices']['ph']:g}" if hydrogens_added else "kept your hydrogens")
+    if doc["choices"]["histidines"]:
+        parts.append(f"set {_plural(len(doc['choices']['histidines']), 'histidine form')} as you chose")
+    return "What we changed: " + "; ".join(parts) + f". Prepared protein sha256 {sha[:8]}..."
+
+
+def _protonate(pdb: Path, outdir: Path, prefix: Path, ph: float, log: Optional[Any]) -> Path:
+    """PDB2PQR/PROPKA as `prep/receptor.py` runs it, so a histidine override can be applied before Meeko."""
+    out = outdir / f"{pdb.stem}_h.pdb"
+    run_tool([find_tool(prefix, "pdb2pqr"), "--ff", "AMBER", "--ffout", "AMBER", "--with-ph", str(ph),
+              "--titration-state-method", "propka", "--keep-chain", "--drop-water", "--pdb-output", out, pdb,
+              outdir / f"{pdb.stem}_h.pqr"], timeout=900, log=log)
+    return out
+
+
+def apply_histidine_states(pdb: Path, states: Dict[str, str]) -> Dict[str, str]:
+    """Rewrite the ring hydrogens of chosen histidines in place (HID: HD1 only, HIE: HE2 only, HIP: both).
+
+    A missing ring hydrogen is placed 1.01 Å from its nitrogen, in the ring plane, away from the two ring neighbours.
+    The residue is named HIS so Meeko reads the form from the hydrogens, as it does for files that bring their own.
+    """
+    lines = pdb.read_text().splitlines()
+    applied: Dict[str, str] = {}
+    by_res: Dict[str, List[int]] = {}
+    for i, line in enumerate(lines):
+        if line.startswith(("ATOM", "HETATM")) and line[17:20] in ("HIS", "HID", "HIE", "HIP", "HSD", "HSE", "HSP"):
+            by_res.setdefault(f"{line[21].strip()}:{int(line[22:26])}{line[26].strip()}", []).append(i)
+    out = list(lines)
+    for his_id, state in states.items():
+        idx = by_res.get(his_id)
+        if not idx:
+            continue
+        atoms = {lines[i][12:16].strip(): i for i in idx}
+        want = {"HD1": state in ("HID", "HIP"), "HE2": state in ("HIE", "HIP")}
+        for i in idx:
+            out[i] = out[i][:17] + "HIS" + out[i][20:]
+        for hname, keep in want.items():
+            if not keep and hname in atoms:
+                out[atoms[hname]] = None                                   # type: ignore[call-overload]
+            elif keep and hname not in atoms:
+                n_name, nb = ("ND1", ("CG", "CE1")) if hname == "HD1" else ("NE2", ("CD2", "CE1"))
+                if n_name in atoms and all(n in atoms for n in nb):
+                    n_line = lines[atoms[n_name]]
+                    pos = _place_ring_h(n_line, lines[atoms[nb[0]]], lines[atoms[nb[1]]])
+                    new = (f"ATOM  {0:5d}  {hname:<3s} HIS {n_line[21]}{n_line[22:27]}   {pos[0]:8.3f}{pos[1]:8.3f}{pos[2]:8.3f}"
+                           f"  1.00  0.00           H")
+                    out[atoms[n_name]] = out[atoms[n_name]] + "\n" + new
+        applied[his_id] = state
+    text = "\n".join(l for l in out if l is not None) + "\n"
+    pdb.write_text(_renumber(text))
+    return applied
+
+
+def _xyz(line: str) -> Tuple[float, float, float]:
+    return float(line[30:38]), float(line[38:46]), float(line[46:54])
+
+
+def _place_ring_h(n_line: str, a_line: str, b_line: str, length: float = 1.01) -> Tuple[float, float, float]:
+    n, a, b = _xyz(n_line), _xyz(a_line), _xyz(b_line)
+    ua = [(n[i] - a[i]) for i in range(3)]
+    ub = [(n[i] - b[i]) for i in range(3)]
+    for u in (ua, ub):
+        norm = math.sqrt(sum(c * c for c in u)) or 1.0
+        for i in range(3):
+            u[i] /= norm
+    d = [ua[i] + ub[i] for i in range(3)]
+    norm = math.sqrt(sum(c * c for c in d)) or 1.0
+    return tuple(n[i] + length * d[i] / norm for i in range(3))       # type: ignore[return-value]
+
+
+def _renumber(text: str) -> str:
+    out, serial = [], 0
+    for line in text.splitlines():
+        if line.startswith(("ATOM", "HETATM")):
+            serial += 1
+            line = line[:6] + f"{serial % 100000:5d}" + line[11:]
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
+# ---- named boxes and references ------------------------------------------------------------------------------
+def add_box(doc: Dict[str, Any], name: str, center: List[float], size: List[float], spacing: float, source: str,
+            note: Optional[str] = None, evidence: str = "your_history") -> Dict[str, Any]:
+    box = {"id": "box_" + uuid.uuid4().hex[:8], "name": name, "center": center, "size": size, "spacing": spacing,
+           "source": source, "note": note, "evidence": evidence, "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    doc.setdefault("saved_boxes", []).append(box)
+    save(doc)
+    return box
+
+
+def run_configs() -> List[Dict[str, Any]]:
+    """Every stored run with its configuration, from the run store wherever it lives (the data folder, or the prefix
+    for a legacy layout)."""
+    from .runstore import RunStore                                      # local import: the store opens the file
+    seen, out = set(), []
+    for db in (get_data() / "ligandry.db", get_home() / "ligandry.db"):
+        if not db.is_file() or db.resolve() in seen:
+            continue
+        seen.add(db.resolve())
+        out.extend(RunStore(db).list_runs())
+    return out
+
+
+def referenced_by(target_id: str) -> List[Dict[str, str]]:
+    """Runs whose stored configuration names this target (by id, or by a receptor path inside its folder)."""
+    folder = str((root() / target_id).resolve())
+    out = []
+    for run in run_configs():
+        cfg = run.get("config") or {}
+        receptor = str(cfg.get("receptor") or "")
+        if cfg.get("target_id") == target_id or cfg.get("receptor_id") == target_id or receptor.startswith(folder):
+            out.append({"id": run["id"], "name": run.get("name") or run["id"], "status": run.get("status") or ""})
+    return out
+
+
+def delete(target_id: str) -> None:
+    users = referenced_by(target_id)
+    if users:
+        names = ", ".join(u["name"] for u in users)
+        raise TargetError(409, "E_TARGET_IN_USE", f"This target is used by {_plural(len(users), 'screen')}: {names}.",
+                          effect="Delete those screens first, or keep the target.")
+    shutil.rmtree(target_dir(target_id))
+    with _LOCK:
+        _TABLES.pop(target_id, None)

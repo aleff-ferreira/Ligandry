@@ -1,14 +1,28 @@
 id = "boltz2"
 name = "Boltz-2"
+title = "Boltz-2"
 group = "engine"
-description = "Biomolecular co-folding with binding-affinity prediction (affinity_pred_value, binder probability)."
+description = "Biomolecular co-folding with binding-affinity prediction (affinity_pred_value, binder probability). Never run by this project: Not verified."
+why = "Predicts how a molecule and a protein bind together, with an affinity estimate."
+verified = false
 size_mb = 6000
+download_mb = 2500     # [I] torch 555 MB plus about 1.5 GB of NVIDIA wheels plus boltz [N PyPI]; not measured
+disk_mb = 6000         # [I]
+gpu_min_cc = "7.0"     # [I] current PyTorch wheels no longer include Maxwell/Pascal kernels
+vram_min_mb = 8000     # [I]
+relocatable = true
+hosts = ["pypi.org", "files.pythonhosted.org", "huggingface.co"]
+check = ["{env_dir}/bin/python", "-c", "import boltz, torch; print('torch', torch.__version__)"]
 requires = ["core"]
 [platform]
 needs = ["gpu:nvidia"]
-[notes]
-"gpu:nvidia" = "Boltz-2 needs a CUDA GPU for real workloads; install here for orchestration and run it on a GPU backend."
+[caveats]
+"gpu:nvidia" = "Boltz-2 needs a CUDA GPU for real workloads; install here for orchestration and run it on a GPU computer."
+
 [[install]]
 type = "venv"
+title = "Install Boltz-2 and PyTorch (about 2.5 GB)"
+why = "Boltz-2 is a PyTorch model; its weights are fetched from Hugging Face the first time it runs."
 python = "3.12"
 packages = ["boltz[cuda]"]
+est_seconds = [300, 7200]

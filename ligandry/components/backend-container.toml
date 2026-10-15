@@ -1,10 +1,15 @@
 id = "backend-container"
 name = "Container backend"
+title = "Containers (Docker, Apptainer)"
 group = "backend"
-description = "Run each engine inside Docker or Apptainer/Singularity images."
+description = "Run each engine inside Docker or Apptainer/Singularity images. Not selectable in the interface until the backend exists."
+why = "Runs engines inside container images instead of installing them here."
 size_mb = 1
+download_mb = 0
+disk_mb = 1
+apt = { podman = "podman uidmap", docker = "docker.io" }
 requires = ["core"]
 [platform]
 needs = ["hpc-container"]
-[notes]
+[caveats]
 hpc-container = "No Apptainer/Singularity found; Docker also works if present. Install one to use this backend."

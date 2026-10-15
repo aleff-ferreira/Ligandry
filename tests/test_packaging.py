@@ -1,0 +1,364 @@
+"""Packaging (UX_SPEC 3.2, 10.9, SEC-9) and the bootstrap (3.3, 3.4).
+
+The wheel is built from a copy of the checkout (never the shared checkout itself) and must carry the interface and
+the manifests and nothing from `ligandry/_testing`. `install.sh` runs against a local HTTP server that publishes a
+stand-in uv (a shell script whose `venv` and `pip install` put the real wheel on this test's interpreter) and the
+wheel, so the bootstrap's own logic is exercised end to end: fetch, checksum, launcher, link and the hand-over to
+`ligandry setup`, which starts a real detached server.
+"""
+
+import hashlib
+import http.server
+import importlib.util
+import json
+import os
+import platform
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tarfile
+import threading
+import types
+import urllib.request
+import zipfile
+from functools import partial
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+INSTALL_SH = ROOT / "install.sh"
+TRIPLE = f"{platform.machine()}-unknown-linux-gnu"
+WHEEL_NAME = "ligandry-0.1.0-py3-none-any.whl"
+BUILT_PAGE = "<!doctype html><html><head><title>Ligandry</title></head><body>built</body></html>\n"
+STUB_UV = """#!/bin/sh
+# Stand-in for uv in the bootstrap tests. It records every call; `venv` makes a launcher whose python is this test's
+# interpreter with a private site directory on PYTHONPATH; `pip install` unpacks the wheel there and writes the
+# `ligandry` entry point. Nothing is downloaded and no real environment is made.
+printf '%s\\n' "$*" >> "$UV_STUB_LOG"
+last() { for a; do :; done; printf '%s' "$a"; }
+case "$1" in
+  --version) echo "uv 9.9.9 (stub)" ;;
+  venv) DIR="$(last "$@")"; mkdir -p "$DIR/bin" "$DIR/site"
+        printf '#!/bin/sh\\nexport PYTHONPATH="%s/site${PYTHONPATH:+:$PYTHONPATH}"\\nexec "%s" "$@"\\n' "$DIR" "$REAL_PYTHON" > "$DIR/bin/python"
+        chmod 755 "$DIR/bin/python" ;;
+  pip) SPEC="$(last "$@")"; WHEEL="${SPEC#*file://}"
+       PY=""; while [ $# -gt 0 ]; do [ "$1" = "--python" ] && PY="$2"; shift; done
+       DIR="$(dirname "$(dirname "$PY")")"
+       "$REAL_PYTHON" -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$WHEEL" "$DIR/site"
+       printf '#!/bin/sh\\nexec "%s/bin/python" -m ligandry.cli "$@"\\n' "$DIR" > "$DIR/bin/ligandry"
+       chmod 755 "$DIR/bin/ligandry" ;;
+  *) echo "stub uv: unsupported: $*" >&2; exit 1 ;;
+esac
+"""
+
+
+# ---- the wheel -------------------------------------------------------------------------------------------------------------------
+def find_uv():
+    candidates = [shutil.which("uv")]
+    if os.environ.get("LIGANDRY_HOME"):
+        candidates.append(Path(os.environ["LIGANDRY_HOME"]) / "bin" / "uv")
+    candidates.append(Path.home() / ".ligandry" / "bin" / "uv")
+    for cand in candidates:
+        if cand and Path(cand).is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    return None
+
+
+def build_wheel(src: Path, out: Path) -> Path:
+    """With whatever builder this machine has: uv (what the bootstrap uses), `python -m build`, or pip."""
+    uv = find_uv()
+    if uv:
+        cmd = [uv, "build", "--quiet", "--wheel", "--out-dir", str(out), str(src)]
+    elif importlib.util.find_spec("build"):
+        cmd = [sys.executable, "-m", "build", "--wheel", "--outdir", str(out), str(src)]
+    elif importlib.util.find_spec("pip"):
+        cmd = [sys.executable, "-m", "pip", "wheel", "--quiet", "--no-deps", "-w", str(out), str(src)]
+    else:
+        pytest.skip("no wheel builder (uv, build or pip) on this machine")
+    subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=600)
+    return next(out.glob("ligandry-*.whl"))
+
+
+def source_copy(dest: Path, *, built: bool) -> Path:
+    """A copy of the checkout to build from: with a `_testing` module that must not ship, a nested asset that `web/**`
+    must carry, and either the committed placeholder or a built page."""
+    dest.mkdir(parents=True)
+    for name in ("pyproject.toml", "README.md"):
+        shutil.copy(ROOT / name, dest / name)
+    shutil.copytree(ROOT / "ligandry", dest / "ligandry", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    (dest / "ligandry" / "_testing").mkdir()
+    (dest / "ligandry" / "_testing" / "__init__.py").write_text("FAULTS = {}\n")
+    web = dest / "ligandry" / "web"
+    (web / "assets").mkdir(exist_ok=True)
+    (web / "assets" / "app-abc123.js").write_text("console.log(1)\n")
+    if built:
+        (web / "index.html").write_text(BUILT_PAGE)
+    return dest
+
+
+@pytest.fixture(scope="module")
+def wheels(tmp_path_factory):
+    base = tmp_path_factory.mktemp("wheels")
+    return {"placeholder": build_wheel(source_copy(base / "src_placeholder", built=False), base / "out_placeholder"),
+            "built": build_wheel(source_copy(base / "src_built", built=True), base / "out_built")}
+
+
+def test_the_wheel_carries_the_interface_the_manifests_and_no_test_hooks(wheels):
+    with zipfile.ZipFile(wheels["placeholder"]) as whl:
+        names = whl.namelist()
+        meta = whl.read("ligandry-0.1.0.dist-info/METADATA").decode()
+        entry_points = whl.read("ligandry-0.1.0.dist-info/entry_points.txt").decode()
+        index = whl.read("ligandry/web/index.html").decode()
+    assert wheels["placeholder"].name == WHEEL_NAME and "Version: 0.1.0" in meta
+    assert "ligandry/web/assets/app-abc123.js" in names and 'name="ligandry-placeholder"' in index
+    manifests = {n for n in names if n.startswith("ligandry/components/") and n.endswith(".toml")}
+    assert manifests == {f"ligandry/components/{p.name}" for p in (ROOT / "ligandry" / "components").glob("*.toml")}
+    assert not [n for n in names if "_testing" in n]                                       # SEC-9
+    assert "Provides-Extra: server" in meta
+    assert re.search(r'Requires-Dist: uvicorn\[standard\][^\n]*extra == "server"', meta)
+    assert re.search(r'Requires-Dist: fastapi[^\n]*extra == "server"', meta)
+    assert "ligandry = ligandry.cli:main" in entry_points
+    with zipfile.ZipFile(wheels["built"]) as whl:
+        assert whl.read("ligandry/web/index.html").decode() == BUILT_PAGE
+
+
+def test_the_bootstrap_script_is_posix_and_never_sudo():
+    text = INSTALL_SH.read_text()
+    assert text.startswith("#!/bin/sh\n") and "set -eu" in text and "pipefail" not in text
+    subprocess.run(["sh", "-n", str(INSTALL_SH)], check=True)
+    assert not re.search(r"^\s*sudo ", text, re.M)                       # L10: never runs sudo (it only prints it)
+    assert "astral.sh/uv/install.sh" not in text and "| sh" not in text.replace("| sh\n#", "")  # no piped installers
+    assert 'UV_VERSION="${LIGANDRY_UV_VERSION:-' in text and ".sha256" in text
+    for word in (".bashrc", ".profile"):
+        assert word not in text
+
+
+# ---- the bootstrap against a local release server ---------------------------------------------------------------------------------
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    seen: list = []
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        Quiet.seen.append(self.path)
+        super().do_GET()
+
+
+@pytest.fixture
+def release(tmp_path, wheels):
+    """A release layout: the stub uv as `uv-<triple>.tar.gz` plus `.sha256`, and both wheels plus `.sha256`."""
+    root = tmp_path / "release"
+    (root / "uv").mkdir(parents=True)
+    stub = tmp_path / "uv-stub"
+    stub.write_text(STUB_UV)
+    stub.chmod(0o755)
+    tar = root / "uv" / f"uv-{TRIPLE}.tar.gz"
+    with tarfile.open(tar, "w:gz") as tf:
+        tf.add(stub, arcname=f"uv-{TRIPLE}/uv")
+    (root / "uv" / f"uv-{TRIPLE}.tar.gz.sha256").write_text(f"{sha256(tar)}  uv-{TRIPLE}.tar.gz\n")
+    for kind, whl in wheels.items():
+        (root / "wheel" / kind).mkdir(parents=True)
+        shutil.copy(whl, root / "wheel" / kind / WHEEL_NAME)
+        (root / "wheel" / kind / f"{WHEEL_NAME}.sha256").write_text(f"{sha256(whl)}  {WHEEL_NAME}\n")
+    Quiet.seen = []
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=str(root)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield types.SimpleNamespace(url=f"http://127.0.0.1:{server.server_address[1]}", root=root, seen=Quiet.seen)
+    server.shutdown()
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def environment(tmp_path, release, wheel="built", path=None, **extra):
+    env = {"HOME": str(tmp_path / "home"), "PATH": path or os.environ["PATH"], "TERM": "dumb", "NO_COLOR": "1",
+           "LIGANDRY_HOME": str(tmp_path / "prefix"), "LIGANDRY_DATA": str(tmp_path / "data"),
+           "LIGANDRY_UV_BASE_URL": f"{release.url}/uv", "LIGANDRY_WHEEL_URL": f"{release.url}/wheel/{wheel}/{WHEEL_NAME}",
+           "UV_STUB_LOG": str(tmp_path / "uv.log"), "REAL_PYTHON": sys.executable, "NO_PROXY": "127.0.0.1,localhost",
+           "no_proxy": "127.0.0.1,localhost"}
+    env.update(extra)
+    return env
+
+
+def bootstrap(tmp_path, env, *args, timeout=180):
+    """Run a copy of install.sh outside the checkout (so it downloads the wheel instead of building one)."""
+    (tmp_path / "home").mkdir(exist_ok=True)
+    script = tmp_path / "install.sh"
+    shutil.copy(INSTALL_SH, script)
+    return subprocess.run(["sh", str(script), *args], cwd=str(tmp_path), env=env, capture_output=True, text=True,
+                          timeout=timeout)
+
+
+def kill_leftover(tmp_path):
+    registration = tmp_path / "data" / "server.json"
+    if registration.exists():
+        try:
+            os.kill(json.loads(registration.read_text())["pid"], 9)
+        except (OSError, ValueError, KeyError):
+            pass
+
+
+def coreutils_only(tmp_path, *extra_scripts):
+    """A PATH with the tools the bootstrap needs before it looks for a fetcher, and no curl, wget or python3."""
+    binaries = tmp_path / "bin"
+    binaries.mkdir(exist_ok=True)
+    for tool in ("id", "uname", "sed", "head", "tr", "grep", "nproc", "getconf", "df", "cut", "dirname", "wc"):
+        real = shutil.which(tool)
+        if real and not (binaries / tool).exists():
+            (binaries / tool).symlink_to(real)
+    for name, body in extra_scripts:
+        (binaries / name).write_text(body)
+        (binaries / name).chmod(0o755)
+    return str(binaries)
+
+
+@pytest.mark.parametrize("via", ["url", "local_wheel"])
+def test_the_bootstrap_installs_links_and_hands_over_to_setup(tmp_path, release, via):
+    port = free_port()
+    env = environment(tmp_path, release)
+    if via == "local_wheel":
+        env["LIGANDRY_WHEEL"] = str(release.root / "wheel" / "built" / WHEEL_NAME)
+        env["LIGANDRY_WHEEL_URL"] = f"{release.url}/wheel/nowhere/{WHEEL_NAME}"
+    try:
+        proc = bootstrap(tmp_path, env, "--no-browser", "--no-wait", "--port", str(port))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        out = proc.stdout
+        for line in ("[ok] This computer", "[ok] Disk space", "[ok] Internet        127.0.0.1 reachable",
+                     "[ok] Package tool    uv 0.13.1 downloaded and checked", "[ok] Ligandry 0.1.0  ready (Python",
+                     "[ok] Started         Ligandry is running on this computer only", "Finish setup in your browser",
+                     "stop it with: ligandry stop"):
+            assert line in out, (line, out)
+        assert out.count("Ligandry setup  -  everything goes into") == 1 and "\033[" not in out
+        assert re.search(r"http://127\.0\.0\.1:%d/#t=[0-9a-f]{32}" % port, out)
+        home = tmp_path / "home"
+        link = home / ".local" / "bin" / "ligandry"
+        launcher = tmp_path / "prefix" / "envs" / "launcher"
+        assert link.is_symlink() and link.resolve() == (launcher / "bin" / "ligandry").resolve()
+        assert sorted(p.name for p in home.iterdir()) == [".local"]        # no .bashrc, no .profile
+        assert (tmp_path / "prefix" / "bin" / "uv").exists() and (launcher / "site" / "ligandry" / "web" / "index.html").exists()
+        calls = (tmp_path / "uv.log").read_text()
+        assert "venv --quiet --python 3.12" in calls and "ligandry[server] @ file://" in calls
+        assert ("/wheel/built/" in "".join(release.seen)) == (via == "url")
+        health = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5).read())
+        assert health == {"status": "ok", "version": "0.1.0", "web": "built"}
+        stop = subprocess.run([str(link), "stop"], env=env, capture_output=True, text=True, timeout=60)
+        assert stop.returncode == 0 and "no longer running" in stop.stdout, stop.stdout + stop.stderr
+        assert not (tmp_path / "data" / "server.json").exists()
+    finally:
+        kill_leftover(tmp_path)
+
+
+def test_a_placeholder_wheel_is_refused_before_anything_starts(tmp_path, release):
+    proc = bootstrap(tmp_path, environment(tmp_path, release, wheel="placeholder"), "--no-browser", "--no-wait")
+    assert proc.returncode == 1 and "has no web interface" in proc.stdout and "Nothing was started" in proc.stdout
+    assert not (tmp_path / "data" / "server.json").exists() and "(exit 1)" in proc.stdout
+
+
+def test_without_a_fetcher_the_apt_command_is_named(tmp_path, release):
+    proc = bootstrap(tmp_path, environment(tmp_path, release, path=coreutils_only(tmp_path)))
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    assert "[!!] Downloads       neither curl nor wget is installed" in proc.stdout
+    assert "sudo apt-get update && sudo apt-get install -y --no-install-recommends ca-certificates curl" in proc.stdout
+    assert "Why: Ligandry needs one program that can download files." in proc.stdout and "(exit 3)" in proc.stdout
+
+
+def test_an_unsupported_system_is_refused_with_the_reason(tmp_path, release):
+    os_release = tmp_path / "os-release"
+    os_release.write_text('ID=fedora\nVERSION_ID="40"\nPRETTY_NAME="Fedora Linux 40"\n')
+    proc = bootstrap(tmp_path, environment(tmp_path, release, LIGANDRY_OS_RELEASE=str(os_release)))
+    assert proc.returncode == 4 and "[!!] This computer   Fedora Linux 40, " in proc.stdout
+    assert "Ligandry supports Ubuntu 20.04, 22.04 and 24.04 for now" in proc.stdout and "Nothing was installed." in proc.stdout
+    dead = f"http://127.0.0.1:{free_port()}/uv"
+    proc = bootstrap(tmp_path, environment(tmp_path, release, LIGANDRY_OS_RELEASE=str(os_release), LIGANDRY_UV_BASE_URL=dead),
+                     "--allow-unsupported")
+    assert proc.returncode == 5                                           # past the gate; fails later for another reason
+    arch = coreutils_only(tmp_path, ("uname", "#!/bin/sh\necho riscv64\n"))
+    proc = bootstrap(tmp_path, environment(tmp_path, release, path=arch + os.pathsep + os.environ["PATH"]))
+    assert proc.returncode == 4 and "riscv64" in proc.stdout
+    derivative = tmp_path / "mint"
+    derivative.write_text('ID=linuxmint\nID_LIKE="ubuntu debian"\nPRETTY_NAME="Linux Mint 22"\n')
+    proc = bootstrap(tmp_path, environment(tmp_path, release, LIGANDRY_OS_RELEASE=str(derivative), LIGANDRY_UV_BASE_URL=dead))
+    assert "This is based on Ubuntu, so Ligandry will try." in proc.stdout and proc.returncode == 5
+
+
+def test_network_failures_name_the_host_and_the_exit_code(tmp_path, release):
+    closed = free_port()
+    proc = bootstrap(tmp_path, environment(tmp_path, release, LIGANDRY_UV_BASE_URL=f"http://127.0.0.1:{closed}/uv"))
+    assert proc.returncode == 5, proc.stdout + proc.stderr
+    assert "[!!] Internet        could not reach 127.0.0.1 (no answer after 3 tries)" in proc.stdout
+    assert "export HTTPS_PROXY=http://host:port" in proc.stdout and "Nothing was installed." in proc.stdout
+    proc = bootstrap(tmp_path, environment(tmp_path, release, LIGANDRY_UV_BASE_URL=f"{release.url}/nowhere"))
+    assert proc.returncode == 5 and "127.0.0.1 answered, but the file is not there" in proc.stdout
+    assert not (tmp_path / "prefix" / "bin" / "uv").exists()
+
+
+def test_a_checksum_mismatch_deletes_the_file_and_fails(tmp_path, release):
+    (release.root / "uv" / f"uv-{TRIPLE}.tar.gz.sha256").write_text(f"{'0' * 64}  uv-{TRIPLE}.tar.gz\n")
+    proc = bootstrap(tmp_path, environment(tmp_path, release))
+    assert proc.returncode == 1 and "does not match its published checksum" in proc.stdout
+    assert not (tmp_path / "prefix" / "bin" / "uv").exists() and not list((tmp_path / "prefix" / "tmp").glob("*.tar.gz"))
+    assert release.seen.count(f"/uv/uv-{TRIPLE}.tar.gz") == 2             # downloaded again once, then given up
+
+
+def test_root_is_refused_without_the_flag(tmp_path, release):
+    fake_id = coreutils_only(tmp_path, ("id", "#!/bin/sh\necho 0\n"))
+    env = environment(tmp_path, release, path=fake_id + os.pathsep + os.environ["PATH"])
+    proc = bootstrap(tmp_path, env)
+    assert proc.returncode == 2 and "Ligandry was started as the administrator" in proc.stdout
+    assert "--allow-root" in proc.stdout and "Installing as root puts files in /root." in proc.stdout
+    env["LIGANDRY_UV_BASE_URL"] = f"http://127.0.0.1:{free_port()}/uv"
+    assert bootstrap(tmp_path, env, "--allow-root").returncode == 5     # past the gate
+
+
+def test_an_existing_installation_is_only_read_and_opened(tmp_path, release):
+    prefix = tmp_path / "prefix"
+    (prefix / "envs" / "launcher" / "bin").mkdir(parents=True)
+    (prefix / "state.json").write_text(json.dumps({"core": {"name": "Core"}, "gnina": {"name": "GNINA"}}))
+    launcher = prefix / "envs" / "launcher" / "bin" / "ligandry"
+    launcher.write_text(f"#!/bin/sh\necho \"launcher: $*\" > '{tmp_path}/launcher.log'\n")
+    launcher.chmod(0o755)
+    proc = bootstrap(tmp_path, environment(tmp_path, release), "--no-browser", "--port", "8123")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "Found an existing Ligandry in" in proc.stdout and "2 parts" in proc.stdout
+    assert "We will only read it unless you ask for changes." in proc.stdout
+    assert (tmp_path / "launcher.log").read_text().strip() == "launcher: open --no-browser --port 8123"
+    assert release.seen == [] and not (tmp_path / "uv.log").exists()      # nothing fetched, nothing run
+    assert json.loads((prefix / "state.json").read_text())["gnina"] == {"name": "GNINA"}
+
+
+def test_an_existing_installation_without_a_launcher_gets_only_the_launcher(tmp_path, release):
+    prefix = tmp_path / "prefix"
+    prefix.mkdir()
+    state = json.dumps({"core": {"name": "Core"}})
+    (prefix / "state.json").write_text(state)
+    port = free_port()
+    try:
+        proc = bootstrap(tmp_path, environment(tmp_path, release), "--no-browser", "--no-wait", "--port", str(port))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert "Its launcher is missing, so only the launcher is added now" in proc.stdout
+        assert (prefix / "state.json").read_text() == state and (prefix / "envs" / "launcher").is_dir()
+    finally:
+        kill_leftover(tmp_path)
+
+
+def test_not_enough_disk_names_the_numbers_and_the_way_out(tmp_path, release):
+    proc = bootstrap(tmp_path, environment(tmp_path, release, LIGANDRY_MIN_FREE_MB="999999999"))
+    assert proc.returncode == 6 and "[!!] Disk space" in proc.stdout and "are needed in" in proc.stdout
+    assert "LIGANDRY_HOME=/data/ligandry" in proc.stdout and "Nothing was installed." in proc.stdout
+
+
+def test_usage_errors_and_help(tmp_path, release):
+    assert bootstrap(tmp_path, environment(tmp_path, release), "--bogus").returncode == 2
+    helped = bootstrap(tmp_path, environment(tmp_path, release), "--help")
+    assert helped.returncode == 0 and "usage: install.sh" in helped.stdout

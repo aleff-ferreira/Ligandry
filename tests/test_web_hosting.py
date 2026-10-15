@@ -1,0 +1,286 @@
+"""Serving the interface (UX_SPEC 3.2, 10.9) and the launcher (3.3 to 3.5): detached server, link, open, stop."""
+
+import io
+import json
+import os
+import re
+import signal
+import socket
+import stat
+import time
+import urllib.error
+import urllib.request
+from typing import get_args, get_origin
+
+import pytest
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+from pydantic import BaseModel
+from starlette.responses import JSONResponse, Response
+
+from ligandry import __version__, cli
+from ligandry.api import session
+from ligandry.api.app import NO_INTERFACE, WEB_DIR, app, build_app, web_state
+from ligandry.api.session import test_client
+
+BASE = "http://127.0.0.1:8000"
+
+
+def built_site(root):
+    (root / "assets").mkdir(parents=True)
+    (root / "index.html").write_text("<!doctype html><html><head><title>Ligandry</title></head><body>built</body></html>")
+    (root / "assets" / "app-abc123.js").write_text("console.log(1)")
+    return root
+
+
+# ---- 3.2, 10.9: the page ------------------------------------------------------------------------------------------------------------
+def test_the_committed_placeholder_is_marked_and_never_served():
+    assert web_state(WEB_DIR) == "placeholder"                 # the checkout ships the placeholder; the wheel gets a build
+    assert 'name="ligandry-placeholder"' in (WEB_DIR / "index.html").read_text()
+    c = TestClient(app, base_url=BASE)
+    r = c.get("/")
+    assert r.status_code == 503 and NO_INTERFACE in r.text and "<title>Ligandry</title>" in r.text
+    assert c.get("/screens/new/target").status_code == 503
+    assert c.get("/api/health").json() == {"status": "ok", "version": __version__, "web": "placeholder"}
+    assert c.get("/docs").status_code == 200
+
+
+def test_a_built_interface_is_served_with_spa_fallback_and_cache_rules(tmp_path):
+    site = build_app(built_site(tmp_path / "web"))
+    c = test_client(site)
+    home = c.get("/")
+    assert home.status_code == 200 and "<title>Ligandry</title>" in home.text
+    assert home.headers["cache-control"] == "no-cache"
+    deep = c.get("/screens/new/target")
+    assert deep.text == home.text and deep.headers["cache-control"] == "no-cache"    # client-side route survives a reload
+    asset = c.get("/assets/app-abc123.js")
+    assert asset.status_code == 200 and asset.headers["cache-control"] == "public, max-age=31536000, immutable"
+    assert c.get("/api/health").json()["web"] == "built"       # the API is not shadowed by the fallback
+    r = c.get("/api/nope")
+    assert r.status_code == 404 and r.json()["code"] == "E_NOT_FOUND"
+    assert c.get("/docs").status_code == 200
+
+
+def test_a_missing_build_is_reported_not_served(tmp_path):
+    c = TestClient(build_app(tmp_path / "nowhere"), base_url=BASE)
+    assert c.get("/api/health").json()["web"] == "missing" and c.get("/").status_code == 503
+    assert c.get("/api/nope").status_code == 404 and c.get("/api/nope").json()["code"] == "E_NOT_FOUND"
+
+
+def test_the_web_dir_can_be_overridden_for_development(tmp_path, monkeypatch):
+    monkeypatch.setenv("LIGANDRY_WEB_DIR", str(built_site(tmp_path / "site")))
+    c = TestClient(build_app(), base_url=BASE)
+    assert c.get("/api/health").json()["web"] == "built" and c.get("/").status_code == 200
+
+
+# ---- 11.1 rule 1: response models -----------------------------------------------------------------------------------------------
+LEGACY_UNTYPED = {                 # routes that predate the rule; the list only shrinks (owners: B4 libraries, B5 runs/export)
+    "GET /api/engines/{engine_id}/schema",
+    "DELETE /api/libraries/{library_id}", "GET /api/libraries", "GET /api/libraries/{library_id}", "POST /api/libraries",
+    "POST /api/libraries/kmers", "POST /api/libraries/paths",
+    "GET /api/runs", "GET /api/runs/{run_id}", "POST /api/runs", "POST /api/runs/{run_id}/pause",
+    "POST /api/runs/{run_id}/restart", "GET /api/runs/{run_id}/results", "POST /api/runs/{run_id}/resume",
+    "POST /api/runs/{run_id}/stop",
+}
+
+
+def _typed(route: APIRoute) -> bool:
+    model = route.response_model
+    if isinstance(model, type) and issubclass(model, BaseModel):
+        return True
+    if get_origin(model) in (list, dict):
+        args = [a for a in get_args(model) if isinstance(a, type) and issubclass(a, BaseModel)]
+        if args:
+            return True
+    streamed = isinstance(route.response_class, type) and issubclass(route.response_class, Response) \
+        and not issubclass(route.response_class, JSONResponse)
+    return streamed and bool(route.responses or route.response_class.media_type)
+
+
+def test_every_new_api_route_has_a_response_model():
+    for route in app.routes:
+        if not isinstance(route, APIRoute) or not route.path.startswith("/api/"):
+            continue
+        key = f"{'/'.join(sorted(route.methods))} {route.path}"
+        if _typed(route):
+            continue
+        assert key in LEGACY_UNTYPED, f"{key} has no Pydantic response model (UX_SPEC 11.1 rule 1)"
+
+
+# ---- 3.3 to 3.5: the launcher ------------------------------------------------------------------------------------------------------
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def http(url, method="GET", headers=None, data=None):
+    request = urllib.request.Request(url, method=method, headers=headers or {}, data=data)
+    with urllib.request.urlopen(request, timeout=5) as r:
+        return r.status, dict(r.headers), r.read()
+
+
+def link_in(text, port):
+    found = re.search(r"http://127\.0\.0\.1:%d/#t=([0-9a-f]{32})" % port, text)
+    assert found, text
+    return found.group(0), found.group(1)
+
+
+def sign_in(port, token):
+    status, headers, _ = http(f"http://127.0.0.1:{port}/api/session", "POST", {"Content-Type": "application/json"},
+                              json.dumps({"token": token}).encode())
+    assert status == 200 and headers["Set-Cookie"].startswith("ligandry_sid=")
+    return headers["Set-Cookie"].split(";")[0]
+
+
+@pytest.fixture
+def launcher(tmp_path, monkeypatch):
+    """A built page, a private data folder and prefix, plain output; whatever server a test leaves behind is killed."""
+    built_site(tmp_path / "web")
+    monkeypatch.setenv("LIGANDRY_WEB_DIR", str(tmp_path / "web"))
+    monkeypatch.setenv("LIGANDRY_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("LIGANDRY_HOME", str(tmp_path / "prefix"))
+    monkeypatch.setenv("NO_COLOR", "1")
+    for name in ("LIGANDRY_BOOTSTRAP", "SSH_CONNECTION", "SSH_TTY"):
+        monkeypatch.delenv(name, raising=False)
+    yield tmp_path
+    info = cli._read_registration()
+    if info:
+        try:
+            os.kill(int(info["pid"]), signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def test_setup_starts_a_detached_server_prints_the_link_and_stop_ends_it(launcher, capsys):
+    port = free_port()
+    assert cli.main(["setup", "--no-browser", "--no-wait", "--port", str(port)]) == 0
+    out = capsys.readouterr().out
+    assert "Ligandry setup  -  everything goes into" in out and "no sudo needed" in out
+    assert "[ok] Ligandry 0.1.0  ready (Python" in out
+    assert "[ok] Started         Ligandry is running on this computer only" in out
+    assert "stop it with: ligandry stop" in out and "Press Enter" not in out and "\033[" not in out
+    url, token = link_in(out, port)
+    registration = launcher / "data" / "server.json"
+    info = json.loads(registration.read_text())
+    assert stat.S_IMODE(registration.stat().st_mode) == 0o600 and info["port"] == port
+    assert os.getsid(info["pid"]) == info["pid"]               # its own session: closing the terminal never stops it
+    assert json.loads(http(f"http://127.0.0.1:{port}/api/health")[2])["web"] == "built"
+    cookie = sign_in(port, token)
+    with pytest.raises(urllib.error.HTTPError) as refused:      # the link works once
+        sign_in(port, token)
+    assert refused.value.code == 401
+    body = json.loads(http(f"http://127.0.0.1:{port}/api/system", headers={"Cookie": cookie})[2])
+    assert body["capabilities"]["session_token"] is True
+    assert cli.main(["open", "--no-browser", "--no-wait"]) == 0  # reuses the running server with a fresh link
+    out = capsys.readouterr().out
+    assert "already running" in out and json.loads(registration.read_text())["pid"] == info["pid"]
+    assert link_in(out, port)[1] != token
+    assert cli.main(["stop"]) == 0 and "Ligandry is no longer running" in capsys.readouterr().out
+    assert not registration.exists() and not cli._pid_alive(info["pid"])
+    assert cli.main(["stop"]) == 0 and "Ligandry is not running." in capsys.readouterr().out
+
+
+def test_quit_and_sign_out_stops_the_server(launcher, capsys):
+    port = free_port()
+    assert cli.main(["setup", "--no-browser", "--no-wait", "--port", str(port)]) == 0
+    _, token = link_in(capsys.readouterr().out, port)
+    pid = cli._read_registration()["pid"]
+    cookie = sign_in(port, token)
+    status, _, body = http(f"http://127.0.0.1:{port}/api/session", "DELETE", {"Cookie": cookie})
+    assert status == 200 and json.loads(body)["stopping"] is True
+    for _ in range(100):
+        if not cli._pid_alive(pid):
+            break
+        time.sleep(0.1)
+    assert not cli._pid_alive(pid) and cli._read_registration() is None
+    assert cli.main(["open", "--no-browser", "--no-wait", "--port", str(port)]) == 0    # open starts it again
+    assert "[ok] Started" in capsys.readouterr().out
+    assert cli.main(["stop"]) == 0
+
+
+def test_a_busy_port_moves_to_the_next_free_one(launcher, capsys):
+    with socket.socket() as blocker:
+        blocker.bind(("127.0.0.1", 0))
+        blocker.listen(1)
+        busy = blocker.getsockname()[1]
+        assert cli.main(["setup", "--no-browser", "--no-wait", "--port", str(busy)]) == 0
+    out = capsys.readouterr().out
+    port = cli._read_registration()["port"]
+    assert port != busy and f"(port {port}; {busy} was busy)" in out and link_in(out, port)
+    assert cli.main(["stop"]) == 0
+
+
+def test_setup_refuses_the_placeholder_and_the_missing_page(launcher, monkeypatch, capsys):
+    monkeypatch.setenv("LIGANDRY_WEB_DIR", str(WEB_DIR))
+    assert cli.main(["setup", "--no-browser", "--no-wait"]) == 1
+    assert NO_INTERFACE in capsys.readouterr().out and cli._read_registration() is None
+    monkeypatch.setenv("LIGANDRY_WEB_DIR", str(launcher / "nowhere"))
+    assert cli.main(["open", "--no-browser", "--no-wait"]) == 1
+
+
+def test_headless_and_ssh_print_what_to_do(launcher, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_is_wsl", lambda: False)
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setenv("SSH_CONNECTION", "10.0.0.2 5000 10.0.0.1 22")
+    port = free_port()
+    assert cli.main(["setup", "--no-wait", "--port", str(port)]) == 0     # no --no-browser: headless must not try
+    out = capsys.readouterr().out
+    assert "on any computer with a browser:   http://127.0.0.1:%d/#t=" % port in out
+    assert f"ssh -L {port}:127.0.0.1:{port} " in out
+    assert cli.main(["stop"]) == 0
+
+
+def test_browser_launch_order_on_wsl_and_headless(monkeypatch):
+    calls = []
+
+    class Launched:
+        def __init__(self, cmd, **kw):
+            calls.append(cmd[0])
+            self.cmd = cmd
+
+        def wait(self, timeout=None):
+            return {"wslview": 127, "explorer.exe": 1}.get(self.cmd[0], 0)
+
+    monkeypatch.setattr(cli, "_is_wsl", lambda: True)
+    monkeypatch.setattr(cli.subprocess, "Popen", Launched)
+    assert cli._open_browser("http://127.0.0.1:8000/#t=x") is True and calls == ["wslview", "explorer.exe"]
+
+    class Missing:
+        def __init__(self, cmd, **kw):
+            raise FileNotFoundError(cmd[0])
+
+    monkeypatch.setattr(cli.subprocess, "Popen", Missing)
+    assert cli._open_browser("http://127.0.0.1:8000/#t=x") is False
+    monkeypatch.setattr(cli, "_is_wsl", lambda: False)
+    monkeypatch.setenv("DISPLAY", ":0")
+    assert cli._open_browser("http://127.0.0.1:8000/#t=x") is False       # xdg-open missing
+    monkeypatch.delenv("DISPLAY")
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setattr(cli.subprocess, "Popen", Launched)
+    assert cli._open_browser("http://127.0.0.1:8000/#t=x") is False and calls == ["wslview", "explorer.exe"]  # headless
+
+
+def test_enter_mints_a_fresh_link_each_time(launcher, capsys):
+    port = free_port()
+    assert cli.main(["setup", "--no-browser", "--no-wait", "--port", str(port)]) == 0
+    capsys.readouterr()
+    opened = []
+    cli._wait_for_enter(io.StringIO("\n\n"), cli._read_registration(), opener=lambda url: opened.append(url) or True)
+    out = capsys.readouterr().out
+    assert len(opened) == 2 and len({u.split("#t=")[1] for u in opened}) == 2 and out.count("New link:") == 2
+    assert cli.main(["stop"]) == 0
+
+
+def test_serve_takes_the_launcher_handshake_and_warns_about_the_placeholder(monkeypatch, capsys):
+    import uvicorn
+
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **kw: None)
+    monkeypatch.setenv("LIGANDRY_WEB_DIR", str(WEB_DIR))
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"token": "a" * 32, "control": "k" * 32}) + "\n"))
+    session.reset()
+    assert cli.main(["serve", "--launcher"]) == 0
+    assert NO_INTERFACE in capsys.readouterr().err
+    assert session.redeem("a" * 32, loopback=False) is not None and session.check_control("k" * 32)
+    session.reset()

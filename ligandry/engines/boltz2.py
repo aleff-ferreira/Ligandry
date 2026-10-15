@@ -5,18 +5,32 @@ Affinity outputs (per the Boltz docs):
   * affinity_pred_value          log10(IC50 in uM); lower = stronger; meant for ranking *active*
                                  molecules (hit-to-lead), not for separating actives from inactives.
 Screening defaults to the binder probability as the primary score; choose with `primary_score`.
+
+Never run on a Ligandry host: the card tags every claim unverified and shows no time (UX_SPEC 0.3).
+
+The protein alignment (MSA) depends on the protein only, yet one output folder per ligand made Boltz ask the ColabFold
+server again for every molecule (engine-params 5, item 9). `msa_cache` (a managed parameter, a directory) fixes
+that: the alignment for a sequence is looked up by its hash before a run and harvested from the output folder
+afterwards, so the server is contacted once per protein. The harvest reads `boltz_results_*/msa/*` as the upstream
+layout describes it; it could not be run here (no install), so it is written defensively and marked P1 to verify.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ..seq import sequence_from_pdb
+from .annotations import annotate
 from .base import Engine, EngineStatus, JobSpec, Result, register
+from .evidence import ENGINE_DOCS, UNVERIFIED
 
 MAX_AFFINITY_LIGAND_ATOMS = 128          # hard limit in Boltz-2; training limit is 56
+AFFINITY_TRAINED_ATOMS = 56
+MSA_SUFFIXES = (".a3m", ".csv")
 
 
 def _q(value: str) -> str:
@@ -24,19 +38,62 @@ def _q(value: str) -> str:
     return json.dumps(value)
 
 
+def sequence_key(sequence: str) -> str:
+    return hashlib.sha256(sequence.encode()).hexdigest()[:24]
+
+
+def cached_alignment(cache: Optional[Path], sequence: str) -> Optional[Path]:
+    """The alignment file already fetched for this protein sequence, if the cache holds one."""
+    if cache is None:
+        return None
+    for suffix in MSA_SUFFIXES:
+        candidate = Path(cache) / f"{sequence_key(sequence)}{suffix}"
+        if candidate.is_file() and candidate.stat().st_size > 0:
+            return candidate
+    return None
+
+
+def harvest_alignment(workdir: Path, cache: Path, sequence: str) -> Optional[Path]:
+    """Copy the alignment Boltz fetched into the cache (first `boltz_results_*/msa/*.a3m|.csv`); None if absent."""
+    for pattern in ("boltz_results_*/msa/*.a3m", "boltz_results_*/msa/*.csv"):
+        for found in sorted(Path(workdir).glob(pattern)):
+            if found.stat().st_size > 0:
+                Path(cache).mkdir(parents=True, exist_ok=True)
+                target = Path(cache) / f"{sequence_key(sequence)}{found.suffix}"
+                shutil.copy2(found, target)
+                return target
+    return None
+
+
 class Boltz2(Engine):
     id = "boltz2"
     name = "Boltz-2"
+    short = "b2"
     component = "boltz2"
     capabilities = frozenset({"co_folds", "returns_pose", "predicts_affinity", "needs_smiles", "constraints"})
+    uses_cuda = True
+    HONOURS = {"free_bonds": "not_applicable", "opened_ring": "not_applicable", "frozen_bonds": "not_applicable",
+               "rigid_body": "not_applicable", "protein": "not_applicable"}
 
     def detect(self, prefix: Path) -> EngineStatus:
         exe = prefix / "envs" / self.component / "bin" / "boltz"
         return EngineStatus(exe.exists(), executable=exe if exe.exists() else None,
                             message="" if exe.exists() else "component not installed")
 
+    def scores(self) -> List[Dict[str, Any]]:
+        return [{"id": "binder_probability", "unit": "0 to 1", "direction": "higher_better", "primary": True},
+                {"id": "affinity_value", "unit": "log10 µM", "direction": "lower_better", "primary": False},
+                {"id": "confidence_score", "unit": "0 to 1", "direction": "higher_better", "primary": False}]
+
+    def constraints(self) -> List[Dict[str, Any]]:
+        return [{"id": "affinity_ligand_atoms", "max": MAX_AFFINITY_LIGAND_ATOMS, "trained_up_to": AFFINITY_TRAINED_ATOMS,
+                 "unit": "atoms", "source": "engine_docs", "evidence": ENGINE_DOCS,
+                 "basis": "Boltz docs: at most 128 atoms; not trained far above 56 (engine-params 3.4)"},
+                {"id": "chains", "max": 1, "source": "adapter", "evidence": UNVERIFIED,
+                 "basis": "the adapter folds one chain of the receptor (engine-params 3.4.3 B2-CHAINS)"}]
+
     def schema(self) -> Dict[str, Any]:
-        return {"type": "object", "properties": {
+        return annotate(self.id, {"type": "object", "properties": {
             "protein_chain": {"type": "string", "title": "Receptor chain (blank = first chain)"},
             "protein_sequence": {"type": "string", "title": "Override sequence (else read from receptor PDB)"},
             "predict_affinity": {"type": "boolean", "default": True},
@@ -44,6 +101,7 @@ class Boltz2(Engine):
                               "default": "binder_probability"},
             "msa": {"type": "string", "default": "server",
                     "title": "MSA: 'server' (ColabFold), 'empty', or path to an .a3m/.csv"},
+            "msa_cache": {"type": "string", "title": "Directory holding alignments already fetched, one per protein"},
             "pocket_residues": {"type": "array", "items": {"type": "integer"},
                                 "title": "Pocket constraint: receptor residue indices (1-based)"},
             "pocket_max_distance": {"type": "number", "default": 6, "minimum": 4, "maximum": 20},
@@ -61,18 +119,34 @@ class Boltz2(Engine):
                            "title": "Disable custom CUDA kernels (needed on some new GPU architectures)"},
             "output_format": {"type": "string", "enum": ["pdb", "mmcif"], "default": "pdb"},
             "seed": {"type": "integer"},
-        }}
+        }})
 
     # ---- input ---------------------------------------------------------------------------------
     def _input_path(self, job: JobSpec) -> Path:
         return job.workdir / f"{job.ligand.name}.yaml"
 
+    def _sequence(self, job: JobSpec) -> str:
+        p = job.params
+        return p.get("protein_sequence") or sequence_from_pdb(job.receptor, p.get("protein_chain"))
+
+    def _cache_dir(self, job: JobSpec) -> Optional[Path]:
+        cache = job.params.get("msa_cache")
+        return Path(cache) if cache else None
+
+    def effective_msa(self, job: JobSpec) -> str:
+        """`server`, `empty` or a file path: the server choice becomes the cached file once one exists."""
+        msa = job.params.get("msa", "server")
+        if msa == "server":
+            cached = cached_alignment(self._cache_dir(job), self._sequence(job))
+            return str(cached) if cached else "server"
+        return msa
+
     def render_yaml(self, job: JobSpec) -> str:
         p = job.params
         if not job.ligand.smiles:
             raise ValueError("boltz2 requires the ligand SMILES")
-        seq = p.get("protein_sequence") or sequence_from_pdb(job.receptor, p.get("protein_chain"))
-        msa = p.get("msa", "server")
+        seq = self._sequence(job)
+        msa = self.effective_msa(job)
         lines = ["version: 1", "sequences:", "  - protein:", "      id: A", f"      sequence: {_q(seq)}"]
         if msa == "empty":
             lines.append("      msa: empty")
@@ -100,7 +174,7 @@ class Boltz2(Engine):
                "--recycling_steps", str(p.get("recycling_steps", 3)),
                "--sampling_steps", str(p.get("sampling_steps", 200)),
                "--output_format", p.get("output_format", "pdb"), "--override"]
-        if p.get("msa", "server") == "server":
+        if self.effective_msa(job) == "server":
             cmd.append("--use_msa_server")
         if p.get("predict_affinity", True):
             cmd += ["--diffusion_samples_affinity", str(p.get("diffusion_samples_affinity", 5)),
@@ -123,6 +197,12 @@ class Boltz2(Engine):
 
     def parse(self, job: JobSpec, stdout: str) -> Result:
         name = job.ligand.name
+        cache = self._cache_dir(job)
+        if cache is not None and job.params.get("msa", "server") == "server":
+            try:
+                harvest_alignment(job.workdir, cache, self._sequence(job))     # once per protein, for the next ligand
+            except (OSError, ValueError):
+                pass                                                          # a missed harvest only costs a re-fetch
         aff = self._first_json(job.workdir, "affinity_*.json")
         conf = self._first_json(job.workdir, "confidence_*_model_0.json")
         pose = next(iter(sorted(job.workdir.rglob("*_model_0.pdb")) +

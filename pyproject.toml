@@ -13,7 +13,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Installed by the 'core' component; kept separate so the installer itself stays dependency-free.
+# The launcher environment is installed with the 'server' extra (install.sh); the bare package stays dependency-free
+# so `ligandry install` and `ligandry doctor` work before anything else exists.
 server = ["fastapi>=0.110", "uvicorn[standard]>=0.29", "pydantic>=2", "python-multipart", "pandas", "numpy"]
 dev = ["pytest>=8", "httpx"]
 
@@ -22,9 +23,12 @@ ligandry = "ligandry.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["ligandry*"]
+# Fault injection and the host simulator never ship (UX_SPEC SEC-9); tests/test_packaging.py asserts their absence.
+exclude = ["ligandry._testing", "ligandry._testing.*"]
 
 [tool.setuptools.package-data]
-ligandry = ["components/*.toml"]
+# The built web interface (apps/web writes it to ligandry/web) and the component manifests travel in the wheel.
+ligandry = ["components/*.toml", "web/**", "web/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

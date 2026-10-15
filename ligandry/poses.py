@@ -1,0 +1,351 @@
+"""Poses of a result: listing them with their scores, extracting one, converting it, and the receptor they sit in.
+
+AutoDock-GPU poses come from the DLG (one `DOCKED:` block per run, Meeko's `REMARK SMILES` lines kept, so bond
+orders can be rebuilt); GNINA poses are the records of its SDF.gz; Vina-GPU poses are the `MODEL` blocks of its
+output PDBQT; Boltz-2 writes one PDB per prediction; DynamicBind poses are not collected by the adapter, which the
+API says plainly (UX_SPEC 6.5). SDF conversion of a PDBQT pose runs `pose_worker.py` in the `rdkit-meeko`
+environment once per molecule and caches the file next to the engine output.
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import math
+import re
+import subprocess
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from .dlg import DlgResult, extract_pose, parse_dlg
+from .prep.tools import PrepError, find_tool
+from .results import parse_atoms
+
+WORKER = Path(__file__).parent / "pose_worker.py"
+_SDF_TAG = re.compile(r">\s*<([^>]+)>[^\n]*\n([^\n]*)")
+_MODEL = re.compile(r"^MODEL\s+(\d+)", re.M)
+POSE_FORMATS = ("sdf", "pdbqt", "pdb")
+
+
+class PoseError(Exception):
+    def __init__(self, code: str, title: str, cause: Optional[str] = None, status: int = 404):
+        super().__init__(title)
+        self.code, self.title, self.cause, self.status = code, title, cause, status
+
+
+def _read_text(path: Path) -> str:
+    if path.suffix == ".gz":
+        with gzip.open(path, "rt", errors="ignore") as fh:
+            return fh.read()
+    return path.read_text(errors="ignore")
+
+
+def heavy_rmsd(a: Sequence[Dict[str, Any]], b: Sequence[Dict[str, Any]]) -> Optional[float]:
+    """RMSD over heavy atoms in file order (no symmetry correction), None when the atom lists differ."""
+    ha = [x for x in a if x["element"] != "H"]
+    hb = [x for x in b if x["element"] != "H"]
+    if not ha or len(ha) != len(hb):
+        return None
+    return round(math.sqrt(sum((p["x"] - q["x"]) ** 2 + (p["y"] - q["y"]) ** 2 + (p["z"] - q["z"]) ** 2
+                               for p, q in zip(ha, hb)) / len(ha)), 3)
+
+
+# ---- AutoDock-GPU --------------------------------------------------------------------------------
+def _dlg_path(result: Dict[str, Any]) -> Optional[Path]:
+    pose_path = result.get("pose_path")
+    if not pose_path:
+        return None
+    path = Path(pose_path)
+    if path.suffix == ".dlg":
+        return path if path.is_file() else None
+    dlg = path.with_name(path.name.replace("-best.pdbqt", ".dlg"))
+    return dlg if dlg.is_file() else None
+
+
+def adg_poses(result: Dict[str, Any]) -> Dict[str, Any]:
+    dlg = _dlg_path(result)
+    if dlg is None:
+        return {"available": False, "reason": "the DLG of this molecule is not on disk any more", "poses": []}
+    parsed = parse_dlg(dlg)
+    if parsed is None:
+        return {"available": False, "reason": "the DLG holds no docking result", "poses": []}
+    rmsd_rows = {r.run: r for r in parsed.rmsd_table}
+    cluster_of = {c.run: c for c in parsed.clusters}
+    best_atoms = parse_atoms(extract_pose(dlg, parsed.best_run) or "")
+    poses = []
+    for run in sorted(parsed.energies):
+        cluster = next((c for c in parsed.clusters if any(r.run == run and r.rank == c.rank for r in parsed.rmsd_table)), None)
+        row = rmsd_rows.get(run)
+        atoms = parse_atoms(extract_pose(dlg, run) or "")
+        poses.append({"n": run, "run": run, "energy_kcal_mol": parsed.energies[run], "is_best": run == parsed.best_run,
+                      "cluster": (row.rank if row else (cluster_of[run].rank if run in cluster_of else None)),
+                      "rank_in_cluster": row.sub_rank if row else None,
+                      "cluster_rmsd_angstrom": row.cluster_rmsd if row else None,
+                      "reference_rmsd_angstrom": row.reference_rmsd if row else None,
+                      "rmsd_to_best_angstrom": heavy_rmsd(atoms, best_atoms) if run != parsed.best_run else 0.0,
+                      "breakdown": parsed.breakdowns.get(run, {}), "cluster_size": cluster.size if cluster else None})
+    clusters = [{"rank": c.rank, "lowest_energy_kcal_mol": c.lowest_energy, "run": c.run, "mean_energy_kcal_mol": c.mean_energy,
+                 "size": c.size} for c in parsed.clusters]
+    return {"available": True, "engine": "autodock-gpu", "n_runs": parsed.n_runs, "best": parsed.best_run, "clusters": clusters,
+            "poses": poses, "rmsd_note": "RMSD to the best pose: heavy atoms in file order, no symmetry correction; "
+                                         "cluster and reference RMSD as the engine printed them"}
+
+
+def adg_pose_pdbqt(result: Dict[str, Any], n: int) -> Optional[str]:
+    dlg = _dlg_path(result)
+    return extract_pose(dlg, n) if dlg else None
+
+
+def adg_pose_properties(parsed: DlgResult) -> Dict[str, Dict[str, Any]]:
+    """SDF properties per pose index (file order) for the converted file."""
+    props = {}
+    for index, run in enumerate(parsed.model_order, 1):
+        props[str(index)] = {"run": run, "estimated_free_energy_kcal_mol": parsed.energies.get(run),
+                             **{f"term_{k}_kcal_mol": v for k, v in parsed.breakdowns.get(run, {}).items()},
+                             "free_bonds_engine": parsed.rotatable_bonds, "seed": ",".join(str(s) for s in parsed.seeds),
+                             "engine": f"AutoDock-GPU {parsed.version or ''}".strip()}
+    return props
+
+
+# ---- GNINA / Vina-GPU / Boltz-2 ------------------------------------------------------------------
+def sdf_records(text: str) -> List[Tuple[str, Dict[str, str]]]:
+    out = []
+    for record in text.split("$$$$"):
+        if not record.strip():
+            continue
+        tags = {k.strip(): v.strip() for k, v in _SDF_TAG.findall(record)}
+        out.append((record.strip("\n") + "\n$$$$\n", tags))
+    return out
+
+
+def gnina_poses(result: Dict[str, Any]) -> Dict[str, Any]:
+    pose_path = result.get("pose_path")
+    path = Path(pose_path) if pose_path else None
+    if path is None or not path.is_file():
+        return {"available": False, "reason": "GNINA's output file for this molecule is not on disk any more", "poses": []}
+    records = sdf_records(_read_text(path))
+    scored = [(rec, tags) for rec, tags in records if "minimizedAffinity" in tags]
+    if not scored:
+        return {"available": False, "reason": "no scored poses in GNINA's output", "poses": []}
+    vina = [float(t["minimizedAffinity"]) for _, t in scored]
+    best_vina = vina.index(min(vina)) + 1
+    atoms_best = _sdf_atoms(scored[best_vina - 1][0])
+    poses = []
+    for i, (rec, tags) in enumerate(scored, 1):
+        poses.append({"n": i, "minimized_affinity_kcal_mol": float(tags["minimizedAffinity"]),
+                      "cnn_score": _float(tags.get("CNNscore")), "cnn_affinity": _float(tags.get("CNNaffinity")),
+                      "cnn_vs": _float(tags.get("CNN_VS")), "cnn_variance": _float(tags.get("CNNaffinity_variance")),
+                      "is_best_vina": i == best_vina, "is_gnina_favourite": i == 1,
+                      "rmsd_to_best_angstrom": heavy_rmsd(_sdf_atoms(rec), atoms_best) if i != best_vina else 0.0})
+    return {"available": True, "engine": "gnina", "n_poses": len(poses), "best": best_vina, "poses": poses,
+            "pose_choice": {"shown": "best_vina", "pose": best_vina, "gnina_favourite": 1, "id": "GN-RANK",
+                            "text": f"These numbers are for pose {best_vina} of {len(poses)}, the pose with the best Vina score. "
+                                    f"GNINA's own favourite is pose 1."},
+            "rmsd_note": "RMSD to the best-Vina pose: heavy atoms in file order, no symmetry correction"}
+
+
+def _float(v: Optional[str]) -> Optional[float]:
+    try:
+        return float(v) if v is not None else None
+    except ValueError:
+        return None
+
+
+def _sdf_atoms(record: str) -> List[Dict[str, Any]]:
+    lines = record.splitlines()
+    try:
+        n = int(lines[3][:3])
+    except (IndexError, ValueError):
+        return []
+    atoms = []
+    for line in lines[4:4 + n]:
+        try:
+            atoms.append({"x": float(line[0:10]), "y": float(line[10:20]), "z": float(line[20:30]),
+                          "element": line[31:34].strip(), "name": line[31:34].strip()})
+        except ValueError:
+            return []
+    return atoms
+
+
+def gnina_pose_sdf(result: Dict[str, Any], n: int) -> Optional[str]:
+    path = Path(result["pose_path"])
+    if not path.is_file():
+        return None
+    scored = [rec for rec, tags in sdf_records(_read_text(path)) if "minimizedAffinity" in tags]
+    return scored[n - 1] if 1 <= n <= len(scored) else None
+
+
+def pdbqt_models(text: str) -> List[str]:
+    """`MODEL ... ENDMDL` blocks of a multi-model PDBQT (Vina-style output); the whole text when it has none."""
+    if not _MODEL.search(text):
+        return [text]
+    blocks, current = [], []
+    for line in text.splitlines():
+        if line.startswith("MODEL"):
+            current = [line]
+        elif line.startswith("ENDMDL"):
+            current.append(line)
+            blocks.append("\n".join(current) + "\n")
+            current = []
+        elif current:
+            current.append(line)
+    return blocks
+
+
+def vina_poses(result: Dict[str, Any]) -> Dict[str, Any]:
+    path = Path(result["pose_path"]) if result.get("pose_path") else None
+    if path is None or not path.is_file():
+        return {"available": False, "reason": "the output file is not on disk any more", "poses": []}
+    blocks = pdbqt_models(path.read_text(errors="ignore"))
+    poses = []
+    for i, block in enumerate(blocks, 1):
+        m = re.search(r"REMARK VINA RESULT:\s+(-?\d+\.\d+)", block)
+        poses.append({"n": i, "vina_kcal_mol": float(m.group(1)) if m else None, "is_best": i == 1})
+    return {"available": True, "engine": result["engine"], "n_poses": len(poses), "best": 1, "poses": poses}
+
+
+# ---- generic -------------------------------------------------------------------------------------
+def list_poses(result: Dict[str, Any]) -> Dict[str, Any]:
+    engine = result["engine"]
+    if result["status"] != "done":
+        return {"available": False, "reason": f"this molecule has no result from {engine}: {result.get('error') or result['status']}", "poses": []}
+    if engine == "autodock-gpu":
+        return adg_poses(result)
+    if engine == "gnina":
+        return gnina_poses(result)
+    if engine == "vina-gpu":
+        return vina_poses(result)
+    if engine == "boltz2":
+        ok = bool(result.get("pose_path")) and Path(result["pose_path"]).is_file()
+        return {"available": ok, "engine": engine, "n_poses": 1 if ok else 0, "best": 1 if ok else None,
+                "poses": [{"n": 1, "is_best": True, "frame": "prediction frame: not superposed on the receptor"}] if ok else [],
+                "reason": None if ok else "the predicted structure is not on disk any more"}
+    if engine == "dynamicbind":
+        return {"available": False, "reason": "This engine's poses are not saved yet.", "code": "DB-POSES-LOST", "poses": []}
+    return {"available": False, "reason": f"{engine} does not provide poses", "poses": []}
+
+
+def pose_text(result: Dict[str, Any], n: int, fmt: str, prefix: Optional[Path] = None) -> Tuple[str, str]:
+    """(text, media type) of pose `n` of a result in `fmt` (sdf, pdbqt, pdb). Raises PoseError when it cannot."""
+    if fmt not in POSE_FORMATS:
+        raise PoseError("E_POSE_FORMAT", f"Poses are served as {', '.join(POSE_FORMATS)}, not '{fmt}'.",
+                        cause="mmCIF output is not available in this version.", status=422)
+    listing = list_poses(result)
+    if not listing["available"]:
+        raise PoseError("E_POSE_UNAVAILABLE", "This pose is not available.", cause=listing.get("reason"))
+    if not any(p["n"] == n for p in listing["poses"]):
+        raise PoseError("E_POSE_NOT_FOUND", "That pose does not exist.", cause=f"{result['ligand']} has no pose {n}.")
+    engine = result["engine"]
+    if engine == "gnina":
+        sdf = gnina_pose_sdf(result, n)
+        if sdf is None:
+            raise PoseError("E_POSE_UNAVAILABLE", "This pose is not available.", cause="GNINA's output file is gone.")
+        if fmt == "sdf":
+            return sdf, "chemical/x-mdl-sdfile"
+        if fmt == "pdb":
+            return sdf_to_pdb(sdf, result["ligand"]), "chemical/x-pdb"
+        raise PoseError("E_POSE_FORMAT", "GNINA poses are SDF; a PDBQT of this pose does not exist.", status=422)
+    if engine == "autodock-gpu":
+        pdbqt = adg_pose_pdbqt(result, n)
+    elif engine == "vina-gpu":
+        blocks = pdbqt_models(Path(result["pose_path"]).read_text(errors="ignore"))
+        pdbqt = blocks[n - 1]
+    else:                                                     # boltz2: a PDB as written by the engine
+        text = Path(result["pose_path"]).read_text(errors="ignore")
+        if fmt == "pdb":
+            return text, "chemical/x-pdb"
+        raise PoseError("E_POSE_FORMAT", f"{engine} poses are PDB files; {fmt} is not available for them.", status=422)
+    if pdbqt is None:
+        raise PoseError("E_POSE_UNAVAILABLE", "This pose is not available.", cause="the engine output is gone from disk.")
+    if fmt == "pdbqt":
+        return pdbqt, "chemical/x-pdbqt"
+    if fmt == "pdb":
+        return pdbqt_to_pdb(pdbqt, result["ligand"], hetatm=True), "chemical/x-pdb"
+    return sdf_for(result, n, prefix), "chemical/x-mdl-sdfile"
+
+
+def sdf_for(result: Dict[str, Any], n: int, prefix: Optional[Path]) -> str:
+    """Pose `n` as SDF with bond orders, converted once for the whole molecule and cached next to the DLG."""
+    dlg = _dlg_path(result) if result["engine"] == "autodock-gpu" else None
+    source = dlg or Path(result["pose_path"])
+    cache = source.with_suffix(".poses.sdf")
+    if not cache.is_file():
+        convert_poses(source, cache, result["ligand"], prefix, is_dlg=dlg is not None)
+    records = sdf_records(cache.read_text(errors="ignore"))
+    if result["engine"] == "autodock-gpu" and dlg is not None:
+        parsed = parse_dlg(dlg)
+        order = parsed.model_order if parsed else []
+        index = order.index(n) if n in order else n - 1
+    else:
+        index = n - 1
+    if not 0 <= index < len(records):
+        raise PoseError("E_POSE_UNAVAILABLE", "This pose could not be converted.", cause="the converted file has fewer poses than the DLG.")
+    return records[index][0]
+
+
+def convert_poses(source: Path, out: Path, name: str, prefix: Optional[Path], is_dlg: bool) -> None:
+    try:
+        python = find_tool(prefix or Path.home() / ".ligandry", "meeko-python")
+    except PrepError as exc:
+        raise PoseError("E_POSE_CONVERTER_MISSING", "Poses cannot be converted to SDF on this install.",
+                        cause=str(exc) + " The PDBQT form is available (format=pdbqt).", status=503)
+    properties: Dict[str, Dict[str, Any]] = {}
+    if is_dlg:
+        parsed = parse_dlg(source)
+        if parsed:
+            properties = adg_pose_properties(parsed)
+    job = out.with_suffix(".job.json")
+    job.write_text(json.dumps({"source": str(source), "is_dlg": is_dlg, "out": str(out), "name": name, "properties": properties}))
+    proc = subprocess.run([str(python), str(WORKER), str(job)], capture_output=True, text=True, timeout=300,
+                          stdin=subprocess.DEVNULL)
+    job.unlink(missing_ok=True)
+    try:
+        answer = json.loads(proc.stdout.strip().splitlines()[-1]) if proc.stdout.strip() else {}
+    except ValueError:
+        answer = {}
+    if proc.returncode != 0 or not answer.get("ok"):
+        raise PoseError("E_POSE_CONVERSION_FAILED", "The pose could not be converted to SDF.",
+                        cause=answer.get("error") or proc.stderr.strip()[-500:] or "the converter printed nothing", status=500)
+
+
+# ---- format conversion without a toolkit --------------------------------------------------------
+def pdbqt_to_pdb(text: str, name: str = "LIG", hetatm: bool = False) -> str:
+    """PDB records from PDBQT atom lines: the charge and type columns are dropped, the element comes from the type."""
+    out = [f"COMPND    {name}"]
+    for line in text.splitlines():
+        if not line.startswith(("ATOM", "HETATM")):
+            if line.startswith(("MODEL", "ENDMDL")):
+                out.append(line)
+            continue
+        atype = line[77:].strip() if len(line) > 77 else ""
+        element = {"A": "C", "HD": "H", "NA": "N", "OA": "O", "SA": "S", "CG0": "C", "G0": "C", "CG1": "C", "G1": "C",
+                   "Cl": "Cl", "CL": "Cl", "Br": "Br", "BR": "Br"}.get(atype, atype[:1] if atype else line[12:16].strip()[:1])
+        record = "HETATM" if hetatm else line[:6]
+        body = line[6:54].ljust(48)
+        out.append(f"{record}{body}  1.00  0.00          {element:>2}")
+    out.append("END")
+    return "\n".join(out) + "\n"
+
+
+def sdf_to_pdb(sdf: str, name: str = "LIG") -> str:
+    atoms = _sdf_atoms(sdf)
+    out = [f"COMPND    {name}"]
+    for i, a in enumerate(atoms, 1):
+        out.append(f"HETATM{i:5d} {a['element']:<4} LIG L   1    {a['x']:8.3f}{a['y']:8.3f}{a['z']:8.3f}  1.00  0.00          {a['element']:>2}")
+    out.append("END")
+    return "\n".join(out) + "\n"
+
+
+def receptor_pdb(run: Dict[str, Any], run_directory: Path) -> Tuple[str, Dict[str, Any]]:
+    """The prepared receptor as PDB in the docking frame (the PDBQT the engines read, converted), else the input PDB."""
+    prep = run_directory / "prep" / "receptor"
+    pdbqt = next(iter(sorted(prep.glob("*.pdbqt"))), None) if prep.is_dir() else None
+    if pdbqt is not None:
+        return pdbqt_to_pdb(pdbqt.read_text(errors="ignore"), pdbqt.stem), {"source": "prepared PDBQT", "frame": "docking", "name": pdbqt.stem}
+    receptor = (run.get("config") or {}).get("receptor")
+    if receptor and Path(receptor).is_file():
+        text = Path(receptor).read_text(errors="ignore")
+        if Path(receptor).suffix.lower() == ".pdbqt":
+            text = pdbqt_to_pdb(text, Path(receptor).stem)
+        return text, {"source": "input file", "frame": "docking", "name": Path(receptor).stem}
+    raise PoseError("E_RECEPTOR_UNAVAILABLE", "The receptor of this screen is not on disk any more.")

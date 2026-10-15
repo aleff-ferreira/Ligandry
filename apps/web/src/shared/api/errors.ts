@@ -1,0 +1,141 @@
+// AppError (UX_SPEC 10.5): one wrapper turns both legacy server shapes ({detail: string} and the validation array) and the
+// new error object into one thing the page can render as four parts (9.4).
+import type { ErrorObject, Fix, Severity, SubjectKind } from '../../entities/plan';
+import { copyCode } from '../messages';
+
+export class AppError extends Error {
+  readonly code: string;
+  readonly severity: Severity;
+  readonly title: string;
+  readonly cause_text: string | undefined;
+  readonly effect: string | undefined;
+  readonly todo: string | undefined;
+  readonly fixes: Fix[];
+  readonly raw: string | undefined;
+  readonly subject: { kind: SubjectKind; id: string } | undefined;
+  readonly status: number;
+  readonly id: string;
+
+  constructor(init: {
+    code: string;
+    status: number;
+    severity?: Severity;
+    title: string;
+    cause?: string;
+    effect?: string;
+    todo?: string;
+    fixes?: Fix[];
+    raw?: string;
+    subject?: { kind: SubjectKind; id: string };
+    id?: string;
+  }) {
+    super(init.title);
+    this.name = 'AppError';
+    this.code = init.code;
+    this.status = init.status;
+    this.severity = init.severity ?? 'failure';
+    this.title = init.title;
+    this.cause_text = init.cause;
+    this.effect = init.effect;
+    this.todo = init.todo;
+    this.fixes = init.fixes ?? [];
+    this.raw = init.raw;
+    this.subject = init.subject;
+    this.id = init.id ?? AppError.newId();
+  }
+
+  static newId(): string {
+    return Math.floor(Math.random() * 0xffff)
+      .toString(16)
+      .padStart(4, '0');
+  }
+
+  get isNotSignedIn(): boolean {
+    return this.status === 401;
+  }
+  get isNetwork(): boolean {
+    return this.code === 'NETWORK';
+  }
+
+  /** The four parts plus the code, for "Copy details". */
+  details(): string {
+    return [
+      `code ${this.code} (id ${this.id}, http ${this.status})`,
+      this.title,
+      this.cause_text ? `why: ${this.cause_text}` : '',
+      this.effect ? `affects: ${this.effect}` : '',
+      this.todo ? `what to do: ${this.todo}` : '',
+      this.raw ? `raw: ${this.raw}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+}
+
+type ValidationItem = { loc?: (string | number)[]; msg?: string; type?: string };
+
+function isErrorObject(v: unknown): v is ErrorObject {
+  return typeof v === 'object' && v !== null && 'code' in v && 'title' in v;
+}
+
+function codeForStatus(status: number): string {
+  if (status === 401) return 'NOT_SIGNED_IN';
+  if (status === 403) return 'FORBIDDEN';
+  if (status === 404) return 'NOT_FOUND';
+  if (status === 409) return 'CONFLICT';
+  if (status === 422 || status === 400) return 'VALIDATION';
+  if (status >= 500) return 'SERVER';
+  return 'UNKNOWN';
+}
+
+function fromCatalogue(code: string, status: number, params: Record<string, string>, extra: Partial<ConstructorParameters<typeof AppError>[0]> = {}): AppError {
+  return new AppError({
+    code,
+    status,
+    title: copyCode('errors', code, 'title', params, copyCode('errors', 'UNKNOWN', 'title', params)),
+    cause: copyCode('errors', code, 'cause', params, params.detail),
+    effect: copyCode('errors', code, 'effect', params, undefined),
+    todo: copyCode('errors', code, 'todo', params, undefined),
+    ...extra,
+  });
+}
+
+/** Map a failed fetch Response body (already parsed when JSON) into an AppError. */
+export function toAppError(status: number, body: unknown, origin = ''): AppError {
+  if (isErrorObject(body)) {
+    const o = body;
+    const fixes = o.fixes ?? [];
+    const todo = fixes.map((f) => f.label).join(' / ') || undefined;
+    return new AppError({ code: o.code, status, severity: o.severity, title: o.title, cause: o.cause, effect: o.effect, todo, fixes, raw: o.raw, subject: o.subject });
+  }
+  const detail = (body as { detail?: unknown } | null)?.detail;
+  if (typeof detail === 'string') {
+    // Legacy {detail: string}; a known code at the start of the string ("PLAN_STALE: ...") is honoured.
+    const m = detail.match(/^([A-Z_]{4,}):\s*(.*)$/);
+    const code = m ? m[1]! : codeForStatus(status);
+    return fromCatalogue(code, status, { detail: m ? m[2]! : detail, origin, count: '1' });
+  }
+  if (Array.isArray(detail)) {
+    const items = detail as ValidationItem[];
+    const text = items.map((i) => `${(i.loc ?? []).filter((p) => p !== 'body').join('.')}: ${i.msg ?? i.type ?? ''}`.trim()).join('; ');
+    return fromCatalogue('VALIDATION', status, { detail: text, origin });
+  }
+  if (typeof body === 'object' && body !== null && 'code' in body && typeof (body as { code: unknown }).code === 'string') {
+    const code = (body as { code: string }).code;
+    const rest = body as Record<string, unknown>;
+    return fromCatalogue(code, status, { detail: String(rest.message ?? ''), origin, count: String(rest.count ?? 1) });
+  }
+  return fromCatalogue(codeForStatus(status), status, { detail: typeof body === 'string' ? body : '', origin });
+}
+
+export function networkError(origin: string, cause?: unknown): AppError {
+  const err = fromCatalogue('NETWORK', 0, { origin, detail: cause instanceof Error ? cause.message : '' });
+  return err;
+}
+
+export function asAppError(error: unknown, origin = ''): AppError {
+  if (error instanceof AppError) return error;
+  if (error instanceof TypeError || (error instanceof Error && /fetch|network/i.test(error.message))) return networkError(origin, error);
+  const message = error instanceof Error ? error.message : String(error);
+  return fromCatalogue('UNKNOWN', 0, { detail: message, origin });
+}

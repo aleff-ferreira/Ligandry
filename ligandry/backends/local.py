@@ -15,6 +15,7 @@ from .base import Backend, CancelledError, LogFn
 
 class LocalBackend(Backend):
     name = "local"
+    local = True
 
     def run(self, cmd: List[str], cwd: Optional[Path], env: Optional[Dict[str, str]], log: LogFn,
             cancel: Optional[threading.Event] = None, timeout: Optional[float] = None) -> int:

@@ -1,0 +1,44 @@
+/* Forced colours (8.2 rule 5): surfaces map to Canvas, text to CanvasText, focus and selection to Highlight.
+   Engine marks, state shapes and the bond encoding already carry shape and text, so nothing here adds meaning. */
+@media (forced-colors: active) {
+  :root {
+    --bg-canvas: Canvas;
+    --bg-1: Canvas;
+    --bg-2: Canvas;
+    --bg-3: Canvas;
+    --bg-inset: Canvas;
+    --ink-1: CanvasText;
+    --ink-2: CanvasText;
+    --ink-3: GrayText;
+    --ink-disabled: GrayText;
+    --line-1: CanvasText;
+    --line-2: CanvasText;
+    --line-input: ButtonText;
+    --focus: Highlight;
+    --hover: transparent;
+    --press: transparent;
+    --scrim: Canvas;
+    --glass: Canvas;
+    --shadow-pop: none;
+    --shadow-modal: none;
+  }
+  .glass {
+    backdrop-filter: none;
+    background: Canvas;
+    border: 1px solid CanvasText;
+  }
+  [aria-selected="true"],
+  [data-selected="true"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .engine-bar,
+  .state-mark {
+    forced-color-adjust: none;
+    border: 1px solid CanvasText;
+  }
+  .chart-fill {
+    forced-color-adjust: none;
+  }
+}

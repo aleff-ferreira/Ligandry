@@ -1,0 +1,161 @@
+"""The Sentence: one server-written, tokenised text for "what will happen" and "what happened" (UX_SPEC 2.8, MD2).
+
+The same facts render in the future tense on Review and in the past tense on the run header, results, exports and the
+Record (HT10). Each token carries its clause status (default, chosen, decision) and a reference to the control it came
+from; the page styles and links, never rewrites.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from .models import SentenceRef, SentenceToken
+
+Tokens = List[SentenceToken]
+
+
+def fmt_int(n: int) -> str:
+    return f"{n:,}"
+
+
+def fmt_duration(seconds: float) -> str:
+    seconds = max(0, int(round(seconds)))
+    if seconds < 60:
+        return f"{seconds} s"
+    minutes = seconds // 60
+    if minutes < 60:
+        return f"{minutes} min"
+    hours, minutes = divmod(minutes, 60)
+    if hours < 24:
+        return f"{hours} h {minutes} min" if minutes else f"{hours} h"
+    days, hours = divmod(hours, 24)
+    return f"{days} d {hours} h" if hours else f"{days} d"
+
+
+def fmt_box(size: Sequence[float], center: Sequence[float]) -> str:
+    return (f"{size[0]:.1f} × {size[1]:.1f} × {size[2]:.1f} Å at "
+            f"{center[0]:.2f}, {center[1]:.2f}, {center[2]:.2f}")
+
+
+def _tok(text: str, status: Optional[str] = None, step: Optional[str] = None, field: str = "") -> SentenceToken:
+    ref = SentenceRef(step=step, field=field) if step else None       # type: ignore[arg-type]
+    return SentenceToken(text=text, status=status, ref=ref)           # type: ignore[arg-type]
+
+
+def plain(tokens: Tokens) -> str:
+    return "".join(t.text for t in tokens)
+
+
+def join_names(names: Sequence[str]) -> str:
+    names = list(names)
+    if not names:
+        return ""
+    if len(names) == 1:
+        return names[0]
+    return ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def headline(n: int, mode: str, median: Optional[float], longest: Optional[int], rigid_bodies: int, needs_you: int,
+             frozen_by_user: int, rules_changed: int, audited: int, status: str) -> Tuple[Tokens, Tokens]:
+    """The flexibility headline (5.5) and the short form used inside the Sentence. Returns (headline, clause)."""
+    if mode == "rigid":
+        clause = [_tok("rigid bodies (your choice)", "chosen", "flexibility", "mode")]
+    elif audited == 0:
+        clause = [_tok("free bonds not audited yet", "decision", "flexibility", "mode")]
+    else:
+        stats = f"median {median:g} free bonds, longest {longest}" if median is not None else "free bonds being counted"
+        if mode == "custom":
+            parts = []
+            if rules_changed:
+                parts.append(f"{rules_changed} rule{'s' if rules_changed != 1 else ''} changed")
+            if frozen_by_user:
+                parts.append(f"{frozen_by_user} bond{'s' if frozen_by_user != 1 else ''} frozen by you")
+            clause = [_tok("flexible, " + join_names(parts) + f": {stats}", "chosen", "flexibility", "mode")]
+        else:
+            clause = [_tok(f"all free to bend: {stats}", status, "flexibility", "mode")]
+    head = [_tok(f"{fmt_int(n)} molecules: ", None, "molecules", "count")] + clause + [
+        _tok(f". {rigid_bodies} rigid bod{'y' if rigid_bodies == 1 else 'ies'}.", "chosen" if rigid_bodies else "default",
+             "flexibility", "rigid"),
+        _tok(f" {needs_you} need{'s' if needs_you == 1 else ''} your decision.", "decision" if needs_you else "default",
+             "flexibility", "decisions")]
+    return head, clause
+
+
+def sentence(facts: Dict[str, Any], tense: str = "future") -> Tuple[Tokens, str]:
+    """Build the Sentence from the facts of a Plan. `facts` keys: n, flex_clause (tokens), chains (str or None),
+    receptor (name or None), box ((size, center) or None), engines ([(name, role)]), protein (str), removed ([str]),
+    kept ([str]), seed (int or None), seed_status, estimate ((seconds, evidence) or None), policies ([str]), remainder (str or None),
+    engines_status, molecules_status."""
+    past = tense == "past"
+    tokens: Tokens = [_tok("Docked " if past else "Docking ")]
+    tokens.append(_tok(f"{fmt_int(facts['n'])} molecules", facts.get("molecules_status", "chosen"), "molecules", "count"))
+    tokens.append(_tok(" ("))
+    tokens.extend(facts["flex_clause"])
+    tokens.append(_tok(")"))
+    if facts.get("receptor"):
+        where = f" into the pocket of {facts['chains']} of " if facts.get("chains") else " into the pocket of "
+        tokens.append(_tok(where))
+        tokens.append(_tok(facts["receptor"], facts.get("target_status", "chosen"), "target", "receptor"))
+        if facts.get("box"):
+            tokens.append(_tok(" ("))
+            tokens.append(_tok(fmt_box(*facts["box"]), "chosen", "pocket", "box"))
+            tokens.append(_tok(")"))
+        else:
+            tokens.append(_tok(" (pocket not chosen)", "decision", "pocket", "box"))
+    else:
+        tokens.append(_tok(" into a protein not chosen yet", "decision", "target", "receptor"))
+    if facts.get("engines"):
+        tokens.append(_tok(" with "))
+        for i, (name, role) in enumerate(facts["engines"]):
+            if i:
+                tokens.append(_tok(" and " if i == len(facts["engines"]) - 1 else ", "))
+            tokens.append(_tok(f"{name} ({role})" if role else name, facts.get("engines_status", "default"), "engines", name))
+    else:
+        tokens.append(_tok(" with no engine chosen yet", "decision", "engines", "engines"))
+    tokens.append(_tok("."))
+    tokens.append(_tok(" " + (facts.get("protein") or "The protein is held rigid.").replace(" is ", " was " if past else " is "),
+                       "default", "target", "flexibility"))
+    removed = facts.get("removed") or []
+    if removed:
+        names = join_names(removed)
+        tokens.append(_tok(f" {names[0].upper()}{names[1:]} {'were' if past else 'are'} removed.",
+                           facts.get("hetero_status", "default"), "target", "hetero"))
+    kept = facts.get("kept") or []
+    if kept:
+        tokens.append(_tok(f" {join_names(kept)} {'were' if past else 'are'} kept as part of the protein.",
+                           facts.get("hetero_status", "chosen"), "target", "hetero"))
+    if facts.get("seed") is not None:
+        tokens.append(_tok(f" Seed {facts['seed']}.", facts.get("seed_status", "default"), "engines", "seed"))
+    for text in facts.get("policies") or []:
+        tokens.append(_tok(" " + text, "chosen", "review", "policy"))
+    if facts.get("remainder"):
+        tokens.append(_tok(" " + facts["remainder"], "chosen", "review", "remainder"))
+    if facts.get("estimate") and not past:
+        seconds, evidence = facts["estimate"]
+        label = {"measured_here": "measured here", "your_history": "from your runs", "estimate": "estimate, measured on similar",
+                 "engine_docs": "from the engine's documentation", "unverified": "not verified"}[evidence]
+        tokens.append(_tok(f" About {fmt_duration(seconds)} on this computer ({label}).", "default", "review", "estimate"))
+    if facts.get("rigid_ack") and not past:
+        tokens.append(_tok(" Every result will carry the tag \"Rigid body (your choice)\".", "chosen", "flexibility", "mode"))
+    return tokens, plain(tokens)
+
+
+def methods(facts: Dict[str, Any]) -> str:
+    """The copyable Methods paragraph (4.6), from the same facts; unmeasured engines are named without claims."""
+    parts = []
+    tools = facts.get("tools") or {}
+    if tools.get("meeko") and tools.get("rdkit"):
+        parts.append(f"Molecules were prepared with Meeko {tools['meeko']} and RDKit {tools['rdkit']} "
+                     f"({facts.get('conformer', 'one 3D conformer per molecule')}; flexibility: {facts.get('flex_text', 'default')}).")
+    else:
+        parts.append("Molecules were prepared with Meeko and RDKit (versions recorded at start).")
+    if facts.get("receptor"):
+        parts.append(f"The protein {facts['receptor']} was held rigid" + (f" ({facts['protein_prep']})" if facts.get("protein_prep") else "") + ".")
+    if facts.get("box"):
+        size, center = facts["box"]
+        parts.append(f"The search box was {fmt_box(size, center)} ({facts.get('spacing', 0.375)} Å grid spacing).")
+    for name, detail in facts.get("engine_methods") or []:
+        parts.append(f"Docking used {name} ({detail}).")
+    if facts.get("seed") is not None:
+        parts.append(f"Random seed {facts['seed']}.")
+    return " ".join(parts)

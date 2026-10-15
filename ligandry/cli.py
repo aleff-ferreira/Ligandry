@@ -1,16 +1,34 @@
-"""`ligandry` command line: detect, list, install, uninstall, status, doctor, serve."""
+"""`ligandry` command line: detect, list, install, uninstall, status, doctor, serve, setup, open, stop.
+
+`setup`, `open` and `stop` are the launcher (UX_SPEC 3.3 to 3.5): a detached server in its own session, a one-time
+link with the token in the URL fragment, and a registration file in the data folder so a later `open` or `stop`
+finds the running server. The terminal face (3.4) is ASCII-safe, honours NO_COLOR and falls back to plain lines
+when stdout is not a terminal.
+"""
 
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
+import os
+import platform
+import secrets
+import signal
+import socket
+import subprocess
 import sys
+import threading
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, TextIO, Tuple
 
 from . import __version__
 from .components import PROFILES, Catalog, rate
 from .installer import DEFAULT_PREFIX, InstallError, Prefix, install, uninstall
+from .paths import get_data
 from .system import detect
 
 ICON = {"ok": "✓", "caveats": "!", "unavailable": "✗"}
@@ -92,7 +110,7 @@ def cmd_install(args) -> int:
         selected = _interactive_select(catalog, info)
     skip = {c for part in (args.without or []) for c in part.split(",")}
     selected = [c for c in selected if c not in skip] or ["core"]
-    plan = catalog.resolve(selected)
+    plan = catalog.resolve(selected, info.capabilities)
     total = sum(c.size_mb for c in plan)
     print(f"Install plan ({total} MB) into {prefix.root}:")
     for c in plan:
@@ -133,9 +151,11 @@ def cmd_status(args) -> int:
 
 
 def cmd_doctor(args) -> int:
+    from .engines import REGISTRY
     catalog, prefix = Catalog.load(), _prefix(args)
+    installed = prefix.installed()
     bad = 0
-    for cid in prefix.installed():
+    for cid in installed:
         comp = catalog.components.get(cid)
         missing = [p for p in (prefix.component_dir(cid),) if not p.exists()]
         if comp is None or missing:
@@ -143,11 +163,372 @@ def cmd_doctor(args) -> int:
             print(f"  ✗ {cid}: files missing — reinstall with `ligandry uninstall {cid} && ligandry install --with {cid}`")
         else:
             print(f"  ✓ {cid}")
+    for engine in REGISTRY.values():                    # files being present does not mean the binary starts
+        if engine.component not in installed:
+            continue
+        health = engine.health(prefix.root)
+        if health.ok:
+            print(f"  ✓ engine {engine.id}" + (f"  ({health.version})" if health.version else ""))
+            continue
+        bad += 1
+        print(f"  ✗ engine {engine.id}: {health.message}")
+        comp = catalog.components.get(engine.component)
+        absent = [d for d in (catalog.deps_of(comp, detect().capabilities) if comp else []) if d not in installed]
+        if absent:
+            print(f"      └ dependency not installed: {', '.join(absent)} — `ligandry install --with {engine.component}` adds it")
     return 1 if bad else 0
+
+
+# ---- the terminal face (UX_SPEC 3.4) -----------------------------------------------------------------------------------
+MARK = {"ok": "[ok]", "busy": "[..]", "bad": "[!!]"}
+_TINT = {"ok": "\033[32m", "busy": "\033[33m", "bad": "\033[31m"}
+LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+NOT_RUNNING = "Ligandry is not running."
+
+
+def _colour() -> bool:
+    return sys.stdout.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
+
+
+def say(state: str, label: str, text: str) -> None:
+    """One summary line: `  [ok] Label           text`. Only the mark is tinted, so the words read without colour."""
+    mark = f"{_TINT[state]}{MARK[state]}\033[0m" if _colour() else MARK[state]
+    print(f"  {mark} {label:<16}{text}")
+
+
+def note(text: str = "") -> None:
+    print(f"       {text}" if text else "")
+
+
+def pretty(path: Path) -> str:
+    home = str(Path.home())
+    text = str(path)
+    return "~" + text[len(home):] if text == home or text.startswith(home + os.sep) else text
+
+
+def _as_root(args) -> bool:
+    """S37: refuse to run as the administrator unless --allow-root; the files would belong to root, in /root."""
+    if os.geteuid() != 0 or getattr(args, "allow_root", False):
+        return False
+    say("bad", "This computer", "Ligandry was started as the administrator")
+    note("Run it as your normal user so the files belong to you. Installing as root puts files in /root.")
+    note("To continue anyway: add --allow-root")
+    return True
+
+
+# ---- the running server's registration (data folder, mode 0600) ----------------------------------------------------------
+def _registration() -> Path:
+    return get_data() / "server.json"
+
+
+def _read_registration() -> Optional[dict]:
+    try:
+        return json.loads(_registration().read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def _write_registration(info: dict) -> None:
+    path = _registration()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        json.dump(info, fh, indent=2)
+    os.chmod(path, 0o600)                              # the control key is in there; an earlier file keeps its mode
+
+
+def _forget_registration() -> None:
+    try:
+        _registration().unlink()
+    except OSError:
+        pass
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.waitpid(pid, os.WNOHANG)                   # reap it when it is our own child (same process as the launcher)
+    except ChildProcessError:
+        pass
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _http(url: str, method: str = "GET", headers: Optional[dict] = None, timeout: float = 2.0) -> Optional[dict]:
+    """A JSON call to the local server that never goes through a proxy (S20: a corporate proxy must not see loopback)."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    request = urllib.request.Request(url, method=method, headers=headers or {})
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+
+
+def _alive(info: dict) -> bool:
+    """The registered server answers: its pid lives and /api/health is Ligandry's (a reused pid is not a server)."""
+    if not _pid_alive(int(info.get("pid", 0))):
+        return False
+    health = _http(f"http://127.0.0.1:{info['port']}/api/health")
+    return bool(health and health.get("status") == "ok")
+
+
+def _fresh_link(info: dict) -> Optional[str]:
+    answer = _http(f"http://127.0.0.1:{info['port']}/api/session/links", method="POST",
+                   headers={"X-Ligandry-Control": info["control"]})
+    return answer.get("url") if answer else None
+
+
+def _free_port(start: int) -> int:
+    """The requested port or the next free one (3.4.4: a busy port is skipped and the real one printed)."""
+    for port in range(start, start + 100):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
+    raise RuntimeError(f"no free port between {start} and {start + 99}")
+
+
+class LaunchFailed(Exception):
+    def __init__(self, log: Path, code: Optional[int]):
+        super().__init__(f"server exited with {code}" if code is not None else "server did not answer in time")
+        self.log, self.code = log, code
+
+
+def _start_server(port: int) -> Tuple[dict, str]:
+    """Start the detached server: own session (closing the terminal never stops it, MD17), output in the data
+    folder's log, the first token and the control key handed over its stdin so neither is on disk or in `ps`.
+    Returns the registration and the first one-time token."""
+    data = get_data()
+    (data / "logs").mkdir(parents=True, exist_ok=True)
+    log_path = data / "logs" / "server.log"
+    token, control = secrets.token_hex(16), secrets.token_hex(16)
+    cmd = [sys.executable, "-m", "ligandry.cli", "serve", "--port", str(port), "--launcher"]
+    with log_path.open("ab") as log:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
+                                start_new_session=True, cwd=str(data), text=True)
+    assert proc.stdin is not None
+    proc.stdin.write(json.dumps({"token": token, "control": control}) + "\n")
+    proc.stdin.close()
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise LaunchFailed(log_path, proc.returncode)
+        health = _http(f"http://127.0.0.1:{port}/api/health", timeout=1.0)
+        if health and health.get("status") == "ok":
+            break
+        time.sleep(0.1)
+    else:
+        proc.kill()
+        raise LaunchFailed(log_path, None)
+    info = {"pid": proc.pid, "port": port, "control": control, "started_at": time.time(), "log": str(log_path),
+            "version": __version__}
+    _write_registration(info)
+    return info, token
+
+
+# ---- the browser and the terminal (3.4.1, 3.4.4) --------------------------------------------------------------------------
+def _is_wsl() -> bool:
+    return "microsoft" in platform.release().lower()
+
+
+def _headless() -> bool:
+    return not _is_wsl() and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def _open_browser(url: str) -> bool:
+    """WSL2 tries wslview, explorer.exe, cmd.exe /c start; elsewhere xdg-open. True when a launcher took the URL."""
+    if _headless():
+        return False
+    candidates = ([["wslview", url], ["explorer.exe", url], ["cmd.exe", "/c", "start", "", url]] if _is_wsl()
+                  else [["xdg-open", url]])
+    for cmd in candidates:
+        try:
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            continue
+        try:
+            code = proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            return True                                  # xdg-open can block until the browser exits: it was launched
+        if code == 0 or cmd[0] == "explorer.exe":        # explorer.exe reports 1 even when it opened the page
+            return True
+    return False
+
+
+def _ssh_hint(port: int) -> Optional[str]:
+    if not (os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY")):
+        return None
+    return f"ssh -L {port}:127.0.0.1:{port} {getpass.getuser()}@{socket.gethostname()}"
+
+
+def _print_link(port: int, url: str, opened: bool, *, setup: bool, can_wait: bool) -> None:
+    bare = f"http://127.0.0.1:{port}"
+    lead = "Finish setup in your browser:" if setup else "Ligandry is in your browser:"
+    print()
+    if opened:
+        print(f"  {lead}   {bare}     (opened for you)")
+    elif _headless():
+        print(f"  {lead.rstrip(':')}, on any computer with a browser:   {url}")
+    else:
+        print(f"  Could not open a browser. Open this link yourself:   {url}")
+    hint = _ssh_hint(port)
+    if hint:
+        print(f"  From another computer, first run:   {hint}")
+    if can_wait:
+        print("  Closed it by mistake? Press Enter here to open it again.")
+    print("  You can close this window. Ligandry keeps running; stop it with: ligandry stop")
+
+
+def _enter_stream(args) -> Optional[TextIO]:
+    """Where Enter comes from: the terminal, or /dev/tty when the script arrived through a pipe (`curl | sh`)."""
+    if args.no_wait:
+        return None
+    if sys.stdin.isatty():
+        return sys.stdin
+    if os.environ.get("LIGANDRY_BOOTSTRAP") == "1":
+        try:
+            return open("/dev/tty")
+        except OSError:
+            return None
+    return None
+
+
+def _wait_for_enter(stream: TextIO, info: dict, opener=_open_browser) -> None:
+    """SEC-6: every Enter mints a new link and opens it; EOF or Ctrl+C ends the wait, never the server."""
+    try:
+        while stream.readline() != "":
+            url = _fresh_link(info)
+            if not url:
+                print(f"  {NOT_RUNNING}")
+                return
+            bare = f"http://127.0.0.1:{info['port']}"
+            print(f"  New link:   {bare}     (opened for you)" if opener(url) else f"  New link, open it yourself:   {url}")
+    except KeyboardInterrupt:
+        print()
+
+
+def _bring_up(args, *, setup: bool) -> int:
+    from .api.app import NO_INTERFACE, web_dir, web_state
+    from .api.session import link_for
+
+    if _as_root(args):
+        return 2
+    bootstrap = os.environ.get("LIGANDRY_BOOTSTRAP") == "1"
+    if args.prefix:
+        os.environ["LIGANDRY_HOME"] = str(Path(args.prefix).expanduser())      # the server inherits it
+    if setup and not bootstrap:
+        print(f"\nLigandry setup  -  everything goes into {pretty(_prefix(args).root)}, no sudo needed\n")
+    state = web_state(web_dir())
+    if state != "built":
+        say("bad", f"Ligandry {__version__}", NO_INTERFACE)
+        note("(the web interface is missing)" if state == "missing" else "(the web interface is the build placeholder)")
+        return 1
+    if not bootstrap:
+        major, minor = platform.python_version_tuple()[:2]
+        say("ok", f"Ligandry {__version__}", f"ready (Python {major}.{minor})")
+    info = _read_registration()
+    if info and _alive(info):
+        url = _fresh_link(info)
+        if not url:
+            say("bad", "Running", f"Ligandry is running on port {info['port']} but this launcher cannot sign you in")
+            note("Stop it and start again:   ligandry stop && ligandry open")
+            return 1
+        say("ok", "Running", f"Ligandry was already running on this computer only (port {info['port']})")
+    else:
+        if info:
+            _forget_registration()
+        port = _free_port(args.port)
+        try:
+            info, token = _start_server(port)
+        except LaunchFailed as exc:
+            say("bad", "Started", "Ligandry did not start")
+            note(f"The last lines of {pretty(exc.log)}:")
+            for line in exc.log.read_text(errors="replace").splitlines()[-20:]:
+                note("  " + line)
+            return 1
+        url = link_for(port, token)
+        busy = f" (port {port}; {args.port} was busy)" if port != args.port else ""
+        say("ok", "Started", "Ligandry is running on this computer only" + busy)
+    opened = False if args.no_browser else _open_browser(url)
+    stream = _enter_stream(args)
+    _print_link(info["port"], url, opened, setup=setup, can_wait=stream is not None)
+    if stream is not None:
+        _wait_for_enter(stream, info)
+    return 0
+
+
+def cmd_setup(args) -> int:
+    """Start the detached server and open the setup page (3.4.1). Exit 0 ready, 1 failed, 2 usage."""
+    return _bring_up(args, setup=True)
+
+
+def cmd_open(args) -> int:
+    """Start Ligandry if it is stopped, open the browser, print a fresh link."""
+    return _bring_up(args, setup=False)
+
+
+def cmd_stop(args) -> int:
+    info = _read_registration()
+    if not info or not _pid_alive(int(info.get("pid", 0))):
+        if info:
+            _forget_registration()
+        print(NOT_RUNNING)
+        return 0
+    pid = int(info["pid"])
+    os.kill(pid, signal.SIGTERM)
+    for _ in range(100):
+        if not _pid_alive(pid):
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(pid, signal.SIGKILL)
+    _forget_registration()
+    say("ok", "Stopped", "Ligandry is no longer running")
+    return 0
+
+
+def _quit_soon() -> None:
+    """DELETE /api/session (SEC-7): let the answer go out, forget the registration, then stop; uvicorn handles SIGTERM."""
+
+    def stop() -> None:
+        info = _read_registration()
+        if info and info.get("pid") == os.getpid():
+            _forget_registration()
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    threading.Timer(0.3, stop).start()
 
 
 def cmd_serve(args) -> int:
     import uvicorn
+
+    from .api import session
+    from .api.app import NO_INTERFACE, web_dir, web_state
+
+    if _as_root(args):
+        return 2
+    if args.host not in LOOPBACK:                        # SEC-1: this computer only
+        print(f"Ligandry serves this computer only: --host must be 127.0.0.1, localhost or ::1, not '{args.host}'.",
+              file=sys.stderr)
+        return 2
+    if os.environ.get("LIGANDRY_NO_AUTH"):
+        print("LIGANDRY_NO_AUTH is not supported and is ignored: every request needs a session.", file=sys.stderr)
+    if args.prefix:                                  # the API finds engines, runs and libraries through LIGANDRY_HOME
+        os.environ["LIGANDRY_HOME"] = str(Path(args.prefix).expanduser())
+    if args.launcher:                                # the launcher's handshake: one JSON line on stdin
+        handshake = json.loads(sys.stdin.readline() or "{}")
+        session.add_token(handshake["token"])
+        session.set_control_key(handshake["control"])
+    session.on_quit = _quit_soon
+    if web_state(web_dir()) != "built":
+        print(f"[!!] Web interface   {NO_INTERFACE} (the API is served, the page is not)", file=sys.stderr)
     uvicorn.run("ligandry.api.app:app", host=args.host, port=args.port, reload=False)
     return 0
 
@@ -171,7 +552,20 @@ def build_parser() -> argparse.ArgumentParser:
     u = sub.add_parser("uninstall", parents=[common], help="remove components"); u.add_argument("components", nargs="+"); u.add_argument("--force", action="store_true"); u.set_defaults(fn=cmd_uninstall)
     sub.add_parser("status", parents=[common], help="show installed components").set_defaults(fn=cmd_status)
     sub.add_parser("doctor", parents=[common], help="verify installed components").set_defaults(fn=cmd_doctor)
-    s = sub.add_parser("serve", parents=[common], help="start the API and web UI"); s.add_argument("--host", default="127.0.0.1"); s.add_argument("--port", type=int, default=8000); s.set_defaults(fn=cmd_serve)
+    s = sub.add_parser("serve", parents=[common], help="run the API and web interface in this terminal")
+    s.add_argument("--host", default="127.0.0.1"); s.add_argument("--port", type=int, default=8000)
+    s.add_argument("--allow-root", action="store_true", help="run as the administrator anyway")
+    s.add_argument("--launcher", action="store_true", help=argparse.SUPPRESS)
+    s.set_defaults(fn=cmd_serve)
+    for name, text, fn in (("setup", "start Ligandry and finish setup in your browser", cmd_setup),
+                           ("open", "open Ligandry in your browser (starts it when it is stopped)", cmd_open)):
+        q = sub.add_parser(name, parents=[common], help=text)
+        q.add_argument("--port", type=int, default=8000, help="first port to try (default 8000)")
+        q.add_argument("--no-browser", action="store_true", help="print the link instead of opening a browser")
+        q.add_argument("--no-wait", action="store_true", help="return at once instead of waiting for Enter")
+        q.add_argument("--allow-root", action="store_true", help="run as the administrator anyway")
+        q.set_defaults(fn=fn)
+    sub.add_parser("stop", parents=[common], help="stop the running Ligandry").set_defaults(fn=cmd_stop)
     return p
 
 

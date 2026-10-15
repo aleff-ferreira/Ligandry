@@ -1,13 +1,21 @@
 id = "openbabel"
 name = "Open Babel"
+title = "Open Babel"
 group = "prep"
-description = "Format conversion and force-field minimization (GAFF, MMFF94)."
-size_mb = 200
+description = "Format conversion and force-field minimisation (GAFF, MMFF94), from conda-forge through Ligandry's own micromamba."
+why = "Converts molecule formats and minimises structures with force fields."
+version = "3.1.0"
+size_mb = 349
+download_mb = 91       # micromamba dry run: 51 packages [N install-map 1.8]
+disk_mb = 349          # measured [N]
+relocatable = true
+hosts = ["conda.anaconda.org", "github.com"]
+check = ["{env_dir}/bin/obabel", "-V"]
 requires = ["core"]
-[platform]
-needs = ["conda-like"]
-[notes]
-conda-like = "Open Babel installs from conda-forge; install conda/mamba/micromamba or use the container backend."
+
 [[install]]
 type = "conda_env"
+title = "Install Open Babel from conda-forge"
+why = "A ready-made conda package; nothing is compiled."
 packages = ["openbabel"]
+est_seconds = [60, 300]

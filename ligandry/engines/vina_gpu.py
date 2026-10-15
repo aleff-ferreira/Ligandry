@@ -1,12 +1,19 @@
-"""AutoDock-Vina-GPU 2.1 adapter (OpenCL). Also drives the QuickVina2/QuickVina-W GPU variants."""
+"""AutoDock-Vina-GPU 2.1 adapter (OpenCL). Also drives the QuickVina2/QuickVina-W GPU variants.
+
+Never run on a Ligandry host (this WSL2 machine has no OpenCL runtime), so every claim the card makes about it is
+tagged unverified and no time is shown (UX_SPEC 0.3). The `variant` parameter is marked ignored: `build_command`
+runs whichever variant `detect()` found, and the schema says so rather than promising a choice it does not honour.
+"""
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
+from .annotations import annotate
 from .base import Engine, EngineStatus, JobSpec, Result, register
+from .evidence import ENGINE_DOCS, UNVERIFIED
 
 _VINA = re.compile(r"REMARK VINA RESULT:\s+(-?\d+\.\d+)")
 VARIANTS = {
@@ -14,13 +21,22 @@ VARIANTS = {
     "QuickVina2-GPU-2.1": "QuickVina2-GPU-2-1",
     "QuickVina-W-GPU-2.1": "QuickVina-W-GPU-2-1",
 }
+# Box ceilings per variant, from the upstream README (engine-params 3.3 [U]): a compile switch, unverified here.
+BOX_LIMIT_A = {"AutoDock-Vina-GPU-2.1": 100.0, "QuickVina2-GPU-2.1": 70.0, "QuickVina-W-GPU-2.1": 70.0}
+THREAD_DEFAULT = {"AutoDock-Vina-GPU-2.1": 8000, "QuickVina2-GPU-2.1": 5000, "QuickVina-W-GPU-2.1": 8000}
+THREAD_MAX_ADVISED = 10000
 
 
 class VinaGPU(Engine):
     id = "vina-gpu"
     name = "AutoDock-Vina-GPU 2.1"
+    short = "vg"
     component = "vina-gpu"
     capabilities = frozenset({"needs_box", "needs_pdbqt", "returns_pose", "opencl"})
+    ligand_formats = ("pdbqt",)
+    receptor_format = "pdbqt"
+    HONOURS = {"free_bonds": "honoured", "opened_ring": "changed", "frozen_bonds": "honoured", "rigid_body": "honoured",
+               "protein": "honoured"}
 
     def detect(self, prefix: Path) -> EngineStatus:
         base = prefix / "components" / self.component / "Vina-GPU-2.1"
@@ -30,8 +46,17 @@ class VinaGPU(Engine):
                 return EngineStatus(True, executable=cand)
         return EngineStatus(False, message="component not installed")
 
+    def scores(self) -> List[Dict[str, Any]]:
+        return [{"id": "score", "unit": "kcal/mol", "direction": "lower_better", "primary": True}]
+
+    def constraints(self) -> List[Dict[str, Any]]:
+        return [{"id": "box_edge_A", "max_by_variant": dict(BOX_LIMIT_A), "unit": "Å", "source": "engine_docs",
+                 "evidence": UNVERIFIED, "basis": "upstream README; tied to a compile switch (engine-params 3.3)"},
+                {"id": "thread", "max_advised": THREAD_MAX_ADVISED, "default_by_variant": dict(THREAD_DEFAULT),
+                 "source": "engine_docs", "evidence": ENGINE_DOCS, "basis": "upstream README: preferably less than 10000"}]
+
     def schema(self) -> Dict[str, Any]:
-        return {"type": "object", "properties": {
+        return annotate(self.id, {"type": "object", "properties": {
             "variant": {"type": "string", "enum": list(VARIANTS), "default": "AutoDock-Vina-GPU-2.1"},
             "thread": {"type": "integer", "default": 8000, "minimum": 1, "maximum": 10000,
                        "title": "Parallel GPU lanes"},
@@ -39,7 +64,7 @@ class VinaGPU(Engine):
                              "title": "Search depth (blank = automatic heuristic)"},
             "num_modes": {"type": "integer", "default": 9},
             "opencl_binary_path": {"type": "string", "title": "Directory with the OpenCL kernel binaries"},
-        }}
+        }})
 
     def build_command(self, job: JobSpec, executable: Path) -> List[str]:
         if job.box is None:

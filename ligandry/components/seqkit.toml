@@ -1,20 +1,42 @@
 id = "seqkit"
 name = "SeqKit"
+title = "SeqKit"
 group = "prep"
 description = "FASTA/FASTQ toolkit used for peptide library handling."
-size_mb = 20
+why = "Handles FASTA sequence files for peptide libraries."
+version = "2.14.0"
+size_mb = 25
+download_mb = 9        # 8.8 MB amd64, 8.2 MB arm64 [V GitHub, 2026-10-14]
+disk_mb = 25
+relocatable = true
+hosts = ["github.com", "release-assets.githubusercontent.com"]
+check = ["{component_dir}/seqkit", "version"]
 requires = ["core"]
 [platform]
 os = ["linux"]
+
 [[install]]
 type = "github_release"
+title = "Download SeqKit"
+why = "A single ready-made program."
 repo = "shenwei356/seqkit"
-asset_glob = "seqkit_linux_amd64.tar.gz"
+tag = "v2.14.0"
+asset = "seqkit_linux_amd64.tar.gz"
+sha256 = "3d664ffb48438d1fbd3f3cfc060c71d00368a26435f1c876944aea7fcdff86b5"
+size = 8847827
 extract = true
+est_seconds = [3, 60]
 when = ["arch:x86_64"]
+
 [[install]]
 type = "github_release"
+title = "Download SeqKit (ARM)"
+why = "A single ready-made program."
 repo = "shenwei356/seqkit"
-asset_glob = "seqkit_linux_arm64.tar.gz"
+tag = "v2.14.0"
+asset = "seqkit_linux_arm64.tar.gz"
+sha256 = "f0f68f3b595c9fa2ef7185a93a6f16a83d7411f9027318e8987031b8646d56bf"
+size = 8177746
 extract = true
+est_seconds = [3, 60]
 when = ["arch:aarch64"]

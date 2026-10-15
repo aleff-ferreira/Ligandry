@@ -1,0 +1,647 @@
+"""Results shaping for the API: Figure states, per-molecule rows, keyset paging, sorting, filtering, the summary,
+aggregates, distance-only contacts and the five-part explanation of a figure.
+
+Every number leaves this module as a `Figure` with a state (UX_SPEC 8.12), so a browser never has to guess whether
+a blank means missing, not applicable, not finite, pending or failed. Direction and unit travel with every score
+(11.1 rule 5). Nothing here contains a scientific threshold: the hit rule is a parameter the caller names and the
+response repeats, with the control's own measured spread when one exists.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import math
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from .dlg import SCORE_UNCERTAINTY_KCAL, format_ki, ki_range
+
+FIGURE_STATES = ("value", "zero", "estimated", "missing", "not_applicable", "nonfinite", "pending", "failed")
+TORSION_COEFFICIENT_SOURCE = "AutoDock4 scoring function: +0.2983 kcal/mol per free bond (as printed in the DLG)"
+
+# Unit and direction of each engine's primary score and of the extras the adapters store (api-map 5.4).
+SCORE_META: Dict[str, Dict[str, str]] = {
+    "autodock-gpu": {"unit": "kcal/mol", "direction": "lower_better", "what": "Estimated free energy of binding of the lowest-energy cluster."},
+    "gnina": {"unit": "kcal/mol", "direction": "lower_better", "what": "Vina-style minimizedAffinity of the pose with the best Vina score."},
+    "vina-gpu": {"unit": "kcal/mol", "direction": "lower_better", "what": "Vina score of the best pose."},
+    "boltz2": {"unit": "probability", "direction": "higher_better", "what": "Boltz-2 binder probability (or log10 IC50 when chosen as the primary score)."},
+    "dynamicbind": {"unit": "pKd", "direction": "higher_better", "what": "DynamicBind predicted affinity (pKd, lDDT-weighted over poses)."},
+}
+EXTRA_META: Dict[str, Dict[str, Optional[str]]] = {
+    "ki_uM": {"unit": "µM", "direction": "lower_better"}, "mean_energy": {"unit": "kcal/mol", "direction": "lower_better"},
+    "n_poses": {"unit": "poses", "direction": None}, "n_clusters": {"unit": "clusters", "direction": None},
+    "top_cluster_size": {"unit": "poses", "direction": "higher_better"}, "rotatable_bonds": {"unit": "free bonds", "direction": None},
+    "ligand_rotatable_bonds": {"unit": "free bonds", "direction": None},
+    "torsional_term_kcal": {"unit": "kcal/mol", "direction": None},
+    "score_without_torsional_term": {"unit": "kcal/mol", "direction": "lower_better"},
+    "evals_performed": {"unit": "evaluations", "direction": None}, "evals_set": {"unit": "evaluations", "direction": None},
+    "run_energy_min": {"unit": "kcal/mol", "direction": "lower_better"}, "run_energy_max": {"unit": "kcal/mol", "direction": "lower_better"},
+    "cnn_score": {"unit": "0 to 1", "direction": "higher_better"}, "cnn_affinity": {"unit": "pK", "direction": "higher_better"},
+    "cnn_vs": {"unit": "CNNscore × CNNaffinity", "direction": "higher_better"}, "cnn_variance": {"unit": "pK²", "direction": "lower_better"},
+    "lddt": {"unit": "0 to 1", "direction": "higher_better"}, "lddt_mean": {"unit": "0 to 1", "direction": "higher_better"},
+    "affinity_best_pose": {"unit": "pKd", "direction": "higher_better"},
+    "binder_probability": {"unit": "probability", "direction": "higher_better"}, "affinity_value": {"unit": "log10 IC50 (µM)", "direction": "lower_better"},
+    "confidence_score": {"unit": "0 to 1", "direction": "higher_better"},
+}
+HIDDEN_EXTRAS = ("_details",)
+
+
+# ---- figures -------------------------------------------------------------------------------------
+def figure(value: Any, basis: str, unit: Optional[str] = None, direction: Optional[str] = None,
+           reason: Optional[str] = None, raw: Optional[str] = None, evidence: Optional[str] = None,
+           uncertainty: Optional[Dict[str, float]] = None, state: Optional[str] = None) -> Dict[str, Any]:
+    """One number with its state. `basis` names where it comes from (lint: figure-requires-provenance)."""
+    out: Dict[str, Any] = {"basis": basis}
+    if state is not None:
+        out["state"] = state
+    elif value is None:
+        out["state"] = "missing"
+    elif isinstance(value, float) and not math.isfinite(value):
+        out["state"] = "nonfinite"
+        raw = raw or ("nan" if math.isnan(value) else ("inf" if value > 0 else "-inf"))
+        value = None
+    elif value == 0:
+        out["state"] = "zero"
+    else:
+        out["state"] = "value"
+    if value is not None and out["state"] in ("value", "zero", "estimated"):
+        out["value"] = value
+    for key, val in (("unit", unit), ("direction", direction), ("reason", reason), ("raw", raw),
+                     ("evidence", evidence), ("uncertainty", uncertainty)):
+        if val is not None:
+            out[key] = val
+    if out["state"] in ("missing", "not_applicable", "pending", "failed") and "reason" not in out:
+        out["reason"] = {"missing": "not available: engine did not report", "pending": "waiting for the engine",
+                         "failed": "failed", "not_applicable": "n/a"}[out["state"]]
+    return out
+
+
+def missing(reason: str, basis: str = "engine") -> Dict[str, Any]:
+    return figure(None, basis, reason=reason)
+
+
+def not_applicable(reason: str, basis: str = "engine") -> Dict[str, Any]:
+    return figure(None, basis, reason=reason, state="not_applicable")
+
+
+def pending(reason: str, basis: str = "run") -> Dict[str, Any]:
+    return figure(None, basis, reason=reason, state="pending")
+
+
+def failed(reason: str, code: Optional[str] = None, basis: str = "engine") -> Dict[str, Any]:
+    out = figure(None, basis, reason=reason, state="failed")
+    if code:
+        out["code"] = code
+    return out
+
+
+def canonical_json(obj: Any) -> str:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str, ensure_ascii=False)
+
+
+def sha256_of(obj: Any) -> str:
+    return hashlib.sha256(canonical_json(obj).encode("utf-8")).hexdigest()
+
+
+# ---- rows ----------------------------------------------------------------------------------------
+def _score_figure(row: Dict[str, Any], engine: str) -> Dict[str, Any]:
+    meta = SCORE_META.get(engine, {})
+    unit, direction = meta.get("unit"), row.get("direction") or meta.get("direction")
+    status = row["status"]
+    if status == "skipped":
+        return figure(None, "engine", unit=unit, direction=direction, state="not_applicable",
+                      reason=f"skipped: {row.get('error') or 'by your choice'}")
+    if status == "failed":
+        return failed(row.get("error") or "failed", code=row.get("code"))
+    if status == "pending":
+        return pending(f"waiting for {engine}")
+    if (row.get("flex") or {}).get("valid") is False:
+        return {**figure(row.get("score"), "engine", unit=unit, direction=direction), "invalid": True,
+                "reason": "ENGINE_DISAGREES: the engine used a different number of free bonds than Ligandry wrote"}
+    uncertainty = None
+    extras = row.get("extras") or {}
+    if "run_energy_min" in extras and "run_energy_max" in extras:
+        uncertainty = {"low": extras["run_energy_min"], "high": extras["run_energy_max"], "kind": "run energies (same seed)"}
+    return figure(row.get("score"), "engine", unit=unit, direction=direction, uncertainty=uncertainty)
+
+
+def _extra_figures(row: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    out = {}
+    for key, value in (row.get("extras") or {}).items():
+        if key in HIDDEN_EXTRAS:
+            continue
+        meta = EXTRA_META.get(key, {})
+        out[key] = figure(value, "engine", unit=meta.get("unit"), direction=meta.get("direction"))
+    return out
+
+
+def _cell(row: Dict[str, Any], engine: str, notice_ids: List[str]) -> Dict[str, Any]:
+    meta = row.get("meta") or {}
+    return {"status": row["status"], "score": _score_figure(row, engine), "score_value": row.get("score") if row["status"] == "done" else None,
+            "direction": row.get("direction") or SCORE_META.get(engine, {}).get("direction"),
+            "unit": SCORE_META.get(engine, {}).get("unit"), "extras": _extra_figures(row), "error": row.get("error"),
+            "code": row.get("code"), "notices": notice_ids, "flex": row.get("flex") or {},
+            "stop": meta.get("stop"), "engine_version": meta.get("engine_version"), "seeds": meta.get("seeds"),
+            "key": row.get("key"), "batch": row.get("batch"), "has_pose": bool(row.get("pose_path")) and row["status"] == "done",
+            "pose_id": f"{row.get('key')}-{meta.get('best_run') or 1}" if row.get("pose_path") and row["status"] == "done" else None}
+
+
+class ResultsTable:
+    """Per-molecule rows of one run with per-engine cells, built once and reused for paging, summary and charts."""
+
+    def __init__(self, run: Dict[str, Any], results: Iterable[Dict[str, Any]], notices: Iterable[Dict[str, Any]] = (),
+                 ligand_info: Optional[Dict[str, Dict[str, Any]]] = None):
+        self.run = run
+        config = run.get("config") or {}
+        self.engines: List[str] = [e["engine_id"] if isinstance(e, dict) else e for e in config.get("engines", [])]
+        self.main_engine = self.engines[0] if self.engines else None
+        self.controls = set(config.get("controls") or [])
+        info = ligand_info or {}
+        by_ligand: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        for r in results:
+            by_ligand.setdefault(r["ligand"], {})[r["engine"]] = r
+            if r["engine"] not in self.engines:
+                self.engines.append(r["engine"])
+        notice_ids: Dict[Tuple[str, Optional[str]], List[str]] = {}
+        for n in notices:
+            subject = n.get("subject") or {}
+            if subject.get("kind") == "ligand":
+                notice_ids.setdefault((subject.get("id"), n.get("engine")), []).append(n["id"])
+        expected = {e: (run.get("meta") or {}).get("expected", {}).get(e) for e in self.engines}
+        terminal = run.get("status") in ("done", "failed", "stopped")
+        self.rows: List[Dict[str, Any]] = []
+        for ligand, by_engine in by_ligand.items():
+            cells: Dict[str, Dict[str, Any]] = {}
+            flags: List[str] = []
+            problems = 0
+            for engine in self.engines:
+                r = by_engine.get(engine)
+                if r is None:
+                    reason = f"{engine} did not run this molecule" if terminal else f"waiting for {engine}"
+                    cells[engine] = {"status": "pending" if not terminal else "missing", "score": pending(reason) if not terminal else missing(reason),
+                                     "score_value": None, "direction": SCORE_META.get(engine, {}).get("direction"),
+                                     "unit": SCORE_META.get(engine, {}).get("unit"), "extras": {}, "error": None, "code": None,
+                                     "notices": [], "flex": {}, "stop": None, "engine_version": None, "seeds": None,
+                                     "key": None, "batch": None, "has_pose": False, "pose_id": None}
+                    continue
+                cells[engine] = _cell(r, engine, notice_ids.get((ligand, engine), []))
+                for flag in (r.get("flex") or {}).get("flags", []):
+                    if flag not in flags:
+                        flags.append(flag)
+                if r["status"] in ("failed", "skipped") or (r.get("flex") or {}).get("valid") is False:
+                    problems += 1
+            flex = self._merge_flex([by_engine[e] for e in self.engines if e in by_engine])
+            statuses = {c["status"] for c in cells.values()}
+            if statuses <= {"done"}:
+                status = "done"
+            elif "done" in statuses:
+                status = "partial"
+            elif statuses & {"pending"}:
+                status = "pending"
+            elif statuses <= {"skipped"}:
+                status = "skipped"
+            else:
+                status = "failed"
+            main = cells.get(self.main_engine or "") or {}
+            self.rows.append({"ligand": ligand, "smiles": info.get(ligand, {}).get("smiles"),
+                              "control": ligand in self.controls or bool(info.get(ligand, {}).get("control")),
+                              "tags": info.get(ligand, {}).get("tags", []), "status": status, "engines": cells,
+                              "flex": flex, "flags": flags, "problems": problems, "expected": expected,
+                              "has_pose": any(c["has_pose"] for c in cells.values()),
+                              "main_score": main.get("score_value") if not (main.get("flex") or {}).get("valid") is False else None})
+        self._assign_ranks()
+
+    @staticmethod
+    def _merge_flex(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+        if not rows:
+            return {}
+        base = dict(rows[0].get("flex") or {})
+        base["engine_confirmed"] = {r["engine"]: (r.get("flex") or {}).get("engine_confirmed") for r in rows}
+        base["flags"] = sorted({f for r in rows for f in (r.get("flex") or {}).get("flags", [])})
+        base["valid"] = all((r.get("flex") or {}).get("valid", True) for r in rows)
+        return base
+
+    def _assign_ranks(self) -> None:
+        direction = SCORE_META.get(self.main_engine or "", {}).get("direction", "lower_better")
+        for row in self.rows:
+            cell = row["engines"].get(self.main_engine or "")
+            if cell and cell.get("direction"):
+                direction = cell["direction"]
+                break
+        ranked = sorted((r for r in self.rows if r["main_score"] is not None),
+                        key=lambda r: (r["main_score"] if direction == "lower_better" else -r["main_score"], r["ligand"]))
+        for i, row in enumerate(ranked, 1):
+            row["rank"] = i
+        for row in self.rows:
+            row.setdefault("rank", None)
+        self.ranked_names = [r["ligand"] for r in ranked]
+
+    # ---- field access, sorting, filtering ----------------------------------------------------
+    def field(self, row: Dict[str, Any], name: str) -> Tuple[Any, Optional[str]]:
+        """(value, direction) of a sortable or filterable field."""
+        if name == "ligand":
+            return row["ligand"], None
+        if name == "rank":
+            return row["rank"], "lower_better"
+        if name in ("status", "problems", "control", "has_pose", "smiles"):
+            return row[name], None
+        if name == "flags":
+            return row["flags"], None
+        if name.startswith("flex."):
+            return row["flex"].get(name[5:]), None
+        engine, _, extra = name.partition(".")
+        cell = row["engines"].get(engine)
+        if cell is None:
+            return None, None
+        if extra in ("score", ""):
+            return cell["score_value"], cell.get("direction")
+        if extra == "status":
+            return cell["status"], None
+        if extra == "notices":
+            return cell["notices"], None
+        fig = cell["extras"].get(extra)
+        return (fig.get("value") if fig else None), (EXTRA_META.get(extra, {}).get("direction") if fig else None)
+
+    def sort(self, rows: List[Dict[str, Any]], spec: Optional[str]) -> List[Dict[str, Any]]:
+        """`spec` = `field[:asc|desc|best|worst],...`; default is best first by the main engine's score. Missing last."""
+        keys = parse_sort(spec) if spec else [(f"{self.main_engine}.score", "best")] if self.main_engine else [("ligand", "asc")]
+        out = list(rows)
+        for name, order in reversed(keys):
+            def keyf(row: Dict[str, Any], name: str = name, order: str = order) -> Tuple[int, Any]:
+                value, direction = self.field(row, name)
+                if value is None:
+                    return (1, 0)
+                if isinstance(value, (list, dict, bool)):
+                    value = len(value) if isinstance(value, (list, dict)) else int(value)
+                reverse = order == "desc" or (order == "best" and direction == "higher_better") or (order == "worst" and direction != "higher_better")
+                if isinstance(value, str):
+                    return (0, value if not reverse else _ReverseStr(value))
+                return (0, -value if reverse else value)
+            out.sort(key=keyf)
+        return out
+
+    def filter(self, rows: List[Dict[str, Any]], filters: Sequence[str], q: Optional[str] = None) -> List[Dict[str, Any]]:
+        preds = [parse_filter(f) for f in filters]
+        needle = q.lower() if q else None
+        out = []
+        for row in rows:
+            if needle and not (needle in row["ligand"].lower() or needle in (row.get("smiles") or "").lower()
+                               or any(needle in t.lower() for t in row.get("tags", []))):
+                continue
+            if all(pred(self.field(row, name)[0]) for name, pred in preds):
+                out.append(row)
+        return out
+
+    # ---- paging --------------------------------------------------------------------------------
+    def page(self, sort: Optional[str], filters: Sequence[str], q: Optional[str], cursor: Optional[str], limit: int) -> Dict[str, Any]:
+        selected = self.filter(self.rows, filters, q)
+        ordered = self.sort(selected, sort)
+        start = 0
+        if cursor:
+            last = decode_cursor(cursor)
+            start = next((i + 1 for i, r in enumerate(ordered) if r["ligand"] == last.get("ligand")), 0)
+        chunk = ordered[start:start + limit]
+        next_cursor = encode_cursor({"ligand": chunk[-1]["ligand"], "sort": sort}) if len(ordered) > start + limit and chunk else None
+        return {"rows": chunk, "total": len(ordered), "total_is_estimate": False, "unfiltered": len(self.rows),
+                "hidden": len(self.rows) - len(ordered), "next_cursor": next_cursor, "sort": sort, "filters": list(filters), "q": q}
+
+
+class _ReverseStr(str):
+    def __lt__(self, other: str) -> bool:                               # type: ignore[override]
+        return str.__gt__(self, other)
+
+
+def parse_sort(spec: str) -> List[Tuple[str, str]]:
+    keys = []
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        name, _, order = part.partition(":")
+        if name.startswith("-"):
+            name, order = name[1:], "desc"
+        order = order or "asc"
+        if order not in ("asc", "desc", "best", "worst"):
+            raise ValueError(f"unknown sort order '{order}' (asc, desc, best or worst)")
+        keys.append((name, order))
+    return keys
+
+
+def parse_filter(text: str) -> Tuple[str, Callable[[Any], bool]]:
+    """`field:op:value` with eq, ne, lt, le, gt, ge, in (comma list), has (list membership), between (lo,hi)."""
+    parts = text.split(":", 2)
+    if len(parts) != 3:
+        raise ValueError(f"filter '{text}' must be field:op:value")
+    name, op, raw = parts
+
+    def num(v: str) -> Any:
+        if v.lower() in ("true", "false"):
+            return v.lower() == "true"
+        try:
+            return float(v) if "." in v or "e" in v.lower() else int(v)
+        except ValueError:
+            return v
+
+    if op in ("eq", "ne"):
+        target = num(raw)
+        return name, (lambda v, t=target: v == t) if op == "eq" else (lambda v, t=target: v != t)
+    if op in ("lt", "le", "gt", "ge"):
+        target = float(raw)
+        cmp = {"lt": lambda v, t: v < t, "le": lambda v, t: v <= t, "gt": lambda v, t: v > t, "ge": lambda v, t: v >= t}[op]
+        return name, lambda v, t=target, c=cmp: isinstance(v, (int, float)) and not isinstance(v, bool) and c(v, t)
+    if op == "between":
+        lo, hi = (float(x) for x in raw.split(",", 1))
+        return name, lambda v, lo=lo, hi=hi: isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi
+    if op == "in":
+        targets = {num(x.strip()) for x in raw.split(",")}
+        return name, lambda v, t=targets: v in t
+    if op == "has":
+        return name, lambda v, t=raw: isinstance(v, (list, tuple)) and t in v
+    raise ValueError(f"unknown filter op '{op}'")
+
+
+def encode_cursor(doc: Dict[str, Any]) -> str:
+    return base64.urlsafe_b64encode(canonical_json(doc).encode()).decode().rstrip("=")
+
+
+def decode_cursor(text: str) -> Dict[str, Any]:
+    try:
+        return json.loads(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)).decode())
+    except (ValueError, UnicodeDecodeError):
+        raise ValueError("the cursor is not one this server produced")
+
+
+# ---- summary -------------------------------------------------------------------------------------
+def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[str] = None) -> Dict[str, Any]:
+    """The 'what we found' card: counts, the control with its spread, and the hit rule applied, never a bare threshold."""
+    engine = table.main_engine
+    direction = SCORE_META.get(engine or "", {}).get("direction", "lower_better")
+    for row in table.rows:
+        cell = row["engines"].get(engine or "")
+        if cell and cell.get("direction"):
+            direction = cell["direction"]
+            break
+    controls = [r for r in table.rows if r["control"]] if control is None else [r for r in table.rows if r["ligand"] == control]
+    control_row = controls[0] if controls else None
+    better = (lambda a, b: a < b) if direction == "lower_better" else (lambda a, b: a > b)
+    scored = [r for r in table.rows if r["main_score"] is not None and not r["control"]]
+    counts = {"input": len(table.rows), "scored": len(scored), "with_problems": sum(1 for r in table.rows if r["problems"]),
+              "invalid": sum(1 for r in table.rows if not r["flex"].get("valid", True)),
+              "per_engine": {e: {s: sum(1 for r in table.rows if r["engines"].get(e, {}).get("status") == s)
+                                 for s in ("done", "failed", "skipped", "pending", "missing")} for e in table.engines}}
+    out: Dict[str, Any] = {"engine": engine, "direction": direction, "counts": counts, "control": None}
+    if control_row is not None:
+        spread = (table.run.get("meta") or {}).get("control_spread", {}).get(control_row["ligand"])
+        out["control"] = {"ligand": control_row["ligand"], "score": control_row["engines"].get(engine or "", {}).get("score"),
+                          "spread": figure(spread, "replicates", unit=SCORE_META.get(engine or "", {}).get("unit"))
+                          if spread is not None else missing("no margin available: the control was docked once", basis="replicates")}
+    kind, _, arg = (rule or "").partition(":")
+    if not kind:
+        kind = "beats_control" if control_row is not None and control_row["main_score"] is not None else "top_fraction"
+    hits: List[Dict[str, Any]] = []
+    if kind == "beats_control":
+        if control_row is None or control_row["main_score"] is None:
+            out["rule"] = {"kind": kind, "text": "no control molecule with a score: the rule cannot be applied", "applicable": False}
+        else:
+            margin = out["control"]["spread"].get("value") or 0.0
+            ref = control_row["main_score"]
+            hits = [r for r in scored if better(r["main_score"] - margin if direction != "lower_better" else r["main_score"] + margin, ref)]
+            out["rule"] = {"kind": kind, "margin": out["control"]["spread"], "applicable": True,
+                           "text": (f"better than the control ({control_row['ligand']}) by more than its spread between seeds"
+                                    if margin else f"better than the control ({control_row['ligand']}); no margin available: the control was docked once")}
+    elif kind == "top_fraction":
+        fraction = float(arg) if arg else 0.05
+        n = math.ceil(len(scored) * fraction)
+        hits = [r for r in table.rows if r["rank"] is not None and not r["control"]][:n]
+        out["rule"] = {"kind": kind, "fraction": fraction, "n": n, "applicable": True,
+                       "text": f"top {fraction:.0%} by the main ranking ({engine})"}
+    elif kind == "top_n":
+        n = int(arg or 10)
+        hits = [r for r in table.rows if r["rank"] is not None and not r["control"]][:n]
+        out["rule"] = {"kind": kind, "n": n, "applicable": True, "text": f"top {n} by the main ranking ({engine})"}
+    elif kind == "score_threshold":
+        threshold = float(arg)
+        hits = [r for r in scored if better(r["main_score"], threshold) or r["main_score"] == threshold]
+        out["rule"] = {"kind": kind, "threshold": threshold, "applicable": True,
+                       "text": f"score {'at or below' if direction == 'lower_better' else 'at or above'} {threshold:g} "
+                               f"{SCORE_META.get(engine or '', {}).get('unit', '')} (you chose this number)".strip()}
+    else:
+        raise ValueError(f"unknown hit rule '{kind}' (beats_control, top_fraction, top_n, score_threshold)")
+    out["hits"] = len(hits)
+    out["hit_names"] = [r["ligand"] for r in hits[:200]]
+    out["seeds"] = (table.run.get("meta") or {}).get("seeds", {})
+    out["how_sure"] = {"replicates": 1, "text": "Docked once. Docking is random: re-run the top molecules with more seeds to measure the spread."}
+    return out
+
+
+# ---- aggregates ----------------------------------------------------------------------------------
+def histogram(values: Sequence[float], bins: int = 30) -> Dict[str, Any]:
+    vals = [v for v in values if v is not None and math.isfinite(v)]
+    if not vals:
+        return {"edges": [], "counts": [], "n": 0}
+    lo, hi = min(vals), max(vals)
+    if hi == lo:
+        return {"edges": [lo, hi], "counts": [len(vals)], "n": len(vals)}
+    width = (hi - lo) / bins
+    counts = [0] * bins
+    for v in vals:
+        counts[min(bins - 1, int((v - lo) / width))] += 1
+    return {"edges": [lo + i * width for i in range(bins + 1)], "counts": counts, "n": len(vals)}
+
+
+def histogram2d(points: Sequence[Tuple[float, float]], bins: int = 40) -> Dict[str, Any]:
+    pts = [(x, y) for x, y in points if x is not None and y is not None and math.isfinite(x) and math.isfinite(y)]
+    if not pts:
+        return {"x_edges": [], "y_edges": [], "counts": [], "n": 0}
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+    wx, wy = ((x1 - x0) / bins) or 1.0, ((y1 - y0) / bins) or 1.0
+    counts = [[0] * bins for _ in range(bins)]
+    for x, y in pts:
+        counts[min(bins - 1, int((x - x0) / wx))][min(bins - 1, int((y - y0) / wy))] += 1
+    return {"x_edges": [x0 + i * wx for i in range(bins + 1)], "y_edges": [y0 + i * wy for i in range(bins + 1)],
+            "counts": counts, "n": len(pts)}
+
+
+def ranks(values: Sequence[float]) -> List[float]:
+    """Average ranks (1-based) with ties sharing the mean rank."""
+    order = sorted(range(len(values)), key=lambda i: values[i])
+    out = [0.0] * len(values)
+    i = 0
+    while i < len(order):
+        j = i
+        while j + 1 < len(order) and values[order[j + 1]] == values[order[i]]:
+            j += 1
+        mean_rank = (i + j) / 2 + 1
+        for k in range(i, j + 1):
+            out[order[k]] = mean_rank
+        i = j + 1
+    return out
+
+
+def spearman(xs: Sequence[float], ys: Sequence[float]) -> Optional[float]:
+    if len(xs) < 3 or len(xs) != len(ys):
+        return None
+    rx, ry = ranks(xs), ranks(ys)
+    mx, my = sum(rx) / len(rx), sum(ry) / len(ry)
+    cov = sum((a - mx) * (b - my) for a, b in zip(rx, ry))
+    vx, vy = sum((a - mx) ** 2 for a in rx), sum((b - my) ** 2 for b in ry)
+    if vx == 0 or vy == 0:
+        return None
+    return cov / math.sqrt(vx * vy)
+
+
+def aggregates(table: ResultsTable, top_n: int = 20, point_limit: int = 20000) -> Dict[str, Any]:
+    """Server-computed bins, agreement and overlap for the charts of UX_SPEC 6.3."""
+    engines = table.engines
+    scores: Dict[str, Dict[str, float]] = {e: {} for e in engines}
+    for row in table.rows:
+        for e in engines:
+            cell = row["engines"].get(e)
+            if cell and cell["score_value"] is not None and (cell.get("flex") or {}).get("valid", True):
+                scores[e][row["ligand"]] = cell["score_value"]
+    control = next((r for r in table.rows if r["control"]), None)
+    out: Dict[str, Any] = {"engines": engines, "n": len(table.rows), "top_n": top_n, "histograms": {}, "free_bonds": {},
+                           "agreement": {}, "spearman": {}, "overlap": {}}
+    for e in engines:
+        out["histograms"][e] = {**histogram(list(scores[e].values())), "unit": SCORE_META.get(e, {}).get("unit"),
+                                "direction": SCORE_META.get(e, {}).get("direction"),
+                                "control": scores[e].get(control["ligand"]) if control else None}
+        pts = [(row["flex"].get("free_bonds"), scores[e][row["ligand"]]) for row in table.rows
+               if row["ligand"] in scores[e] and row["flex"].get("free_bonds") is not None]
+        out["free_bonds"][e] = ({"points": pts, "n": len(pts)} if len(pts) <= point_limit else histogram2d(pts))
+        out["free_bonds"][e]["reference_slope_kcal_per_bond"] = {"value": 0.2983, "basis": TORSION_COEFFICIENT_SOURCE} if e == "autodock-gpu" else None
+    for i, a in enumerate(engines):
+        for b in engines[i + 1:]:
+            common = sorted(set(scores[a]) & set(scores[b]))
+            xa, xb = [scores[a][l] for l in common], [scores[b][l] for l in common]
+            ra, rb = ranks(xa) if common else [], ranks(xb) if common else []
+            pair = f"{a}|{b}"
+            pts = list(zip(ra, rb))
+            out["agreement"][pair] = ({"points": [{"ligand": l, "x": x, "y": y} for l, x, y in zip(common, ra, rb)], "n": len(common)}
+                                      if len(common) <= point_limit else histogram2d(pts))
+            out["spearman"][pair] = spearman(xa, xb)
+    tops: Dict[str, set] = {}
+    for e in engines:
+        direction = SCORE_META.get(e, {}).get("direction", "lower_better")
+        ordered = sorted(scores[e].items(), key=lambda kv: kv[1] if direction == "lower_better" else -kv[1])
+        tops[e] = {l for l, _ in ordered[:top_n]}
+    if tops:
+        in_all = set.intersection(*tops.values()) if len(tops) > 1 else set()
+        out["overlap"] = {"in_all": sorted(in_all), "only": {e: sorted(tops[e] - set.union(*(tops[o] for o in tops if o != e)) if len(tops) > 1 else tops[e]) for e in tops},
+                          "sizes": {e: len(tops[e]) for e in tops}}
+    return out
+
+
+# ---- contacts (distance only) ----------------------------------------------------------------------
+def parse_atoms(text: str) -> List[Dict[str, Any]]:
+    """ATOM/HETATM records of a PDB or PDBQT: name, residue, chain, number, element, coordinates."""
+    atoms = []
+    for line in text.splitlines():
+        if not line.startswith(("ATOM", "HETATM")) or len(line) < 54:
+            continue
+        try:
+            x, y, z = float(line[30:38]), float(line[38:46]), float(line[46:54])
+        except ValueError:
+            continue
+        name = line[12:16].strip()
+        element = line[76:78].strip() if len(line) >= 78 else ""
+        if not element or element not in ("C", "N", "O", "S", "H", "P", "F", "Cl", "Br", "I", "Zn", "Mg", "Fe", "Ca", "Na", "K"):
+            element = name[:1] if not name[:1].isdigit() else name[1:2]
+        atoms.append({"name": name, "resname": line[17:20].strip(), "chain": line[21:22].strip(), "resnum": line[22:27].strip(),
+                      "element": element, "x": x, "y": y, "z": z, "line": line})
+    return atoms
+
+
+def contacts(receptor_atoms: Sequence[Dict[str, Any]], ligand_atoms: Sequence[Dict[str, Any]], cutoff: float = 4.0,
+             heavy_only: bool = True) -> Dict[str, Any]:
+    """Residues within `cutoff` angstrom of the pose, labelled as a distance-only observation (UX_SPEC 6.4)."""
+    lig = [a for a in ligand_atoms if not heavy_only or a["element"] != "H"]
+    if not lig:
+        return {"cutoff_angstrom": cutoff, "label": "distance only: not a hydrogen-bond claim", "residues": [], "pairs": []}
+    xs, ys, zs = [a["x"] for a in lig], [a["y"] for a in lig], [a["z"] for a in lig]
+    box = (min(xs) - cutoff, max(xs) + cutoff, min(ys) - cutoff, max(ys) + cutoff, min(zs) - cutoff, max(zs) + cutoff)
+    pairs = []
+    for r in receptor_atoms:
+        if heavy_only and r["element"] == "H":
+            continue
+        if not (box[0] <= r["x"] <= box[1] and box[2] <= r["y"] <= box[3] and box[4] <= r["z"] <= box[5]):
+            continue
+        for a in lig:
+            d = math.sqrt((r["x"] - a["x"]) ** 2 + (r["y"] - a["y"]) ** 2 + (r["z"] - a["z"]) ** 2)
+            if d <= cutoff:
+                pairs.append({"chain": r["chain"], "resnum": r["resnum"], "resname": r["resname"], "receptor_atom": r["name"],
+                              "ligand_atom": a["name"], "distance_angstrom": round(d, 2)})
+    residues: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+    for p in pairs:
+        key = (p["chain"], p["resnum"], p["resname"])
+        entry = residues.setdefault(key, {"chain": p["chain"], "resnum": p["resnum"], "resname": p["resname"],
+                                          "min_distance_angstrom": p["distance_angstrom"], "pairs": 0})
+        entry["pairs"] += 1
+        entry["min_distance_angstrom"] = min(entry["min_distance_angstrom"], p["distance_angstrom"])
+    return {"cutoff_angstrom": cutoff, "label": "distance only: not a hydrogen-bond claim",
+            "residues": sorted(residues.values(), key=lambda r: r["min_distance_angstrom"]),
+            "pairs": sorted(pairs, key=lambda p: p["distance_angstrom"])}
+
+
+# ---- explain -------------------------------------------------------------------------------------
+def explain(field: str, cell: Dict[str, Any], engine: str, row: Dict[str, Any], run: Dict[str, Any]) -> Dict[str, Any]:
+    """The five-part provenance text of one figure (UX_SPEC 6.4): what, how, how sure, compare with, source."""
+    meta = run.get("meta") or {}
+    seeds = (meta.get("seeds") or {}).get(engine) or {}
+    version = cell.get("engine_version") or (meta.get("versions") or {}).get(engine)
+    flex = cell.get("flex") or {}
+    confirmed = flex.get("engine_confirmed") or {}
+    free = flex.get("free_bonds")
+    source = f"{engine} {version or 'version not recorded'}, seed {seeds.get('value', 'not recorded')}, plan {run.get('plan_id') or 'none'}"
+    if confirmed.get("basis") == "engine":
+        source += f", engine confirmed {confirmed.get('value')} free bonds"
+    elif free is not None:
+        source += f", {free} free bonds written ({engine} does not confirm the count)"
+    other = [e for e in (row.get("engines") or {}) if e != engine]
+    compare = (f"Only {engine} scores from this screen (same protein, box and torsion model)."
+               + (f" Not with {', '.join(other)}'s." if other else ""))
+    if field == "score":
+        what = SCORE_META.get(engine, {}).get("what", "The engine's primary score.")
+        direction = cell.get("direction")
+        what += " Lower is better." if direction == "lower_better" else " Higher is better." if direction == "higher_better" else ""
+        term = (cell.get("extras") or {}).get("torsional_term_kcal", {}).get("value")
+        how = "Estimated by the engine's scoring function."
+        if term is not None and free is not None:
+            how += f" Includes {term:+.2f} kcal/mol for {free} free bonds ({free} × 0.2983)."
+        sure = ""
+        if engine == "autodock-gpu":
+            value = cell["score"].get("value")
+            rng = ki_range(value) if value is not None else None
+            sure = f"about ±{SCORE_UNCERTAINTY_KCAL:g} kcal/mol for this kind of score."
+            if rng:
+                sure += f" As Ki: {format_ki(rng[1])} ({format_ki(rng[0])} to {format_ki(rng[2])})."
+            unc = cell["score"].get("uncertainty")
+            if unc:
+                sure += f" Run energies in this docking ranged from {unc['low']:.2f} to {unc['high']:.2f} kcal/mol (same seed)."
+        else:
+            sure = "No calibrated uncertainty is available for this score in this version."
+        stop = cell.get("stop") or {}
+        if stop.get("text"):
+            sure += f" Search ended: {stop['text']}."
+        return {"field": field, "what": what, "how": how, "how_sure": sure, "compare_with": compare, "source": source}
+    if field == "ki_uM":
+        value = cell["score"].get("value")
+        rng = ki_range(value) if value is not None else None
+        return {"field": field, "what": "Inhibition constant estimated from the binding free energy.",
+                "how": "Ki = exp(ΔG / RT), T = 298.15 K, R = 1.98719e-3 kcal/(mol K).",
+                "how_sure": (f"A ±{SCORE_UNCERTAINTY_KCAL:g} kcal/mol score error is about a 30-fold range: "
+                             f"{format_ki(rng[0])} to {format_ki(rng[2])}." if rng else "no finite score to derive it from."),
+                "compare_with": compare, "source": source}
+    if field in ("torsional_term_kcal", "score_without_torsional_term"):
+        return {"field": field, "what": "The torsional free-energy term AutoDock adds for the bonds it moved (or the score without it).",
+                "how": f"{free} free bonds × 0.2983 kcal/mol, as printed in the DLG." if free is not None else "Read from the DLG breakdown.",
+                "how_sure": "Exact: it is a bookkeeping term, not a measurement. Rankings across different free-bond counts are biased unless it is shown.",
+                "compare_with": compare, "source": source}
+    fig = (cell.get("extras") or {}).get(field)
+    meta_e = EXTRA_META.get(field, {})
+    return {"field": field, "what": f"{field} as reported by {engine}" + (f" ({meta_e.get('unit')})" if meta_e.get("unit") else "") + ".",
+            "how": "Read from the engine's output file; not computed by Ligandry.",
+            "how_sure": "As reported; no uncertainty is published for this quantity." if fig else "not available: the engine did not report it.",
+            "compare_with": compare, "source": source}

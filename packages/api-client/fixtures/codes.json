@@ -1,0 +1,43 @@
+{
+  "_comment": "Every code the server (and the fake API) can emit, by catalogue domain and the fields the browser renders. HT16 asserts each has catalogue copy; entries listed here count as used.",
+  "install": {
+    "fields": ["title"],
+    "codes": ["S00", "S01", "S04", "S05", "S07", "S08", "S09", "S10", "S11", "S12", "S13", "S14", "S16", "S19", "S20", "S22", "S23", "S25", "S28", "S29", "S30", "S31", "S32", "S33", "S34", "S35", "S36", "S37", "S38", "S40", "S42", "S43", "S44", "S45", "S46", "S47",
+      "E_NET_UNREACHABLE", "E_NET_HOST", "E_TLS", "E_LOCALHOST_PROXIED", "E_CHECKSUM_MISMATCH", "E_DISK_FULL", "E_BUILD_FAILED", "E_LIB_MISSING", "E_GLIBC_TOO_OLD", "E_DRIVER_TOO_OLD", "E_WRONG_ARCH", "E_STATE_CORRUPT", "E_LOCKED", "E_SUDO_NEEDED", "E_UNSUPPORTED_OS", "E_NO_FETCHER", "E_PREFIX_BAD", "E_INTERNAL"]
+  },
+  "errors": {
+    "fields": ["title", "cause", "effect", "todo"],
+    "codes": ["E_INTERNAL", "NETWORK", "NOT_SIGNED_IN", "FORBIDDEN", "NOT_FOUND", "VALIDATION", "CONFLICT", "PLAN_STALE", "DECISIONS_OPEN", "SERVER", "UNKNOWN", "run.engine_unhealthy", "net.unreachable"]
+  },
+  "plan": {
+    "fields": ["title"],
+    "codes": ["ADG-BOX-BIG", "ADG-BOX-MAX", "ADG-BOX-SMALL", "ADG-SPACING", "ADG-RUNS-LOW", "ADG-BUDGET-CAP", "ADG-TORS-HARD", "ADG-TORS-UNRELIABLE", "ADG-LS-HEUR", "ADG-LS-NOT-DOCKING", "GN-FLEX-PAIR", "GN-CNN-SLOW", "GN-CPU-OVERSUB", "GN-EXH-BOX", "GN-MACRO-FIXED", "GN-SLOW-PART", "X-NO-CONTROL", "X-REC-RIGID", "X-LIG-STARTING-SHAPE", "X-LIG-PROTONATION", "X-LIG-ATOMTYPE", "X-HIGH-TORSIONS", "BOX-REF-IN", "BOX-BURIED", "BOX-CENTRE", "VG-BOX", "B2-NOT-DOCKING", "DB-BLIND", "T-NOT-PROTEIN", "T-CA-ONLY", "T-EMPTY", "T-TOO-BIG", "T-UNREADABLE", "T-NOH-ADDED", "T-NO-PROTEIN", "T-NMR", "T-ALTLOC", "box.too_big", "PLAN_STALE", "DECISIONS_OPEN"]
+  },
+  "engines": {
+    "fields": ["title"],
+    "codes": ["VG-NO-OPENCL", "DB-BLACKWELL", "DB-POSES-LOST", "DB-NO-RELAX", "B2-CHAINS", "B2-LIG-SIZE", "GN-RANK"]
+  },
+  "flex": {
+    "fields": ["text"],
+    "codes": ["RIGID_BODY", "SUPPLIED_FILE_UNAUDITED", "OVER_LIMIT", "ENGINE_CANNOT_HONOUR", "MACRO_KEPT_RIGID", "TORSDOF_MISMATCH", "AMIDES_FLEXIBLE", "FREEZE_NOOP", "HIGH_TORSIONS", "PENALTY", "UNEXPLAINED_FREEZE", "ENGINE_DISAGREES", "FROZEN_MOVED"]
+  },
+  "flex.reason": {
+    "fields": ["title", "text"],
+    "codes": ["rotatable", "skeleton", "polar_h", "symmetric_top", "ester", "released_amide", "ring_opened", "cut", "order", "ring", "macro_rigid", "amide", "linear", "terminal", "user"]
+  },
+  "flex.decision": {
+    "fields": ["question"],
+    "codes": ["rigid_body_found", "supplied_pdbqt", "over_limit", "engine_cannot_honour", "rigid_ack"]
+  },
+  "plan.decision": {
+    "fields": ["question"],
+    "codes": ["hetero_group", "nonstandard_residue", "msa_server", "box_conflict"]
+  },
+  "ui.home.rule": {
+    "fields": ["title", "primary"],
+    "codes": ["1", "2", "3", "4", "5", "6", "7", "8"]
+  },
+  "figure_states": ["value", "zero", "estimated", "missing", "not_applicable", "nonfinite", "pending", "failed"],
+  "evidence": ["measured_here", "your_history", "engine_docs", "estimate", "unverified"],
+  "capabilities": ["session_token", "plan_api", "install_api", "samples", "receptor_upload", "receptor_keep_hetero", "receptor_flex", "box_suggest", "box_drag", "pocket_scan", "redock_check", "depictions", "csv_gz_intake", "flex_audit", "streaming_audit", "bond_freeze", "fixed_shape_mode", "limits_probe", "engine_progress_per_ligand", "stop_keeps_partial", "replicate_runs", "typed_contacts", "pose_serving", "receipts", "consensus_custom", "export_jobs", "offline_bundle", "remote_backends"]
+}

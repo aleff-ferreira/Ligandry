@@ -1,6 +1,12 @@
 id = "sample-data"
 name = "Sample datasets"
+title = "Example data"
 group = "extra"
-description = "Trypanothione reductase receptor and peptide/small-molecule example libraries."
+description = "Trypanothione reductase receptor and peptide/small-molecule example libraries for the Example screen."
+why = "The protein and molecules for the Example screen."
 size_mb = 40
+download_mb = 0
+disk_mb = 40
+relocatable = true
 requires = ["core"]
+# The files ship with the samples API; this component records that the Example is wanted.

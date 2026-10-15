@@ -1,0 +1,2368 @@
+# Ligandry API contract (v1)
+
+Status: binding contract for every endpoint and event the interface specified in `docs/UX_SPEC.md` needs and the
+current API does not provide or provides differently. Written 2026-10-14 against the uncommitted working tree of
+`/home/aleff/vs/Ligandry` (version 0.1.0). Owner review pending. Nothing in this document has been implemented.
+
+The product is called **Ligandry**. No earlier working name is used anywhere in the contract, in field names or in copy.
+
+## 0. Status, scope and how to read this document
+
+### 0.1 What was verified and what was not (honesty statement)
+
+- **Nothing was executed to produce this contract** except directory listings, line counts and `git status`. No server was
+  started, no engine was run, no endpoint was called.
+- Every statement about **today's** API, data model and preparation layer comes from reading the working tree
+  (`ligandry/api/*.py`, `ligandry/prep/*.py`, `ligandry/engines/*.py`, `runner.py`, `runstore.py`, `system.py`,
+  `components.py`, `installer.py`, `runtime.py`, `dlg.py`, `library.py`, `peptides.py`, `consensus.py`, `export.py`,
+  `cli.py`, the manifests and the tests). These are tagged **[code]**.
+- Every measured number (torsion limits 57 and 256, the 0.2983 kcal/mol per torsion, box costs, install sizes, download
+  speeds, preparation times) comes from the research notes in `docs/design/notes/`, which ran those probes on this host.
+  These are tagged **[N]**. This contract never prints such a number as a constant the interface may rely on; it
+  defines the field the number travels in.
+- Shapes marked **[D]** are decisions of this contract where the specification left a detail open. Shapes marked **[I]**
+  rest on an inference that must be checked during implementation.
+- The five routers `install`, `plan`, `poses`, `receptors`, `samples` are still 190 to 205-byte stubs **[code, 2026-10-14]**;
+  `runs.py`, `libraries.py`, `exports.py`, `events.py` and `app.py` hold the 23 operations the notes describe.
+
+### 0.2 Scope
+
+In scope: the contract (method, path, request, response, errors, owner module, files used) for
+
+1. receptor (target) upload, analysis, preparation choices, structure serving, box suggestion and checking, pocket scan,
+   re-docking trust check;
+2. drafts, the run Plan (preview), the per-molecule preparation report with the flexibility audit, rule previews and
+   what-if calculations, Decisions and Policies;
+3. flexibility settings on runs (through the Plan and, for the legacy body, as an additive field), the audit gate;
+4. runs: start by `plan_id`, honest run document, ledger, log, control semantics, events v2, paged results, per-molecule
+   detail, ranking, compare, exports, report, record and receipts;
+5. pose and receptor file serving for the 3D viewer, energy breakdown, contacts;
+6. the installer: session model, system detection additions, preflight, profiles, components, install plan, install
+   jobs with the structured event stream, pause/cancel/retry, repair, uninstall, lock, bundle, doctor, storage, network;
+7. engine metadata with presets, units, groups and probed limits; self-tests; device listing with index bases;
+8. samples (the Example and the rehearsal set);
+9. the generic job model and the message catalogue.
+
+Out of scope: remote backends and a scheduler (no endpoint exists and none is drawn in the interface, UX_SPEC 1.5), the
+offline bundle's archive format (only its endpoint is reserved), and the SPA hosting rules of `app.py` (unchanged).
+
+### 0.3 How to read a type
+
+Types are written in a TypeScript-like notation because the specification already uses it (UX_SPEC 11.4) and because
+the interface generates its client from the OpenAPI document. Rules:
+
+- Every type here is implemented as a Pydantic **response model** (or request model) with **exactly** these field names;
+  a field that is listed is always present in the JSON (with `null` when it has no value) unless marked `?` (then it may
+  be absent). Additional undocumented fields are not sent.
+- `number` is a JSON number that is finite. Non-finite values travel as `{"nonfinite": "nan" | "inf" | "-inf"}` in new
+  fields; legacy fields keep today's behaviour (`null`, section 12).
+- `Id` is 12 lowercase hex characters, `[0-9a-f]{12}` (the existing run and library ids **[code]**). Every new resource
+  uses the same format: receptors, drafts, plans, installs, jobs, exports, policies.
+- `Timestamp` is ISO-8601 UTC with millisecond precision and a `Z` suffix. Existing epoch-float fields (`created`,
+  `finished`, `updated`) stay and get an `_at` sibling (section 1.3).
+- Paths in the contract are complete (`/api/...`). Query parameters are listed under **Query**.
+
+### 0.4 Owner modules
+
+The task fixes six owner modules: `ligandry/api/{install,receptors,plan,poses,samples,runs}.py`. Every endpoint below
+names one of them. Two facts of the working tree force explicit notes:
+
+- `GET /api/system`, `GET /api/components`, `GET /api/engines`, `GET /api/engines/{id}/schema` and
+  `GET /api/engines/{id}/health` are defined in `app.py` today **[code]**. Their changed versions are owned by
+  **`install.py`** (same paths, additive fields); `app.py` keeps `GET /api/health` and the SPA mount and includes the
+  routers. Moving a handler between files does not change the contract.
+- The molecule-set endpoints exist in **`ligandry/api/libraries.py`** **[code]** and are changed, not created. Their
+  owner stays `libraries.py` (section 6): moving them would break `tests/test_api_libraries.py` and
+  `tests/test_api_runs.py` for no gain. This is the single documented exception to the six-module rule.
+
+A module may export more than one `APIRouter` (for example `install.py` exports `/api/install` and the machine routes);
+`app.py` includes every router a module exports. How many `APIRouter` objects a module uses is not part of the contract.
+
+---
+
+## 1. Conventions binding on every endpoint
+
+### 1.1 Security model (SEC-1 to SEC-10 of UX_SPEC 3.5)
+
+| Rule | Contract |
+|---|---|
+| Bind | The server binds `127.0.0.1` and `::1` only unless Settings, Advanced enables LAN access. |
+| Session | Every `/api/*` route except `GET /api/health`, `POST /api/session` and `GET /api/messages` requires the cookie `ligandry_sid` (HttpOnly, SameSite=Strict, Path=/, Max-Age 2592000 sliding). Missing or unknown cookie: **401** with error code `E_NOT_SIGNED_IN`. |
+| Host and Origin | Every mutating route (POST, PUT, PATCH, DELETE) requires `Host` in the allow-list (`127.0.0.1:{port}`, `localhost:{port}`, `[::1]:{port}`, plus the LAN name when enabled) **and**, when an `Origin` header is present, `Origin` equal to the server's own origin. Otherwise **403** `E_ORIGIN`. |
+| Content types | JSON routes require `Content-Type: application/json` (**415** `E_CONTENT_TYPE` otherwise). Multipart upload routes require the header `X-Ligandry-Upload: 1` (**403** `E_UPLOAD_HEADER` otherwise). |
+| CORS | No `Access-Control-Allow-*` header is ever sent. |
+| Paths | No endpoint in this contract accepts a server file path from the client. Files are uploaded, or chosen through the sandboxed chooser rooted in folders listed in Settings, Storage (`GET /api/storage/browse`, section 4.13). `POST /api/libraries/paths` and the path fields of the legacy `POST /api/runs` body are deprecated (section 12) and refused when `settings.advanced.allow_server_paths` is false (default false once the session model ships; true until then so the existing tests pass). |
+| Dev | `LIGANDRY_DEV=1` makes the server accept a fixed dev token on loopback (`POST /api/session` with `{token: "dev"}`). |
+
+### 1.2 The error object
+
+Every non-2xx response has this body. The legacy `detail` field is kept **unchanged** so existing clients and tests
+keep working; the structured `error` object is added beside it.
+
+```ts
+interface ErrorBody {
+  detail: string | ValidationItem[]   // exactly what the API returns today: a string, or FastAPI's validation array
+  error: LigandryError
+}
+interface ValidationItem { type: string; loc: (string | number)[]; msg: string; input?: unknown }
+interface LigandryError {
+  code: string                          // stable id from the catalogue (E_*, ADG-*, GN-*, VG-*, B2-*, DB-*, X-*, T-*, BOX-*, PLAN_*, flexibility flags)
+  severity: 'failure' | 'blocker' | 'invalid'
+  title: string                         // one sentence, what happened
+  cause: string | null                  // why (with the evidence)
+  effect: string | null                 // what it affects
+  fixes: Fix[]                          // may be empty only for E_INTERNAL
+  raw: string | null                    // the engine's or tool's own words, verbatim, never rewritten
+  subject: Subject | null
+  request_id: string                    // 8 hex; also in the response header X-Ligandry-Request-Id and the server log
+  fields?: ValidationItem[]             // present when code is E_VALIDATION
+}
+interface Subject { kind: 'engine' | 'ligand' | 'target' | 'box' | 'plan' | 'component' | 'run' | 'library' | 'draft' | 'install' | 'job'; id: string }
+interface Fix {
+  id: string; label: string
+  kind: 'apply' | 'navigate' | 'command' | 'link' | 'recheck' | 'install' | 'retry'
+  patch?: JsonPatch[]                   // apply: RFC 6902 patch against the draft or the settings document
+  to?: string                           // navigate: an interface route; link: never an external URL
+  command?: { text: string; needs_root: boolean }
+  check_ids?: string[]                  // recheck: preflight ids to re-run
+  component?: string                    // install: component id
+}
+```
+
+Status codes used: **400** unreadable input (unsafe archive, unreadable file), **401** no session, **403** origin, host or
+upload-header failure, **404** unknown id (also for a malformed id: ids are never echoed back as "malformed"), **409**
+state conflict (`RUN_ACTIVE`, `RUN_NOT_ACTIVE`, `E_LOCKED`, `PLAN_STALE`, `DECISIONS_OPEN`, `REFERENCED`,
+`NOT_INSTALLED`), **412** `If-Match` mismatch (the response body carries the current document under `current`), **413**
+upload above the limit, **415** unsupported media type or file format, **422** validation (`E_VALIDATION`, with `fields`),
+**500** `E_INTERNAL`, **503** `E_WORKER_UNAVAILABLE` (the RDKit worker or a tool environment is missing; `fixes` names the
+component to install).
+
+Exception names (`ValueError: ...`) never appear in `title`, `cause` or `effect`; they may appear in `raw`.
+
+### 1.3 Ids, time, units, values
+
+- Ids: `Id` (section 0.3); `plan_hash`, `record_hash`, `draft_hash`, `sha256` fields are 64 lowercase hex (SHA-256 of
+  canonical JSON: UTF-8, sorted keys, no whitespace, floats as shortest repr).
+- Time: new fields are ISO-8601 (`created_at`, `started_at`, `finished_at`, `updated_at`, `checked_at`). Existing
+  epoch floats (`created`, `finished`, `updated` on runs and results; `created` on libraries) are **kept** and the `_at`
+  twin is added. Durations are seconds (`seconds`, `eta_s`, `duration_s`). Sizes are bytes in new fields (`*_bytes`);
+  the existing `size_mb` stays as a static fallback and `download_bytes` / `disk_bytes` are added.
+- Units are in field names (`_kcal_mol`, `_A` for angstrom, `_pct`, `_bytes`, `_s`) or in a `unit` field.
+- Every score, estimate and derived number the interface renders is a `Figure` (section 2.2) with `basis`; every estimate
+  carries `evidence`.
+- `null` means missing. `0` is a value. Non-finite is `{"nonfinite": ...}` (new fields only).
+
+### 1.4 Pagination
+
+Any collection that can exceed 1,000 rows (results, ledgers, library ligands, receipts, logs, runs) uses cursor paging:
+
+Query: `cursor` (opaque string from a previous page), `limit` (1..1000, default 200), `sort` (comma-separated
+`field` or `-field`; sorting on a score field respects the field's `direction`, so `sort=score` means best first),
+`filter` (the DSL of UX_SPEC 2.4: `v=1;` prefix optional; clauses `field op value` joined by `;`; ops `=`, `!=`, `<`,
+`<=`, `>`, `>=`, `in`, `has`, `..` for ranges), `q` (free text), `fields` (comma-separated projection).
+
+```ts
+interface Page<T> { rows: T[]; next_cursor: string | null; total: number; total_is_estimate: boolean; applied: { sort: string; filter: string; q: string } }
+```
+
+A cursor is valid only for the same `sort` and `filter`; a cursor from another view returns **422** `E_CURSOR`.
+
+### 1.5 Jobs
+
+Any operation that may exceed 300 ms returns **202** with a `JobRef` and streams progress on its own event scope
+(section 11). Long operations in this contract: library ingest and validation, plan audit, receptor preparation, pocket
+scan, redock, self-tests and limit probes, doctor, exports, bundle, repair, uninstall, network tests.
+
+```ts
+interface JobRef { job_id: Id; kind: JobKind; status: JobStatus; events_url: string; result_url: string | null }
+type JobKind = 'library.ingest' | 'library.validate' | 'plan.audit' | 'receptor.prepare' | 'receptor.pockets' | 'receptor.redock'
+             | 'engine.selftest' | 'engine.probe_limits' | 'doctor' | 'export' | 'bundle' | 'component.repair' | 'component.remove' | 'network.test' | 'storage.clean'
+type JobStatus = 'queued' | 'running' | 'finished' | 'failed' | 'cancelled'
+interface Job extends JobRef {
+  created_at: Timestamp; started_at: Timestamp | null; finished_at: Timestamp | null
+  progress: { phase: string | null; done: number | null; total: number | null; indeterminate: boolean; elapsed_s: number }
+  result_ref: Subject | null            // what the job produced (a receptor, an export, a report)
+  error: LigandryError | null
+  last_event_seq: number; epoch: number
+  cancellable: boolean
+}
+```
+
+`GET /api/jobs/{id}`, `GET /api/jobs/{id}/events`, `POST /api/jobs/{id}/cancel` are in section 4.15. A job's result is
+also readable through the resource it produced (`result_ref`).
+
+### 1.6 Server-sent event streams
+
+One stream per page scope (install, run, job, plan audit). Framing, binding for v2 streams:
+
+```
+id: <epoch>.<seq>
+event: <type>
+data: {"seq": 41, "epoch": 3, "ts": "2026-10-14T12:31:07.412Z", "scope": "install", "v": 2, "type": "step.progress", ...}
+
+: keepalive            (a comment line every 15 s while nothing else is sent)
+```
+
+- `seq` increases by one per event within a stream; `epoch` increases whenever numbering restarts (a server restart, a
+  run restart). The `id:` field carries both so `Last-Event-ID` round-trips through `EventSource`.
+- Resume: `Last-Event-ID: <epoch>.<seq>` or query `?after=<seq>&epoch=<epoch>`. When the epoch differs or the position
+  was evicted from the buffer, the server sends `reset {as_of: <seq>}` first (the client refetches its snapshot and
+  continues). When the position is at or past the last event of a finished stream, the server sends `end {}` and closes
+  (this fixes the hang on `Last-Event-ID` equal to the last id **[N]**).
+- Terminal events (`run.finished`, `install.finished`, `job.finished`, `plan.audit.finished`) are followed by the server
+  closing the response. The client MUST NOT reconnect after a terminal event.
+- `event:` names the type for every event so `addEventListener(type, ...)` works; `type` is repeated inside `data`.
+- The run stream keeps a **v1** mode (today's framing: default `message` events, integer `id:`, legacy type names) and
+  adds **v2** behind `?v=2` (section 8.9); every other stream is v2 only.
+
+### 1.7 Capability flags
+
+`GET /api/system` returns `features: Record<string, boolean>` (section 4.3). The specification calls this object
+`capabilities` (UX_SPEC 11.5); this contract names it **`features`** because `capabilities` is already the host
+capability-token list that manifests, the CLI and the resolver consume (`os:linux`, `gpu:blackwell`, ...) **[code]**
+and renaming it would break them. The flag names are the specification's, unchanged. Section 13 maps every flag to the
+endpoints it gates. A flag is `true` only when its endpoints are implemented **and** their prerequisites are installed.
+
+### 1.8 Backward compatibility policy
+
+- Existing paths, methods, status codes, response fields and query parameters keep their meaning. Changes are additive
+  (new fields, new optional query parameters, new optional body fields) except where section 12 lists a deliberate
+  break with the specification's clause that requires it.
+- The run event stream keeps v1 as the default until milestone M3 ends; the interface uses v2 from the start.
+- `POST /api/runs` accepts the legacy body and the new `{plan_id}` body; both pass the same audit gate (FX-7). The gate
+  is a no-op when no selected engine reads a prepared ligand file, which keeps `tests/test_api_runs.py` passing.
+
+### 1.9 Data directory [D]
+
+New stores (targets, drafts, plans, records, journals, exports, logs, settings) live under `get_data_dir()`:
+`$LIGANDRY_DATA` when set; otherwise the install prefix when it already holds `ligandry.db`, `libraries/` or `runs/`
+(existing installs; state S39); otherwise `~/.local/share/ligandry` (UX_SPEC 3.14, OD6). Tests that set
+`LIGANDRY_HOME` to a temporary directory therefore keep everything in one place. `GET /api/system` reports both paths.
+
+---
+
+## 2. Shared types
+
+### 2.1 Enumerations
+
+```ts
+type Evidence  = 'measured_here' | 'your_history' | 'engine_docs' | 'estimate' | 'unverified'
+type Severity  = 'info' | 'heads_up' | 'decision' | 'blocker' | 'failure' | 'invalid'
+type Direction = 'lower_better' | 'higher_better'
+type EngineId  = 'autodock-gpu' | 'gnina' | 'vina-gpu' | 'boltz2' | 'dynamicbind' | string   // string: engines registered by tests
+type ReadsFile = 'pdbqt' | 'sdf' | 'smiles' | 'pdb'
+type Honour    = 'honoured' | 'changed' | 'n/a'
+type Vec3      = [number, number, number]
+interface Range { low: number; high: number }             // same unit as the field; low <= high
+type Nonfinite = { nonfinite: 'nan' | 'inf' | '-inf' }
+```
+
+### 2.2 Figure (every rendered number)
+
+```ts
+interface Figure {
+  state: 'value' | 'zero' | 'estimated' | 'missing' | 'not_applicable' | 'nonfinite' | 'pending' | 'failed'
+  value: number | null          // set for value, zero, estimated; null otherwise
+  unit: string | null           // 'kcal/mol', 'Å', 's', 'µM', '' (dimensionless), null when meaningless
+  direction: Direction | null
+  reason: string | null         // missing, not_applicable, pending, failed: catalogue id or the engine's text
+  raw: string | null            // nonfinite: what the engine wrote; failed: the engine's own line
+  code: string | null           // failed: the notice or flag id
+  uncertainty: Range | null     // for example the seed-to-seed spread, the Ki range
+  evidence: Evidence | null     // estimated figures
+  basis: string                 // provenance, never empty: 'dlg:<file>#<line>', 'engine:gnina:tag=CNNscore', 'derived:ki', 'plan:estimate', 'probe:2026-10-13'
+}
+```
+
+### 2.3 Notices, fixes, decisions, acknowledgements
+
+```ts
+interface Notice {
+  id: string                    // instance id, unique in its document
+  code: string                  // stable id (ADG-BOX-BIG, X-REC-RIGID, OVER_LIMIT, T-NOT-PROTEIN, ...)
+  severity: Severity
+  title: string; cause: string | null; effect: string | null
+  raw: string | null            // the engine's own words when the notice quotes one
+  subject: Subject | null
+  fixes: Fix[]
+  evidence: Evidence | null
+  persistent: boolean           // true for flags attached to a molecule: never dismissed for good (I13)
+  group: string | null          // heads-ups are grouped by this key in Review (UX_SPEC 4.6)
+}
+type DecisionKind = 'over_limit' | 'rigid_ack' | 'rigid_body_found' | 'supplied_pdbqt' | 'engine_cannot_honour'
+                  | 'hetero_group' | 'nonstandard_residue' | 'msa_server' | 'box_conflict' | 'over_limit_remainder'
+                  | 'prep_failed'
+interface DecisionOption { id: string; label: string; consequence: string; recommended: boolean; patch: JsonPatch[]; needs_ack: boolean; policy_answerable: boolean }
+interface Decision {
+  id: string; kind: DecisionKind; question: string; required: boolean
+  options: DecisionOption[]     // 2 to 4; never a preselected risky option: the client renders no default
+  affects: { ligands: number; engines: EngineId[]; ligand_names: string[] | null }   // names when 20 or fewer
+  step: 'target' | 'pocket' | 'molecules' | 'engines' | 'flexibility' | 'review'
+  answered_by: { option: string; at: Timestamp; policy: Id | null; reason: string | null } | null
+}
+interface Ack { ack: 'user'; at: Timestamp; molecules: number; text_version: string; reason: string | null }
+interface SentenceToken { text: string; status: 'default' | 'chosen' | 'decision' | null; ref: { step: 'target' | 'pocket' | 'molecules' | 'engines' | 'flexibility'; field: string } | null }
+type JsonPatch = { op: 'add' | 'remove' | 'replace'; path: string; value?: unknown }
+```
+
+### 2.4 Box and grid
+
+```ts
+interface BoxIn  { center: Vec3; size: Vec3 }                              // angstrom; the existing BoxIn [code]
+interface BoxDoc {
+  center: Vec3; size: Vec3                     // as requested
+  size_snapped: Vec3                           // even multiples of 2 x spacing (GridSpec.from_box [code])
+  spacing: number                              // angstrom
+  intervals: [number, number, number]          // AutoGrid npts
+  points: [number, number, number]             // npts + 1 per axis
+  volume_A3: number
+  padding: number | null                       // when derived from a molecule or residues
+  source: { way: 'ligand' | 'residues' | 'pocket' | 'reference_file' | 'coordinates' | 'blind' | 'sample' | 'edited'; detail: string | null }
+}
+```
+
+### 2.5 Limits and quality bands (read from the installed engine, never typed into the interface)
+
+```ts
+interface Limits {
+  max_torsions: number | null; max_atoms: number | null; max_atom_types: number | null
+  max_grid_points: number | null               // per axis (AutoDock-GPU: 255 [N]); null when not applicable
+  max_edge_A: Record<string, number> | null    // per variant (Vina-GPU: 100 / 70 [N: upstream]); null otherwise
+  source: 'probe' | 'headers' | 'table' | 'engine_docs' | 'unknown'
+  engine_version: string | null
+  checked_at: Timestamp | null
+  evidence: Evidence
+}
+interface QualityBands { caution_torsions: number; unreliable_torsions: number; source: string; evidence: Evidence }   // 15 and 25 today [N]
+```
+
+### 2.6 Flexibility options (the run-level object; defaults are Meeko 0.8.0's, made visible)
+
+```ts
+interface FlexibilityOptions {
+  mode: 'flexible' | 'custom' | 'rigid'                 // default 'flexible'; 'rigid' requires `ack`
+  amides: 'frozen' | 'flexible'                         // default 'frozen'  (Meeko flexible_amides)
+  macrocycles: 'open' | 'rigid'                         // default 'open'    (Meeko rigid_macrocycles)
+  macrocycle_allow_aromatic_cut: boolean                // default false     (Meeko macrocycle_allow_A)
+  polar_h_rotors: 'flexible' | 'frozen'                 // default 'flexible' (rule [!#1]-!@[#7,#8,#16;!H0;!$(*(-[!#1])~[!#1])])
+  symmetric_tops: 'flexible' | 'frozen'                 // default 'flexible'
+  esters: 'flexible' | 'frozen'                         // default 'flexible' (rule [OX2]-[CX3]=O)
+  freeze: FreezeRule[]                                  // default []
+  ring_opening: { min_ring_size: 5 | 6 } | null         // default null (expert; AutoDock-GPU only)
+  gnina_input: 'auto' | 'pdbqt' | 'sdf'                 // default 'auto': PDBQT whenever settings differ from defaults (FX-16)
+  ack: Ack | null                                       // required when mode is 'rigid' or any ligand override is 'rigid'
+  ligands: Record<string, LigandFlexOverride>           // per-molecule overrides, keyed by ligand name; default {}
+}
+type FreezeRule =
+  | { kind: 'named'; rule: 'polar_h' | 'symmetric_tops' | 'esters' }
+  | { kind: 'smarts'; smarts: string; indices: [number, number]; scope: 'set' | 'ligand'; ligand: string | null; label: string | null }
+  | { kind: 'pair'; ligand: string; a: number; b: number; input_sha: string }    // atom indices of the prepared molecule (heavy atoms in input order, H appended); needs feature bond_freeze
+interface LigandFlexOverride {
+  mode: 'flexible' | 'custom' | 'rigid' | null          // null = inherit
+  freeze: FreezeRule[]
+  engines: Record<EngineId, 'run_with_change' | 'exclude'>   // the user's answer to ENGINE_CANNOT_HONOUR per engine
+  over_limit: Record<EngineId, 'skip' | 'fail_visibly'> | null
+}
+```
+
+Precedence, lowest to highest: run default < set rule < ligand override < bond (pair) override. The effective options
+of every ligand are stored in its audit (`FlexAudit.options`), so no consumer recomputes them.
+
+### 2.7 The flexibility audit (one per ligand, produced by the worker from the same Meeko setup that writes the file)
+
+```ts
+interface FlexAudit {
+  schema: 1
+  ligand: string                                         // original name
+  safe_name: string                                      // file-safe name used in paths and engine logs [code: runner.sanitize_ligand_names]
+  source: { kind: 'smiles' | 'sequence' | 'structure_2d' | 'structure_3d' | 'supplied_pdbqt'; file: string | null; conformer: string; input_sha: string }
+  //   conformer: 'ETKDGv3 seed 42, MMFF94' | 'ETKDGv3 seed 42, UFF' | 'your 3D file, used as is' | 'supplied PDBQT'
+  options: FlexibilityOptions & { meeko: string; rdkit: string }   // effective, after precedence
+  options_hash: string
+  counts: {
+    free: number                   // BRANCH lines parsed back from the written file (FX-3, I9)
+    torsdof: number | null         // Meeko's TORSDOF line, secondary fact
+    rdkit_strict: number | null; rdkit_nonstrict: number | null   // heavy-atom graph; null for supplied files without a structure
+    skeleton: number; polar_h: number; symmetric_top: number; ester: number; released_amide: number; ring_torsions: number; other_extra: number
+    frozen: number; cut: number; merged_h: number
+    atoms: number; heavy_atoms: number; pseudo_atoms: number; atom_types: number
+    strict_not_written: number     // must be 0 or fully explained (I3)
+  }
+  bonds: AuditBond[]               // every bond between kept atoms; merged-H bonds are counted, not listed
+  drawing: Drawing | null          // 2D coordinates for MoleculeDrawing; null for supplied files without a structure
+  limits: Record<EngineId, { free: number; max_torsions: number | null; atoms: number; max_atoms: number | null; atom_types: number; max_atom_types: number | null; ok: boolean | null; flexres_torsions: number }>
+  engines: Record<EngineId, { honours: Honour; detail: string; reads_file: ReadsFile; basis: 'engine' | 'estimated' | 'n/a' }>
+  flags: AuditFlag[]
+  requested: { freeze_applied: FreezeRule[]; freeze_ignored: { rule: FreezeRule; reason: 'no_match' | 'already_frozen' }[] }
+  penalty_kcal: { per_free_bond: number; total: number; engine: 'autodock-gpu' }      // 0.2983 x free [N], read from the engine description
+  prep: { seconds: number; worker: string; warnings: string[]; ok: boolean; error: string | null }
+  file: { format: 'pdbqt' | 'sdf' | null; sha256: string | null; head: string[] | null; audit_url: string }   // head: ROOT ... first BRANCH lines, TORSDOF
+  engine_confirmed: Record<EngineId, { value: number | null; basis: 'engine' | 'estimated' | 'n/a'; source: string | null }> | null   // after the run
+  frozen_verified: { ok: boolean; max_change_deg: number; poses: number } | { state: 'not_verifiable' | 'not_implemented'; reason: string } | null   // I11, after the run
+}
+interface AuditBond {
+  a: number; b: number; atoms: string             // "N11-C12"
+  order: 1 | 2 | 3 | 'aromatic'
+  state: 'free' | 'frozen' | 'cut'
+  reason: BondReason                               // free: skeleton | polar_h | symmetric_top | ester | released_amide | ring_opened ; frozen: order | ring | macro_rigid | amide | linear | terminal | user ; cut: cut
+  sub: 'no_cc_bond' | 'rigid_macrocycles' | 'too_large' | null      // for macro_rigid
+  ring_size: number | null
+  overridable: string | null                       // the option that changes it: 'amides=flexible', 'polar_h_rotors=frozen', 'macrocycles=rigid', 'ring_opening', 'unfreeze', null = never
+  trivial: boolean                                 // terminal: rotates nothing; collapsed by the interface
+  moves_heavy_atoms: number | null                 // atoms on the smaller side (freeze assistant ordering)
+  backbone: boolean                                // peptides: phi/psi bond; never suggested by the assistant
+}
+type BondReason = 'skeleton' | 'polar_h' | 'symmetric_top' | 'ester' | 'released_amide' | 'ring_opened' | 'cut'
+                | 'order' | 'ring' | 'macro_rigid' | 'amide' | 'linear' | 'terminal' | 'user'
+interface AuditFlag { code: AuditFlagCode; severity: 'block' | 'warn' | 'info' | 'invalid' | 'fail'; engine: EngineId | null; text: string; values: Record<string, number | string>; decision_id: string | null }
+type AuditFlagCode = 'RIGID_BODY' | 'SUPPLIED_FILE_UNAUDITED' | 'OVER_LIMIT' | 'ENGINE_CANNOT_HONOUR' | 'MACRO_KEPT_RIGID' | 'TORSDOF_MISMATCH'
+                   | 'AMIDES_FLEXIBLE' | 'FREEZE_NOOP' | 'HIGH_TORSIONS' | 'PENALTY' | 'UNEXPLAINED_FREEZE' | 'ENGINE_DISAGREES' | 'FROZEN_MOVED' | 'PREP_FAILED'
+interface Drawing {
+  atoms: { i: number; el: string; x: number; y: number; charge: number; h: number }[]
+  bonds: { a: number; b: number; order: 1 | 2 | 3 | 'aromatic'; state: 'free' | 'frozen' | 'cut' | 'plain'; reason: BondReason | null }[]
+  viewBox: string
+}
+interface FlexSummary {                             // the badge on every result row and ledger row (FX-9)
+  mode: 'flexible' | 'custom' | 'rigid' | 'chemistry_rigid' | 'engine_decides' | 'supplied'
+  free: number | null; rdkit_strict: number | null; frozen_by_user: number
+  engine_confirmed: number | null; basis: 'engine' | 'estimated' | 'n/a'
+  flags: AuditFlagCode[]; options_hash: string | null
+  label: string                                    // final copy: '14 free bonds', 'Rigid body (your choice)', 'No bond can rotate', '3 frozen by you', 'Large ring fixed in GNINA', 'The engine decides', 'Prepared elsewhere'
+}
+```
+
+### 2.8 Host facts
+
+```ts
+interface Sourced<T> { value: T; source: string }                 // 'nvidia-smi', '/etc/os-release', 'getconf', 'cudart', '/proc/meminfo', 'findmnt', 'ldconfig -p', 'shutil.which', 'measured', 'manifest'
+interface GpuInfo {
+  index: number; id: string                                     // stable id 'gpu-<index>-<uuid8>' when the uuid is known, else 'gpu-<index>'
+  name: string; memory_mb: number; driver: string; compute_cap: string | null      // the existing fields [code]
+  memory_free_mb: number | null; utilisation_pct: number | null; temperature_c: number | null; power_w: number | null
+  unavailable_reason: string | null                             // why a null above is null ('platform does not expose it')
+  uuid: string | null; source: string
+}
+interface HostFingerprint { glibc: string | null; arch: string; gpus: string[]; driver: string | null; prefix: string; distro_version: string | null }
+```
+
+### 2.9 Preflight check
+
+```ts
+interface PreflightCheck {
+  id: string                                  // 'P01' .. 'P17'
+  group: 'computer' | 'gpu' | 'disk' | 'network' | 'tools' | 'permissions'
+  status: 'ok' | 'note' | 'fix' | 'blocked' | 'pending' | 'skipped'
+  title: string; detail: string               // the row's word and sentence
+  measured: Record<string, string | number | boolean | null>
+  how_we_know: string                         // the command or file read
+  fixes: Fix[]
+  blocks: string[]                            // component ids this check blocks when status is 'blocked' or 'fix'
+  state_id: string | null                     // installer state S00..S47 the row maps to
+  evidence: Evidence | null
+  checked_at: Timestamp
+}
+```
+
+---
+
+## 3. Module map
+
+| Owner module | Paths | Python files it uses (existing unless marked new) |
+|---|---|---|
+| `ligandry/api/install.py` | `/api/session`, `/api/system`, `/api/status`, `/api/preflight*`, `/api/profiles`, `/api/components*`, `/api/install*`, `/api/doctor*`, `/api/engines*`, `/api/devices`, `/api/network*`, `/api/settings` (not `/policies`), `/api/messages`, `/api/storage*`, `/api/jobs*` | `ligandry/system.py` (`detect`, `SystemInfo`, extended), `ligandry/components.py` (`Catalog`, `rate`, `PROFILES`, manifests with the new fields), `ligandry/installer.py` (`Prefix`, `install`, `uninstall`, `run_step`, `ensure_uv`, `component_paths`; streamed `_run`), `ligandry/runtime.py` (`probe`, broadened decoding; cudart probe), `ligandry/engines/base.py` (`Engine.describe()`, `limits()`, `selftest()`, `schema()` with `x-ligandry`), `ligandry/engines/*.py`, `ligandry/cli.py` (the terminal face as a consumer of the same events); new: `ligandry/api/session.py` (token, cookie, Origin/Host dependency), `ligandry/jobs.py` (job registry and event buffers, reusing `ligandry/api/events.py`), `ligandry/preflight.py` (checks P01 to P17), `ligandry/install_jobs.py` (detached job, journal, lock, atomic state), `ligandry/messages/*.json` and `ligandry/messages.py`, `ligandry/settings.py`, `ligandry/_testing/` (simulated hosts, fault injection; excluded from the wheel) |
+| `ligandry/api/receptors.py` | `/api/receptors*` | `ligandry/prep/receptor.py` (`has_hydrogens`, `prepare_receptor`), `ligandry/seq.py` (`pdb_chain_sequences`), `ligandry/prep/grid.py` (`GridSpec.from_box` for intervals, points, cost), `ligandry/prep/tools.py` (`find_tool`, `run_tool`); new: `ligandry/prep/receptor_worker.py` (gemmi, in the `rdkit-meeko` env: chains, hetero groups, altlocs, models, gaps, hydrogens, disulfides, bounding box, cleaning), `ligandry/targets.py` (store under `<data>/targets/<id>/`), `ligandry/prep/pockets.py` (geometric scan), `ligandry/jobs.py` |
+| `ligandry/api/libraries.py` (existing; exception, section 0.4) | `/api/libraries*` | `ligandry/library.py` (`ingest`, `detect_format`, readers; CSV and gzip added), `ligandry/peptides.py` (`generate_kmers`); new: `ligandry/prep/chem_worker.py` (long-lived RDKit worker: SMILES validation, canonical SMILES, descriptors, 2D depictions, PDBQT read-back), `ligandry/librarystore.py` (paged SQLite store replacing the re-read of `library.json`) |
+| `ligandry/api/plan.py` | `/api/drafts*`, `/api/plan*`, `/api/home`, `/api/settings/policies*`, `/api/runs/{id}/record`, `/api/runs/{id}/receipts`, `/api/runs/{id}/results/{ligand}/flex` | `ligandry/prep/stage.py` (`prepare_inputs` split into plan and execute), `ligandry/prep/ligands.py` (`prepare_ligands` with the flexibility job fields), `ligandry/prep/meeko_worker.py` (extended: options, audit, parse-back), `ligandry/prep/grid.py`, `ligandry/engines/base.py` (`build_command`, `describe`, `limits`), `ligandry/runstore.py` (audit and record tables), `ligandry/dlg.py` (`parse_dlg` for receipts); new: `ligandry/plan/` (`drafts.py`, `planner.py`, `decisions.py`, `policies.py`, `sentence.py`, `estimates.py`), `ligandry/prep/audit.py` (the audit algorithm of flexibility.md 6.7), `ligandry/record.py` (sealing, hashes, receipts), `ligandry/jobs.py` |
+| `ligandry/api/runs.py` | `/api/runs` and `/api/runs/{id}/*` except the paths owned by plan.py and poses.py; `/api/exports/{id}*`; `/api/compare`; `/api/consensus/presets`; `/api/export/script` (changed, stays in `exports.py`) | `ligandry/runner.py` (`Campaign`, `EngineRun`; reconcile, persisted log, per-ligand progress, bucketed batches, audit gate), `ligandry/runstore.py` (new tables: `ligands`, `poses`, `events`, `notices`, `runs` columns), `ligandry/api/events.py` (`EventBuffer`, with epoch), `ligandry/consensus.py` (`PRESETS`, `combine`, custom terms), `ligandry/export.py` (per-engine scripts), `ligandry/engines/*` (adapters: error-line capture, progress parsing); new: `ligandry/exports.py` (zip builder), `ligandry/report.py` (HTML report) |
+| `ligandry/api/poses.py` | `/api/runs/{id}/poses/{pose_id}`, `/api/runs/{id}/receptor`, `/api/runs/{id}/results/{ligand}/poses`, `/energy`, `/contacts` | `ligandry/dlg.py` (`parse_dlg`, `extract_pose`, `estimate_ki`), `ligandry/engines/autodock_gpu.py` (`best_pose_pdbqt`), `ligandry/engines/gnina.py` (pose tags), `ligandry/runstore.py` (`poses` table); new: `ligandry/prep/chem_worker.py` (PDBQT to SDF with the template molecule; contacts by distance), `ligandry/poses.py` (pose ids, frames, superposition for Boltz-2) |
+| `ligandry/api/samples.py` | `/api/samples*` | `ligandry/library.py`, `ligandry/api/libraries.py` (`save_library`), `ligandry/targets.py`, `ligandry/plan/drafts.py`; the `sample-data` component (`ligandry/components/sample-data.toml`, gains real install steps); `tests/data/` for the rehearsal fixtures |
+
+---
+
+## 4. `ligandry/api/install.py`: session, machine, components, installer, engines, doctor, jobs
+
+Files used: section 3. Every endpoint here that mutates the prefix runs as a **detached job** in its own session and
+process group (UX_SPEC I-5): closing the browser or the terminal never stops it.
+
+### 4.1 `POST /api/session`
+
+Exchanges the one-time token minted by `ligandry setup` / `ligandry open` for the session cookie (SEC-2, SEC-3).
+
+Request (`application/json`): `{ token: string }` (the value of the `#t=` URL fragment).
+Response **201**: `{ ok: true, expires_at: Timestamp, lan_enabled: boolean }` with `Set-Cookie: ligandry_sid=...`.
+Errors: **401** `E_TOKEN_INVALID` (unknown, used or expired token; `fixes`: `{kind:'command', command:{text:'ligandry open', needs_root:false}}`),
+**403** `E_ORIGIN`.
+Files: new `ligandry/api/session.py` (in-memory token store with 24 h expiry, sliding cookie store persisted under
+`<data>/sessions.json` so a server restart keeps sessions), `ligandry/cli.py` (`setup`, `open` mint tokens).
+
+### 4.2 `DELETE /api/session`
+
+Quit and sign out (SEC-7): revokes every session and stops the server after the response is flushed.
+Response **200**: `{ ok: true, stopping: true }`. Errors: 401, 403.
+
+### 4.3 `GET /api/system` (changed, additive)
+
+Host detection. Every field that exists today stays with the same name and type **[code]**: `os`, `distro`, `arch`,
+`wsl`, `python`, `cpu_count`, `gpus[]` (`name`, `memory_mb`, `driver`, `compute_cap`), `tools{}`, `capabilities[]`.
+Added fields:
+
+```ts
+interface SystemDoc {
+  // existing
+  os: 'linux' | 'macos' | 'windows'; distro: string; arch: string; wsl: boolean; python: string; cpu_count: number
+  gpus: GpuInfo[]                              // existing fields kept; GpuInfo adds index, id, memory_free_mb, utilisation_pct, ... (2.8)
+  tools: Record<string, string | null>         // existing; adds curl, wget, python3, g++, rsync, uv, tcsh
+  capabilities: string[]                       // existing host capability tokens; adds 'wsl2', 'wsl1'
+  // added
+  distro_version: Sourced<string | null>       // VERSION_ID, '24.04'
+  distro_like: string[]                        // ID_LIKE
+  supported: { status: 'supported' | 'supported_with_limits' | 'untested_derivative' | 'unsupported'; reason: string | null; state_id: string | null }   // S04, S05, S40
+  kernel: string; glibc: Sourced<string | null>; wsl_kind: 'wsl1' | 'wsl2' | null; container: 'docker' | 'podman' | 'apptainer' | null
+  root: boolean; sudo: 'passwordless' | 'password' | 'absent' | 'not_tested'
+  memory: Sourced<{ total_bytes: number; available_bytes: number; swap_bytes: number }>
+  cpu: { count: number; affinity: number; cgroup_quota: number | null; build_jobs: number }   // build_jobs = min(affinity, RAM / 2 GB) [I: the 2 GB per nvcc job is an estimate]
+  prefix: { path: string; exists: boolean; state: 'absent' | 'ok' | 'corrupt' | 'restored'; components: number; size_bytes: number | null; holds_data: boolean }   // S01, S34, S39
+  data_dir: { path: string; same_as_prefix: boolean }
+  disks: { path: string; role: 'prefix' | 'data' | 'cache' | 'tmp'; fstype: string; free_bytes: number; total_bytes: number; writable: boolean; noexec: boolean; warning: string | null; source: string }[]
+  nvidia: { smi: string | null; ok: boolean | null; stderr: string | null; driver: string | null; cuda_driver_version: string | null; cuda_runtime_version: string | null; source: string }   // ok=false with stderr is S09; null = no nvidia-smi
+  opencl: { loader: string | null; icd_files: { path: string; library: string; resolves: boolean }[]; platforms: string[]; devices: { platform: string; name: string; type: string }[]; source: string }
+  fetchers: { curl: string | null; wget: string | null; python3: string | null; ca_bundle: string | null }
+  proxy: { https_proxy: string | null; http_proxy: string | null; no_proxy: string | null; ca_file: string | null; localhost_proxied: boolean }
+  network: { online: boolean | null; checked_at: Timestamp | null; work_offline: boolean }   // from the cached probe (4.11)
+  fingerprint: HostFingerprint; fingerprint_at_install: HostFingerprint | null; machine_changed: { changed: string[]; text: string } | null   // S42
+  simulated: { fixture: string; faults: string[] } | null                                     // only with --simulate-host (SEC-9)
+  features: Record<string, boolean>            // capability flags (1.7, section 13)
+  version: string                              // Ligandry version
+  detected_at: Timestamp; detect_seconds: number
+}
+```
+
+Query: `refresh=1` forces a new detection (otherwise cached 60 s; `nvidia-smi` and the cudart probe are cached 10 s).
+Errors: none specific (detection never fails the request; a failed probe is a `null` with a `source` saying so).
+Files: `ligandry/system.py` extended (VERSION_ID, ID_LIKE, `getconf GNU_LIBC_VERSION`, `uname -r` and
+`/proc/sys/fs/binfmt_misc/WSLInterop` for the WSL kind, `/proc/meminfo`, `os.sched_getaffinity`, cgroup `cpu.max` and
+`memory.max`, `shutil.disk_usage` and `findmnt -T`, `ldconfig -p`, `nvidia-smi` exit status and stderr, a `ctypes`
+call into `libcudart.so.12` from the `cuda-runtime` env for driver and runtime CUDA versions and free VRAM **[N: verified
+feasible]**, `/etc/OpenCL/vendors/*.icd` resolution, fetcher lookup, proxy variables).
+
+### 4.4 `GET /api/status`
+
+The polled strip (every 5 s visible, 30 s hidden, 2 s during an install). Cheap: no detection, cached samples.
+
+```ts
+interface StatusDoc {
+  api: { version: string; uptime_s: number; pid: number }
+  gpus: { id: string; name: string; memory_used_mb: number | null; memory_total_mb: number; utilisation_pct: number | null; temperature_c: number | null; power_w: number | null; unavailable_reason: string | null; sampled_at: Timestamp }[]
+  needs_you: number                               // open Decisions across drafts and paused runs
+  install: { id: Id; status: InstallStatus; component: string | null; fraction: number | null; indeterminate: boolean; needs_input: boolean } | null
+  disk: { data_free_bytes: number; data_total_bytes: number; prefix_free_bytes: number; warning: string | null }   // warning below 10 GB or 10 % [UX_SPEC 2.2]
+  engines: { id: EngineId; state: EngineState; selftest_age_s: number | null }[]
+  runs: { running: number; paused: number }
+  attention: number                               // the Needs-attention strip count (4.6 of this document lists the items through /api/home)
+  sampled_at: Timestamp
+}
+type EngineState = 'ready' | 'check_again' | 'needs_repair' | 'needs_rebuild' | 'not_installed' | 'not_available' | 'update_available' | 'installing'
+```
+
+Files: `ligandry/system.py` (`sample_gpus()` via `nvidia-smi --query-gpu=index,uuid,name,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw`), `ligandry/install_jobs.py`, `ligandry/plan/drafts.py`, `ligandry/runstore.py`.
+
+### 4.5 `GET /api/preflight` and `POST /api/preflight/recheck`
+
+`GET` runs or returns the cached preflight (checks `P01` to `P17`, install-map 6.2). Query: `refresh=1`,
+`for=<component ids, comma-separated>` (restricts `blocks` evaluation and the System step card to a selection),
+`prefix=<path>` (evaluate another install folder before changing it; S17, S18, S46).
+
+```ts
+interface PreflightDoc {
+  checks: PreflightCheck[]                        // always 17 rows, in id order; a row that could not run has status 'skipped' with the reason in detail
+  worst: 'ok' | 'note' | 'fix' | 'blocked'
+  title: string                                   // 'This computer can run Ligandry' | 'Almost: one thing needs you' | 'Ligandry cannot run here yet, and here is why'
+  system_step: SystemStep | null                  // root-only prerequisites for the selection (3.9)
+  network_speed: { bytes_per_s: number | null; host: string | null; sample_bytes: number; evidence: Evidence } | null   // the 2 MB ranged probe
+  prefix: { path: string; ok: boolean; problems: Notice[] }
+  checked_at: Timestamp; seconds: number
+}
+interface SystemStep {
+  id: string; title: string
+  lines: { package: string; why: string; needed_by: string[] }[]
+  command: { text: string; needs_root: true }     // one copy-paste block, only the lines the plan needs
+  message_for_admin: string
+  check_ids: string[]                             // what 'I ran it, check again' re-runs
+  leave_out: { component: string; loses: string }[]
+  wsl: boolean                                    // adds 'Run this in your Ubuntu terminal ...'
+}
+```
+
+`POST /api/preflight/recheck` body `{ check_ids: string[]; for?: string[] }` re-runs only those checks and returns the same
+`PreflightDoc` (within a second). Errors: **422** unknown check id.
+Files: new `ligandry/preflight.py` (one function per check, each returning a `PreflightCheck`; the network probe uses a
+ranged GET of at most 2 MB capped at 3 s against the nearest host of the component manifests' `hosts`).
+
+### 4.6 `GET /api/profiles`
+
+Goal cards, resolved for this host.
+
+```ts
+interface ProfileDoc {
+  profiles: {
+    id: 'starter' | 'minimal' | 'docking' | 'full' | 'hpc-worker' | 'example_only' | 'gnina' | 'boltz2' | 'dynamicbind'
+    title: string; body: string                   // final copy of the card
+    preselected: boolean                          // the Starter on first visit
+    available: boolean; reason: string | null; state_id: string | null       // blocked cards (S05 GNINA on 20.04, DynamicBind on Blackwell OD5)
+    components: string[]                          // resolved ids in install order, unavailable ones removed
+    excluded: { id: string; reason: string; remote_possible: boolean }[]
+    added_because: { id: string; because: string }[]    // 'cuda-dnn added because GNINA cannot start without it'
+    download_bytes: number; disk_bytes: number; peak_bytes: number
+    seconds: Range | null; evidence: Evidence     // null until a speed probe ran and every size is known
+    verified: boolean                             // false for cards that include an engine never run here
+    engine: EngineId | null                       // the engine the card adds
+  }[]
+  cheapest_engine: { id: 'autodock-gpu' | null; variant: 'prebuilt_cuda' | 'source_build' | 'opencl' | 'none'; reason: string }   // the Starter's docking engine
+}
+```
+
+Files: `ligandry/components.py` (`PROFILES` gains `starter`; `resolve`, `rate`), `ligandry/system.py`, the preflight cache.
+
+### 4.7 `GET /api/components` (changed, additive)
+
+Every existing field stays: `id`, `name`, `group`, `description`, `size_mb`, `requires`, `installed`, `status`,
+`reasons`, `remote_possible` **[code]**. `reasons` keeps today's merged list for compatibility; the split lists are added.
+
+```ts
+interface ComponentDoc {
+  // existing
+  id: string; name: string; group: 'core' | 'runtime' | 'engine' | 'prep' | 'backend' | 'extra'; description: string; size_mb: number
+  requires: string[]; installed: boolean; status: 'ok' | 'caveats' | 'unavailable'; reasons: string[]; remote_possible: boolean
+  // added
+  title: string; why: string                                   // manifest title and why
+  state: ComponentState                                        // the card state of UX_SPEC 7.1
+  rating: { status: 'ok' | 'caveats' | 'unavailable'; notes: string[]; caveats: string[]; reason_codes: string[] }   // info never demotes a working engine
+  dependencies: { id: string; when: string[]; unless: string[]; applies: boolean; because: string }[]   // conditional dependencies, evaluated for this host
+  dependants: string[]                                         // installed components that require this one
+  requirements: { min_glibc: string | null; cuda_min: string | null; driver_min: { cuda: string; driver: string; verified: boolean } | null; gpu_min_cc: string | null
+                  needs_tools: string[]; needs_libs: { lib: string; apt: string }[]; needs_caps: string[]; os: string[]; arch: string[] }
+  requirements_status: { met: boolean; missing: { kind: 'tool' | 'lib' | 'glibc' | 'cuda' | 'gpu' | 'os' | 'arch' | 'cap'; what: string; have: string | null; need: string | null; fix: Fix | null }[] }
+  sizes: { download_bytes: number; disk_bytes: number; peak_bytes: number; measured_here: number | null; evidence: Evidence }
+  time: { seconds: Range | null; evidence: Evidence }
+  hosts: string[]
+  relocatable: boolean; rebuild_on: string[]; hardware_bound: { targets: string; built_for: HostFingerprint | null } | null
+  version: { installed: string | null; pinned: string | null; sha256: string | null; source: string | null; installed_at: Timestamp | null; update_available: string | null }
+  health: { ok: boolean | null; code: string | null; message: string; checked_at: Timestamp | null; selftest: SmokeTest | null }   // null = never checked
+  limits: Limits | null                                        // engines only
+  size_on_disk_bytes: number | null
+  variant: { chosen: string | null; why: string | null }       // which install branch applies here (prebuilt cuda12 / source build / opencl)
+  engine_id: EngineId | null
+}
+type ComponentState = 'not_installed' | 'installing' | 'installed' | 'needs_repair' | 'needs_rebuild' | 'not_available' | 'update_available' | 'installed_not_working' | 'check_stale'
+interface SmokeTest { id: string; title: string; status: 'ok' | 'failed' | 'not_run'; seconds: number | null; detail: string; limits: Limits | null; decoded: { code: string; library: string | null; need: string | null; have: string | null } | null; log_tail: string[]; at: Timestamp | null; gpu: string | null }
+```
+
+Query: `group=<group>`; `refresh=1` re-reads manifests and state. Errors: **503** `E_STATE_CORRUPT` only when `state.json`
+and its `.bak` are both unreadable (the server restores or rebuilds it first, S34, and then answers 200 with
+`prefix.state = 'restored'` on `/api/system`).
+Files: `ligandry/components.py` (`Component.from_toml` reads the new manifest fields of UX_SPEC 3.11), `ligandry/installer.py` (`Prefix.read_state` tolerant and atomic), `ligandry/runtime.py`, `ligandry/engines/base.py`.
+
+### 4.8 `POST /api/install/plan`
+
+Dry run: the complete, host-resolved plan the Review step renders. Pure (nothing is written).
+
+Request:
+```ts
+interface InstallPlanIn {
+  profile: string | null                    // one of GET /api/profiles ids
+  with: string[]                            // component ids added
+  without: string[]                         // component ids removed
+  prefix: string | null                     // install folder (checked by preflight; default the current prefix)
+  options: { link_command: boolean; app_menu: boolean; use_own_micromamba: boolean }   // defaults true, false, true (OD2)
+  defer: string[]                           // components to leave for later (S23 'install the small parts now')
+}
+```
+
+Response **200**:
+```ts
+interface InstallPlan {
+  plan_hash: string                         // sha256 over the resolved steps, versions, sizes, prefix and host fingerprint
+  created_at: Timestamp; prefix: string; host: HostFingerprint
+  components: InstallPlanComponent[]        // in install order; includes already-installed ones with status 'installed' (0 steps)
+  totals: { download_bytes: number; disk_bytes: number; peak_bytes: number; seconds: Range | null; evidence: Evidence; parts: number }
+  hosts: { host: string; purpose: string; components: string[] }[]
+  will_not_touch: string[]                  // final copy lines
+  sites_offline: boolean                    // true for an offline bundle: hosts is []
+  prerequisites: { system_step: SystemStep | null; blocking: PreflightCheck[]; notes: PreflightCheck[] }
+  disk: { required_bytes: number; margin_pct: 15; by_mount: { path: string; required_bytes: number; free_bytes: number; ok: boolean }[]; options: Fix[] }   // S16
+  network_speed: PreflightDoc['network_speed']
+  slow_network: { component: string; seconds: number; fixes: Fix[] } | null     // S23
+  excluded: { id: string; reason: string; state_id: string | null; remote_possible: boolean }[]
+  can_start: boolean; blockers: Notice[]; notices: Notice[]
+  equivalent_command: string                // 'ligandry install --profile starter --with ...'
+  lock: object                              // the components.lock document this plan would produce
+}
+interface InstallPlanComponent {
+  id: string; title: string; why: string; index: number
+  status: 'planned' | 'installed' | 'excluded' | 'deferred'; reason: string | null; included_because: string[]
+  download_bytes: number; disk_bytes: number; peak_bytes: number; seconds: Range | null; evidence: Evidence
+  hardware_bound: { targets: string; facts: string[] } | null          // the four hard facts of a GPU-bound build (UX_SPEC 3.6 Review)
+  steps: InstallPlanStep[]
+  smoke_test: { id: string; title: string }
+}
+interface InstallPlanStep {
+  index: number; count: number; type: 'venv' | 'conda_env' | 'download' | 'git' | 'github_release' | 'run' | 'copy' | 'copy_bundled' | 'micromamba' | 'python' | 'verify'   // the last three are synthetic steps the planner inserts: the private micromamba, a managed Python, the smoke test
+  title: string; why: string
+  applies: boolean; skipped_reason: string | null                        // when/unless tokens that excluded it
+  download_bytes: number | null; disk_bytes: number | null
+  seconds: Range | null; evidence: Evidence; indeterminate: boolean     // builds: no percentage
+  phases: Phase[]
+  command: string[] | null                                              // redacted argument list
+  hosts: string[]
+  resumable: boolean
+}
+type Phase = 'resolving' | 'downloading' | 'verifying' | 'extracting' | 'linking' | 'cloning' | 'compiling' | 'testing' | 'writing'
+```
+
+Errors: **422** unknown profile or component (`fields` names it); **422** `E_PREFIX_BAD` (the prefix fails S17/S18/S46 and no
+override was given). Note: excluded components (rated `unavailable`, or blocked by a preflight row) are **absent from
+`steps`** (AC-SETUP.CHOOSE-03).
+Files: `ligandry/components.py` (`Catalog.resolve`, `rate`, new manifest fields), `ligandry/installer.py` (`step_applies`, `_subst`, sizes resolved from the GitHub asset `size`, PyPI JSON and micromamba `--dry-run --json` when online **[N]**), `ligandry/preflight.py`, remembered build durations in `state.json`.
+
+### 4.9 `POST /api/install`
+
+Starts the install described by a plan.
+
+Request: `{ plan_hash: string; dry_run?: boolean; source?: 'browser' | 'terminal' }`.
+Response **202**: `{ install_id: Id; events_url: '/api/install/{id}/events'; state_url: '/api/install/{id}' }`.
+Errors: **409** `E_LOCKED` `{ error.subject: {kind:'install', id}, current: InstallState }` (another install runs; a stale
+lock with a dead pid is cleared automatically and reported as a notice), **409** `PLAN_STALE` (the host, prefix or
+manifests changed since the plan: `error.fixes` has `recheck`; body `current: InstallPlan` holds the fresh plan),
+**409** `E_SUDO_NEEDED` (the plan still has a System step card), **422** `E_DISK_FULL` (preflight below the margin).
+Files: new `ligandry/install_jobs.py` (spawns `ligandry install --from-plan <json> --json` detached with
+`start_new_session=True`; journal `<prefix>/.install/<id>.jsonl`; lock `<prefix>/.install.lock` with pid and id;
+`state.json` written atomically with a `.bak`), `ligandry/installer.py` (streamed `_run` with `Popen`, process groups,
+retries with backoff, `.part` downloads with Range resume and sha256 verification, per-step journal entries,
+rollback only for corrupt results), `ligandry/cli.py` (the terminal face consumes the same journal).
+
+### 4.10 `GET /api/install/current`, `GET /api/install/{id}`
+
+```ts
+interface InstallState {
+  id: Id; plan_hash: string; status: InstallStatus; result: 'success' | 'partial' | 'failed' | 'cancelled' | null
+  source: 'browser' | 'terminal'; pid: number | null; started_at: Timestamp; finished_at: Timestamp | null
+  prefix: string; dry_run: boolean
+  components: {
+    id: string; title: string; status: 'waiting' | 'running' | 'installed' | 'installed_not_working' | 'failed' | 'rolled_back' | 'skipped' | 'not_attempted' | 'cancelled' | 'deferred' | 'paused'
+    waiting_for: string | null                      // 'Waiting for AutoDock-GPU' (a dependency failed) instead of 'failed'
+    step_index: number | null
+    steps: { index: number; title: string; status: 'waiting' | 'running' | 'ok' | 'failed' | 'skipped' | 'cancelled' | 'retrying'; phase: Phase | null; started_at: Timestamp | null; finished_at: Timestamp | null; duration_s: number | null
+             progress: { bytes_done: number | null; bytes_total: number | null; rate_bps: number | null; eta_s: number | null; indeterminate: boolean; elapsed_s: number; lines: number; last_line: string | null; attempt: number } }[]
+    error: LigandryError | null; smoke_test: SmokeTest | null; duration_s: number | null
+  }[]
+  progress: { fraction: number | null; indeterminate: boolean; eta_s: number | null; label: string; weighted_by: 'bytes_and_duration' }
+  needs_input: SystemStep | null
+  stall: { since_s: number; attempt: number; max_attempts: number; next_retry_s: number } | null
+  can_run_example: boolean                          // the Starter parts are installed and smoke-tested (UX_SPEC 'Start before the tail')
+  last_event_seq: number; epoch: number; log_path: string
+}
+type InstallStatus = 'running' | 'paused' | 'needs_input' | 'cancelling' | 'finished' | 'interrupted'
+```
+
+`GET /api/install/current` returns `{ install: InstallState | null }`: the running install, else the last one when it is
+`interrupted` (journal without `install.finished`, S32), else `null`. `GET /api/install/{id}`: **404** unknown.
+Files: `ligandry/install_jobs.py` (state rebuilt from the journal; pid liveness check).
+
+### 4.11 `GET /api/install/{id}/events`, `GET /api/install/{id}/log`
+
+The install stream (v2 framing, 1.6). Query: `after`, `epoch`. Events: section 11.1. Log lines are not in the event
+ring: `step.log` batches carry an `offset` into `<prefix>/logs/install-<id>.log`, which `GET /api/install/{id}/log`
+serves (`?offset=&limit=&component=&stream=`, response `{ lines: string[]; offset: number; next_offset: number; total: number }`).
+Secrets (tokens, proxy credentials) are redacted in both.
+
+### 4.12 Install control
+
+| Method and path | Body | Response | Errors |
+|---|---|---|---|
+| `POST /api/install/{id}/pause` | `{}` | 202 `{ ok: true, at: 'step_boundary', waiting_for: {component, step} }` | 404; 409 `NOT_RUNNING` |
+| `POST /api/install/{id}/resume` | `{}` | 202 `{ ok: true }` (also resumes an `interrupted` install from its journal, skipping finished steps; S32) | 404; 409 `NOT_PAUSED` |
+| `POST /api/install/{id}/cancel` | `{ mode: 'stop_and_clean' \| 'after_component' }` | 202 `{ ok: true, mode, will_keep: string[], will_remove: string[], downloads_kept: true }` | 404; 409 `NOT_RUNNING` |
+| `POST /api/install/{id}/retry-step` | `{ component: string; step?: number; delay_s?: number }` | 202 `{ ok: true }` (re-runs only that step with the cache intact; a download resumes from its `.part`) | 404; 409 `STEP_NOT_FAILED`; 422 |
+| `POST /api/install/{id}/skip` | `{ component: string }` | 202 `{ ok: true, not_attempted: string[] }` (S22 'Skip {component}') | 404; 409 |
+| `POST /api/install/{id}/cleanup` | `{}` | 202 `{ ok: true, removed: string[] }` (S28, S32 'Clean up': removes partial directories, never data) | 404; 409 `RUNNING` |
+
+Stop sends SIGTERM to the step's process group and SIGKILL after 5 s **[N: the engines' pattern]**.
+
+### 4.13 Repair, uninstall, lock, bundle, storage
+
+#### `POST /api/components/{id}/repair`
+
+Body `{ mode: 'repair' | 'rebuild'; preview?: boolean }`. `repair` re-runs the
+failing steps recorded in the journal, re-downloads files whose sha256 differs, restores `state.json`; `rebuild` is the
+hardware-bound rebuild (S42). With `preview: true` → **200** `{ steps: InstallPlanStep[]; needs_root: SystemStep | null; environment_cause: string | null }`
+(`environment_cause` set means 'Reinstalling will not fix this.'). Otherwise **202** `JobRef` (`kind: 'component.repair'`; the job is an install job in disguise and also appears in `GET /api/install/current`). Errors: 404; 409 `E_LOCKED`; 409 `NOT_INSTALLED`.
+
+#### `DELETE /api/components/{id}`
+
+Query `force=0|1`, `preview=0|1`, `with_dependants=0|1`. Preview → **200**:
+```ts
+{ removes: { path: string; bytes: number }[]; keeps: string[]; dependants: { id: string; installed: boolean }[]; frees_bytes: number; data_untouched: true; also_remove_offer: { id: string; text: string } | null }
+```
+Otherwise **202** `JobRef` (`kind: 'component.remove'`). Errors: 404; 409 `REFERENCED` (`dependants` installed and `force=0`);
+409 `E_LOCKED`. Uninstall never touches the data directory (I-9).
+
+#### `GET /api/components/lock`, `POST /api/components/lock`
+
+`GET` → **200** `application/json` (`?format=toml` for the file the CLI reads):
+`{ version: 1; created_at; host: HostFingerprint; components: { id; version; sha256 | null; source; variant }[]; ligandry: string }`.
+`POST` body: the same document → **200** `InstallPlan` (what applying it would do; start with
+`POST /api/install`). Errors: 422 unknown component or version.
+
+#### `POST /api/components/bundle`
+
+Body `{ with: string[]; for: { distro_version: string; arch: string; gpu: string | null }; output: 'download' }` →
+**202** `JobRef` (`kind: 'bundle'`); the job's `result_ref` points at the export download endpoint of 8.15. Reserved behind
+`features.offline_bundle` (P2): while false the endpoint answers **501** `E_NOT_AVAILABLE` with the standard reason.
+
+#### `GET /api/storage`, `POST /api/storage/clean`, `GET /api/storage/browse`, `POST /api/storage/pick`
+
+`GET /api/storage` →
+```ts
+{ categories: { id: 'software' | 'caches' | 'maps' | 'molecule_sets' | 'targets' | 'screens' | 'logs' | 'exports'; bytes: number; path: string; actions: { id: string; label: string; frees_bytes: number; preview_url: string }[] }[]
+  other_caches: { tool: 'uv' | 'pip' | 'conda'; path: string; bytes: number; note: 'not Ligandry's; shown for information only' }[]
+  free_bytes: number; total_bytes: number; data_dir: string; prefix: string }
+```
+`POST /api/storage/clean` body `{ actions: string[]; preview: boolean }` → preview **200** `{ removes: {path, bytes, what}[]; frees_bytes }`,
+else **202** `JobRef` (`kind: 'storage.clean'`). Only caches Ligandry created, maps unused for N days, and screens the
+user listed; never another program's cache (I-11). Errors: 422 unknown action.
+`GET /api/storage/browse` query `root=<id>&path=<relative>` → `{ roots: {id, path, label}[]; entries: {name, kind: 'file' | 'dir', bytes, modified_at}[] }`
+(the sandboxed chooser of SEC-8; `..` and absolute paths are refused with 422). `POST /api/storage/pick` body
+`{ root: string; path: string; as: 'receptor' | 'library' }` → **201** the created receptor or library document (same
+as an upload). Roots come from Settings, Storage.
+
+Files: `ligandry/installer.py` (`uninstall`, `component_paths`), `ligandry/install_jobs.py`, new `ligandry/storage.py`.
+
+### 4.14 Doctor: `POST /api/doctor`, `GET /api/doctor/report`
+
+`POST /api/doctor` body `{ include_test_screen?: boolean; engines?: EngineId[] }` → **202** `JobRef` (`kind: 'doctor'`).
+The job runs preflight, every installed engine's self-test (real, 1 to 4 s each **[N]**), the install-record check and,
+when asked, the Example in miniature. Events: `doctor.step` (section 11.3).
+
+`GET /api/doctor/report` query `job_id?` → the latest (or that job's) report:
+```ts
+interface DoctorReport {
+  job_id: Id; at: Timestamp; seconds: number
+  rows: { id: string; group: 'computer' | 'gpu' | 'engine' | 'prep' | 'record' | 'test_screen'; status: 'ok' | 'note' | 'fix' | 'blocked' | 'pending'; title: string; detail: string; fixes: Fix[]; smoke_test: SmokeTest | null; preflight: PreflightCheck | null }[]
+  worst: 'ok' | 'note' | 'fix' | 'blocked'
+  support_report: string                 // plain text, home replaced by '~', no tokens; the exact text the Copy button copies
+  raw: object                            // 'Show raw results'
+}
+```
+Errors: 404 no report yet. Files: `ligandry/preflight.py`, `ligandry/engines/base.py` (`selftest`), `ligandry/installer.py`.
+
+### 4.15 Jobs
+
+| Method and path | Response | Errors |
+|---|---|---|
+| `GET /api/jobs/{id}` | `Job` (1.5) | 404 |
+| `GET /api/jobs/{id}/events` | the job stream (section 11.3) | 404 |
+| `POST /api/jobs/{id}/cancel` | 202 `{ ok: true, status: 'cancelling' }` | 404; 409 `NOT_CANCELLABLE` (finished, or a kind that cannot stop mid-way) |
+| `GET /api/jobs` | `Page<Job>`; query `kind`, `status` | |
+
+Files: new `ligandry/jobs.py` (registry in memory plus `<data>/jobs/<id>.json`; an `EventBuffer` per job from
+`ligandry/api/events.py` with `epoch`; subprocess jobs run in their own process group and are cancelled with SIGTERM
+then SIGKILL after 5 s).
+
+### 4.16 `GET /api/engines` (changed, additive), `GET /api/engines/{id}`
+
+Every existing field stays: `id`, `name`, `component`, `capabilities[]`, `installed`, `message` **[code]**. The
+specification's `describe()` adds the fields below. `GET /api/engines/{id}` returns one `EngineDoc` (**404** unknown
+engine) and is the detail page's source; `GET /api/engines` returns the list in the fixed order AutoDock-GPU, GNINA,
+Vina-GPU, Boltz-2, DynamicBind (today's registry order **[code]**).
+
+```ts
+interface EngineDoc {
+  // existing
+  id: EngineId; name: string; component: string; capabilities: string[]; installed: boolean; message: string
+  // added
+  version: string | null; state: EngineState
+  health: EngineHealth                                       // 4.18
+  selftest: SmokeTest | null; selftest_stale: boolean       // older than 7 days or environment changed
+  verified: boolean                                          // false for vina-gpu, boltz2, dynamicbind until measured here (every claim carries 'Not verified')
+  blocked: { code: string; reason: string } | null           // DB-BLACKWELL (OD5), VG-NO-OPENCL
+  runtime_model: 'per_ligand' | 'batch'
+  ligand_formats: string[]; receptor_format: string | null   // from the class [code]
+  reads_file: ReadsFile; reads_file_rule: string            // 'auto: PDBQT when settings differ from defaults' for GNINA
+  needs_box: 'required' | 'box_or_reference' | 'optional_hint' | 'none'
+  protein: { treatment: 'rigid' | 'rigid_unless_flexres' | 'predicted' | 'moves'; sentence: string }
+  molecule: { treatment: 'free_bonds_from_file' | 'own_perception_or_file' | 'generated'; sentence: string }
+  card: { what: string; protein: string; molecule: string; score: string; reads: string }   // the final copy of the engine card
+  score: { primary: ScoreDef; extras: ScoreDef[] }
+  limits: Limits; quality_bands: QualityBands | null
+  torsional_term_kcal_per_bond: number | null                // 0.2983 for autodock-gpu [N]; null otherwise
+  device_index_base: 0 | 1 | null; device_kind: 'index' | 'count' | 'none'
+  devices: { id: string; index_for_engine: number | null }[]
+  timing: { per_ligand_s: Range | null; evidence: Evidence; basis: string | null; measured_at: Timestamp | null }
+  presets: PresetDoc[]                                       // also inside the schema's x-ligandry
+  pose: { format: 'pdbqt' | 'sdf' | 'pdb' | 'none'; collected: boolean; frame: 'receptor' | 'prediction'; note: string | null }   // dynamicbind: collected=false (DB-POSES-LOST)
+  notices: Notice[]                                          // always-on facts (X-REC-RIGID, B2-NOT-DOCKING, DB-BLIND, GN-RANK)
+  citation: { text: string; bibtex: string; url: string }; licence: string
+  schema_url: string
+}
+interface ScoreDef { key: string; label: string; unit: string; direction: Direction; description: string; typical: Range | null; uncertainty_note: string | null }
+interface PresetDoc {
+  id: 'fast_triage' | 'balanced' | 'max_accuracy'; title: string
+  values: Record<string, unknown>
+  by_free_bonds: { max_free_bonds: number | null; values: Record<string, unknown>; warn: string | null; evidence: Evidence }[] | null   // AutoDock-GPU buckets; null elsewhere
+  per_ligand_s: Range | null; evidence: Evidence; basis: string | null
+  accuracy_note: string | null                               // 'mean +0.20 kcal/mol against Max accuracy' [N]
+}
+```
+
+Query: `refresh=1`. Files: `ligandry/engines/base.py` (`Engine.describe(prefix) -> EngineDoc`, `Engine.limits(prefix)`
+reading `<prefix>/components/<id>/limits.json` written by the probe, `Engine.selftest(prefix)`), each adapter, `ligandry/runtime.py`.
+
+### 4.17 `GET /api/engines/{id}/schema` (changed)
+
+The JSON Schema stays a JSON Schema (`type`, `properties`, `required`, `enum`, `default`, `minimum`, `maximum`,
+`title`, `items`) so today's consumers keep working, with these binding changes and additions:
+
+- `required` no longer lists `maps_fld` for `autodock-gpu` (the platform builds the maps; defect 6.1.1 **[N]**).
+- `gnina.cnn_scoring.enum` is `["none","rescore","refinement","metrorescore","metrorefine","all"]` (GN-CNN-INVALID **[N]**).
+- `vina-gpu.variant` carries `x-ligandry.honoured: false` until the adapter reads it.
+- `dynamicbind.no_relax` and `num_workers` carry `x-ligandry.level: 'managed'` and `visible_if: "mode != 'hts'"` (no effect in screening mode **[N]**).
+- Every property carries an `x-ligandry` object; the schema root carries one too:
+
+```ts
+interface XLigandryProperty {
+  label: string; help: string; unit: string | null
+  level: 'basic' | 'advanced' | 'managed' | 'expert'
+  group: 'Inputs' | 'Search region' | 'Search effort' | 'Scoring' | 'Protein' | 'Protein flexibility' | 'Prediction' | 'Affinity' | 'Results' | 'Hardware' | 'Reproducibility' | 'Mode' | 'Algorithm'
+  recommended: Range | null; engine_default: unknown
+  requires: string[]; visible_if: string | null                       // tiny expression language: "heuristics == false", "flexdist_ligand != null"
+  warnings: string[]                                                  // rule ids (ADG-RUNS-LOW, GN-FLEX-PAIR, ...)
+  cost_hint: { kind: 'time' | 'disk' | 'vram' | 'accuracy'; text: string; evidence: Evidence } | null
+  honoured: boolean                                                   // false when the adapter ignores the value today
+  index_base: 0 | 1 | null                                            // device fields
+  kind: 'file' | 'device' | 'seed' | 'number' | 'choice' | 'switch' | 'text' | 'residues'   // 'file' values are ids of uploaded files, never paths
+}
+interface XLigandryRoot {
+  presets: PresetDoc[]
+  groups: { id: string; title: string; order: number }[]
+  rules: { id: string; severity: Severity; fields: string[]; text: string; fix: Fix | null }[]   // ADG-LS-HEUR, GN-FLEX-PAIR, GN-CNN-SLOW, GN-CPU-OVERSUB, ADG-RUNS-LOW, GN-EXH-BOX (the server enforces them in POST /api/plan)
+  managed: string[]                                                   // properties the platform sets (maps_fld, gbest, xmloutput, opencl_binary_path, python, relax_python, output_format)
+}
+```
+Errors: 404 unknown engine. Files: each adapter's `schema()` (annotations live beside the properties in code, never in the interface).
+
+### 4.18 `GET /api/engines/{id}/health` (changed, additive)
+
+Existing fields stay: `ok`, `message`, `missing_libs[]`, `version` **[code]**. Added:
+
+```ts
+interface EngineHealth {
+  ok: boolean; message: string; missing_libs: string[]; version: string | null
+  code: 'E_LIB_MISSING' | 'E_GLIBC_TOO_OLD' | 'E_WRONG_ARCH' | 'E_DRIVER_TOO_OLD' | 'E_EXEC_FORMAT' | 'E_NOT_INSTALLED' | 'E_PROBE_TIMEOUT' | null
+  decoded: { need: string | null; have: string | null; library: string | null; provided_by: string | null } | null
+  cuda: { initialised: boolean | null; driver_version: string | null; runtime_version: string | null; device_count: number | null } | null
+  fixes: Fix[]; raw: string | null; checked_at: Timestamp; seconds: number
+}
+```
+A glibc, GLIBCXX or exec-format loader message is `ok: false` (today it is reported healthy **[N]**). Files: `ligandry/runtime.py` (`probe` with broadened regexes and the cudart init), `ligandry/engines/base.py`.
+
+### 4.19 `POST /api/engines/{id}/selftest`
+
+Body `{ probe_limits?: boolean; device?: string }` → **202** `JobRef` (`kind: 'engine.selftest'`). The job docks the
+bundled test molecule against the 81-atom fragment (`tests/data/receptor_fragment.pdbqt` shipped as package data) with the
+real binary (about one second **[N]**), reads the output, and with `probe_limits` runs the N and N+1 torsion and atom
+probes (about 0.5 s each **[N]**). Result (`GET /api/jobs/{id}` → `result_ref` → `GET /api/engines/{id}`): the new
+`selftest: SmokeTest` and, when probed, `limits`. Errors: 404; 409 `NOT_INSTALLED`; 409 `E_LOCKED` (an install is writing the prefix).
+Files: `ligandry/engines/base.py` (`selftest`), each adapter (`selftest_job()`), `ligandry/dlg.py`, new `ligandry/engines/probes.py`
+(hand-built PDBQT chains with N and N+1 `BRANCH` lines and 256/257 atoms; stores `<prefix>/components/<id>/limits.json`).
+
+### 4.20 `POST /api/engines/{id}/probe-limits`
+
+Body `{}` → **202** `JobRef` (`kind: 'engine.probe_limits'`); result: `Limits` with `source: 'probe'` and `checked_at`
+now. Errors as 4.19. For engines without a probe (GNINA, Boltz-2, DynamicBind, Vina-GPU today) the job finishes with
+`Limits.source = 'unknown'` and a notice, never a guessed number.
+
+### 4.21 `GET /api/devices`
+
+```ts
+interface DevicesDoc {
+  devices: (GpuInfo & { allowed: boolean; index_for: Record<EngineId, number | null> })[]
+  index_base: Record<EngineId, 0 | 1 | null>          // autodock-gpu 1, gnina 0, dynamicbind 0, boltz2 null (a count), vina-gpu null (OpenCL, chosen by the runtime) [N]
+  cpu: { threads: number; affinity: number; suggested_gnina_cpu: number }   // cores / workers
+  sampled_at: Timestamp
+}
+```
+Files: `ligandry/system.py`, each adapter (`device_index_base`).
+
+### 4.22 `GET /api/network`, `POST /api/network/test`
+
+`GET` → `{ online: boolean | null; checked_at: Timestamp | null; work_offline: boolean; proxy: SystemDoc['proxy']; hosts: HostProbe[]; speed: PreflightDoc['network_speed'] }`
+with `HostProbe = { host: string; purpose: string; ok: boolean | null; ms: number | null; status: number | null; error: string | null; code: 'E_NET_HOST' | 'E_TLS' | 'E_LOCALHOST_PROXIED' | 'E_NET_UNREACHABLE' | null }`.
+The probe result is cached 60 s. `POST /api/network/test` body `{ hosts?: string[]; settings?: NetworkSettings }` (test
+proposed settings before saving) → **202** `JobRef` (`kind: 'network.test'`); result: the same document.
+Files: `ligandry/preflight.py` (P08), `ligandry/settings.py`.
+
+### 4.23 `GET /api/settings`, `PUT /api/settings`
+
+```ts
+interface SettingsDoc {
+  appearance: { theme: 'auto' | 'dark' | 'light'; layout: 'guided' | 'workbench'; home: 'next_step' | 'bridge'; density: 'comfortable' | 'compact'; motion: 'auto' | 'reduce'; text_size_pct: number; patterns: boolean; more_contrast: boolean; single_key_shortcuts: boolean }
+  computer: { gpus_allowed: string[]; cpu_thread_limit: number; detected: { gpus: GpuInfo[]; threads: number; source: string } }
+  storage: { prefix: string; data_dir: string; cache_dir: string; upload_roots: { id: string; path: string; label: string }[] }
+  network: NetworkSettings
+  privacy: { pdb_fetch: boolean; msa_server: boolean; update_checks: 'manual'; model_downloads: boolean; sends: { feature: string; what: string }[] }
+  advanced: { expert_controls: boolean; lan_access: boolean; port: number; background_at_login: boolean; log_level: 'info' | 'debug'; allow_server_paths: boolean }
+  about: { version: string; licences_url: string; citations: object[] }
+  updated_at: Timestamp; etag: string
+}
+interface NetworkSettings { proxy_url: string | null; no_proxy: string | null; ca_file: string | null; mirrors: { github: string | null; pypi: string | null; conda: string | null; python: string | null }; github_token_set: boolean; work_offline: boolean }
+```
+`PUT` body: a partial `SettingsDoc` (JSON merge patch; `github_token` is accepted write-only as `network.github_token`
+and never returned). Response **200** the full document. Enabling `lan_access` returns `lan_token` **once** in the
+response (`{ ...SettingsDoc, lan_token: string }`). Errors: 412 on `If-Match` mismatch; 422. Policies are at
+`/api/settings/policies` (section 7.9, owned by `plan.py`). Files: new `ligandry/settings.py` (`<data>/settings.json`, atomic writes).
+
+### 4.24 `GET /api/messages`
+
+The message catalogue, so the browser, the CLI and exports share one set of sentences (UX_SPEC 9.4). Query:
+`domain=install,plan,flex,results,engines,errors,ui` (default all), `since=<version>`.
+Response: `{ version: string; domains: Record<string, Record<string, MessageEntry>> }` with
+`MessageEntry = { title?: string; body?: string; cause?: string; effect?: string; fixes?: { id: string; label: string }[]; one?: string; other?: string }`.
+Ids are `domain.id.field` (`install.S05.title`). A contract test fails when the server can emit a code with no entry.
+Public (no cookie), read-only, `Cache-Control: max-age=300`. Files: `ligandry/messages/*.json`, new `ligandry/messages.py`.
+
+---
+
+## 5. `ligandry/api/receptors.py`: targets, preparation choices, structure, box, pockets, redock
+
+A **receptor** (interface word: target) is the file the user gave, what Ligandry found in it, the choices made about it,
+and the prepared result with its hash. It is reusable across screens and stored under `<data>/targets/<id>/`
+(`original.<ext>`, `analysis.json`, `choices.json`, `prepared/<stem>.pdbqt`, `prepared/<stem>_prepared.pdb`, `prepared/<stem>_h.pdb`).
+The analysis runs in the `rdkit-meeko` environment (gemmi is in its manifest **[code]**) through a worker; the API
+environment has no chemistry toolkit **[N]**.
+
+### 5.1 `POST /api/receptors`
+
+Two request forms:
+
+1. `multipart/form-data` with field `file` (one file: `.pdb`, `.ent`, `.cif`, `.mmcif`, `.pdbqt`, each optionally `.gz`)
+   and optional field `name`; header `X-Ligandry-Upload: 1` required (1.1). Limit 64 MB (**413** `T-TOO-BIG`).
+2. `application/json` `{ pdb_id: string; name?: string }` (4 characters, case-insensitive). Needs the internet and
+   `privacy.pdb_fetch`; otherwise **409** `E_OFFLINE` with the fix 'Upload the file instead'. The fetch sends exactly the
+   4-character id to `https://files.rcsb.org/download/{ID}.cif` **[I: URL to confirm]** and nothing else.
+
+Response **201**: `ReceptorDoc` (5.2). Analysis is synchronous (gemmi parses the 15,000-atom Example protein well under a
+second **[I]**); the response is complete.
+
+Errors (all `T-*` codes, blockers unless noted): **415** `T-UNREADABLE` (`cause` carries `line {n}: {reason}`),
+**422** `T-EMPTY`, **422** `T-NOT-PROTEIN` (small molecule: `fixes` navigates to the Molecules step), **422** `T-NO-PROTEIN`
+(nucleic acid and hetero groups only), **422** `T-CA-ONLY`, **503** `E_WORKER_UNAVAILABLE` (`rdkit-meeko` not installed;
+`fixes` installs it). `T-NOH-ADDED` is an info notice, not an error.
+Files: new `ligandry/prep/receptor_worker.py`, new `ligandry/targets.py`, `ligandry/seq.py`.
+
+### 5.2 `GET /api/receptors`, `GET /api/receptors/{id}`
+
+`GET /api/receptors` → `Page<ReceptorSummary>` (query 1.4; `ReceptorSummary` = `ReceptorDoc` without `chains[].sequence`,
+`hetero[].centroid`, `notices`, `decisions`). `GET /api/receptors/{id}` → `ReceptorDoc`; **404** unknown.
+
+```ts
+interface ReceptorDoc {
+  id: Id; name: string; filename: string; format: 'pdb' | 'cif' | 'pdbqt'; sha256: string; size_bytes: number
+  created_at: Timestamp; updated_at: Timestamp; etag: string
+  source: { kind: 'upload' | 'pdb_fetch' | 'sample' | 'picker'; pdb_id: string | null }
+  is_example: boolean
+  atoms: number; heavy_atoms: number; hydrogens: number; hydrogens_state: 'present' | 'absent' | 'partial'   // 'present' at >= 20 % of ATOM records [code: prep/receptor.py MIN_H_FRACTION]
+  models: number; model_chosen: number
+  chains: {
+    id: string; kind: 'protein' | 'nucleic' | 'other'; residues: number; first_resnum: number; last_resnum: number
+    sequence: string                              // one-letter, observed residues (seq.pdb_chain_sequences); 'X' for unknown
+    gaps: { after: number; before: number; missing: number }[]
+    keep: boolean                                 // the current choice (default: every protein chain)
+  }[]
+  altlocs: { atoms: number; policy: 'highest_occupancy' | 'A' | 'B'; near_pocket: number | null }
+  waters: { count: number; choice: 'remove' | 'keep' }
+  hetero: {
+    key: string                                   // '{resname}' or '{resname}:{chain}:{resnum}' when choices differ per instance
+    resname: string; chain: string | null; count: number; atoms: number; centroid: Vec3 | null
+    category: 'additive' | 'cofactor' | 'ion' | 'metal' | 'ligand' | 'unknown'
+    role_label: string | null; role_source: 'lookup' | 'guess' | null
+    default: 'remove' | null                      // additives: 'remove' (the owner-reviewed list, OD14); everything else null = a Decision
+    choice: 'keep' | 'remove' | null
+    decision_id: string | null                    // the hetero_group Decision while unanswered
+    per_engine: { engine: EngineId; treatment: 'part_of_receptor' | 'removed_by_engine' | 'ignored_sequence_only'; text: string }[]
+  }[]
+  nonstandard_residues: { resname: string; count: number; mapping: string | null; choice: 'map' | 'remove' | null; decision_id: string | null }[]
+  disulfides: { a: string; b: string }[]           // 'A:CYS52'
+  ph: number                                       // 7.4
+  ph_used: boolean                                 // false when hydrogens are present
+  histidines: { id: string; near_pocket: boolean | null; from_file: 'HID' | 'HIE' | 'HIP' | null; propka: 'HID' | 'HIE' | 'HIP' | null; choice: 'HID' | 'HIE' | 'HIP' | null }[]
+  bounding_box: { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }
+  center_of_mass: Vec3
+  flexibility: { treatment: 'rigid'; text: string; available: false; reason: string }   // X-REC-RIGID; a control appears only with features.receptor_flex (U14)
+  notices: Notice[]                                // T-NOH-ADDED, X-REC-NONPROTEIN, X-REC-CHAINS, X-REC-GAPS, X-REC-HYDROGENS
+  decisions: Decision[]                            // hetero_group, nonstandard_residue (unanswered ones block Start through the Plan)
+  prepared: PreparedReceptor | null
+  pockets: SavedPocket[]
+  used_by: { run_id: Id; name: string }[]
+  prepare_job: JobRef | null                       // while preparation runs
+}
+interface PreparedReceptor {
+  at: Timestamp; sha256: string; options_hash: string           // choices + pH + tool versions
+  actions: string[]                                             // final copy: 'removed 312 waters and 4 additives', 'kept FAD x2, NDP x2', 'kept your hydrogens'
+  hydrogens: 'kept' | 'added'; ph: number | null; tool_versions: { pdb2pqr: string | null; propka: string | null; meeko: string }
+  atoms: number; atom_types: string[]
+  files: { pdbqt: string; pdb: string; pdb_h: string | null }   // URLs under /api/receptors/{id}/structure?view=...
+  kept_hetero_verified: boolean                                 // features.receptor_keep_hetero; false shows the 'Not verified' chip
+  log_tail: string[]
+}
+interface SavedPocket { id: Id; name: string; box: BoxDoc; created_at: Timestamp }
+```
+
+### 5.3 `PATCH /api/receptors/{id}`
+
+Choices (JSON merge patch; `If-Match: <etag>` required, **412** on mismatch with `current: ReceptorDoc`):
+```ts
+interface ReceptorChoices {
+  name?: string
+  chains?: string[]                            // ids to keep; at least one protein chain (422 otherwise)
+  model?: number
+  altloc?: 'highest_occupancy' | 'A' | 'B'
+  waters?: 'remove' | 'keep'
+  hetero?: Record<string, 'keep' | 'remove'>   // by hetero key; answers the hetero_group Decision for that group
+  nonstandard?: Record<string, 'map' | 'remove'>
+  ph?: number                                  // 0..14 accepted (422 outside); recommended band comes from the engine description, not from here
+  histidines?: Record<string, 'HID' | 'HIE' | 'HIP'>
+}
+```
+Response **200** `ReceptorDoc` (choices applied; `prepared` becomes `null` when a choice changed the preparation input;
+decisions re-evaluated). Errors: 404; 412; 422 (`fields` names the key); 409 `REFERENCED` when the receptor is used by a
+started run and the patch would change the prepared file (reuse requires a new target: `fixes` offers 'Duplicate target').
+Files: `ligandry/targets.py`.
+
+### 5.4 `GET /api/receptors/{id}/structure`
+
+Query: `view=original|cleaned|prepared` (default `cleaned`: the chosen model and chains, waters and removed groups
+dropped, altlocs resolved; `prepared` = the Meeko PDBQT or the prepared PDB), `format=pdb|cif|pdbqt` (default `pdb`;
+`pdbqt` only for `view=prepared`), `download=1` for an attachment. Response **200** `chemical/x-pdb`, `chemical/x-mmcif`
+or `chemical/x-pdbqt` with headers `X-Ligandry-Sha256`, `X-Ligandry-View`. Errors: 404; 409 `NOT_PREPARED` for
+`view=prepared` before preparation (`fixes`: prepare). The cleaned structure is what the viewer loads (Mol* reads PDB and mmCIF; PDBQT only behind 'Show raw file' **[V in UX_SPEC 6.5]**).
+
+### 5.5 `POST /api/receptors/{id}/prepare`
+
+Body `{ force?: boolean }` → **202** `JobRef` (`kind: 'receptor.prepare'`), or **200** `ReceptorDoc` when `prepared` is
+current for the choices (`options_hash` equal) and `force` is false. The job runs the cleaning worker, then
+PDB2PQR/PROPKA only when `hydrogens_state` is not `present` (`prep/receptor.py` rule), then Meeko
+(`mk_prepare_receptor.py` with `--default_altloc`, `-d` for deleted residues, `-n` for histidine templates **[N: options exist]**).
+Errors: 404; 409 `DECISIONS_OPEN` (a hetero group or non-standard residue has no choice; `error.subject` lists the
+decision ids: preparation never applies a default); 503 `E_WORKER_UNAVAILABLE`.
+Result: the job's `result_ref` is the receptor; `ReceptorDoc.prepared` is filled. Failure: `job.error` with the tool's tail in `raw`.
+Files: `ligandry/prep/receptor.py` (`prepare_receptor` extended with the choices), `ligandry/prep/tools.py`.
+
+### 5.6 `POST /api/receptors/{id}/box/suggest`, `POST /api/receptors/{id}/reference`
+
+Produces a box from one of the six ways (UX_SPEC 4.2). Pure.
+```ts
+interface BoxSuggestIn {
+  mode: 'ligand' | 'residues' | 'pocket' | 'reference_file' | 'blind'
+  hetero_key?: string                           // mode ligand
+  residues?: string[]                           // mode residues: 'A:461', 'B:466' (chain:resnum[icode])
+  pocket_id?: Id                                // mode pocket (from 5.8)
+  reference_file_id?: Id                        // mode reference_file: an uploaded SDF/PDB/MOL2 (POST /api/receptors/{id}/reference)
+  padding?: number                              // default 4.0 Å (GNINA autobox_add default [N])
+  cube?: boolean                                // default false
+  spacing?: number                              // default 0.375 Å, for the snapped size and points
+}
+```
+Response **200**: `{ box: BoxDoc; rationale: string; residues_inside: { count: number; names: string[] }; reference: { kind: string; atoms: number; extent: Vec3 } | null; check: BoxCheckDoc }`.
+Errors: 404; 422 unknown hetero key, residue or pocket; 422 `BOX-NO-WAY` (mode needs an item the structure lacks).
+`POST /api/receptors/{id}/reference` (multipart `file`, `X-Ligandry-Upload: 1`) stores a reference molecule file in the
+target's frame and returns `{ reference_file_id: Id; atoms: number; extent: Vec3; centroid: Vec3; format: string }`
+(**415** unreadable). It also serves as GNINA's `autobox_ligand` and the redock reference.
+Files: `ligandry/targets.py`, `ligandry/prep/receptor_worker.py`, `ligandry/prep/grid.py` (`GridSpec.from_box`).
+
+### 5.7 `POST /api/receptors/{id}/box/check`
+
+Validates a box against the structure, the selected engines and, optionally, a molecule set. Pure; the server's
+thresholds come from the engine descriptions (L2).
+```ts
+interface BoxCheckIn { box: BoxIn; spacing?: number; engines?: EngineId[]; library_id?: Id; reference_file_id?: Id; residues?: string[] }
+interface BoxCheckDoc {
+  box: BoxDoc
+  checks: Notice[]                 // BOX-REF-IN, BOX-BURIED, BOX-CENTRE, ADG-BOX-SMALL (needs library_id), ADG-BOX-BIG, ADG-BOX-MAX, VG-BOX, ADG-SPACING, each with severity and the limit values in `values`
+  residues_inside: { count: number; names: string[] }     // names capped at 400
+  buried_fraction: number | null                           // fraction of box volume within 4 Å of protein atoms [I: threshold 15 % proposed, to be calibrated]
+  per_engine: Record<EngineId, { status: 'ok' | 'warn' | 'blocked' | 'ignores_box'; notice_ids: string[]; limit: { max_points: number | null; max_edge_A: number | null } }>
+  cost: { maps_bytes: number; autogrid_seconds: Range | null; evidence: Evidence; basis: string; cached: boolean; cache_key: string | null; receptor_atoms: number }
+  longest_molecule: { name: string; length_A: number } | null   // when library_id was given (descriptors from the chem worker)
+}
+```
+Errors: 404; 422 (`size` not three positive numbers: the API accepted `[-5, 0, 1e6]` today **[N]**; this endpoint and
+`POST /api/plan` refuse it with `fields`). Files: `ligandry/prep/grid.py`, `ligandry/engines/base.py` (`limits`, `describe`), `ligandry/prep/receptor_worker.py`.
+
+### 5.8 `POST /api/receptors/{id}/pockets`, `GET /api/receptors/{id}/pockets`
+
+Geometric cavity scan (feature `pocket_scan`, P1; labelled `Not verified` in the response until a validation exists).
+Body `{ max_pockets?: number }` → **202** `JobRef` (`kind: 'receptor.pockets'`). Result (`GET /api/receptors/{id}/pockets`):
+```ts
+{ pockets: { id: Id; rank: number; center: Vec3; size: Vec3; volume_A3: number; residues: string[]; score: number; method: string; verified: false; note: string }[]; method: string; seconds: number; at: Timestamp }
+```
+While the feature is false: **501** `E_NOT_AVAILABLE`. Files: new `ligandry/prep/pockets.py` (a grid-based buriedness scan in the chem worker; method name recorded in `method`).
+
+### 5.9 `POST /api/receptors/{id}/redock`
+
+The trust check (feature `redock_check`, P1): re-dock a molecule already in the structure and report the RMSD.
+Body `{ hetero_key?: string; reference_file_id?: Id; box: BoxIn; engine?: 'autodock-gpu'; preset?: 'balanced' | 'fast_triage' }` →
+**202** `JobRef` (`kind: 'receptor.redock'`). Result: `{ run_id: Id; pose_id: string; rmsd_A: Figure; threshold_A: { value: number; source: string }; pass: boolean | null; seconds: number; engine: EngineId; sentence: string }`.
+The check is a normal, hidden one-molecule run (same code path, `is_trust_check: true` on the run); `pass` is null when
+the engine failed. Errors: 404; 409 `NOT_INSTALLED` (engine); 422 no reference. Files: `ligandry/runner.py`, `ligandry/plan/planner.py`, `ligandry/prep/chem_worker.py` (symmetry-corrected RMSD).
+
+### 5.10 `DELETE /api/receptors/{id}`
+
+Response **200** `{ ok: true; freed_bytes: number }`. Errors: 404; **409** `REFERENCED` with `error.subject` and
+`current: { used_by: {run_id, name}[] }` (AC-LISTS-01: refuses while a screen references it and names the screens).
+
+### 5.11 `POST /api/receptors/{id}/pockets/save`, `DELETE /api/receptors/{id}/pockets/{pocket_id}`
+
+Save a named box for reuse: body `{ name: string; box: BoxIn; spacing?: number }` → **201** `SavedPocket`. Delete → `{ ok: true }`.
+Errors: 404; 422 duplicate name.
+
+---
+
+## 6. `ligandry/api/libraries.py` (existing module; changes): molecule sets
+
+The existing endpoints keep every field and behaviour the tests assert **[code]**: `POST /api/libraries` (multipart
+`files`, repeatable) answering **201** with the summary (`id`, `name`, `created`, `total`, `molecule_class`, `formats`,
+`errors`, `n_errors`, `preview`), `POST /api/libraries/paths`, `POST /api/libraries/kmers` (plus `total_generated`,
+`duplicates_removed`, `length_distribution`), `GET /api/libraries`, `GET /api/libraries/{id}?offset&limit`,
+`DELETE /api/libraries/{id}`; 400 for an unsafe archive, 422 for nothing readable, 404 for unknown or malformed ids.
+
+### 6.1 `POST /api/libraries` (changed, additive)
+
+- Accepts `.csv` (and `.csv.gz`), `.smi.gz`, `.sdf.gz`, `.txt.gz` in addition to today's formats (feature `csv_gz_intake`;
+  both are refused today **[N]**). A CSV whose structure column cannot be inferred (`smiles`, `SMILES`, `canonical_smiles`,
+  `isomeric_smiles`, `smi` **[D: the inferred names]**) is accepted with `needs_mapping` set; the set stays empty until
+  `POST /api/libraries/{id}/mapping` (6.3).
+- Form fields added: `name` (optional), `mapping` (optional JSON `{ file: string; smiles_column: string; name_column: string | null }[]`).
+- Every SMILES is validated at intake by the chem worker (today an invalid SMILES is accepted and fails later **[N]**).
+  Invalid lines become problems with their line number; salts (multi-fragment entries) become a **choice**, never a silent cut.
+- Names that collapse after file-safe renaming (`[^A-Za-z0-9_.-]` becomes `_` **[code: runner.sanitize_ligand_names]**)
+  are reported as `name_collisions` and the set cannot be used in a Plan until resolved (`PATCH .../ligands/{name}`).
+- Supplied PDBQT files are read back at intake (`BRANCH`, `TORSDOF`, atom count and types, `REMARK SMILES`) and flagged
+  (`RIGID_BODY` when 0 `BRANCH` with candidate bonds known, else `SUPPLIED_FILE_UNAUDITED`) (I7).
+- Large uploads: the response is still **201** with the summary; validation, descriptors and depiction coordinates run
+  as a job (`validation: JobRef`); `funnel.valid` and `funnel.unique` are `null` until it finishes. Below 2,000
+  molecules the server completes validation before answering **[D]**.
+
+Added response fields (the summary of today plus):
+```ts
+interface LibrarySummary {
+  // existing: id, name, created, total, molecule_class, formats, errors, n_errors, preview
+  created_at: Timestamp; sha256: string                      // sha256 over the staged content, the set's identity for Records
+  files: { name: string; format: string; read: number; problems: number; bytes: number }[]
+  funnel: { read: number; valid: number | null; unique: number | null; selected: number | null; problems: number; duplicates: number | null; salts: number }
+  validation: JobRef | null
+  needs_mapping: { file: string; columns: string[]; suggested: { smiles: string | null; name: string | null } }[]
+  name_collisions: { safe: string; names: string[] }[]
+  supplied_pdbqt: { count: number; zero_free_bonds: number; with_remark_smiles: number } | null   // the intake banner (UX_SPEC 4.3)
+  descriptors_ready: boolean
+  used_by: { run_id: Id; name: string }[]
+}
+```
+Errors: existing ones unchanged; **413** `E_UPLOAD_TOO_LARGE` (limit 2 GB per request; a larger set is uploaded in parts
+through `POST /api/libraries/{id}/files`, 6.3); **503** `E_WORKER_UNAVAILABLE` for validation (the set is still created;
+`validation` carries the error and `funnel.valid` stays null).
+Files: `ligandry/library.py` (`EXTENSIONS` gains `csv`; gzip transparent read; `read_csv`), new `ligandry/prep/chem_worker.py`,
+new `ligandry/librarystore.py` (SQLite `ligands` table per set; `library.json` kept as an export of the same data for
+compatibility with `load_ligands` **[code]**).
+
+### 6.2 `GET /api/libraries/{id}` (changed, additive)
+
+- `offset`/`limit` keep working exactly as today (`limit` clamped to 1..1000). New query: `cursor`, `sort`, `filter`,
+  `q`, `fields`, `selection=all|selected|controls|problems`. When `cursor` is present the response is `Page<LigandRow>`;
+  otherwise the legacy envelope (`...summary, offset, limit, ligands: LigandRow[]`).
+- `LigandRow` keeps `name`, `smiles`, `sequence`, `files`, `is_3d` **[code]** and adds:
+```ts
+interface LigandRow {
+  name: string; smiles: string | null; sequence: string | null; files: Record<string, string>; is_3d: boolean | null
+  // added
+  canonical_smiles: string | null                 // from the worker, also for SDF/MOL2 inputs
+  source: { file: string; line: number | null; record: number | null; format: string }
+  descriptors: { mw: number; heavy_atoms: number; atoms: number; rotatable_bonds_rdkit: number; hbd: number; hba: number; logp: number; charge: number; formula: string; longest_A: number | null } | null
+  role: 'control_binder' | 'control_nonbinder' | null; tags: string[]
+  selected: boolean
+  prechecks: { code: 'NO_STRUCTURE' | 'SUPPLIED_PDBQT' | 'TOO_MANY_ATOMS' | 'ELEMENT' | 'ATOMTYPE_NO_MAP' | 'IONISABLE_DRAWN_NEUTRAL' | 'SALT' | 'NAME_COLLISION' | 'INVALID'; engine: EngineId | null; text: string; values: Record<string, string | number> }[]
+  supplied: { format: 'pdbqt'; free: number; torsdof: number | null; atoms: number; atom_types: string[]; remark_smiles: string | null; candidate_bonds: number | null; flags: AuditFlagCode[] } | null
+  shape: { kind: '3d_from_file' | 'will_be_built'; method: string | null; seed: number | null }
+  thumbnail_ready: boolean
+}
+```
+Errors: 404; 422 `E_CURSOR`. Files: `ligandry/librarystore.py` (indexed, paged queries; descriptors stored once).
+
+### 6.3 New molecule-set endpoints
+
+| Method and path | Request | Response | Errors |
+|---|---|---|---|
+| `GET /api/libraries` (changed) | query 1.4 optional | as today: the summaries without `preview`, newest first **[code]**, each with the added fields of 6.1; with `cursor`/`limit`: `Page<LibrarySummary>` | |
+| `GET /api/libraries/{id}/funnel` | | `{ funnel: LibrarySummary['funnel']; by_reason: { code: string; count: number; text: string }[]; selection: SelectionDoc }` | 404 |
+| `GET /api/libraries/{id}/problems` | query 1.4; `format=json\|csv` | `Page<{ file: string; line: number \| null; text: string; code: string; reason: string; choice: Fix[] }>` or a CSV attachment | 404 |
+| `POST /api/libraries/{id}/mapping` | `{ file: string; smiles_column: string; name_column: string \| null }[]` | 200 `LibrarySummary` (ingest completes for those files) | 404; 422 unknown column |
+| `POST /api/libraries/{id}/files` | multipart `files` (append more files to an existing set; resumable uploads send `Content-Range`) | 200 `LibrarySummary` | 404; 409 `REFERENCED` (used by a started run) |
+| `POST /api/libraries/{id}/depictions` | `{ names: string[] }` (at most 50) | `{ depictions: Record<string, Drawing \| null> }` (2D coordinates and bond lists from a long-lived worker) | 404; 422 over 50 |
+| `POST /api/libraries/{id}/subset` | `{ kind: 'random'; n: number; seed?: number } \| { kind: 'selection'; names: string[] } \| { kind: 'query'; filter: string; q?: string }` | 201 `LibrarySummary` of a **new** set with `derived_from: { library_id, kind, seed }` | 404; 422 |
+| `POST /api/libraries/{id}/selection` | `{ kind: 'all' \| 'names' \| 'query' \| 'random'; names?: string[]; filter?: string; q?: string; n?: number; seed?: number }` | 200 `SelectionDoc` (what a Plan will use; never 'the first N') | 404; 422 |
+| `PATCH /api/libraries/{id}/ligands/{name}` | `{ role?: 'control_binder' \| 'control_nonbinder' \| null; tags?: string[]; rename?: string; salt_choice?: 'largest' \| 'reject' }` | 200 `LigandRow` | 404; 409 `REFERENCED`; 422 duplicate name |
+| `POST /api/libraries/{id}/filters/preview` | `{ filter: string }` | `{ would_remove: number; would_keep: number; sample: string[] }` ('would remove N' before a filter is turned on) | 404; 422 |
+| `POST /api/libraries/kmers` (changed) | existing body plus `preview?: boolean`, `source_names?: boolean` | `preview: true` → 200 `{ total_generated, unique, duplicates_removed, length_distribution, per_source: {source, windows}[] }` without creating a set; otherwise the existing 201 plus `provenance_ready: true` (each piece carries `source`, `start`, `end`, `mw`, `charge_ph7` in its `LigandRow.descriptors`/`source`) | existing 422s |
+| `POST /api/libraries/{id}/flex-sample` | `{ n?: number; seed?: number; engines?: EngineId[] }` | 202 `JobRef` (`kind: 'plan.audit'`, 'Check free bonds on a sample'); result: `{ sampled: number; free_bonds: { min, median, max }; over_limit: Record<EngineId, number>; seed: number }` | 404; 503 |
+| `DELETE /api/libraries/{id}` (changed) | | 200 `{ ok: true }` as today, but **409** `REFERENCED` with `current.used_by` when a stored run references the set (today it deletes and a later restart 404s **[N]**) | 404 |
+| `POST /api/libraries/paths` (deprecated) | unchanged | unchanged; **403** `E_SERVER_PATHS` when `advanced.allow_server_paths` is false | |
+
+```ts
+interface SelectionDoc { kind: 'all' | 'names' | 'query' | 'random'; count: number; total: number; names: string[] | null; filter: string | null; q: string | null; n: number | null; seed: number | null; recorded: true }
+```
+
+Files: `ligandry/librarystore.py`, `ligandry/prep/chem_worker.py`, `ligandry/peptides.py` (`Fragment.mw`, `charge_ph7` already exist **[code]**), `ligandry/prep/audit.py` (flex-sample).
+
+---
+
+## 7. `ligandry/api/plan.py`: drafts, the Plan, the audit, Decisions, Policies, Record, Receipts
+
+The Plan is the single authority on validity (L11): the browser validates syntax only. Everything in this section is a
+view over data the server computed; the per-ligand audit is produced by the preparation worker from the same Meeko
+setup that writes the PDBQT (FX-4, I14) and verified by reading the file back.
+
+### 7.1 Drafts: `POST /api/drafts`, `GET /api/drafts`, `GET /api/drafts/{id}`, `PATCH /api/drafts/{id}`, `PUT /api/drafts/{id}`, `DELETE /api/drafts/{id}`
+
+A draft is the wizard's server-side state. It is created lazily on the first edit (an untouched visit leaves nothing).
+
+```ts
+interface Draft {
+  id: Id; name: string; created_at: Timestamp; updated_at: Timestamp; etag: string; draft_hash: string
+  status: 'draft' | 'started'; run_id: Id | null; is_example: boolean; derived_from: { run_id: Id; kind: 'duplicate' | 'followup' | 'rerun' } | null
+  target: { receptor_id: Id | null }
+  pocket: { box: BoxIn | null; spacing: number; padding: number | null; source: BoxDoc['source'] | null; pocket_id: Id | null; reference_file_id: Id | null } 
+  molecules: { library_id: Id | null; selection: SelectionDoc | null; controls: string[]; shape: 'keep_file_3d' | 'rebuild_all'; shape_seed: number }
+  engines: {
+    id: EngineId; use: boolean
+    preset: 'fast_triage' | 'balanced' | 'max_accuracy' | 'custom'
+    params: Record<string, unknown>            // only values the user set; the Plan fills the rest and reports provenance
+    workers: number | null; batch_size: number | null; timeout_s: number | null   // null = managed by the Plan
+    device: string | null; seeds: number[]; replicates: 1 | 3 | 5
+  }[]
+  consensus: { mode: 'separate' | 'recipe' | 'custom'; recipe_id: string | null; terms: ConsensusTerm[] | null; method: 'minmax' | 'rank' }
+  flexibility: Partial<FlexibilityOptions>     // only what the user changed; the Plan returns the effective object
+  decisions: Record<string, { option: string; reason: string | null; at: Timestamp }>   // answers by decision id
+  acks: Ack[]
+  trust_checks: { redock: boolean; controls_first: boolean; pilot: { n: number; seed: number } | null }
+  over_limit_remainder: 'skip_and_list' | 'fail_visibly' | 'pause_and_ask' | null     // the radio of UX_SPEC 4.6; null = unanswered
+  plan: { plan_id: Id; plan_hash: string; at: Timestamp } | null                       // the last Plan computed for this draft
+  needs_you: number
+}
+interface ConsensusTerm { source: string; weight: number; direction: Direction }        // source '<engine>.<field>' as in consensus.Term [code]
+```
+
+| Method | Request | Response | Errors |
+|---|---|---|---|
+| `POST /api/drafts` | `Partial<Draft>` (any subset; `{}` allowed) | **201** `Draft` | 422 |
+| `GET /api/drafts` | query 1.4; `status=draft\|started` | `Page<Draft>` (drafts first in lists) | |
+| `GET /api/drafts/{id}` | | `Draft` with `ETag` header | 404 |
+| `PATCH /api/drafts/{id}` | JSON merge patch (RFC 7396) of `Draft`; header `If-Match` required | **200** `Draft` | 404; 412 with `current: Draft`; 422; 409 `STARTED` (a started draft is read-only: FX-11) |
+| `PUT /api/drafts/{id}` | full `Draft` | **200** `Draft` | as PATCH |
+| `DELETE /api/drafts/{id}` | | `{ ok: true }` | 404; 409 `STARTED` |
+
+Answering a Decision is a patch on `decisions`; choosing `rigid` is a patch on `flexibility.mode` that **must** carry an
+`Ack` in `acks` (otherwise **422** `RIGID_ACK_REQUIRED`; I4). Files: new `ligandry/plan/drafts.py` (`<data>/drafts/<id>.json`, atomic; ETag = sha256 of the document).
+
+### 7.2 `POST /api/plan`
+
+Computes the Plan for a draft. Body: `{ draft_id: Id; draft_hash?: string }` (`draft_hash` lets the client drop stale
+responses) or `{ draft: Draft }` (an inline draft for the CLI and tests; nothing is stored except the Plan).
+
+Response **200** `Plan`. Set-level work (validation, estimates, Sentence, box checks, engine rules) completes within
+the request; the per-molecule audit is a job attached to the Plan: `flexibility.audit.status` tells which state the
+audit is in and `GET /api/plan/{id}/events` streams it. The Plan is **immutable** in its inputs (`plan_hash`); the audit
+fills in. When the audit opens new Decisions, `can_start` turns false and `decisions` grows; the client re-reads
+`GET /api/plan/{id}` on `plan.audit.finished`.
+
+```ts
+interface Plan {
+  plan_id: Id; plan_hash: string; draft_id: Id | null; draft_hash: string; created_at: Timestamp
+  valid: boolean; can_start: boolean; start_label: string         // final copy of the launch bar
+  blockers: Notice[]; notices: Notice[]; decisions: Decision[]      // notices grouped by `group` for Heads-up
+  sentence: SentenceToken[]; sentence_plain: string
+  readiness: Record<'target' | 'pocket' | 'molecules' | 'engines' | 'flexibility' | 'disk' | 'gpu' | 'network', { status: 'ok' | 'note' | 'needs_you' | 'missing' | 'blocked'; text: string }>
+  target: { receptor_id: Id; name: string; sha256: string; prepared: PreparedReceptor | null; chains: string[]; hetero_actions: { key: string; action: 'keep' | 'remove'; by: 'default' | 'you' }[]; hydrogens: 'kept' | 'added'; ph: number | null; flexibility: 'rigid'; sentence: string } | null
+  box: BoxDoc | null; box_check: BoxCheckDoc | null
+  molecules: { library_id: Id; name: string; sha256: string; total: number; selected: number; selection: SelectionDoc; controls: string[]; supplied_pdbqt: number; shape: Draft['molecules']['shape']; shape_seed: number; protonation_note: string; drawn_neutral: number } | null
+  engines: PlanEngine[]
+  flexibility: PlanFlexibility
+  steps: { id: 'prepare_receptor' | 'build_maps' | 'prepare_ligands' | 'dock' | 'rank'; engine: EngineId | null; title: string; seconds: Range | null; evidence: Evidence; reuse: string | null }[]
+  estimates: { seconds: Range | null; disk_bytes: number; vram_bytes: number | null; evidence: Evidence; per_engine: Record<EngineId, { seconds: Range | null; per_ligand_s: Range | null; batches: number | null; evidence: Evidence }> }
+  reuse: { maps: { cached: boolean; key: string | null }; prepared_ligands: number }
+  reproducibility: { versions: Record<string, string>; limits: Record<EngineId, Limits>; hashes: { receptor: string; prepared_receptor: string | null; library: string; options: string }; seeds: Record<EngineId, number[]>; device: { id: string; name: string } | null }
+  policies_applied: { decision_id: string; policy_id: Id; policy_name: string; option: string }[]
+  commands: { engine: EngineId; argv: string[]; cwd: string | null; env: string[]; sample_ligand: string }[]   // Engine.build_command on a sample ligand; paths relative to the run folder
+  methods: string                                                   // the generated Methods paragraph
+  trust_checks: { redock: { available: boolean; seconds: Range | null; reason: string | null }; controls: number; pilot: { n: number; seed: number; seconds: Range | null } | null }
+  legacy: boolean                                                   // true when built from a legacy POST /api/runs body
+}
+interface PlanEngine {
+  id: EngineId; name: string; use: boolean
+  status: 'ready' | 'needs_decision' | 'unhealthy' | 'not_installed' | 'blocked'; reason: string | null
+  preset: { id: 'fast_triage' | 'balanced' | 'max_accuracy' | 'custom'; diff: { key: string; preset: unknown; value: unknown }[] }
+  effective_params: Record<string, { value: unknown; provenance: 'default' | 'preset' | 'chosen' | 'managed' | 'derived' | 'policy'; label: string; unit: string | null; level: XLigandryProperty['level'] }>
+  workers: number; batch_size: number; batch_rule: string; timeout_s: number | null
+  buckets: { max_free_bonds: number | null; ligands: number; nrun: number; heurmax: number | null; warn: string | null }[] | null   // AutoDock-GPU batches grouped by free bonds
+  command: string[]
+  honours: Record<'free_bonds' | 'opened_macrocycle' | 'frozen_bonds' | 'rigid_body', Honour>
+  limits: Limits; reads_file: ReadsFile; reads_file_reason: string
+  device: { id: string; index_for_engine: number | null; name: string }
+  seeds: number[]; replicates: number
+  protein: EngineDoc['protein']; molecule: EngineDoc['molecule']
+  counts: { will_dock: number; skipped: number; excluded: number; changed: number; needs_decision: number }
+  estimate: { seconds: Range | null; per_ligand_s: Range | null; evidence: Evidence; basis: string | null }
+  rules: Notice[]                                                   // ADG-LS-HEUR, GN-FLEX-PAIR, ... evaluated on effective_params
+}
+interface PlanFlexibility {
+  options: FlexibilityOptions                                       // effective, defaults filled
+  changed_from_defaults: string[]
+  headline: SentenceToken[]; headline_plain: string                 // identical on NEW.FLEX and Review (HT10)
+  mode: 'flexible' | 'custom' | 'rigid'; ack: Ack | null
+  stamp: 'rigid_body' | null
+  histogram: { edges: number[]; counts: number[] }                  // free bonds per molecule
+  median: number | null; max: number | null; rigid_bodies: number; chemistry_rigid: number; supplied: number; needs_decision: number; flagged: number
+  quality_bands: QualityBands | null; limits: Record<EngineId, Limits>
+  per_engine: Record<EngineId, { ok: number; caution: number; needs_you: number; changed: number; engine_decides: number; skipped: number; blocked: number; estimated: boolean }>
+  not_sampled: string                                               // the fixed 'Not sampled' text
+  audit: { status: 'pending' | 'running' | 'complete' | 'sampled' | 'failed'; job_id: Id | null; audited: number; of: number; method: 'full' | 'stratified_sample'; seed: number | null; remaining_policy: Draft['over_limit_remainder']; seconds: number | null }
+  gnina_input: { effective: 'pdbqt' | 'sdf'; reason: string }
+}
+```
+
+Validation performed (all server-side, 422 only for malformed input; everything scientific is a Notice or a Decision):
+engine ids and health; box present for engines that need one; box values finite and positive; spacing within the
+engine's limit; `params` against the schema **and** the `x-ligandry.rules`; `workers`, `batch_size`, `timeout_s`
+ranges; flexibility options; the receptor's open Decisions; the set's name collisions; supplied PDBQT flags; over-limit
+molecules per engine; disk and VRAM estimates.
+
+Errors: 404 unknown draft, receptor, library; 422 `E_VALIDATION`; 503 `E_WORKER_UNAVAILABLE` (the Plan is still returned
+with `flexibility.audit.status = 'failed'` and a blocker when the audit worker is missing).
+Files: new `ligandry/plan/planner.py` (validation, estimates from the engine descriptions and `your_history`, Sentence
+tokens through `ligandry/plan/sentence.py`), `ligandry/prep/stage.py` (`plan_inputs()`: what would be prepared and
+reused, without preparing), `ligandry/prep/grid.py` (`grid_key` for the maps reuse check), `ligandry/engines/base.py`
+(`build_command`, `describe`, `limits`), `ligandry/plan/decisions.py`, `ligandry/plan/policies.py`, `ligandry/plan/estimates.py`
+(per-ligand rates from the run store's history), `ligandry/prep/audit.py`, `ligandry/jobs.py`.
+
+### 7.3 `GET /api/plan/{id}`
+
+Returns the `Plan` (with the audit's current state). **404** unknown. Plans are kept under `<data>/plans/<id>.json`
+until the draft is deleted or the run's Record seals them.
+
+### 7.4 `GET /api/plan/{id}/ligands`
+
+The ledger (UX_SPEC 5.5). Query 1.4 plus `status=all|needs_you|rigid|frozen_by_you|flags|failed`, `engine=<id>`.
+```ts
+interface LedgerRow {
+  name: string; safe_name: string
+  source: FlexAudit['source']['kind']; atoms: number | null; heavy_atoms: number | null
+  free: number | null; rdkit_strict: number | null; torsdof: number | null
+  frozen: { count: number; top_reasons: { code: BondReason; n: number }[] } | null
+  flags: AuditFlagCode[]; decision_ids: string[]
+  engines: Record<EngineId, { status: 'ok' | 'ok_caution' | 'needs_you' | 'changed' | 'engine_decides' | 'skipped' | 'blocked' | 'failed' | 'excluded'; text: string; estimated: boolean }>
+  flex: FlexSummary | null
+  prep: { seconds: number | null; ok: boolean | null; error: string | null }
+  audited: boolean                        // false while the audit is pending or when the molecule was outside the sample
+  audit_url: string
+}
+```
+`Page<LedgerRow>` with `total` = selected molecules. Errors: 404; 422 `E_CURSOR`.
+
+### 7.5 `GET /api/plan/{id}/ligands/{name}/audit`
+
+The full `FlexAudit` (2.7) for one molecule, including `drawing`. Query: `drawing=0` to omit it. Errors: 404 (unknown
+plan or a name not in the selection); **202** `JobRef` when the molecule is not audited yet (the server audits it on
+demand and returns the job; the client polls the job then re-requests).
+
+### 7.6 `POST /api/plan/{id}/ligands/{name}/whatif`
+
+The effect of a change before applying it (the drawer's what-if row and the freeze assistant). Pure.
+Body: `{ changes: Partial<FlexibilityOptions>; freeze?: FreezeRule[]; unfreeze?: { a: number; b: number }[] }`.
+Response **200**:
+```ts
+interface WhatIf {
+  before: FlexAudit['counts']; after: FlexAudit['counts']; delta_free: number
+  bonds_affected: { a: number; b: number; atoms: string; from: AuditBond['state']; to: AuditBond['state']; reason: BondReason }[]
+  fits: Record<EngineId, { before: boolean | null; after: boolean | null; free_after: number; max: number | null }>
+  penalty_kcal_after: number; penalty_delta_kcal: number
+  flags_after: AuditFlagCode[]
+  suggestions: { order: number; rule: FreezeRule; label: string; delta_free: number; free_after: number; fits: Record<EngineId, boolean>; applies: boolean; backbone: false }[]   // the assistant's ordered proposals: polar-H, symmetric tops, esters, bonds moving at most 3 heavy atoms, side chains by moved atoms; never backbone
+  not_enough: { engine: EngineId; still_over_by: number; next_class: string } | null
+  seconds: number
+}
+```
+Errors: 404; 422; 503. Files: `ligandry/prep/audit.py` (re-runs Meeko on the cached starting conformer with the changed options), `ligandry/prep/chem_worker.py`.
+
+### 7.7 `POST /api/plan/rules/preview`
+
+Match counts for a rule across the whole set before it is applied (UX_SPEC 5.4 rules panel, FREEZE_NOOP before
+applying). Body: `{ plan_id: Id; rule: FreezeRule | { kind: 'option'; option: keyof FlexibilityOptions; value: unknown } }`.
+Response **200**: `{ matches: { bonds: number; molecules: number }; noop_molecules: number; free_delta: { total: number; by_molecule_min: number; by_molecule_max: number }; over_limit_change: Record<EngineId, { before: number; after: number }>; sample: { name: string; delta_free: number }[]; valid_smarts: boolean; error: string | null; seconds: number }`.
+Errors: 404; 422 (`valid_smarts: false` is a 200 with `error` set, not a 422, so the interface can show it inline).
+
+### 7.8 `GET /api/plan/{id}/events`
+
+The audit stream for large sets (feature `streaming_audit`). Events (section 11.3): `plan.audit.started`,
+`plan.audit.ligand`, `plan.audit.finished`, `job.progress`, `end`. Query: `after`, `epoch`.
+
+### 7.9 Policies: `GET /api/settings/policies`, `POST /api/settings/policies`, `PUT /api/settings/policies/{id}`, `DELETE /api/settings/policies/{id}`
+
+```ts
+interface Policy { id: Id; name: string; class: 'over_limit' | 'supplied_pdbqt' | 'engine_cannot_honour'; answer: string; created_at: Timestamp; used_by: { run_id: Id; name: string }[]; description: string }
+```
+`answer` values: `over_limit`: `skip_and_list` | `fail_visibly` | `pause_and_ask`; `supplied_pdbqt`: `re_prepare_when_structure_else_ask`;
+`engine_cannot_honour`: `run_with_change` | `skip_for_engine`. A policy MUST NOT answer `rigid_ack`, `hetero_group`,
+`msa_server`, `box_conflict` or `nonstandard_residue` (**422** `POLICY_CLASS` otherwise). `GET` → `{ policies: Policy[] }`;
+`POST` **201** `Policy`; `PUT` **200**; `DELETE` **200** `{ ok: true }` (never changes a finished screen's Record).
+Files: new `ligandry/plan/policies.py` (`<data>/policies.json`).
+
+### 7.10 `GET /api/home`, `POST /api/home/attention/{id}/snooze`
+
+The next best action, computed on the server (AC-HOME-03).
+```ts
+interface HomeDoc {
+  rule_id: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8
+  card: { title: string; body: string; primary: Fix; secondary: Fix | null; values: Record<string, string | number> }
+  attention: { id: string; code: string; text: string; blocking: boolean; snoozed_until: Timestamp | null; fix: Fix }[]   // at most 3 shown; `attention_more` counts the rest
+  attention_more: number
+  computer: { line: string; details_url: '/api/system' }
+  recent: { id: Id; name: string; status: string; finished_at: Timestamp | null; flags: number }[]
+  drafts: { id: Id; name: string; needs_you: number; updated_at: Timestamp }[]
+  engines: { id: EngineId; state: EngineState }[]
+  bridge: { needs_you: Decision[]; running: object[]; devices: GpuInfo[]; storage: object; install: InstallState | null } | null   // only when settings.appearance.home is 'bridge'
+}
+```
+`POST /api/home/attention/{id}/snooze` body `{ days: 7 }` → `{ ok: true, snoozed_until }` (**409** `BLOCKING` for a blocking item).
+Files: `ligandry/plan/drafts.py`, `ligandry/install_jobs.py`, `ligandry/runstore.py`, `ligandry/system.py`.
+
+### 7.11 `GET /api/runs/{id}/record`, `POST /api/runs/{id}/record/verify`, `PATCH /api/runs/{id}/record`
+
+The sealed Record (UX_SPEC 6.8). Start seals the Plan; the Record grows with observations and gets its `record_hash`
+when the run finishes.
+```ts
+interface RecordDoc {
+  run_id: Id; plan_id: Id; plan_hash: string; record_hash: string | null; sealed_at: Timestamp; finished_at: Timestamp | null
+  is_example: boolean; is_trust_check: boolean; replicate_group: Id | null
+  sentence: SentenceToken[]; sentence_plain: string                      // past tense
+  plan: Plan                                                             // exactly as approved
+  environment: { host: HostFingerprint & { os: string; distro_version: string | null; wsl_kind: string | null }; components: { id: string; version: string | null; sha256: string | null; source: string | null }[]; engines: { id: EngineId; version: string | null; limits: Limits }[]; components_lock: object }
+  inputs: { receptor: { id: Id; filename: string; sha256: string; prepared_sha256: string | null; atoms: number; retained: boolean; verify_url: string }; library: { id: Id; name: string; sha256: string; total: number; selected: number }; selection: SelectionDoc }
+  commands: { engine: EngineId; batch: string | null; argv: string[]; cwd: string; env_keys: string[] }[]   // redacted
+  seeds: Record<EngineId, number[]>; effective_seeds: Record<EngineId, number[]>   // effective: what the engine reported (DLG 'Random seed')
+  timeline: { stage: string; engine: EngineId | null; started_at: Timestamp; finished_at: Timestamp | null; seconds: number | null }[]
+  receipts_summary: { confirmed: number; differs: number; not_verifiable: number; not_applicable: number; pending: number }
+  decisions: Decision[]; acks: Ack[]; policies: { decision_id: string; policy: Policy }[]
+  failures: { ligand: string; engine: EngineId; status: 'failed' | 'skipped' | 'not_attempted'; code: string | null; message: string }[]   // capped at 1,000; `failures_url` for the rest
+  failures_url: string
+  flexibility: PlanFlexibility & { audit_hash: string; engine_confirmed_summary: Record<EngineId, { confirmed: number; differs: number; not_verifiable: number }> }
+  notes: { text: string; tags: string[]; updated_at: Timestamp | null }
+  methods: string; citations: { engine: string; text: string; bibtex: string }[]
+  hashes: { plan: string; result: string | null; audit: string }
+}
+```
+`POST /api/runs/{id}/record/verify` → `{ receptor: { matches: boolean; sha256_now: string | null }; library: { matches: boolean } }`
+('Verify: the protein file on disk still matches'). `PATCH /api/runs/{id}/record` body `{ notes?: { text, tags } }` → the
+notes only (everything else is sealed; **409** `SEALED` for any other key). Errors: 404; 409 `NO_PLAN` for a legacy run
+started before plans existed (the Record is then rebuilt from the stored config with `plan.legacy = true`).
+Files: new `ligandry/record.py` (`<data>/runs/<id>/record.json`; canonical JSON hashing), `ligandry/runstore.py`.
+
+### 7.12 `GET /api/runs/{id}/receipts`
+
+Query 1.4 plus `verdict=`, `claim=`, `engine=`, `ligand=`.
+```ts
+interface Receipt {
+  id: string
+  claim: 'free_bonds' | 'box' | 'seed' | 'engine_version' | 'runs_and_stop_reason' | 'search_budget' | 'protein_used' | 'command' | 'frozen_bonds_held' | 'pose_inside_box' | 'files' | 'device'
+  subject: { ligand: string | null; engine: EngineId | null; batch: string | null }
+  planned: Figure | string | object; observed: Figure | string | object | null
+  verdict: 'confirmed' | 'differs' | 'not_verifiable' | 'not_applicable' | 'pending'
+  reason: string | null                                   // 'GNINA does not report this'
+  source: { file: string | null; line: number | null; field: string | null }
+  flag: 'ENGINE_DISAGREES' | 'FROZEN_MOVED' | 'POSE_OUTSIDE_BOX' | null   // a 'differs' receipt that invalidates a result
+}
+```
+Response `Page<Receipt>` plus `summary: RecordDoc['receipts_summary']`. The free-bond receipt compares the written
+`BRANCH` count with the DLG `Number of rotatable bonds` minus the flexible-residue count (I2) **[code: dlg.py parses the
+total line only; the per-part lines are a parser change]**. Errors: 404.
+Files: `ligandry/record.py`, `ligandry/dlg.py` (`parse_dlg` extended: `Random seed`, 'Number of ligand/flexres rotatable
+bonds', stop reason as printed, the budget warning), `ligandry/engines/gnina.py` (log echo of the box when present).
+
+### 7.13 `GET /api/runs/{id}/results/{ligand}/flex`
+
+The molecule's `FlexAudit` after the run, with `engine_confirmed` and `frozen_verified` filled (I11; for AutoDock-GPU
+PDBQT poses `frozen_verified` is `{ state: 'not_implemented', reason }` until the atom map exists). Query: `drawing=0`.
+Errors: 404 (unknown run or a ligand not in the run: never another molecule's audit).
+Files: `ligandry/prep/audit.py`, `ligandry/runstore.py` (`ligands` table), `ligandry/prep/chem_worker.py` (dihedral check on GNINA SDF poses).
+
+---
+
+## 8. `ligandry/api/runs.py`: screens (runs), results, ranking, comparison, exports
+
+### 8.1 `POST /api/runs` (changed)
+
+Two bodies are accepted; both go through the same audit and Decision gate (FX-7, MD18).
+
+**New body** `{ plan_id: Id; name?: string }` → **201** `{ id: Id; plan_id: Id; record_url: string; events_url: string }`.
+The server re-verifies the Plan before starting: input hashes unchanged (receptor file, prepared receptor, library),
+engines healthy, no open Decision, `over_limit_remainder` answered when the audit was sampled, an `Ack` present when
+`mode` is `rigid`. The Plan is sealed into the Record and the draft becomes `started`.
+
+Errors: **409** `PLAN_STALE` with `current: { plan: Plan; diff: PlanDiff }` (the fresh Plan and what changed, so the
+Review shows 'Changed since you looked'); **409** `DECISIONS_OPEN` with `current: { decisions: Decision[] }`; **409**
+`RIGID_ACK_REQUIRED`; **409** `ENGINE_UNHEALTHY` (`fixes`: repair); **404** unknown plan; **422**.
+```ts
+interface PlanDiff { changes: { path: string; label: string; before: unknown; after: unknown; text: string }[]; comparable: boolean }
+```
+
+**Legacy body** (`RunIn` **[code]**: `name`, `receptor` path, `ligands[]` or `library_id`, `engines[]` with
+`engine_id`, `params`, `workers`, `batch_size`, `timeout`, `box`, `ph`, `grid_spacing`) stays accepted with these
+additive fields: `flexibility?: Partial<FlexibilityOptions>`, `receptor_id?: Id` (alternative to the path), `seeds?: Record<EngineId, number[]>`.
+The server builds an implicit draft and Plan (`Plan.legacy = true`), runs the gate and answers **201** `{ id, plan_id }`
+as before, or **409** `DECISIONS_OPEN` / `RIGID_ACK_REQUIRED` with the Plan so the CLI can resolve them
+(a CLI flag such as `ligandry run --answer over_limit=skip_and_list` **[D]**; today's CLI has no `run` command **[code]**). The gate is a no-op when no selected engine reads a prepared ligand
+file (the test engines of `tests/test_api_runs.py` read none), so existing tests keep passing. Existing errors stay:
+422 unknown engine, 422 missing receptor file, 422 empty library, 404 unknown library, 422 two ligand sources.
+Server paths in the legacy body are refused with **403** `E_SERVER_PATHS` once `advanced.allow_server_paths` is false (1.1).
+
+Files: `ligandry/runner.py` (`Campaign` takes a `Plan`; the audit gate sits in `_run_engine` before any file reaches an
+engine: a ligand without an audit record is failed with `AUDIT_MISSING`, never docked), `ligandry/plan/planner.py`
+(`plan_from_legacy(RunIn)`), `ligandry/record.py` (seal), `ligandry/runstore.py` (`runs` gains `plan_id`, `record_path`,
+`stage`, `paused`, `is_example`, `is_trust_check`, `replicate_group`, `host`, `versions`, `created_at`, ...).
+
+### 8.2 `GET /api/runs` (changed, additive)
+
+Without paging parameters: the existing list (`id`, `name`, `status`, `created`, `finished`, newest first) **[code]**,
+each row gaining `created_at`, `finished_at`, `stage`, `paused`, `target: { id, name } | null`, `molecules: number`,
+`engines: EngineId[]`, `duration_s`, `flags: number`, `record_hash`, `is_example`, `tags`, `starred`. With `cursor` or
+`limit`: `Page<RunRow>` with query 1.4 plus `status=`, `tag=`, `starred=1`.
+
+### 8.3 `GET /api/runs/{id}` (changed, additive)
+
+Existing fields stay: `id`, `name`, `status` (`queued|running|done|failed|stopped`), `config`, `created`, `finished`,
+`counts` (`done`, `failed` over result rows), `active` **[code]**. `counts` gains `skipped`. Added:
+
+```ts
+interface RunDoc {
+  // existing: id, name, status, config, created, finished, counts, active
+  created_at: Timestamp; started_at: Timestamp | null; finished_at: Timestamp | null; updated_at: Timestamp
+  plan_id: Id | null; plan_hash: string | null; record_hash: string | null; draft_id: Id | null
+  is_example: boolean; is_trust_check: boolean; replicate_group: Id | null
+  stage: 'queued' | 'prep' | 'engine' | 'rank' | 'finished'; current_engine: EngineId | null
+  paused: boolean; pausing: { waiting_for: string; eta_s: number | null } | null; stopping: boolean
+  reconciled: { at: Timestamp; from: 'running'; to: 'stopped'; reason: string } | null   // a run found 'running' with no process after a restart [N]
+  expected: { ligands: number; pairs: number; per_engine: Record<EngineId, number> }
+  engines: {
+    id: EngineId; status: 'waiting' | 'running' | 'done' | 'stopped' | 'failed' | 'skipped' | 'not_installed' | 'prep_failed' | 'unhealthy'
+    expected: number; done: number; failed: number; skipped: number; pending: number
+    batches: { done: number; total: number; current_started_at: Timestamp | null } | null
+    rate_per_s: number | null; eta_s: number | null; eta_evidence: Evidence | null; source: 'engine_log' | 'batch' | 'per_ligand' | 'plan'
+    message: string | null; seeds: number[]; version: string | null; device: string | null
+  }[]
+  funnel: { input: number; prepared: number; prep_failed: number; docked: number; failed: number; skipped: number; not_attempted: number }
+  sentence: SentenceToken[]; sentence_plain: string
+  banner: { protein: string; molecules: string; seed: string; skipped: string | null; policies: string[]; plan_short: string; stamp: 'rigid_body' | null; engine_changes: string[] }
+  flexibility: { mode: 'flexible' | 'custom' | 'rigid'; ack: Ack | null; headline_plain: string; options_hash: string } | null
+  versions: Record<string, string>; host: HostFingerprint | null; device: { id: string; name: string } | null
+  notices: Notice[]                     // run-level notices (X-STOCHASTIC, engine warnings parsed so far, decision.opened)
+  decisions_open: Decision[]            // a run paused by 'pause and ask me'
+  problems: number
+  last_event_seq: number; epoch: number; events_persisted: boolean
+  urls: { events: string; results: string; ledger: string; log: string; record: string; receipts: string; report: string }
+  summary: string | null                // the finished summary line: 'Finished: 1,193 of 1,198 molecules docked by AutoDock-GPU ... 7 have problems.'
+}
+```
+Errors: 404. Files: `ligandry/runstore.py`, `ligandry/runner.py` (per-ligand progress parsed from AutoDock-GPU `Job #N took`
+lines **[N]**; reconcile on startup), `ligandry/plan/sentence.py`.
+
+### 8.4 `PATCH /api/runs/{id}`, `DELETE /api/runs/{id}`
+
+`PATCH` body `{ name?: string; tags?: string[]; starred?: boolean }` → **200** `RunDoc`. `DELETE` query `preview=1` →
+`{ frees_bytes: number; keeps: string[] }` ('Molecule sets and targets they used are kept'); otherwise **200**
+`{ ok: true; freed_bytes: number }`. Errors: 404; 409 `RUN_ACTIVE` (stop it first).
+
+### 8.5 `POST /api/runs/{id}/duplicate`, `POST /api/runs/{id}/followup`
+
+`duplicate` body `{ changes?: JsonPatch[] }` → **201** `Draft` built from the stored Plan (`derived_from.kind = 'duplicate'`;
+flexibility settings are editable again there: FX-11). `followup` body
+`{ action: 'redock_max_accuracy' | 'repeat_3_seeds' | 'rescore_gnina_refinement' | 'check_boltz2' | 'save_molecule_set'; selection: { kind: 'names' | 'query'; names?: string[]; filter?: string; q?: string } }`
+→ **201** `Draft` (or `LibrarySummary` for `save_molecule_set`) prefilled from the finished plan. Errors: 404; 409 `NO_PLAN`.
+
+### 8.6 Control: `POST /api/runs/{id}/stop`, `POST /api/runs/{id}/pause`, `POST /api/runs/{id}/resume`, `POST /api/runs/{id}/restart` (changed semantics, same paths), `PATCH /api/runs/{id}/decisions`
+
+| Path | Body | Response | Semantics (binding; the interface prints these from `features`) |
+|---|---|---|---|
+| `/pause` | `{}` | 200 `{ ok: true, state: 'pausing', waiting_for: string, eta_s: number \| null }` | finish the molecule or batch in progress, then wait (today's `_gate` **[code]**); `paused` becomes true in `RunDoc` when the gate is reached |
+| `/resume` | `{}` | 200 `{ ok: true }` | continue; also answers a run paused by 'pause and ask me' once its Decision is answered (`PATCH /api/runs/{id}/decisions`, below) |
+| `/stop` | `{ keep_partial?: boolean }` | 200 `{ ok: true, state: 'stopping', discarding: { engine, batch, ligands: number } \| null }` | ends now; the in-flight batch is discarded unless `features.stop_keeps_partial` and `keep_partial` (then finished DLGs of the batch are parsed and saved) |
+| `/restart` | `{}` | 202 `{ id, plan_id }` | continue from the **stored Plan** (not the receptor path **[N]**), skipping `done` pairs; check-then-launch is atomic (one lock per run id); the event `epoch` increments |
+
+Errors: 404; 409 `RUN_NOT_ACTIVE` for pause/resume/stop on a finished run (unchanged); 409 `RUN_ACTIVE` for restart;
+409 `PLAN_STALE` for restart when the inputs changed (the receptor file moved or changed: restart refuses instead of
+re-preparing silently; `fixes`: duplicate); 409 `OPTIONS_CHANGED` when flexibility options differ from the prepared
+files' `options_hash` (I8; `fixes`: re-prepare `n` molecules, with the diff in `current`).
+
+`PATCH /api/runs/{id}/decisions` body `{ decision_id: string; option: string; reason?: string }` → **200** `RunDoc`
+(answers a Decision opened during the run, for example the over-limit remainder; recorded in the Record).
+
+### 8.7 `GET /api/runs/{id}/ledger`, `POST /api/runs/{id}/retry`
+
+The Problems page. `GET` query 1.4 plus `status=`, `engine=`, `code=`, `group=1` (grouped view).
+```ts
+interface LedgerDoc {
+  counts: RunDoc['funnel'] & { by_engine: Record<EngineId, RunDoc['funnel']> }
+  groups: { code: string; title: string; engine: EngineId | null; count: number; raw: string | null; action: Fix; ligands_url: string }[]   // 'Could not build the molecule' / "invalid SMILES" / 4
+  rows: Page<{ ligand: string; engine: EngineId; status: 'failed' | 'skipped' | 'not_attempted' | 'prep_failed'; scope: 'ligand' | 'engine' | 'run'; code: string | null; message: string; raw: string | null; flag: AuditFlagCode | null; retryable: boolean; decision_id: string | null }>
+}
+```
+`POST /api/runs/{id}/retry` body `{ items: { ligand: string; engine: EngineId }[] | { group: string } | { all_retryable: true }; re_prepare?: boolean }` → **202** `{ id, retrying: number }`
+(the run re-enters `running` for those pairs; events continue in a new epoch). Errors: 404; 409 `RUN_ACTIVE`.
+Files: `ligandry/runstore.py` (`results.code`, `results.raw` columns; `status` gains `skipped`), `ligandry/runner.py`,
+`ligandry/engines/autodock_gpu.py` (captures `Error:` lines per job **[N]**).
+
+### 8.8 `GET /api/runs/{id}/log`
+
+The persisted log (today logs vanish with the buffer **[N]**). Query: `offset` (line offset, default from the end),
+`limit` (1..5000), `engine=`, `ligand=` (original or safe name), `stream=stdout|stderr|all`, `q=`, `download=1`.
+Response `{ lines: { n: number; ts: Timestamp; engine: string; ligand: string | null; stream: 'stdout' | 'stderr' | 'prep'; text: string }[]; offset: number; next_offset: number | null; total: number }`
+or a `text/plain` attachment. Errors: 404. Files: `ligandry/runner.py` (`<data>/runs/<id>/log.jsonl`), `ligandry/runstore.py`.
+
+### 8.9 `GET /api/runs/{id}/events` (changed)
+
+Query: `v=1|2` (default 1 until M3 ends, then 2), `after`, `epoch`. v1 is today's stream unchanged (default `message`
+events, integer ids, legacy type names and payloads **[code]**) with two fixes that are compatible with it: a request
+for an id at or past the last event of a finished run gets `event: end` and a close (the hang **[N]**), and a
+`: keepalive` comment every 15 s. v2 uses the envelope of 1.6 and the event types of section 11.2. After a server
+restart, v2 replays non-log events from the persisted journal (`<data>/runs/<id>/events.jsonl`) so a finished run's
+stream is complete; v1 keeps answering `end` when nothing is in memory **[code]**. Errors: 404.
+
+### 8.10 Results: `GET /api/runs/{id}/results` (changed), `GET /api/runs/{id}/results.csv` (changed), `GET /api/runs/{id}/results/summary`, `GET /api/runs/{id}/results/aggregates`
+
+`GET /api/runs/{id}/results`: without `cursor`/`limit` the existing envelope `{ results: Row[], ranking?: Ranked[] }`
+with `preset` and `method` query parameters **[code]** (unpaged, for compatibility). Every row keeps `run_id`, `ligand`,
+`engine`, `status`, `score`, `direction`, `extras`, `pose_path`, `error`, `updated` **[code]** (`pose_path` stays but is
+**deprecated**: it is a server path; use `poses_url`) and gains:
+```ts
+interface ResultRow {
+  // existing: run_id, ligand, engine, status ('done' | 'failed' | 'skipped'), score (number | null), direction, extras (Record<string, number | null>), pose_path, error, updated
+  updated_at: Timestamp
+  score_figure: Figure; extras_figures: Record<string, Figure>    // the eight states; NaN and inf survive here [N: null today]
+  code: string | null; raw: string | null                          // failure code and the engine's own line
+  flex: FlexSummary | null
+  notices: Notice[]                                                // ADG-BUDGET-CAP, ADG-NO-POSE, ADG-NOT-CONVERGED, GN-RANK, X-LIG-RIGID ...
+  invalid: 'ENGINE_DISAGREES' | 'FROZEN_MOVED' | 'POSE_OUTSIDE_BOX' | null   // struck through and excluded from ranking
+  pose: { best_pose_id: string | null; n_poses: number | null; engine_top_pose_id: string | null; in_box: boolean | null; format: string | null } | null
+  poses_url: string | null
+  seeds: number[] | null; replicate: number | null
+  control: 'binder' | 'nonbinder' | null
+  stop_reason: string | null                                       // as the engine printed it (HT11)
+}
+```
+With `cursor` or `limit`: `Page<LigandResultRow>` keyed by **ligand** (one row per molecule with one cell per engine),
+query 1.4 plus `engine=`, `preset=`, `method=`, `view=by_ligand|by_pair` (default `by_ligand`), `include_failed=1`
+(default 1), `fields=`:
+```ts
+interface LigandResultRow {
+  ligand: string; rank: number | null; combined: Figure | null; complete: boolean | null
+  thumbnail_url: string; control: 'binder' | 'nonbinder' | null; flags: AuditFlagCode[]; flex: FlexSummary | null
+  engines: Record<EngineId, { status: ResultRow['status']; score: Figure; extras: Record<string, Figure>; code: string | null; message: string | null; invalid: ResultRow['invalid']; best_pose_id: string | null; in_box: boolean | null; seeds: number[] | null; spread: Range | null; notices: string[] }>
+  problems: number
+}
+```
+`preset` accepts the existing ids (`dbsa`, `dbsa-legacy`, `vina+cnn` **[code]**, with `+` encoded) and the URL-safe ids
+of `GET /api/consensus/presets` (`dbsa_legacy`, `vina_cnn`, `adg_gnina`, `boltz_docking`); `weights=<json>` with
+`method` gives a custom ranking. Errors: 404; 422 unknown preset or method (unchanged messages); 422 `E_CURSOR`.
+
+`GET /api/runs/{id}/results.csv`: the existing columns and order stay (`ligand`, then `<engine>.score` and
+`<engine>.<extra>` sorted; with a preset `ligand,combined_score,complete,...`) **[code]**; added columns, after the
+existing ones in this order: `status`, `error`, `code`, `state` (per row: `value|missing|not_applicable|nonfinite|failed|skipped`),
+`flex_mode`, `flex_free_bonds`, `flex_rdkit`, `flex_frozen_by_user`, `flex_flags`, `flex_options_hash`,
+`flex_engine_confirmed`, `flex_basis`, `torsional_term_kcal`, `seed`, `record_hash`. Booleans are written lower-case
+(today `True`/`False` **[N]**: a deliberate break, section 12), NaN as `NaN`, missing as empty. Query adds `header=1`
+(`#` comment lines with the Sentence and provenance) and the paging filters so a filtered view exports exactly what is shown.
+
+`GET /api/runs/{id}/results/summary` →
+```ts
+{ found: { text: string; hits: number; rule: HitRule; comparable: { protein: boolean; box: boolean; flexibility: boolean; engine_versions: boolean; seeds: boolean; text: string[] } }
+  control: { name: string; values: Record<EngineId, Figure>; spread: Record<EngineId, Range | null>; runs: number } | null
+  how_sure: { text: string; replicates: number; suggestion: Fix | null }
+  counts: RunDoc['funnel']; per_engine: Record<EngineId, { docked: number; best: Figure; median: Figure; worst: Figure }> }
+type HitRule = { kind: 'beats_control_by_spread' } | { kind: 'top_pct'; pct: number } | { kind: 'top_n'; n: number } | { kind: 'score_below'; engine: EngineId; value: number }
+```
+`?hit_rule=<json>` chooses the rule; the default is server-computed (with a control: beats it by its measured spread;
+without: top 5 % by the main ranking) and returned in `rule`; no threshold lives in the page (AC-RESULTS-03).
+
+`GET /api/runs/{id}/results/aggregates` query `charts=distribution,size,agreement,matrix,overlap,profile,stability&top_n=&bins=&filter=&q=` →
+`{ distribution: Record<EngineId, { edges: number[]; counts: number[]; control: number | null; control_band: Range | null }>; size: { points: [number, number][] | null; bins2d: object | null; slope_per_bond: number | null }; agreement: { x: EngineId; y: EngineId; rank_points: [number, number][] | null; bins2d: object | null }[]; matrix: { engines: EngineId[]; spearman: (number | null)[][]; n: number[][] }; overlap: { n: number; sets: Record<string, number> }; profile: Record<string, Record<EngineId, number | null>>; stability: { ligand: string; rank_range: Range }[] | null; row_cap: 20000 }`
+(points above 20,000 rows become 2D bins, UX_SPEC 6.3). Errors: 404; 422.
+Files: `ligandry/runstore.py` (indexes on `(run_id, engine, score)`, keyset paging), `ligandry/consensus.py` (`combine` with custom `Term`s; Spearman), `ligandry/dlg.py`.
+
+### 8.11 `GET /api/runs/{id}/results/{ligand}`
+
+The molecule page's data (all engines). **404** for a name not in the run (never another molecule, HT22).
+```ts
+interface LigandDetail {
+  ligand: string; safe_name: string; smiles: string | null; sequence: string | null; rank: { position: number; of: number; top_pct: number } | null
+  control: 'binder' | 'nonbinder' | null; flags: AuditFlagCode[]; flex: FlexSummary | null; drawing: Drawing | null
+  engines: Record<EngineId, {
+    status: ResultRow['status']; score: Figure; extras: Record<string, Figure>; spread: Range | null; replicates: { seed: number; score: Figure }[]
+    convergence: { stop_reason: string | null; budget_pct: number | null; top_cluster_size: number | null; n_runs: number | null; badge: string | null }
+    pose_choice: { shown: string | null; engine_top: string | null; text: string | null }      // GN-RANK
+    notices: Notice[]; invalid: ResultRow['invalid']; code: string | null; message: string | null; raw: string | null
+    reads_file: ReadsFile; command: string[] | null
+  }>
+  prep: { source: FlexAudit['source']; seconds: number | null; ok: boolean; error: string | null; files: { pdbqt: string | null; sdf: string | null }; warnings: string[] }
+  provenance: { versions: Record<string, string>; seeds: Record<EngineId, number[]>; hashes: { receptor: string; library: string; options: string }; box: BoxDoc | null; host: HostFingerprint | null; device: string | null }
+  urls: { poses: string; flex: string; energy: string; contacts: string; log: string }
+}
+```
+Files: `ligandry/runstore.py`, `ligandry/dlg.py`, `ligandry/prep/audit.py`.
+
+### 8.12 `GET /api/runs/{id}/results/{ligand}/explain`
+
+Query: `field=<engine>.<key>` (for example `autodock-gpu.score`, `gnina.cnn_affinity`, `autodock-gpu.ki_uM`, `combined`).
+Response **200**:
+```ts
+{ field: string; figure: Figure; what: string; how: string; how_sure: string; compare_with: string; source: { text: string; file: string | null; line: number | null; seed: number | null; plan: string; engine_confirmed: number | null }; formula: { text: string; constants: Record<string, number> } | null }
+```
+Derived figures state their formula and constants (`Ki = exp(ΔG / RT)`, `R = 1.98719e-3`, `T = 298.15` **[code: dlg.estimate_ki]**).
+Errors: 404; 422 unknown field.
+
+### 8.13 Ranking: `GET /api/runs/{id}/ranking`, `POST /api/runs/{id}/ranking`, `GET /api/consensus/presets`
+
+`GET /api/consensus/presets` →
+```ts
+{ presets: { id: string; legacy_id: string | null; title: string; formula: string; terms: { source: string; weight: number; direction: Direction; label: string; unit: string }[]; method: 'minmax' | 'rank'; compatibility: boolean; warning: string | null; engines: EngineId[] }[] }
+```
+with ids `adg_gnina`, `vina_cnn` (legacy `vina+cnn`), `boltz_docking`, `dbsa`, `dbsa_legacy` (legacy `dbsa-legacy`,
+`compatibility: true`, warning `DB-SCORE-DIR`).
+
+`GET /api/runs/{id}/ranking` → `{ saved: { terms: ConsensusTerm[]; method; saved_at } | null; terms_available: { source, label, unit, direction, engine }[]; normalised: { ligands: string[]; columns: Record<string, (number | null)[]> }; ranking: { ligand: string; combined: number | null; complete: boolean; rank: number | null }[]; fingerprints: { groups: number; text: string | null } }`
+(the normalised columns are what the browser's preview multiplies; the server's ranking is what exports use; AC-CONSENSUS-01).
+`POST /api/runs/{id}/ranking` body `{ terms: ConsensusTerm[]; method: 'minmax' | 'rank' }` → **200** the same document
+(saved). Errors: 404; 422 weights negative or all zero.
+Files: `ligandry/consensus.py` (`PRESETS` keyed by the new ids with legacy aliases; `combine`), `ligandry/runstore.py` (`rankings` table).
+
+### 8.14 `GET /api/compare`
+
+Query: `a=<run id>&b=<run id>&mode=screens|engines|poses|replicates|molecules&x=<engine>&y=<engine>&ligands=<names>&cursor&limit`.
+```ts
+interface CompareDoc {
+  a: { id: Id; name: string }; b: { id: Id; name: string }
+  plan_diff: PlanDiff
+  comparable: { protein: boolean; box: boolean; flexibility: boolean; engine_versions: boolean; seeds: boolean; verdict: 'scores' | 'ranks_only'; banner: string | null }
+  replicates: boolean                                   // same plan, different seeds
+  rows: Page<{ ligand: string; score_a: Figure; score_b: Figure; delta: Figure | null; rank_a: number | null; rank_b: number | null; rank_change: number | null }>
+  summary: { spearman: number | null; n: number; top20_overlap: number; only_a: number; only_b: number; control: { name: string; a: Figure; b: Figure } | null }
+  movers: { ligand: string; rank_change: number }[]
+}
+```
+Errors: 404; 422 (same id twice, unknown mode).
+
+### 8.15 Exports: `POST /api/runs/{id}/exports`, `GET /api/exports/{id}`, `GET /api/exports/{id}/download`, `GET /api/runs/{id}/report`, `POST /api/export/script` (changed)
+
+`POST /api/runs/{id}/exports`:
+```ts
+interface ExportIn {
+  what: { kind: 'all' } | { kind: 'filter'; filter: string; q?: string } | { kind: 'selected'; names: string[] } | { kind: 'top'; n: number }
+  include: { table_csv: boolean; table_parquet: boolean; best_pose_sdf: boolean; all_poses: { max: number } | null; pdbqt_poses: boolean; complexes_pdb: boolean; viewer_script: 'pymol' | 'chimerax' | null; figures: boolean; report_html: boolean; record_json: boolean; script: { format: 'bash' | 'slurm'; flavor: 'ligandry' | 'thesis' } | null; flex_audit_json: boolean; citations_bibtex: boolean; engine_outputs: boolean; maps: boolean }
+  csv: { header_comments: boolean }
+}
+```
+Response **202** `{ export_id: Id; job: JobRef; preview: { files: { path: string; bytes_estimate: number; count: number | null }[]; total_bytes_estimate: number; caps: { item: string; cap: number; of: number; text: string }[] } }`
+(caps are shown before anything is produced: never silent). `GET /api/exports/{id}` → `{ export_id; job: Job; files; bytes; ready: boolean; download_url }`.
+`GET /api/exports/{id}/download` → `application/zip` streamed, `Content-Disposition: attachment; filename="ligandry_<run name>_<short hash>.zip"`;
+every non-CSV file embeds the plan hash and `record.json` is included whenever `record_json` is true (default true).
+Errors: 404; 409 `NOT_READY`; 422 (`table_parquet` without the component: `fixes` installs it). Feature `export_jobs`.
+
+`GET /api/runs/{id}/report` → `text/html` (print stylesheet; the Sentence, funnel, charts as inline SVG, top molecules
+with pose images rendered server-side when available else their 2D drawings, flexibility summary, Methods, provenance).
+Query: `top=<n>`. Errors: 404.
+
+`POST /api/export/script` (changed, `exports.py`): the existing body (`flavor`, `format`, `config`) keeps working
+**[code]**; the body may instead carry `{ run_id: Id }` or `{ plan_id: Id }` (`flavor` and `format` optional), in which
+case the script is generated from the stored Plan for **every** selected engine (not only AutoDock-GPU **[code]**) with
+every effective parameter (I15, HT12), the flexibility options passed to the embedded worker, and the limits re-checked
+in the script. Response `text/plain` as today. Errors: existing 422s; 404 unknown run or plan.
+Files: new `ligandry/exports.py` (zip builder, CSV with the new columns, SDF properties), new `ligandry/report.py`,
+`ligandry/export.py` (per-engine sections; `flexibility` in the embedded job), `ligandry/prep/meeko_worker.py` (shared with the export).
+
+---
+
+## 9. `ligandry/api/poses.py`: pose and receptor files for the viewer, energy, contacts
+
+Format decision (UX_SPEC 6.5, **[V there]**): ligand poses are served as **SDF** with bond orders from the template
+molecule and hydrogens, the receptor as **PDB** in the docking frame; PDBQT only on request. Boltz-2 complexes are in
+their own frame and are superposed on the receptor on the server (`frame: 'prediction'`). DynamicBind poses are not
+collected by the adapter today **[code]**; until they are, its listing says so and serves nothing.
+
+### 9.1 `GET /api/runs/{id}/results/{ligand}/poses`
+
+Query: `engine=` (default all). **404** for a ligand not in the run (never another molecule).
+```ts
+interface PoseListDoc {
+  ligand: string
+  engines: Record<EngineId, {
+    available: boolean; reason: string | null               // 'This engine's poses are not saved yet.' (DB-POSES-LOST)
+    native_format: 'pdbqt' | 'sdf' | 'pdb' | 'none'; frame: 'receptor' | 'prediction'
+    best_pose_id: string | null; engine_top_pose_id: string | null
+    poses: {
+      pose_id: string; index: number; run: number | null       // AutoDock-GPU: LGA run number; GNINA: pose order in the SDF
+      cluster: { rank: number; size: number; lowest_energy: number; mean_energy: number } | null
+      scores: Record<string, Figure>                           // per pose: energy / minimizedAffinity, CNNscore, CNNaffinity, CNN_VS, variance, lddt, confidence
+      rmsd_to_best_A: Figure; rmsd_to_reference_A: Figure | null; rmsd_to_control_A: Figure | null
+      is_best: boolean; is_engine_top: boolean; in_box: boolean | null; centroid: Vec3 | null
+      url: string                                              // GET /api/runs/{id}/poses/{pose_id}
+    }[]
+  }>
+}
+```
+`pose_id` is opaque and URL-safe (implementation: `urlsafe_b64(json([engine, safe_name, index]))` without padding, so no
+table is needed; clients never decode it). Files: `ligandry/dlg.py` (`parse_dlg`: `energies`, `clusters`, `breakdown`
+per run; the cluster parser accepting `+` energies is a required fix **[N]**), `ligandry/engines/gnina.py` (per-pose tags),
+`ligandry/runstore.py` (`poses` cache table), new `ligandry/poses.py`.
+
+### 9.2 `GET /api/runs/{id}/poses/{pose_id}`
+
+Query: `format=sdf|pdb|pdbqt|cif` (default `sdf`), `hydrogens=1|0` (default 1), `meta=1` (JSON metadata instead of the
+file), `download=1`. Response **200** `chemical/x-mdl-sdfile`, `chemical/x-pdb`, `chemical/x-pdbqt` or `chemical/x-mmcif`;
+headers `X-Ligandry-Frame: receptor|prediction`, `X-Ligandry-Pose-Id`, `X-Ligandry-Ligand`, `X-Ligandry-Engine`,
+`ETag`. SDF properties carry the pose scores, `flex_free_bonds`, `flex_options_hash`, `seed`, `plan_hash`.
+`meta=1` → `{ pose_id; ligand; engine; index; format_native; frame; scores; atoms; sha256; source: { file: string; model: number | null }; moved_bonds: { a: number; b: number; dihedral_change_deg: number; declared: 'free' | 'frozen' }[] | null }`
+('Show which bonds moved'; `null` until the atom map exists for PDBQT poses).
+Errors: **404** unknown run, pose id that decodes to nothing in this run, or a ligand not in the run: never another
+molecule's pose (AC-MOLECULE-01); 409 `NOT_COLLECTED` (DynamicBind); 503 `E_WORKER_UNAVAILABLE` for a conversion that
+needs the chem worker (PDBQT to SDF needs the template molecule from the prepared SDF or the SMILES).
+Files: `ligandry/dlg.py` (`extract_pose`), `ligandry/engines/autodock_gpu.py` (`best_pose_pdbqt`), `ligandry/prep/chem_worker.py` (PDBQT to SDF with the template; superposition), `ligandry/poses.py`.
+
+### 9.3 `GET /api/runs/{id}/receptor`
+
+Query: `format=pdb|pdbqt|cif` (default `pdb`), `view=prepared|cleaned` (default `prepared`: the receptor the engines
+read, in the docking frame; hydrogens as prepared). Headers as 9.2 plus `X-Ligandry-Sha256`. Errors: 404; 409 `NOT_PREPARED`.
+Files: `ligandry/targets.py`, the run's `prep/receptor/` folder **[code: stage.py]**.
+
+### 9.4 `GET /api/runs/{id}/results/{ligand}/energy`
+
+Query: `engine=autodock-gpu` (the only engine with a parsed breakdown today **[code: dlg._BREAKDOWN]**), `pose_id=`.
+```ts
+{ available: true; engine: EngineId; pose_id: string; run: number
+  terms: { intermolecular: Figure; vdw_hbond_desolv: Figure; electrostatic: Figure; internal: Figure; torsional: Figure; unbound: Figure }
+  torsional_breakdown: { free_bonds: number; per_bond_kcal: number; total_kcal: number; text: string }   // '+4.18 = 14 × 0.2983'
+  score_with_term: Figure; score_without_term: Figure
+  source: { file: string; run: number } }
+| { available: false; engine: EngineId; reason: string }      // 'not available: GNINA reports no energy terms'
+```
+The interface never synthesises a breakdown (the previous interface did **[N]**). Errors: 404; 422 unknown engine.
+
+### 9.5 `GET /api/runs/{id}/results/{ligand}/contacts`
+
+Query: `pose_id=` (default the best pose), `cutoff_A=` (default 4.5), `engine=`.
+```ts
+{ method: 'distance_only' | 'typed'; cutoff_A: number; pose_id: string
+  residues: { chain: string; resnum: number; icode: string | null; resname: string; min_distance_A: number; atoms_within: number; ligand_atoms: number[] }[]
+  typed: { kind: 'hbond' | 'salt_bridge' | 'hydrophobic' | 'pi'; donor: string | null; acceptor: string | null; distance_A: number; angle_deg: number | null; residue: string }[] | null   // null until features.typed_contacts
+  note: string }                                                // 'distance only: not a hydrogen-bond claim'
+```
+Errors: 404; 409 `NOT_COLLECTED`; 503. Files: `ligandry/prep/chem_worker.py`, `ligandry/poses.py`.
+
+---
+
+## 10. `ligandry/api/samples.py`: the Example and the rehearsal set
+
+The `sample-data` component gains real install steps (today it installs nothing **[N]**): the Example protein, the
+corrected drug set with one control, the rehearsal molecules and the cofactor fixture, all as files under
+`<prefix>/components/sample-data/` with a `manifest.json` of sha256 values. Content needs the owner (OD7).
+
+### 10.1 `GET /api/samples`
+
+```ts
+interface SampleDoc {
+  id: 'example' | 'rehearsal' | 'cofactor_fixture'
+  title: string; body: string
+  installed: boolean; component: 'sample-data'; install_fix: Fix | null
+  target: { name: string; atoms: number; chains: string[]; hetero: string[]; pocket: { name: string; center: Vec3; size: Vec3; source: string } | null }
+  molecules: { count: number; kinds: string[]; controls: number; triggers: { name: string; decision: DecisionKind | null; flag: AuditFlagCode | null; why: string }[] }
+  engines_required: EngineId[]; engines_optional: EngineId[]; runnable: boolean; reason: string | null
+  duration: { seconds: Range; machines: number; evidence: 'measured_here' } | null      // printed only once measured on two machines (promise policy)
+  provenance: { text: string; files: { name: string; sha256: string }[] }
+  last_run: { run_id: Id; finished_at: Timestamp; seconds: number } | null
+}
+```
+Response `{ samples: SampleDoc[] }`. The list is never empty: the Example card always exists, with `installed: false`
+and `install_fix` when the component is absent.
+
+### 10.2 `POST /api/samples/{id}/open`
+
+Body `{ name?: string; engines?: EngineId[] }` → **201** `{ target_id: Id; library_id: Id; draft_id: Id; plan_id: Id | null; plan_url: string | null; draft_url: string }`.
+Creates the target (through `ligandry/targets.py`, same analysis as an upload), the molecule set (through
+`libraries.py`'s `save_library`, same intake audit) and a draft with the named pocket and the recommended ready engines,
+then computes its Plan (`plan_id` null only when no engine is ready: the draft still exists). Everything is marked
+`is_example: true` and labelled `Example` in Sentence and Record (AC-EXAMPLES-01). Errors: 404 unknown sample; 409
+`NOT_INSTALLED` (`fixes` installs `sample-data`); 409 `NO_ENGINE` only when `engines` names an engine that is not ready.
+Files: `ligandry/components/sample-data.toml`, `ligandry/targets.py`, `ligandry/api/libraries.py` (`save_library`), `ligandry/plan/drafts.py`, `ligandry/plan/planner.py`.
+
+---
+
+## 11. Event streams (binding schemas)
+
+All streams use the v2 framing of 1.6 unless stated. Every event carries the envelope; the `type` column lists the
+extra fields. Unknown types must be ignored by clients (forward compatibility).
+
+```ts
+interface Envelope { seq: number; epoch: number; ts: Timestamp; scope: 'install' | 'run' | 'job' | 'plan'; v: 2; type: string }
+```
+
+### 11.1 Install scope: `GET /api/install/{id}/events`
+
+Every event also carries `install_id: Id`.
+
+| `type` | Extra fields |
+|---|---|
+| `install.plan` | `plan: InstallPlan` (sent first, so a late subscriber has the plan) |
+| `install.started` | `selected: string[]; dry_run: boolean; prefix: string; plan_hash: string; source: 'browser' \| 'terminal'; pid: number` |
+| `component.started` | `component: string; index: number; count: number; title: string` |
+| `step.started` | `component; step: number; count: number; step_type: InstallPlanStep['type']; title: string; why: string; command: string[] \| null; phases: Phase[]; indeterminate: boolean; est_seconds: Range \| null; evidence: Evidence` |
+| `step.skipped` | `component; step; reason: string; token: string \| null` (the `when`/`unless` token that excluded it) |
+| `step.progress` | `component; step; phase: Phase; bytes_done: number \| null; bytes_total: number \| null; items_done: number \| null; items_total: number \| null; rate_bps: number \| null; eta_s: number \| null; indeterminate: boolean; elapsed_s: number; lines: number; last_line: string \| null; fraction: number \| null` (at most 4 per second) |
+| `step.log` | `component; step; stream: 'stdout' \| 'stderr'; lines: string[]; offset: number` (batched; the full text is in the log file) |
+| `step.retrying` | `component; step; attempt: number; max_attempts: number; delay_s: number; error: LigandryError` |
+| `step.stalled` | `component; step; since_s: number; attempt: number; next_retry_s: number` |
+| `step.finished` | `component; step; status: 'ok' \| 'failed' \| 'cancelled' \| 'skipped'; duration_s: number; bytes_transferred: number \| null; sha256: string \| null` |
+| `component.verifying` | `component; test: string; title: string` |
+| `component.finished` | `component; status: 'installed' \| 'installed_not_working' \| 'failed' \| 'rolled_back' \| 'skipped' \| 'cancelled' \| 'not_attempted'; version: string \| null; sha256: string \| null; smoke_test: SmokeTest \| null; error: LigandryError \| null; duration_s: number; waiting_for: string \| null` |
+| `rollback.started` | `component; removes: string[]; keeps: string[]` |
+| `rollback.finished` | `component; removed: string[]; kept: string[]` |
+| `needs_input` | `component: string \| null; checks: string[]; system_step: SystemStep` |
+| `install.paused` | `at: { component: string; step: number }` |
+| `install.resumed` | `{}` |
+| `install.progress` | `fraction: number \| null; indeterminate: boolean; eta_s: number \| null; label: string; can_run_example: boolean` (the weighted bar) |
+| `error` | `component: string \| null; step: number \| null; error: LigandryError; raw_tail: string[]` (last 40 lines) |
+| `install.finished` | `status: 'success' \| 'partial' \| 'failed' \| 'cancelled'; installed: string[]; failed: string[]; skipped: string[]; not_attempted: string[]; next: Fix[]; duration_s: number; log_path: string; lock_path: string` (terminal) |
+| `reset` | `as_of: number` |
+| `end` | `{}` |
+
+The terminal face (`ligandry install --json`) prints exactly these objects, one per line (NDJSON), and the interactive
+terminal renders them (I-4).
+
+### 11.2 Run scope: `GET /api/runs/{id}/events?v=2`
+
+Every event also carries `run_id: Id`. Ligand names in v2 events are the **original** names (v1 `log` events carry
+sanitised names **[N]**); `safe_name` is added where a file name matters.
+
+| `type` | Extra fields |
+|---|---|
+| `run.started` | `plan_id: Id \| null; engines: EngineId[]; total: number; expected: Record<EngineId, number>; epoch_reason: 'start' \| 'restart' \| 'retry'` |
+| `run.stage` | `stage: 'prep' \| 'engine' \| 'rank' \| 'finished'; state: 'running' \| 'done' \| 'failed' \| 'skipped'; engine: EngineId \| null; counts: Partial<RunDoc['funnel']>` |
+| `prep.started` | `ligands: number; receptor: boolean; maps: 'build' \| 'cached' \| 'none'` |
+| `prep.ligand` | `name: string; safe_name: string; ok: boolean; free_bonds: number \| null; flags: AuditFlagCode[]; seconds: number; error: string \| null; source: FlexAudit['source']['kind']; chunk: number` |
+| `prep.receptor` | `status: 'done' \| 'failed'; hydrogens: 'kept' \| 'added'; seconds: number; sha256: string \| null; error: string \| null` |
+| `prep.maps` | `status: 'cached' \| 'built' \| 'failed'; key: string \| null; seconds: number; bytes: number \| null; error: string \| null` |
+| `prep.finished` | `ligand_errors: number; engine_errors: Record<EngineId, string>; by_reason: { code: string; count: number }[]; flagged: number; rigid_bodies: number; seconds: number` |
+| `engine.started` | `engine; total; pending; batches: number \| null; version: string \| null; device: string \| null; seeds: number[]` |
+| `engine.progress` | `engine; done; total; failed; skipped; batch: { index: number; count: number; started_at: Timestamp } \| null; rate_per_s: number \| null; eta_s: number \| null; source: 'engine_log' \| 'batch' \| 'per_ligand'` (at most 4 per second) |
+| `result` | `engine; ligand; status: 'done' \| 'failed' \| 'skipped'; score: number \| null; score_figure: Figure; error: string \| null; code: string \| null; flex: { free_bonds: number \| null; engine_confirmed: number \| null; basis: 'engine' \| 'estimated' \| 'n/a' } \| null; invalid: ResultRow['invalid']` |
+| `notice` | `notice: Notice` (parsed engine warnings: ADG-BUDGET-CAP, ADG-NO-POSE, ADG-NOT-CONVERGED, GN-INIT-POSE is suppressed, ...) |
+| `log.batch` | `engine: string; ligand: string \| null; stream: 'stdout' \| 'stderr' \| 'prep'; offset: number; lines: string[]` (batched per 100 ms; the full log is persisted) |
+| `decision.opened` | `decision: Decision` (the run pauses when the decision is required) |
+| `decision.answered` | `decision_id: string; option: string` |
+| `run.pausing` | `reason: 'user' \| 'decision'; waiting_for: { engine: EngineId; batch: number \| null; ligand: string \| null }; eta_s: number \| null` |
+| `run.paused` | `{}` |
+| `run.resumed` | `{}` |
+| `run.stopping` | `discarding: { engine: EngineId; batch: number \| null; ligands: number } \| null; keep_partial: boolean` |
+| `engine.finished` | `engine; status: 'done' \| 'stopped' \| 'not_installed' \| 'prep_failed' \| 'unhealthy' \| 'skipped'; message: string \| null; seconds: number; counts: { done: number; failed: number; skipped: number }` |
+| `run.finished` | `status: 'done' \| 'failed' \| 'stopped'; counts: RunDoc['funnel']; error: string \| null; record_hash: string \| null; summary: string` (terminal) |
+| `reset` | `as_of: number` |
+| `end` | `{}` |
+
+v1 (default until M3 ends) is unchanged **[code]**: `run_started`, `prep_started`, `log`, `prep_finished`,
+`engine_started`, `result`, `progress`, `paused`, `resumed`, `engine_finished`, `run_finished`, the named `end`.
+
+### 11.3 Job scope: `GET /api/jobs/{id}/events` (also `GET /api/plan/{id}/events`)
+
+Every event also carries `job_id: Id` and `kind: JobKind`.
+
+| `type` | Extra fields | Kinds |
+|---|---|---|
+| `job.started` | `kind; started_at: Timestamp; cancellable: boolean` | all |
+| `job.progress` | `phase: string \| null; done: number \| null; total: number \| null; indeterminate: boolean; elapsed_s: number; eta_s: number \| null; label: string` | all |
+| `job.log` | `lines: string[]; offset: number` | selftest, probe_limits, repair, remove, prepare, redock |
+| `job.finished` | `status: 'finished' \| 'failed' \| 'cancelled'; result_ref: Subject \| null; error: LigandryError \| null; duration_s: number` (terminal) | all |
+| `plan.audit.started` | `plan_id: Id; of: number; method: 'full' \| 'stratified_sample'; seed: number \| null` | plan.audit |
+| `plan.audit.ligand` | `plan_id: Id; name: string; ok: boolean; free_bonds: number \| null; flags: AuditFlagCode[]; prep_seconds: number; error: string \| null; decisions_opened: string[]` | plan.audit |
+| `plan.audit.finished` | `plan_id: Id; audited: number; of: number; flags_by_code: Record<AuditFlagCode, number>; decisions_opened: number; can_start: boolean; seconds: number` | plan.audit |
+| `library.ingest.progress` | `library_id: Id; read: number; valid: number; problems: number; duplicates: number; salts: number; file: string \| null` | library.ingest, library.validate |
+| `doctor.step` | `id: string; group: DoctorReport['rows'][number]['group']; status: 'ok' \| 'note' \| 'fix' \| 'blocked'; title: string; detail: string; fixes: Fix[]` | doctor |
+| `export.file` | `path: string; bytes: number; count: number \| null` | export |
+| `selftest.result` | `engine: EngineId; smoke_test: SmokeTest; limits: Limits \| null` | engine.selftest, engine.probe_limits |
+| `reset`, `end` | as 1.6 | all |
+
+### 11.4 Polled, not streamed
+
+`GET /api/status` (GPU samples, engine states, install state, open Decisions, disk) and `GET /api/home` are polled
+(UX_SPEC MD16). No stream exists for them.
+
+---
+
+## 12. Backward compatibility: every existing operation and what changes
+
+| Operation | Keeps | Changes | Deliberate breaks (with the clause that requires them) |
+|---|---|---|---|
+| `GET /api/health` | `{status, version}` | adds `uptime_s`, `features_url` | none; stays public (no cookie) |
+| `GET /api/system` | every field | adds the fields of 4.3 | none. `capabilities` stays the token list; the UI flags are `features` (1.7) |
+| `GET /api/components` | every field | adds the fields of 4.7 | none |
+| `GET /api/engines` | every field | adds the fields of 4.16 | none |
+| `GET /api/engines/{id}/schema` | JSON Schema keywords | `x-ligandry` annotations; `required` drops `maps_fld`; GNINA `cnn_scoring` enum corrected | the two enum changes: UX_SPEC 11.2 ("fix `maps_fld` marked required, the GNINA `cnn_scoring` enum") and GN-CNN-INVALID **[N]** (two values never worked) |
+| `GET /api/engines/{id}/health` | `ok`, `message`, `missing_libs`, `version` | adds `code`, `decoded`, `cuda`, `fixes`; a glibc or exec-format loader error becomes `ok: false` | `ok` flips from true to false for a binary that cannot start: UX_SPEC 11.2 ("decode glibc, GLIBCXX and exec-format errors (reported healthy today)") |
+| `POST /api/libraries` | multipart `files`, 201 summary, 400/422 | adds formats, validation, the fields of 6.1 | none |
+| `POST /api/libraries/paths` | behaviour | deprecated | refused (403) when `advanced.allow_server_paths` is false; default stays true until the session model ships: SEC-8 |
+| `POST /api/libraries/kmers` | body and response | adds `preview`, provenance fields | none |
+| `GET /api/libraries` | list | adds summary fields | none |
+| `GET /api/libraries/{id}` | `offset`, `limit`, envelope | adds cursor mode and row fields | none |
+| `DELETE /api/libraries/{id}` | `{ok: true}` | | **409** `REFERENCED` when a run uses it: UX_SPEC 11.2 ("refuse while a screen references it") |
+| `POST /api/runs` | the legacy body, 201 `{id}`, its 404/422s | adds `{plan_id}`, `flexibility`, `receptor_id`, `seeds`; 409 `DECISIONS_OPEN` / `PLAN_STALE` / `RIGID_ACK_REQUIRED` | the gate can refuse a legacy body with open Decisions (409): FX-7, MD18, U7. Server paths refused (403) once `allow_server_paths` is false: SEC-8 |
+| `POST /api/runs/{id}/restart` | 202 `{id}`, 404, 409 active | restarts from the stored Plan; 409 `PLAN_STALE`, `OPTIONS_CHANGED`; epoch increments | a moved receptor now yields 409 `PLAN_STALE` instead of 422 "receptor file not found": UX_SPEC 6.1 ("resumes from the stored plan, the plan, not the receptor path") |
+| `GET /api/runs` | the list | adds row fields; cursor mode | none |
+| `GET /api/runs/{id}` | every field | adds the fields of 8.3; `counts.skipped` | none |
+| `POST /api/runs/{id}/stop`, `POST /api/runs/{id}/pause`, `POST /api/runs/{id}/resume` | 200 `{ok: true}`, 404, 409 | response gains state fields; `stop` takes an optional body | none |
+| `GET /api/runs/{id}/events` | v1 framing and types by default | `?v=2`; keep-alive; `end` on an id past the last event | the hang on `Last-Event-ID` = last id becomes `end` + close: UX_SPEC 10.6, 11.2 ("fix the hang") |
+| `GET /api/runs/{id}/results` | `{results, ranking?}`, `preset`, `method`, 422 messages | adds row fields of 8.10; cursor mode; new preset ids and `weights` | none (`pose_path` deprecated, still sent) |
+| `GET /api/runs/{id}/results.csv` | existing columns first, in their order; filename; 422s | appends the columns of 8.10 | `complete` written `true`/`false` instead of `True`/`False`: UX_SPEC 6.10 ("booleans lower-case"); failed rows carry `error` text (today empty cells **[N]**) |
+| `POST /api/export/script` | `{flavor, format, config}`, `text/plain`, 422s | adds `{run_id}` / `{plan_id}` bodies | none |
+
+Everything else in this document is new. No existing test in `tests/` needs to change for the "keeps" and "changes"
+columns; the "deliberate breaks" column names the assertions that would change (`test_results_csv` for the boolean
+case is the only existing test affected **[code]**; the ranked CSV in that test has no `complete` column written as
+`True` because the preset's engines are absent, so even that assertion holds).
+
+---
+
+## 13. Capability flags and the endpoints they gate
+
+| Flag (in `GET /api/system`.`features`) | True when | Gates |
+|---|---|---|
+| `session_token` | `POST /api/session` exists and the cookie is enforced | everything mutating |
+| `install_api` | 4.5 to 4.14 implemented | `SETUP.*`, `ENGINES`, Install pill |
+| `samples` | `sample-data` has install steps and 10.x exists | `EXAMPLES`, Home rule 7 |
+| `receptor_upload` | 5.1 to 5.5 | `NEW.TARGET` |
+| `receptor_keep_hetero` | kept cofactors verified through receptor preparation (a real check, not a flag flip) | the 'Not verified' chip on kept groups |
+| `receptor_flex` | flexible residues work end to end (maps from the rigid part; GNINA `--out_flex` collected) | the only flexible-receptor control; false in v1 (U14) |
+| `box_suggest` | 5.6, 5.7 | `NEW.POCKET` ways and checks |
+| `box_drag` | front-end spike S1 succeeded | the 3D handles (no backend) |
+| `pocket_scan` | 5.8 | the 'Find pockets for me' card |
+| `redock_check` | 5.9 | the trust check |
+| `depictions` | `POST /api/libraries/{id}/depictions` and the long-lived chem worker | drawings and thumbnails |
+| `csv_gz_intake` | 6.1 formats | `.csv` and `.gz` sources |
+| `flex_audit` | 7.2 to 7.5 with the audit worker | `NEW.FLEX`, ledger, drawer |
+| `streaming_audit` | 7.8 | sampled audits for large sets |
+| `bond_freeze` | the Meeko bond-typer hook verified on the pinned Meeko | per-bond 'Freeze this bond' (rules remain without it) |
+| `fixed_shape_mode` | `flex_audit` true **and** the acknowledgement path, stamps and record fields exist; **false until the audit worker ships (FX-2)** | the third mode card |
+| `limits_probe` | 4.19, 4.20 | 'Check limits again' |
+| `engine_progress_per_ligand` | AutoDock-GPU log parsing in the runner | per-molecule counts for batch engines |
+| `stop_keeps_partial` | the runner parses finished DLGs of a stopped batch | the Stop popover text |
+| `replicate_runs` | seeds and replicate groups in the Plan and Record | the Replicates control |
+| `typed_contacts` | an interaction analysis in the chem worker | typed rows in 9.5 |
+| `pose_serving` | 9.1 to 9.3 | the Pose tab and the viewer |
+| `receipts` | 7.11, 7.12 | `RECEIPTS`, `RECORD` |
+| `consensus_custom` | 8.13 | `CONSENSUS` |
+| `export_jobs` | 8.15 | `EXPORT` |
+| `offline_bundle` | `POST /api/components/bundle` | the bundle buttons |
+| `remote_backends` | never in v1 | the 'Use another computer' cards |
+| `plan_api` | 7.1 to 7.3, 8.1 with `plan_id` | `NEW.*`, Review, Start |
+
+---
+
+## 14. What this contract decides, and what it leaves open
+
+Decisions taken here **[D]** (the owner may overrule any of them):
+
+1. The UI capability flags live in `features`, not `capabilities` (1.7).
+2. Run events get a `v=2` mode; v1 stays the default until M3 ends (8.9).
+3. The data directory rule of 1.9 (existing installs keep their data in the prefix).
+4. Molecule-set endpoints stay in `libraries.py` (0.4).
+5. `POST /api/runs` answers 409 for a legacy body with open Decisions instead of refusing legacy bodies outright, so the
+   CLI and the existing tests have a path through the gate (8.1).
+6. `pose_id` is opaque and reversible without a table (9.1).
+7. The CSV adds its new columns after the existing ones and changes only the boolean spelling (8.10).
+8. Error bodies keep `detail` and add `error` (1.2).
+9. `GET /api/messages` is public (no cookie) so the terminal face and a signed-out page can render copy (4.24).
+
+Open items the implementation must settle (each is a line in `docs/CONTRACTS_CHANGELOG.md` when decided):
+
+1. **Audit cost at scale.** The stratified-sample rule (full audit up to about 2,000 molecules or an estimated
+   preparation under 2 minutes; otherwise a sample of 500) is the specification's; whether a cheaper embedding yields
+   the same torsion tree is unverified **[N]**, so the audit uses the production embedding until measured.
+2. **Per-bond freezing** relies on Meeko's private `_bond_typer` (verified on 0.8.0 only **[N]**); `bond_freeze` is
+   false whenever the pinned Meeko is not the one installed.
+3. **Frozen-bond verification (I11)** for AutoDock-GPU PDBQT poses needs the atom map from the prepared file's
+   `REMARK` lines; the field exists (`frozen_verified.state = 'not_implemented'`) and the receipt says `not verifiable`
+   until it is built.
+4. **Vina-GPU, Boltz-2 and DynamicBind** have never run on this host; their `EngineDoc.verified` is false, their timing
+   fields are `null` with `evidence: 'unverified'`, and their limits have `source: 'unknown'` until a probe exists.
+5. **The receptor worker's hetero-group lookup** (role labels, the additive list of OD14) is a bundled table the owner
+   reviews; entries not in it are `role_source: 'guess'`.
+6. **The PDB fetch URL** and the exact set of CSV column names inferred at intake are marked **[I]** above.
+7. **Install sizes** are computed at plan time from asset metadata when online **[N: feasible]**; offline they fall
+   back to the manifest's static numbers with `evidence: 'estimate'`.
+8. **The minimum-driver table** is never printed; `E_DRIVER_TOO_OLD` compares the driver's CUDA version from the cudart
+   probe with the manifest's `cuda_min` (S10).
+9. **`GET /api/compare` across different flexibility fingerprints** returns `verdict: 'ranks_only'`; whether rank
+   comparison is meaningful across torsion models is a scientific question the interface states, not answers.
+10. **OD4 (ship the rigid-body mode)**: the contract carries the mode, the acknowledgement and the stamp; the flag
+    `fixed_shape_mode` decides whether the interface offers it.
+
+
+---
+
+## Appendix A. Endpoint index (generated from the headings and tables of sections 4 to 10)
+
+140 operations in this contract: 118 new, 22 changed. `GET /api/health` is unchanged and not listed.
+
+| Method | Path | Status | Section | Owner module |
+|---|---|---|---|---|
+| `POST` | `/api/session` | new | 4.1 | `ligandry/api/install.py` |
+| `DELETE` | `/api/session` | new | 4.2 | `ligandry/api/install.py` |
+| `GET` | `/api/system` | changed | 4.3 | `ligandry/api/install.py` |
+| `GET` | `/api/status` | new | 4.4 | `ligandry/api/install.py` |
+| `GET` | `/api/preflight` | new | 4.5 | `ligandry/api/install.py` |
+| `POST` | `/api/preflight/recheck` | new | 4.5 | `ligandry/api/install.py` |
+| `GET` | `/api/profiles` | new | 4.6 | `ligandry/api/install.py` |
+| `GET` | `/api/components` | changed | 4.7 | `ligandry/api/install.py` |
+| `POST` | `/api/install/plan` | new | 4.8 | `ligandry/api/install.py` |
+| `POST` | `/api/install` | new | 4.9 | `ligandry/api/install.py` |
+| `GET` | `/api/install/current` | new | 4.10 | `ligandry/api/install.py` |
+| `GET` | `/api/install/{id}` | new | 4.10 | `ligandry/api/install.py` |
+| `GET` | `/api/install/{id}/events` | new | 4.11 | `ligandry/api/install.py` |
+| `GET` | `/api/install/{id}/log` | new | 4.11 | `ligandry/api/install.py` |
+| `POST` | `/api/install/{id}/pause` | new | 4.12 | `ligandry/api/install.py` |
+| `POST` | `/api/install/{id}/resume` | new | 4.12 | `ligandry/api/install.py` |
+| `POST` | `/api/install/{id}/cancel` | new | 4.12 | `ligandry/api/install.py` |
+| `POST` | `/api/install/{id}/retry-step` | new | 4.12 | `ligandry/api/install.py` |
+| `POST` | `/api/install/{id}/skip` | new | 4.12 | `ligandry/api/install.py` |
+| `POST` | `/api/install/{id}/cleanup` | new | 4.12 | `ligandry/api/install.py` |
+| `POST` | `/api/components/{id}/repair` | new | 4.13 | `ligandry/api/install.py` |
+| `DELETE` | `/api/components/{id}` | new | 4.13 | `ligandry/api/install.py` |
+| `GET` | `/api/components/lock` | new | 4.13 | `ligandry/api/install.py` |
+| `POST` | `/api/components/lock` | new | 4.13 | `ligandry/api/install.py` |
+| `POST` | `/api/components/bundle` | new | 4.13 | `ligandry/api/install.py` |
+| `GET` | `/api/storage` | new | 4.13 | `ligandry/api/install.py` |
+| `POST` | `/api/storage/clean` | new | 4.13 | `ligandry/api/install.py` |
+| `GET` | `/api/storage/browse` | new | 4.13 | `ligandry/api/install.py` |
+| `POST` | `/api/storage/pick` | new | 4.13 | `ligandry/api/install.py` |
+| `POST` | `/api/doctor` | new | 4.14 | `ligandry/api/install.py` |
+| `GET` | `/api/doctor/report` | new | 4.14 | `ligandry/api/install.py` |
+| `GET` | `/api/jobs/{id}` | new | 4.15 | `ligandry/api/install.py` |
+| `GET` | `/api/jobs/{id}/events` | new | 4.15 | `ligandry/api/install.py` |
+| `POST` | `/api/jobs/{id}/cancel` | new | 4.15 | `ligandry/api/install.py` |
+| `GET` | `/api/jobs` | new | 4.15 | `ligandry/api/install.py` |
+| `GET` | `/api/engines` | changed | 4.16 | `ligandry/api/install.py` |
+| `GET` | `/api/engines/{id}` | new | 4.16 | `ligandry/api/install.py` |
+| `GET` | `/api/engines/{id}/schema` | changed | 4.17 | `ligandry/api/install.py` |
+| `GET` | `/api/engines/{id}/health` | changed | 4.18 | `ligandry/api/install.py` |
+| `POST` | `/api/engines/{id}/selftest` | new | 4.19 | `ligandry/api/install.py` |
+| `POST` | `/api/engines/{id}/probe-limits` | new | 4.20 | `ligandry/api/install.py` |
+| `GET` | `/api/devices` | new | 4.21 | `ligandry/api/install.py` |
+| `GET` | `/api/network` | new | 4.22 | `ligandry/api/install.py` |
+| `POST` | `/api/network/test` | new | 4.22 | `ligandry/api/install.py` |
+| `GET` | `/api/settings` | new | 4.23 | `ligandry/api/install.py` |
+| `PUT` | `/api/settings` | new | 4.23 | `ligandry/api/install.py` |
+| `GET` | `/api/messages` | new | 4.24 | `ligandry/api/install.py` |
+| `POST` | `/api/receptors` | new | 5.1 | `ligandry/api/receptors.py` |
+| `GET` | `/api/receptors` | new | 5.2 | `ligandry/api/receptors.py` |
+| `GET` | `/api/receptors/{id}` | new | 5.2 | `ligandry/api/receptors.py` |
+| `PATCH` | `/api/receptors/{id}` | new | 5.3 | `ligandry/api/receptors.py` |
+| `GET` | `/api/receptors/{id}/structure` | new | 5.4 | `ligandry/api/receptors.py` |
+| `POST` | `/api/receptors/{id}/prepare` | new | 5.5 | `ligandry/api/receptors.py` |
+| `POST` | `/api/receptors/{id}/box/suggest` | new | 5.6 | `ligandry/api/receptors.py` |
+| `POST` | `/api/receptors/{id}/reference` | new | 5.6 | `ligandry/api/receptors.py` |
+| `POST` | `/api/receptors/{id}/box/check` | new | 5.7 | `ligandry/api/receptors.py` |
+| `POST` | `/api/receptors/{id}/pockets` | new | 5.8 | `ligandry/api/receptors.py` |
+| `GET` | `/api/receptors/{id}/pockets` | new | 5.8 | `ligandry/api/receptors.py` |
+| `POST` | `/api/receptors/{id}/redock` | new | 5.9 | `ligandry/api/receptors.py` |
+| `DELETE` | `/api/receptors/{id}` | new | 5.10 | `ligandry/api/receptors.py` |
+| `POST` | `/api/receptors/{id}/pockets/save` | new | 5.11 | `ligandry/api/receptors.py` |
+| `DELETE` | `/api/receptors/{id}/pockets/{pocket_id}` | new | 5.11 | `ligandry/api/receptors.py` |
+| `POST` | `/api/libraries` | changed | 6.1 | `ligandry/api/libraries.py (existing)` |
+| `GET` | `/api/libraries/{id}` | changed | 6.2 | `ligandry/api/libraries.py (existing)` |
+| `GET` | `/api/libraries` | changed | 6.3 | `ligandry/api/libraries.py (existing)` |
+| `GET` | `/api/libraries/{id}/funnel` | new | 6.3 | `ligandry/api/libraries.py (existing)` |
+| `GET` | `/api/libraries/{id}/problems` | new | 6.3 | `ligandry/api/libraries.py (existing)` |
+| `POST` | `/api/libraries/{id}/mapping` | new | 6.3 | `ligandry/api/libraries.py (existing)` |
+| `POST` | `/api/libraries/{id}/files` | new | 6.3 | `ligandry/api/libraries.py (existing)` |
+| `POST` | `/api/libraries/{id}/depictions` | new | 6.3 | `ligandry/api/libraries.py (existing)` |
+| `POST` | `/api/libraries/{id}/subset` | new | 6.3 | `ligandry/api/libraries.py (existing)` |
+| `POST` | `/api/libraries/{id}/selection` | new | 6.3 | `ligandry/api/libraries.py (existing)` |
+| `PATCH` | `/api/libraries/{id}/ligands/{name}` | new | 6.3 | `ligandry/api/libraries.py (existing)` |
+| `POST` | `/api/libraries/{id}/filters/preview` | new | 6.3 | `ligandry/api/libraries.py (existing)` |
+| `POST` | `/api/libraries/kmers` | changed | 6.3 | `ligandry/api/libraries.py (existing)` |
+| `POST` | `/api/libraries/{id}/flex-sample` | new | 6.3 | `ligandry/api/libraries.py (existing)` |
+| `DELETE` | `/api/libraries/{id}` | changed | 6.3 | `ligandry/api/libraries.py (existing)` |
+| `POST` | `/api/libraries/paths` | changed | 6.3 | `ligandry/api/libraries.py (existing)` |
+| `POST` | `/api/drafts` | new | 7.1 | `ligandry/api/plan.py` |
+| `GET` | `/api/drafts` | new | 7.1 | `ligandry/api/plan.py` |
+| `GET` | `/api/drafts/{id}` | new | 7.1 | `ligandry/api/plan.py` |
+| `PATCH` | `/api/drafts/{id}` | new | 7.1 | `ligandry/api/plan.py` |
+| `PUT` | `/api/drafts/{id}` | new | 7.1 | `ligandry/api/plan.py` |
+| `DELETE` | `/api/drafts/{id}` | new | 7.1 | `ligandry/api/plan.py` |
+| `POST` | `/api/plan` | new | 7.2 | `ligandry/api/plan.py` |
+| `GET` | `/api/plan/{id}` | new | 7.3 | `ligandry/api/plan.py` |
+| `GET` | `/api/plan/{id}/ligands` | new | 7.4 | `ligandry/api/plan.py` |
+| `GET` | `/api/plan/{id}/ligands/{name}/audit` | new | 7.5 | `ligandry/api/plan.py` |
+| `POST` | `/api/plan/{id}/ligands/{name}/whatif` | new | 7.6 | `ligandry/api/plan.py` |
+| `POST` | `/api/plan/rules/preview` | new | 7.7 | `ligandry/api/plan.py` |
+| `GET` | `/api/plan/{id}/events` | new | 7.8 | `ligandry/api/plan.py` |
+| `GET` | `/api/settings/policies` | new | 7.9 | `ligandry/api/plan.py` |
+| `POST` | `/api/settings/policies` | new | 7.9 | `ligandry/api/plan.py` |
+| `PUT` | `/api/settings/policies/{id}` | new | 7.9 | `ligandry/api/plan.py` |
+| `DELETE` | `/api/settings/policies/{id}` | new | 7.9 | `ligandry/api/plan.py` |
+| `GET` | `/api/home` | new | 7.10 | `ligandry/api/plan.py` |
+| `POST` | `/api/home/attention/{id}/snooze` | new | 7.10 | `ligandry/api/plan.py` |
+| `GET` | `/api/runs/{id}/record` | new | 7.11 | `ligandry/api/plan.py` |
+| `POST` | `/api/runs/{id}/record/verify` | new | 7.11 | `ligandry/api/plan.py` |
+| `PATCH` | `/api/runs/{id}/record` | new | 7.11 | `ligandry/api/plan.py` |
+| `GET` | `/api/runs/{id}/receipts` | new | 7.12 | `ligandry/api/plan.py` |
+| `GET` | `/api/runs/{id}/results/{ligand}/flex` | new | 7.13 | `ligandry/api/plan.py` |
+| `POST` | `/api/runs` | changed | 8.1 | `ligandry/api/runs.py` |
+| `GET` | `/api/runs` | changed | 8.2 | `ligandry/api/runs.py` |
+| `GET` | `/api/runs/{id}` | changed | 8.3 | `ligandry/api/runs.py` |
+| `PATCH` | `/api/runs/{id}` | new | 8.4 | `ligandry/api/runs.py` |
+| `DELETE` | `/api/runs/{id}` | new | 8.4 | `ligandry/api/runs.py` |
+| `POST` | `/api/runs/{id}/duplicate` | new | 8.5 | `ligandry/api/runs.py` |
+| `POST` | `/api/runs/{id}/followup` | new | 8.5 | `ligandry/api/runs.py` |
+| `POST` | `/api/runs/{id}/stop` | changed | 8.6 | `ligandry/api/runs.py` |
+| `POST` | `/api/runs/{id}/pause` | changed | 8.6 | `ligandry/api/runs.py` |
+| `POST` | `/api/runs/{id}/resume` | changed | 8.6 | `ligandry/api/runs.py` |
+| `POST` | `/api/runs/{id}/restart` | changed | 8.6 | `ligandry/api/runs.py` |
+| `PATCH` | `/api/runs/{id}/decisions` | new | 8.6 | `ligandry/api/runs.py` |
+| `GET` | `/api/runs/{id}/ledger` | new | 8.7 | `ligandry/api/runs.py` |
+| `POST` | `/api/runs/{id}/retry` | new | 8.7 | `ligandry/api/runs.py` |
+| `GET` | `/api/runs/{id}/log` | new | 8.8 | `ligandry/api/runs.py` |
+| `GET` | `/api/runs/{id}/events` | changed | 8.9 | `ligandry/api/runs.py` |
+| `GET` | `/api/runs/{id}/results` | changed | 8.10 | `ligandry/api/runs.py` |
+| `GET` | `/api/runs/{id}/results.csv` | changed | 8.10 | `ligandry/api/runs.py` |
+| `GET` | `/api/runs/{id}/results/summary` | new | 8.10 | `ligandry/api/runs.py` |
+| `GET` | `/api/runs/{id}/results/aggregates` | new | 8.10 | `ligandry/api/runs.py` |
+| `GET` | `/api/runs/{id}/results/{ligand}` | new | 8.11 | `ligandry/api/runs.py` |
+| `GET` | `/api/runs/{id}/results/{ligand}/explain` | new | 8.12 | `ligandry/api/runs.py` |
+| `GET` | `/api/runs/{id}/ranking` | new | 8.13 | `ligandry/api/runs.py` |
+| `POST` | `/api/runs/{id}/ranking` | new | 8.13 | `ligandry/api/runs.py` |
+| `GET` | `/api/consensus/presets` | new | 8.13 | `ligandry/api/runs.py` |
+| `GET` | `/api/compare` | new | 8.14 | `ligandry/api/runs.py` |
+| `POST` | `/api/runs/{id}/exports` | new | 8.15 | `ligandry/api/runs.py` |
+| `GET` | `/api/exports/{id}` | new | 8.15 | `ligandry/api/runs.py` |
+| `GET` | `/api/exports/{id}/download` | new | 8.15 | `ligandry/api/runs.py` |
+| `GET` | `/api/runs/{id}/report` | new | 8.15 | `ligandry/api/runs.py` |
+| `POST` | `/api/export/script` | changed | 8.15 | `ligandry/api/runs.py` |
+| `GET` | `/api/runs/{id}/results/{ligand}/poses` | new | 9.1 | `ligandry/api/poses.py` |
+| `GET` | `/api/runs/{id}/poses/{pose_id}` | new | 9.2 | `ligandry/api/poses.py` |
+| `GET` | `/api/runs/{id}/receptor` | new | 9.3 | `ligandry/api/poses.py` |
+| `GET` | `/api/runs/{id}/results/{ligand}/energy` | new | 9.4 | `ligandry/api/poses.py` |
+| `GET` | `/api/runs/{id}/results/{ligand}/contacts` | new | 9.5 | `ligandry/api/poses.py` |
+| `GET` | `/api/samples` | new | 10.1 | `ligandry/api/samples.py` |
+| `POST` | `/api/samples/{id}/open` | new | 10.2 | `ligandry/api/samples.py` |

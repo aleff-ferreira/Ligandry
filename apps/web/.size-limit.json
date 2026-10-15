@@ -1,0 +1,26 @@
+[
+  {
+    "name": "shell JS (React, Router, Query, Radix, motion, cmdk, zustand, zod, icons): UX_SPEC 9.2 budget 260 KB gzip",
+    "path": "../../ligandry/web/assets/index-*.js",
+    "limit": "260 KB",
+    "gzip": true
+  },
+  {
+    "name": "shell CSS",
+    "path": "../../ligandry/web/assets/index-*.css",
+    "limit": "40 KB",
+    "gzip": true
+  },
+  {
+    "name": "Inter subset (8.5: 95.7 KB)",
+    "path": "public/fonts/inter-ligandry.woff2",
+    "limit": "96 KB",
+    "gzip": false
+  },
+  {
+    "name": "mono subsets (8.5: 32.6 KB and 33.9 KB)",
+    "path": ["public/fonts/mono-ligandry-regular.woff2", "public/fonts/mono-ligandry-bold.woff2"],
+    "limit": "67 KB",
+    "gzip": false
+  }
+]

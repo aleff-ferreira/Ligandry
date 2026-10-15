@@ -1,10 +1,16 @@
 id = "backend-ssh"
 name = "SSH remote backend"
+title = "Remote computer (SSH)"
 group = "backend"
-description = "Run engines on remote GPU servers over SSH (rsync + ssh)."
+description = "Run engines on remote GPU servers over SSH (rsync + ssh). Not selectable in the interface until the backend exists."
+why = "Runs the heavy parts on another computer you can reach with ssh."
 size_mb = 1
+download_mb = 0
+disk_mb = 1
+needs_tools = ["ssh", "rsync"]
+apt = { ssh = "openssh-client", rsync = "rsync" }
 requires = ["core"]
 [platform]
 needs = ["ssh"]
-[notes]
+[caveats]
 ssh = "An ssh client is required."

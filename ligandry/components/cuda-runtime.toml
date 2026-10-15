@@ -1,0 +1,18 @@
+id = "cuda-runtime"
+name = "CUDA 12 runtime libraries"
+title = "GPU libraries (older combined layout)"
+group = "runtime"
+description = "The combined CUDA runtime env of installs made before cuda-core and cuda-dnn were split. Still used when present (it provides both); never offered to new installs."
+why = "An older layout of the GPU libraries, kept working on installs that have it."
+hidden = true
+provides = ["cuda-core", "cuda-dnn"]
+size_mb = 3600
+download_mb = 2417
+disk_mb = 3600         # measured [N install-map 1.8]
+cuda_min = "12.0"
+relocatable = true
+check = ["{env_dir}/bin/python", "-c", "import nvidia.cuda_runtime, nvidia.curand, nvidia.cudnn, nvidia.cublas"]
+requires = ["core"]
+[platform]
+os = ["linux"]
+needs = ["gpu:nvidia"]

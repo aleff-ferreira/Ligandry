@@ -1,28 +1,23 @@
 id = "autogrid4"
 name = "AutoGrid4"
+title = "Scoring maps"
 group = "prep"
-description = "Affinity grid map generation for AutoDock-GPU."
-size_mb = 30
+description = "Affinity grid map generation for AutoDock-GPU (conda-forge build of AutoGrid 4.2), installed with Ligandry's own micromamba so no conda is needed."
+why = "Pre-computes the protein's grid so AutoDock-GPU can score poses."
+size_mb = 28
+download_mb = 13       # micromamba package cache after creating the env [N install-map 7.5]
+disk_mb = 28           # the env, measured [N]
+relocatable = true
+hosts = ["conda.anaconda.org", "github.com"]
+check = ["{env_dir}/bin/autogrid4", "--version"]
+selftest = "autogrid-fragment"
 requires = ["core"]
 [platform]
 os = ["linux", "macos"]
-needs = ["gcc"]
-[notes]
-gcc = "A C++ compiler is required to build AutoGrid4 from source."
+
 [[install]]
-type = "git"
-url = "https://github.com/ccsb-scripps/AutoGrid.git"
-dest = "{component_dir}/AutoGrid"
-[[install]]
-type = "venv"
-packages = ["meson", "ninja"]
-[[install]]
-type = "run"
-cmd = ["{env_dir}/bin/meson", "setup", "build"]
-cwd = "{component_dir}/AutoGrid"
-env = { PATH = "{env_dir}/bin:/usr/local/bin:/usr/bin:/bin" }
-[[install]]
-type = "run"
-cmd = ["{env_dir}/bin/meson", "compile", "-C", "build"]
-cwd = "{component_dir}/AutoGrid"
-env = { PATH = "{env_dir}/bin:/usr/local/bin:/usr/bin:/bin" }
+type = "conda_env"
+title = "Install AutoGrid4 from conda-forge"
+why = "The map builder comes as a ready-made conda package; Ligandry uses its own private micromamba for it."
+packages = ["autogrid"]
+est_seconds = [20, 120]

@@ -1,8 +1,13 @@
 id = "core"
 name = "Ligandry Core"
+title = "Ligandry core"
 group = "core"
-description = "API server, job scheduler and the prebuilt web UI."
-size_mb = 120
-[[install]]
-type = "venv"
-packages = ["fastapi>=0.110", "uvicorn[standard]>=0.29", "pydantic>=2", "python-multipart", "numpy", "pandas"]
+description = "The launcher: the API server, the job runner and the web interface. The bootstrap installs it into the launcher environment, so there is no second environment to download (UX_SPEC 3.2)."
+why = "Runs the program you are looking at."
+version = "0.1.0"
+size_mb = 133
+download_mb = 0
+disk_mb = 133          # the launcher environment with the server extra, measured [N install-map 1.8]
+relocatable = true
+check = ["{python}", "-c", "import ligandry, fastapi, uvicorn"]
+# No install steps: the launcher that runs this check is the component.

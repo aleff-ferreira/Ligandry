@@ -1,30 +1,127 @@
 id = "autodock-gpu"
 name = "AutoDock-GPU"
+title = "AutoDock-GPU"
 group = "engine"
-description = "Massively parallel Lamarckian GA docking (CUDA or OpenCL). Prebuilt binaries from the official release."
+description = "Massively parallel Lamarckian GA docking with ADADELTA local search (CUDA or OpenCL), run in batches. Prebuilt release binaries; built from source on GPUs newer than the releases."
+why = "Docks molecules on your GPU."
+version = "1.6"
 size_mb = 15
+download_mb = 12
+disk_mb = 15
+min_glibc = "2.17"             # the CUDA 12 release asset [N ELF]; a local build is made on this computer's glibc
+cuda_min = "12.0"              # CUDA 12 binaries run on any CUDA 12 driver (minor-version compatibility)
+driver_min = { cuda = "12.4", driver = "550", verified = false }
+gpu_min_cc = "5.0"             # lowest SASS in the release binaries [N cubin scan]
+relocatable = false
+rebuild_on = ["gpu", "prefix_moved", "glibc"]
+check = ["{component_dir}/autodock_gpu", "--version"]
+selftest = "autodock-gpu-dock"
+hosts = ["github.com", "release-assets.githubusercontent.com"]
+needs_libs = ["libgomp.so.1"]  # every AutoDock-GPU binary [N ELF]
+apt = { git = "git", make = "build-essential", "g++" = "build-essential", "libgomp.so.1" = "libgomp1", "libOpenCL.so.1" = "ocl-icd-libopencl1" }
 requires = ["core"]
+# The prebuilt CUDA binary loads cudart and curand from cuda-core. Source builds link against their own build env.
+[[dependency]]
+id = "cuda-core"
+when = ["gpu:nvidia"]
+unless = ["gpu:blackwell"]
 [platform]
 os = ["linux"]
 needs = ["gpu:nvidia"]
-[notes]
-"gpu:nvidia" = "No NVIDIA GPU detected here: the OpenCL build is installed (works on CPUs and other GPUs), or target a remote GPU backend."
+[caveats]
+"gpu:nvidia" = "No NVIDIA GPU detected here: the OpenCL build is installed (works on processors and other GPUs with an OpenCL driver; not verified), or dock on another computer."
+[info]
+"gpu:blackwell" = "Your GPU is newer than the ready-made AutoDock-GPU, whose kernels stop at compute capability 9.0: Ligandry builds it for exactly your GPU, once (about 1.5 GB of build tools that stay; git, make and g++ needed)."
+
+# Prebuilt release binaries (pinned: tag, exact asset, sha256 computed from the downloaded asset on 2026-10-14; GitHub publishes no digest for this release)
 [[install]]
 type = "github_release"
+title = "Download AutoDock-GPU (ready-made, CUDA 12)"
+why = "The published binary runs on NVIDIA GPUs up to compute capability 9.0."
 repo = "ccsb-scripps/AutoDock-GPU"
-asset_glob = "adgpu-v*_linux_x64_cuda12_128wi"
+tag = "v1.6"
+asset = "adgpu-v1.6_linux_x64_cuda12_128wi"
+sha256 = "04870ff6cf3451f97540748fa2d20f2b261c9b30bc312ecfc6adb09246dbb276"
+size = 12513120
 rename = "autodock_gpu"
+est_seconds = [5, 60]
 when = ["arch:x86_64", "gpu:nvidia"]
+unless = ["gpu:blackwell"]
+
 [[install]]
 type = "github_release"
+title = "Download AutoDock-GPU (ready-made, OpenCL)"
+why = "The OpenCL build runs on processors and on non-NVIDIA GPUs that have an OpenCL driver."
 repo = "ccsb-scripps/AutoDock-GPU"
-asset_glob = "adgpu-v*_linux_x64_ocl_128wi"
+tag = "v1.6"
+asset = "adgpu-v1.6_linux_x64_ocl_128wi"
+sha256 = "8a22804c1fde62a59c030a45e8a9d9d960ff329d22e4927daf7464df393b8047"
+size = 11495720
 rename = "autodock_gpu"
+needs_libs = ["libOpenCL.so.1"]
+verified = false
+est_seconds = [5, 60]
 when = ["arch:x86_64"]
 unless = ["gpu:nvidia"]
+
 [[install]]
 type = "github_release"
+title = "Download AutoDock-GPU (ready-made, OpenCL, ARM)"
+why = "The ARM build of the OpenCL program."
 repo = "ccsb-scripps/AutoDock-GPU"
-asset_glob = "adgpu-v*_linux_aarch64_ocl_128wi"
+tag = "v1.6"
+asset = "adgpu-v1.6_linux_aarch64_ocl_128wi"
+sha256 = "66a7be1d0277050dc7b8d0b0f520c19fb71447a89ab34f31bbb321e0a6ea8409"
+size = 2092568
 rename = "autodock_gpu"
+needs_libs = ["libOpenCL.so.1"]
+verified = false
+est_seconds = [5, 60]
 when = ["arch:aarch64"]
+
+# Blackwell (compute capability 10.x/12.x): build for exactly the installed GPUs (verified on this host [N]) ----------
+[[install]]
+type = "conda_env"
+name = "build"
+title = "Download build tools (CUDA 12.9 compiler)"
+why = "Compiling for your GPU needs NVIDIA's compiler; it stays installed because the built program links to it."
+channels = ["conda-forge"]
+packages = ["cuda-version=12.9", "cuda-nvcc", "cuda-cudart-dev", "cuda-driver-dev", "libcurand-dev"]
+download_mb = 700              # [I] not measured; the env is 1.5 GB on disk [N]
+disk_mb = 1500
+est_seconds = [120, 900]
+when = ["gpu:blackwell", "arch:x86_64"]
+
+[[install]]
+type = "git"
+title = "Get the source (pinned v1.6)"
+why = "The source code of the same release, from GitHub."
+url = "https://github.com/ccsb-scripps/AutoDock-GPU.git"
+ref = "v1.6"
+commit = "e63e6f6280ebfad18caa3e8f48afdc269e79e063"
+dest = "{component_dir}/src"
+download_mb = 15
+est_seconds = [5, 120]
+when = ["gpu:blackwell", "arch:x86_64"]
+
+[[install]]
+type = "run"
+title = "Compile for your GPU"
+why = "The downloadable AutoDock-GPU stops at GPU generation 9.0; this builds kernels for exactly your card."
+cmd = ["make", "DEVICE=CUDA", "NUMWI=128", "TARGETS={cuda_targets}", "-j{build_jobs}"]
+cwd = "{component_dir}/src"
+env = { PATH = "{env:build}/bin:/usr/local/bin:/usr/bin:/bin", GPU_INCLUDE_PATH = "{env:build}/targets/x86_64-linux/include", GPU_LIBRARY_PATH = "{env:build}/targets/x86_64-linux/lib", LIBRARY_PATH = "{env:build}/targets/x86_64-linux/lib/stubs" }
+needs_tools = ["make", "g++"]
+indeterminate = true           # no percentage; the time so far is shown; est_seconds appears once a build was timed here
+when = ["gpu:blackwell", "arch:x86_64"]
+
+[[install]]
+type = "copy"
+title = "Install the compiled program"
+why = "Puts the finished binary where Ligandry looks for it."
+src = "bin/autodock_gpu_128wi"
+cwd = "{component_dir}/src"
+dest = "{component_dir}/autodock_gpu"
+executable = true
+est_seconds = [0, 2]
+when = ["gpu:blackwell", "arch:x86_64"]

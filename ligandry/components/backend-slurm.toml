@@ -1,10 +1,14 @@
 id = "backend-slurm"
 name = "SLURM / PBS backend"
+title = "Cluster (SLURM)"
 group = "backend"
-description = "Submit and monitor jobs on HPC clusters (login-node install; talks to sbatch/squeue)."
+description = "Submit and monitor jobs on HPC clusters (login-node install; talks to sbatch/squeue). Not selectable in the interface until the backend exists."
+why = "Submits screens to a cluster queue."
 size_mb = 1
+download_mb = 0
+disk_mb = 1
 requires = ["core"]
 [platform]
 needs = ["sbatch"]
-[notes]
+[caveats]
 sbatch = "sbatch not found here. Install on the cluster login node, or pair with the SSH backend to submit remotely."

@@ -4,9 +4,9 @@ import time
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
 from ligandry.api.app import app
+from ligandry.api.session import test_client
 from ligandry.engines import REGISTRY, Engine, EngineStatus, Result, register
 
 
@@ -31,7 +31,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("LIGANDRY_HOME", str(tmp_path / "home"))
     register(Fake())
     (tmp_path / "rec.pdb").write_text("")
-    yield TestClient(app), tmp_path
+    yield test_client(app), tmp_path
     REGISTRY.pop("apifake", None)
 
 
@@ -87,3 +87,121 @@ def test_results_preset_validation_and_control_on_finished_run(client):
     assert c.get(f"/api/runs/{rid}/results?preset=bogus").status_code == 422
     assert c.get(f"/api/runs/{rid}/results?method=bogus").status_code == 422
     assert c.post(f"/api/runs/{rid}/stop").status_code == 409
+
+
+# ---- libraries, restart, CSV, resume of the event stream, failed status ------------------------
+class Slow(Fake):
+    id = "apislow"
+
+    def build_command(self, job, executable):
+        return [str(executable), "-c", "import time; time.sleep(30)"]
+
+
+class Broken(Fake):
+    id = "apibroken"
+
+    def build_command(self, job, executable):
+        return [str(executable), "-c", "import sys; sys.exit(3)"]
+
+
+@pytest.fixture
+def more_engines():
+    register(Slow())
+    register(Broken())
+    yield
+    REGISTRY.pop("apislow", None)
+    REGISTRY.pop("apibroken", None)
+
+
+def library(c, tmp, text="CCO aa\nCCN bbbb\nCCC cccccc\n"):
+    f = tmp / "lib.smi"
+    f.write_text(text)
+    return c.post("/api/libraries/paths", json={"paths": [str(f)]}).json()["id"]
+
+
+def test_run_from_a_library(client):
+    c, tmp = client
+    lib = library(c, tmp)
+    run = c.post("/api/runs", json={"name": "t", "receptor": str(tmp / "rec.pdb"), "library_id": lib,
+                                    "engines": [{"engine_id": "apifake"}]}).json()["id"]
+    done = wait_done(c, run)
+    assert done["status"] == "done" and done["counts"] == {"done": 3, "failed": 0} and done["active"] is False
+    scores = {r["ligand"]: r["score"] for r in c.get(f"/api/runs/{run}/results").json()["results"]}
+    assert scores == {"aa": -2.0, "bbbb": -4.0, "cccccc": -6.0}
+
+
+def test_a_run_needs_exactly_one_ligand_source(client):
+    c, tmp = client
+    base = {"name": "t", "receptor": str(tmp / "rec.pdb"), "engines": [{"engine_id": "apifake"}]}
+    assert c.post("/api/runs", json=base).status_code == 422
+    assert c.post("/api/runs", json={**base, "library_id": "0123456789ab", "ligands": [{"name": "x"}]}).status_code == 422
+    assert c.post("/api/runs", json={**base, "library_id": "0123456789ab"}).status_code == 404
+
+
+def test_restart_skips_finished_work(client):
+    c, tmp = client
+    rid = c.post("/api/runs", json=body(tmp)).json()["id"]
+    wait_done(c, rid)
+    assert c.post(f"/api/runs/{rid}/restart").status_code == 202
+    with c.stream("GET", f"/api/runs/{rid}/events") as r:
+        events = [json.loads(l[6:]) for l in r.iter_lines() if l.startswith("data: ")]
+    started = next(e for e in events if e["type"] == "engine_started")
+    assert started["pending"] == 0 and events[-1]["type"] == "run_finished"      # nothing left to compute
+    assert c.get(f"/api/runs/{rid}").json()["counts"] == {"done": 2, "failed": 0}
+    assert c.post("/api/runs/unknown/restart").status_code == 404
+
+
+def test_cannot_restart_an_active_run(client, more_engines):
+    c, tmp = client
+    rid = c.post("/api/runs", json=body(tmp, engines=[{"engine_id": "apislow"}])).json()["id"]
+    time.sleep(0.3)
+    assert c.post(f"/api/runs/{rid}/restart").status_code == 409
+    assert c.post(f"/api/runs/{rid}/stop").status_code == 200
+    assert wait_done(c, rid)["status"] == "stopped"
+
+
+def test_a_run_where_nothing_succeeded_is_failed(client, more_engines):
+    c, tmp = client
+    rid = c.post("/api/runs", json=body(tmp, engines=[{"engine_id": "apibroken"}])).json()["id"]
+    run = wait_done(c, rid)
+    assert run["status"] == "failed" and run["counts"] == {"done": 0, "failed": 2}
+    mixed = c.post("/api/runs", json=body(tmp, engines=[{"engine_id": "apibroken"}, {"engine_id": "apifake"}])).json()["id"]
+    assert wait_done(c, mixed)["status"] == "done"                                  # one engine worked: not a failed run
+
+
+def test_results_csv(client):
+    c, tmp = client
+    rid = c.post("/api/runs", json=body(tmp)).json()["id"]
+    wait_done(c, rid)
+    r = c.get(f"/api/runs/{rid}/results.csv")
+    assert r.headers["content-type"].startswith("text/csv") and f"ligandry_{rid}.csv" in r.headers["content-disposition"]
+    assert r.text.splitlines() == ["ligand,apifake.score", "aa,-2.0", "bbbb,-4.0"]
+    ranked = c.get(f"/api/runs/{rid}/results.csv?preset=vina%2Bcnn").text.splitlines()
+    assert ranked[0].startswith("ligand,combined_score,complete") and len(ranked) == 3     # engines the preset needs are absent
+    assert c.get(f"/api/runs/{rid}/results.csv?preset=bogus").status_code == 422
+
+
+def test_event_stream_has_ids_and_can_resume(client):
+    c, tmp = client
+    rid = c.post("/api/runs", json=body(tmp)).json()["id"]
+    wait_done(c, rid)
+    with c.stream("GET", f"/api/runs/{rid}/events") as r:
+        lines = list(r.iter_lines())
+    ids = [int(l[4:]) for l in lines if l.startswith("id: ")]
+    assert ids == list(range(len(ids))) and len(ids) >= 4
+    with c.stream("GET", f"/api/runs/{rid}/events", headers={"Last-Event-ID": str(ids[-3])}) as r:
+        resumed = [int(l[4:]) for l in r.iter_lines() if l.startswith("id: ")]
+    assert resumed == ids[-2:]                                                      # only what the client had not seen
+
+
+def test_script_export_endpoint(client):
+    c, _ = client
+    config = {"workdir": "/scratch/r", "receptor": "/d/tr.pdb", "library": "/d/drugs.smi",
+              "grid_center": "1,2,3", "grid_size": "20,20,20"}
+    r = c.post("/api/export/script", json={"flavor": "ligandry", "format": "bash", "config": config})
+    assert r.status_code == 200 and r.text.startswith("#!/usr/bin/env bash") and "AutoDock-GPU" in r.text
+    s = c.post("/api/export/script", json={"flavor": "thesis", "format": "slurm", "config": config}).text
+    assert s.startswith("#!/bin/bash\n#SBATCH") and "[Stage 7/7]" in s
+    assert c.post("/api/export/script", json={"flavor": "x", "format": "bash", "config": config}).status_code == 422
+    assert c.post("/api/export/script", json={"flavor": "ligandry", "format": "zip", "config": config}).status_code == 422
+    assert c.post("/api/export/script", json={"config": {"workdir": "/w"}}).status_code == 422

@@ -1,0 +1,535 @@
+AutoDock-GPU version: v1.6
+
+Using 4 OpenMP threads
+
+Running 4 docking calculations
+
+Cuda device:                              NVIDIA GeForce RTX 5070 Laptop GPU
+Available memory on device:               6999 MB (total: 8150 MB)
+
+CUDA Setup time 0.164355s
+(Thread 22 is setting up Job #1)
+(Thread 19 is setting up Job #4)
+(Thread 4 is setting up Job #2)
+(Thread 23 is setting up Job #3)
+
+Running Job #4:
+    Device: NVIDIA GeForce RTX 5070 Laptop GPU
+    Grid map file: maps/receptor_fragment.maps.fld
+    Ligand file: ligands/adamantane.pdbqt
+    Output file: adamantane.dlg (+ xml)
+Error: Ligand includes too many rotatable bonds (more than 57).
+
+Error in parse_liganddata, stopped job.
+
+Error in setup of Job #3:
+(   Grid map file: maps/receptor_fragment.maps.fld )
+(   Ligand file: ligands/pep15.pdbqt )
+    Using heuristics: (capped) number of evaluations set to 3529412
+    Local-search chosen method is: ADADELTA (ad)
+
+Rest of Setup time 0.012853s
+
+Executing docking runs, stopping automatically after either reaching 0.15 kcal/mol standard deviation of
+the best molecules of the last 4 * 5 generations, 42000 generations, or 3529412 evaluations:
+
+Generations |  Evaluations |     Threshold    |  Average energy of best 10%  | Samples | Best Inter + Intra
+------------+--------------+------------------+------------------------------+---------+-------------------
+          0 |          150 |   -1.01 kcal/mol |   -1.81 +/-    0.21 kcal/mol |       4 |   -2.04 kcal/mol
+          5 |       122596 |   -1.01 kcal/mol |   -2.31 +/-    0.41 kcal/mol |     578 |   -2.95 kcal/mol
+         10 |       231920 |   -2.30 kcal/mol |   -2.92 +/-    0.02 kcal/mol |     126 |   -2.95 kcal/mol
+         15 |       335596 |   -2.90 kcal/mol |   -2.94 +/-    0.01 kcal/mol |      93 |   -2.95 kcal/mol
+         20 |       425477 |   -2.92 kcal/mol |   -2.94 +/-    0.01 kcal/mol |     137 |   -2.95 kcal/mol
+         25 |       509066 |   -2.92 kcal/mol |   -2.94 +/-    0.01 kcal/mol |     159 |   -2.95 kcal/mol
+------------+--------------+------------------+------------------------------+---------+-------------------
+
+                                   Finished evaluation after reaching
+                                   -2.93 +/-    0.02 kcal/mol combined.
+                            515 samples, best inter + intra    -2.95 kcal/mol.
+
+
+Shutdown time 0.001115s
+
+Job #4 took 0.100 sec after waiting 0.245 sec for setup
+
+(Thread 19 is processing Job #4)
+
+Running Job #1:
+    Device: NVIDIA GeForce RTX 5070 Laptop GPU
+    Grid map file: maps/receptor_fragment.maps.fld
+    Ligand file: ligands/benznidazole.pdbqt
+    Output file: benznidazole.dlg (+ xml)
+    Using heuristics: (capped) number of evaluations set to 3529412
+    Local-search chosen method is: ADADELTA (ad)
+
+Rest of Setup time 0.009219s
+
+Executing docking runs, stopping automatically after either reaching 0.15 kcal/mol standard deviation of
+the best molecules of the last 4 * 5 generations, 42000 generations, or 3529412 evaluations:
+
+Generations |  Evaluations |     Threshold    |  Average energy of best 10%  | Samples | Best Inter + Intra
+------------+--------------+------------------+------------------------------+---------+-------------------
+          0 |          150 |   -1.17 kcal/mol |   -2.14 +/-    0.26 kcal/mol |       4 |   -2.48 kcal/mol
+          5 |        89991 |   -1.17 kcal/mol |   -4.33 +/-    1.10 kcal/mol |     388 |   -7.40 kcal/mol
+         10 |       196157 |   -4.29 kcal/mol |   -6.97 +/-    0.34 kcal/mol |      25 |   -7.58 kcal/mol
+         15 |       305529 |   -6.77 kcal/mol |   -7.20 +/-    0.18 kcal/mol |      27 |   -7.58 kcal/mol
+         20 |       416334 |   -7.10 kcal/mol |   -7.42 +/-    0.15 kcal/mol |      21 |   -7.69 kcal/mol
+         25 |       531923 |   -7.31 kcal/mol |   -7.55 +/-    0.08 kcal/mol |      12 |   -7.74 kcal/mol
+         30 |       646733 |   -7.45 kcal/mol |   -7.57 +/-    0.07 kcal/mol |      13 |   -7.74 kcal/mol
+         35 |       763166 |   -7.40 kcal/mol |   -7.56 +/-    0.10 kcal/mol |      15 |   -7.74 kcal/mol
+         40 |       884226 |   -7.46 kcal/mol |   -7.61 +/-    0.10 kcal/mol |      18 |   -7.75 kcal/mol
+------------+--------------+------------------+------------------------------+---------+-------------------
+
+                                   Finished evaluation after reaching
+                                   -7.57 +/-    0.09 kcal/mol combined.
+                             58 samples, best inter + intra    -7.75 kcal/mol.
+
+
+Shutdown time 0.001080s
+
+Job #1 took 0.228 sec after waiting 0.000 sec for setup
+
+(Thread 22 is processing Job #1)
+
+Running Job #2:
+    Device: NVIDIA GeForce RTX 5070 Laptop GPU
+    Grid map file: maps/receptor_fragment.maps.fld
+    Ligand file: ligands/pep9.pdbqt
+    Output file: pep9.dlg (+ xml)
+    Using heuristics: (capped) number of evaluations set to 11989191
+    Warning: The set number of evals is 0.09% of the uncapped heuristics estimate of 13309895680 evals.
+             This means this docking may not be able to converge. Increasing --heurmax may improve
+             convergence but will also increase runtime.
+             AutoStop will not stop before 100.00% (11988929) of the set number of evaluations.
+    Local-search chosen method is: ADADELTA (ad)
+
+Rest of Setup time 0.009276s
+
+Executing docking runs, stopping automatically after either reaching 0.15 kcal/mol standard deviation of
+the best molecules of the last 4 * 5 generations, 42000 generations, or 11989191 evaluations:
+
+Generations |  Evaluations |     Threshold    |  Average energy of best 10%  | Samples | Best Inter + Intra
+------------+--------------+------------------+------------------------------+---------+-------------------
+          0 |          150 |335384.84 kcal/mol |160496.39 +/-46636.92 kcal/mol |       4 |89838.09 kcal/mol
+          5 |        30987 |335384.84 kcal/mol |32186.88 +/-59437.62 kcal/mol |      69 |  -27.43 kcal/mol
+         10 |        60117 |45108.10 kcal/mol |   16.70 +/-   94.75 kcal/mol |      41 |  -28.62 kcal/mol
+         15 |        86973 |   51.37 kcal/mol |  -26.77 +/-    1.10 kcal/mol |       8 |  -28.71 kcal/mol
+         20 |       114848 |  -24.71 kcal/mol |  -28.30 +/-    0.66 kcal/mol |       4 |  -28.71 kcal/mol
+         25 |       143689 |  -25.82 kcal/mol |  -28.35 +/-    0.59 kcal/mol |       5 |  -28.87 kcal/mol
+         30 |       171828 |  -26.58 kcal/mol |  -29.09 +/-    0.33 kcal/mol |       4 |  -29.42 kcal/mol
+         35 |       198258 |  -27.84 kcal/mol |  -29.41 +/-    0.60 kcal/mol |       4 |  -30.33 kcal/mol
+         40 |       225375 |  -27.16 kcal/mol |  -29.41 +/-    0.60 kcal/mol |       4 |  -30.33 kcal/mol
+         45 |       251286 |  -27.16 kcal/mol |  -29.46 +/-    0.56 kcal/mol |       4 |  -30.33 kcal/mol
+         50 |       277549 |  -27.36 kcal/mol |  -29.58 +/-    1.01 kcal/mol |       5 |  -31.42 kcal/mol
+         55 |       303594 |  -26.56 kcal/mol |  -29.50 +/-    1.31 kcal/mol |       4 |  -31.56 kcal/mol
+         60 |       330174 |  -24.58 kcal/mol |  -29.55 +/-    1.26 kcal/mol |       4 |  -31.56 kcal/mol
+         65 |       357475 |  -24.84 kcal/mol |  -29.16 +/-    1.15 kcal/mol |      10 |  -31.56 kcal/mol
+         70 |       384560 |  -27.43 kcal/mol |  -29.64 +/-    1.19 kcal/mol |       4 |  -31.56 kcal/mol
+         75 |       411781 |  -25.18 kcal/mol |  -29.65 +/-    1.06 kcal/mol |       5 |  -31.56 kcal/mol
+         80 |       438575 |  -26.46 kcal/mol |  -29.74 +/-    1.10 kcal/mol |       4 |  -31.56 kcal/mol
+         85 |       465723 |  -25.61 kcal/mol |  -29.83 +/-    1.00 kcal/mol |       5 |  -31.58 kcal/mol
+         90 |       492658 |  -26.84 kcal/mol |  -30.52 +/-    0.90 kcal/mol |       7 |  -31.94 kcal/mol
+         95 |       518856 |  -28.59 kcal/mol |  -31.03 +/-    1.34 kcal/mol |       4 |  -33.34 kcal/mol
+        100 |       545226 |  -26.02 kcal/mol |  -31.01 +/-    1.30 kcal/mol |       5 |  -33.48 kcal/mol
+        105 |       571449 |  -27.10 kcal/mol |  -31.59 +/-    1.33 kcal/mol |       7 |  -33.87 kcal/mol
+        110 |       598727 |  -28.75 kcal/mol |  -31.60 +/-    1.50 kcal/mol |       4 |  -34.19 kcal/mol
+        115 |       627076 |  -25.97 kcal/mol |  -31.94 +/-    1.72 kcal/mol |       8 |  -34.19 kcal/mol
+        120 |       654754 |  -28.72 kcal/mol |  -32.09 +/-    1.51 kcal/mol |       4 |  -34.19 kcal/mol
+        125 |       682106 |  -26.41 kcal/mol |  -31.30 +/-    1.68 kcal/mol |       6 |  -34.19 kcal/mol
+        130 |       709507 |  -27.10 kcal/mol |  -32.17 +/-    1.29 kcal/mol |       5 |  -34.19 kcal/mol
+        135 |       737199 |  -28.29 kcal/mol |  -32.43 +/-    1.32 kcal/mol |       4 |  -34.19 kcal/mol
+        140 |       765097 |  -27.48 kcal/mol |  -32.87 +/-    1.46 kcal/mol |      10 |  -34.19 kcal/mol
+        145 |       794183 |  -30.69 kcal/mol |  -32.99 +/-    1.43 kcal/mol |       3 |  -34.19 kcal/mol
+        150 |       822817 |  -25.85 kcal/mol |  -31.50 +/-    1.84 kcal/mol |       6 |  -34.19 kcal/mol
+        155 |       851969 |  -26.90 kcal/mol |  -32.31 +/-    1.71 kcal/mol |       4 |  -34.19 kcal/mol
+        160 |       881368 |  -25.91 kcal/mol |  -32.06 +/-    1.93 kcal/mol |       6 |  -34.19 kcal/mol
+        165 |       910517 |  -27.23 kcal/mol |  -33.46 +/-    0.91 kcal/mol |       4 |  -34.43 kcal/mol
+        170 |       937688 |  -30.05 kcal/mol |  -33.67 +/-    0.63 kcal/mol |       4 |  -34.43 kcal/mol
+        175 |       963535 |  -31.31 kcal/mol |  -34.22 +/-    0.30 kcal/mol |       3 |  -34.43 kcal/mol
+        180 |       991355 |  -32.74 kcal/mol |  -33.87 +/-    0.38 kcal/mol |       4 |  -34.43 kcal/mol
+        185 |      1022005 |  -32.45 kcal/mol |  -34.09 +/-    0.25 kcal/mol |       3 |  -34.43 kcal/mol
+        190 |      1056238 |  -32.85 kcal/mol |  -34.21 +/-    0.22 kcal/mol |       2 |  -34.43 kcal/mol
+        195 |      1089766 |  -32.58 kcal/mol |  -34.03 +/-    0.31 kcal/mol |       3 |  -34.43 kcal/mol
+        200 |      1123013 |  -32.45 kcal/mol |  -33.92 +/-    0.31 kcal/mol |       6 |  -34.43 kcal/mol
+        205 |      1156114 |  -33.15 kcal/mol |  -33.86 +/-    0.38 kcal/mol |       4 |  -34.43 kcal/mol
+        210 |      1191634 |  -32.43 kcal/mol |  -33.97 +/-    0.34 kcal/mol |       4 |  -34.43 kcal/mol
+        215 |      1225635 |  -32.69 kcal/mol |  -33.76 +/-    0.57 kcal/mol |       4 |  -34.43 kcal/mol
+        220 |      1257780 |  -31.62 kcal/mol |  -34.04 +/-    0.35 kcal/mol |       4 |  -34.43 kcal/mol
+        225 |      1289844 |  -32.71 kcal/mol |  -33.80 +/-    0.42 kcal/mol |       5 |  -34.43 kcal/mol
+        230 |      1322093 |  -32.54 kcal/mol |  -34.06 +/-    0.36 kcal/mol |       4 |  -34.43 kcal/mol
+        235 |      1352878 |  -32.71 kcal/mol |  -34.08 +/-    0.33 kcal/mol |       3 |  -34.43 kcal/mol
+        240 |      1382987 |  -32.44 kcal/mol |  -34.11 +/-    0.31 kcal/mol |       5 |  -34.43 kcal/mol
+        245 |      1412950 |  -33.18 kcal/mol |  -34.09 +/-    0.28 kcal/mol |       4 |  -34.43 kcal/mol
+        250 |      1443339 |  -33.02 kcal/mol |  -34.07 +/-    0.28 kcal/mol |       4 |  -34.43 kcal/mol
+        255 |      1472800 |  -33.00 kcal/mol |  -34.06 +/-    0.36 kcal/mol |       5 |  -34.43 kcal/mol
+        260 |      1502014 |  -32.99 kcal/mol |  -34.10 +/-    0.29 kcal/mol |       4 |  -34.43 kcal/mol
+        265 |      1531031 |  -33.03 kcal/mol |  -33.90 +/-    0.42 kcal/mol |       4 |  -34.43 kcal/mol
+        270 |      1559427 |  -32.33 kcal/mol |  -34.08 +/-    0.33 kcal/mol |       3 |  -34.43 kcal/mol
+        275 |      1589494 |  -32.45 kcal/mol |  -34.11 +/-    0.30 kcal/mol |       6 |  -34.43 kcal/mol
+        280 |      1620770 |  -33.38 kcal/mol |  -34.10 +/-    0.29 kcal/mol |       4 |  -34.43 kcal/mol
+        285 |      1651886 |  -33.04 kcal/mol |  -34.09 +/-    0.33 kcal/mol |       3 |  -34.43 kcal/mol
+        290 |      1685031 |  -32.44 kcal/mol |  -34.20 +/-    0.27 kcal/mol |       6 |  -34.43 kcal/mol
+        295 |      1717728 |  -33.51 kcal/mol |  -34.09 +/-    0.33 kcal/mol |       3 |  -34.43 kcal/mol
+        300 |      1749800 |  -32.44 kcal/mol |  -34.09 +/-    0.33 kcal/mol |       3 |  -34.43 kcal/mol
+        305 |      1780224 |  -32.44 kcal/mol |  -34.03 +/-    0.32 kcal/mol |       5 |  -34.43 kcal/mol
+        310 |      1809867 |  -33.06 kcal/mol |  -34.18 +/-    0.32 kcal/mol |       4 |  -34.43 kcal/mol
+        315 |      1840140 |  -32.98 kcal/mol |  -33.85 +/-    0.52 kcal/mol |       4 |  -34.43 kcal/mol
+        320 |      1870630 |  -31.90 kcal/mol |  -33.85 +/-    0.52 kcal/mol |       4 |  -34.43 kcal/mol
+        325 |      1901471 |  -31.90 kcal/mol |  -33.93 +/-    0.35 kcal/mol |       5 |  -34.43 kcal/mol
+        330 |      1933287 |  -32.88 kcal/mol |  -34.14 +/-    0.30 kcal/mol |       4 |  -34.43 kcal/mol
+        335 |      1966004 |  -33.03 kcal/mol |  -34.18 +/-    0.29 kcal/mol |       5 |  -34.43 kcal/mol
+        340 |      1997326 |  -33.32 kcal/mol |  -34.03 +/-    0.30 kcal/mol |       4 |  -34.43 kcal/mol
+        345 |      2029837 |  -32.90 kcal/mol |  -33.96 +/-    0.37 kcal/mol |       4 |  -34.43 kcal/mol
+        350 |      2059870 |  -32.58 kcal/mol |  -33.94 +/-    0.33 kcal/mol |       5 |  -34.43 kcal/mol
+        355 |      2089082 |  -32.94 kcal/mol |  -34.13 +/-    0.27 kcal/mol |       4 |  -34.43 kcal/mol
+        360 |      2118106 |  -33.10 kcal/mol |  -34.17 +/-    0.30 kcal/mol |       7 |  -34.60 kcal/mol
+        365 |      2148413 |  -33.54 kcal/mol |  -34.26 +/-    0.37 kcal/mol |       4 |  -34.70 kcal/mol
+        370 |      2178512 |  -32.86 kcal/mol |  -34.17 +/-    0.38 kcal/mol |       5 |  -34.70 kcal/mol
+        375 |      2208983 |  -33.05 kcal/mol |  -34.44 +/-    0.17 kcal/mol |       4 |  -34.70 kcal/mol
+        380 |      2240196 |  -33.80 kcal/mol |  -34.40 +/-    0.19 kcal/mol |       4 |  -34.70 kcal/mol
+        385 |      2271817 |  -33.67 kcal/mol |  -34.26 +/-    0.37 kcal/mol |       4 |  -34.70 kcal/mol
+        390 |      2303902 |  -32.86 kcal/mol |  -34.26 +/-    0.37 kcal/mol |       4 |  -34.70 kcal/mol
+        395 |      2335685 |  -32.86 kcal/mol |  -34.32 +/-    0.45 kcal/mol |       4 |  -34.94 kcal/mol
+        400 |      2367553 |  -32.64 kcal/mol |  -34.37 +/-    0.48 kcal/mol |       4 |  -35.04 kcal/mol
+        405 |      2399962 |  -32.57 kcal/mol |  -34.05 +/-    0.52 kcal/mol |       7 |  -35.04 kcal/mol
+        410 |      2432846 |  -32.92 kcal/mol |  -34.45 +/-    0.38 kcal/mol |       4 |  -35.04 kcal/mol
+        415 |      2465003 |  -33.01 kcal/mol |  -34.24 +/-    0.51 kcal/mol |       5 |  -35.04 kcal/mol
+        420 |      2499166 |  -32.70 kcal/mol |  -34.61 +/-    0.27 kcal/mol |       4 |  -35.04 kcal/mol
+        425 |      2532507 |  -33.60 kcal/mol |  -34.43 +/-    0.41 kcal/mol |       4 |  -35.04 kcal/mol
+        430 |      2567147 |  -32.90 kcal/mol |  -34.41 +/-    0.43 kcal/mol |       4 |  -35.04 kcal/mol
+        435 |      2599759 |  -32.80 kcal/mol |  -34.37 +/-    0.48 kcal/mol |       4 |  -35.04 kcal/mol
+        440 |      2630813 |  -32.57 kcal/mol |  -34.34 +/-    0.43 kcal/mol |       5 |  -35.04 kcal/mol
+        445 |      2661431 |  -33.05 kcal/mol |  -34.69 +/-    0.31 kcal/mol |       4 |  -35.04 kcal/mol
+        450 |      2694874 |  -33.53 kcal/mol |  -34.69 +/-    0.31 kcal/mol |       4 |  -35.04 kcal/mol
+        455 |      2729589 |  -33.54 kcal/mol |  -34.37 +/-    0.48 kcal/mol |       4 |  -35.04 kcal/mol
+        460 |      2765211 |  -32.57 kcal/mol |  -34.29 +/-    0.48 kcal/mol |       8 |  -35.29 kcal/mol
+        465 |      2798944 |  -33.40 kcal/mol |  -34.45 +/-    0.55 kcal/mol |       4 |  -35.29 kcal/mol
+        470 |      2830829 |  -32.41 kcal/mol |  -34.20 +/-    0.57 kcal/mol |       6 |  -35.29 kcal/mol
+        475 |      2863819 |  -32.76 kcal/mol |  -34.79 +/-    0.41 kcal/mol |       5 |  -35.29 kcal/mol
+        480 |      2897245 |  -33.55 kcal/mol |  -34.63 +/-    0.40 kcal/mol |       4 |  -35.31 kcal/mol
+        485 |      2930600 |  -33.14 kcal/mol |  -34.68 +/-    0.53 kcal/mol |       5 |  -35.31 kcal/mol
+        490 |      2963177 |  -33.10 kcal/mol |  -34.54 +/-    0.46 kcal/mol |       4 |  -35.31 kcal/mol
+        495 |      2995024 |  -32.81 kcal/mol |  -34.85 +/-    0.46 kcal/mol |       4 |  -35.31 kcal/mol
+        500 |      3028084 |  -33.11 kcal/mol |  -34.62 +/-    0.45 kcal/mol |       5 |  -35.31 kcal/mol
+        505 |      3060725 |  -33.28 kcal/mol |  -34.85 +/-    0.46 kcal/mol |       4 |  -35.31 kcal/mol
+        510 |      3093605 |  -33.11 kcal/mol |  -34.54 +/-    0.47 kcal/mol |       4 |  -35.31 kcal/mol
+        515 |      3124168 |  -32.79 kcal/mol |  -34.46 +/-    0.57 kcal/mol |       4 |  -35.31 kcal/mol
+        520 |      3154832 |  -32.33 kcal/mol |  -34.13 +/-    0.57 kcal/mol |       7 |  -35.31 kcal/mol
+        525 |      3186211 |  -32.92 kcal/mol |  -34.46 +/-    0.57 kcal/mol |       4 |  -35.31 kcal/mol
+        530 |      3217622 |  -32.33 kcal/mol |  -34.40 +/-    0.45 kcal/mol |       7 |  -35.31 kcal/mol
+        535 |      3251223 |  -33.43 kcal/mol |  -34.65 +/-    0.35 kcal/mol |       5 |  -35.31 kcal/mol
+        540 |      3283988 |  -33.59 kcal/mol |  -34.47 +/-    0.54 kcal/mol |       4 |  -35.31 kcal/mol
+        545 |      3316523 |  -32.43 kcal/mol |  -34.35 +/-    0.49 kcal/mol |       6 |  -35.31 kcal/mol
+        550 |      3347705 |  -33.12 kcal/mol |  -34.47 +/-    0.54 kcal/mol |       4 |  -35.31 kcal/mol
+        555 |      3377139 |  -32.43 kcal/mol |  -34.44 +/-    0.59 kcal/mol |       9 |  -35.31 kcal/mol
+        560 |      3408031 |  -33.47 kcal/mol |  -34.47 +/-    0.54 kcal/mol |       4 |  -35.31 kcal/mol
+        565 |      3438572 |  -32.43 kcal/mol |  -34.47 +/-    0.54 kcal/mol |       4 |  -35.31 kcal/mol
+        570 |      3467433 |  -32.43 kcal/mol |  -34.57 +/-    0.53 kcal/mol |       5 |  -35.31 kcal/mol
+        575 |      3497503 |  -32.99 kcal/mol |  -34.58 +/-    0.43 kcal/mol |       4 |  -35.31 kcal/mol
+        580 |      3525157 |  -32.99 kcal/mol |  -34.77 +/-    0.44 kcal/mol |       5 |  -35.31 kcal/mol
+        585 |      3553340 |  -33.44 kcal/mol |  -34.62 +/-    0.40 kcal/mol |       4 |  -35.31 kcal/mol
+        590 |      3580660 |  -33.13 kcal/mol |  -34.64 +/-    0.39 kcal/mol |       4 |  -35.31 kcal/mol
+        595 |      3609661 |  -33.18 kcal/mol |  -34.62 +/-    0.40 kcal/mol |       4 |  -35.31 kcal/mol
+        600 |      3637894 |  -33.11 kcal/mol |  -34.35 +/-    0.55 kcal/mol |       5 |  -35.31 kcal/mol
+        605 |      3667430 |  -32.69 kcal/mol |  -34.48 +/-    0.54 kcal/mol |       4 |  -35.31 kcal/mol
+        610 |      3697245 |  -32.46 kcal/mol |  -34.51 +/-    0.48 kcal/mol |       5 |  -35.31 kcal/mol
+        615 |      3726598 |  -33.06 kcal/mol |  -34.52 +/-    0.42 kcal/mol |       5 |  -35.31 kcal/mol
+        620 |      3755193 |  -33.26 kcal/mol |  -34.35 +/-    0.56 kcal/mol |       5 |  -35.32 kcal/mol
+        625 |      3784797 |  -32.68 kcal/mol |  -34.47 +/-    0.49 kcal/mol |       5 |  -35.32 kcal/mol
+        630 |      3813687 |  -33.00 kcal/mol |  -34.76 +/-    0.47 kcal/mol |       5 |  -35.32 kcal/mol
+        635 |      3843903 |  -33.36 kcal/mol |  -34.50 +/-    0.54 kcal/mol |       4 |  -35.32 kcal/mol
+        640 |      3875565 |  -32.47 kcal/mol |  -34.52 +/-    0.57 kcal/mol |      10 |  -35.32 kcal/mol
+        645 |      3906427 |  -33.67 kcal/mol |  -34.81 +/-    0.39 kcal/mol |       4 |  -35.32 kcal/mol
+        650 |      3938013 |  -33.36 kcal/mol |  -34.64 +/-    0.40 kcal/mol |       4 |  -35.32 kcal/mol
+        655 |      3969428 |  -33.14 kcal/mol |  -34.50 +/-    0.54 kcal/mol |       4 |  -35.32 kcal/mol
+        660 |      4003173 |  -32.47 kcal/mol |  -34.29 +/-    0.49 kcal/mol |       8 |  -35.32 kcal/mol
+        665 |      4035317 |  -33.38 kcal/mol |  -34.83 +/-    0.40 kcal/mol |       4 |  -35.32 kcal/mol
+        670 |      4067438 |  -33.33 kcal/mol |  -34.56 +/-    0.40 kcal/mol |       5 |  -35.32 kcal/mol
+        675 |      4099131 |  -33.36 kcal/mol |  -34.59 +/-    0.45 kcal/mol |       4 |  -35.32 kcal/mol
+        680 |      4131537 |  -32.90 kcal/mol |  -34.51 +/-    0.44 kcal/mol |       6 |  -35.32 kcal/mol
+        685 |      4164278 |  -33.41 kcal/mol |  -34.68 +/-    0.37 kcal/mol |       4 |  -35.32 kcal/mol
+        690 |      4196262 |  -33.29 kcal/mol |  -34.52 +/-    0.54 kcal/mol |       4 |  -35.32 kcal/mol
+        695 |      4227188 |  -32.50 kcal/mol |  -34.28 +/-    0.54 kcal/mol |       7 |  -35.32 kcal/mol
+        700 |      4259552 |  -33.13 kcal/mol |  -34.90 +/-    0.42 kcal/mol |       4 |  -35.32 kcal/mol
+        705 |      4289809 |  -33.33 kcal/mol |  -34.80 +/-    0.37 kcal/mol |       5 |  -35.32 kcal/mol
+        710 |      4320269 |  -33.69 kcal/mol |  -34.61 +/-    0.44 kcal/mol |       4 |  -35.32 kcal/mol
+        715 |      4351257 |  -32.97 kcal/mol |  -34.63 +/-    0.41 kcal/mol |       4 |  -35.32 kcal/mol
+        720 |      4382630 |  -33.08 kcal/mol |  -34.52 +/-    0.54 kcal/mol |       4 |  -35.32 kcal/mol
+        725 |      4413535 |  -32.50 kcal/mol |  -34.37 +/-    0.57 kcal/mol |       5 |  -35.32 kcal/mol
+        730 |      4443057 |  -32.65 kcal/mol |  -34.67 +/-    0.48 kcal/mol |       7 |  -35.32 kcal/mol
+        735 |      4470763 |  -33.63 kcal/mol |  -34.52 +/-    0.54 kcal/mol |       4 |  -35.32 kcal/mol
+        740 |      4501058 |  -32.50 kcal/mol |  -34.49 +/-    0.41 kcal/mol |       7 |  -35.32 kcal/mol
+        745 |      4532024 |  -33.61 kcal/mol |  -34.52 +/-    0.54 kcal/mol |       4 |  -35.32 kcal/mol
+        750 |      4561586 |  -32.50 kcal/mol |  -34.51 +/-    0.48 kcal/mol |       5 |  -35.32 kcal/mol
+        755 |      4590915 |  -33.05 kcal/mol |  -34.81 +/-    0.42 kcal/mol |       5 |  -35.32 kcal/mol
+        760 |      4618693 |  -33.55 kcal/mol |  -34.60 +/-    0.45 kcal/mol |       4 |  -35.32 kcal/mol
+        765 |      4646741 |  -32.91 kcal/mol |  -34.71 +/-    0.36 kcal/mol |       4 |  -35.32 kcal/mol
+        770 |      4675647 |  -33.37 kcal/mol |  -34.52 +/-    0.54 kcal/mol |       4 |  -35.32 kcal/mol
+        775 |      4703635 |  -32.50 kcal/mol |  -34.53 +/-    0.64 kcal/mol |       6 |  -35.32 kcal/mol
+        780 |      4731458 |  -32.93 kcal/mol |  -34.80 +/-    0.43 kcal/mol |       5 |  -35.32 kcal/mol
+        785 |      4759635 |  -33.53 kcal/mol |  -34.52 +/-    0.54 kcal/mol |       4 |  -35.32 kcal/mol
+        790 |      4787660 |  -32.50 kcal/mol |  -34.60 +/-    0.50 kcal/mol |       6 |  -35.32 kcal/mol
+        795 |      4816190 |  -33.36 kcal/mol |  -34.90 +/-    0.42 kcal/mol |       4 |  -35.32 kcal/mol
+        800 |      4845833 |  -33.33 kcal/mol |  -34.69 +/-    0.37 kcal/mol |       4 |  -35.32 kcal/mol
+        805 |      4875377 |  -33.30 kcal/mol |  -34.68 +/-    0.37 kcal/mol |       4 |  -35.32 kcal/mol
+        810 |      4905572 |  -33.29 kcal/mol |  -34.73 +/-    0.35 kcal/mol |       4 |  -35.32 kcal/mol
+        815 |      4935826 |  -33.43 kcal/mol |  -34.57 +/-    0.49 kcal/mol |       4 |  -35.32 kcal/mol
+        820 |      4967413 |  -32.74 kcal/mol |  -34.56 +/-    0.56 kcal/mol |       7 |  -35.32 kcal/mol
+        825 |      4998241 |  -33.36 kcal/mol |  -34.65 +/-    0.34 kcal/mol |       5 |  -35.32 kcal/mol
+        830 |      5027450 |  -33.64 kcal/mol |  -34.66 +/-    0.39 kcal/mol |       4 |  -35.32 kcal/mol
+        835 |      5056432 |  -33.22 kcal/mol |  -34.90 +/-    0.42 kcal/mol |       4 |  -35.32 kcal/mol
+        840 |      5086637 |  -33.33 kcal/mol |  -34.53 +/-    0.53 kcal/mol |       4 |  -35.32 kcal/mol
+        845 |      5116086 |  -32.56 kcal/mol |  -34.51 +/-    0.44 kcal/mol |       6 |  -35.32 kcal/mol
+        850 |      5143498 |  -33.41 kcal/mol |  -34.52 +/-    0.54 kcal/mol |       4 |  -35.32 kcal/mol
+        855 |      5170954 |  -32.50 kcal/mol |  -34.40 +/-    0.45 kcal/mol |       7 |  -35.32 kcal/mol
+        860 |      5197811 |  -33.44 kcal/mol |  -34.55 +/-    0.51 kcal/mol |       4 |  -35.32 kcal/mol
+        865 |      5225986 |  -32.63 kcal/mol |  -34.62 +/-    0.48 kcal/mol |       6 |  -35.32 kcal/mol
+        870 |      5253599 |  -33.40 kcal/mol |  -34.76 +/-    0.39 kcal/mol |       5 |  -35.32 kcal/mol
+        875 |      5281782 |  -33.59 kcal/mol |  -34.71 +/-    0.36 kcal/mol |       4 |  -35.32 kcal/mol
+        880 |      5310143 |  -33.36 kcal/mol |  -34.70 +/-    0.36 kcal/mol |       4 |  -35.32 kcal/mol
+        885 |      5338141 |  -33.33 kcal/mol |  -34.52 +/-    0.54 kcal/mol |       4 |  -35.32 kcal/mol
+        890 |      5367052 |  -32.50 kcal/mol |  -34.34 +/-    0.61 kcal/mol |       5 |  -35.32 kcal/mol
+        895 |      5394236 |  -32.52 kcal/mol |  -34.46 +/-    0.51 kcal/mol |       5 |  -35.35 kcal/mol
+        900 |      5423216 |  -32.93 kcal/mol |  -34.53 +/-    0.55 kcal/mol |       4 |  -35.35 kcal/mol
+        905 |      5451350 |  -32.47 kcal/mol |  -34.35 +/-    0.45 kcal/mol |       8 |  -35.35 kcal/mol
+        910 |      5479312 |  -33.51 kcal/mol |  -34.92 +/-    0.43 kcal/mol |       4 |  -35.35 kcal/mol
+        915 |      5506432 |  -33.29 kcal/mol |  -34.92 +/-    0.43 kcal/mol |       4 |  -35.35 kcal/mol
+        920 |      5534489 |  -33.29 kcal/mol |  -34.72 +/-    0.36 kcal/mol |       4 |  -35.35 kcal/mol
+        925 |      5562786 |  -33.36 kcal/mol |  -34.56 +/-    0.54 kcal/mol |       4 |  -35.35 kcal/mol
+        930 |      5591940 |  -32.53 kcal/mol |  -34.47 +/-    0.52 kcal/mol |       5 |  -35.35 kcal/mol
+        935 |      5620236 |  -32.92 kcal/mol |  -34.69 +/-    0.39 kcal/mol |       4 |  -35.35 kcal/mol
+        940 |      5649253 |  -33.21 kcal/mol |  -34.41 +/-    0.57 kcal/mol |       5 |  -35.35 kcal/mol
+        945 |      5677617 |  -32.71 kcal/mol |  -34.78 +/-    0.34 kcal/mol |       4 |  -35.35 kcal/mol
+        950 |      5706214 |  -33.50 kcal/mol |  -34.69 +/-    0.34 kcal/mol |       5 |  -35.35 kcal/mol
+        955 |      5735446 |  -33.68 kcal/mol |  -34.91 +/-    0.38 kcal/mol |       4 |  -35.35 kcal/mol
+        960 |      5763390 |  -33.47 kcal/mol |  -34.75 +/-    0.35 kcal/mol |       4 |  -35.35 kcal/mol
+        965 |      5790843 |  -33.44 kcal/mol |  -34.98 +/-    0.38 kcal/mol |       6 |  -35.35 kcal/mol
+        970 |      5819475 |  -34.03 kcal/mol |  -34.80 +/-    0.36 kcal/mol |       5 |  -35.35 kcal/mol
+        975 |      5848083 |  -33.71 kcal/mol |  -34.71 +/-    0.38 kcal/mol |       4 |  -35.35 kcal/mol
+        980 |      5875163 |  -33.30 kcal/mol |  -34.57 +/-    0.42 kcal/mol |       5 |  -35.35 kcal/mol
+        985 |      5901772 |  -33.32 kcal/mol |  -34.56 +/-    0.54 kcal/mol |       4 |  -35.35 kcal/mol
+        990 |      5929055 |  -32.53 kcal/mol |  -34.56 +/-    0.54 kcal/mol |       4 |  -35.35 kcal/mol
+        995 |      5956864 |  -32.53 kcal/mol |  -34.51 +/-    0.50 kcal/mol |       5 |  -35.35 kcal/mol
+       1000 |      5985153 |  -33.02 kcal/mol |  -34.68 +/-    0.40 kcal/mol |       4 |  -35.35 kcal/mol
+       1005 |      6012405 |  -33.17 kcal/mol |  -34.75 +/-    0.35 kcal/mol |       4 |  -35.35 kcal/mol
+       1010 |      6039424 |  -33.43 kcal/mol |  -34.80 +/-    0.34 kcal/mol |       4 |  -35.35 kcal/mol
+       1015 |      6066803 |  -33.53 kcal/mol |  -34.75 +/-    0.35 kcal/mol |       4 |  -35.35 kcal/mol
+       1020 |      6094812 |  -33.44 kcal/mol |  -34.41 +/-    0.57 kcal/mol |       5 |  -35.35 kcal/mol
+       1025 |      6122347 |  -32.71 kcal/mol |  -34.84 +/-    0.50 kcal/mol |       4 |  -35.70 kcal/mol
+       1030 |      6150806 |  -32.96 kcal/mol |  -35.50 +/-    0.95 kcal/mol |       7 |  -36.61 kcal/mol
+       1035 |      6178283 |  -33.47 kcal/mol |  -35.55 +/-    0.96 kcal/mol |       4 |  -36.61 kcal/mol
+       1040 |      6206960 |  -31.95 kcal/mol |  -35.44 +/-    1.13 kcal/mol |       5 |  -36.82 kcal/mol
+       1045 |      6236748 |  -32.06 kcal/mol |  -35.68 +/-    1.15 kcal/mol |       4 |  -36.88 kcal/mol
+       1050 |      6266029 |  -31.37 kcal/mol |  -34.45 +/-    0.89 kcal/mol |       9 |  -36.88 kcal/mol
+       1055 |      6294451 |  -32.96 kcal/mol |  -34.94 +/-    1.15 kcal/mol |       4 |  -36.88 kcal/mol
+       1060 |      6322761 |  -30.61 kcal/mol |  -35.33 +/-    1.29 kcal/mol |       5 |  -36.88 kcal/mol
+       1065 |      6350648 |  -31.45 kcal/mol |  -35.10 +/-    1.03 kcal/mol |       4 |  -36.88 kcal/mol
+       1070 |      6381228 |  -31.26 kcal/mol |  -34.29 +/-    1.21 kcal/mol |      12 |  -36.88 kcal/mol
+       1075 |      6411114 |  -32.77 kcal/mol |  -34.96 +/-    1.19 kcal/mol |       4 |  -36.96 kcal/mol
+       1080 |      6438952 |  -30.50 kcal/mol |  -34.69 +/-    1.06 kcal/mol |       6 |  -36.96 kcal/mol
+       1085 |      6466339 |  -32.04 kcal/mol |  -35.15 +/-    1.04 kcal/mol |       4 |  -36.96 kcal/mol
+       1090 |      6494862 |  -31.24 kcal/mol |  -34.73 +/-    1.16 kcal/mol |       5 |  -36.96 kcal/mol
+       1095 |      6524818 |  -31.26 kcal/mol |  -34.77 +/-    1.13 kcal/mol |       5 |  -36.96 kcal/mol
+       1100 |      6553771 |  -31.39 kcal/mol |  -34.95 +/-    1.06 kcal/mol |       5 |  -36.96 kcal/mol
+       1105 |      6582944 |  -31.76 kcal/mol |  -34.96 +/-    1.19 kcal/mol |       4 |  -36.96 kcal/mol
+       1110 |      6613855 |  -30.50 kcal/mol |  -34.89 +/-    1.07 kcal/mol |       5 |  -36.96 kcal/mol
+       1115 |      6643864 |  -31.67 kcal/mol |  -34.74 +/-    1.16 kcal/mol |       5 |  -36.96 kcal/mol
+       1120 |      6674347 |  -31.26 kcal/mol |  -34.73 +/-    0.95 kcal/mol |       7 |  -36.96 kcal/mol
+       1125 |      6705366 |  -32.70 kcal/mol |  -34.96 +/-    1.19 kcal/mol |       4 |  -36.96 kcal/mol
+       1130 |      6734750 |  -30.50 kcal/mol |  -35.59 +/-    1.31 kcal/mol |       6 |  -36.96 kcal/mol
+       1135 |      6762166 |  -32.31 kcal/mol |  -34.96 +/-    1.19 kcal/mol |       4 |  -36.96 kcal/mol
+       1140 |      6794195 |  -30.50 kcal/mol |  -34.62 +/-    1.27 kcal/mol |       5 |  -36.96 kcal/mol
+       1145 |      6824100 |  -30.82 kcal/mol |  -35.08 +/-    1.36 kcal/mol |       6 |  -36.96 kcal/mol
+       1150 |      6852917 |  -31.69 kcal/mol |  -35.75 +/-    1.21 kcal/mol |       4 |  -36.96 kcal/mol
+       1155 |      6882157 |  -31.20 kcal/mol |  -35.01 +/-    1.27 kcal/mol |       7 |  -36.96 kcal/mol
+       1160 |      6910195 |  -32.29 kcal/mol |  -34.96 +/-    1.19 kcal/mol |       4 |  -36.96 kcal/mol
+       1165 |      6937023 |  -30.50 kcal/mol |  -34.91 +/-    1.07 kcal/mol |       5 |  -36.96 kcal/mol
+       1170 |      6963974 |  -31.70 kcal/mol |  -35.16 +/-    1.04 kcal/mol |       4 |  -36.96 kcal/mol
+       1175 |      6991050 |  -31.25 kcal/mol |  -34.83 +/-    1.08 kcal/mol |       6 |  -36.96 kcal/mol
+       1180 |      7018909 |  -32.14 kcal/mol |  -35.73 +/-    1.19 kcal/mol |       4 |  -36.96 kcal/mol
+       1185 |      7045419 |  -31.25 kcal/mol |  -34.93 +/-    1.00 kcal/mol |       6 |  -36.96 kcal/mol
+       1190 |      7071897 |  -32.43 kcal/mol |  -35.13 +/-    1.06 kcal/mol |       4 |  -36.96 kcal/mol
+       1195 |      7099621 |  -31.15 kcal/mol |  -34.96 +/-    1.19 kcal/mol |       4 |  -36.96 kcal/mol
+       1200 |      7126719 |  -30.50 kcal/mol |  -34.89 +/-    1.07 kcal/mol |       5 |  -36.96 kcal/mol
+       1205 |      7154397 |  -31.67 kcal/mol |  -35.05 +/-    1.18 kcal/mol |       6 |  -36.96 kcal/mol
+       1210 |      7183807 |  -32.09 kcal/mol |  -35.16 +/-    1.04 kcal/mol |       4 |  -36.96 kcal/mol
+       1215 |      7213304 |  -31.25 kcal/mol |  -34.94 +/-    1.07 kcal/mol |       5 |  -36.96 kcal/mol
+       1220 |      7244663 |  -31.74 kcal/mol |  -35.05 +/-    1.11 kcal/mol |       4 |  -36.96 kcal/mol
+       1225 |      7275888 |  -30.88 kcal/mol |  -34.56 +/-    1.12 kcal/mol |       6 |  -36.96 kcal/mol
+       1230 |      7306095 |  -31.75 kcal/mol |  -35.16 +/-    1.04 kcal/mol |       4 |  -36.96 kcal/mol
+       1235 |      7335768 |  -31.25 kcal/mol |  -35.09 +/-    1.15 kcal/mol |       7 |  -36.96 kcal/mol
+       1240 |      7365363 |  -32.62 kcal/mol |  -35.13 +/-    1.06 kcal/mol |       4 |  -36.96 kcal/mol
+       1245 |      7394581 |  -31.17 kcal/mol |  -34.96 +/-    1.19 kcal/mol |       4 |  -36.96 kcal/mol
+       1250 |      7425438 |  -30.50 kcal/mol |  -34.96 +/-    1.19 kcal/mol |       4 |  -36.96 kcal/mol
+       1255 |      7454720 |  -30.50 kcal/mol |  -34.89 +/-    1.07 kcal/mol |       5 |  -36.96 kcal/mol
+       1260 |      7485365 |  -31.67 kcal/mol |  -35.15 +/-    1.13 kcal/mol |       5 |  -36.96 kcal/mol
+       1265 |      7514956 |  -31.77 kcal/mol |  -34.96 +/-    1.19 kcal/mol |       4 |  -36.96 kcal/mol
+       1270 |      7545637 |  -30.50 kcal/mol |  -35.32 +/-    1.44 kcal/mol |      10 |  -36.96 kcal/mol
+       1275 |      7574311 |  -33.15 kcal/mol |  -35.07 +/-    1.10 kcal/mol |       4 |  -36.96 kcal/mol
+       1280 |      7602184 |  -30.96 kcal/mol |  -34.56 +/-    1.13 kcal/mol |       6 |  -36.96 kcal/mol
+       1285 |      7629315 |  -31.73 kcal/mol |  -35.04 +/-    0.97 kcal/mol |       5 |  -36.96 kcal/mol
+       1290 |      7657754 |  -32.14 kcal/mol |  -34.96 +/-    1.19 kcal/mol |       4 |  -36.96 kcal/mol
+       1295 |      7685130 |  -30.50 kcal/mol |  -34.71 +/-    1.06 kcal/mol |       6 |  -36.96 kcal/mol
+       1300 |      7713991 |  -32.07 kcal/mol |  -35.10 +/-    1.09 kcal/mol |       4 |  -36.98 kcal/mol
+       1305 |      7743487 |  -31.00 kcal/mol |  -34.97 +/-    1.20 kcal/mol |       4 |  -36.98 kcal/mol
+       1310 |      7772975 |  -30.48 kcal/mol |  -34.59 +/-    1.07 kcal/mol |       7 |  -36.98 kcal/mol
+       1315 |      7802330 |  -32.30 kcal/mol |  -34.97 +/-    1.20 kcal/mol |       4 |  -36.98 kcal/mol
+       1320 |      7831907 |  -30.48 kcal/mol |  -34.63 +/-    1.09 kcal/mol |       6 |  -36.98 kcal/mol
+       1325 |      7862140 |  -31.89 kcal/mol |  -34.74 +/-    1.16 kcal/mol |       5 |  -36.98 kcal/mol
+       1330 |      7891895 |  -31.25 kcal/mol |  -35.08 +/-    1.10 kcal/mol |       8 |  -36.98 kcal/mol
+       1335 |      7921914 |  -33.02 kcal/mol |  -35.02 +/-    1.15 kcal/mol |       4 |  -36.98 kcal/mol
+       1340 |      7950350 |  -30.72 kcal/mol |  -35.35 +/-    1.32 kcal/mol |       5 |  -36.98 kcal/mol
+       1345 |      7978725 |  -31.40 kcal/mol |  -35.43 +/-    1.34 kcal/mol |       6 |  -37.32 kcal/mol
+       1350 |      8007984 |  -32.08 kcal/mol |  -35.25 +/-    1.20 kcal/mol |       4 |  -37.32 kcal/mol
+       1355 |      8036920 |  -30.76 kcal/mol |  -35.05 +/-    1.34 kcal/mol |       4 |  -37.32 kcal/mol
+       1360 |      8066043 |  -30.03 kcal/mol |  -35.25 +/-    1.33 kcal/mol |       7 |  -37.32 kcal/mol
+       1365 |      8095691 |  -32.39 kcal/mol |  -35.14 +/-    1.27 kcal/mol |       4 |  -37.32 kcal/mol
+       1370 |      8125326 |  -30.38 kcal/mol |  -34.80 +/-    1.30 kcal/mol |       5 |  -37.32 kcal/mol
+       1375 |      8154794 |  -30.91 kcal/mol |  -35.29 +/-    1.45 kcal/mol |       6 |  -37.32 kcal/mol
+       1380 |      8183816 |  -31.66 kcal/mol |  -35.05 +/-    1.34 kcal/mol |       4 |  -37.32 kcal/mol
+       1385 |      8212527 |  -30.03 kcal/mol |  -34.85 +/-    1.49 kcal/mol |       8 |  -37.32 kcal/mol
+       1390 |      8242266 |  -32.06 kcal/mol |  -35.93 +/-    1.39 kcal/mol |       4 |  -37.32 kcal/mol
+       1395 |      8273120 |  -30.71 kcal/mol |  -34.78 +/-    1.17 kcal/mol |       6 |  -37.32 kcal/mol
+       1400 |      8302656 |  -31.86 kcal/mol |  -35.06 +/-    1.34 kcal/mol |       4 |  -37.32 kcal/mol
+       1405 |      8332336 |  -30.05 kcal/mol |  -34.54 +/-    1.33 kcal/mol |       6 |  -37.32 kcal/mol
+       1410 |      8361588 |  -31.21 kcal/mol |  -35.25 +/-    1.20 kcal/mol |       4 |  -37.32 kcal/mol
+       1415 |      8394292 |  -30.76 kcal/mol |  -34.76 +/-    1.19 kcal/mol |       6 |  -37.32 kcal/mol
+       1420 |      8423452 |  -31.79 kcal/mol |  -35.06 +/-    1.34 kcal/mol |       4 |  -37.32 kcal/mol
+       1425 |      8452238 |  -30.05 kcal/mol |  -34.94 +/-    1.22 kcal/mol |       5 |  -37.32 kcal/mol
+       1430 |      8480442 |  -31.29 kcal/mol |  -34.80 +/-    1.16 kcal/mol |       6 |  -37.32 kcal/mol
+       1435 |      8508151 |  -31.89 kcal/mol |  -35.25 +/-    1.20 kcal/mol |       4 |  -37.32 kcal/mol
+       1440 |      8535392 |  -30.76 kcal/mol |  -34.90 +/-    1.23 kcal/mol |       5 |  -37.32 kcal/mol
+       1445 |      8562036 |  -31.21 kcal/mol |  -34.90 +/-    1.23 kcal/mol |       5 |  -37.32 kcal/mol
+       1450 |      8589363 |  -31.20 kcal/mol |  -34.94 +/-    1.22 kcal/mol |       5 |  -37.32 kcal/mol
+       1455 |      8616837 |  -31.29 kcal/mol |  -35.08 +/-    1.36 kcal/mol |       7 |  -37.32 kcal/mol
+       1460 |      8644470 |  -32.17 kcal/mol |  -35.06 +/-    1.33 kcal/mol |       4 |  -37.32 kcal/mol
+       1465 |      8672046 |  -30.05 kcal/mol |  -34.84 +/-    1.27 kcal/mol |       5 |  -37.32 kcal/mol
+       1470 |      8700113 |  -31.04 kcal/mol |  -34.94 +/-    1.22 kcal/mol |       5 |  -37.32 kcal/mol
+       1475 |      8730085 |  -31.29 kcal/mol |  -34.81 +/-    1.29 kcal/mol |       5 |  -37.32 kcal/mol
+       1480 |      8758272 |  -30.95 kcal/mol |  -35.06 +/-    1.34 kcal/mol |       4 |  -37.32 kcal/mol
+       1485 |      8787455 |  -30.05 kcal/mol |  -35.04 +/-    1.34 kcal/mol |       9 |  -37.32 kcal/mol
+       1490 |      8817849 |  -32.80 kcal/mol |  -35.68 +/-    1.01 kcal/mol |       4 |  -37.32 kcal/mol
+       1495 |      8848365 |  -31.89 kcal/mol |  -35.49 +/-    1.51 kcal/mol |      10 |  -37.32 kcal/mol
+       1500 |      8876936 |  -33.23 kcal/mol |  -35.09 +/-    1.11 kcal/mol |       5 |  -37.32 kcal/mol
+       1505 |      8906941 |  -31.75 kcal/mol |  -35.17 +/-    1.24 kcal/mol |       4 |  -37.32 kcal/mol
+       1510 |      8937339 |  -30.50 kcal/mol |  -35.00 +/-    1.29 kcal/mol |       6 |  -37.32 kcal/mol
+       1515 |      8967775 |  -31.77 kcal/mol |  -35.13 +/-    1.27 kcal/mol |       4 |  -37.32 kcal/mol
+       1520 |      8996802 |  -30.37 kcal/mol |  -34.82 +/-    1.29 kcal/mol |       5 |  -37.32 kcal/mol
+       1525 |      9026512 |  -30.95 kcal/mol |  -35.42 +/-    1.39 kcal/mol |       5 |  -37.32 kcal/mol
+       1530 |      9056752 |  -31.24 kcal/mol |  -35.17 +/-    1.24 kcal/mol |       4 |  -37.32 kcal/mol
+       1535 |      9085485 |  -30.50 kcal/mol |  -34.64 +/-    1.24 kcal/mol |       6 |  -37.32 kcal/mol
+       1540 |      9115998 |  -31.54 kcal/mol |  -35.07 +/-    1.12 kcal/mol |       5 |  -37.32 kcal/mol
+       1545 |      9144847 |  -31.70 kcal/mol |  -35.60 +/-    1.29 kcal/mol |       5 |  -37.32 kcal/mol
+       1550 |      9173505 |  -31.73 kcal/mol |  -35.87 +/-    1.17 kcal/mol |       5 |  -37.32 kcal/mol
+       1555 |      9200563 |  -32.37 kcal/mol |  -35.06 +/-    1.33 kcal/mol |       4 |  -37.32 kcal/mol
+       1560 |      9229127 |  -30.06 kcal/mol |  -34.86 +/-    1.12 kcal/mol |       6 |  -37.32 kcal/mol
+       1565 |      9257581 |  -32.05 kcal/mol |  -35.14 +/-    1.27 kcal/mol |       4 |  -37.32 kcal/mol
+       1570 |      9287527 |  -30.37 kcal/mol |  -35.23 +/-    1.50 kcal/mol |       6 |  -37.32 kcal/mol
+       1575 |      9318603 |  -31.49 kcal/mol |  -35.21 +/-    1.21 kcal/mol |       4 |  -37.32 kcal/mol
+       1580 |      9349410 |  -30.66 kcal/mol |  -34.97 +/-    1.21 kcal/mol |       5 |  -37.32 kcal/mol
+       1585 |      9379760 |  -31.35 kcal/mol |  -35.06 +/-    1.33 kcal/mol |       4 |  -37.32 kcal/mol
+       1590 |      9410680 |  -30.06 kcal/mol |  -34.96 +/-    1.13 kcal/mol |       6 |  -37.32 kcal/mol
+       1595 |      9439161 |  -32.14 kcal/mol |  -35.06 +/-    1.33 kcal/mol |       4 |  -37.32 kcal/mol
+       1600 |      9468075 |  -30.06 kcal/mol |  -35.12 +/-    1.43 kcal/mol |       7 |  -37.32 kcal/mol
+       1605 |      9497959 |  -32.06 kcal/mol |  -36.23 +/-    1.33 kcal/mol |       5 |  -37.32 kcal/mol
+       1610 |      9528059 |  -32.24 kcal/mol |  -35.06 +/-    1.33 kcal/mol |       4 |  -37.32 kcal/mol
+       1615 |      9557978 |  -30.06 kcal/mol |  -34.79 +/-    1.15 kcal/mol |       6 |  -37.32 kcal/mol
+       1620 |      9586428 |  -31.91 kcal/mol |  -35.06 +/-    1.13 kcal/mol |       5 |  -37.32 kcal/mol
+       1625 |      9616411 |  -31.66 kcal/mol |  -34.87 +/-    1.25 kcal/mol |       5 |  -37.32 kcal/mol
+       1630 |      9645632 |  -31.13 kcal/mol |  -35.42 +/-    1.39 kcal/mol |       5 |  -37.32 kcal/mol
+       1635 |      9674309 |  -31.25 kcal/mol |  -35.92 +/-    1.39 kcal/mol |       4 |  -37.32 kcal/mol
+       1640 |      9702932 |  -30.72 kcal/mol |  -35.06 +/-    1.33 kcal/mol |       4 |  -37.32 kcal/mol
+       1645 |      9730469 |  -30.06 kcal/mol |  -35.48 +/-    1.36 kcal/mol |       7 |  -37.32 kcal/mol
+       1650 |      9758518 |  -32.55 kcal/mol |  -35.06 +/-    1.33 kcal/mol |       4 |  -37.32 kcal/mol
+       1655 |      9787331 |  -30.06 kcal/mol |  -35.29 +/-    1.61 kcal/mol |       8 |  -37.32 kcal/mol
+       1660 |      9817577 |  -32.27 kcal/mol |  -35.06 +/-    1.33 kcal/mol |       4 |  -37.32 kcal/mol
+       1665 |      9847721 |  -30.06 kcal/mol |  -34.94 +/-    1.22 kcal/mol |       5 |  -37.32 kcal/mol
+       1670 |      9877138 |  -31.30 kcal/mol |  -35.30 +/-    1.40 kcal/mol |       9 |  -37.32 kcal/mol
+       1675 |      9908662 |  -32.96 kcal/mol |  -37.27 +/-    0.06 kcal/mol |       4 |  -37.32 kcal/mol
+       1680 |      9940048 |  -36.71 kcal/mol |  -37.32 +/-    0.00 kcal/mol |       1 |  -37.32 kcal/mol
+       1685 |      9970111 |  -35.07 kcal/mol |  -37.24 +/-    0.11 kcal/mol |       3 |  -37.32 kcal/mol
+       1690 |     10000020 |  -36.69 kcal/mol |  -37.32 +/-    0.00 kcal/mol |       1 |  -37.32 kcal/mol
+       1695 |     10031173 |  -35.07 kcal/mol |  -37.32 +/-    0.00 kcal/mol |       1 |  -37.32 kcal/mol
+       1700 |     10060449 |  -35.07 kcal/mol |  -36.73 +/-    0.84 kcal/mol |       3 |  -37.32 kcal/mol
+       1705 |     10089706 |  -32.50 kcal/mol |  -35.84 +/-    1.31 kcal/mol |       4 |  -37.32 kcal/mol
+       1710 |     10118758 |  -30.93 kcal/mol |  -35.07 +/-    1.33 kcal/mol |       4 |  -37.32 kcal/mol
+       1715 |     10150098 |  -30.10 kcal/mol |  -34.76 +/-    1.18 kcal/mol |       6 |  -37.32 kcal/mol
+       1720 |     10180158 |  -31.81 kcal/mol |  -35.17 +/-    1.25 kcal/mol |       4 |  -37.32 kcal/mol
+       1725 |     10211193 |  -30.50 kcal/mol |  -34.78 +/-    1.07 kcal/mol |       7 |  -37.32 kcal/mol
+       1730 |     10242897 |  -32.49 kcal/mol |  -35.16 +/-    1.26 kcal/mol |       4 |  -37.32 kcal/mol
+       1735 |     10272741 |  -30.44 kcal/mol |  -34.84 +/-    1.27 kcal/mol |       5 |  -37.32 kcal/mol
+       1740 |     10300710 |  -31.02 kcal/mol |  -34.96 +/-    1.21 kcal/mol |       5 |  -37.32 kcal/mol
+       1745 |     10328007 |  -31.33 kcal/mol |  -34.84 +/-    1.13 kcal/mol |       6 |  -37.32 kcal/mol
+       1750 |     10357117 |  -32.00 kcal/mol |  -35.26 +/-    1.19 kcal/mol |       4 |  -37.32 kcal/mol
+       1755 |     10386578 |  -30.78 kcal/mol |  -34.68 +/-    1.19 kcal/mol |      11 |  -37.32 kcal/mol
+       1760 |     10417041 |  -33.05 kcal/mol |  -35.20 +/-    1.23 kcal/mol |       4 |  -37.32 kcal/mol
+       1765 |     10445875 |  -30.59 kcal/mol |  -35.50 +/-    1.45 kcal/mol |       5 |  -37.32 kcal/mol
+       1770 |     10475955 |  -31.14 kcal/mol |  -35.75 +/-    1.23 kcal/mol |       4 |  -37.32 kcal/mol
+       1775 |     10505370 |  -31.13 kcal/mol |  -34.96 +/-    1.21 kcal/mol |       5 |  -37.32 kcal/mol
+       1780 |     10535363 |  -31.33 kcal/mol |  -35.22 +/-    1.21 kcal/mol |       6 |  -37.32 kcal/mol
+       1785 |     10565109 |  -32.19 kcal/mol |  -35.14 +/-    1.27 kcal/mol |       4 |  -37.32 kcal/mol
+       1790 |     10594889 |  -30.39 kcal/mol |  -34.72 +/-    1.38 kcal/mol |       5 |  -37.32 kcal/mol
+       1795 |     10625625 |  -30.58 kcal/mol |  -34.49 +/-    1.12 kcal/mol |       8 |  -37.32 kcal/mol
+       1800 |     10655245 |  -32.39 kcal/mol |  -35.14 +/-    1.27 kcal/mol |       4 |  -37.32 kcal/mol
+       1805 |     10684904 |  -30.37 kcal/mol |  -34.86 +/-    1.26 kcal/mol |       5 |  -37.32 kcal/mol
+       1810 |     10715253 |  -31.08 kcal/mol |  -35.14 +/-    1.40 kcal/mol |       7 |  -37.32 kcal/mol
+       1815 |     10747960 |  -32.15 kcal/mol |  -35.22 +/-    1.21 kcal/mol |       4 |  -37.32 kcal/mol
+       1820 |     10778731 |  -30.67 kcal/mol |  -35.11 +/-    1.30 kcal/mol |       4 |  -37.32 kcal/mol
+       1825 |     10808605 |  -30.23 kcal/mol |  -35.06 +/-    1.50 kcal/mol |       9 |  -37.32 kcal/mol
+       1830 |     10837754 |  -32.56 kcal/mol |  -35.85 +/-    1.30 kcal/mol |       4 |  -37.32 kcal/mol
+       1835 |     10868247 |  -30.97 kcal/mol |  -34.66 +/-    1.00 kcal/mol |      10 |  -37.32 kcal/mol
+       1840 |     10897810 |  -33.16 kcal/mol |  -35.11 +/-    1.30 kcal/mol |       4 |  -37.32 kcal/mol
+       1845 |     10926672 |  -30.25 kcal/mol |  -34.94 +/-    1.42 kcal/mol |       8 |  -37.32 kcal/mol
+       1850 |     10955536 |  -32.27 kcal/mol |  -35.71 +/-    1.19 kcal/mol |       4 |  -37.32 kcal/mol
+       1855 |     10983929 |  -31.23 kcal/mol |  -35.11 +/-    1.30 kcal/mol |       4 |  -37.32 kcal/mol
+       1860 |     11010420 |  -30.25 kcal/mol |  -35.11 +/-    1.30 kcal/mol |       4 |  -37.32 kcal/mol
+       1865 |     11038850 |  -30.25 kcal/mol |  -35.31 +/-    1.21 kcal/mol |       8 |  -37.32 kcal/mol
+       1870 |     11069207 |  -33.04 kcal/mol |  -35.55 +/-    1.26 kcal/mol |       5 |  -37.32 kcal/mol
+       1875 |     11099228 |  -31.78 kcal/mol |  -35.11 +/-    1.30 kcal/mol |       4 |  -37.32 kcal/mol
+       1880 |     11128650 |  -30.25 kcal/mol |  -34.72 +/-    1.08 kcal/mol |       7 |  -37.32 kcal/mol
+       1885 |     11158627 |  -32.39 kcal/mol |  -35.11 +/-    1.30 kcal/mol |       4 |  -37.32 kcal/mol
+       1890 |     11190868 |  -30.25 kcal/mol |  -34.78 +/-    1.34 kcal/mol |       5 |  -37.32 kcal/mol
+       1895 |     11223984 |  -30.77 kcal/mol |  -34.90 +/-    1.24 kcal/mol |       5 |  -37.32 kcal/mol
+       1900 |     11255306 |  -31.18 kcal/mol |  -34.93 +/-    1.11 kcal/mol |       6 |  -37.32 kcal/mol
+       1905 |     11288137 |  -32.16 kcal/mol |  -35.17 +/-    1.25 kcal/mol |       4 |  -37.32 kcal/mol
+       1910 |     11318531 |  -30.47 kcal/mol |  -35.43 +/-    1.15 kcal/mol |       6 |  -37.32 kcal/mol
+       1915 |     11350433 |  -32.56 kcal/mol |  -35.61 +/-    1.33 kcal/mol |       5 |  -37.32 kcal/mol
+       1920 |     11380437 |  -31.63 kcal/mol |  -35.27 +/-    1.19 kcal/mol |       4 |  -37.32 kcal/mol
+       1925 |     11411109 |  -30.83 kcal/mol |  -35.25 +/-    1.25 kcal/mol |       8 |  -37.32 kcal/mol
+       1930 |     11442337 |  -32.90 kcal/mol |  -35.11 +/-    1.30 kcal/mol |       4 |  -37.32 kcal/mol
+       1935 |     11473496 |  -30.25 kcal/mol |  -34.39 +/-    1.47 kcal/mol |       6 |  -37.32 kcal/mol
+       1940 |     11505954 |  -30.72 kcal/mol |  -34.69 +/-    1.12 kcal/mol |       7 |  -37.32 kcal/mol
+       1945 |     11537430 |  -32.29 kcal/mol |  -35.16 +/-    1.26 kcal/mol |       4 |  -37.32 kcal/mol
+       1950 |     11570966 |  -30.44 kcal/mol |  -34.79 +/-    1.42 kcal/mol |       8 |  -37.32 kcal/mol
+       1955 |     11602719 |  -32.13 kcal/mol |  -35.22 +/-    1.22 kcal/mol |       4 |  -37.32 kcal/mol
+       1960 |     11632711 |  -30.67 kcal/mol |  -34.75 +/-    0.99 kcal/mol |       8 |  -37.32 kcal/mol
+       1965 |     11662861 |  -32.90 kcal/mol |  -35.11 +/-    1.30 kcal/mol |       4 |  -37.32 kcal/mol
+       1970 |     11692458 |  -30.25 kcal/mol |  -34.70 +/-    1.48 kcal/mol |       9 |  -37.32 kcal/mol
+       1975 |     11721242 |  -32.24 kcal/mol |  -36.17 +/-    1.00 kcal/mol |       4 |  -37.32 kcal/mol
+       1980 |     11749619 |  -32.44 kcal/mol |  -35.11 +/-    1.30 kcal/mol |       4 |  -37.32 kcal/mol
+       1985 |     11778208 |  -30.25 kcal/mol |  -34.81 +/-    1.15 kcal/mol |       6 |  -37.32 kcal/mol
+       1990 |     11806718 |  -31.93 kcal/mol |  -35.11 +/-    1.30 kcal/mol |       4 |  -37.32 kcal/mol
+       1995 |     11833447 |  -30.25 kcal/mol |  -34.96 +/-    1.08 kcal/mol |       6 |  -37.32 kcal/mol
+       2000 |     11861306 |  -32.26 kcal/mol |  -35.20 +/-    1.23 kcal/mol |       4 |  -37.32 kcal/mol
+       2005 |     11888934 |  -30.57 kcal/mol |  -35.11 +/-    1.30 kcal/mol |       4 |  -37.32 kcal/mol
+       2010 |     11916081 |  -30.25 kcal/mol |  -35.44 +/-    1.47 kcal/mol |       8 |  -37.32 kcal/mol
+       2015 |     11942706 |  -32.68 kcal/mol |  -35.12 +/-    1.29 kcal/mol |       4 |  -37.32 kcal/mol
+       2020 |     11969410 |  -30.28 kcal/mol |  -34.61 +/-    1.17 kcal/mol |       7 |  -37.32 kcal/mol
+------------+--------------+------------------+------------------------------+---------+-------------------
+
+                                   Finished evaluation after reaching
+                                  -35.08 +/-    1.37 kcal/mol combined.
+                             23 samples, best inter + intra   -37.32 kcal/mol.
+
+
+Shutdown time 0.001284s
+
+Job #2 took 29.147 sec after waiting 0.000 sec for setup
+
+(Thread 4 is processing Job #2)
+Run time of entire job set (4 files): 29.784 sec
+Savings from multithreading: 0.074 sec
+Idle time of execution thread: 0.382 sec
+
+Warning: The following jobs were not successful:
+         Job 2: ligands/pep15.pdbqt

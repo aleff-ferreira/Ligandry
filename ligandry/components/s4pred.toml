@@ -1,12 +1,31 @@
 id = "s4pred"
 name = "S4PRED"
+title = "S4PRED"
 group = "prep"
-description = "Single-sequence secondary structure prediction for the peptide pipeline."
-size_mb = 450
+description = "Single-sequence secondary structure prediction for the peptide pipeline. Never run by this project: Not verified."
+why = "Predicts secondary structure from a peptide sequence."
+verified = false
+size_mb = 2500
+download_mb = 2100     # torch is about 2 GB to download today [N PyPI]
+disk_mb = 2500         # [I]
+relocatable = true
+hosts = ["github.com", "pypi.org", "files.pythonhosted.org"]
+check = ["{env_dir}/bin/python", "-c", "import torch, numpy; print('torch', torch.__version__)"]
 requires = ["core"]
+
 [[install]]
 type = "git"
+title = "Get the S4PRED source"
+why = "The predictor's code and model, pinned to a known commit."
 url = "https://github.com/psipred/s4pred.git"
+commit = "7f309dfc9a8155efdf30113fb4cb0affb40aeb7e"
+download_mb = 100
+est_seconds = [10, 300]
+
 [[install]]
 type = "venv"
+title = "Install PyTorch (about 2 GB)"
+why = "S4PRED runs on PyTorch."
+python = "3.12"
 packages = ["torch", "numpy"]
+est_seconds = [120, 5400]

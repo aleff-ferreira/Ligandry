@@ -1,9 +1,24 @@
 id = "rdkit-meeko"
 name = "RDKit + Meeko"
+title = "Molecule preparation"
 group = "prep"
-description = "Ligand preparation: SMILES to 3D, protonation, PDBQT writing, receptor handling."
-size_mb = 450
+description = "Ligand and receptor preparation: SMILES to 3D, PDBQT writing with torsion trees (Meeko), protonation of the protein (PDB2PQR with PROPKA)."
+why = "Builds 3D molecules with free bonds and prepares the protein."
+size_mb = 371
+download_mb = 160      # [I] wheel sizes not measured; the installed env is 371 MB [N install-map 1.8]
+disk_mb = 371
+relocatable = true
+hosts = ["pypi.org", "files.pythonhosted.org"]
+needs_libs = ["libX11.so.6", "libXext.so.6", "libXrender.so.1"]       # RDKit's extension modules load them [N ELF]
+apt = { "libX11.so.6" = "libx11-6", "libXext.so.6" = "libxext6", "libXrender.so.1" = "libxrender1" }
+check = ["{env_dir}/bin/python", "-c", "import rdkit, meeko, gemmi, scipy, pdb2pqr, propka; print('rdkit', rdkit.__version__, 'meeko', meeko.__version__)"]
+selftest = "prep-two-molecules"
 requires = ["core"]
+
 [[install]]
 type = "venv"
-packages = ["rdkit", "meeko", "gemmi", "scipy", "numpy"]
+title = "Install RDKit, Meeko and PDB2PQR"
+why = "These build 3D molecules with free bonds and add hydrogens to the protein at a chosen pH."
+python = "3.12"
+packages = ["rdkit", "meeko==0.8.0", "gemmi", "scipy", "numpy", "pdb2pqr==3.7.1", "propka==3.5.1"]
+est_seconds = [30, 300]

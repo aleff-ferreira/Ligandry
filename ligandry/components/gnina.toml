@@ -1,17 +1,37 @@
 id = "gnina"
 name = "GNINA"
+title = "GNINA"
 group = "engine"
-description = "Docking with CNN scoring (CNNscore, CNNaffinity). Official static CUDA 12.8 binary."
-size_mb = 1960
-requires = ["core"]
+description = "Docking with CNN scoring (CNNscore, CNNaffinity). Official CUDA 12.8 binary; its CUDA and cuDNN libraries come from cuda-core and cuda-dnn."
+why = "Re-scores and docks molecules with a neural network on your GPU."
+version = "1.3.3"
+size_mb = 1961
+download_mb = 1961     # 2,056,131,000 bytes [V GitHub asset size, 2026-10-14]
+disk_mb = 1961
+min_glibc = "2.35"     # GLIBC_2.35 and GLIBCXX_3.4.30 [N ELF symbol versions]
+cuda_min = "12.0"
+driver_min = { cuda = "12.8", driver = "570", verified = false }
+gpu_min_cc = "5.0"     # [I] cuDNN 9 floor; the binary itself carries kernels from sm_35 [N]
+relocatable = true
+check = ["{component_dir}/gnina", "--version"]
+selftest = "gnina-dock"
+hosts = ["github.com", "release-assets.githubusercontent.com"]
+requires = ["core", "cuda-core", "cuda-dnn"]
 [platform]
 os = ["linux"]
 arch = ["x86_64"]
 needs = ["gpu:nvidia"]
-[notes]
-"gpu:nvidia" = "GNINA runs on CPU but CNN scoring is much faster on an NVIDIA GPU; consider a remote GPU backend."
+[caveats]
+"gpu:nvidia" = "GNINA runs on a processor but is far slower (about 93 s instead of 3 to 4 s per molecule here) and still needs the GPU libraries to start."
+
 [[install]]
 type = "github_release"
+title = "Download GNINA (2.0 GB)"
+why = "One ready-made program with its neural-network scoring built in."
 repo = "gnina/gnina"
-asset_glob = "gnina*"
+tag = "v1.3.3"
+asset = "gnina.cuda12.8.static"
+sha256 = "3340c1f49cd3c7c84d8699182a1c6af13c7fa2a22448d1204640446106f72172"   # GitHub digest; equal to the installed binary [N]
+size = 2056131000
 rename = "gnina"
+est_seconds = [180, 3600]

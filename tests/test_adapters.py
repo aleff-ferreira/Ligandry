@@ -1,5 +1,6 @@
 import gzip
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -50,6 +51,12 @@ x
 > <CNNaffinity>
 5.00
 
+> <CNN_VS>
+2.00
+
+> <CNNaffinity_variance>
+0.30
+
 $$$$
 x
 > <minimizedAffinity>
@@ -60,6 +67,12 @@ x
 
 > <CNNaffinity>
 6.40
+
+> <CNN_VS>
+5.95
+
+> <CNNaffinity_variance>
+0.10
 
 $$$$
 """
@@ -88,7 +101,20 @@ def test_gnina_parse_picks_best_vina_pose(tmp_path, receptor):
     (tmp_path / "l1.sdf.gz").write_bytes(gzip.compress(SDF.encode()))
     res = REGISTRY["gnina"].parse(JobSpec(receptor, Ligand("l1", path=Path("l.sdf")), tmp_path, BOX), "")
     assert res.score == -7.52 and res.extras["cnn_score"] == 0.93 and res.extras["cnn_affinity"] == 6.4
+    assert res.extras["cnn_vs"] == 5.95 and res.extras["cnn_variance"] == 0.10
     assert res.extras["n_poses"] == 2
+
+
+def test_gnina_parses_real_output(tmp_path, receptor):
+    """gnina v1.3.3 docking benznidazole into trypanothione reductase: 9 poses, written in CNN-score order.
+
+    Captured from the real binary; the adapter once looked for a `CNNvariance` tag that gnina never writes.
+    """
+    shutil.copy(Path(__file__).parent / "data" / "gnina_benznidazole_out.sdf.gz", tmp_path / "benznidazole.sdf.gz")
+    res = REGISTRY["gnina"].parse(JobSpec(receptor, Ligand("benznidazole", path=Path("b.sdf")), tmp_path, BOX), "")
+    assert res.score == pytest.approx(-7.37788)                       # best Vina pose is mode 4, not GNINA's first
+    assert res.extras == pytest.approx({"cnn_score": 0.6196968555, "cnn_affinity": 5.2275657654,
+                                        "cnn_vs": 3.2395060062, "cnn_variance": 0.1268140823, "n_poses": 9.0})
 
 
 # ---- Vina-GPU --------------------------------------------------------------------------------

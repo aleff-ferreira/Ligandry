@@ -3,6 +3,10 @@
 Presets reproduce published or existing workflows. Score direction is part of each term because
 engines disagree: Vina/AutoDock kcal/mol and Boltz-2 log10(IC50) are lower-is-better, while
 DynamicBind pKd, GNINA CNNaffinity and LDDT are higher-is-better.
+
+Preset ids are URL-safe (`vina_cnn`, `dbsa_legacy`); the ids the first API used (`vina+cnn`, `dbsa-legacy`) are
+accepted as aliases. The catalogue of recipes with their formulas lives in `ligandry.engines.presets` (B6); this
+module keeps the arithmetic and a fallback table so ranking works without it.
 """
 
 from __future__ import annotations
@@ -25,11 +29,58 @@ PRESETS: Dict[str, List[Term]] = {
              Term("dynamicbind.lddt", 0.5, higher_better=True)],
     # Exact reproduction of the original DBSA script, which computed 1 - minmax(affinity) and
     # therefore ranked the *weakest* predicted binders first. Kept only to reproduce old results.
-    "dbsa-legacy": [Term("dynamicbind.score", 0.5, higher_better=False),
+    "dbsa_legacy": [Term("dynamicbind.score", 0.5, higher_better=False),
                     Term("dynamicbind.lddt", 0.5, higher_better=True)],
-    "vina+cnn": [Term("gnina.score", 0.4, higher_better=False),
+    "vina_cnn": [Term("gnina.score", 0.4, higher_better=False),
                  Term("gnina.cnn_affinity", 0.6, higher_better=True)],
+    "adg_gnina": [Term("autodock-gpu.score", 0.5, higher_better=False),
+                  Term("gnina.cnn_affinity", 0.5, higher_better=True)],
 }
+LEGACY_IDS = {"vina+cnn": "vina_cnn", "dbsa-legacy": "dbsa_legacy"}
+for _old, _new in LEGACY_IDS.items():
+    PRESETS[_old] = PRESETS[_new]
+COMPATIBILITY = {"dbsa_legacy": "DB-SCORE-DIR"}      # preset -> the notice that explains why it is hidden under Compatibility
+
+
+def preset_id(name: str) -> Optional[str]:
+    """The URL-safe id of a preset given either spelling; None when there is no such preset."""
+    canonical = LEGACY_IDS.get(name, name)
+    return canonical if canonical in PRESETS else None
+
+
+def recipe_terms(name: str) -> Optional[List[Term]]:
+    """The terms of a recipe by id, from the engines' catalogue when it is installed, else from the table above."""
+    canonical = preset_id(name)
+    try:
+        from .engines.presets import RECIPES
+        for recipe in RECIPES:
+            if recipe.id == canonical or recipe.legacy_id == name:
+                return list(recipe.terms)
+    except ImportError:                                             # the catalogue has not landed
+        pass
+    return list(PRESETS[canonical]) if canonical else None
+
+
+def describe_presets() -> List[Dict[str, object]]:
+    """Recipes for `GET /api/consensus/presets`: URL-safe ids, formulas and the Compatibility marker (UX_SPEC 6.6)."""
+    try:
+        from .engines.presets import describe_recipes
+        out = describe_recipes()
+    except ImportError:
+        out = []
+        for pid, terms in PRESETS.items():
+            if pid in LEGACY_IDS:
+                continue
+            out.append({"id": pid, "name": pid.replace("_", " "), "method": "minmax", "legacy": pid in COMPATIBILITY,
+                        "legacy_id": next((k for k, v in LEGACY_IDS.items() if v == pid), None), "note": None,
+                        "formula": " + ".join(f"{t.weight:g} × {'normalised ' if t.higher_better else '(1 − normalised '}{t.source}{'' if t.higher_better else ')'}" for t in terms),
+                        "terms": [{"source": t.source, "weight": t.weight, "label": t.source, "unit": None,
+                                   "direction": "higher_better" if t.higher_better else "lower_better"} for t in terms],
+                        "engines": sorted({t.source.split(".")[0] for t in terms})})
+    for item in out:
+        item["compatibility"] = item.get("legacy", False) or item["id"] in COMPATIBILITY
+        item["compatibility_notice"] = COMPATIBILITY.get(item["id"])
+    return out
 
 
 def minmax(values: Sequence[float], higher_better: bool) -> List[float]:
@@ -53,6 +104,21 @@ def rank_normalize(values: Sequence[float], higher_better: bool) -> List[float]:
     return out
 
 
+def normalised_columns(table: Dict[str, Dict[str, Optional[float]]], terms: Iterable[Term],
+                       method: str = "minmax") -> Dict[str, object]:
+    """Per-term normalised values for the ligands that have every term (the browser's preview re-weights these).
+
+    Returns {"ligands": [...], "columns": {source: [v, ...]}, "incomplete": [{"ligand", "missing": [sources]}]}.
+    """
+    terms = list(terms)
+    norm = minmax if method == "minmax" else rank_normalize
+    complete = [lig for lig, row in table.items() if all(row.get(t.source) is not None for t in terms)]
+    incomplete = [{"ligand": lig, "missing": [t.source for t in terms if row.get(t.source) is None]}
+                  for lig, row in table.items() if lig not in complete]
+    columns = {t.source: (norm([table[l][t.source] for l in complete], t.higher_better) if complete else []) for t in terms}
+    return {"ligands": complete, "columns": columns, "incomplete": incomplete, "method": method}
+
+
 def combine(table: Dict[str, Dict[str, Optional[float]]], terms: Iterable[Term],
             method: str = "minmax") -> List[dict]:
     """table: ligand -> {"<engine>.<field>": value}. Returns ligands ranked best-first.
@@ -74,6 +140,7 @@ def combine(table: Dict[str, Dict[str, Optional[float]]], terms: Iterable[Term],
             scores[lig] += t.weight / total_w * n
     ranked = [{"ligand": l, "combined_score": scores[l], "complete": True,
                **{t.source: table[l][t.source] for t in terms}}
-              for l in sorted(complete, key=lambda l: scores[l], reverse=True)]
-    ranked += [{"ligand": l, "combined_score": None, "complete": False} for l in incomplete]
+              for l in sorted(complete, key=lambda l: (-scores[l], l))]
+    ranked += [{"ligand": l, "combined_score": None, "complete": False,
+                "missing": [t.source for t in terms if table[l].get(t.source) is None]} for l in incomplete]
     return ranked
