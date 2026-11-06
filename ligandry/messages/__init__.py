@@ -127,7 +127,8 @@ def notice(code: str, severity: str, subject: Optional[Dict[str, str]] = None, r
     if only is not None:
         keep = set(only)
         catalogued = [f for f in catalogued if f.get("id") in keep]
-    return {"code": code, "severity": severity, "title": render("title") or code, "cause": render("cause"),
+    ident = f"{code}:{subject['id']}" if subject and subject.get("id") else code      # instance id (API_CONTRACT 2.3)
+    return {"id": ident, "code": code, "severity": severity, "title": render("title") or code, "cause": render("cause"),
             "effect": render("effect"), "fixes": _render_fixes(catalogued, values, fixes), "raw": raw,
             "subject": subject, "evidence": evidence, "persistent": persistent}
 

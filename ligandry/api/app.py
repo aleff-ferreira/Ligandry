@@ -1,39 +1,46 @@
-"""The FastAPI application: routers, the error object, the session guard, the core routes and the served interface.
+"""The FastAPI application: routers, the error object, the session guard, `/api/health` and the served interface.
 
-Every router module that exists under ``ligandry.api`` is included (a stream that has not landed yet is simply
-absent), the error handlers of ``errors`` wrap every failure into the one error object, the guard of ``session``
-runs before any router, and the built interface is mounted last so API routes take precedence. A placeholder page
-(``<meta name="ligandry-placeholder">``) is never served: an empty page is worse than an error (UX_SPEC 3.2).
+Every module under ``ligandry.api`` that exports a ``router`` is included (a stream that has not landed yet is simply
+absent; a module whose router is nested in another's, like ``results`` inside ``runs``, is listed in ``NESTED``), the
+error handlers of ``errors`` wrap every failure into the one error object, the guard of ``session`` runs before any
+router, and the built interface is mounted last so API routes take precedence. A placeholder page
+(``<meta name="ligandry-placeholder">``) is never served: an empty page is worse than an error (UX_SPEC 3.2), and
+``/api/health`` says which of ``built``, ``placeholder`` or ``missing`` this install has.
 """
 
 from __future__ import annotations
 
 import importlib
-import importlib.util
 import os
-from dataclasses import asdict
+import pkgutil
+import time
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Literal, Optional, Tuple
 
-from fastapi import FastAPI, HTTPException
+from fastapi import APIRouter, FastAPI
+from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import HTMLResponse
 
 from .. import __version__
 from ..components import Catalog, rate
-from ..engines import REGISTRY
 from ..installer import Prefix, get_home
 from ..system import detect
-from . import capabilities, errors
+from . import errors
 from .session import SessionGuard
 
-ROUTER_MODULES = ("session", "jobs", "install", "preflight", "plan", "drafts", "receptors", "samples", "libraries",
-                  "runs", "poses", "exports", "engines")
+# Included first, in this order, so a more specific router never hides behind a generic one; every other module
+# under ligandry.api with a `router` follows alphabetically.
+FIRST = ("session", "jobs", "install", "preflight", "plan", "drafts", "receptors", "samples", "libraries", "runs",
+         "poses", "exports", "engines", "messages", "machine", "settings")
+NESTED = {"results"}                     # routers another module includes (runs.py includes results.router)
 PLACEHOLDER_META = 'name="ligandry-placeholder"'
 NO_INTERFACE = "This install has no web interface. Reinstall Ligandry."
 IMMUTABLE = "public, max-age=31536000, immutable"
+FEATURES_URL = "/api/system"
+STARTED_AT = time.time()
 WebState = Literal["placeholder", "built", "missing"]
 
 
@@ -90,24 +97,12 @@ class NoInterface:
 
 # ---- core routes ----------------------------------------------------------------------------------------------------------
 class HealthOut(BaseModel):
+    """Liveness (public, no cookie). `web` says whether the page can be served; contract 12 adds the last two fields."""
     status: Literal["ok"] = "ok"
     version: str
     web: WebState
-
-
-class SystemOut(BaseModel):
-    """Host facts from ``ligandry.system.detect`` (B2 extends them; extra fields pass through) plus the flags of 11.5."""
-    model_config = ConfigDict(extra="allow")
-    os: str
-    distro: str
-    arch: str
-    wsl: bool
-    python: str
-    cpu_count: int
-    gpus: List[Dict[str, Any]]
-    tools: Dict[str, Optional[str]]
-    capability_tokens: List[str]
-    capabilities: Dict[str, bool]
+    uptime_s: float
+    features_url: str = Field(FEATURES_URL, description="where the capability flags are (`features` of GET /api/system)")
 
 
 class ComponentOut(BaseModel):
@@ -123,84 +118,81 @@ class ComponentOut(BaseModel):
     remote_possible: bool
 
 
-class EngineOut(BaseModel):
-    id: str
-    name: str
-    component: str
-    capabilities: List[str]
-    installed: bool
-    message: Optional[str] = None
-
-
-class EngineHealthOut(BaseModel):
-    ok: bool
-    message: str
-    missing_libs: List[str]
-    version: Optional[str] = None
-
-
 def _prefix() -> Prefix:
     return Prefix(get_home())
 
 
-def _core_routes(app: FastAPI, directory: Path) -> None:
+def _core_routes(app: FastAPI, directory: Path, have: set) -> None:
     @app.get("/api/health", response_model=HealthOut)
     def health() -> HealthOut:
         """Liveness, version and whether a web interface is built, the placeholder or missing."""
-        return HealthOut(version=__version__, web=web_state(directory))
+        return HealthOut(version=__version__, web=web_state(directory), uptime_s=round(time.time() - STARTED_AT, 1))
 
-    @app.get("/api/system", response_model=SystemOut)
-    def system() -> Dict[str, Any]:
-        facts = detect().to_dict()
-        tokens = facts.pop("capabilities")
-        return {**facts, "capability_tokens": tokens, "capabilities": capabilities.flags()}
-
-    @app.get("/api/components", response_model=List[ComponentOut])
-    def components() -> List[Dict[str, Any]]:
-        info, installed = detect(), set(_prefix().installed())
-        out = []
-        for c in Catalog.load().components.values():
-            compat = rate(c, info)
-            out.append({"id": c.id, "name": c.name, "group": c.group, "description": c.description,
-                        "size_mb": c.size_mb, "requires": c.requires, "installed": c.id in installed,
-                        "status": compat.status, "reasons": compat.reasons, "remote_possible": compat.remote_possible})
-        return out
+    if ("GET", "/api/components") not in have:         # until B2's install.py serves the changed version (contract 4.7)
+        @app.get("/api/components", response_model=List[ComponentOut])
+        def components() -> List[Dict[str, Any]]:
+            info, installed = detect(), set(_prefix().installed())
+            out = []
+            for c in Catalog.load().components.values():
+                compat = rate(c, info)
+                out.append({"id": c.id, "name": c.name, "group": c.group, "description": c.description,
+                            "size_mb": c.size_mb, "requires": c.requires, "installed": c.id in installed,
+                            "status": compat.status, "reasons": compat.reasons, "remote_possible": compat.remote_possible})
+            return out
 
 
-def _legacy_engine_routes(app: FastAPI) -> None:
-    """The engine routes as they are until ``ligandry.api.engines`` (B6) replaces them."""
+def router_modules() -> List[str]:
+    """Every module under ligandry.api that exports an `APIRouter` named `router`, in inclusion order."""
+    from . import __path__ as api_path
 
-    def _engine(engine_id: str):
-        engine = REGISTRY.get(engine_id)
-        if not engine:
-            raise HTTPException(404, f"Unknown engine '{engine_id}'")
-        return engine
-
-    @app.get("/api/engines", response_model=List[EngineOut])
-    def engines() -> List[Dict[str, Any]]:
-        prefix = _prefix().root
-        out = []
-        for e in REGISTRY.values():
-            st = e.detect(prefix)
-            out.append({"id": e.id, "name": e.name, "component": e.component, "capabilities": sorted(e.capabilities),
-                        "installed": st.installed, "message": st.message})
-        return out
-
-    @app.get("/api/engines/{engine_id}/schema", response_model=Dict[str, Any])
-    def engine_schema(engine_id: str) -> Dict[str, Any]:
-        return _engine(engine_id).schema()
-
-    @app.get("/api/engines/{engine_id}/health", response_model=EngineHealthOut)
-    def engine_health(engine_id: str) -> Dict[str, Any]:
-        """Starts the installed binary (`--version` or equivalent) to confirm it loads; can take a few seconds."""
-        return asdict(_engine(engine_id).health(_prefix().root))
-
-
-def _routers() -> Iterator[Tuple[str, Any]]:
-    for name in ROUTER_MODULES:
-        if importlib.util.find_spec(f"ligandry.api.{name}") is None:          # that stream has not landed yet
+    found = {m.name for m in pkgutil.iter_modules(api_path) if not m.name.startswith("_")}
+    ordered = [name for name in FIRST if name in found] + sorted(found - set(FIRST))
+    out = []
+    for name in ordered:
+        if name in NESTED:
             continue
+        module = importlib.import_module(f"ligandry.api.{name}")
+        if isinstance(getattr(module, "router", None), APIRouter):
+            out.append(name)
+    return out
+
+
+def _routers() -> Iterator[Tuple[str, APIRouter]]:
+    for name in router_modules():
         yield name, importlib.import_module(f"ligandry.api.{name}").router
+
+
+class ServedRoute:
+    """One operation as the application serves it: the full path (include prefixes applied) and the `APIRoute`."""
+
+    def __init__(self, path: str, route: APIRoute):
+        self.path, self.route = path, route
+        self.methods = set(route.methods or ())
+
+    def __repr__(self) -> str:
+        return f"ServedRoute({'/'.join(sorted(self.methods))} {self.path})"
+
+
+def api_routes(app: FastAPI) -> List[ServedRoute]:
+    """Every operation the application serves, through included and nested routers. FastAPI keeps an included
+    router as one entry of `app.routes` (`_IncludedRouter`, with the include prefix in its context) since 0.14x,
+    so a flat scan of `app.routes` sees only the application's own routes."""
+    out: List[ServedRoute] = []
+
+    def walk(routes, prefix: str) -> None:
+        for route in routes:
+            if isinstance(route, APIRoute):
+                out.append(ServedRoute(prefix + route.path, route))
+                continue
+            inner = getattr(route, "original_router", None)
+            if inner is not None:
+                context = getattr(route, "include_context", None)
+                walk(inner.routes, prefix + (getattr(context, "prefix", "") or ""))
+            elif isinstance(route, APIRouter):
+                walk(route.routes, prefix + (route.prefix or ""))
+
+    walk(app.routes, "")
+    return out
 
 
 def build_app(directory: Optional[Path] = None) -> FastAPI:
@@ -208,13 +200,10 @@ def build_app(directory: Optional[Path] = None) -> FastAPI:
     app = FastAPI(title="Ligandry", version=__version__)
     errors.install(app)
     app.add_middleware(SessionGuard)
-    included = set()
-    for name, router in _routers():
+    for _name, router in _routers():
         app.include_router(router)
-        included.add(name)
-    _core_routes(app, directory)
-    if "engines" not in included:
-        _legacy_engine_routes(app)
+    have = {(method, route.path) for route in api_routes(app) for method in route.methods}
+    _core_routes(app, directory, have)
     state = web_state(directory)
     if state == "built":
         app.mount("/", SPAFiles(directory=directory, html=True), name="web")

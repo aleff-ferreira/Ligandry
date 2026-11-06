@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import shutil
 import time
 from dataclasses import dataclass, field
@@ -118,6 +119,17 @@ class Prefix:
 
     def journal_file(self, install_id: str) -> Path:
         return self.install_dir / f"{install_id}.jsonl"
+
+    def control_file(self, install_id: str) -> Path:
+        """Commands the API writes for a detached job (pause, resume, stop, skip, retry), one JSON line each."""
+        return self.install_dir / f"{install_id}.control.jsonl"
+
+    def job_file(self, install_id: str) -> Path:
+        """What the detached job was started with: the plan, the selection, the source (read by `ligandry.installer.cli`)."""
+        return self.install_dir / f"{install_id}.job.json"
+
+    def output_file(self, install_id: str) -> Path:
+        return self.install_dir / f"{install_id}.out"
 
     def log_file(self, install_id: str) -> Path:
         return self.logs_dir / f"install-{install_id}.log"
@@ -350,9 +362,26 @@ def summarize_journal(events: List[dict]) -> dict:
 
 # ---- host fingerprint: hardware-bound builds must notice when the machine changed (UX_SPEC S42) ----------------------
 def host_fingerprint(system: SystemInfo, prefix: Prefix) -> dict:
-    return {"glibc": system.glibc, "arch": system.arch, "gpu_ccs": sorted({g.compute_cap for g in system.gpus if g.compute_cap}),
-            "gpu_names": sorted({g.name for g in system.gpus}), "driver": system.nvidia_smi.get("driver") or (system.gpus[0].driver if system.gpus else ""),
-            "prefix": str(prefix.root)}
+    """What a hardware-bound build depends on. `gpus` is the contract's list (API_CONTRACT 2.8); `gpu_ccs` and
+    `gpu_names` stay for `fingerprint_changes` and for records written by earlier versions."""
+    ccs = sorted({g.compute_cap for g in system.gpus if g.compute_cap})
+    names = sorted({g.name for g in system.gpus})
+    return {"glibc": system.glibc or None, "arch": system.arch, "gpu_ccs": ccs, "gpu_names": names,
+            "gpus": [f"{g.name} (compute capability {g.compute_cap})" if g.compute_cap else g.name for g in system.gpus],
+            "driver": system.nvidia_smi.get("driver") or (system.gpus[0].driver if system.gpus else "") or None,
+            "prefix": str(prefix.root), "distro_version": system.distro_version or None}
+
+
+def contract_fingerprint(fp: Optional[dict]) -> Optional[dict]:
+    """The `HostFingerprint` of API_CONTRACT 2.8 from a stored or fresh fingerprint (older records lack `gpus`)."""
+    if not fp:
+        return None
+    gpus = fp.get("gpus")
+    if gpus is None:
+        names, ccs = fp.get("gpu_names") or [], fp.get("gpu_ccs") or []
+        gpus = [f"{n} (compute capability {c})" for n, c in zip(names, ccs)] if len(names) == len(ccs) else (names or ccs)
+    return {"glibc": fp.get("glibc") or None, "arch": fp.get("arch") or "", "gpus": list(gpus), "driver": fp.get("driver") or None,
+            "prefix": fp.get("prefix") or "", "distro_version": fp.get("distro_version") or None}
 
 
 def fingerprint_changes(stored: dict, now: dict) -> List[str]:
@@ -388,4 +417,33 @@ def rebuild_reason(entry: dict, rebuild_on: List[str], relocatable: bool, now: d
 
 
 def unique_install_id() -> str:
-    return "i-" + format(int(time.time() * 1000) % 0xFFFFFFF, "x") + format(os.getpid() % 0xFFF, "x")
+    """An `Id` of API_CONTRACT 0.3: 12 lowercase hex characters, like every other resource."""
+    return secrets.token_hex(6)
+
+
+# ---- the control file: how the API drives a detached job (UX_SPEC I-5) ----------------------------------------------
+def write_control(path: Path, command: str, **payload: Any) -> dict:
+    """Append one command for the job (`pause`, `resume`, `stop`, `cancel_after`, `skip`, `retry`); returns the record."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record = {"cmd": command, "at": now_iso(), **payload}
+    with open(path, "a") as fh:
+        fh.write(json.dumps(record) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    return record
+
+
+def read_controls(path: Path) -> List[dict]:
+    out: List[dict] = []
+    try:
+        with open(path) as fh:
+            for line in fh:
+                if not line.endswith("\n"):
+                    break
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    continue
+    except OSError:
+        pass
+    return out

@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ligandry.api.app import app
+from ligandry.api.session import make_client
 from ligandry.cli import main
 from ligandry.engines import REGISTRY
 from ligandry.runtime import Health, library_path_env, nvidia_lib_dirs, probe
@@ -106,21 +107,21 @@ def test_doctor_flags_engine_that_cannot_start_and_names_the_missing_dependency(
     install_stub_gnina(tmp_path, f"echo '{LOADER_ERROR.format(exe='gnina')}' >&2; exit 127")
     assert main(["--prefix", str(tmp_path), "doctor"]) == 1
     out = capsys.readouterr().out
-    assert "✗ engine gnina: missing shared libraries: libcudnn.so.9" in out
-    assert "dependency not installed: cuda-runtime" in out and "ligandry install --with gnina" in out
+    assert "[!!] engine gnina: missing shared libraries: libcudnn.so.9" in out
+    assert "dependency not installed: cuda-core, cuda-dnn" in out and "ligandry install --with gnina" in out
 
 
 def test_doctor_passes_when_engine_starts(tmp_path, capsys):
     install_stub_gnina(tmp_path, "echo 'gnina v9.9'")
     assert main(["--prefix", str(tmp_path), "doctor"]) == 0
-    assert "✓ engine gnina  (gnina v9.9)" in capsys.readouterr().out
+    assert "[ok] engine gnina  (gnina v9.9)" in capsys.readouterr().out
 
 
 def test_api_engine_health(tmp_path, monkeypatch):
     monkeypatch.setenv("LIGANDRY_HOME", str(tmp_path))
-    c = TestClient(app)
-    assert c.get("/api/engines/gnina/health").json() == {
-        "ok": False, "message": "component not installed", "missing_libs": [], "version": None}
+    c = make_client(app)
+    assert c.get("/api/engines/gnina/health").json().items() >= {
+        "ok": False, "message": "component not installed", "missing_libs": [], "version": None}.items()
     install_stub_gnina(tmp_path, "echo 'gnina v9.9'")
     assert c.get("/api/engines/gnina/health").json()["version"] == "gnina v9.9"
     assert c.get("/api/engines/nope/health").status_code == 404

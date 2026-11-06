@@ -2,7 +2,9 @@
 
 The browser renders what comes back; it holds none of these thresholds (L2, L11). Every rule reads its numbers from
 engine metadata (the engine's own constants, the measured tables in engine-params.md) and says where they come from.
-Notices are the one error object of 11.1 rule 2, built from the catalogue, so the CLI and exports say the same words.
+Notices are the one error object of 11.1 rule 2, built from the catalogue (`id` is the instance, `code` the stable
+id), so the CLI and exports say the same words. `RULE_META` describes each rule for the schema root's
+`x-ligandry.rules` (API_CONTRACT 4.17): severity, the fields it reads, and the values its sentence uses.
 """
 
 from __future__ import annotations
@@ -10,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-from ..messages import notice
+from ..messages import load, notice
 from .evidence import ENGINE_DOCS, ESTIMATE, NOTES_HOST, UNVERIFIED
 
 # AutoDock-GPU: local-search methods that only refine (engine-params 3.1.1 `lsmet`), and the run-count rule.
@@ -18,7 +20,9 @@ ADG_REFINE_ONLY = ("sd", "fire", "adam")
 ADG_RUNS_LOW_BELOW = 50                      # fewer runs than this with flexible molecules: ADG-RUNS-LOW
 ADG_RUNS_LOW_FREE_BONDS = 10                 # ... where "flexible" means this many free bonds or more
 ADG_NEV_WITHOUT_HEURISTICS = 2_500_000       # the engine's own budget once the automatic one is off
-# GNINA: slow CNN modes with their measured or documented slowdown against `rescore` (engine-params 3.2.3).
+# GNINA: the names gnina 1.3.3 accepts for --cnn_scoring, and the slow modes with their measured or documented
+# slowdown against `rescore` (engine-params 3.2.3). `metrics_rescore` / `metrics_refinement` were never valid (GN-CNN-INVALID).
+GNINA_CNN_MODES = ("none", "rescore", "refinement", "metrorescore", "metrorefine", "all")
 GNINA_SLOW_MODES: Dict[str, Optional[float]] = {"refinement": 64.0, "metrorescore": None, "metrorefine": None,
                                                 "all": 1000.0}
 GNINA_SLOW_EVIDENCE = {"refinement": ESTIMATE, "all": ENGINE_DOCS}
@@ -29,6 +33,7 @@ GNINA_EXHAUSTIVENESS_BY_VOLUME = ((27_000.0, 8), (64_000.0, 16), (216_000.0, 32)
 BOLTZ_AFFINITY_MAX_ATOMS = 128
 BOLTZ_AFFINITY_TRAINED_ATOMS = 56
 BLACKWELL_CC_MAJOR = 10                      # compute capability 10.x and 12.x: DynamicBind's PyTorch 2.0 stack has no kernels
+RIGID_ENGINES = "AutoDock-GPU, Vina-GPU and GNINA"
 
 
 @dataclass
@@ -92,6 +97,11 @@ def adg_runs_low(ctx: Context) -> Optional[Dict[str, Any]]:
     return None
 
 
+def x_rec_rigid(ctx: Context) -> Optional[Dict[str, Any]]:
+    """Always: the docking engines hold the protein still (UX_SPEC 5.11); the engine card states it."""
+    return notice("X-REC-RIGID", "info", evidence=ESTIMATE, persistent=True, engines=RIGID_ENGINES)
+
+
 # ---- GNINA -------------------------------------------------------------------------------------------------------------
 def gn_flex_pair(ctx: Context) -> Optional[Dict[str, Any]]:
     has_dist = ctx.params.get("flexdist") is not None
@@ -110,20 +120,32 @@ def _duration(seconds: float) -> str:
     return f"{seconds / 86400:.1f} days"
 
 
+def gn_cnn_invalid(ctx: Context) -> Optional[Dict[str, Any]]:
+    """A scoring mode GNINA does not know (`metrics_rescore`, `metrics_refinement`): it would stop at once (GN-CNN-INVALID)."""
+    mode = ctx.params.get("cnn_scoring", "rescore")
+    if mode in GNINA_CNN_MODES:
+        return None
+    patch = [{"op": "replace", "path": "/cnn_scoring", "value": "rescore"}]
+    return notice("GN-CNN-INVALID", "blocker", subject=_subject("gnina"), value=mode,
+                  fixes={"use_rescore": {"kind": "apply", "patch": patch}})
+
+
 def gn_cnn_slow(ctx: Context) -> Optional[Dict[str, Any]]:
     mode = ctx.params.get("cnn_scoring", "rescore")
     if mode not in GNINA_SLOW_MODES:
         return None
     factor = GNINA_SLOW_MODES[mode]
     n = ctx.n or 1
+    patch = [{"op": "replace", "path": "/cnn_scoring", "value": "rescore"}]
+    fixes = {"use_rescore": {"kind": "apply", "patch": patch}}
     if factor is None:
         return notice("GN-CNN-SLOW", "heads_up", subject=_subject("gnina"), evidence=ESTIMATE, mode=mode,
                       estimate="its speed could not be measured: one molecule had not finished after 5 minutes",
-                      basis=NOTES_HOST)
+                      basis=NOTES_HOST, fixes=fixes)
     projected = n * GNINA_BASE_SECONDS * factor
     return notice("GN-CNN-SLOW", "heads_up", subject=_subject("gnina"), evidence=GNINA_SLOW_EVIDENCE.get(mode, ESTIMATE),
                   mode=mode, estimate=f"about {factor:g} times slower here: {n:,} molecules would take about {_duration(projected)}",
-                  basis=NOTES_HOST if mode == "refinement" else "upstream documentation")
+                  basis=NOTES_HOST if mode == "refinement" else "upstream documentation", fixes=fixes)
 
 
 def gn_cpu_oversub(ctx: Context) -> Optional[Dict[str, Any]]:
@@ -178,7 +200,7 @@ def vg_box(ctx: Context) -> Optional[Dict[str, Any]]:
     variant = ctx.params.get("variant") or next(iter(VARIANTS))
     limit = BOX_LIMIT_A.get(variant)
     if limit and max(ctx.box_size) >= limit:
-        return notice("VG-BOX", "blocker", subject=_subject("vina-gpu"), evidence=UNVERIFIED, variant=variant, limit=limit,
+        return notice("VG-BOX", "blocker", subject=_subject("vina-gpu"), evidence=UNVERIFIED, variant=variant, limit=f"{limit:g}",
                       edge=f"{max(ctx.box_size):g}")
     return None
 
@@ -206,25 +228,29 @@ def b2_lig_size(ctx: Context) -> Optional[Dict[str, Any]]:
     return None
 
 
+def b2_not_docking(ctx: Context) -> Optional[Dict[str, Any]]:
+    """Always: Boltz-2 predicts the complex from scratch; the box is a hint at most (engine-params 3.4.3)."""
+    return notice("B2-NOT-DOCKING", "info", subject=_subject("boltz2"), evidence=ENGINE_DOCS, persistent=True)
+
+
 def msa_server_decision(ctx: Context) -> Optional[Dict[str, Any]]:
     """The Boltz-2 alignment Decision (UX_SPEC 4.4): no default, three options, the server one disabled offline."""
     if ctx.msa_choice in ("server", "file", "empty"):
         return None
-    from ..messages import load
-
     cat = load()
     options = []
     for option_id, value in (("server", "server"), ("file", None), ("empty", "empty")):
         patch = [{"op": "replace", "path": "/msa", "value": value}] if value else [{"op": "replace", "path": "/msa", "value": "{file}"}]
         option = {"id": option_id, "label": cat.text(f"engines.msa_server.option.{option_id}.label"),
                   "consequence": cat.text(f"engines.msa_server.option.{option_id}.consequence"),
-                  "patch": patch, "recommended": False}
+                  "patch": patch, "recommended": False, "needs_ack": False, "policy_answerable": True}
         if option_id == "server" and not ctx.online:
             option["available"] = False
             option["reason"] = cat.text("engines.msa_server.option.server.offline")
         options.append(option)
     return {"id": "msa_server", "kind": "msa_server", "question": cat.text("engines.msa_server.question"),
-            "required": True, "options": options, "affects": {"ligands": ctx.n, "engines": ["boltz2"]}}
+            "required": True, "options": options, "affects": {"ligands": ctx.n, "engines": ["boltz2"], "ligand_names": None},
+            "step": "engines", "answered_by": None}
 
 
 # ---- DynamicBind -------------------------------------------------------------------------------------------------------
@@ -234,6 +260,11 @@ def db_blackwell(ctx: Context) -> Optional[Dict[str, Any]]:
         return notice("DB-BLACKWELL", "blocker", subject=_subject("dynamicbind"), evidence=UNVERIFIED, persistent=True,
                       cc=", ".join(newer))
     return None
+
+
+def db_blind(ctx: Context) -> Optional[Dict[str, Any]]:
+    """Always: DynamicBind searches the whole protein; the box is not used (engine-params 3.5.3)."""
+    return notice("DB-BLIND", "info", subject=_subject("dynamicbind"), evidence=ENGINE_DOCS, persistent=True)
 
 
 def db_poses_lost(ctx: Context) -> Optional[Dict[str, Any]]:
@@ -249,15 +280,44 @@ def db_score_dir(ctx: Context) -> Optional[Dict[str, Any]]:
 
 
 RULES: Dict[str, Sequence[Rule]] = {
-    "autodock-gpu": (adg_ls_heur, adg_ls_not_docking, adg_runs_low),
-    "gnina": (gn_flex_pair, gn_cnn_slow, gn_cpu_oversub, gn_exh_box, gn_rank),
-    "vina-gpu": (vg_no_opencl, vg_box),
-    "boltz2": (b2_chains, b2_lig_size),
-    "dynamicbind": (db_blackwell, db_poses_lost, db_no_relax, db_score_dir),
+    "autodock-gpu": (adg_ls_heur, adg_ls_not_docking, adg_runs_low, x_rec_rigid),
+    "gnina": (gn_flex_pair, gn_cnn_invalid, gn_cnn_slow, gn_cpu_oversub, gn_exh_box, gn_rank, x_rec_rigid),
+    "vina-gpu": (vg_no_opencl, vg_box, x_rec_rigid),
+    "boltz2": (b2_chains, b2_lig_size, b2_not_docking),
+    "dynamicbind": (db_blackwell, db_blind, db_poses_lost, db_no_relax, db_score_dir),
 }
 ALWAYS: Dict[str, Sequence[str]] = {          # notices that hold regardless of settings (shown on the engine card)
-    "gnina": ("GN-RANK",), "dynamicbind": ("DB-POSES-LOST", "DB-NO-RELAX", "DB-SCORE-DIR"),
+    "autodock-gpu": ("X-REC-RIGID",), "gnina": ("GN-RANK", "X-REC-RIGID"), "vina-gpu": ("X-REC-RIGID",),
+    "boltz2": ("B2-NOT-DOCKING",), "dynamicbind": ("DB-BLIND", "DB-POSES-LOST", "DB-NO-RELAX", "DB-SCORE-DIR"),
 }
+# What each rule is, for the schema root (`x-ligandry.rules`): severity, the fields it reads, the sentence's values.
+RULE_META: Dict[str, Dict[str, Any]] = {
+    "ADG-LS-HEUR": {"engine": "autodock-gpu", "severity": "blocker", "fields": ["lsmet", "heuristics", "nev"],
+                    "values": {"lsmet": "sd or fire", "nev": f"{ADG_NEV_WITHOUT_HEURISTICS:,}"}},
+    "ADG-LS-NOT-DOCKING": {"engine": "autodock-gpu", "severity": "heads_up", "fields": ["lsmet"], "values": {"lsmet": "sd or fire"}},
+    "ADG-RUNS-LOW": {"engine": "autodock-gpu", "severity": "heads_up", "fields": ["nrun"],
+                     "values": {"runs": ADG_RUNS_LOW_BELOW, "free_bonds": ADG_RUNS_LOW_FREE_BONDS}},
+    "ADG-BUDGET-CAP": {"engine": "autodock-gpu", "severity": "heads_up", "fields": ["heurmax", "nrun"], "values": {}},
+    "GN-FLEX-PAIR": {"engine": "gnina", "severity": "blocker", "fields": ["flexdist", "flexdist_ligand"], "values": {}},
+    "GN-CNN-INVALID": {"engine": "gnina", "severity": "blocker", "fields": ["cnn_scoring"], "values": {}},
+    "GN-CNN-SLOW": {"engine": "gnina", "severity": "heads_up", "fields": ["cnn_scoring"],
+                    "values": {"mode": "refinement, metrorescore, metrorefine or all"}},
+    "GN-CPU-OVERSUB": {"engine": "gnina", "severity": "heads_up", "fields": ["cpu"], "values": {}},
+    "GN-EXH-BOX": {"engine": "gnina", "severity": "heads_up", "fields": ["exhaustiveness"], "values": {}},
+    "GN-RANK": {"engine": "gnina", "severity": "info", "fields": [], "values": {}},
+    "VG-NO-OPENCL": {"engine": "vina-gpu", "severity": "blocker", "fields": [], "values": {"wsl": ""}},
+    "VG-BOX": {"engine": "vina-gpu", "severity": "blocker", "fields": ["variant"], "values": {}},
+    "B2-CHAINS": {"engine": "boltz2", "severity": "heads_up", "fields": ["protein_chain"], "values": {}},
+    "B2-LIG-SIZE": {"engine": "boltz2", "severity": "blocker", "fields": ["predict_affinity"],
+                    "values": {"limit": BOLTZ_AFFINITY_MAX_ATOMS, "trained": BOLTZ_AFFINITY_TRAINED_ATOMS}},
+    "DB-BLACKWELL": {"engine": "dynamicbind", "severity": "blocker", "fields": [], "values": {}},
+    "DB-POSES-LOST": {"engine": "dynamicbind", "severity": "info", "fields": [], "values": {}},
+    "DB-NO-RELAX": {"engine": "dynamicbind", "severity": "info", "fields": ["no_relax", "num_workers"], "values": {}},
+    "DB-SCORE-DIR": {"engine": "dynamicbind", "severity": "info", "fields": [], "values": {}},
+}
+CARD_NOTICE_CODES = ("ADG-LS-HEUR", "ADG-LS-NOT-DOCKING", "GN-FLEX-PAIR", "GN-CNN-SLOW", "GN-CNN-INVALID", "GN-CPU-OVERSUB",
+                     "ADG-RUNS-LOW", "GN-EXH-BOX", "VG-NO-OPENCL", "VG-BOX", "B2-CHAINS", "B2-LIG-SIZE", "DB-BLACKWELL",
+                     "DB-POSES-LOST", "DB-NO-RELAX", "DB-SCORE-DIR", "GN-RANK")
 
 
 def check(engine_id: str, ctx: Context) -> List[Dict[str, Any]]:
@@ -277,3 +337,28 @@ def decisions(engine_id: str, ctx: Context) -> List[Dict[str, Any]]:
 
 def blockers(engine_id: str, ctx: Context) -> List[Dict[str, Any]]:
     return [n for n in check(engine_id, ctx) if n["severity"] == "blocker"]
+
+
+def rule_docs(engine_id: str) -> List[Dict[str, Any]]:
+    """The engine's rules as the schema root lists them: `{id, severity, fields, text, fix}` (API_CONTRACT 4.17)."""
+    cat = load()
+    out = []
+    for code, meta in RULE_META.items():
+        if meta["engine"] != engine_id:
+            continue
+        found = cat.find(code)
+        fields = found[1] if found else {}
+        text = str(fields.get("title", code)).format_map(_Fill(meta["values"]))
+        fixes = fields.get("fixes") or []
+        fix = None
+        if fixes:
+            first = dict(fixes[0])
+            first["label"] = str(first.get("label", "")).format_map(_Fill(meta["values"]))
+            fix = first
+        out.append({"id": code, "severity": meta["severity"], "fields": list(meta["fields"]), "text": text, "fix": fix})
+    return out
+
+
+class _Fill(dict):
+    def __missing__(self, key: str) -> str:
+        return "{" + key + "}"

@@ -45,11 +45,12 @@ class Preset:
     id: str
     engine: str
     values: Dict[str, Any]
-    seconds_per_molecule: Optional[float]           # None: no estimate exists (never a plausible number)
+    seconds_per_molecule: Optional[Tuple[float, float]]   # (low, high) s per molecule; None: no estimate exists (never a plausible number)
     evidence: str
     basis: str
     buckets: Tuple[Bucket, ...] = ()
     notes: Tuple[str, ...] = field(default_factory=tuple)       # catalogue ids of sentences shown with the preset
+    accuracy_note: Optional[str] = None                         # catalogue id of the accuracy sentence (API_CONTRACT 4.16)
 
     @property
     def name(self) -> str:
@@ -70,59 +71,61 @@ def _adg_buckets(values: Sequence[Dict[str, Any]]) -> Tuple[Bucket, ...]:
 _FAST_ADG = {"nrun": 10, "nev": 1_000_000, "lsit": 100}
 PRESETS: Dict[str, Tuple[Preset, ...]] = {
     "autodock-gpu": (
-        Preset("fast_triage", "autodock-gpu", dict(_FAST_ADG), 0.33, ESTIMATE,
-               f"0.33 s per molecule; mean +0.20 kcal/mol against Max accuracy, 19% of molecules more than 0.5 kcal/mol worse ({NOTES_HOST})",
+        Preset("fast_triage", "autodock-gpu", dict(_FAST_ADG), (0.33, 0.36), ESTIMATE,
+               f"0.33 to 0.36 s per molecule over three seeds, 31 drug-like molecules on the TR protein ({NOTES_HOST})",
                _adg_buckets([_FAST_ADG, _FAST_ADG, _FAST_ADG, _FAST_ADG]),
-               ("engines.adg.preset.fast_triage.note",)),
-        Preset("balanced", "autodock-gpu", {"nrun": 50}, 1.38, ESTIMATE,
-               f"1.38 s per molecule; seed-to-seed spread 0.11 kcal/mol mean ({NOTES_HOST})",
+               ("engines.adg.preset.fast_triage.note",), "engines.adg.preset.fast_triage.accuracy"),
+        Preset("balanced", "autodock-gpu", {"nrun": 50}, (1.38, 1.50), ESTIMATE,
+               f"1.38 to 1.50 s per molecule over three seeds, 31 drug-like molecules on the TR protein ({NOTES_HOST})",
                _adg_buckets([{"nrun": 20}, {"nrun": 50}, {"nrun": 100, "heurmax": 50_000_000},
                              {"nrun": 100, "heurmax": 50_000_000}]),
-               ("engines.adg.preset.balanced.note",)),
-        Preset("max_accuracy", "autodock-gpu", {"nrun": 200, "heurmax": 50_000_000, "stopstd": 0.05}, 2.17, ESTIMATE,
-               f"2.17 s per molecule; the reference the other presets are compared with ({NOTES_HOST})",
+               ("engines.adg.preset.balanced.note",), "engines.adg.preset.balanced.accuracy"),
+        Preset("max_accuracy", "autodock-gpu", {"nrun": 200, "heurmax": 50_000_000, "stopstd": 0.05}, (2.17, 2.17), ESTIMATE,
+               f"2.17 s per molecule, one seed, 31 drug-like molecules on the TR protein ({NOTES_HOST})",
                _adg_buckets([{"nrun": 100, "stopstd": 0.05}, {"nrun": 200, "heurmax": 50_000_000},
                              {"nrun": 300, "heurmax": 50_000_000}, {"nrun": 300, "heurmax": 50_000_000}]),
-               ("engines.adg.preset.max_accuracy.note",)),
+               ("engines.adg.preset.max_accuracy.note",), "engines.adg.preset.max_accuracy.accuracy"),
     ),
     "gnina": (
-        Preset("fast_triage", "gnina", {"exhaustiveness": 4, "num_modes": 3, "cnn_scoring": "rescore"}, 5.2, ESTIMATE,
-               f"about 5.2 s per molecule on the TR protein ({NOTES_HOST})"),
-        Preset("balanced", "gnina", {"exhaustiveness": 8, "num_modes": 9, "cnn_scoring": "rescore"}, 9.8, ESTIMATE,
-               f"about 9.8 s per molecule on the TR protein, range 6.7 to 14.8 ({NOTES_HOST})"),
-        Preset("max_accuracy", "gnina", {"exhaustiveness": 64, "num_modes": 9, "cnn_scoring": "rescore"}, 12.2, ESTIMATE,
+        Preset("fast_triage", "gnina", {"exhaustiveness": 4, "num_modes": 3, "cnn_scoring": "rescore"}, (5.2, 5.2), ESTIMATE,
+               f"about 5.2 s per molecule on the TR protein, one process per molecule ({NOTES_HOST})",
+               accuracy_note="engines.gn.preset.fast_triage.accuracy"),
+        Preset("balanced", "gnina", {"exhaustiveness": 8, "num_modes": 9, "cnn_scoring": "rescore"}, (6.7, 14.8), ESTIMATE,
+               f"9.8 s per molecule on average (6.7 to 14.8) on the TR protein ({NOTES_HOST})",
+               accuracy_note="engines.gn.preset.balanced.accuracy"),
+        Preset("max_accuracy", "gnina", {"exhaustiveness": 64, "num_modes": 9, "cnn_scoring": "rescore"}, (12.2, 12.2), ESTIMATE,
                f"about 12.2 s per molecule on the TR protein; CNN refinement modes are not in presets ({NOTES_HOST})",
-               notes=("engines.gn.preset.max_accuracy.note",)),
+               notes=("engines.gn.preset.max_accuracy.note",), accuracy_note="engines.gn.preset.max_accuracy.accuracy"),
     ),
     "vina-gpu": (
         Preset("fast_triage", "vina-gpu", {"thread": 4000, "num_modes": 3}, None, UNVERIFIED,
-               "never run on a Ligandry host; values from the upstream README (engine-params.md 3.3.2)"),
+               "never run on a Ligandry computer; values from the upstream README (engine-params.md 3.3.2)"),
         Preset("balanced", "vina-gpu", {"thread": 8000, "num_modes": 9}, None, UNVERIFIED,
-               "upstream's recommended configuration; never run on a Ligandry host"),
+               "upstream's recommended configuration; never run on a Ligandry computer"),
         Preset("max_accuracy", "vina-gpu", {"thread": 10000, "num_modes": 9}, None, UNVERIFIED,
-               "upstream advises under 10000 lanes; never run on a Ligandry host"),
+               "upstream advises under 10000 lanes; never run on a Ligandry computer"),
     ),
     "boltz2": (
         Preset("fast_triage", "boltz2", {"recycling_steps": 1, "sampling_steps": 100, "diffusion_samples": 1,
                                          "diffusion_samples_affinity": 1, "sampling_steps_affinity": 100,
                                          "use_potentials": False}, None, UNVERIFIED,
-               "never run on a Ligandry host; expect extra noise in the binder probability (engine-params.md 3.4.2)"),
+               "never run on a Ligandry computer; expect extra noise in the binder probability (engine-params.md 3.4.2)"),
         Preset("balanced", "boltz2", {"recycling_steps": 3, "sampling_steps": 200, "diffusion_samples": 1,
                                       "diffusion_samples_affinity": 5, "sampling_steps_affinity": 200,
                                       "use_potentials": False}, None, UNVERIFIED,
-               "the authors' reference configuration; never run on a Ligandry host"),
+               "the authors' reference configuration; never run on a Ligandry computer"),
         Preset("max_accuracy", "boltz2", {"recycling_steps": 5, "sampling_steps": 200, "diffusion_samples": 5,
                                           "diffusion_samples_affinity": 5, "sampling_steps_affinity": 200,
                                           "use_potentials": True}, None, UNVERIFIED,
-               "for a final shortlist, not for libraries; never run on a Ligandry host"),
+               "for a final shortlist, not for libraries; never run on a Ligandry computer"),
     ),
     "dynamicbind": (
         Preset("fast_triage", "dynamicbind", {"samples_per_complex": 5, "savings_per_complex": 1, "inference_steps": 20},
-               None, UNVERIFIED, "never run on a Ligandry host (engine-params.md 3.5.2)"),
+               None, UNVERIFIED, "never run on a Ligandry computer (engine-params.md 3.5.2)"),
         Preset("balanced", "dynamicbind", {"samples_per_complex": 10, "savings_per_complex": 3, "inference_steps": 20},
-               None, UNVERIFIED, "the DBSA configuration with the script's default sample count; never run on a Ligandry host"),
+               None, UNVERIFIED, "the DBSA configuration with the script's default sample count; never run on a Ligandry computer"),
         Preset("max_accuracy", "dynamicbind", {"samples_per_complex": 40, "savings_per_complex": 10, "inference_steps": 20},
-               None, UNVERIFIED, "for a shortlist; never run on a Ligandry host"),
+               None, UNVERIFIED, "for a shortlist; never run on a Ligandry computer"),
     ),
 }
 
@@ -179,16 +182,27 @@ def values_by_property(engine_id: str) -> Dict[str, Dict[str, Any]]:
 
 
 def describe_presets(engine_id: str) -> List[Dict[str, Any]]:
-    """The presets as the engine card shows them: values, buckets, time per molecule with evidence."""
+    """The presets as `PresetDoc` (API_CONTRACT 4.16): values, free-bond buckets, time per molecule with evidence,
+    and the accuracy sentence; also the schema root's `x-ligandry.presets`."""
+    from ..messages import load
+
+    cat = load()
     out = []
     for p in presets_for(engine_id):
-        out.append({"id": p.id, "name": p.name, "values": dict(p.values),
-                    "seconds_per_molecule": {"value": p.seconds_per_molecule, "evidence": p.evidence, "basis": p.basis},
-                    "buckets": [{"min_free_bonds": b.min_free_bonds, "max_free_bonds": b.max_free_bonds,
-                                 "label": b.label(), "values": dict(b.values), "warnings": list(b.warnings),
-                                 "evidence": b.evidence} for b in p.buckets],
-                    "notes": list(p.notes), "recommended": p.id == DEFAULT_PRESET})
+        low_high = p.seconds_per_molecule
+        out.append({
+            "id": p.id, "title": p.name, "values": dict(p.values),
+            "by_free_bonds": [{"max_free_bonds": b.max_free_bonds, "values": dict(b.values),
+                               "warn": b.warnings[0] if b.warnings else None, "evidence": b.evidence} for b in p.buckets] or None,
+            "per_ligand_s": {"low": low_high[0], "high": low_high[1]} if low_high else None,
+            "evidence": p.evidence, "basis": p.basis,
+            "accuracy_note": cat.text(p.accuracy_note) if p.accuracy_note else None})
     return out
+
+
+def bucket_labels(engine_id: str, preset_id: str) -> List[str]:
+    """The human label of each free-bond bucket (`up to 8 free bonds`, ...), for the Plan's grouping line."""
+    return [b.label() for b in preset(engine_id, preset_id).buckets]
 
 
 # ---- consensus recipes (GET /api/consensus/presets) ------------------------------------------------------------------

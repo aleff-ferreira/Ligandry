@@ -1,0 +1,177 @@
+{
+ "id": "HF12",
+ "prefix": {},
+ "probes": {
+  "cudart": {
+   "devices": [
+    {
+     "compute_cap": "8.6",
+     "free_mb": 9200,
+     "index": 0,
+     "total_mb": 10240
+    }
+   ],
+   "driver_cuda": "12.4",
+   "runtime_cuda": "12.9"
+  },
+  "localhost_proxied": false,
+  "network": {
+   "archives.boost.io": {
+    "ms": 400,
+    "ok": true
+   },
+   "conda.anaconda.org": {
+    "ms": 210,
+    "ok": true
+   },
+   "files.pythonhosted.org": {
+    "ms": 95,
+    "ok": true
+   },
+   "github.com": {
+    "ms": 120,
+    "ok": true
+   },
+   "huggingface.co": {
+    "ms": 300,
+    "ok": true
+   },
+   "pypi.org": {
+    "ms": 90,
+    "ok": true
+   },
+   "release-assets.githubusercontent.com": {
+    "ms": 140,
+    "ok": true
+   },
+   "zenodo.org": {
+    "ms": 900,
+    "ok": true
+   }
+  },
+  "network_default": {
+   "ms": 150,
+   "ok": true
+  },
+  "rate_limit": {
+   "limit": 60,
+   "remaining": 55,
+   "reset": 1800000000,
+   "reset_in_s": 1800
+  },
+  "speed_bytes_per_s": 8400000.0,
+  "sudo": "password",
+  "writable": true
+ },
+ "states": [
+  "S16",
+  "S45"
+ ],
+ "system": {
+  "arch": "x86_64",
+  "cgroup_cpu_limit": null,
+  "cgroup_memory_limit_mb": null,
+  "container": false,
+  "cpu_affinity": 16,
+  "cpu_count": 16,
+  "distro": "ubuntu",
+  "distro_like": "debian",
+  "distro_version": "24.04",
+  "glibc": "2.39",
+  "gpus": [
+   {
+    "compute_cap": "8.6",
+    "driver": "550.54.14",
+    "index": 0,
+    "memory_free_mb": 9216,
+    "memory_mb": 10240,
+    "name": "NVIDIA GeForce RTX 3080"
+   }
+  ],
+  "jetson": false,
+  "kernel": "6.8.0-45-generic",
+  "leaky_env": [],
+  "libs": {
+   "libOpenCL.so.1": null,
+   "libX11.so.6": "/lib/x86_64-linux-gnu/libX11.so.6",
+   "libXext.so.6": "/lib/x86_64-linux-gnu/libXext.so.6",
+   "libXrender.so.1": "/lib/x86_64-linux-gnu/libXrender.so.1",
+   "libcuda.so.1": "/lib/x86_64-linux-gnu/libcuda.so.1",
+   "libgomp.so.1": "/lib/x86_64-linux-gnu/libgomp.so.1"
+  },
+  "mounts": {
+   "prefix": {
+    "exists": true,
+    "free_mb": 1000,
+    "fstype": "ext4",
+    "network_or_windows": false,
+    "noexec": false,
+    "options": "rw,relatime",
+    "path": "~/.ligandry",
+    "target": "/",
+    "total_mb": 20000
+   },
+   "tmp": {
+    "exists": true,
+    "free_mb": 1000,
+    "fstype": "ext4",
+    "network_or_windows": false,
+    "noexec": true,
+    "options": "rw,relatime,noexec",
+    "path": "/tmp",
+    "target": "/",
+    "total_mb": 20000
+   }
+  },
+  "nvidia_smi": {
+   "cuda_version": "12.4",
+   "driver": "550.54.14",
+   "ok": true,
+   "present": true,
+   "returncode": 0,
+   "stderr": ""
+  },
+  "opencl": {
+   "icds": [],
+   "loader": null,
+   "platforms": []
+  },
+  "os": "linux",
+  "proxy": {},
+  "python": "3.12.3",
+  "ram_available_mb": 28000,
+  "ram_mb": 32768,
+  "root_user": false,
+  "sources": {},
+  "tools": {
+   "apptainer": null,
+   "clinfo": null,
+   "conda": null,
+   "curl": "/usr/bin/curl",
+   "docker": null,
+   "g++": "/usr/bin/g++",
+   "gcc": "/usr/bin/gcc",
+   "git": "/usr/bin/git",
+   "make": "/usr/bin/make",
+   "mamba": null,
+   "micromamba": null,
+   "node": null,
+   "npm": null,
+   "nvcc": null,
+   "nvidia-smi": "/usr/bin/nvidia-smi",
+   "podman": null,
+   "python3": "/usr/bin/python3",
+   "rsync": "/usr/bin/rsync",
+   "sbatch": null,
+   "singularity": null,
+   "ssh": "/usr/bin/ssh",
+   "sudo": "/usr/bin/sudo",
+   "uv": null,
+   "wget": "/usr/bin/wget"
+  },
+  "wsl": false,
+  "wsl_kind": "none"
+ },
+ "time_scale": 0.01,
+ "title": "Small disk (1 GB free) and noexec /tmp"
+}

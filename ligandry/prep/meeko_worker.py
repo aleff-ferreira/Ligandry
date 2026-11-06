@@ -15,9 +15,11 @@ A job whose formats are only "smiles" skips 3D embedding and Meeko and just repo
 
 Records:
     {"name", "ok": true, "pdbqt": path | null, "sdf": path | null, "flex_json": path | null, "smiles": canonical,
-     "torsions": int (BRANCH lines in the written file), "torsdof": int, "audit": {...FlexAudit...}, "warnings": [],
-     "seconds": float, "reused": bool}
+     "torsions": int (BRANCH lines in the written file), "torsdof": int, "audit": {...FlexAudit, API_CONTRACT 2.7...},
+     "warnings": [], "seconds": float (monotonic), "reused": bool}
     {"name", "ok": false, "error": str, "code": str, "seconds": float}
+Error codes: PREP_FAILED (anything the chemistry refused, in the worker's words), INVALID_SMARTS (a freeze pattern RDKit
+cannot parse), UNEXPLAINED_FREEZE (I3), AUDIT_MISMATCH (I2/I14).
 
 SMILES, peptide sequences (L-amino acids, neutral termini) and 2D structures are embedded in 3D with ETKDG and minimised
 with MMFF94; 3D structures keep their coordinates. Meeko then assigns AutoDock atom types and Gasteiger charges and builds
@@ -45,7 +47,7 @@ RIGID_SMARTS = "[*]~[*]"               # rigid body (your choice): every bond fr
 RULE_SMARTS = {                        # named rules of the whole set (flexibility.md 4.6, validated); key = audit class
     "polar_h": "[!#1]-!@[#7,#8,#16;!H0;!$(*(-[!#1])~[!#1])]",
     "symmetric_top": "[C;$(C(F)(F)F),$(C(Cl)(Cl)Cl),$(C(Br)(Br)Br),$(C([CH3])([CH3])[CH3])]-!@[!#1]",
-    "ester": "[OX2]-[CX3]=O",
+    "ester": "[OX2;!$([OH])]-[CX3]=O",
 }
 RULE_SETTING = {"polar_h": "polar_h_rotors", "symmetric_top": "symmetric_tops", "ester": "esters"}
 DEFAULT_FLEXIBILITY = {
@@ -207,6 +209,10 @@ class Unexplained(RuntimeError):
     """An RDKit-strict rotor is not written and nothing explains it (I3): Meeko changed behaviour."""
 
 
+class InvalidSmarts(ValueError):
+    """A freeze pattern RDKit cannot parse; refused before Meeko sees it, with the pattern named (flexibility.md 7.1)."""
+
+
 # ---- chemistry (RDKit + Meeko, imported lazily so the helpers above load anywhere) ---------------------------------
 def _rdkit():
     from rdkit import Chem
@@ -295,10 +301,60 @@ def build(item, seed, optimize):
     return embed(mol, seed, optimize)
 
 
-def source_kind(item):
+def source_kind(item, three_d=None):
+    """`smiles`, `sequence`, `structure_3d` or `structure_2d` (API_CONTRACT 2.7); `three_d` says what the file held."""
     if item.get("path"):
-        return Path(item["path"]).suffix.lower().lstrip(".") or "file"
+        if three_d is None:
+            try:
+                three_d = is_3d(read_structure(item["path"]))
+            except ValueError:
+                three_d = False
+        return "structure_3d" if three_d else "structure_2d"
     return "smiles" if item.get("smiles") else "sequence"
+
+
+def source_file(item):
+    return Path(item["path"]).name if item.get("path") else None
+
+
+# peptide backbone: N-CA (phi) and CA-C (psi) of a residue whose carbonyl continues into the next residue or ends as
+# the free acid; the amide N is a real amine or amide nitrogen (ring N allowed for proline), never an aromatic one
+BACKBONE_SMARTS = "[NX3;!a;H1,H2,H3,$([NX3;R])]-[CX4;H1,H2]-[CX3](=[OX1])-[NX3,OX2H1,OX1-]"
+
+
+def _side_sizes(mol, bond, heavy_index):
+    """Heavy atoms on each side of an acyclic bond (None for a ring bond): what a rotation moves (flexibility.md 4.6)."""
+    a, b = bond
+    rd_bond = mol.GetBondBetweenAtoms(a, b)
+    if rd_bond is None or rd_bond.IsInRing():
+        return None
+    seen, stack = {a}, [a]
+    while stack:
+        atom = stack.pop()
+        for nb in mol.GetAtomWithIdx(atom).GetNeighbors():
+            j = nb.GetIdx()
+            if j == b and atom == a:
+                continue
+            if j not in seen:
+                seen.add(j)
+                stack.append(j)
+    side_a = sum(1 for i in seen if i in heavy_index)
+    return min(side_a, len(heavy_index) - side_a)
+
+
+def _backbone_bonds(mol):
+    """Bonds of a peptide backbone (phi, psi and the omega amide) as sorted index pairs; empty for non-peptides."""
+    out = set()
+    for n, ca, c, _o, x in mol.GetSubstructMatches(_rdkit().MolFromSmarts(BACKBONE_SMARTS), uniquify=True):
+        out.add(tuple(sorted((n, ca))))
+        out.add(tuple(sorted((ca, c))))
+        if mol.GetAtomWithIdx(x).GetAtomicNum() == 7:
+            out.add(tuple(sorted((c, x))))
+    return out
+
+
+def _order_label(order):
+    return "aromatic" if order == 1.5 else int(order) if order in (1.0, 2.0, 3.0) else order
 
 
 class Prepared:
@@ -310,6 +366,9 @@ class Prepared:
         from meeko import MoleculePreparation, PDBQTWriterLegacy
         self.mol, self.flex = mol, flex
         kwargs, self.rules = meeko_options(flex)
+        for _cls, smarts in self.rules:
+            if _rdkit().MolFromSmarts(smarts) is None:
+                raise InvalidSmarts(f"invalid SMARTS: {smarts}")
         self.pairs = [tuple(sorted(f["atoms"])) for f in flex["freeze"] if "atoms" in f]
         n = mol.GetNumAtoms()
         self.pairs_present = {p for p in self.pairs if p[0] < n and p[1] < n and mol.GetBondBetweenAtoms(*p) is not None}
@@ -452,15 +511,15 @@ def classify(prepared, baseline=None):
         if bond in rings_by_bond:
             return {"reason": "ring_opened", "overridable": "macrocycles=rigid"}
         if bond in released:
-            return {"reason": "released_amide"}
-        if bond in amides:
-            return {"reason": "amide", "sub": "amides=flexible", "overridable": "amides=frozen"}
+            return {"reason": "released_amide", "sub": "x_pro"}
+        if bond in amides:                                            # released by `amides: flexible`
+            return {"reason": "released_amide", "sub": "amides_flexible", "overridable": "amides=frozen"}
         for cls in RULE_SMARTS:
             if bond in rule_bonds[cls]:
                 return {"reason": cls, "overridable": f"{RULE_SETTING[cls]}=frozen"}
         if bond in triple_axis:
-            return {"reason": "rotatable", "sub": "triple_bond_axis", "overridable": "freeze"}
-        return {"reason": "rotatable", "sub": "skeleton" if bond in strict_bonds else "extra", "overridable": "freeze"}
+            return {"reason": "skeleton", "sub": "triple_bond_axis", "overridable": "freeze"}
+        return {"reason": "skeleton", "sub": "skeleton" if bond in strict_bonds else "extra", "overridable": "freeze"}
 
     def frozen_reason(bond, order):
         if order != 1.0 and bond not in triple_axis:
@@ -491,6 +550,8 @@ def classify(prepared, baseline=None):
             return {"reason": "macro_rigid", "sub": cause, "overridable": _MACRO_REMEDY[cause]}
         return {"reason": "terminal", "trivial": True}                 # rotation moves no atom (single-atom group)
 
+    heavy_index = {a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() > 1}
+    backbone = _backbone_bonds(mol)
     bonds, by_class, by_reason, merged_h = [], {}, {}, 0
     for rd_bond in mol.GetBonds():
         bond = tuple(sorted((rd_bond.GetBeginAtomIdx(), rd_bond.GetEndAtomIdx())))
@@ -498,24 +559,32 @@ def classify(prepared, baseline=None):
             merged_h += 1                                             # not a degree of freedom: counted once, not listed
             continue
         order = rd_bond.GetBondTypeAsDouble()
-        row = {"a": bond[0], "b": bond[1], "atoms": _label(mol, bond), "order": order, "aromatic": rd_bond.GetIsAromatic(),
-               "ring": ring_size(bond), "strict": bond in strict_bonds}
+        size = ring_size(bond)
+        row = {"a": bond[0], "b": bond[1], "atoms": _label(mol, bond), "order": _order_label(order),
+               "aromatic": rd_bond.GetIsAromatic(), "ring": size, "ring_size": size or None, "strict": bond in strict_bonds,
+               "sub": None, "overridable": None, "trivial": False, "backbone": bond in backbone,
+               "moves_heavy_atoms": _side_sizes(mol, bond, heavy_index)}
         if bond in prepared.cut:
             row.update(state="cut", reason="cut", overridable="macrocycles=rigid")
         elif bond in free:
             row.update(state="free", **free_reason(bond))
-            cls = row["reason"] if row["reason"] != "rotatable" else row["sub"]
+            cls = row["reason"] if row["reason"] != "skeleton" else ("skeleton" if row["sub"] == "skeleton" else "other_extra")
             by_class[cls] = by_class.get(cls, 0) + 1
         else:
             row.update(state="frozen", **frozen_reason(bond, order))
             by_reason[row["reason"]] = by_reason.get(row["reason"], 0) + 1
+        if row["reason"] == "polar_h":
+            row["backbone"] = False                                   # an N-terminal NH3 rotor is not a phi or psi angle
         bonds.append(row)
 
     unexplained = [b["atoms"] for b in bonds if b["strict"] and b["state"] == "frozen" and b["reason"] == "terminal"]
     written = prepared.written
     counts = {
         "free": sum(by_class.values()), "rdkit_strict": strict, "rdkit_nonstrict": nonstrict,
-        "torsdof": written["torsdof"], "polar_h": by_class.get("polar_h", 0), "ring_torsions": by_class.get("ring_opened", 0),
+        "torsdof": written["torsdof"], "skeleton": by_class.get("skeleton", 0), "polar_h": by_class.get("polar_h", 0),
+        "symmetric_top": by_class.get("symmetric_top", 0), "ester": by_class.get("ester", 0),
+        "released_amide": by_class.get("released_amide", 0), "ring_torsions": by_class.get("ring_opened", 0),
+        "other_extra": by_class.get("other_extra", 0),
         "frozen": sum(by_reason.values()), "cut": sum(1 for b in bonds if b["state"] == "cut"), "merged_h": merged_h,
         "atoms": written["atoms"], "pseudo_atoms": written["pseudo_atoms"], "atom_types": len(written["types"]),
         "heavy_atoms": heavy_atoms, "bonds": mol.GetNumBonds(), "by_class": by_class, "frozen_by_reason": by_reason,
@@ -528,29 +597,37 @@ def classify(prepared, baseline=None):
 def requested_freezes(prepared, baseline_free):
     """What the user asked to freeze against what it changed (FREEZE_NOOP needs the comparison; Meeko is silent)."""
     applied, ignored = [], []
+
+    def skip(rule, why, **more):
+        ignored.append({**rule, "why": why, "reason": "no_match" if why in ("no_match", "no_such_bond") else "already_frozen",
+                        "rule": rule, **more})
+
     for pair in prepared.pairs:
+        rule = {"kind": "pair", "atoms": list(pair)}
         if pair not in prepared.pairs_present:
-            ignored.append({"atoms": list(pair), "why": "no_such_bond"})
+            skip(rule, "no_such_bond")
         elif pair in baseline_free:
-            applied.append({"atoms": list(pair)})
+            applied.append(rule)
         else:
-            ignored.append({"atoms": list(pair), "why": "already_frozen"})
+            skip(rule, "already_frozen")
     for entry in prepared.flex["freeze"]:
         if "smarts" not in entry:
             continue
+        rule = {"kind": "smarts", "smarts": entry["smarts"]}
         matched = _pairs(prepared.mol, entry["smarts"])
         hit = sorted(b for b in matched if b in baseline_free)
         if not matched:
-            ignored.append({"smarts": entry["smarts"], "why": "no_match"})
+            skip(rule, "no_match")
         elif not hit:
-            ignored.append({"smarts": entry["smarts"], "why": "already_frozen", "matched": len(matched)})
+            skip(rule, "already_frozen", matched=len(matched))
         else:
-            applied.append({"smarts": entry["smarts"], "bonds": [list(b) for b in hit]})
+            applied.append({**rule, "bonds": [list(b) for b in hit]})
     return {"freeze_applied": applied, "freeze_ignored": ignored}
 
 
-def depiction(prepared):
-    """2D coordinates of the kept atoms (heavy atoms and polar hydrogens) for the bond drawing (UX_SPEC 5.6)."""
+def depiction(prepared, bonds=None):
+    """2D coordinates of the kept atoms (heavy atoms and polar hydrogens) and one entry per drawn bond with its audit
+    state, for the bond drawing (UX_SPEC 5.6, API_CONTRACT 2.7 `Drawing`)."""
     Chem = _rdkit()
     from rdkit.Chem import rdDepictor
     mol, setup = prepared.mol, prepared.setup
@@ -569,10 +646,17 @@ def depiction(prepared):
         pos = conf.GetAtomPosition(atom.GetIdx())
         atoms.append({"i": atom.GetIntProp("_prep_index"), "el": atom.GetSymbol(), "x": round(pos.x, 3), "y": round(-pos.y, 3),
                       "charge": atom.GetFormalCharge(), "h": atom.GetTotalNumHs(includeNeighbors=True)})
+    by_pair = {(row["a"], row["b"]): row for row in (bonds or [])}
+    drawn = []
+    for rd_bond in flat.GetBonds():
+        a, b = rd_bond.GetBeginAtom().GetIntProp("_prep_index"), rd_bond.GetEndAtom().GetIntProp("_prep_index")
+        row = by_pair.get(tuple(sorted((a, b))))
+        drawn.append({"a": min(a, b), "b": max(a, b), "order": _order_label(rd_bond.GetBondTypeAsDouble()),
+                      "state": row["state"] if row else "plain", "reason": row["reason"] if row else None})
     xs, ys = [a["x"] for a in atoms], [a["y"] for a in atoms]
     pad = 1.0
-    return {"atoms": atoms, "viewBox": f"{min(xs) - pad:.3f} {min(ys) - pad:.3f} {max(xs) - min(xs) + 2 * pad:.3f} "
-                                       f"{max(ys) - min(ys) + 2 * pad:.3f}"}
+    return {"atoms": atoms, "bonds": drawn,
+            "viewBox": f"{min(xs) - pad:.3f} {min(ys) - pad:.3f} {max(xs) - min(xs) + 2 * pad:.3f} {max(ys) - min(ys) + 2 * pad:.3f}"}
 
 
 def flags_for(flex, counts, bonds, requested):
@@ -583,7 +667,7 @@ def flags_for(flex, counts, bonds, requested):
         flags.append("MACRO_KEPT_RIGID")
     if counts["torsdof"] != counts["free"]:
         flags.append("TORSDOF_MISMATCH")                              # I9: the engine reads BRANCH, not TORSDOF
-    if flex["amides"] == "flexible" and any(b["state"] == "free" and b["reason"] == "amide" for b in bonds):
+    if flex["amides"] == "flexible" and any(b["state"] == "free" and b.get("sub") == "amides_flexible" for b in bonds):
         flags.append("AMIDES_FLEXIBLE")
     if requested["freeze_ignored"]:
         flags.append("FREEZE_NOOP")
@@ -622,9 +706,22 @@ def audit_molecule(mol, flex, versions_):
                           + ", ".join(counts["unexplained_bonds"]) + "); not prepared")
     core = {"counts": counts, "bonds": bonds, "requested": requested, "flags": flags,
             "penalty_kcal": {"per_free_bond": AD4_TORSIONAL_KCAL_PER_BOND,
-                             "total": round(AD4_TORSIONAL_KCAL_PER_BOND * counts["free"], 2)},
-            "drawing": depiction(prepared), "written": prepared.written}
+                             "total": round(AD4_TORSIONAL_KCAL_PER_BOND * counts["free"], 2), "engine": "autodock-gpu"},
+            "drawing": depiction(prepared, bonds), "written": prepared.written,
+            "file": {"format": "pdbqt", "sha256": sha256_text(prepared.pdbqt), "head": pdbqt_head(prepared.pdbqt)}}
     return prepared, core
+
+
+def pdbqt_head(text, branches=3):
+    """The torsion-tree head the drawer shows: ROOT, the first BRANCH lines, TORSDOF (UX_SPEC 5.6, File tab)."""
+    head, seen = [], 0
+    for line in text.splitlines():
+        if line.startswith(("ROOT", "ENDROOT", "TORSDOF")):
+            head.append(line)
+        elif line.startswith("BRANCH") and seen < branches:
+            head.append(line)
+            seen += 1
+    return head
 
 
 def _reuse(flex_json, pdbqt, ohash):
@@ -650,15 +747,15 @@ def prepare(item, job, versions_):
     outdir, formats = Path(job["outdir"]), job.get("formats", ["pdbqt"])
     seed, optimize = int(job.get("seed", 42)), bool(job.get("optimize", True))
     name = safe_name(item["name"])
-    t0 = time.time()
+    t0 = time.monotonic()
     if item.get("audit_only"):
         flat = flat_molecule(item)
         _, strict, nonstrict, heavy = _strict_bonds(Chem.AddHs(flat))
         return {"name": item["name"], "ok": True, "smiles": Chem.MolToSmiles(flat), "rdkit_strict": strict,
-                "rdkit_nonstrict": nonstrict, "heavy_atoms": heavy, "seconds": round(time.time() - t0, 3)}
+                "rdkit_nonstrict": nonstrict, "heavy_atoms": heavy, "seconds": round(time.monotonic() - t0, 3)}
     if not set(formats) - {"smiles"}:                                  # SMILES only: no 3D, no Meeko
         return {"name": item["name"], "ok": True, "pdbqt": None, "sdf": None, "flex_json": None, "warnings": [],
-                "smiles": Chem.MolToSmiles(flat_molecule(item)), "seconds": round(time.time() - t0, 3)}
+                "smiles": Chem.MolToSmiles(flat_molecule(item)), "seconds": round(time.monotonic() - t0, 3)}
     flex = effective_flexibility(job.get("flexibility"), item.get("flex"))
     input_sha = source_sha(item)
     ohash = options_hash(flex, versions_, seed, optimize, input_sha)
@@ -666,18 +763,23 @@ def prepare(item, job, versions_):
     if job.get("reuse") and not job.get("dry_run") and flex_json.is_file():
         reused = _reuse(flex_json, outdir / f"{name}.pdbqt", ohash)
         if reused is not None:
-            return {**reused, "name": item["name"], "seconds": round(time.time() - t0, 3)}
+            return {**reused, "name": item["name"], "seconds": round(time.monotonic() - t0, 3)}
     mol, conformer = build(item, seed, optimize)
     mol.SetProp("_Name", name)
     prepared, core = audit_molecule(mol, flex, versions_)
-    audit = {"schema": SCHEMA, "ligand": item["name"],
-             "source": {"kind": source_kind(item), "conformer": conformer, "input_sha": input_sha},
+    seconds = round(time.monotonic() - t0, 3)
+    warnings = [prepared.warning] if prepared.warning else []
+    audit = {"schema": SCHEMA, "ligand": item["name"], "safe_name": name,
+             "source": {"kind": source_kind(item, conformer.startswith("your 3D file")), "file": source_file(item),
+                        "conformer": conformer, "input_sha": input_sha},
              "options": {**flex, "meeko": versions_["meeko"], "rdkit": versions_["rdkit"], "seed": seed, "optimize": optimize},
-             "options_hash": ohash, **core, "limits": {}, "prep_seconds": round(time.time() - t0, 3)}
+             "options_hash": ohash, **core, "limits": {}, "engines": {}, "prep_seconds": seconds,
+             "prep": {"seconds": seconds, "worker": f"meeko {versions_['meeko']}, rdkit {versions_['rdkit']}",
+                      "warnings": warnings, "ok": True, "error": None},
+             "engine_confirmed": None, "frozen_verified": None}
     record = {"name": item["name"], "ok": True, "pdbqt": None, "sdf": None, "flex_json": None, "reused": False,
               "smiles": Chem.MolToSmiles(Chem.RemoveHs(mol)), "torsions": prepared.written["branches"],
-              "torsdof": prepared.written["torsdof"], "warnings": [prepared.warning] if prepared.warning else [],
-              "audit": audit, "seconds": audit["prep_seconds"]}
+              "torsdof": prepared.written["torsdof"], "warnings": warnings, "audit": audit, "seconds": seconds}
     if job.get("dry_run"):
         return record
     outdir.mkdir(parents=True, exist_ok=True)
@@ -704,13 +806,14 @@ def main():
     job = json.loads(Path(sys.argv[1]).read_text())
     versions_ = versions()
     for item in job["items"]:
-        t0 = time.time()
+        t0 = time.monotonic()
         try:
             emit(prepare(item, job, versions_))
         except Exception as exc:                                       # one bad ligand must not stop the chunk
-            code = {"Unexplained": "UNEXPLAINED_FREEZE", "AuditMismatch": "AUDIT_MISMATCH"}.get(type(exc).__name__, "PREP_FAILED")
+            code = {"Unexplained": "UNEXPLAINED_FREEZE", "AuditMismatch": "AUDIT_MISMATCH",
+                    "InvalidSmarts": "INVALID_SMARTS"}.get(type(exc).__name__, "PREP_FAILED")
             emit({"name": item["name"], "ok": False, "error": f"{type(exc).__name__}: {exc}", "code": code,
-                  "seconds": round(time.time() - t0, 3)})
+                  "seconds": round(time.monotonic() - t0, 3)})
 
 
 if __name__ == "__main__":

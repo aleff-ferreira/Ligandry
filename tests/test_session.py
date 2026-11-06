@@ -12,7 +12,7 @@ from starlette.exceptions import HTTPException
 from ligandry import __version__
 from ligandry.api import capabilities, errors, session
 from ligandry.api.app import app
-from ligandry.api.session import COOKIE, test_client
+from ligandry.api.session import COOKIE, make_client
 
 BASE = "http://127.0.0.1:8000"
 STOP_PATH = "/api/runs/x/stop"               # a mutating route whose 404 proves the guard let the request through
@@ -37,7 +37,7 @@ def raw():
 
 @pytest.fixture
 def signed():
-    return test_client(app)
+    return make_client(app)
 
 
 def clock(monkeypatch, start: float):
@@ -67,7 +67,8 @@ def test_the_token_is_exchanged_once_for_an_httponly_strict_cookie(raw):
     token = session.mint_token()
     assert len(token) == 32                                        # 128 bits, hex
     r = raw.post("/api/session", json={"token": token})
-    assert r.status_code == 200 and r.json()["signed_in"] is True and r.json()["version"] == __version__
+    assert r.status_code == 201 and r.json()["ok"] is True and r.json()["signed_in"] is True      # contract 4.1: 201
+    assert r.json()["version"] == __version__ and r.json()["lan_enabled"] is False and r.json()["expires_at"]
     cookie = r.headers["set-cookie"]
     assert cookie.startswith(f"{COOKIE}=") and "HttpOnly" in cookie and "SameSite=Strict" in cookie
     assert "Path=/" in cookie and "Max-Age=2592000" in cookie and "Secure" not in cookie
@@ -101,7 +102,7 @@ def test_sessions_slide_with_use_and_expire_after_30_days_of_silence(signed, mon
 # ---- HT19: wrong Host (DNS rebinding) --------------------------------------------------------------------------------------
 def test_a_wrong_host_is_refused_even_with_a_cookie(signed):
     r = signed.get("/api/runs", headers={"Host": "evil.example:8000"})
-    assert r.status_code == 403 and r.json()["code"] == "E_HOST_NOT_ALLOWED"
+    assert r.status_code == 403 and r.json()["code"] == "E_ORIGIN"                  # contract 1.1: Host or Origin -> E_ORIGIN
     assert "127.0.0.1:8000" in r.json()["cause"]
     assert signed.post(STOP_PATH, headers={"Host": "127.0.0.1:9000"}).status_code == 403    # wrong port
     for host in ("127.0.0.1:8000", "localhost:8000", "[::1]:8000"):
@@ -112,7 +113,7 @@ def test_a_wrong_host_is_refused_even_with_a_cookie(signed):
 # ---- HT19: foreign Origin on a mutating request ---------------------------------------------------------------------------------
 def test_a_foreign_origin_cannot_mutate(signed):
     r = signed.post(STOP_PATH, headers={"Origin": "http://evil.example"})
-    assert r.status_code == 403 and r.json()["code"] == "E_ORIGIN_NOT_ALLOWED"
+    assert r.status_code == 403 and r.json()["code"] == "E_ORIGIN"
     assert signed.post(STOP_PATH, headers={"Origin": "null"}).status_code == 403
     assert signed.post(STOP_PATH, headers={"Origin": "http://localhost:8000"}).status_code == 403   # not this Host
     assert signed.post(STOP_PATH, headers={"Origin": "http://127.0.0.1:8000"}).status_code == 404   # past the guard
@@ -121,7 +122,7 @@ def test_a_foreign_origin_cannot_mutate(signed):
 
 # ---- HT19: multipart without the non-simple header ------------------------------------------------------------------------------
 def test_a_multipart_upload_needs_the_non_simple_header(raw):
-    assert raw.post("/api/session", json={"token": session.mint_token()}).status_code == 200
+    assert raw.post("/api/session", json={"token": session.mint_token()}).status_code == 201
     files = [("files", ("a.smi", b"CCO ethanol\n"))]
     r = raw.post("/api/libraries", files=files)
     assert r.status_code == 403 and r.json()["code"] == "E_UPLOAD_HEADER"
@@ -156,10 +157,10 @@ def test_dev_token_only_with_the_flag_and_only_from_loopback(monkeypatch):
     monkeypatch.setenv("LIGANDRY_DEV", "1")
     remote = TestClient(app, base_url=BASE, client=("10.0.0.7", 40000))
     assert remote.post("/api/session", json={"token": "dev"}).status_code == 401
-    assert local.post("/api/session", json={"token": "dev"}).status_code == 200
+    assert local.post("/api/session", json={"token": "dev"}).status_code == 201
     assert local.get("/api/runs").status_code == 200
     other = TestClient(app, base_url=BASE, client=("::1", 40001))
-    assert other.post("/api/session", json={"token": "dev"}).status_code == 200       # fixed and reusable, by design
+    assert other.post("/api/session", json={"token": "dev"}).status_code == 201       # fixed and reusable, by design
     assert local.post(STOP_PATH, headers={"Origin": "http://localhost:5173"}).status_code == 404   # the Vite dev server
     monkeypatch.delenv("LIGANDRY_DEV")
     assert local.post(STOP_PATH, headers={"Origin": "http://localhost:5173"}).status_code == 403
@@ -171,7 +172,8 @@ def test_sign_out_revokes_and_stops(signed, monkeypatch):
     monkeypatch.setattr(session, "on_quit", lambda: stopped.append(True))
     r = signed.delete("/api/session")
     assert r.status_code == 200
-    assert r.json() == {"signed_in": False, "expires_at": None, "version": __version__, "stopping": True}
+    assert r.json() == {"ok": True, "signed_in": False, "expires_at": None, "lan_enabled": False, "version": __version__,
+                        "stopping": True}                                            # contract 4.2: {ok, stopping}
     assert "Max-Age=0" in r.headers["set-cookie"] and stopped == [True]
     assert signed.get("/api/runs").status_code == 401
 
@@ -183,7 +185,7 @@ def test_fresh_links_need_the_control_key(raw):
     r = raw.post("/api/session/links", headers={"X-Ligandry-Control": "secret"})
     assert r.status_code == 200 and r.json()["url"].startswith("http://127.0.0.1:8000/#t=")
     token = r.json()["url"].split("#t=")[1]
-    assert len(token) == 32 and raw.post("/api/session", json={"token": token}).status_code == 200
+    assert len(token) == 32 and raw.post("/api/session", json={"token": token}).status_code == 201
 
 
 def test_the_test_client_helper_is_signed_in_and_may_upload(signed):
@@ -193,12 +195,58 @@ def test_the_test_client_helper_is_signed_in_and_may_upload(signed):
 
 def test_system_reports_capability_flags(signed):
     body = signed.get("/api/system").json()
-    flags = body["capabilities"]
+    flags = body["features"]                                       # contract 1.7: the UI flags are `features`
     assert set(flags) == set(capabilities.FLAG_NAMES)
-    assert flags["session_token"] is True and flags["fixed_shape_mode"] is False and flags["plan_api"] is False
-    assert "os:linux" in body["capability_tokens"] or body["os"] != "linux"
+    assert flags["session_token"] is True and flags["remote_backends"] is False       # never in v1 (contract 13)
+    assert not flags["fixed_shape_mode"] or flags["flex_audit"]                        # the third mode needs the audit (FX-2)
+    assert all(isinstance(v, bool) for v in flags.values())
+    assert "os:linux" in body["capabilities"] or body["os"] != "linux"   # `capabilities` stays the host token list
+    assert body["supported"]["status"] in ("supported", "supported_with_limits", "untested_derivative", "unsupported")
     with pytest.raises(KeyError):
         capabilities.enable("not_a_flag")
+
+
+# ---- SEC-1: other computers only through Settings, Advanced, with the token shown once -------------------------------------------
+def test_lan_access_is_off_until_settings_turn_it_on_and_the_token_is_shown_once(signed, monkeypatch):
+    import socket
+
+    from ligandry import settings as store
+
+    assert signed.get("/api/session").json()["lan_enabled"] is False
+    me = f"{socket.gethostname()}:8000"
+    assert signed.get("/api/runs", headers={"Host": me}).status_code == 403          # not on the allow-list while off
+    r = signed.put("/api/settings", json={"advanced": {"lan_access": True}})
+    assert r.status_code == 200 and r.json()["advanced"]["lan_access"] is True
+    token = r.json()["lan_token"]
+    assert isinstance(token, str) and len(token) == 32
+    assert signed.get("/api/settings").json().get("lan_token") is None              # never returned again
+    assert signed.put("/api/settings", json={"appearance": {"theme": "dark"}}).json()["lan_token"] is None
+    assert "lan_token" not in signed.get("/api/settings").text
+    assert signed.get("/api/session").json()["lan_enabled"] is True
+    assert signed.get("/api/runs", headers={"Host": me}).status_code == 200          # this computer's own name now passes
+    assert signed.get("/api/runs", headers={"Host": "evil.example:8000"}).status_code == 403
+    other = TestClient(app, base_url=BASE, client=("192.168.1.20", 40000))
+    assert other.post("/api/session", json={"token": token}).status_code == 201     # persistent: not burnt
+    assert TestClient(app, base_url=BASE).post("/api/session", json={"token": token}).status_code == 201
+    assert store.lan_token() == token
+    r = signed.put("/api/settings", json={"advanced": {"lan_access": False}})
+    assert r.status_code == 200 and r.json()["lan_token"] is None
+    assert TestClient(app, base_url=BASE).post("/api/session", json={"token": token}).status_code == 401   # revoked
+
+
+def test_serve_binds_all_interfaces_only_when_the_setting_allows(monkeypatch, capsys):
+    import uvicorn
+
+    from ligandry import settings as store
+    from ligandry.cli import main
+
+    bound = []
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **kw: bound.append(kw["host"]))
+    assert main(["serve", "--host", "0.0.0.0"]) == 2 and not bound
+    assert main(["serve"]) == 0 and bound == ["127.0.0.1"]
+    store.apply({"advanced": {"lan_access": True}})
+    assert main(["serve"]) == 0 and bound[-1] == "0.0.0.0"
+    assert main(["serve", "--host", "127.0.0.1"]) == 0 and bound[-1] == "127.0.0.1"
 
 
 # ---- HT19: the server refuses to start as root without the flag; SEC-1 loopback only -------------------------------------------
@@ -232,12 +280,14 @@ def test_http_errors_use_the_one_error_object(signed):
     assert r.status_code == 404
     body = r.json()
     assert body["code"] == "E_NOT_FOUND" and body["severity"] == "failure"
-    assert body["title"] == body["detail"] == "Unknown run 'nope'" and body["fixes"] == []
-    assert set(body) == {"code", "severity", "title", "cause", "effect", "fixes", "raw", "subject", "detail"}
+    assert body["title"] == body["detail"] and body["title"] and "'nope'" in (body["cause"] or "") and body["fixes"] == []
+    assert set(body) == {"code", "severity", "title", "cause", "effect", "fixes", "raw", "subject", "detail", "request_id", "error"}
+    assert body["error"]["code"] == body["code"] and body["error"]["request_id"] == body["request_id"]   # contract 1.2
+    assert len(body["request_id"]) == 8 and r.headers["X-Ligandry-Request-Id"] == body["request_id"]
     r = signed.post("/api/runs", json={"name": "t"})
     assert r.status_code == 422
     body = r.json()
-    assert body["code"] == "E_INVALID" and body["severity"] == "invalid" and "receptor" in body["cause"]
+    assert body["code"] == "E_VALIDATION" and body["severity"] == "invalid" and "receptor" in body["cause"]   # contract 1.2
     assert isinstance(body["detail"], list) and body["detail"][0]["loc"][0] == "body"
     r = signed.get("/api/nope")
     assert r.status_code == 404 and r.json()["code"] == "E_NOT_FOUND"

@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Optional
 
 from ..seq import sequence_from_pdb
 from .annotations import annotate
-from .base import Engine, EngineStatus, JobSpec, Result, register
+from .base import Engine, EngineStatus, JobSpec, Result, register, unknown_limits
 from .evidence import ENGINE_DOCS, UNVERIFIED
 
 MAX_AFFINITY_LIGAND_ATOMS = 128          # hard limit in Boltz-2; training limit is 56
@@ -72,8 +72,15 @@ class Boltz2(Engine):
     component = "boltz2"
     capabilities = frozenset({"co_folds", "returns_pose", "predicts_affinity", "needs_smiles", "constraints"})
     uses_cuda = True
+    device_param, device_index_base, device_kind = "devices", None, "count"     # `--devices` is how many cards, not which
     HONOURS = {"free_bonds": "not_applicable", "opened_ring": "not_applicable", "frozen_bonds": "not_applicable",
                "rigid_body": "not_applicable", "protein": "not_applicable"}
+    # ---- card facts (API_CONTRACT 4.16); every one of them unverified on a Ligandry computer ----
+    runtime_model = "per_ligand"
+    needs_box = "optional_hint"                   # pocket residues steer the prediction; there is no search box
+    protein_treatment = "predicted"
+    molecule_treatment = "generated"
+    pose_format, pose_collected, pose_frame = "pdb", True, "prediction"
 
     def detect(self, prefix: Path) -> EngineStatus:
         exe = prefix / "envs" / self.component / "bin" / "boltz"
@@ -81,9 +88,16 @@ class Boltz2(Engine):
                             message="" if exe.exists() else "component not installed")
 
     def scores(self) -> List[Dict[str, Any]]:
-        return [{"id": "binder_probability", "unit": "0 to 1", "direction": "higher_better", "primary": True},
-                {"id": "affinity_value", "unit": "log10 µM", "direction": "lower_better", "primary": False},
-                {"id": "confidence_score", "unit": "0 to 1", "direction": "higher_better", "primary": False}]
+        return [{"key": "binder_probability", "unit": "", "direction": "higher_better", "primary": True, "typical": {"low": 0.0, "high": 1.0},
+                 "uncertainty_note": "not verified on a Ligandry computer"},
+                {"key": "affinity_value", "unit": "log10 µM", "direction": "lower_better", "primary": False, "typical": {"low": -3.0, "high": 2.0},
+                 "uncertainty_note": "the authors: -3 is a strong binder, 0 moderate, 2 a weak binder or decoy (not verified here)"},
+                {"key": "confidence_score", "unit": "", "direction": "higher_better", "primary": False, "typical": {"low": 0.0, "high": 1.0},
+                 "uncertainty_note": None}]
+
+    def limits(self, prefix: Path, data_dir: Optional[Path] = None) -> Dict[str, Any]:
+        """The affinity head's documented ceiling; no torsion limit applies (the model generates the molecule)."""
+        return {**unknown_limits(), "max_atoms": MAX_AFFINITY_LIGAND_ATOMS, "source": "engine_docs", "evidence": ENGINE_DOCS}
 
     def constraints(self) -> List[Dict[str, Any]]:
         return [{"id": "affinity_ligand_atoms", "max": MAX_AFFINITY_LIGAND_ATOMS, "trained_up_to": AFFINITY_TRAINED_ATOMS,

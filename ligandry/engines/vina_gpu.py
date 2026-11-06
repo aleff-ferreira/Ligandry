@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .annotations import annotate
-from .base import Engine, EngineStatus, JobSpec, Result, register
+from .base import Engine, EngineStatus, JobSpec, Result, register, unknown_limits
 from .evidence import ENGINE_DOCS, UNVERIFIED
 
 _VINA = re.compile(r"REMARK VINA RESULT:\s+(-?\d+\.\d+)")
@@ -37,6 +37,13 @@ class VinaGPU(Engine):
     receptor_format = "pdbqt"
     HONOURS = {"free_bonds": "honoured", "opened_ring": "changed", "frozen_bonds": "honoured", "rigid_body": "honoured",
                "protein": "honoured"}
+    # ---- card facts (API_CONTRACT 4.16); every one of them unverified on a Ligandry computer ----
+    runtime_model = "per_ligand"
+    needs_box = "required"
+    protein_treatment = "rigid"
+    molecule_treatment = "free_bonds_from_file"
+    pose_format, pose_collected, pose_frame = "pdbqt", True, "receptor"
+    device_kind = "none"                          # the OpenCL runtime chooses the device
 
     def detect(self, prefix: Path) -> EngineStatus:
         base = prefix / "components" / self.component / "Vina-GPU-2.1"
@@ -47,7 +54,12 @@ class VinaGPU(Engine):
         return EngineStatus(False, message="component not installed")
 
     def scores(self) -> List[Dict[str, Any]]:
-        return [{"id": "score", "unit": "kcal/mol", "direction": "lower_better", "primary": True}]
+        return [{"key": "score", "unit": "kcal/mol", "direction": "lower_better", "primary": True, "typical": {"low": -12.0, "high": -3.0},
+                 "uncertainty_note": "Vina scores are not on the AutoDock 4 scale (not verified on a Ligandry computer)"}]
+
+    def limits(self, prefix: Path, data_dir: Optional[Path] = None) -> Dict[str, Any]:
+        """Box ceilings per variant from the upstream README (a compile switch), unverified here; no torsion or atom limit is documented."""
+        return {**unknown_limits(), "max_edge_A": dict(BOX_LIMIT_A), "source": "engine_docs", "evidence": UNVERIFIED}
 
     def constraints(self) -> List[Dict[str, Any]]:
         return [{"id": "box_edge_A", "max_by_variant": dict(BOX_LIMIT_A), "unit": "Å", "source": "engine_docs",

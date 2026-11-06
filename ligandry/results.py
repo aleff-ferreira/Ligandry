@@ -10,9 +10,12 @@ response repeats, with the control's own measured spread when one exists.
 from __future__ import annotations
 
 import base64
+import csv
 import hashlib
+import io
 import json
 import math
+import re
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .dlg import SCORE_UNCERTAINTY_KCAL, format_ki, ki_range
@@ -328,11 +331,47 @@ def parse_sort(spec: str) -> List[Tuple[str, str]]:
     return keys
 
 
+_DSL_OPS = (("!=", "ne"), ("<=", "le"), (">=", "ge"), ("=", "eq"), ("<", "lt"), (">", "gt"))
+_DSL_WORDS = re.compile(r"^\s*([A-Za-z0-9_.\-]+)\s+(in|has)\s+(.+?)\s*$", re.I)
+_DSL_RANGE = re.compile(r"^\s*([A-Za-z0-9_.\-]+)\s*(?:=|\s)\s*(-?[\d.eE+-]+)\s*\.\.\s*(-?[\d.eE+-]+)\s*$")
+
+
+def split_filters(filters: Sequence[str]) -> List[str]:
+    """Clauses of the contract's DSL (`v=1;` prefix optional, clauses joined by `;`) or the legacy one-per-parameter form."""
+    out: List[str] = []
+    for text in filters:
+        for clause in text.split(";"):
+            clause = clause.strip()
+            if clause and not re.fullmatch(r"v=\d+", clause):
+                out.append(clause)
+    return out
+
+
+def _dsl_to_legacy(text: str) -> Optional[str]:
+    """`field op value` (API_CONTRACT 1.4: =, !=, <, <=, >, >=, in, has, lo..hi) as the legacy `field:op:value`."""
+    m = _DSL_RANGE.match(text)
+    if m:
+        return f"{m.group(1)}:between:{m.group(2)},{m.group(3)}"
+    m = _DSL_WORDS.match(text)
+    if m:
+        return f"{m.group(1)}:{m.group(2).lower()}:{m.group(3).strip('[]() ')}"
+    for symbol, op in _DSL_OPS:
+        if symbol in text:
+            name, _, raw = text.partition(symbol)
+            if name.strip() and ":" not in name:
+                return f"{name.strip()}:{op}:{raw.strip()}"
+    return None
+
+
 def parse_filter(text: str) -> Tuple[str, Callable[[Any], bool]]:
-    """`field:op:value` with eq, ne, lt, le, gt, ge, in (comma list), has (list membership), between (lo,hi)."""
+    """`field:op:value` with eq, ne, lt, le, gt, ge, in (comma list), has (list membership), between (lo,hi), or the
+    contract's `field op value` spelling (`=`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `has`, `lo..hi`)."""
     parts = text.split(":", 2)
-    if len(parts) != 3:
-        raise ValueError(f"filter '{text}' must be field:op:value")
+    if len(parts) != 3 or parts[1] not in ("eq", "ne", "lt", "le", "gt", "ge", "between", "in", "has"):
+        legacy = _dsl_to_legacy(text)
+        if legacy is None:
+            raise ValueError(f"filter '{text}' must be field:op:value or `field op value`")
+        parts = legacy.split(":", 2)
     name, op, raw = parts
 
     def num(v: str) -> Any:
@@ -410,15 +449,18 @@ def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[s
             out["rule"] = {"kind": kind, "margin": out["control"]["spread"], "applicable": True,
                            "text": (f"better than the control ({control_row['ligand']}) by more than its spread between seeds"
                                     if margin else f"better than the control ({control_row['ligand']}); no margin available: the control was docked once")}
+    by_rank = sorted((r for r in table.rows if r["rank"] is not None and not r["control"]), key=lambda r: r["rank"])
+    if kind == "beats_control":
+        pass
     elif kind == "top_fraction":
         fraction = float(arg) if arg else 0.05
         n = math.ceil(len(scored) * fraction)
-        hits = [r for r in table.rows if r["rank"] is not None and not r["control"]][:n]
+        hits = by_rank[:n]
         out["rule"] = {"kind": kind, "fraction": fraction, "n": n, "applicable": True,
                        "text": f"top {fraction:.0%} by the main ranking ({engine})"}
     elif kind == "top_n":
         n = int(arg or 10)
-        hits = [r for r in table.rows if r["rank"] is not None and not r["control"]][:n]
+        hits = by_rank[:n]
         out["rule"] = {"kind": kind, "n": n, "applicable": True, "text": f"top {n} by the main ranking ({engine})"}
     elif kind == "score_threshold":
         threshold = float(arg)
@@ -645,3 +687,117 @@ def explain(field: str, cell: Dict[str, Any], engine: str, row: Dict[str, Any], 
             "how": "Read from the engine's output file; not computed by Ligandry.",
             "how_sure": "As reported; no uncertainty is published for this quantity." if fig else "not available: the engine did not report it.",
             "compare_with": compare, "source": source}
+
+
+# ---- CSV (API_CONTRACT 8.10; shared by results.csv and the export zip) ---------------------------------
+ADDED_CSV_COLUMNS = ("status", "error", "code", "state", "flex_mode", "flex_free_bonds", "flex_rdkit", "flex_frozen_by_user",
+                     "flex_flags", "flex_options_hash", "flex_engine_confirmed", "flex_basis", "torsional_term_kcal", "seed", "record_hash")
+
+
+def csv_cell(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"           # booleans are lower-case in every export (UX_SPEC 6.10)
+    if isinstance(value, float):
+        if math.isnan(value):
+            return "NaN"
+        if math.isinf(value):
+            return "inf" if value > 0 else "-inf"
+        return repr(value)
+    if isinstance(value, (list, tuple)):
+        return "|".join(str(v) for v in value)
+    return str(value)
+
+
+def _row_state(row: Dict[str, Any], main_engine: Optional[str]) -> str:
+    """`value|missing|not_applicable|nonfinite|failed|skipped` of the molecule's main score (the state column)."""
+    cell = row["engines"].get(main_engine or "") or {}
+    state = (cell.get("score") or {}).get("state", "missing")
+    if cell.get("status") == "skipped":
+        return "skipped"
+    return {"zero": "value", "estimated": "value", "pending": "missing"}.get(state, state)
+
+
+def added_columns(row: Dict[str, Any], run: Dict[str, Any], main_engine: Optional[str]) -> List[str]:
+    flex = row.get("flex") or {}
+    errors = [f"{e}: {c.get('error')}" for e, c in row["engines"].items() if c.get("error")]
+    codes = [c.get("code") for c in row["engines"].values() if c.get("code")]
+    confirmed = flex.get("engine_confirmed")
+    if isinstance(confirmed, dict) and "value" in confirmed:
+        confirmed_value, basis = confirmed.get("value"), confirmed.get("basis")
+    elif isinstance(confirmed, dict):
+        parts = [(e, c) for e, c in confirmed.items() if isinstance(c, dict)]
+        engine_part = next((c for e, c in parts if e == main_engine), parts[0][1] if parts else {})
+        confirmed_value, basis = engine_part.get("value"), engine_part.get("basis")
+    else:
+        confirmed_value, basis = None, None
+    main = row["engines"].get(main_engine or "") or {}
+    torsional = ((main.get("extras") or {}).get("torsional_term_kcal") or {}).get("value")
+    seeds = ((run.get("meta") or {}).get("seeds") or {}).get(main_engine or "", {})
+    seed = main.get("seeds") or (seeds.get("value") if isinstance(seeds, dict) else None)
+    return [csv_cell(v) for v in (row.get("status"), " | ".join(errors), codes[0] if codes else None, _row_state(row, main_engine),
+                                    flex.get("mode"), flex.get("free_bonds"), flex.get("rdkit"), flex.get("frozen_by_user"),
+                                    flex.get("flags") or [], flex.get("options_hash"), confirmed_value, basis, torsional,
+                                    seed if not isinstance(seed, list) else "|".join(str(x) for x in seed), run.get("record_hash"))]
+
+
+def csv_header_comments(run: Dict[str, Any], sentence: Optional[str] = None) -> List[str]:
+    meta = run.get("meta") or {}
+    record = run.get("record") if isinstance(run.get("record"), dict) else {}
+    seeds = {e: (s or {}).get("value") for e, s in (meta.get("seeds") or {}).items()}
+    return [f"# Ligandry results for screen {run.get('name')} ({run['id']})",
+            f"# {sentence or record.get('sentence_plain') or ''}".rstrip(),
+            f"# plan_hash {run.get('plan_hash') or record.get('plan_hash') or 'none'}; record_hash {run.get('record_hash') or 'not sealed'}",
+            f"# versions {json.dumps({k: v for k, v in (meta.get('versions') or {}).items() if k != 'autogrid'}, default=str)}",
+            f"# seeds {json.dumps(seeds)}", "# booleans lower-case; NaN written NaN; missing empty; state says why a cell is empty"]
+
+
+def csv_text(run: Dict[str, Any], table: ResultsTable, score_table: Optional[Dict[str, Dict[str, Optional[float]]]] = None,
+             terms: Optional[Sequence[Any]] = None, method: str = "minmax", names: Optional[Sequence[str]] = None,
+             header_comments: bool = False) -> str:
+    """The results CSV: the existing columns and order first (`ligand`, then `<engine>.score` and `<engine>.<extra>` sorted;
+    with a recipe `ligand,combined_score,complete,<sources>`), then the added columns of API_CONTRACT 8.10."""
+    from . import consensus
+    if score_table is None:                                      # the shaped rows carry the same numbers (invalid rows stay None)
+        score_table = {}
+        for row in table.rows:
+            cells = score_table.setdefault(row["ligand"], {})
+            for engine, cell in row["engines"].items():
+                if cell.get("status") == "pending" or (cell.get("status") == "missing" and not cell.get("extras")):
+                    continue
+                cells[f"{engine}.score"] = cell.get("score_value")
+                if cell.get("status") == "done" and cell.get("score_value") is not None:
+                    for key, fig in (cell.get("extras") or {}).items():
+                        cells[f"{engine}.{key}"] = fig.get("value") if isinstance(fig, dict) else None
+    wanted = None if names is None else set(names)
+    rows_by_name = {r["ligand"]: r for r in table.rows}
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    if header_comments:
+        for line in csv_header_comments(run):
+            buf.write(line + "\n")
+    main = table.main_engine
+    if terms:
+        sources = [t.source for t in terms]
+        writer.writerow(["ligand", "combined_score", "complete"] + sources + list(ADDED_CSV_COLUMNS))
+        for r in consensus.combine(score_table, terms, method):
+            if wanted is not None and r["ligand"] not in wanted:
+                continue
+            row = rows_by_name.get(r["ligand"])
+            writer.writerow([r["ligand"], csv_cell(r["combined_score"]), csv_cell(r["complete"])] + [csv_cell(r.get(s)) for s in sources]
+                            + (added_columns(row, run, main) if row else [""] * len(ADDED_CSV_COLUMNS)))
+    else:
+        columns = sorted({k for row in score_table.values() for k in row})
+        writer.writerow(["ligand"] + columns + list(ADDED_CSV_COLUMNS))
+        ordered = [r["ligand"] for r in table.sort(table.rows, None)] if names is None else list(names)
+        seen = set()
+        for ligand in ordered + [l for l in score_table if l not in set(ordered)]:
+            if ligand in seen or (wanted is not None and ligand not in wanted):
+                continue
+            seen.add(ligand)
+            values = score_table.get(ligand, {})
+            row = rows_by_name.get(ligand)
+            writer.writerow([ligand] + [csv_cell(values.get(c)) for c in columns]
+                            + (added_columns(row, run, main) if row else [""] * len(ADDED_CSV_COLUMNS)))
+    return buf.getvalue()

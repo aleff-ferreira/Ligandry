@@ -3,10 +3,12 @@
 One target lives in `<home>/targets/<id>/`:
 
     original.<ext>     the file as uploaded or fetched (never changed; its sha256 is the target identity)
-    target.json        this document: analysis, choices, decisions, prepared card, saved boxes
+    target.json        this document: analysis, choices, decisions, prepared card, saved pockets, reference files
     atoms.json         the atom table the box tools read (`ligandry.pocket.AtomTable`)
     cleaned.pdb        the structure after the choices (the viewer's "As prepared" view, the preparation input)
     prepared/          `<stem>.pdbqt` written by `ligandry.prep.receptor.prepare_receptor`, plus PDB2PQR output
+    references/        reference molecule files placed in the protein frame (box suggestion, GNINA autobox, redock)
+    pockets.json       the geometric pocket scan, once run
 
 Rules from UX_SPEC 4.1 and 4.7: water and the listed additives default to Remove and are named; every other
 non-protein group and every non-standard residue is a Decision with no default; hydrogens are kept when the file
@@ -49,9 +51,11 @@ class TargetError(Exception):
     """A request about a target that cannot be honoured; carries the stable code and the HTTP status."""
 
     def __init__(self, status: int, code: str, title: str, cause: Optional[str] = None, effect: Optional[str] = None,
-                 line: Optional[int] = None):
+                 line: Optional[int] = None, fixes: Optional[List[Dict[str, Any]]] = None, current: Any = None,
+                 fields: Optional[List[Dict[str, Any]]] = None):
         super().__init__(title)
         self.status, self.code, self.title, self.cause, self.effect, self.line = status, code, title, cause, effect, line
+        self.fixes, self.current, self.fields = fixes or [], current, fields
 
 
 def root() -> Path:
@@ -61,7 +65,7 @@ def root() -> Path:
 
 def target_dir(target_id: str) -> Path:
     if not ID_RE.fullmatch(target_id) or not (root() / target_id / "target.json").is_file():
-        raise TargetError(404, "E_TARGET_UNKNOWN", f"No target '{target_id}' exists.")
+        raise TargetError(404, "E_NOT_FOUND", f"No target '{target_id}' exists.", effect="Nothing was changed.")
     return root() / target_id
 
 
@@ -70,10 +74,14 @@ def load(target_id: str) -> Dict[str, Any]:
 
 
 def save(doc: Dict[str, Any]) -> None:
+    """Atomic write; a preparation job and a request may save the same target, so each writer has its own temporary
+    file and the rename happens under the lock."""
     d = root() / doc["id"]
-    tmp = d / "target.json.tmp"
-    tmp.write_text(json.dumps(doc))
-    tmp.replace(d / "target.json")
+    doc["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    tmp = d / f"target.json.{threading.get_ident()}.tmp"
+    with _LOCK:
+        tmp.write_text(json.dumps(doc))
+        tmp.replace(d / "target.json")
 
 
 def list_targets() -> List[Dict[str, Any]]:
@@ -116,8 +124,13 @@ def detect_format(filename: str, data: bytes) -> Tuple[str, bool]:
 
 
 def create(filename: str, data: bytes, source: Dict[str, Any], prefix: Optional[Path] = None,
-           name: Optional[str] = None) -> Dict[str, Any]:
-    """Store a receptor file, analyse it and write the first document; blockers become notices, not exceptions."""
+           name: Optional[str] = None, is_example: bool = False, keep_blocked: bool = False) -> Dict[str, Any]:
+    """Store a receptor file, analyse it and write the first document.
+
+    A file that cannot be a docking target (unreadable, empty, a small molecule, no protein, backbone only) raises the
+    `T-*` blocker as an error and leaves nothing behind (API_CONTRACT 5.1); `keep_blocked` keeps the document with the
+    blocker as a notice instead (the CLI's "show me what you found" path).
+    """
     if len(data) > MAX_UPLOAD_BYTES:
         raise TargetError(413, "T-TOO-BIG", f"This file is larger than the {MAX_UPLOAD_BYTES >> 20} MB limit.")
     if not data.strip():
@@ -133,7 +146,7 @@ def create(filename: str, data: bytes, source: Dict[str, Any], prefix: Optional[
         "created": time.time(), "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "format": fmt, "gzipped": gz,
         "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "source": source, "status": "analysing",
         "analysis": None, "choices": None, "decisions": [], "notices": [], "prepared": None, "saved_boxes": [],
-        "pockets": None, "analysis_backend": None,
+        "pockets": None, "analysis_backend": None, "is_example": is_example, "references": [], "prepare_job": None,
     }
     try:
         analysis, backend = analyse(original, prefix)
@@ -141,12 +154,22 @@ def create(filename: str, data: bytes, source: Dict[str, Any], prefix: Optional[
         doc["choices"] = default_choices(analysis, fmt)
         doc["status"] = "ready"
     except ra.Unreadable as exc:
+        if not keep_blocked:
+            shutil.rmtree(d, ignore_errors=True)
+            raise TargetError(415, "T-UNREADABLE", f"That file is not a protein structure we can read: line {exc.line or '?'}: {exc.reason}.",
+                              cause=f"line {exc.line or '?'}: {exc.reason}", effect="Nothing was stored.", line=exc.line)
         doc["status"] = "error"
         doc["notices"] = [_notice("T-UNREADABLE", "blocker",
                                   f"That file is not a protein structure we can read: line {exc.line or '?'}: {exc.reason}.")]
         save(doc)
         return doc
     refresh(doc)
+    blockers = [n for n in doc["notices"] if n["severity"] == "blocker"]
+    if blockers and not keep_blocked:
+        shutil.rmtree(d, ignore_errors=True)
+        b = blockers[0]
+        raise TargetError(422, b["code"], b["title"], cause=b.get("cause"), effect="Nothing was stored.",
+                          fixes=b.get("fixes") or [])
     save(doc)
     return doc
 
@@ -205,7 +228,7 @@ def default_choices(analysis: Dict[str, Any], fmt: str) -> Dict[str, Any]:
 
 def _notice(code: str, severity: str, title: str, cause: Optional[str] = None, effect: Optional[str] = None,
             fixes: Optional[List[Dict[str, Any]]] = None, evidence: Optional[str] = None, persistent: bool = False) -> Dict[str, Any]:
-    return {"id": code, "severity": severity, "title": title, "cause": cause, "effect": effect, "raw": None,
+    return {"id": code, "code": code, "severity": severity, "title": title, "cause": cause, "effect": effect, "raw": None,
             "subject": None, "fixes": fixes or [], "evidence": evidence, "persistent": persistent}
 
 
@@ -229,7 +252,8 @@ def refresh(doc: Dict[str, Any]) -> None:
         notices.append(_notice("T-EMPTY", "blocker", "No atoms were found in this file."))
     elif not polymer and len(a["hetero_groups"]) + len(a["ions"]) >= 1 and len(small) == len(a["hetero_groups"]):
         notices.append(_notice("T-NOT-PROTEIN", "blocker",
-                               "This file looks like a small molecule, not a protein. Add it in the Molecules step."))
+                               "This file looks like a small molecule, not a protein. Add it in the Molecules step.",
+                               fixes=[{"id": "molecules", "label": "Add it in the Molecules step", "kind": "navigate", "to": "molecules"}]))
     elif not protein:
         others = len(a["hetero_groups"]) + len(a["ions"])
         nucleic = sum(1 for c in a["chains"] if c["kind"] == "nucleic")
@@ -385,7 +409,7 @@ def apply_choices(doc: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
         if resname not in known:
             raise TargetError(422, "T-RESIDUE-UNKNOWN", f"No residue {resname} in this file.")
         treat = known[resname].get("treat_as")
-        if value == "treat":
+        if value in ("treat", "map"):                                   # the contract's word is `map`
             value = treat
         if value not in ("remove", treat):
             raise TargetError(422, "T-RESIDUE-CHOICE", f"{resname} can be treated as {treat} or removed.")
@@ -466,18 +490,21 @@ def open_decisions(doc: Dict[str, Any]) -> List[str]:
 def prepare(doc: Dict[str, Any], prefix: Optional[Path] = None, log: Optional[Any] = None) -> Dict[str, Any]:
     """Prepare the receptor with the choices applied; the prepared card says exactly what changed."""
     if open_decisions(doc):
-        raise TargetError(409, "E_DECISIONS_OPEN", f"{len(open_decisions(doc))} decision{'s' if len(open_decisions(doc)) != 1 else ''} "
-                          "to make first.", effect="The protein is not prepared until every non-protein group has a Keep or Remove answer.")
+        raise TargetError(409, "DECISIONS_OPEN", f"{len(open_decisions(doc))} decision{'s' if len(open_decisions(doc)) != 1 else ''} "
+                          "to make first.", effect="The protein is not prepared until every non-protein group has a Keep or Remove answer.",
+                          cause="Open: " + ", ".join(open_decisions(doc)), current={"decisions": open_decisions(doc)})
     blockers = [n for n in doc["notices"] if n["severity"] == "blocker"]
     if blockers:
         raise TargetError(409, blockers[0]["id"], blockers[0]["title"])
     prefix = prefix or get_home()
+    options = options_hash(doc)
     d = root() / doc["id"]
     outdir = d / "prepared"
     shutil.rmtree(outdir, ignore_errors=True)
     t0 = time.time()
-    doc["prepared"] = {"state": "running", "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    doc["prepared"] = {"state": "running", "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "job_id": doc.get("prepare_job")}
     save(doc)
+    pdb_source: Optional[str] = None
     try:
         if doc["format"] == "pdbqt":
             original = original_path(doc)
@@ -499,6 +526,7 @@ def prepare(doc: Dict[str, Any], prefix: Optional[Path] = None, log: Optional[An
                     source = _protonate(source, outdir, prefix, doc["choices"]["ph"], log)
                 his_applied = apply_histidine_states(source, doc["choices"]["histidines"])
             pdbqt = prepare_receptor(source, outdir, prefix, ph=doc["choices"]["ph"], log=log)
+            pdb_source = source.name
     except (PrepError, OSError, TargetError) as exc:
         doc["prepared"] = {"state": "failed", "error": str(exc), "text": f"Preparation failed: {exc}"}
         refresh(doc)
@@ -506,18 +534,58 @@ def prepare(doc: Dict[str, Any], prefix: Optional[Path] = None, log: Optional[An
         return doc
     data = pdbqt.read_bytes()
     lines = [l for l in data.decode(errors="ignore").splitlines() if l.startswith(("ATOM", "HETATM"))]
-    types = sorted({l[77:].strip() for l in lines if len(l) > 77} - {""})
+    atom_types = [pdbqt_atom_type(l) for l in lines]
+    types = sorted(set(atom_types) - {""})
     doc["prepared"] = {
         "state": "done", "file": pdbqt.name, "sha256": hashlib.sha256(data).hexdigest(), "atoms": len(lines),
-        "atom_types": types, "polar_hydrogens": sum(1 for l in lines if l[77:].strip() == "HD"),
+        "atom_types": types, "polar_hydrogens": sum(1 for t in atom_types if t == "HD"),
         "hydrogens_added": hydrogens_added, "ph_used": doc["choices"]["ph"] if hydrogens_added else None,
         "histidines_applied": his_applied, "changes": changes, "seconds": round(time.time() - t0, 2),
         "text": what_we_changed(doc, changes, hydrogens_added, hashlib.sha256(data).hexdigest()),
-        "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "evidence": "measured_here",
+        "actions": changed_actions(doc, changes, hydrogens_added),
+        "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "evidence": "measured_here", "options_hash": options,
+        "tool_versions": tool_versions(prefix), "log_tail": [], "pdb_file": pdb_source,
     }
+    doc["prepare_job"] = None
     refresh(doc)
     save(doc)
     return doc
+
+
+def pdbqt_atom_type(line: str) -> str:
+    """The AutoDock type of one PDBQT atom line: its last field (columns 78-79 in a file Meeko writes; the last token
+    whatever the writer's spacing, so a hand-aligned file reads the same)."""
+    parts = line[54:].split()
+    return parts[-1] if len(parts) >= 3 else (line[77:79].strip() if len(line) > 77 else "")
+
+
+def options_hash(doc: Dict[str, Any]) -> str:
+    """What the prepared file depends on: the cleaning choices, the pH and the histidine forms (contract 5.2)."""
+    ch = doc["choices"]
+    body = {"clean": clean_choices(doc), "ph": ch["ph"], "histidines": ch["histidines"], "format": doc["format"]}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def tool_versions(prefix: Path) -> Dict[str, Optional[str]]:
+    """Versions of the tools the preparation used, read from their environments (None when unknown)."""
+    out: Dict[str, Optional[str]] = {"pdb2pqr": None, "propka": None, "meeko": None}
+    python = _worker_python(prefix)
+    if python:
+        try:
+            proc = subprocess.run([str(python), "-c", "import json\nout={}\nfor m in ('meeko','pdb2pqr','propka'):\n try:\n  out[m]=__import__(m).__version__\n except Exception:\n  out[m]=None\nprint(json.dumps(out))"],
+                                  capture_output=True, text=True, timeout=60)
+            if proc.returncode == 0 and proc.stdout.strip():
+                out.update(json.loads(proc.stdout.strip().splitlines()[-1]))
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
+    return out
+
+
+def changed_actions(doc: Dict[str, Any], changes: Dict[str, Any], hydrogens_added: bool) -> List[str]:
+    """The parts of the "what we changed" sentence as a list (contract `PreparedReceptor.actions`)."""
+    sentence = what_we_changed(doc, changes, hydrogens_added, "0" * 64)
+    body = sentence[len("What we changed: "):].rsplit(". Prepared protein sha256", 1)[0]
+    return [p.strip() for p in body.split(";") if p.strip()]
 
 
 def what_we_changed(doc: Dict[str, Any], changes: Dict[str, Any], hydrogens_added: bool, sha: str) -> str:
@@ -628,14 +696,59 @@ def _renumber(text: str) -> str:
     return "\n".join(out) + "\n"
 
 
-# ---- named boxes and references ------------------------------------------------------------------------------
+# ---- named pockets and reference files ------------------------------------------------------------------------
 def add_box(doc: Dict[str, Any], name: str, center: List[float], size: List[float], spacing: float, source: str,
-            note: Optional[str] = None, evidence: str = "your_history") -> Dict[str, Any]:
-    box = {"id": "box_" + uuid.uuid4().hex[:8], "name": name, "center": center, "size": size, "spacing": spacing,
-           "source": source, "note": note, "evidence": evidence, "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+            note: Optional[str] = None, evidence: str = "your_history", size_as_given: Optional[List[float]] = None,
+            padding: Optional[float] = None) -> Dict[str, Any]:
+    """Save a named pocket (a box) for reuse; the name is unique within the target (422 otherwise)."""
+    if any(b["name"].strip().lower() == name.strip().lower() for b in doc.get("saved_boxes", [])):
+        raise TargetError(422, "E_VALIDATION", f"A pocket named '{name}' already exists on this target.",
+                          fields=[{"type": "value_error", "loc": ["body", "name"], "msg": "duplicate name", "input": name}])
+    box = {"id": "pk_" + uuid.uuid4().hex[:8], "name": name, "center": center, "size": size, "size_as_given": size_as_given or size,
+           "spacing": spacing, "padding": padding, "source": source, "note": note, "evidence": evidence,
+           "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     doc.setdefault("saved_boxes", []).append(box)
     save(doc)
     return box
+
+
+def add_reference(doc: Dict[str, Any], filename: str, data: bytes) -> Dict[str, Any]:
+    """Store a reference molecule file (SDF, PDB, MOL2) already placed in the protein frame; returns its entry."""
+    from .pocket import BoxError, reference_coordinates
+    text = data.decode("utf-8", errors="ignore")
+    try:
+        xyz = reference_coordinates(text, filename)
+    except BoxError as exc:
+        raise TargetError(415, exc.code, str(exc), effect="The file was not stored.")
+    except (ValueError, IndexError) as exc:
+        raise TargetError(415, "BOX-REF-UNREADABLE", "The reference file is not an SDF, PDB or MOL2 file we can read.", cause=str(exc)[:200])
+    ext = Path(filename).suffix.lower().lstrip(".") or "sdf"
+    ref_id = "ref_" + uuid.uuid4().hex[:8]
+    d = root() / doc["id"] / "references"
+    d.mkdir(exist_ok=True)
+    (d / f"{ref_id}.{ext}").write_bytes(data)
+    lo, hi = xyz.min(axis=0), xyz.max(axis=0)
+    entry = {"id": ref_id, "filename": Path(filename).name, "format": {"sd": "sdf", "mol": "sdf"}.get(ext, ext), "atoms": int(len(xyz)),
+             "extent": [round(float(v), 3) for v in (hi - lo)], "centroid": [round(float(v), 3) for v in xyz.mean(axis=0)],
+             "sha256": hashlib.sha256(data).hexdigest(), "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "file": f"{ref_id}.{ext}"}
+    doc.setdefault("references", []).append(entry)
+    save(doc)
+    return entry
+
+
+def reference_entry(doc: Dict[str, Any], ref_id: str) -> Dict[str, Any]:
+    for entry in doc.get("references", []):
+        if entry["id"] == ref_id:
+            return entry
+    raise TargetError(422, "BOX-REF-UNKNOWN", f"No reference file '{ref_id}' on this target.",
+                      fields=[{"type": "value_error", "loc": ["body", "reference_file_id"], "msg": "unknown reference", "input": ref_id}])
+
+
+def reference_xyz(doc: Dict[str, Any], ref_id: str):
+    from .pocket import reference_coordinates
+    entry = reference_entry(doc, ref_id)
+    path = root() / doc["id"] / "references" / entry["file"]
+    return reference_coordinates(path.read_text(errors="ignore"), entry["filename"]), entry
 
 
 def run_configs() -> List[Dict[str, Any]]:
@@ -663,12 +776,20 @@ def referenced_by(target_id: str) -> List[Dict[str, str]]:
     return out
 
 
-def delete(target_id: str) -> None:
+def folder_bytes(target_id: str) -> int:
+    return sum(p.stat().st_size for p in target_dir(target_id).rglob("*") if p.is_file())
+
+
+def delete(target_id: str) -> int:
+    """Remove a target and everything under it; returns the bytes freed. Refused while a screen references it."""
     users = referenced_by(target_id)
     if users:
         names = ", ".join(u["name"] for u in users)
-        raise TargetError(409, "E_TARGET_IN_USE", f"This target is used by {_plural(len(users), 'screen')}: {names}.",
-                          effect="Delete those screens first, or keep the target.")
+        raise TargetError(409, "REFERENCED", f"This target is used by {_plural(len(users), 'screen')}: {names}.",
+                          effect="Delete those screens first, or keep the target.",
+                          current={"used_by": [{"run_id": u["id"], "name": u["name"]} for u in users]})
+    freed = folder_bytes(target_id)
     shutil.rmtree(target_dir(target_id))
     with _LOCK:
         _TABLES.pop(target_id, None)
+    return freed

@@ -429,15 +429,38 @@ def current_system(prefix: Optional[Path] = None) -> SystemInfo:
 
 
 # ---- slow probes (not part of detect) -------------------------------------------------------------------------------
-def probe_hosts(hosts: List[str], timeout: float = 3.0) -> Dict[str, Dict[str, Any]]:
-    """One HTTPS request per host: reachable or not, how long it took, and the error class when it failed."""
+def probe_hosts(hosts: List[str], timeout: float = 3.0, *, proxy: Optional[str] = None, ca_file: Optional[str] = None,
+                no_proxy: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+    """One HTTPS request per host: reachable or not, how long it took, and the error class when it failed.
+
+    With `proxy` or `ca_file` the request uses those instead of the environment (the Network panel's 'Test connection'
+    before saving, UX_SPEC S20); `no_proxy` names hosts that bypass the proxy.
+    """
+    import ssl
+
+    opener = None
+    if proxy or ca_file:
+        handlers: list = []
+        if proxy:
+            handlers.append(urllib.request.ProxyHandler({"https": proxy, "http": proxy}))
+        else:
+            handlers.append(urllib.request.ProxyHandler())
+        if ca_file:
+            try:
+                context = ssl.create_default_context(cafile=ca_file)
+            except (OSError, ssl.SSLError):
+                context = ssl.create_default_context()
+            handlers.append(urllib.request.HTTPSHandler(context=context))
+        opener = urllib.request.build_opener(*handlers)
+    bypass = {h.strip() for h in (no_proxy or "").split(",") if h.strip()}
     results: Dict[str, Dict[str, Any]] = {}
     for host in hosts:
         t0 = time.monotonic()
         entry: Dict[str, Any] = {"ok": False, "ms": None, "status": None, "error": ""}
+        use = opener if opener is not None and host not in bypass else None
         try:
             req = urllib.request.Request(f"https://{host}/", method="HEAD", headers={"User-Agent": "ligandry"})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with (use.open(req, timeout=timeout) if use is not None else urllib.request.urlopen(req, timeout=timeout)) as resp:
                 entry.update(ok=True, status=resp.status)
         except urllib.error.HTTPError as exc:          # 404/405 for HEAD still prove the host answers
             entry.update(ok=True, status=exc.code)

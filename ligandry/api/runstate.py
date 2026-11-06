@@ -13,23 +13,34 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from ..installer import get_home
+from ..paths import get_data, get_home
 from ..runner import Campaign
 from ..runstore import RunStore
 from .errors import LigandryError, Subject
-from .events import EventBuffer, LogStore
+from .events import EventBuffer, EventJournal, LogStore
 
 _LOCK = threading.RLock()
 _STORES: Dict[Path, RunStore] = {}
 _ACTIVE: Dict[str, Campaign] = {}
 _EVENTS: Dict[str, EventBuffer] = {}
 _LOGS: Dict[str, LogStore] = {}
+_JOURNALS: Dict[str, EventJournal] = {}
 LAUNCH_LOCK = threading.Lock()              # check-then-launch is atomic under it (11.2 restart)
 _RUN_ID = re.compile(r"[0-9a-f]{12}")
 
 
 def data_dir() -> Path:
-    """Where runs live. The same folder as the install prefix today: other streams (targets) read the database there."""
+    """The data folder (API_CONTRACT 1.9, UX_SPEC 3.14): screens and their database, molecule sets, drafts, plans, exports.
+
+    It is `LIGANDRY_DATA`, else the prefix when an install from before the two were separated keeps its data there
+    (S39), else `~/.local/share/ligandry`. It used to be the install prefix whatever the setting said, so a fresh
+    install wrote its first screen into the prefix and `get_data()` then flipped to the prefix, orphaning targets and
+    settings (found by the PROVE run); every store now asks `paths.get_data()` and only tools and engines ask the prefix."""
+    return get_data()
+
+
+def prefix_dir() -> Path:
+    """The install prefix: engines, tool environments and the map cache. Never where user data goes."""
     return get_home()
 
 
@@ -47,7 +58,7 @@ def store() -> RunStore:
 
 
 def not_found(run_id: str) -> LigandryError:
-    return LigandryError(404, "E_RUN_NOT_FOUND", "That screen does not exist.",
+    return LigandryError(404, "E_NOT_FOUND", "That screen does not exist.",            # the catalogue's 404 code (errors.NOT_FOUND)
                          cause=f"No screen has the id '{run_id}'.", effect="Nothing was changed.",
                          subject=Subject(kind="run", id=run_id))
 
@@ -94,16 +105,26 @@ def log_for(run_id: str) -> LogStore:
         return _LOGS[run_id]
 
 
+def journal_for(run_id: str) -> EventJournal:
+    """The persisted non-log events of a run (`<run dir>/events.jsonl`), replayed by a v2 stream after a restart."""
+    with _LOCK:
+        if run_id not in _JOURNALS:
+            _JOURNALS[run_id] = EventJournal(run_dir(run_id) / "events.jsonl")
+        return _JOURNALS[run_id]
+
+
 def forget(run_id: str) -> None:
     with _LOCK:
         _EVENTS.pop(run_id, None)
         _LOGS.pop(run_id, None)
+        _JOURNALS.pop(run_id, None)
         _ACTIVE.pop(run_id, None)
 
 
 def redact(value: Any) -> Any:
     """Replace server paths with stable placeholders in strings, lists and dicts (nothing public names a folder)."""
-    roots = [(str(data_dir()), "<ligandry>"), (str(Path.home()), "<home>")]
+    roots = sorted({(str(data_dir()), "<ligandry>"), (str(prefix_dir()), "<ligandry>"), (str(Path.home()), "<home>")},
+                   key=lambda pair: -len(pair[0]))                      # the longest folder first: a data folder inside the prefix reads whole
     if isinstance(value, str):
         for root, placeholder in roots:
             if root and root in value:

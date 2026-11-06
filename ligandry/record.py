@@ -1,0 +1,409 @@
+"""The sealed Record and the Receipts of a screen (UX_SPEC 6.8, API_CONTRACT 7.11, 7.12, 7.13).
+
+Start seals the Plan into the Record (`seal`): the Plan exactly as approved, the environment, the inputs with their
+hashes, the planned commands and seeds, every Decision, acknowledgement and Policy with its time. The Record grows with
+observations (`finish` adds the timeline, the effective seeds and the engine-confirmed counts) and gets its
+`record_hash` when the run finishes: the sha256 of the canonical JSON of everything but the editable notes.
+
+Receipts answer "can I trust this run?": each is a claim the Plan made, the observation from the engine's own output and
+a verdict (`confirmed`, `differs`, `not_verifiable` with the reason, `not_applicable`, `pending`). The free-bond receipt
+compares the written `BRANCH` count with the DLG `Number of rotatable bonds` the engine printed (I2); GNINA prints none,
+so its receipt says `not verifiable (GNINA does not report this)` instead of a plausible number (L7, L8).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from .engines import REGISTRY
+from .paths import get_data, get_home
+from .prep.meeko_worker import canonical_json, safe_name
+
+SCHEMA = 1
+NOT_REPORTED = "{engine} does not report this"
+CITATIONS = {
+    "autodock-gpu": {"engine": "AutoDock-GPU", "text": "Santos-Martins D. et al. Accelerating AutoDock4 with GPUs and gradient-based local search. "
+                     "J. Chem. Theory Comput. 17, 1060-1073 (2021).",
+                     "bibtex": "@article{santosmartins2021autodockgpu, title={Accelerating AutoDock4 with GPUs and Gradient-Based Local Search}, "
+                               "author={Santos-Martins, Diogo and others}, journal={J. Chem. Theory Comput.}, volume={17}, pages={1060--1073}, year={2021}}"},
+    "gnina": {"engine": "GNINA", "text": "McNutt A. T. et al. GNINA 1.0: molecular docking with deep learning. J. Cheminform. 13, 43 (2021).",
+              "bibtex": "@article{mcnutt2021gnina, title={GNINA 1.0: molecular docking with deep learning}, author={McNutt, Andrew T. and others}, "
+                        "journal={J. Cheminform.}, volume={13}, pages={43}, year={2021}}"},
+    "meeko": {"engine": "Meeko", "text": "Forli Lab. Meeko: preparation of small molecules for AutoDock. https://github.com/forlilab/Meeko",
+              "bibtex": "@misc{meeko, title={Meeko}, author={{Forli Lab}}, howpublished={https://github.com/forlilab/Meeko}}"},
+    "rdkit": {"engine": "RDKit", "text": "RDKit: Open-source cheminformatics. https://www.rdkit.org",
+              "bibtex": "@misc{rdkit, title={RDKit: Open-source cheminformatics}, howpublished={https://www.rdkit.org}}"},
+}
+
+
+def _iso(ts: Optional[float] = None) -> str:
+    return datetime.fromtimestamp(ts if ts is not None else time.time(), timezone.utc).isoformat(timespec="seconds")
+
+
+def content_hash(doc: Any) -> str:
+    return hashlib.sha256(canonical_json(doc).encode()).hexdigest()
+
+
+def run_dir(run_id: str) -> Path:
+    """The same folder as `ligandry.api.runstate.run_dir`: the data folder (API_CONTRACT 1.9), not the install prefix."""
+    return get_data() / "runs" / run_id
+
+
+def record_path(run_id: str) -> Path:
+    return run_dir(run_id) / "record.json"
+
+
+def _redact(value: Any, roots: List[Tuple[str, str]]) -> Any:
+    if isinstance(value, str):
+        for root, placeholder in roots:
+            if root and root in value:
+                value = value.replace(root, placeholder)
+        return value
+    if isinstance(value, list):
+        return [_redact(v, roots) for v in value]
+    if isinstance(value, dict):
+        return {k: _redact(v, roots) for k, v in value.items()}
+    return value
+
+
+def redact(value: Any) -> Any:
+    """Server paths out of anything public (UX_SPEC 11.1 rule 3)."""
+    roots = sorted({(str(get_data()), "<ligandry>"), (str(get_home()), "<ligandry>"), (str(Path.home()), "<home>")}, key=lambda pair: -len(pair[0]))
+    return _redact(value, roots)
+
+
+def past_tense(tokens: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The approved Sentence, said afterwards (UX_SPEC 2.8, HT10): the same tokens, the same slots, the verbs moved."""
+    out = []
+    for i, tok in enumerate(tokens):
+        text = tok.get("text", "")
+        ref = tok.get("ref") or {}
+        if ref.get("step") == "review" and ref.get("field") == "estimate":
+            continue                                               # the estimate is a promise, not an observation
+        if i == 0 and text.startswith("Docking "):
+            text = "Docked " + text[len("Docking "):]
+        text = text.replace(" is held ", " was held ").replace(" are removed.", " were removed.").replace(" is removed.", " was removed.")
+        text = text.replace(" are kept ", " were kept ").replace(" is kept ", " was kept ")
+        text = text.replace("Every result will carry", "Every result carries")
+        out.append({**tok, "text": text})
+    return out
+
+
+def _environment(plan: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        from .runner import host_info
+        host = host_info()
+    except Exception:                                              # noqa: BLE001  the host card is a convenience
+        host = {}
+    prefix = get_home()
+    engines = []
+    components = []
+    for ep in plan.get("engines", []):
+        reg = REGISTRY.get(ep["id"])
+        version = None
+        if reg is not None:
+            try:
+                version = reg.detect(prefix).version
+            except Exception:                                      # noqa: BLE001
+                version = None
+        engines.append({"id": ep["id"], "version": version or (plan.get("reproducibility") or {}).get("versions", {}).get(f"engine:{ep['id']}"),
+                        "limits": ep.get("limits")})
+        components.append({"id": getattr(reg, "component", ep["id"]), "version": version, "sha256": None, "source": "installed"})
+    versions = (plan.get("reproducibility") or {}).get("versions") or {}
+    for tool in ("meeko", "rdkit"):
+        if versions.get(tool):
+            components.append({"id": tool, "version": versions[tool], "sha256": None, "source": "rdkit-meeko environment"})
+    return {"host": {**{k: v for k, v in host.items() if k != "gpus_detail"}, "os": host.get("os", "linux"),
+                     "distro_version": host.get("distro"), "wsl_kind": host.get("wsl_kind") or ("wsl2" if host.get("wsl") else None),
+                     "glibc": host.get("glibc"), "arch": host.get("arch", "x86_64"), "gpus": host.get("gpus", []), "driver": host.get("driver"),
+                     "prefix": "<ligandry>"},
+            "components": components, "engines": engines, "components_lock": {}}
+
+
+def seal(plan: Optional[Dict[str, Any]], run_id: str, config: Dict[str, Any], run_folder: Optional[Path] = None) -> Dict[str, Any]:
+    """Seal the approved Plan into the Record at Start (`POST /api/runs`). Written to `<run folder>/record.json` too."""
+    legacy = plan is None
+    plan = dict(plan or {})
+    inputs_plan = plan.get("inputs") or {}
+    receptor_in = inputs_plan.get("receptor") or {}
+    molecules_in = inputs_plan.get("molecules") or {}
+    receptor_path = config.get("receptor")
+    receptor_sha = receptor_in.get("sha256")
+    if receptor_sha is None and receptor_path and Path(receptor_path).is_file():
+        receptor_sha = hashlib.sha256(Path(receptor_path).read_bytes()).hexdigest()
+    target = plan.get("target") or {}
+    flex = dict(plan.get("flexibility") or {})
+    audit_hash = content_hash({"options": (flex.get("options") or {}), "audit": plan.get("audit") or {}})
+    sentence = plan.get("sentence") or []
+    plan_doc = redact({k: v for k, v in plan.items()}) if plan else {"legacy": True, "config": redact({k: v for k, v in config.items() if k != "notes"})}
+    plan_hash = plan.get("plan_hash") or config.get("plan_hash") or content_hash(plan_doc)
+    record = {
+        "schema": SCHEMA, "run_id": run_id, "plan_id": plan.get("plan_id") or config.get("plan_id"), "plan_hash": plan_hash,
+        "record_hash": None, "sealed_at": _iso(), "finished_at": None,
+        "is_example": bool(config.get("is_example")), "is_trust_check": bool(config.get("is_trust_check")), "replicate_group": None,
+        "sentence": past_tense(sentence), "sentence_plain": plan.get("sentence_past") or "".join(t.get("text", "") for t in past_tense(sentence)),
+        "sentence_as_approved": sentence, "sentence_as_approved_plain": plan.get("sentence_plain", ""),
+        "plan": plan_doc,
+        "environment": _environment(plan),
+        "inputs": {"receptor": {"id": receptor_in.get("id"), "filename": receptor_in.get("name") or (Path(receptor_path).name if receptor_path else None),
+                                "sha256": receptor_sha, "prepared_sha256": (target.get("prepared") or {}).get("sha256") if target else None,
+                                "atoms": None, "retained": False, "verify_url": f"/api/runs/{run_id}/record/verify"},
+                   "library": {"id": molecules_in.get("id") or config.get("library_id"), "name": molecules_in.get("name"),
+                               "sha256": molecules_in.get("sha256"), "total": (plan.get("molecules") or {}).get("total"),
+                               "selected": (plan.get("molecules") or {}).get("selected")},
+                   "selection": (plan.get("molecules") or {}).get("selection")},
+        "commands": [{"engine": c.get("engine"), "batch": None, "argv": redact(c.get("argv") or []), "cwd": "<run>", "env_keys": list(c.get("env") or [])}
+                     for c in plan.get("commands") or []],
+        "seeds": plan.get("seeds") or {}, "effective_seeds": {}, "timeline": [],
+        "receipts_summary": {"confirmed": 0, "differs": 0, "not_verifiable": 0, "not_applicable": 0, "pending": 0},
+        "decisions": plan.get("decisions") or [], "acks": [flex["ack"]] if flex.get("ack") else [],
+        "policies": [{"decision_id": p.get("decision_id"), "policy": {"id": p.get("policy_id"), "name": p.get("policy_name"), "option": p.get("option")}}
+                     for p in plan.get("policies_applied") or []],
+        "failures": [], "failures_url": f"/api/runs/{run_id}/ledger",
+        "flexibility": {**flex, "audit_hash": audit_hash, "engine_confirmed_summary": {}},
+        "notes": {"text": "", "tags": [], "updated_at": None},
+        "methods": plan.get("methods", ""), "citations": _citations(plan),
+        "hashes": {"plan": plan_hash, "result": None, "audit": audit_hash},
+        "legacy": legacy, "sealed_by": "ligandry.record.seal",
+    }
+    folder = Path(run_folder) if run_folder else run_dir(run_id)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "record.json").write_text(json.dumps(record, default=str))
+    except OSError:
+        pass                                                       # the database copy is the one the API reads
+    return record
+
+
+def _citations(plan: Dict[str, Any]) -> List[Dict[str, str]]:
+    out = []
+    for ep in plan.get("engines", []):
+        if ep["id"] in CITATIONS:
+            out.append(CITATIONS[ep["id"]])
+    versions = (plan.get("reproducibility") or {}).get("versions") or {}
+    for tool in ("meeko", "rdkit"):
+        if versions.get(tool):
+            out.append(CITATIONS[tool])
+    return out
+
+
+def hash_of(record: Dict[str, Any]) -> str:
+    """The record hash: everything but the editable notes and the hash itself (canonical JSON)."""
+    body = {k: v for k, v in record.items() if k not in ("notes", "record_hash")}
+    return content_hash(body)
+
+
+def finish(record: Dict[str, Any], run: Dict[str, Any], results: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
+    """Grow the Record with what the run observed and, when the run is over, seal the hash (API_CONTRACT 7.11)."""
+    rows = list(results)
+    meta = run.get("meta") or {}
+    record = dict(record)
+    record["effective_seeds"] = {eid: [s.get("value")] if isinstance(s, dict) and s.get("value") is not None else []
+                                 for eid, s in (meta.get("seeds") or {}).items()}
+    timeline = []
+    if meta.get("started"):
+        timeline.append({"stage": "prep", "engine": None, "started_at": _iso(meta["started"]), "finished_at": None,
+                         "seconds": (meta.get("prep") or {}).get("seconds")})
+    for eid, state in (meta.get("engines") or {}).items():
+        timeline.append({"stage": "engine", "engine": eid, "started_at": _iso(state["started"]) if state.get("started") else None,
+                         "finished_at": _iso(state["finished"]) if state.get("finished") else None, "seconds": state.get("seconds")})
+    record["timeline"] = timeline
+    failures = []
+    for r in rows:
+        if r.get("status") in ("failed", "skipped"):
+            failures.append({"ligand": r["ligand"], "engine": r["engine"], "status": r["status"], "code": r.get("code"),
+                             "message": (r.get("error") or "")[:300]})
+    record["failures"] = failures[:1000]
+    confirmed: Dict[str, Dict[str, int]] = {}
+    for r in rows:
+        flex = r.get("flex") or {}
+        c = confirmed.setdefault(r["engine"], {"confirmed": 0, "differs": 0, "not_verifiable": 0})
+        ec = flex.get("engine_confirmed") or {}
+        if r.get("status") != "done":
+            continue
+        if ec.get("basis") == "engine":
+            c["differs" if flex.get("valid") is False else "confirmed"] += 1
+        else:
+            c["not_verifiable"] += 1
+    record.setdefault("flexibility", {})["engine_confirmed_summary"] = confirmed
+    receipts, summary = receipts_for(run, rows, record)
+    record["receipts_summary"] = summary
+    terminal = run.get("status") in ("done", "failed", "stopped")
+    if terminal:
+        record["finished_at"] = _iso(run.get("finished")) if run.get("finished") else _iso()
+        record["hashes"]["result"] = content_hash([{k: r.get(k) for k in ("ligand", "engine", "status", "score", "code")} for r in rows])
+        record["record_hash"] = hash_of(record)
+    return record
+
+
+# ---- receipts (UX_SPEC 6.8; API_CONTRACT 7.12) -------------------------------------------------------------------------------
+def _figure(value: Any, unit: Optional[str], basis: str, state: Optional[str] = None) -> Dict[str, Any]:
+    if value is None:
+        return {"state": state or "missing", "value": None, "unit": unit, "direction": None, "reason": None, "raw": None, "code": None,
+                "uncertainty": None, "evidence": None, "basis": basis}
+    return {"state": "zero" if value == 0 else "value", "value": value, "unit": unit, "direction": None, "reason": None, "raw": None,
+            "code": None, "uncertainty": None, "evidence": "measured_here", "basis": basis}
+
+
+def _receipt(claim: str, ligand: Optional[str], engine: Optional[str], planned: Any, observed: Any, verdict: str,
+             reason: Optional[str] = None, source: Optional[Dict[str, Any]] = None, flag: Optional[str] = None) -> Dict[str, Any]:
+    ident = ":".join(p for p in (claim, engine or "", ligand or "") if p)
+    return {"id": ident, "claim": claim, "subject": {"ligand": ligand, "engine": engine, "batch": None}, "planned": planned,
+            "observed": observed, "verdict": verdict, "reason": reason,
+            "source": source or {"file": None, "line": None, "field": None}, "flag": flag}
+
+
+def receipts_for(run: Dict[str, Any], results: Iterable[Dict[str, Any]], record: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
+    """Every receipt of a run, in the build order of UX_SPEC 6.8: free bonds first, then box, seed, version, stop reason,
+    command, protein, device, frozen bonds, pose inside the box, files."""
+    rows = list(results)
+    meta = run.get("meta") or {}
+    plan = record.get("plan") or {}
+    engine_plans = {ep["id"]: ep for ep in plan.get("engines", []) if isinstance(ep, dict) and "id" in ep}
+    out: List[Dict[str, Any]] = []
+    engines_seen = sorted({r["engine"] for r in rows} | set(engine_plans))
+    for r in rows:
+        eid, ligand = r["engine"], r["ligand"]
+        name = REGISTRY[eid].name if eid in REGISTRY else eid
+        flex = r.get("flex") or {}
+        written = flex.get("free_bonds")
+        confirmed = flex.get("engine_confirmed") or {}
+        planned = _figure(written, "free bonds", f"audit:{safe_name(ligand)}.flex.json#counts.free")
+        dlg = f"{safe_name(ligand)}.dlg" if eid == "autodock-gpu" else None
+        if r.get("status") == "skipped":
+            out.append(_receipt("free_bonds", ligand, eid, planned, None, "not_applicable", "skipped by your choice: never docked"))
+        elif r.get("status") != "done" and r.get("status") != "failed":
+            out.append(_receipt("free_bonds", ligand, eid, planned, None, "pending"))
+        elif r.get("status") == "failed":
+            out.append(_receipt("free_bonds", ligand, eid, planned, None, "not_verifiable", "the engine produced no result for this molecule",
+                                flag=None))
+        elif written is None:
+            out.append(_receipt("free_bonds", ligand, eid, planned, None, "not_applicable", "this engine decides how the molecule moves"))
+        elif confirmed.get("basis") == "engine":
+            observed = _figure(confirmed.get("value"), "free bonds", f"dlg:{dlg}#Number of rotatable bonds" if dlg else f"engine:{eid}")
+            same = int(confirmed.get("value")) == int(written)
+            out.append(_receipt("free_bonds", ligand, eid, planned, observed, "confirmed" if same else "differs",
+                                None if same else f"the engine used {confirmed.get('value')} free bonds; Ligandry wrote {written}",
+                                {"file": dlg, "line": None, "field": "Number of rotatable bonds"}, None if same else "ENGINE_DISAGREES"))
+        else:
+            out.append(_receipt("free_bonds", ligand, eid, planned, None, "not_verifiable", NOT_REPORTED.format(engine=name)))
+    for eid in engines_seen:
+        name = REGISTRY[eid].name if eid in REGISTRY else eid
+        ep = engine_plans.get(eid) or {}
+        engine_rows = [r for r in rows if r["engine"] == eid and r.get("status") == "done"]
+        box = plan.get("box") or (run.get("config") or {}).get("box")
+        observed_boxes = {(tuple(r["meta"].get("grid_center") or ()), tuple(r["meta"].get("grid_size") or ())) for r in engine_rows
+                          if isinstance(r.get("meta"), dict) and r["meta"].get("grid_center")}
+        if box:
+            if observed_boxes:
+                center, size = next(iter(observed_boxes))
+                planned_size = box.get("size_snapped") or box.get("size")
+                ok = (all(abs(a - b) < 0.05 for a, b in zip(center, box["center"])) and all(abs(a - b) < 0.5 for a, b in zip(size, planned_size)))
+                out.append(_receipt("box", None, eid, {"center": box["center"], "size": planned_size}, {"center": list(center), "size": list(size)},
+                                    "confirmed" if ok else "differs", None if ok else "the engine's grid differs from the planned box",
+                                    {"file": "dlg", "line": None, "field": "grid center / size"}, None if ok else "POSE_OUTSIDE_BOX"))
+            elif eid == "autodock-gpu" and engine_rows:
+                out.append(_receipt("box", None, eid, {"center": box["center"], "size": box.get("size")}, None, "pending"))
+            else:
+                out.append(_receipt("box", None, eid, {"center": box["center"], "size": box.get("size")}, None, "not_verifiable",
+                                    f"{name}'s output does not echo the box" if engine_rows else "no finished molecule yet"))
+        planned_seeds = (record.get("seeds") or {}).get(eid) or list(((meta.get("seeds") or {}).get(eid) or {}).get("planned") or [])
+        observed_seeds = sorted({s for r in engine_rows for s in (r["meta"].get("seeds") or []) if isinstance(r.get("meta"), dict)})
+        if not planned_seeds:
+            run_seed = ((meta.get("seeds") or {}).get(eid) or {})
+            if run_seed.get("value") is not None:
+                planned_seeds = [run_seed["value"]]
+        if planned_seeds:
+            if observed_seeds:
+                ok = all(s in planned_seeds for s in observed_seeds)
+                out.append(_receipt("seed", None, eid, planned_seeds, observed_seeds, "confirmed" if ok else "differs",
+                                    None if ok else "the engine printed a seed the plan did not name", {"file": "dlg", "line": None, "field": "Random seed"}))
+            elif engine_rows:
+                out.append(_receipt("seed", None, eid, planned_seeds, None, "not_verifiable", NOT_REPORTED.format(engine=name)))
+            else:
+                out.append(_receipt("seed", None, eid, planned_seeds, None, "pending"))
+        planned_version = next((e.get("version") for e in (record.get("environment") or {}).get("engines", []) if e.get("id") == eid), None)
+        observed_versions = sorted({r["meta"].get("engine_version") for r in engine_rows if isinstance(r.get("meta"), dict) and r["meta"].get("engine_version")})
+        if observed_versions:
+            ok = planned_version is None or any(planned_version in v or v in planned_version for v in observed_versions)
+            out.append(_receipt("engine_version", None, eid, planned_version, observed_versions, "confirmed" if ok and planned_version else "not_verifiable" if planned_version is None else "differs",
+                                None if planned_version else "the plan recorded no version for this engine", {"file": "dlg", "line": None, "field": "AutoDock-GPU version"}))
+        elif engine_rows:
+            out.append(_receipt("engine_version", None, eid, planned_version, None, "not_verifiable", NOT_REPORTED.format(engine=name)))
+        stops = [r["meta"].get("stop") for r in engine_rows if isinstance(r.get("meta"), dict) and r["meta"].get("stop")]
+        nrun = (ep.get("params") or {}).get("nrun")
+        if nrun is not None:
+            if stops:
+                known = [s for s in stops if s.get("reason") != "unknown"]
+                out.append(_receipt("runs_and_stop_reason", None, eid, {"nrun": nrun, "autostop": (ep.get("params") or {}).get("autostop", True)},
+                                    {"stop_reasons": sorted({s.get("text", "") for s in known})}, "confirmed" if known else "not_verifiable",
+                                    None if known else "the DLG has no evaluation counters", {"file": "dlg", "line": None, "field": "Number of energy evaluations performed"}))
+            elif engine_rows:
+                out.append(_receipt("runs_and_stop_reason", None, eid, {"nrun": nrun}, None, "not_verifiable", NOT_REPORTED.format(engine=name)))
+        planned_cmd = next((c.get("argv") for c in record.get("commands", []) if c.get("engine") == eid), None)
+        executed = (meta.get("commands") or {}).get(eid)
+        if planned_cmd is not None:
+            if executed:
+                def tokens(argv: List[str]) -> List[str]:
+                    return [t for t in argv if not t.startswith("<") and "/" not in t and "\\" not in t]
+                ok = tokens(planned_cmd) == tokens(list(executed))
+                out.append(_receipt("command", None, eid, planned_cmd, redact(list(executed)), "confirmed" if ok else "differs",
+                                    None if ok else "the executed argument list differs from the planned one beyond file paths"))
+            else:
+                out.append(_receipt("command", None, eid, planned_cmd, None, "pending" if run.get("status") in ("queued", "running") else "not_verifiable",
+                                    None if run.get("status") in ("queued", "running") else "no command was recorded for this engine"))
+        out.append(_receipt("device", None, eid, (ep.get("device") or {}).get("id"), None, "not_verifiable",
+                            "the engine log is not parsed for the device in this version"))
+        out.append(_receipt("frozen_bonds_held", None, eid, "declared frozen bonds stay within 1 degree", None, "not_verifiable",
+                            "pose-level dihedral verification (I11) is not implemented in this version"))
+        out.append(_receipt("pose_inside_box", None, eid, "poses inside the box", None, "not_verifiable", "pose centroids are not checked in this version"))
+        done_rows = [r for r in rows if r["engine"] == eid]
+        if done_rows:
+            truncated = [r["ligand"] for r in done_rows if r.get("code") == "ADG-DLG-TRUNCATED"]
+            out.append(_receipt("files", None, eid, {"expected": len(done_rows)}, {"complete": sum(1 for r in done_rows if r.get("status") == "done"), "truncated": len(truncated)},
+                                "differs" if truncated else "confirmed", f"{len(truncated)} output file(s) ended before the closing line" if truncated else None))
+    prepared_sha = ((record.get("inputs") or {}).get("receptor") or {}).get("prepared_sha256")
+    folder = run_dir(run["id"]) / "prep" / "receptor"
+    observed_sha = None
+    if folder.is_dir():
+        pdbqt = next(iter(sorted(folder.glob("*.pdbqt"))), None)
+        if pdbqt is not None:
+            observed_sha = hashlib.sha256(pdbqt.read_bytes()).hexdigest()
+    if prepared_sha or observed_sha:
+        if prepared_sha and observed_sha:
+            ok = prepared_sha == observed_sha
+            out.append(_receipt("protein_used", None, None, prepared_sha, observed_sha, "confirmed" if ok else "differs",
+                                None if ok else "the prepared protein in the run folder is not the one the plan hashed", {"file": "prep/receptor", "line": None, "field": "sha256"}))
+        else:
+            out.append(_receipt("protein_used", None, None, prepared_sha, observed_sha, "not_verifiable",
+                                "the plan did not hash a prepared protein" if not prepared_sha else "no prepared protein in the run folder"))
+    summary = {"confirmed": 0, "differs": 0, "not_verifiable": 0, "not_applicable": 0, "pending": 0}
+    for receipt in out:
+        summary[receipt["verdict"]] += 1
+    return out, summary
+
+
+# ---- the molecule's audit after the run (API_CONTRACT 7.13) --------------------------------------------------------------------
+def flex_after_run(run: Dict[str, Any], ligand: str, results: Iterable[Dict[str, Any]], audit: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The FlexAudit with `engine_confirmed` and `frozen_verified` filled from the results (I11 honestly unbuilt)."""
+    rows = [r for r in results if r["ligand"] == ligand]
+    if audit is None and not rows:
+        return None
+    doc = dict(audit or {"schema": SCHEMA, "ligand": ligand, "safe_name": safe_name(ligand), "counts": {}, "bonds": [], "flags": [],
+                         "source": {"kind": "supplied_pdbqt", "file": None, "conformer": "supplied PDBQT", "input_sha": None}})
+    confirmed: Dict[str, Dict[str, Any]] = {}
+    for r in rows:
+        ec = (r.get("flex") or {}).get("engine_confirmed") or {}
+        basis = ec.get("basis") or "n/a"
+        confirmed[r["engine"]] = {"value": ec.get("value"), "basis": basis if basis in ("engine", "estimated") else "n/a",
+                                  "source": "dlg:Number of rotatable bonds" if basis == "engine" else (ec.get("reason") or None)}
+    doc["engine_confirmed"] = confirmed
+    doc["frozen_verified"] = {"state": "not_implemented", "reason": "pose-level dihedral verification (I11) is not built in this version"}
+    doc["results"] = [{"engine": r["engine"], "status": r.get("status"), "flags": list((r.get("flex") or {}).get("flags") or []),
+                       "valid": (r.get("flex") or {}).get("valid")} for r in rows]
+    return doc

@@ -4,6 +4,10 @@
 against every engine's probed limits, raises Decisions (never answering one itself) and writes the Sentence, the steps,
 the estimates and the per-engine effective parameters. Everything a page shows about a screen before Start is in the
 returned Plan and ledger; the browser computes nothing (FX-13).
+
+`plan_hash` covers the plan's **inputs** (the draft, the receptor and molecule-set hashes, the tool versions, the
+engines' limits and installed states), so the audit can fill in under a stable `plan_id` (API_CONTRACT 7.2: "the Plan
+is immutable in its inputs; the audit fills in") and a changed input is a different plan.
 """
 
 from __future__ import annotations
@@ -18,20 +22,24 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..engines import REGISTRY, BatchEngine, BatchSpec, Box, Engine, JobSpec, Ligand
-from ..installer import get_home
-from ..prep.grid import GridSpec, grid_key
+from ..paths import get_data, get_home
+from ..prep.grid import DEFAULT_LIGAND_TYPES, GridSpec, grid_key
 from ..prep.ligands import tool_versions, worker_python, worker_script
-from ..prep.meeko_worker import AD4_TORSIONAL_KCAL_PER_BOND, DEFAULT_FLEXIBILITY, effective_flexibility, is_default_flexibility
+from ..prep.meeko_worker import (AD4_TORSIONAL_KCAL_PER_BOND, DEFAULT_FLEXIBILITY, effective_flexibility, is_default_flexibility,
+                                 safe_name)
 from ..prep.stage import engine_file_formats
 from ..prep.tools import PrepError
 from . import copy, decisions as D
-from .audit import (FULL_AUDIT_MAX, SAMPLE_METHOD, AuditJob, JOBS, cached_audits, expected_for, ligand_dir, options_key,
+from .audit import (FULL_AUDIT_MAX, SAMPLE_METHOD, AuditJob, cached_audits, expected_for, job_for_key, ligand_dir, options_key,
                     set_hash, start_audit, stratified_sample)
 from .limits import MAX_SPACING, QUALITY_BANDS, Limits, engine_limits
-from .models import (Ack, AuditState, Bucket, Completeness, Decision, Draft, EnginePlan, Estimates, Fix, FlexPlan, InputRef,
-                     LedgerRow, LimitsModel, Notice, Plan, Range, SentenceToken, StatusCounts, Step, Subject, RIGID_ACK_TEXT_VERSION)
+from .models import (Ack, AuditDoc, Bucket, CommandDoc, Decision, DeviceDoc, Draft, EffectiveParam, EngineCell, EngineCounts,
+                     EngineEstimate, EnginePlan, Estimates, Fix, FlexPlan, FlexSummary, FrozenSummary, GninaInput, Histogram,
+                     InputRef, LedgerRow, LimitsModel, Notice, PerEngineEstimate, PerEngineFlex, Plan, PlanMolecules, PlanTarget,
+                     PrepCell, PresetDoc, QualityBands, Range, Readiness, Reproducibility, SentenceToken, Step, Subject,
+                     TrustChecksDoc, RIGID_ACK_TEXT_VERSION)
 from .policies import PolicyStore, apply_policies
-from .presets import PRESET_NAMES, effective_params, rate
+from .presets import PRESET_NAMES, effective_params, preset_id, preset_values, rate
 from .sentence import fmt_duration, headline, join_names, methods, plain, sentence
 from .store import content_hash
 
@@ -40,14 +48,27 @@ MAPS_SECONDS_PER_A3 = 9.0 / 27000       # 30 A box: 9 s on the thesis protein [N
 MAPS_MB_PER_A3_PER_TYPE = 4.0 / 27000   # 36 MB for 9 maps of a 30 A box [N]
 OUTPUT_MB_PER_RESULT = 0.06
 PREP_SECONDS_DEFAULT = (0.5, 3.0)       # small molecules and short peptides; long peptides are measured from the audit
+HONOUR_KEYS = ("free_bonds", "opened_macrocycle", "frozen_bonds", "rigid_body")
 HONOURS: Dict[str, Dict[str, Dict[str, str]]] = {   # engine -> reads_file -> request -> honoured | changed | n/a (UX_SPEC 5.8)
-    "autodock-gpu": {"pdbqt": {"free_bonds": "honoured", "opened_rings": "honoured", "frozen_bonds": "honoured", "rigid_body": "honoured"}},
-    "gnina": {"pdbqt": {"free_bonds": "honoured", "opened_rings": "changed", "frozen_bonds": "honoured", "rigid_body": "honoured"},
-              "sdf": {"free_bonds": "changed", "opened_rings": "changed", "frozen_bonds": "changed", "rigid_body": "changed"}},
-    "vina-gpu": {"pdbqt": {"free_bonds": "honoured", "opened_rings": "changed", "frozen_bonds": "honoured", "rigid_body": "honoured"}},
+    "autodock-gpu": {"pdbqt": {"free_bonds": "honoured", "opened_macrocycle": "honoured", "frozen_bonds": "honoured", "rigid_body": "honoured"}},
+    "gnina": {"pdbqt": {"free_bonds": "honoured", "opened_macrocycle": "changed", "frozen_bonds": "honoured", "rigid_body": "honoured"},
+              "sdf": {"free_bonds": "changed", "opened_macrocycle": "changed", "frozen_bonds": "changed", "rigid_body": "changed"}},
+    "vina-gpu": {"pdbqt": {"free_bonds": "honoured", "opened_macrocycle": "changed", "frozen_bonds": "honoured", "rigid_body": "honoured"}},
 }
-INTERNAL = {"free_bonds": "n/a", "opened_rings": "n/a", "frozen_bonds": "n/a", "rigid_body": "n/a"}
+INTERNAL = {k: "n/a" for k in HONOUR_KEYS}
 UNVERIFIED_ENGINES = {"vina-gpu", "boltz2", "dynamicbind"}
+PROTONATION_NOTE = ("Ligandry docks each molecule in the charge state written in your file. It does not predict protonation "
+                    "or tautomers.")
+# the words of the per-engine status cells (UX_SPEC 5.5): internal kind -> (CellStatus, final copy)
+CELLS: Dict[str, Tuple[str, str]] = {
+    "ok": ("ok", "ok"), "caution": ("ok_caution", "ok (caution)"), "needs_you": ("needs_you", "needs you"),
+    "ring_fixed": ("changed", "ring fixed in {engine}"), "decides": ("engine_decides", "the engine decides"),
+    "skipped": ("skipped", "skipped (your choice)"), "left_out": ("excluded", "left out (your choice)"),
+    "blocked": ("blocked", "blocked"), "failed": ("failed", "failed"), "pending": ("pending", "pending"),
+    "later": ("pending", "checked when prepared"), "rigid": ("rigid_body", "rigid body (your choice)"),
+    "supplied": ("supplied", "ok (prepared elsewhere)"), "will_fail": ("failed", "will fail: {n} {what} > {limit}"),
+}
+DOCKED_KINDS = {"ok", "caution", "ring_fixed", "decides", "rigid", "supplied", "will_fail"}
 
 
 def now() -> str:
@@ -65,6 +86,12 @@ class ReceptorInfo:
     nonstandard: List[dict] = field(default_factory=list)        # [{"id": "MSE", "count": 4, "standard": "methionine"}]
     waters: int = 0
     additives: List[str] = field(default_factory=list)
+    decisions: List[dict] = field(default_factory=list)          # the target's own Decisions (B4), answered or not
+    prepared_path: Optional[Path] = None
+    prepared_sha: Optional[str] = None
+    hydrogens: str = "auto"                                      # kept | added | auto
+    ph: Optional[float] = None
+    hetero_choices: Dict[str, str] = field(default_factory=dict)  # resname -> keep | remove, from the target's choices
 
 
 def file_sha(path: Path) -> str:
@@ -72,25 +99,49 @@ def file_sha(path: Path) -> str:
 
 
 def default_receptor_resolver(target) -> Optional[ReceptorInfo]:
-    """The legacy path, or a receptor saved by the receptors API under `<data dir>/receptors/<id>/` (B4's store: an
-    `index.json` naming the file, else the first structure file). Chains and hetero groups come from `index.json`."""
+    """A target saved by the receptors API (B4's `ligandry.targets` store) or, for the legacy body, a file path."""
     if target.receptor_id:
-        d = get_home() / "receptors" / target.receptor_id
-        index = d / "index.json"
-        info: Dict[str, Any] = json.loads(index.read_text()) if index.is_file() else {}
-        path = d / info["file"] if info.get("file") else next((p for p in sorted(d.glob("*")) if p.suffix.lower() in (".pdb", ".pdbqt", ".cif")), None)
-        if path is None or not path.is_file():
+        try:
+            from .. import targets
+            doc = targets.load(target.receptor_id)
+        except Exception:                                          # noqa: BLE001  unknown id, or the package is absent
             return None
-        return ReceptorInfo(path, info.get("name", path.name), file_sha(path), target.receptor_id, info.get("chains", []),
-                            info.get("hetero_groups", []), info.get("nonstandard", []), info.get("waters", 0), info.get("additives", []))
+        d = targets.root() / doc["id"]
+        try:
+            path, _ = targets.cleaned_pdb(doc)
+        except Exception:                                          # noqa: BLE001  cleaning needs the worker: fall back to the file
+            path = targets.original_path(doc)
+        analysis = doc.get("analysis") or {}
+        choices = doc.get("choices") or {}
+        prepared = doc.get("prepared") or {}
+        prepared_path = d / "prepared" / prepared["file"] if prepared.get("state") == "done" and prepared.get("file") else None
+        hetero = [{"id": g["resname"], "count": g.get("count", 1), "role": (g.get("role") or {}).get("label") if isinstance(g.get("role"), dict) else g.get("role")}
+                  for g in list(analysis.get("hetero_groups", [])) + list(analysis.get("ions", [])) if not g.get("additive")]
+        hydrogens = "auto"
+        if prepared.get("state") == "done":
+            hydrogens = "added" if prepared.get("hydrogens_added") else "kept"
+        return ReceptorInfo(Path(path), doc.get("name") or Path(doc["filename"]).name, doc["sha256"], doc["id"],
+                            list(choices.get("chains") or []), hetero,
+                            [{"id": r["resname"], "count": r.get("count", 1), "standard": r.get("standard")} for r in analysis.get("nonstandard_residues", [])],
+                            int((analysis.get("waters") or {}).get("count", 0)) if isinstance(analysis.get("waters"), dict) else 0,
+                            [g["resname"] for g in analysis.get("hetero_groups", []) if g.get("additive")],
+                            list(doc.get("decisions") or []), prepared_path, prepared.get("sha256"), hydrogens,
+                            choices.get("ph"), {k: v for k, v in (choices.get("hetero") or {}).items() if v})
     if target.path and Path(target.path).is_file():
         return ReceptorInfo(Path(target.path), Path(target.path).name, file_sha(Path(target.path)))
     return None
 
 
+class LibraryNotFound(Exception):
+    pass
+
+
 def default_library_loader(library_id: str) -> Tuple[List[Ligand], str, str]:
     from ..api.libraries import _dir, load_ligands
-    doc_path = _dir(library_id) / "library.json"
+    try:
+        doc_path = _dir(library_id) / "library.json"
+    except Exception as exc:                                       # noqa: BLE001  the libraries API raises its own 404
+        raise LibraryNotFound(library_id) from exc
     return load_ligands(library_id), file_sha(doc_path), json.loads(doc_path.read_text()).get("name", library_id)
 
 
@@ -104,27 +155,115 @@ class PlanContext:
     start_jobs: bool = True
     workers: Optional[int] = None
     wait: bool = False                    # block until the audit job finishes (tests, CLI)
+    legacy: bool = False
+    on_audit_finished: Optional[Callable[[str], Optional[Dict[str, Any]]]] = None   # plan_id -> the refreshed plan document
 
 
 def default_context() -> PlanContext:
-    home = get_home()
-    return PlanContext(prefix=home, data_dir=home)
+    from .store import data_dir
+    return PlanContext(prefix=get_home(), data_dir=data_dir())
 
 
 def draft_hash(draft: Draft) -> str:
-    return content_hash(draft.model_dump(exclude={"created", "updated", "version"}))
+    return content_hash(draft.model_dump(exclude={"created", "updated", "version", "etag", "draft_hash", "plan", "needs_you",
+                                                  "created_at", "updated_at"}))
 
 
-def _notice(id_: str, severity: str, title: str, **kw) -> Notice:
-    return Notice(id=id_, severity=severity, title=title, **kw)       # type: ignore[arg-type]
+def _notice(code: str, severity: str, title: str, **kw) -> Notice:
+    subject = kw.get("subject")
+    ident = f"{code}:{subject.id}" if subject is not None and subject.id else code      # API_CONTRACT 2.3: id (instance) and code
+    kw.setdefault("group", code)
+    return Notice(id=kw.pop("id", ident), code=code, severity=severity, title=title, **kw)       # type: ignore[arg-type]
 
 
-def _group(notices: List[Notice], id_: str, severity: str, names: List[str], title: str, **kw) -> None:
+def _group(notices: List[Notice], code: str, severity: str, names: List[str], title: str, **kw) -> None:
     if names:
-        notices.append(_notice(id_, severity, title, count=len(names), ligands=names[:50], **kw))
+        notices.append(_notice(code, severity, title, count=len(names), ligands=names[:50], **kw))
 
 
-def resolve_molecules(draft: Draft, ctx: PlanContext) -> Tuple[List[Ligand], InputRef, List[Notice]]:
+@dataclass
+class _Row:
+    """The planner's working row; `ledger_row` turns it into the contract's `LedgerRow`."""
+    name: str
+    source: str
+    state: str = "pending"                      # audited | pending | failed | supplied | left_out
+    atoms: Optional[int] = None
+    heavy_atoms: Optional[int] = None
+    free: Optional[int] = None
+    rdkit_strict: Optional[int] = None
+    torsdof: Optional[int] = None
+    frozen: Optional[int] = None
+    frozen_by_reason: Dict[str, int] = field(default_factory=dict)
+    frozen_by_user: int = 0
+    candidates: Optional[int] = None
+    flags: List[str] = field(default_factory=list)
+    decision_ids: List[str] = field(default_factory=list)
+    cells: Dict[str, Tuple[str, str]] = field(default_factory=dict)      # engine -> (kind, text)
+    count_basis: Dict[str, str] = field(default_factory=dict)
+    prep_seconds: Optional[float] = None
+    error: Optional[str] = None
+    error_code: Optional[str] = None
+    options_hash: Optional[str] = None
+    supplied: bool = False
+    rigid_choice: bool = False
+    audited: bool = False
+
+
+def _cell(kind: str, **fmt: Any) -> Tuple[str, str]:
+    status, text = CELLS[kind]
+    return kind, text.format(**fmt) if fmt else text
+
+
+def _source_kind(lig: Ligand, audit: Optional[dict] = None) -> str:
+    if audit and (audit.get("source") or {}).get("kind"):
+        return audit["source"]["kind"]
+    if "pdbqt" in lig.files:
+        return "supplied_pdbqt"
+    if lig.sequence:
+        return "sequence"
+    if lig.smiles and not lig.files:
+        return "smiles"
+    return "structure" if lig.files else "smiles"
+
+
+def _flex_summary(row: _Row, per_bond: float) -> Optional[FlexSummary]:
+    if row.free is None:
+        return None
+    if row.supplied:
+        mode, label = "supplied", "Prepared elsewhere"
+    elif row.rigid_choice:
+        mode, label = "rigid", "Rigid body (your choice)"
+    elif row.free == 0 and not row.candidates:
+        mode, label = "chemistry_rigid", "No bond can rotate"
+    elif row.frozen_by_user:
+        mode, label = "custom", f"{row.frozen_by_user} frozen by you"
+    elif row.cells and all(kind == "decides" for kind, _ in row.cells.values()):
+        mode, label = "engine_decides", "The engine decides"
+    else:
+        mode, label = "flexible", f"{row.free} free bond{'s' if row.free != 1 else ''}"
+    basis = "engine" if any(b == "engine" for b in row.count_basis.values()) else ("estimated" if row.count_basis else "n/a")
+    return FlexSummary(mode=mode, free=row.free, rdkit_strict=row.rdkit_strict, frozen_by_user=row.frozen_by_user,
+                       engine_confirmed=None, basis=basis, flags=sorted(set(row.flags)), options_hash=row.options_hash, label=label)
+
+
+def ledger_row(row: _Row, plan_id: str, per_bond: float = AD4_TORSIONAL_KCAL_PER_BOND) -> LedgerRow:
+    top = sorted(row.frozen_by_reason.items(), key=lambda kv: -kv[1])[:3]
+    return LedgerRow(
+        name=row.name, safe_name=safe_name(row.name), source=row.source, atoms=row.atoms, heavy_atoms=row.heavy_atoms,
+        free=row.free, rdkit_strict=row.rdkit_strict, torsdof=row.torsdof,
+        frozen=FrozenSummary(count=row.frozen, top_reasons=[{"code": k, "n": v} for k, v in top]) if row.frozen is not None else None,
+        flags=sorted(set(row.flags)), decision_ids=sorted(set(row.decision_ids)),
+        engines={eid: EngineCell(status=CELLS[kind][0], text=text, estimated=row.count_basis.get(eid) == "estimated")
+                 for eid, (kind, text) in row.cells.items()},
+        flex=_flex_summary(row, per_bond),
+        prep=PrepCell(seconds=row.prep_seconds, ok=None if row.state in ("pending", "left_out") else row.state != "failed",
+                      error=row.error, code=row.error_code),
+        audited=row.audited, audit_url=f"/api/plan/{plan_id}/ligands/{row.name}/audit", state=row.state,
+        options_hash=row.options_hash, count_basis=dict(row.count_basis))
+
+
+def resolve_molecules(draft: Draft, ctx: PlanContext) -> Tuple[List[Ligand], InputRef, List[Notice], int]:
+    """(selected ligands, the set reference, notices, total in the set)."""
     notices: List[Notice] = []
     m = draft.molecules
     ligands: List[Ligand] = []
@@ -133,24 +272,37 @@ def resolve_molecules(draft: Draft, ctx: PlanContext) -> Tuple[List[Ligand], Inp
         try:
             ligands, sha, name = ctx.load_library(m.library_id)
             ref = InputRef(kind="molecules", id=m.library_id, name=name, sha256=sha)
-        except Exception as exc:                                  # noqa: BLE001  an unknown or unreadable library
+        except LibraryNotFound:
+            notices.append(_notice("E_NOT_FOUND", "blocker", "The molecule set no longer exists.",
+                                   cause=f"No molecule set has the id '{m.library_id}'.", subject=Subject(kind="library", id=m.library_id),
+                                   fixes=[Fix(id="molecules", label="Choose molecules", kind="navigate", to="molecules")]))
+        except Exception as exc:                                  # noqa: BLE001  an unreadable set
             notices.append(_notice("E_NO_MOLECULES", "blocker", "The molecule set could not be read.", cause=str(exc),
                                    fixes=[Fix(id="molecules", label="Choose molecules", kind="navigate", to="molecules")]))
     elif m.ligands:
         ligands = [Ligand(l.name, l.smiles, Path(l.path) if l.path else None, sequence=l.sequence) for l in m.ligands]
         ref = InputRef(kind="molecules", id=None, name="molecules in this draft")
+    total = len(ligands)
+    selection = m.selection or {}
+    if selection.get("kind") == "names" and isinstance(selection.get("names"), list):
+        wanted = set(selection["names"])
+        ligands = [l for l in ligands if l.name in wanted]
     excluded = set(m.exclude)
     ligands = [l for l in ligands if l.name not in excluded]
-    if m.sample and m.sample.n < len(ligands):
-        rng = random.Random(m.sample.seed)
-        ligands = sorted(rng.sample(ligands, m.sample.n), key=lambda l: l.name)
+    sample = m.sample
+    if sample is None and selection.get("kind") == "random" and selection.get("n"):
+        from .models import SampleDraft
+        sample = SampleDraft(n=int(selection["n"]), seed=int(selection.get("seed") or 7))
+    if sample and sample.n < len(ligands):
+        rng = random.Random(sample.seed)
+        ligands = sorted(rng.sample(ligands, sample.n), key=lambda l: l.name)
     ref.count = len(ligands)
     if not ligands and not notices:
         notices.append(_notice("E_NO_MOLECULES", "blocker", "No molecules yet.",
                                effect="There is nothing to dock.", fixes=[Fix(id="molecules", label="Add molecules", kind="navigate", to="molecules")]))
     if ref.sha256 is None and ligands:
         ref.sha256 = set_hash(ligands)
-    return ligands, ref, notices
+    return ligands, ref, notices, total
 
 
 def _box(draft: Draft) -> Optional[Box]:
@@ -160,26 +312,70 @@ def _box(draft: Draft) -> Optional[Box]:
     return None
 
 
-def _engine_seed(draft: Draft, engine_id: str, given: Optional[int]) -> Tuple[int, str]:
+def _box_doc(box: Box, draft: Draft) -> Dict[str, Any]:
+    spec = GridSpec.from_box(box, draft.pocket.spacing)
+    source = draft.pocket.source or ({"way": draft.pocket.way, "detail": draft.pocket.name} if draft.pocket.way else {"way": "coordinates", "detail": None})
+    return {"center": list(box.center), "size": list(box.size), "size_snapped": list(spec.size), "spacing": spec.spacing,
+            "intervals": list(spec.npts), "points": [n + 1 for n in spec.npts],
+            "volume_A3": round(spec.size[0] * spec.size[1] * spec.size[2], 1), "padding": draft.pocket.padding, "source": source}
+
+
+def _engine_seed(dhash: str, engine_id: str, given: Optional[int]) -> Tuple[int, str]:
     """A concrete seed: the user's, else one chosen for this draft and recorded (UX_SPEC 4.4, L9)."""
     if given is not None:
         return given, "chosen"
-    return random.Random(f"{draft.id or draft_hash(draft)}:{engine_id}").randint(1, 99999), "default"
+    return random.Random(f"{dhash}:{engine_id}").randint(1, 99999), "managed"
 
 
-def _device_index(device: Optional[str], engine_id: str) -> Optional[int]:
-    """`gpu:N` from `GET /api/devices` to the index base each engine uses: AutoDock-GPU counts from 1, GNINA from 0."""
+def _device_index(device: Optional[str], engine: Engine) -> Optional[int]:
+    """`gpu:N` (0-based, from `GET /api/devices`) to the index base the engine uses (AutoDock-GPU counts from 1)."""
     if not device or not device.startswith("gpu:"):
         return None
     try:
         n = int(device.split(":", 1)[1])
     except ValueError:
         return None
-    return n + 1 if engine_id == "autodock-gpu" else n
+    base = getattr(engine, "device_index_base", None)
+    return n + (base if base is not None else 0)
+
+
+def _limits_for(ctx: PlanContext, engine_id: str) -> Optional[Limits]:
+    """The stored probe under the plan's data folder, else under the contract's data folder (where the engines
+    module stores its probes), else the headers or the table."""
+    found = engine_limits(ctx.prefix, ctx.data_dir, engine_id)
+    if found is None or found.source == "table":
+        other = engine_limits(ctx.prefix, get_data(), engine_id) if Path(get_data()) != Path(ctx.data_dir) else None
+        if other is not None and (found is None or other.source != "table"):
+            return other
+    return found
+
+
+LIMITS_NOT_IDENTITY = ("checked_at", "notes")           # when the limits were read and the words about it are not inputs of a plan
+
+
+def _limits_identity(limits: Limits) -> Dict[str, Any]:
+    """What of an engine's limits enters `plan_hash`: the values, their source and the engine version. `checked_at` is
+    the moment the headers or the table were read (`now()` on every call when nothing is stored), so hashing it made the
+    hash, and with it `plan_id`, change every second: `refresh_plan` never found the stored hash again and a Plan whose
+    audit had finished stayed `running 0 of N` for ever (found by the PROVE run on the real engines)."""
+    return {k: v for k, v in limits.to_dict().items() if k not in LIMITS_NOT_IDENTITY}
+
+
+def _public_note(note: str) -> str:
+    """A limits note without our folders: the headers note names the file it read, and the Plan is public."""
+    for folder, placeholder in ((str(get_data()), "<ligandry>"), (str(get_home()), "<ligandry>"), (str(Path.home()), "<home>")):
+        if folder and folder in note:
+            note = note.replace(folder, placeholder)
+    return note
 
 
 def _limits_model(limits: Optional[Limits]) -> Optional[LimitsModel]:
-    return LimitsModel(**limits.to_dict()) if limits else None
+    if limits is None:
+        return None
+    doc = limits.to_dict()
+    doc["notes"] = [_public_note(n) for n in doc.get("notes") or []]
+    doc["evidence"] = {"probe": "measured_here", "headers": "engine_docs"}.get(limits.source, "unverified")
+    return LimitsModel(**doc)
 
 
 def _command(engine: Engine, params: Dict[str, Any], box: Optional[Box]) -> List[str]:
@@ -189,12 +385,73 @@ def _command(engine: Engine, params: Dict[str, Any], box: Optional[Box]) -> List
             return engine.build_batch_command(BatchSpec(Path("<receptor>"), [], Path("<workdir>"), box, dict(params)), exe)
         return engine.build_command(JobSpec(Path("<receptor>"), Ligand("<molecule>", path=Path("<molecule file>")),
                                             Path("<workdir>"), box, dict(params)), exe)
-    except (ValueError, KeyError, TypeError) as exc:
+    except Exception as exc:                                      # noqa: BLE001  the adapter may need files that do not exist yet
         return [f"<command not available: {exc}>"]
 
 
-def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[dict], Dict[str, Any]]:
-    """Returns (plan, ledger rows, private facts the API keeps out of public responses: paths, library id, audit dir)."""
+def _schema_labels(engine: Engine) -> Dict[str, Dict[str, Any]]:
+    try:
+        return dict(engine.schema().get("properties") or {})
+    except Exception:                                             # noqa: BLE001  a catalogue gap in another stream
+        return {}
+
+
+def _effective(engine: Engine, params: Dict[str, Any], chosen: Dict[str, Any], from_preset: Dict[str, Any], seed_status: str,
+               device_key: Optional[str]) -> Dict[str, EffectiveParam]:
+    labels = _schema_labels(engine)
+    out: Dict[str, EffectiveParam] = {}
+    for key, value in params.items():
+        if key in chosen:
+            provenance = "chosen"
+        elif key == "seed":
+            provenance = "chosen" if seed_status == "chosen" else "managed"
+        elif key == device_key:
+            provenance = "chosen"
+        elif key in from_preset:
+            provenance = "preset"
+        else:
+            provenance = "default"
+        prop = labels.get(key) or {}
+        xl = prop.get("x-ligandry") or {}
+        out[key] = EffectiveParam(value=value, provenance=provenance, label=prop.get("title") or key, unit=xl.get("unit"),
+                                  level=xl.get("level"))
+    return out
+
+
+def _target_doc(receptor: ReceptorInfo, draft: Draft) -> PlanTarget:
+    actions = []
+    for key, choice in sorted(receptor.hetero_choices.items()):
+        actions.append({"key": key, "action": choice, "by": "you"})
+    for key, choice in sorted(draft.target.hetero.items()):
+        if key not in receptor.hetero_choices:
+            actions.append({"key": key, "action": choice, "by": "you"})
+    for name in receptor.additives:
+        if name not in {a["key"] for a in actions}:
+            actions.append({"key": name, "action": draft.target.additives, "by": "default"})
+    hydrogens = receptor.hydrogens if receptor.hydrogens != "auto" else ({"keep": "kept", "add": "added"}.get(draft.target.hydrogens, "auto"))
+    return PlanTarget(receptor_id=receptor.id, name=receptor.name, sha256=receptor.sha256,
+                      prepared={"sha256": receptor.prepared_sha, "state": "done"} if receptor.prepared_sha else None,
+                      chains=list(receptor.chains), hetero_actions=actions, hydrogens=hydrogens,     # type: ignore[arg-type]
+                      ph=receptor.ph if receptor.ph is not None else draft.target.ph, sentence=copy.PROTEIN_RIGID)
+
+
+def _target_decisions(receptor: ReceptorInfo) -> List[Decision]:
+    """The target's own Decisions (B4's documents) as the Plan's, so Review shows them with the others."""
+    out: List[Decision] = []
+    for doc in receptor.decisions:
+        try:
+            d = dict(doc)
+            d.setdefault("step", "target")
+            d["options"] = [{**o, "recommended": bool(o.get("recommended"))} for o in d.get("options", [])]
+            d["affects"] = {**{"ligands": 0, "engines": []}, **(d.get("affects") or {})}
+            out.append(Decision(**{k: v for k, v in d.items() if k in Decision.model_fields}))
+        except Exception:                                         # noqa: BLE001  an unknown kind: leave it to the target page
+            continue
+    return out
+
+
+def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, Any]], Dict[str, Any]]:
+    """Returns (plan, ledger rows as documents, private facts the API keeps out of public responses: paths, ids, dirs)."""
     notices: List[Notice] = []
     decisions: List[Decision] = []
     dhash = draft_hash(draft)
@@ -203,17 +460,27 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[dict], Dict
     # ---- target ---------------------------------------------------------------------------------
     receptor = ctx.resolve_receptor(draft.target)
     if receptor is None:
-        notices.append(_notice("E_NO_TARGET", "blocker", "No protein chosen yet.", effect="Nothing can be docked without a protein.",
-                               fixes=[Fix(id="target", label="Choose a protein", kind="navigate", to="target")]))
+        if draft.target.receptor_id:
+            notices.append(_notice("E_NOT_FOUND", "blocker", "The protein no longer exists.",
+                                   cause=f"No target has the id '{draft.target.receptor_id}'.", subject=Subject(kind="target", id=draft.target.receptor_id),
+                                   fixes=[Fix(id="target", label="Choose a protein", kind="navigate", to="target")]))
+        else:
+            notices.append(_notice("E_NO_TARGET", "blocker", "No protein chosen yet.", effect="Nothing can be docked without a protein.",
+                                   fixes=[Fix(id="target", label="Choose a protein", kind="navigate", to="target")]))
     else:
-        for group in receptor.hetero_groups:
-            if group["id"] not in draft.target.hetero:
-                decisions.append(D.hetero_group(group["id"], group.get("count", 1), group.get("role")))
-        for res in receptor.nonstandard:
-            decisions.append(D.nonstandard_residue(res["id"], res.get("count", 1), res.get("standard")))
+        if receptor.decisions:
+            decisions.extend(_target_decisions(receptor))
+        else:
+            for group in receptor.hetero_groups:
+                if group["id"] not in draft.target.hetero and group["id"] not in receptor.hetero_choices:
+                    decisions.append(D.hetero_group(group["id"], group.get("count", 1), group.get("role")))
+            for res in receptor.nonstandard:
+                decisions.append(D.nonstandard_residue(res["id"], res.get("count", 1), res.get("standard")))
+        for d in decisions:
+            d.step = "target"
 
     # ---- molecules --------------------------------------------------------------------------------
-    ligands, mol_ref, mol_notices = resolve_molecules(draft, ctx)
+    ligands, mol_ref, mol_notices, set_total = resolve_molecules(draft, ctx)
     notices.extend(mol_notices)
     left_out: Dict[str, str] = {}                                  # name -> decision that left it out
     supplied_all = [l for l in ligands if "pdbqt" in l.files]
@@ -230,29 +497,33 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[dict], Dict
     active = [l for l in ligands if l.name not in left_out]
 
     # ---- engines ----------------------------------------------------------------------------------
-    engine_rows: List[Tuple[Engine, Any, bool]] = []
-    for ed in draft.engines:
+    engine_rows: List[Tuple[Engine, Any, bool, str]] = []        # (engine, draft entry, installed, detect message)
+    for ed in draft.active_engines():
         engine = ctx.engines.get(ed.id)
         if engine is None:
-            notices.append(_notice("E_UNKNOWN_ENGINE", "blocker", f"Unknown engine '{ed.id}'.", subject=Subject(kind="engine", id=ed.id)))
+            notices.append(_notice("E_NOT_FOUND", "blocker", f"No engine is called '{ed.id}'.",
+                                   cause=f"Known engines: {', '.join(sorted(ctx.engines))}.", subject=Subject(kind="engine", id=ed.id),
+                                   fixes=[Fix(id="engines", label="Choose an engine", kind="navigate", to="engines")]))
             continue
         status = engine.detect(ctx.prefix)
         if not status.installed:
             notices.append(_notice("E_ENGINE_NOT_INSTALLED", "blocker", f"{engine.name} is not installed.",
                                    cause=status.message or None, subject=Subject(kind="engine", id=engine.id),
-                                   fixes=[Fix(id=f"install:{engine.id}", label=f"Install {engine.name}", kind="command",
-                                              command={"text": f"ligandry install --with {engine.component}", "needs_root": False})]))
-        engine_rows.append((engine, ed, status.installed))
+                                   fixes=[Fix(id=f"install:{engine.id}", label=f"Install {engine.name}", kind="install", component=engine.component)]))
+        engine_rows.append((engine, ed, status.installed, status.message or ""))
     if not engine_rows:
         notices.append(_notice("E_NO_ENGINES", "blocker", "No engine chosen yet.",
                                fixes=[Fix(id="engines", label="Choose an engine", kind="navigate", to="engines")]))
+    engine_names = {e.id: e.name for e, _, _, _ in engine_rows}
 
     # ---- box --------------------------------------------------------------------------------------
     box = _box(draft)
-    limits_by_engine: Dict[str, Optional[Limits]] = {e.id: engine_limits(ctx.prefix, ctx.data_dir, e.id) for e, _, _ in engine_rows}
-    for engine, ed, _ in engine_rows:
+    limits_by_engine: Dict[str, Optional[Limits]] = {e.id: _limits_for(ctx, e.id) for e, _, _, _ in engine_rows}
+    needs_box_any = False
+    for engine, ed, _, _ in engine_rows:
         caps = engine.capabilities
         needs_box = "needs_box" in caps or "needs_grid_maps" in caps or ("needs_box_or_reference" in caps and not ed.params.get("autobox_ligand"))
+        needs_box_any = needs_box_any or needs_box
         if needs_box and box is None:
             notices.append(_notice("BOX-MISSING", "blocker", f"{engine.name} needs a pocket.", effect="The step stays incomplete until a box exists.",
                                    subject=Subject(kind="engine", id=engine.id), fixes=[Fix(id="pocket", label="Choose a pocket", kind="navigate", to="pocket")]))
@@ -284,7 +555,9 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[dict], Dict
     flex_errors: List[str] = []
     try:
         flex = effective_flexibility(draft.flexibility.options())
-        overrides = {name: effective_flexibility(flex, o) and o for name, o in draft.flexibility.per_ligand.items()}
+        overrides = draft.flexibility.overrides()
+        for name, override in overrides.items():
+            effective_flexibility(flex, override)
     except ValueError as exc:
         flex, overrides = effective_flexibility(), {}
         flex_errors.append(str(exc))
@@ -297,156 +570,209 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[dict], Dict
         decisions.append(D.rigid_ack(n_rigid))
     conformer = draft.molecules.conformer
     seed, optimize = conformer.seed, conformer.optimize
+    engine_choices = draft.flexibility.engine_choices()
+
+    # ---- what each engine reads --------------------------------------------------------------------
+    reads: Dict[str, Optional[Tuple[str, ...]]] = {
+        e.id: engine_file_formats(e, flex, overrides, {ed.id: ed.reads_file for ed in draft.engines if ed.reads_file})
+        for e, ed, _, _ in engine_rows}
+    needs_audit = any(reads.values())
 
     # ---- the audit --------------------------------------------------------------------------------
     versions: Optional[Dict[str, str]] = None
-    audit_state = AuditState(state="none")
+    audit_message: Optional[str] = None
     try:
         versions = tool_versions(worker_python(ctx.prefix), worker_script())
     except PrepError as exc:
-        if any(l.name not in result_names(supplied_all) for l in active):
+        if needs_audit and any(l.name not in {s.name for s in supplied_all} for l in active):
             notices.append(_notice("E_PREP_MISSING", "blocker", "The preparation tools are not installed.", cause=str(exc),
-                                   fixes=[Fix(id="install:rdkit-meeko", label="Install RDKit and Meeko", kind="command",
-                                              command={"text": "ligandry install --with rdkit-meeko", "needs_root": False})]))
-        audit_state = AuditState(state="unavailable", message=str(exc))
+                                   effect="No molecule can be prepared or audited.",
+                                   fixes=[Fix(id="install:rdkit-meeko", label="Install RDKit and Meeko", kind="install", component="rdkit-meeko")]))
+        audit_message = str(exc)
+
+    # ---- the plan's identity: its inputs ------------------------------------------------------------
+    plan_hash = content_hash({"draft": dhash, "receptor": receptor.sha256 if receptor else None,
+                              "prepared": receptor.prepared_sha if receptor else None, "library": mol_ref.sha256,
+                              "versions": versions, "limits": {eid: (_limits_identity(lim) if lim else None) for eid, lim in limits_by_engine.items()},
+                              "installed": {e.id: inst for e, _, inst, _ in engine_rows}, "legacy": ctx.legacy})
+    plan_id = plan_hash[:12]
+
     set_key = set_hash(active) if active else "empty"
     okey = options_key(flex, overrides, seed, optimize, versions or {})
     directory = ligand_dir(ctx.data_dir, set_key, okey)
-    expected = (lambda lig: expected_for(lig, flex, overrides, versions, seed, optimize)) if versions else (lambda lig: None)
+    expected = (lambda lig: expected_for(lig, flex, overrides, versions, seed, optimize)) if versions else (lambda lig: expected_for(lig, flex, overrides, {}, seed, optimize) if "pdbqt" in lig.files else None)
     cached = cached_audits(active, directory, expected) if active else {}
     audit_mode = draft.audit.mode if draft.audit.mode != "auto" else ("full" if len(active) <= FULL_AUDIT_MAX else "sample")
     scope = active if audit_mode == "full" else stratified_sample(active, draft.audit.sample_size, draft.audit.seed)
     job: Optional[AuditJob] = None
     failures: Dict[str, Tuple[str, str]] = {}
-    if versions and active and not flex_errors:
-        missing = [l for l in scope if l.name not in cached]
+    audit_status = "pending"
+    supplied_names = {l.name for l in supplied_all}
+    if not needs_audit or not active:
+        audit_status = "complete"
+        if not needs_audit and active:
+            audit_message = "No engine in this plan reads a prepared file: the engines decide how the molecules move."
+    elif versions is None and any(l.name not in supplied_names for l in scope if l.name not in cached):
+        audit_status = "failed"                                     # nothing can be built without the worker (the blocker above says so)
+    elif not flex_errors:
+        missing = [l for l in scope if l.name not in cached]       # supplied files are intake-audited without the worker (I7)
+        key = f"{set_key[:16]}:{okey[:16]}"
         if missing:
-            key = f"{set_key[:16]}:{okey[:16]}"
             if ctx.start_jobs:
-                job = start_audit(key, missing, directory, ctx.prefix, flex, overrides, seed, optimize, ctx.workers)
+                on_finished = (lambda: ctx.on_audit_finished(plan_id)) if ctx.on_audit_finished else None
+                job = start_audit(key, missing, directory, ctx.prefix, flex, overrides, seed, optimize, ctx.workers, plan_id=plan_id,
+                                  method=audit_mode if audit_mode == "full" else SAMPLE_METHOD,
+                                  sample_seed=draft.audit.seed if audit_mode == "sample" else None, on_finished=on_finished)
                 if ctx.wait:
                     job.wait()
             else:
-                job = JOBS.get(key)
+                job = job_for_key(key)
+        else:
+            job = job_for_key(key)
         if job is not None:
             if job.state in ("queued", "running"):
-                audit_state = AuditState(state="running", job_id=job.id, message=f"Auditing molecule {job.done} of {job.total}")
+                audit_status = "running"
+                audit_message = f"Auditing molecule {job.done} of {job.total}"
             elif job.state == "failed":
-                audit_state = AuditState(state="failed", job_id=job.id, message=job.error)
+                audit_status = "failed"
+                audit_message = job.error or (job.job.error.title if job.job.error else None)
             else:
                 cached = cached_audits(active, directory, expected)
-                audit_state = AuditState(state="complete", job_id=job.id)
+                audit_status = "complete"
             if job.result:
                 failures = {name: (job.result.errors[name], job.result.codes.get(name, "PREP_FAILED")) for name in job.result.errors}
-        elif scope:
-            audit_state = AuditState(state="complete")
+        elif not missing:
+            audit_status = "complete"
+    if audit_status == "complete" and audit_mode == "sample":
+        audit_status = "sampled"
     audited_names = [l.name for l in scope if l.name in cached]
+    scope_names = {l.name for l in scope}
 
     # ---- per-molecule rows and per-engine statuses ------------------------------------------------
-    rows: List[LedgerRow] = []
-    flagged: Dict[str, List[str]] = {}
+    rows: List[_Row] = []
     over: Dict[str, Dict[str, List[Tuple[str, int]]]] = {}       # engine -> what -> [(name, value)]
     rings_in: Dict[str, List[str]] = {}
     internal_in: Dict[str, List[str]] = {}
     rigid_found: List[Tuple[Ligand, dict]] = []
-    bands = {e.id: QUALITY_BANDS.get(e.id) for e, _, _ in engine_rows}
-    reads: Dict[str, Optional[Tuple[str, ...]]] = {
-        e.id: engine_file_formats(e, flex, overrides, {ed.id: ed.reads_file for ed in draft.engines if ed.reads_file})
-        for e, ed, _ in engine_rows}
+    bands = {e.id: QUALITY_BANDS.get(e.id) for e, _, _, _ in engine_rows}
     for lig in ligands:
         audit = cached.get(lig.name)
-        in_scope = any(l.name == lig.name for l in scope)
+        in_scope = lig.name in scope_names
         if lig.name in left_out:
-            row = LedgerRow(name=lig.name, source=_source_kind(lig), state="supplied", engines={e.id: "left out (your choice)" for e, _, _ in engine_rows})
+            row = _Row(lig.name, _source_kind(lig), state="left_out", supplied="pdbqt" in lig.files,
+                       cells={e.id: _cell("left_out") for e, _, _, _ in engine_rows}, decision_ids=[left_out[lig.name]])
             rows.append(row)
             continue
         if audit is None:
             if lig.name in failures:
                 error, code = failures[lig.name]
-                row = LedgerRow(name=lig.name, source=_source_kind(lig), state="failed", error=error, error_code=code,
-                                engines={e.id: "failed" for e, _, _ in engine_rows})
+                row = _Row(lig.name, _source_kind(lig), state="failed", error=error, error_code=code,
+                           cells={e.id: _cell("failed") for e, _, _, _ in engine_rows}, flags=["PREP_FAILED"],
+                           decision_ids=[f"prep_failed:{lig.name}"])
             else:
-                row = LedgerRow(name=lig.name, source=_source_kind(lig), state="pending",
-                                engines={e.id: ("pending" if in_scope else "checked when prepared") for e, _, _ in engine_rows})
+                row = _Row(lig.name, _source_kind(lig), state="pending",
+                           cells={e.id: _cell("pending" if in_scope and needs_audit else "later" if needs_audit else "decides") for e, _, _, _ in engine_rows})
+                if not needs_audit:
+                    row.count_basis = {e.id: "n/a" for e, _, _, _ in engine_rows}
             rows.append(row)
             continue
-        counts = audit["counts"]
+        counts = audit.get("counts") or {}
         flags = list(audit.get("flags", []))
-        supplied = audit.get("source", {}).get("kind") == "supplied_pdbqt"
-        frozen_top = sorted(((k, v) for k, v in counts.get("frozen_by_reason", {}).items()), key=lambda kv: -kv[1])[:3]
-        row = LedgerRow(name=lig.name, source=_source_kind(lig), state="supplied" if supplied else "audited",
-                        atoms=counts.get("atoms"), heavy_atoms=counts.get("heavy_atoms"), free=counts["free"],
-                        rdkit=counts.get("rdkit_strict"), frozen=counts.get("frozen"), prep_seconds=audit.get("prep_seconds"),
-                        frozen_top=[f"{v} {k}" for k, v in frozen_top], options_hash=audit.get("options_hash"))
-        if audit.get("penalty_kcal", {}).get("total", 0) > copy.PENALTY_FLAG_KCAL:
+        supplied = (audit.get("source") or {}).get("kind") == "supplied_pdbqt"
+        row = _Row(lig.name, _source_kind(lig, audit), state="supplied" if supplied else "audited", atoms=counts.get("atoms"),
+                   heavy_atoms=counts.get("heavy_atoms"), free=counts.get("free"), rdkit_strict=counts.get("rdkit_strict"),
+                   torsdof=counts.get("torsdof"), frozen=counts.get("frozen"), frozen_by_reason=dict(counts.get("frozen_by_reason") or {}),
+                   frozen_by_user=sum(1 for b in audit.get("bonds", []) if b.get("state") == "frozen" and b.get("reason") == "user"
+                                      and b.get("sub") != "rigid_mode"),
+                   candidates=counts.get("candidates"), prep_seconds=(audit.get("prep") or {}).get("seconds", audit.get("prep_seconds")),
+                   options_hash=audit.get("options_hash"), supplied=supplied, audited=True)
+        if (audit.get("penalty_kcal") or {}).get("total", 0) > copy.PENALTY_FLAG_KCAL:
             flags.append("PENALTY")
-        rigid_choice = ack_ok and (flex["mode"] == "rigid" or overrides.get(lig.name, {}).get("mode") == "rigid")
+        row.rigid_choice = ack_ok and (flex["mode"] == "rigid" or overrides.get(lig.name, {}).get("mode") == "rigid")
         if "RIGID_BODY" in flags:
             rigid_found.append((lig, audit))
-        for engine, ed, installed in engine_rows:
+            row.decision_ids.append(f"rigid_body_found:{lig.name}")
+        if supplied and not answers.get("supplied_pdbqt") and not answers.get(f"rigid_body_found:{lig.name}"):
+            row.decision_ids.append("supplied_pdbqt")
+        for engine, ed, installed, _ in engine_rows:
             formats = reads[engine.id]
             if not formats:                                       # SMILES engines decide flexibility internally
                 row.count_basis[engine.id] = "n/a"
-                if not is_default_flexibility(flex) or lig.name in overrides or supplied:
+                choice = engine_choices.get(lig.name, {}).get(engine.id)
+                if (not is_default_flexibility(flex) or lig.name in overrides or supplied) and choice is None:
                     internal_in.setdefault(engine.id, []).append(lig.name)
-                    row.engines[engine.id] = "needs you"
+                    row.cells[engine.id] = _cell("needs_you")
+                    row.decision_ids.append(f"engine_cannot_honour:{engine.id}")
+                    flags.append(f"ENGINE_CANNOT_HONOUR({engine.id})")
+                elif choice == "exclude":
+                    row.cells[engine.id] = _cell("skipped")
                 else:
-                    row.engines[engine.id] = "the engine decides"
+                    row.cells[engine.id] = _cell("decides")
                 continue
             basis = "estimated" if formats[0] != "pdbqt" else "engine"
             row.count_basis[engine.id] = basis
-            cell = "ok"
+            kind = "ok"
             limits = limits_by_engine.get(engine.id)
-            if limits:
-                checks = (("free bonds", counts["free"], limits.max_torsions), ("atoms", counts.get("atoms") or 0, limits.max_atoms),
+            if limits and row.free is not None:
+                checks = (("free bonds", row.free, limits.max_torsions), ("atoms", row.atoms or 0, limits.max_atoms),
                           ("atom types", counts.get("atom_types") or 0, limits.max_atom_types or 10 ** 6))
                 for what, value, maximum in checks:
-                    if value > maximum:
+                    if maximum and value > maximum:
                         over.setdefault(engine.id, {}).setdefault(what, []).append((lig.name, value))
                         flags.append(f"OVER_LIMIT({engine.id})")
-                        cell = "needs you"
+                        kind = "needs_you"
+                        row.decision_ids.append(f"over_limit:{engine.id}" if what == "free bonds" else f"over_limit:{engine.id}:{what}")
             if counts.get("cut") and engine.id == "gnina":
-                rings_in.setdefault(engine.id, []).append(lig.name)
-                flags.append(f"ENGINE_CANNOT_HONOUR({engine.id})")
-                cell = "needs you" if cell == "ok" else cell
-            if "RIGID_BODY" in flags or (supplied and not answers.get("supplied_pdbqt") and not answers.get(f"rigid_body_found:{lig.name}")):
-                cell = "needs you"
+                choice = engine_choices.get(lig.name, {}).get(engine.id)
+                if choice is None:
+                    rings_in.setdefault(engine.id, []).append(lig.name)
+                    flags.append(f"ENGINE_CANNOT_HONOUR({engine.id})")
+                    row.decision_ids.append(f"engine_cannot_honour:{engine.id}")
+                    kind = "needs_you" if kind == "ok" else kind
+                elif choice == "exclude":
+                    kind = "skipped"
+                elif kind == "ok":
+                    kind = "ring_fixed"
+            if "RIGID_BODY" in flags or (supplied and "supplied_pdbqt" in row.decision_ids):
+                kind = "needs_you"
             band = bands.get(engine.id)
-            if cell == "ok" and band and counts["free"] > band["caution"]:
-                cell = "ok (caution)"
+            if kind == "ok" and band and row.free is not None and row.free > band["caution"]:
+                kind = "caution"
                 if "HIGH_TORSIONS" not in flags:
                     flags.append("HIGH_TORSIONS")
-                if counts["free"] >= band["unreliable"] and "ADG-TORS-UNRELIABLE" not in flags:
+                if row.free >= band["unreliable"] and "ADG-TORS-UNRELIABLE" not in flags:
                     flags.append("ADG-TORS-UNRELIABLE")
-            if rigid_choice and cell == "ok":
-                cell = "rigid body (your choice)"
-            if supplied and cell == "ok":
-                cell = "ok (prepared elsewhere)"
+            if row.rigid_choice and kind in ("ok", "caution"):
+                kind = "rigid"
+            if supplied and kind == "ok":
+                kind = "supplied"
             if not installed:
-                cell = "blocked"
-            row.engines[engine.id] = cell
+                kind = "blocked"
+            row.cells[engine.id] = _cell(kind, engine=engine.name) if kind == "ring_fixed" else _cell(kind)
         row.flags = sorted(set(flags))
-        flagged[lig.name] = row.flags
         rows.append(row)
+    by_name = {r.name: r for r in rows}
 
     # ---- Decisions from the audit ----------------------------------------------------------------
     for lig, audit in rigid_found:
-        has_structure = bool(lig.smiles or lig.sequence or any(f in lig.files for f in ("sdf", "mol2", "pdb")))
+        has_structure = bool(lig.smiles or lig.sequence or any(f in lig.files for f in ("sdf", "mol2", "pdb"))
+                             or (audit.get("supplied") or {}).get("smiles"))
         cause = None
-        if audit.get("source", {}).get("kind") != "supplied_pdbqt":
+        if (audit.get("source") or {}).get("kind") != "supplied_pdbqt":
             cause = "Your flexibility rules froze every bond that could twist."
-        decisions.append(D.rigid_body_found(lig.name, audit["counts"].get("candidates") or 0, has_structure, cause))
-    plain_supplied = [l for l in supplied_all if l.name not in left_out
-                      and not any(l.name == x.name for x, _ in rigid_found)]
+        decisions.append(D.rigid_body_found(lig.name, (audit.get("counts") or {}).get("candidates") or 0, has_structure, cause))
+    plain_supplied = [l for l in supplied_all if l.name not in left_out and not any(l.name == x.name for x, _ in rigid_found)
+                      and l.name in cached]
     if plain_supplied or (supplied_answer and supplied_all):
         names = [l.name for l in plain_supplied] or [l.name for l in supplied_all]
-        zero = sum(1 for n in names if cached.get(n, {}).get("counts", {}).get("free") == 0)
+        zero = sum(1 for n in names if (cached.get(n, {}).get("counts") or {}).get("free") == 0)
         no_structure = sum(1 for l in supplied_all if l.name in names and not (l.smiles or l.sequence or
-                                                                              any(f in l.files for f in ("sdf", "mol2", "pdb"))))
-        cands = sorted(c for n in names for c in [cached.get(n, {}).get("counts", {}).get("candidates")] if c)
+                                                                              any(f in l.files for f in ("sdf", "mol2", "pdb"))
+                                                                              or (cached.get(l.name, {}).get("supplied") or {}).get("smiles")))
+        cands = sorted(c for n in names for c in [(cached.get(n, {}).get("counts") or {}).get("candidates")] if c)
         ranges = f"{cands[0]} to {cands[-1]}" if cands else None
         decisions.append(D.supplied_pdbqt(names, zero, no_structure, ranges))
-    for engine, ed, _ in engine_rows:
+    for engine, ed, _, _ in engine_rows:
         limits = limits_by_engine.get(engine.id)
         for what, hits in over.get(engine.id, {}).items():
             maximum = {"free bonds": limits.max_torsions, "atoms": limits.max_atoms, "atom types": limits.max_atom_types}[what]
@@ -456,8 +782,10 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[dict], Dict
             decisions.append(D.engine_cannot_honour_rings(engine.id, engine.name, rings_in[engine.id]))
         if engine.id in internal_in:
             decisions.append(D.engine_cannot_honour_internal(engine.id, engine.name, internal_in[engine.id]))
-    if audit_mode == "sample" and any(limits_by_engine.get(e.id) for e, _, _ in engine_rows):
-        named = [(e.name, limits_by_engine[e.id].max_torsions) for e, _, _ in engine_rows if limits_by_engine.get(e.id)]
+    for name, (error, code) in failures.items():
+        decisions.append(D.prep_failed(name, error, code))
+    if audit_mode == "sample" and any(limits_by_engine.get(e.id) for e, _, _, _ in engine_rows if reads[e.id]):
+        named = [(e.name, limits_by_engine[e.id].max_torsions) for e, _, _, _ in engine_rows if limits_by_engine.get(e.id) and reads[e.id]]
         decisions.append(D.over_limit_remainder(join_names([n for n, _ in named]), join_names([str(v) for _, v in named])))
 
     # ---- answers and Policies ---------------------------------------------------------------------
@@ -469,17 +797,17 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[dict], Dict
     for pid in draft.policies:
         if pid not in policies:
             notices.append(_notice("E_POLICY_UNKNOWN", "heads_up", f"The policy '{pid}' no longer exists.", subject=Subject(kind="plan", id=pid)))
-    _apply_cells(rows, decisions, engine_rows)
+    _apply_cells(rows, decisions, engine_names)
     open_ = D.open_decisions(decisions)
 
     # ---- grouped heads-ups ------------------------------------------------------------------------
     def with_flag(flag: str) -> List[str]:
-        return [n for n, fl in flagged.items() if flag in fl]
-    for engine, _, _ in engine_rows:
+        return [r.name for r in rows if flag in r.flags]
+    for engine, _, _, _ in engine_rows:
         band = bands.get(engine.id)
-        if band:
-            many = [n for n, fl in flagged.items() if "HIGH_TORSIONS" in fl]
-            _group(notices, "HIGH_TORSIONS", "heads_up", many, f"{len(many):,} molecules have {band['caution'] + 1}+ free bonds: "
+        if band and reads[engine.id]:
+            many = with_flag("HIGH_TORSIONS")
+            _group(notices, "HIGH_TORSIONS", "heads_up", many, f"{len(many):,} molecule{'s have' if len(many) != 1 else ' has'} {band['caution'] + 1}+ free bonds: "
                    "scores may move 1 kcal/mol between seeds.", evidence=band["evidence"], persistent=True)
             break
     _group(notices, "ADG-TORS-UNRELIABLE", "heads_up", with_flag("ADG-TORS-UNRELIABLE"), copy.FLAGS["ADG-TORS-UNRELIABLE"][1], persistent=True)
@@ -497,22 +825,23 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[dict], Dict
         by_code.setdefault(code, []).append(name)
     for code, names in by_code.items():
         sample_error = failures[names[0]][0]
-        _group(notices, f"E_PREP_FAILED:{code}", "failure", names, f"{len(names):,} molecule{'s' if len(names) != 1 else ''} could not be prepared.",
-               cause=sample_error, effect="Not docked by any engine; listed as failed. No rigid file was made.",
-               fixes=[Fix(id="leave_out", label="Leave them out", kind="apply",
-                          patch=[{"op": "add", "path": "/molecules/exclude", "value": names}])])
-    gnina_sdf = next((e for e, _, _ in engine_rows if e.id == "gnina" and reads["gnina"] and reads["gnina"][0] != "pdbqt"), None)
+        _group(notices, "PREP_FAILED", "failure", names, f"{len(names):,} molecule{'s' if len(names) != 1 else ''} could not be prepared ({code}).",
+               id=f"PREP_FAILED:{code}", cause=sample_error, effect="Not docked by any engine; listed as failed. No rigid file was made.",
+               persistent=True, fixes=[Fix(id="leave_out", label="Leave them out", kind="apply",
+                                           patch=[{"op": "add", "path": "/molecules/exclude", "value": names}])])
+    gnina_row = next(((e, i) for i, (e, _, _, _) in enumerate(engine_rows) if e.id == "gnina"), None)
+    gnina_sdf = gnina_row is not None and bool(reads["gnina"]) and reads["gnina"][0] != "pdbqt"
     if gnina_sdf:
         idx = next(i for i, ed in enumerate(draft.engines) if ed.id == "gnina")
         notices.append(_notice("GN-ESTIMATED", "info", copy.GNINA_SDF_NOTE, subject=Subject(kind="engine", id="gnina"),
                                fixes=[Fix(id="gnina_pdbqt", label="Use the prepared PDBQT for GNINA", kind="apply",
                                           patch=[{"op": "add", "path": f"/engines/{idx}/reads_file", "value": "pdbqt"}])]))
-    for engine, _, _ in engine_rows:
+    for engine, _, _, _ in engine_rows:
         if engine.id in UNVERIFIED_ENGINES:
-            notices.append(_notice(f"X-NOT-VERIFIED:{engine.id}", "info", f"{engine.name} was never run on this computer: no time estimate "
+            notices.append(_notice("X-NOT-VERIFIED", "info", f"{engine.name} was never run on this computer: no time estimate "
                                    "and every claim about it is marked Not verified.", subject=Subject(kind="engine", id=engine.id), evidence="unverified"))
     if receptor is not None:
-        notices.append(_notice("X-PROTEIN-RIGID", "info", copy.PROTEIN_RIGID, subject=Subject(kind="target", id=receptor.name)))
+        notices.append(_notice("X-REC-RIGID", "info", copy.PROTEIN_RIGID, subject=Subject(kind="target", id=receptor.id or receptor.name)))
     if audit_mode == "sample":
         notices.append(_notice("X-SAMPLED-AUDIT", "info", copy.SAMPLED_AUDIT.format(audited=len(audited_names), of=len(active), seed=draft.audit.seed)))
 
@@ -522,133 +851,228 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[dict], Dict
     seeds: Dict[str, List[int]] = {}
     facts_engines: List[Tuple[str, str]] = []
     engine_methods: List[Tuple[str, str]] = []
+    commands: List[CommandDoc] = []
     any_chosen_engine = False
-    for engine, ed, installed in engine_rows:
-        seed_value, seed_status = _engine_seed(draft, engine.id, ed.seed)
-        params, buckets = effective_params(engine.id, ed.preset, ed.params, seed_value, free_counts)
-        device = _device_index(ed.device, engine.id)
-        if device is not None:
-            params["device"] = device
+    per_engine_flex: Dict[str, PerEngineFlex] = {}
+    per_engine_estimate: Dict[str, PerEngineEstimate] = {}
+    sample_name = active[0].name if active else "<molecule>"
+    for engine, ed, installed, message in engine_rows:
+        pid = preset_id(ed.preset)
+        seed_value, seed_status = _engine_seed(dhash, engine.id, ed.seed)
+        params, buckets = effective_params(engine.id, pid, ed.params, seed_value, free_counts)
+        from_preset = preset_values(engine.id, pid, free_counts)
+        device_key = getattr(engine, "device_param", None)
+        device = _device_index(ed.device, engine)
+        if device is not None and device_key:
+            params[device_key] = device
         seeds[engine.id] = [seed_value + i for i in range(ed.replicates)]
         formats = reads[engine.id]
         reads_file = formats[0] if formats else "smiles"
-        honours = HONOURS.get(engine.id, {}).get(reads_file) or (HONOURS.get(engine.id, {}).get("pdbqt") if formats else INTERNAL) or INTERNAL
-        statuses = StatusCounts()
+        honours = dict(HONOURS.get(engine.id, {}).get(reads_file) or (HONOURS.get(engine.id, {}).get("pdbqt") if formats else INTERNAL) or INTERNAL)
+        counts = EngineCounts()
+        flex_counts = PerEngineFlex(estimated=reads_file not in ("pdbqt",) and bool(formats))
         for row in rows:
-            cell = row.engines.get(engine.id, "")
-            key = ("needs_you" if cell == "needs you" else "caution" if cell == "ok (caution)" else "changed" if "fixed in" in cell
-                   else "skipped" if "skipped" in cell or "left out" in cell else "blocked" if cell == "blocked" else "failed" if cell == "failed"
-                   else "pending" if cell in ("pending", "checked when prepared") else "decides" if "decides" in cell
-                   else "ok" if cell.startswith("ok") or "rigid body" in cell or "will fail" in cell else "pending")
-            setattr(statuses, key, getattr(statuses, key) + 1)
-        r = rate(engine.id, ed.preset)
-        protein, molecules_line = copy.ENGINE_SENTENCES.get(engine.id, (copy.PROTEIN_RIGID, ""))
+            kind = row.cells.get(engine.id, ("pending", ""))[0]
+            if kind in DOCKED_KINDS:
+                counts.will_dock += 1
+            if kind in ("ok", "supplied", "rigid"):
+                flex_counts.ok += 1
+            elif kind == "caution":
+                counts.caution += 1
+                flex_counts.caution += 1
+            elif kind == "needs_you":
+                counts.needs_decision += 1
+                flex_counts.needs_you += 1
+            elif kind == "ring_fixed":
+                counts.changed += 1
+                flex_counts.changed += 1
+            elif kind == "decides":
+                counts.engine_decides += 1
+                flex_counts.engine_decides += 1
+            elif kind == "skipped":
+                counts.skipped += 1
+                flex_counts.skipped += 1
+            elif kind == "left_out":
+                counts.excluded += 1
+            elif kind == "blocked":
+                counts.blocked += 1
+                flex_counts.blocked += 1
+            elif kind == "failed":
+                counts.failed += 1
+                flex_counts.failed += 1
+            elif kind in ("pending", "later"):
+                counts.pending += 1
+                flex_counts.pending += 1
+            elif kind == "will_fail":
+                flex_counts.failed += 1
+        per_engine_flex[engine.id] = flex_counts
+        r = rate(engine.id, pid)
+        protein, molecule_line = copy.ENGINE_SENTENCES.get(engine.id, (copy.PROTEIN_RIGID, ""))
+        n_docked = counts.will_dock or len(active)
+        if r:
+            estimate = EngineEstimate(seconds=Range(low=r[0] * n_docked * ed.replicates, high=r[1] * n_docked * ed.replicates),
+                                      per_ligand_s=Range(low=r[0], high=r[1]), evidence=r[2],      # type: ignore[arg-type]
+                                      basis="measured on 31 drug-like molecules on the thesis protein (engine-params.md)")
+        else:
+            estimate = EngineEstimate(seconds=None, per_ligand_s=None, evidence="unverified", basis=copy.NO_ESTIMATE)
+        per_engine_estimate[engine.id] = PerEngineEstimate(seconds=estimate.seconds, per_ligand_s=estimate.per_ligand_s,
+                                                           batches=None, evidence=estimate.evidence)
+        blocked_by = next((n for n in notices if n.severity == "blocker" and n.subject and n.subject.kind in ("engine", "box")
+                           and (n.subject.id == engine.id or n.subject.kind == "box") and "needs_grid_maps" in engine.capabilities
+                           or (n.severity == "blocker" and n.subject and n.subject.kind == "engine" and n.subject.id == engine.id)), None)
+        if not installed:
+            status, reason = "not_installed", message or "not installed"
+        elif blocked_by is not None:
+            status, reason = "blocked", blocked_by.title
+        elif any(engine.id in d.affects.engines for d in open_):
+            status, reason = "needs_decision", f"{sum(1 for d in open_ if engine.id in d.affects.engines)} decision(s) concern this engine"
+        else:
+            status, reason = "ready", None
+        if reads_file == "pdbqt":
+            reads_reason = "Reads the prepared PDBQT with its torsion tree: the free bonds it moves are the audited ones."
+        elif reads_file == "smiles":
+            reads_reason = "Reads the SMILES; the engine decides how the molecule moves."
+        else:
+            reads_reason = copy.GNINA_SDF_NOTE if engine.id == "gnina" else f"Reads the {reads_file.upper()} file and perceives rotatable bonds itself."
+        diff = [{"key": k, "preset": from_preset[k], "value": v} for k, v in ed.params.items() if k in from_preset and from_preset[k] != v]
+        command = _command(engine, params, box)
         engine_plans.append(EnginePlan(
-            id=engine.id, name=engine.name, installed=installed, preset=PRESET_NAMES[ed.preset], effective_params=params,
-            command=_command(engine, params, box), honours=dict(honours), limits=_limits_model(limits_by_engine.get(engine.id)),
-            reads_file=reads_file, count_basis="n/a" if not formats else ("estimated" if reads_file != "pdbqt" else "engine"),
-            seed=seed_value, replicates=ed.replicates, device=ed.device, protein=protein, molecules=molecules_line,
-            statuses=statuses, buckets=[Bucket(**b) for b in buckets],
+            id=engine.id, name=engine.name, use=True, installed=installed, status=status, reason=reason,   # type: ignore[arg-type]
+            preset=PresetDoc(id=pid, name=PRESET_NAMES[pid], diff=diff),                                   # type: ignore[arg-type]
+            effective_params=_effective(engine, params, ed.params, from_preset, seed_status, device_key), params=params,
+            workers=ed.workers or 1, batch_size=ed.batch_size,
+            batch_rule="sized so a batch lasts a few minutes" if ed.batch_size is None else f"{ed.batch_size} molecules per batch",
+            timeout_s=ed.timeout_s, buckets=[Bucket(**b) for b in buckets] or None, command=command, honours=honours,
+            limits=_limits_model(limits_by_engine.get(engine.id)), reads_file=reads_file, reads_file_reason=reads_reason,   # type: ignore[arg-type]
+            count_basis="n/a" if not formats else ("estimated" if reads_file != "pdbqt" else "engine"),
+            device=DeviceDoc(id=ed.device, index_for_engine=device, name=None), seeds=seeds[engine.id], seed=seed_value,
+            replicates=ed.replicates, protein=protein, molecule=molecule_line, counts=counts, estimate=estimate, rules=[],
             evidence="unverified" if engine.id in UNVERIFIED_ENGINES else "estimate",
-            seconds_per_molecule=Range(low=r[0], high=r[1]) if r else None, quality_bands=bands.get(engine.id)))
-        role = PRESET_NAMES[ed.preset] if engine.id != "gnina" else ("re-scoring" if ed.params.get("cnn_scoring", "rescore") == "rescore" else PRESET_NAMES[ed.preset])
+            seconds_per_molecule=estimate.per_ligand_s, quality_bands=_bands_model(bands.get(engine.id))))
+        commands.append(CommandDoc(engine=engine.id, argv=command, cwd=None, env=sorted(engine.environment(ctx.prefix)) if installed else [],
+                                   sample_ligand=sample_name))
+        role = PRESET_NAMES[pid] if engine.id != "gnina" else ("re-scoring" if ed.params.get("cnn_scoring", "rescore") == "rescore" else PRESET_NAMES[pid])
         facts_engines.append((engine.name, role))
-        engine_methods.append((engine.name, f"{PRESET_NAMES[ed.preset]}: " + ", ".join(f"{k} {v}" for k, v in sorted(params.items()) if k not in ("maps_fld",))))
-        any_chosen_engine = any_chosen_engine or ed.preset != "balanced" or bool(ed.params)
+        engine_methods.append((engine.name, f"{PRESET_NAMES[pid]}: " + ", ".join(f"{k} {v}" for k, v in sorted(params.items()) if k not in ("maps_fld",))))
+        any_chosen_engine = any_chosen_engine or pid != "balanced" or bool(ed.params)
 
     # ---- flexibility summary ----------------------------------------------------------------------
-    audited_rows = [r for r in rows if r.free is not None and r.state != "supplied"] + [r for r in rows if r.state == "supplied" and r.free is not None]
+    audited_rows = [r for r in rows if r.free is not None]
     frees = [r.free for r in audited_rows]
-    histogram = [0] * (max(frees) + 1 if frees else 1)
+    histogram = Histogram(edges=list(range((max(frees) + 2) if frees else 1)), counts=[0] * ((max(frees) + 1) if frees else 0))
     for f in frees:
-        histogram[f] += 1
-    rules_changed = sum(1 for k in ("amides", "macrocycles", "macrocycle_allow_aromatic_cut", "polar_h_rotors", "symmetric_tops", "esters", "ring_opening")
-                        if flex.get(k) != DEFAULT_FLEXIBILITY[k]) + (1 if flex["freeze"] else 0)
-    frozen_by_user = sum(len(a.get("requested", {}).get("freeze_applied", [])) for a in cached.values())
-    rigid_bodies = sum(1 for r in rows if any("rigid body" in c for c in r.engines.values()))
+        histogram.counts[f] += 1
+    changed_from_defaults = [k for k in ("amides", "macrocycles", "macrocycle_allow_aromatic_cut", "polar_h_rotors", "symmetric_tops", "esters", "ring_opening")
+                             if flex.get(k) != DEFAULT_FLEXIBILITY[k]] + (["freeze"] if flex["freeze"] else []) + (["mode"] if flex["mode"] != "flexible" else [])
+    rules_changed = len([k for k in changed_from_defaults if k != "mode"])
+    frozen_by_user = sum(r.frozen_by_user for r in rows)
+    rigid_bodies = sum(1 for r in rows if r.rigid_choice or any(kind == "rigid" for kind, _ in r.cells.values()))
+    chemistry_rigid = sum(1 for r in rows if r.free == 0 and not r.candidates and not r.supplied)
     needs_you = len(open_)
-    head, clause = headline(len(active), flex["mode"] if ack_ok or flex["mode"] != "rigid" else "custom",
-                            statistics.median(frees) if frees else None, max(frees) if frees else None, rigid_bodies, needs_you,
-                            frozen_by_user, rules_changed, len(audited_rows), "default" if is_default_flexibility(flex) else "chosen")
-    completeness = Completeness(audited=len(audited_names), of=len(active), method="full audit" if audit_mode == "full" else SAMPLE_METHOD,
-                                seed=draft.audit.seed if audit_mode == "sample" else None,
-                                remaining_policy=(answers.get("over_limit_remainder").option if answers.get("over_limit_remainder") else None),
-                                pending=len([r for r in rows if r.state == "pending"]), failed=len(failures))
+    mode_shown = flex["mode"] if ack_ok or flex["mode"] != "rigid" else "custom"
+    head, clause = headline(len(active), mode_shown, statistics.median(frees) if frees else None, max(frees) if frees else None,
+                            rigid_bodies, needs_you, frozen_by_user, rules_changed, len(audited_rows),
+                            "default" if is_default_flexibility(flex) else "chosen")
+    remaining_policy = answers.get("over_limit_remainder").option if answers.get("over_limit_remainder") else draft.over_limit_remainder
+    audit_doc = AuditDoc(status=audit_status, job_id=job.id if job else None, audited=len(audited_names), of=len(active),   # type: ignore[arg-type]
+                         method="full" if audit_mode == "full" else SAMPLE_METHOD,                                       # type: ignore[arg-type]
+                         seed=draft.audit.seed if audit_mode == "sample" else None, remaining_policy=remaining_policy,
+                         seconds=round((job.finished or 0) - job.started, 2) if job and job.finished else None, message=audit_message,
+                         pending=len([r for r in rows if r.state == "pending"]), failed=len(failures))
     conformer_text = (f"your 3D file, or ETKDGv3 seed {seed} + {'MMFF94' if optimize else 'no minimisation'}" if conformer.method == "file_or_build"
                       else f"ETKDGv3 seed {seed} + {'MMFF94' if optimize else 'no minimisation'} for every molecule")
-    flex_plan = FlexPlan(headline=head, headline_plain=plain(head), mode=flex["mode"], ack=ack if ack_ok else None, histogram=histogram,
-                         median=statistics.median(frees) if frees else None, max=max(frees) if frees else None, completeness=completeness,
-                         rules_changed=rules_changed, frozen_by_user=frozen_by_user, rigid_bodies=rigid_bodies, needs_you=needs_you,
-                         effective=flex, not_sampled=copy.NOT_SAMPLED, per_bond_kcal=AD4_TORSIONAL_KCAL_PER_BOND, conformer=conformer_text)
+    band_engine = next((e.id for e, _, _, _ in engine_rows if bands.get(e.id) and reads[e.id]), None)
+    gnina_input = None
+    if gnina_row is not None:
+        gnina_input = GninaInput(effective="sdf" if gnina_sdf else "pdbqt",
+                                 reason=copy.GNINA_SDF_NOTE if gnina_sdf else "The effective flexibility settings differ from plain defaults, "
+                                 "or you asked for it: GNINA reads the audited PDBQT so the bonds it moves are the audited ones.")
+    flex_plan = FlexPlan(options={**flex, "meeko": (versions or {}).get("meeko"), "rdkit": (versions or {}).get("rdkit"), "gnina_input": draft.flexibility.gnina_input},
+                         changed_from_defaults=changed_from_defaults, headline=head, headline_plain=plain(head), mode=flex["mode"],
+                         ack=ack if ack_ok else None, stamp="rigid_body" if ack_ok and rigid_requested else None, histogram=histogram,
+                         median=statistics.median(frees) if frees else None, max=max(frees) if frees else None, rigid_bodies=rigid_bodies,
+                         chemistry_rigid=chemistry_rigid, supplied=sum(1 for r in rows if r.supplied), needs_decision=needs_you,
+                         flagged=sum(1 for r in rows if r.flags), quality_bands=_bands_model(bands.get(band_engine)) if band_engine else None,
+                         limits={eid: _limits_model(lim) for eid, lim in limits_by_engine.items() if lim},
+                         per_engine=per_engine_flex, not_sampled=copy.NOT_SAMPLED, audit=audit_doc, gnina_input=gnina_input,
+                         rules_changed=rules_changed, frozen_by_user=frozen_by_user, per_bond_kcal=AD4_TORSIONAL_KCAL_PER_BOND,
+                         conformer=conformer_text)
 
     # ---- steps and estimates ----------------------------------------------------------------------
-    steps, total_low, total_high, total_known = [], 0.0, 0.0, True
+    steps: List[Step] = []
+    total_low, total_high, total_known = 0.0, 0.0, True
     disk_mb = 0.0
     if receptor is not None:
-        steps.append(Step(id="prepare_protein", title="Prepare the protein", seconds=Range(low=5, high=90), evidence="estimate",
+        reused_receptor = receptor.prepared_sha is not None
+        steps.append(Step(id="prepare_receptor", title="Prepare the protein", seconds=Range(low=0 if reused_receptor else 5, high=1 if reused_receptor else 90),
+                          evidence="estimate", reuse="already prepared: reused" if reused_receptor else None,
                           detail=f"hydrogens {'kept' if draft.target.hydrogens == 'keep' else 'added at pH ' + str(draft.target.ph) if draft.target.hydrogens == 'add' else 'kept when the file has them, else added at pH ' + str(draft.target.ph)}"))
-        total_low, total_high = total_low + 5, total_high + 90
-    maps_engines = [e for e, _, _ in engine_rows if "needs_grid_maps" in e.capabilities]
-    reuse: Dict[str, Any] = {"prepared": len(cached), "maps": None}
+        total_low, total_high = total_low + (0 if reused_receptor else 5), total_high + (1 if reused_receptor else 90)
+    maps_engines = [e for e, _, _, _ in engine_rows if "needs_grid_maps" in e.capabilities]
+    reuse: Dict[str, Any] = {"prepared_ligands": len(cached), "maps": {"cached": False, "key": None}}
     if maps_engines and box is not None:
         spec = GridSpec.from_box(box, draft.pocket.spacing)
         volume = spec.size[0] * spec.size[1] * spec.size[2]
         maps_seconds = MAPS_SECONDS_PER_A3 * volume
         disk_mb += MAPS_MB_PER_A3_PER_TYPE * volume * 10
-        reused_maps = (receptor is not None and receptor.path.suffix.lower() == ".pdbqt"
-                       and (ctx.prefix / "cache" / "grids" / grid_key(receptor.path, spec, ("A", "C", "HD", "N", "NA", "OA", "S", "SA"))).is_dir())
-        reuse["maps"] = "maps for this protein and box exist: reused" if reused_maps else "built once, then cached"
-        steps.append(Step(id="build_maps", title="Build maps", seconds=Range(low=0 if reused_maps else maps_seconds * 0.7, high=1 if reused_maps else maps_seconds * 1.5),
-                          evidence="estimate", reuse=reuse["maps"] if reused_maps else None))
+        key = None
+        prepared_pdbqt = receptor.prepared_path if receptor and receptor.prepared_path else (receptor.path if receptor and receptor.path.suffix.lower() == ".pdbqt" else None)
+        if prepared_pdbqt is not None and Path(prepared_pdbqt).is_file():
+            key = grid_key(Path(prepared_pdbqt), spec, DEFAULT_LIGAND_TYPES)
+        reused_maps = bool(key) and (ctx.prefix / "cache" / "grids" / key).is_dir()
+        reuse["maps"] = {"cached": reused_maps, "key": key if reused_maps else None}
+        steps.append(Step(id="build_maps", engine=maps_engines[0].id, title="Build maps",
+                          seconds=Range(low=0 if reused_maps else maps_seconds * 0.7, high=1 if reused_maps else maps_seconds * 1.5),
+                          evidence="estimate", reuse="maps for this protein and box exist: reused" if reused_maps else None))
         total_low, total_high = total_low + (0 if reused_maps else maps_seconds * 0.7), total_high + (1 if reused_maps else maps_seconds * 1.5)
-    remaining = len(active) - len(cached)
+    remaining = max(0, len(active) - len(cached))
     measured = [r.prep_seconds for r in rows if r.prep_seconds]
     if measured and len(measured) >= 5:
         per = statistics.median(measured)
         prep_range, prep_evidence = (per * 0.7 * remaining, per * 1.5 * remaining), "measured_here"
     else:
         prep_range, prep_evidence = (PREP_SECONDS_DEFAULT[0] * remaining, PREP_SECONDS_DEFAULT[1] * remaining), "estimate"
-    steps.append(Step(id="prepare_molecules", title=f"Prepare {len(active):,} molecules", seconds=Range(low=prep_range[0], high=prep_range[1]),
-                      evidence=prep_evidence, reuse=f"{len(cached):,} already prepared and audited" if cached else None))
+    steps.append(Step(id="prepare_ligands", title=f"Prepare {len(active):,} molecules", seconds=Range(low=prep_range[0], high=prep_range[1]),
+                      evidence=prep_evidence, reuse=f"{len(cached):,} already prepared and audited" if cached else None))   # type: ignore[arg-type]
     total_low, total_high = total_low + prep_range[0], total_high + prep_range[1]
     disk_mb += 0.01 * len(active)
     for ep in engine_plans:
-        n_docked = sum(1 for r in rows if r.engines.get(ep.id, "").startswith(("ok", "rigid body", "the engine", "will fail")) or "fixed in" in r.engines.get(ep.id, ""))
-        n_docked = n_docked or len(active)
-        if ep.seconds_per_molecule:
-            low, high = ep.seconds_per_molecule.low * n_docked * ep.replicates, ep.seconds_per_molecule.high * n_docked * ep.replicates
-            steps.append(Step(id=f"dock:{ep.id}", title=f"Dock: {ep.name}", seconds=Range(low=low, high=high), evidence="estimate"))
-            total_low, total_high = total_low + low, total_high + high
+        n_docked = ep.counts.will_dock or len(active)
+        if ep.estimate.seconds is not None:
+            steps.append(Step(id="dock", engine=ep.id, title=f"Dock: {ep.name}", seconds=ep.estimate.seconds, evidence=ep.estimate.evidence))
+            total_low, total_high = total_low + ep.estimate.seconds.low, total_high + ep.estimate.seconds.high
         else:
-            steps.append(Step(id=f"dock:{ep.id}", title=f"Dock: {ep.name}", seconds=None, evidence="unverified", detail=copy.NO_ESTIMATE))
+            steps.append(Step(id="dock", engine=ep.id, title=f"Dock: {ep.name}", seconds=None, evidence="unverified", detail=copy.NO_ESTIMATE))
             total_known = False
         disk_mb += OUTPUT_MB_PER_RESULT * n_docked * ep.replicates
-    steps.append(Step(id="rank_and_save", title="Rank and save", seconds=Range(low=2, high=30), evidence="estimate"))
+    steps.append(Step(id="rank", title="Rank and save", seconds=Range(low=2, high=30), evidence="estimate"))
     total_low, total_high = total_low + 2, total_high + 30
-    estimates = Estimates(seconds=Range(low=total_low, high=total_high) if total_known else None, disk_mb=round(disk_mb, 1),
-                          evidence="estimate" if total_known else "unverified")
+    estimates = Estimates(seconds=Range(low=total_low, high=total_high) if total_known and engine_plans else None, disk_bytes=int(disk_mb * 1_000_000),
+                          disk_mb=round(disk_mb, 1), vram_bytes=None, vram_mb=None, evidence="estimate" if total_known else "unverified",
+                          per_engine=per_engine_estimate)
 
     # ---- the Sentence -----------------------------------------------------------------------------
-    removed_phrases = []
-    kept = []
+    removed_phrases: List[str] = []
+    kept: List[str] = []
     if receptor is not None:
         if draft.target.waters == "remove":
             removed_phrases.append("waters")
         if receptor.additives and draft.target.additives == "remove":
             removed_phrases.append(join_names(receptor.additives))
-        removed_groups = [g for g, choice in sorted(draft.target.hetero.items()) if choice == "remove"]
-        kept = [g for g, choice in sorted(draft.target.hetero.items()) if choice == "keep"]
+        hetero_answers = {**receptor.hetero_choices, **draft.target.hetero}
+        removed_groups = [g for g, choice in sorted(hetero_answers.items()) if choice == "remove"]
+        kept = [g for g, choice in sorted(hetero_answers.items()) if choice == "keep"]
         if removed_groups:
             removed_phrases.append(", ".join(removed_groups))
     seed_values = {ep.seed for ep in engine_plans if ep.seed is not None}
     shared_seed = next(iter(seed_values)) if len(seed_values) == 1 else None
     policy_texts = []
     for applied in policies_applied:
-        kind = next((d.kind for d in decisions if d.id == applied["decision"]), "")
-        if kind == "over_limit":
-            policy_texts.append(f"Over-limit molecules: {applied['option'].replace('_', ' ')} (your policy '{applied['name']}').")
+        kind = next((d.kind for d in decisions if d.id == applied["decision_id"]), "")
+        if kind in ("over_limit", "over_limit_remainder"):
+            policy_texts.append(f"Over-limit molecules: {applied['option'].replace('_', ' ')} (your policy '{applied['policy_name']}').")
         else:
-            policy_texts.append(f"{kind.replace('_', ' ').capitalize()}: {applied['option'].replace('_', ' ')} (your policy '{applied['name']}').")
+            policy_texts.append(f"{kind.replace('_', ' ').capitalize()}: {applied['option'].replace('_', ' ')} (your policy '{applied['policy_name']}').")
     remainder = None
     if audit_mode == "sample":
         answer = next((d.answered_by for d in decisions if d.id == "over_limit_remainder" and d.answered_by), None)
@@ -661,79 +1085,149 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[dict], Dict
              "seed_status": "chosen" if any(ed.seed is not None for ed in draft.engines) else "default",
              "estimate": (total_high, "estimate") if total_known and engine_plans else None, "policies": policy_texts, "remainder": remainder,
              "engines_status": "chosen" if any_chosen_engine else "default", "rigid_ack": ack_ok and rigid_requested,
-             "hetero_status": "decision" if any(d.kind == "hetero_group" for d in open_) else ("chosen" if draft.target.hetero else "default"),
+             "hetero_status": "decision" if any(d.kind == "hetero_group" for d in open_) else ("chosen" if (draft.target.hetero or (receptor and receptor.hetero_choices)) else "default"),
              "tools": versions, "conformer": conformer_text, "flex_text": _flex_text(flex), "spacing": draft.pocket.spacing,
              "engine_methods": engine_methods}
     tokens, sentence_plain = sentence(facts, "future")
     _, sentence_past = sentence(facts, "past")
 
-    # ---- validity, the Start label, the hash --------------------------------------------------------
+    # ---- validity, readiness, the Start label -----------------------------------------------------
     blockers = [n for n in notices if n.severity == "blocker"]
+    others = [n for n in notices if n.severity != "blocker"]
     valid = not blockers and receptor is not None and bool(active) and bool(engine_rows)
-    audit_ready = audit_state.state == "complete" or (audit_state.state == "none" and not active)
-    can_start = valid and not open_ and audit_ready and all(installed for _, _, installed in engine_rows)
-    skipped_for = {}
+    audit_ready = audit_doc.status in ("complete", "sampled")
+    remainder_ok = audit_mode != "sample" or not any(d.id == "over_limit_remainder" and d.answered_by is None for d in decisions)
+    can_start = valid and not open_ and audit_ready and remainder_ok and all(inst for _, _, inst, _ in engine_rows) and not failures
+    skipped_for: Dict[str, int] = {}
     for row in rows:
-        for eid, cell in row.engines.items():
-            if "skipped" in cell:
+        for eid, (kind, _) in row.cells.items():
+            if kind == "skipped":
                 skipped_for[eid] = skipped_for.get(eid, 0) + 1
     if can_start:
         label = f"Start screening {len(active):,} molecules"
         if skipped_for:
-            label += " (" + "; ".join(f"{n} will be skipped for {next(e.name for e, _, _ in engine_rows if e.id == eid)}" for eid, n in skipped_for.items()) + ")"
+            label += " (" + "; ".join(f"{n} will be skipped for {engine_names.get(eid, eid)}" for eid, n in skipped_for.items()) + ")"
         else:
             label += f" · {len(engine_plans)} engine{'s' if len(engine_plans) != 1 else ''}"
             if estimates.seconds:
                 label += f" · about {fmt_duration(estimates.seconds.high)}"
-    elif audit_state.state == "running":
+    elif audit_doc.status == "running":
         label = "Checking the plan..."
     else:
         parts = []
         if open_:
             parts.append(f"{len(open_)} decision{'s' if len(open_) != 1 else ''} to make")
-        missing_engines = [e.name for e, _, installed in engine_rows if not installed]
+        missing_engines = [e.name for e, _, inst, _ in engine_rows if not inst]
         if missing_engines:
             parts.append(f"{len(missing_engines)} engine{'s' if len(missing_engines) != 1 else ''} missing")
         for b in blockers:
-            if b.id not in ("E_ENGINE_NOT_INSTALLED",):
+            if b.code not in ("E_ENGINE_NOT_INSTALLED",):
                 parts.append(b.title.rstrip("."))
-        if audit_state.state in ("failed", "unavailable") and active:
+        if audit_doc.status == "failed" and active:
             parts.append("the molecules could not be audited")
+        if failures and not open_:
+            parts.append(f"{len(failures)} molecule{'s' if len(failures) != 1 else ''} could not be prepared")
         label = "Start blocked: " + (", ".join(parts) if parts else "the plan is not complete")
+    readiness = _readiness(receptor, box, needs_box_any, active, engine_rows, open_, blockers, audit_doc, failures, decisions, estimates)
 
-    plan_dict = {
-        "plan_id": "", "plan_hash": "", "draft_id": draft.id, "draft_hash": dhash, "created": now(), "valid": valid,
-        "can_start": can_start, "start_label": label, "sentence": [t.model_dump() for t in tokens], "sentence_plain": sentence_plain,
-        "sentence_past": sentence_past, "notices": [n.model_dump() for n in notices], "decisions": [d.model_dump() for d in decisions],
-        "steps": [s.model_dump() for s in steps], "estimates": estimates.model_dump(), "engines": [e.model_dump() for e in engine_plans],
-        "flexibility": flex_plan.model_dump(), "policies_applied": policies_applied, "reuse": reuse,
-        "inputs": {"receptor": InputRef(kind="receptor", id=receptor.id, name=receptor.name, sha256=receptor.sha256).model_dump() if receptor else
-                   InputRef(kind="receptor").model_dump(), "molecules": mol_ref.model_dump()},
-        "audit": audit_state.model_dump(), "methods": methods(facts),
-        "box": {"center": list(box.center), "size": list(box.size), "spacing": draft.pocket.spacing} if box else None, "seeds": seeds,
-    }
-    hashed = {k: v for k, v in plan_dict.items() if k not in ("plan_id", "plan_hash", "created", "audit")}
-    plan_dict["plan_hash"] = content_hash(hashed)
-    plan_dict["plan_id"] = plan_dict["plan_hash"][:12]
-    private = {"receptor_path": str(receptor.path) if receptor else None, "library_id": draft.molecules.library_id,
+    plan = Plan(
+        plan_id=plan_id, plan_hash=plan_hash, draft_id=draft.id, draft_hash=dhash, created_at=now(), created=now(), valid=valid,
+        can_start=can_start, start_label=label, blockers=blockers, notices=others, decisions=decisions, sentence=tokens,
+        sentence_plain=sentence_plain, sentence_past=sentence_past, readiness=readiness,
+        target=_target_doc(receptor, draft) if receptor else None, box=_box_doc(box, draft) if box else None, box_check=None,
+        molecules=PlanMolecules(library_id=draft.molecules.library_id, name=mol_ref.name, sha256=mol_ref.sha256, total=set_total,
+                                selected=len(active), selection=draft.molecules.selection or {"kind": "all", "count": len(active), "total": set_total,
+                                                                                               "names": None, "filter": None, "q": None, "n": None, "seed": None, "recorded": True},
+                                controls=list(draft.molecules.controls), supplied_pdbqt=len(supplied_all), shape=draft.molecules.shape,
+                                shape_seed=draft.molecules.shape_seed, protonation_note=PROTONATION_NOTE, drawn_neutral=0) if (ligands or draft.molecules.library_id) else None,
+        engines=engine_plans, flexibility=flex_plan, steps=steps, estimates=estimates, reuse=reuse,
+        reproducibility=Reproducibility(versions={**(versions or {}), **{f"engine:{e.id}": (e.detect(ctx.prefix).version or "unknown") for e, _, inst, _ in engine_rows if inst}},
+                                        limits={eid: _limits_model(lim) for eid, lim in limits_by_engine.items() if lim},
+                                        hashes={"receptor": receptor.sha256 if receptor else None, "prepared_receptor": receptor.prepared_sha if receptor else None,
+                                                "library": mol_ref.sha256, "options": okey}, seeds=seeds,
+                                        device={"id": d, "name": d} if (d := next((ed.device for _, ed, _, _ in engine_rows if ed.device), None)) else None),
+        policies_applied=policies_applied, commands=commands, methods=methods(facts),
+        trust_checks=TrustChecksDoc(redock={"available": False, "seconds": None, "reason": "No reference molecule in this plan."},
+                                    controls=len(draft.molecules.controls), pilot=draft.trust_checks.pilot),
+        legacy=ctx.legacy, name=draft.name,
+        inputs={"receptor": InputRef(kind="receptor", id=receptor.id, name=receptor.name, sha256=receptor.sha256) if receptor else InputRef(kind="receptor"),
+                "molecules": mol_ref}, seeds=seeds, audit=audit_doc)
+    ledger = [ledger_row(r, plan_id).model_dump() for r in rows]
+    private = {"receptor_path": str(receptor.path) if receptor else None,
+               "receptor_path_sha256": file_sha(receptor.path) if receptor and Path(receptor.path).is_file() else None,
+               "prepared_receptor_path": str(receptor.prepared_path) if receptor and receptor.prepared_path else None,
+               "receptor_id": receptor.id if receptor else None, "library_id": draft.molecules.library_id,
+               "ligands": [{"name": l.name, "smiles": l.smiles, "sequence": l.sequence, "path": str(l.path) if l.path else None,
+                            "files": {f: str(p) for f, p in l.files.items()}} for l in ligands],
                "ligand_dir": str(directory), "set_hash": set_key, "options_key": okey, "flexibility": flex, "overrides": overrides,
-               "seed": seed, "optimize": optimize, "reads_file": {e.id: (reads[e.id][0] if reads[e.id] else "smiles") for e, _, _ in engine_rows},
-               "left_out": left_out, "audit_mode": audit_mode, "scope": [l.name for l in scope]}
-    return Plan(**plan_dict), [r.model_dump() for r in rows], private
+               "seed": seed, "optimize": optimize, "reads_file": {e.id: (reads[e.id][0] if reads[e.id] else "smiles") for e, _, _, _ in engine_rows},
+               "left_out": left_out, "audit_mode": audit_mode, "scope": [l.name for l in scope],
+               "skips": {ep.id: {r.name: r.cells[ep.id][1] for r in rows if r.cells.get(ep.id, ("", ""))[0] in ("skipped", "left_out")} for ep in engine_plans},
+               "engine_params": {ep.id: ep.params for ep in engine_plans}, "box": {"center": list(box.center), "size": list(box.size)} if box else None,
+               "ph": draft.target.ph, "spacing": draft.pocket.spacing, "controls": list(draft.molecules.controls),
+               "needs_audit": needs_audit, "versions": versions}
+    return plan, ledger, private
 
 
-def result_names(ligands: Sequence[Ligand]) -> set:
-    return {l.name for l in ligands}
+def _bands_model(band: Optional[dict]) -> Optional[QualityBands]:
+    if not band:
+        return None
+    return QualityBands(caution_torsions=band["caution"], unreliable_torsions=band["unreliable"],
+                        source="the engine's README and the owner's seed-to-seed measurement", evidence=band["evidence"])
 
 
-def _source_kind(lig: Ligand) -> str:
-    if "pdbqt" in lig.files:
-        return "supplied PDBQT"
-    if lig.sequence:
-        return "sequence"
-    if lig.smiles and not lig.files:
-        return "SMILES"
-    return "/".join(sorted(lig.files)).upper() or "SMILES"
+def _readiness(receptor, box, needs_box: bool, active, engine_rows, open_, blockers, audit_doc: AuditDoc, failures, decisions, estimates) -> Dict[str, Readiness]:
+    def r(status: str, text: str) -> Readiness:
+        return Readiness(status=status, text=text)                   # type: ignore[arg-type]
+    target_open = [d for d in open_ if d.step == "target"]
+    out: Dict[str, Readiness] = {}
+    if receptor is None:
+        out["target"] = r("missing", "No protein chosen yet.")
+    elif target_open:
+        out["target"] = r("needs_you", f"{len(target_open)} decision{'s' if len(target_open) != 1 else ''} about the protein.")
+    else:
+        out["target"] = r("ok", f"{receptor.name}: held rigid.")
+    if any(b.code in ("ADG-BOX-MAX", "ADG-SPACING") for b in blockers):
+        out["pocket"] = r("blocked", next(b.title for b in blockers if b.code in ("ADG-BOX-MAX", "ADG-SPACING")))
+    elif box is None and needs_box:
+        out["pocket"] = r("missing", "No pocket chosen yet.")
+    elif box is None:
+        out["pocket"] = r("note", "No box needed by the chosen engines.")
+    else:
+        out["pocket"] = r("ok", f"{box.size[0]:.1f} × {box.size[1]:.1f} × {box.size[2]:.1f} Å box.")
+    mol_open = [d for d in open_ if d.step in ("molecules", "flexibility") and d.kind in ("supplied_pdbqt", "rigid_body_found", "prep_failed")]
+    if not active:
+        out["molecules"] = r("missing", "No molecules yet.")
+    elif mol_open:
+        out["molecules"] = r("needs_you", f"{len(mol_open)} decision{'s' if len(mol_open) != 1 else ''} about supplied or failed molecules.")
+    elif failures:
+        out["molecules"] = r("note", f"{len(failures)} molecule{'s' if len(failures) != 1 else ''} could not be prepared.")
+    else:
+        out["molecules"] = r("ok", f"{len(active):,} molecules.")
+    missing_engines = [e.name for e, _, inst, _ in engine_rows if not inst]
+    engine_open = [d for d in open_ if d.kind in ("over_limit", "engine_cannot_honour", "msa_server", "box_conflict")]
+    if not engine_rows:
+        out["engines"] = r("missing", "No engine chosen yet.")
+    elif missing_engines:
+        out["engines"] = r("blocked", f"Not installed: {', '.join(missing_engines)}.")
+    elif engine_open:
+        out["engines"] = r("needs_you", f"{len(engine_open)} decision{'s' if len(engine_open) != 1 else ''} about the engines.")
+    else:
+        out["engines"] = r("ok", ", ".join(e.name for e, _, _, _ in engine_rows) + ".")
+    flex_open = [d for d in open_ if d.kind in ("rigid_ack", "over_limit_remainder")]
+    if audit_doc.status == "running":
+        out["flexibility"] = r("note", audit_doc.message or "Auditing the molecules.")
+    elif audit_doc.status == "failed":
+        out["flexibility"] = r("blocked", audit_doc.message or "The molecules could not be audited.")
+    elif flex_open:
+        out["flexibility"] = r("needs_you", f"{len(flex_open)} decision{'s' if len(flex_open) != 1 else ''} about how the molecules move.")
+    else:
+        out["flexibility"] = r("ok", f"{audit_doc.audited:,} of {audit_doc.of:,} molecules audited.")
+    out["disk"] = r("note", f"About {estimates.disk_mb:g} MB of output (estimate). Free space is not checked here.")
+    out["gpu"] = r("note", "GPU use is checked when the engine starts (its self-test is on the Engines page).")
+    needs_net = any(d.kind == "msa_server" for d in decisions)
+    out["network"] = r("note" if needs_net else "ok", "Boltz-2's alignment may contact api.colabfold.com." if needs_net else "Nothing in this plan needs the internet.")
+    return out
 
 
 def _flex_text(flex: dict) -> str:
@@ -745,34 +1239,40 @@ def _flex_text(flex: dict) -> str:
     return "Meeko defaults (amides frozen, large rings opened, polar-H rotors free)" if not changed else ", ".join(changed)
 
 
-def _apply_cells(rows: List[LedgerRow], decisions: List[Decision], engine_rows) -> None:
+def _apply_cells(rows: List[_Row], decisions: List[Decision], names: Dict[str, str]) -> None:
     """Turn answered Decisions into the words of the per-engine status cells (UX_SPEC 5.5)."""
-    names = {e.id: e.name for e, _, _ in engine_rows}
     for decision in decisions:
         if decision.answered_by is None:
             continue
         option = decision.answered_by.option
         affected = set(decision.ligands)
         for row in rows:
-            if decision.kind == "over_limit" and decision.id != "over_limit_remainder" and row.name in affected:
+            if decision.kind == "over_limit" and row.name in affected:
                 for eid in decision.affects.engines:
                     if option == "skip_engine":
-                        row.engines[eid] = "skipped (your choice)"
+                        row.cells[eid] = _cell("skipped")
                     elif option == "fail_visibly":
-                        row.engines[eid] = f"will fail ({row.free} > limit)"
+                        what = decision.id.split(":")[2] if decision.id.count(":") == 2 else "free bonds"
+                        limit = decision.question.split("The limit here is ")[-1].split(" ")[0] if "The limit here is " in decision.question else "the limit"
+                        row.cells[eid] = _cell("will_fail", n=row.free if what == "free bonds" else row.atoms, what=what, limit=limit)
                 if option == "skip_all":
-                    row.engines = {eid: "skipped (your choice)" for eid in row.engines}
+                    row.cells = {eid: _cell("skipped") for eid in row.cells}
             elif decision.kind == "engine_cannot_honour" and row.name in affected:
                 for eid in decision.affects.engines:
                     if option == "run_with_change":
-                        row.engines[eid] = f"ring fixed in {names.get(eid, eid)}" if eid == "gnina" else "the engine decides"
+                        row.cells[eid] = _cell("ring_fixed", engine=names.get(eid, eid)) if eid == "gnina" else _cell("decides")
                     elif option == "skip_engine":
-                        row.engines[eid] = "skipped (your choice)"
+                        row.cells[eid] = _cell("skipped")
             elif decision.kind == "supplied_pdbqt" and row.name in affected:
-                for eid, cell in row.engines.items():
-                    if cell == "needs you":
-                        row.engines[eid] = {"dock_as_is": "ok (prepared elsewhere)", "re_prepare": "pending", "leave_out": "left out (your choice)"}[option]
+                for eid, (kind, _) in list(row.cells.items()):
+                    if kind == "needs_you" and f"over_limit:{eid}" not in row.decision_ids:
+                        row.cells[eid] = {"dock_as_is": _cell("supplied"), "re_prepare": _cell("pending"), "leave_out": _cell("left_out")}[option]
             elif decision.kind == "rigid_body_found" and row.name in affected:
-                for eid, cell in row.engines.items():
-                    if cell == "needs you":
-                        row.engines[eid] = {"dock_rigid": "rigid body (your choice)", "re_prepare": "pending", "leave_out": "left out (your choice)"}[option]
+                for eid, (kind, _) in list(row.cells.items()):
+                    if kind == "needs_you" and f"over_limit:{eid}" not in row.decision_ids:
+                        row.cells[eid] = {"dock_rigid": _cell("rigid"), "re_prepare": _cell("pending"), "leave_out": _cell("left_out")}[option]
+                if option == "dock_rigid":
+                    row.rigid_choice = True
+            elif decision.kind == "prep_failed" and row.name in affected and option == "leave_out":
+                row.cells = {eid: _cell("left_out") for eid in row.cells}
+                row.state = "left_out"

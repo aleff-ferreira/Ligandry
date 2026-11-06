@@ -1,20 +1,26 @@
-"""The engine card: everything the Engines step and the Engines page render about one engine (UX_SPEC 4.4, 7.1).
+"""The engine document (`EngineDoc`, API_CONTRACT 4.16): everything the Engines step and the Engines page render about
+one engine (UX_SPEC 4.4, 7.1).
 
-`build_card()` gathers what the engine knows about itself (sentences, scores, honours table, device index base),
-what was measured on this computer (the last self-test, probed limits, the last health check, read from the engine's
-records) and what the host allows (OpenCL, GPU generation), and tags every claim with its evidence. Vina-GPU,
-Boltz-2 and DynamicBind were never run on a Ligandry host, so their cards say `Not verified` and show no time.
+`build_doc()` gathers what the engine knows about itself (sentences, scores, honours, device index base, presets),
+what was measured on this computer (the last self-test, the probed limits, the last health check, read from the
+engine's records; a live start-up probe when no record exists, cached in this process and never written by a
+`GET`) and what the host allows (OpenCL, GPU generation), and tags every claim with its evidence. Vina-GPU, Boltz-2
+and DynamicBind were never run on a Ligandry computer, so their documents say `verified: false` and carry no time.
 """
 
 from __future__ import annotations
 
+import threading
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from ..messages import load
 from . import presets as _presets
 from . import rules as _rules
-from .evidence import ESTIMATE, NOTES_HOST, UNVERIFIED, is_unverified
+from .base import limits_from_plan, unknown_limits
+from .evidence import is_unverified
+from .health import EngineHealth, diagnose, from_record
 from .records import age_days, read_record
 
 if TYPE_CHECKING:                                     # pragma: no cover
@@ -22,9 +28,14 @@ if TYPE_CHECKING:                                     # pragma: no cover
     from .base import Engine
 
 ORDER = ("autodock-gpu", "gnina", "vina-gpu", "boltz2", "dynamicbind")
-MONOGRAM = {"autodock-gpu": "AD", "gnina": "GN", "vina-gpu": "VG", "boltz2": "B2", "dynamicbind": "DB"}
 STALE_DAYS = 7
-STATES = ("ready", "check_stale", "needs_repair", "not_installed", "not_available", "unknown")
+STATES = ("ready", "check_again", "needs_repair", "needs_rebuild", "not_installed", "not_available", "update_available",
+          "installing")
+SMOKE_IDS = {"autodock-gpu": "autodock-gpu-dock", "gnina": "gnina-dock", "boltz2": "boltz2-kernels",
+             "dynamicbind": "dynamicbind-kernels"}
+HEALTH_CACHE_S = 300.0
+_health_cache: Dict[str, tuple] = {}
+_health_lock = threading.Lock()
 
 
 def context_for(system: Optional["SystemInfo"]) -> _rules.Context:
@@ -43,87 +54,137 @@ def availability(engine: "Engine", system: Optional["SystemInfo"]) -> Dict[str, 
     return {"status": "available", "notice": None}
 
 
-def quality_bands() -> Dict[str, Any]:
-    """AutoDock-GPU's reliability by free bonds: the bucket edges of the presets, with their provenance."""
-    bands = []
-    for (lo, hi), band_id in zip(_presets._ADG_BUCKETS, ("drug_like", "caution", "quality", "unreliable")):
-        bands.append({"id": band_id, "min_free_bonds": lo, "max_free_bonds": hi,
-                      "warning": {"quality": "ADG-TORS-QUALITY", "unreliable": "ADG-TORS-UNRELIABLE"}.get(band_id)})
-    return {"caution_above": _presets._ADG_BUCKETS[1][1], "unreliable_from": _presets._ADG_BUCKETS[3][0],
-            "bands": bands, "evidence": ESTIMATE,
-            "basis": "the engine README advises raising the budget from about 15 free bonds; seeds moved 1 to 2.3 kcal/mol "
-                     f"for 16 to 26 free bonds ({NOTES_HOST})"}
+# ---- health: the record, else a live probe cached in this process -------------------------------------------------
+def _live_health(engine: "Engine", prefix: Path, refresh: bool) -> EngineHealth:
+    status = engine.detect(prefix)
+    if not status.installed or status.executable is None:
+        return diagnose(engine, prefix)                     # not installed: no probe, no cache
+    try:
+        stamp = status.executable.stat().st_mtime
+    except OSError:
+        stamp = 0.0
+    key = f"{engine.id}@{prefix}"
+    with _health_lock:
+        cached = _health_cache.get(key)
+    if cached and not refresh and cached[0] == stamp and time.monotonic() - cached[1] < HEALTH_CACHE_S:
+        return cached[2]
+    health = diagnose(engine, prefix, status.executable)
+    with _health_lock:
+        _health_cache[key] = (stamp, time.monotonic(), health)
+    return health
 
 
-def _version(engine: "Engine", prefix: Path, records: Dict[str, Optional[dict]]) -> Dict[str, Any]:
-    for name in ("selftest", "health", "limits"):
-        rec = records.get(name)
-        value = (rec or {}).get("engine_version") or (rec or {}).get("version")
-        if value and name != "health" or (value and not (rec or {}).get("error")):
-            return {"value": value, "source": name}
-    return {"value": None, "source": None}
+def health_of(engine: "Engine", prefix: Path, data_dir: Optional[Path], refresh: bool) -> EngineHealth:
+    """The recorded health check when one exists (the health endpoint and self-tests write it), else a live probe."""
+    if not engine.detect(prefix).installed:
+        return diagnose(engine, prefix)
+    record = None if refresh else read_record(engine.id, "health", data_dir)
+    if record and "ok" in record:
+        return from_record(record)
+    return _live_health(engine, prefix, refresh)
 
 
-def _state(installed: bool, avail: Dict[str, Any], records: Dict[str, Optional[dict]],
-           gpu_names: List[str]) -> Dict[str, Any]:
-    cat = load()
-    if avail["status"] == "blocked":
-        return {"state": "not_available", "reason": avail["notice"]["title"]}
-    if not installed:
-        return {"state": "not_installed", "reason": None}
-    health, selftest = records.get("health"), records.get("selftest")
-    if health and health.get("error"):
-        return {"state": "needs_repair", "reason": health["error"]["title"]}
-    if selftest is None:
-        return {"state": "unknown", "reason": cat.text("engines.state.never_tested")}
-    if not selftest.get("ok"):
-        return {"state": "needs_repair", "reason": (selftest.get("error") or {}).get("title") or
-                cat.text("engines.state.selftest_failed")}
+# ---- state, self-test, limits -------------------------------------------------------------------------------------
+def _version(engine: "Engine", health: EngineHealth, selftest: Optional[dict], limits: Dict[str, Any]) -> Optional[str]:
+    for candidate in (health.engine_version, (selftest or {}).get("engine_version"), limits.get("engine_version")):
+        if candidate and candidate != "unknown":
+            return candidate
+    return None
+
+
+def _gpu_name(selftest: Optional[dict]) -> Optional[str]:
+    return ((selftest or {}).get("device") or {}).get("name")
+
+
+def selftest_stale(selftest: Optional[dict], gpu_names: List[str]) -> bool:
+    """Older than 7 days, or the environment changed (the GPU the test ran on is no longer the one installed)."""
+    if not selftest:
+        return False
     age = age_days(selftest.get("finished_at"))
     if age is None or age > STALE_DAYS:
-        return {"state": "check_stale", "reason": cat.text("engines.state.stale_days", days=STALE_DAYS)}
-    device = (selftest.get("device") or {}).get("name")
-    if device and gpu_names and device not in gpu_names:
-        return {"state": "check_stale", "reason": cat.text("engines.state.gpu_changed", old=device, new=gpu_names[0])}
-    return {"state": "ready", "reason": None}
+        return True
+    device = _gpu_name(selftest)
+    return bool(device and gpu_names and device not in gpu_names)
 
 
-def _selftest_summary(rec: Optional[dict]) -> Optional[Dict[str, Any]]:
+def _state(installed: bool, avail: Dict[str, Any], health: EngineHealth, selftest: Optional[dict],
+           gpu_names: List[str]) -> str:
+    if avail["status"] == "blocked":
+        return "not_available"
+    if not installed:
+        return "not_installed"
+    if not health.ok:
+        return "needs_rebuild" if health.code in ("E_WRONG_ARCH", "E_EXEC_FORMAT") else "needs_repair"
+    if selftest is None:
+        return "check_again"
+    if not selftest.get("ok"):
+        return "needs_rebuild" if (selftest.get("error") or {}).get("code") == "E_WRONG_ARCH" else "needs_repair"
+    if selftest_stale(selftest, gpu_names):
+        return "check_again"
+    return "ready"
+
+
+def smoke_test(engine: "Engine", rec: Optional[dict]) -> Optional[Dict[str, Any]]:
+    """The contract's `SmokeTest` from a recorded self-test document; None when the engine was never tested."""
     if not rec:
         return None
-    age = age_days(rec.get("finished_at"))
-    return {"ok": bool(rec.get("ok")), "at": rec.get("finished_at"), "seconds": rec.get("seconds"),
-            "sentence": rec.get("sentence"), "age_days": None if age is None else round(age, 2),
-            "stale": age is None or age > STALE_DAYS, "error": rec.get("error")}
+    cat = load()
+    error = rec.get("error") or {}
+    decoded = None
+    if error.get("code") in _rules_codes():
+        health = rec.get("health") or {}
+        dec = health.get("decoded") or {}
+        decoded = {"code": error["code"], "library": dec.get("library"), "need": dec.get("need"), "have": dec.get("have")}
+    return {"id": SMOKE_IDS.get(engine.id, f"{engine.id}-selftest"),
+            "title": cat.text("engines.selftest.title", engine=engine.name),
+            "status": "ok" if rec.get("ok") else "failed",
+            "seconds": ((rec.get("docking") or {}).get("seconds") if rec.get("docking") else rec.get("seconds")),
+            "detail": rec.get("sentence") or error.get("title") or "",
+            "limits": limits_from_plan(rec.get("limits")) if rec.get("limits") else None,
+            "decoded": decoded, "log_tail": list(rec.get("log_tail") or []), "at": rec.get("finished_at"),
+            "gpu": _gpu_name(rec)}
 
 
-def _health_summary(rec: Optional[dict]) -> Optional[Dict[str, Any]]:
-    if not rec:
-        return None
-    return {"ok": bool(rec.get("ok")), "at": rec.get("checked_at"), "message": rec.get("message"),
-            "error": rec.get("error"), "cuda": rec.get("cuda")}
+def _rules_codes() -> tuple:
+    from .health import LOADER_CODES
+    return LOADER_CODES
 
 
-def card_copy(engine: "Engine") -> Dict[str, Any]:
+def not_run_smoke_test(engine: "Engine") -> Dict[str, Any]:
+    """A `SmokeTest` with `status: 'not_run'`, for the probe-limits job's result event when no self-test exists."""
+    return {"id": SMOKE_IDS.get(engine.id, f"{engine.id}-selftest"),
+            "title": load().text("engines.selftest.title", engine=engine.name), "status": "not_run", "seconds": None,
+            "detail": "", "limits": None, "decoded": None, "log_tail": [], "at": None, "gpu": None}
+
+
+# ---- copy -----------------------------------------------------------------------------------------------------------
+def card_copy(engine: "Engine") -> Dict[str, str]:
+    """The five final sentences of the engine card (UX_SPEC 4.4)."""
     cat = load()
     base = f"engines.{engine.short}.card"
-    out = {"what": cat.text(f"{base}.what"), "protein": cat.text(f"{base}.protein"), "molecule": cat.text(f"{base}.molecule"),
-           "ids": {field: f"{base}.{field}" for field in ("what", "protein", "molecule")}}
-    out["reads_file_note"] = cat.text(f"{base}.reads_file") if cat.has(f"{base}.reads_file") else None
-    return out
+    values = {"per_bond": engine.torsional_term_kcal_per_bond}
+    return {key: cat.text(f"{base}.{key}", **values) for key in ("what", "protein", "molecule", "score", "reads")}
 
 
-def _scores(engine: "Engine") -> List[Dict[str, Any]]:
+def score_defs(engine: "Engine") -> Dict[str, Any]:
+    """`{primary: ScoreDef, extras: ScoreDef[]}` with the catalogue's label and description per score."""
     cat = load()
-    out = []
+    values = {"per_bond": engine.torsional_term_kcal_per_bond}
+    defs = []
     for score in engine.scores():
-        base = f"engines.{engine.short}.score.{score['id']}"
-        out.append({**score, "label": cat.text(f"{base}.label"), "definition": cat.text(f"{base}.definition")})
-    return out
+        base = f"engines.{engine.short}.score.{score['key']}"
+        defs.append({"key": score["key"], "label": cat.text(f"{base}.label"), "unit": score.get("unit", ""),
+                     "direction": score["direction"], "description": cat.text(f"{base}.definition", **values),
+                     "typical": score.get("typical"), "uncertainty_note": score.get("uncertainty_note"), "primary": bool(score.get("primary"))})
+    primary = next((d for d in defs if d["primary"]), defs[0] if defs else None)
+    strip = lambda d: {k: v for k, v in d.items() if k != "primary"}  # noqa: E731
+    return {"primary": strip(primary) if primary else None, "extras": [strip(d) for d in defs if d is not primary]}
 
 
-def _honours(engine: "Engine") -> Dict[str, Dict[str, Any]]:
-    return {kind: engine.honours(kind) for kind in ("free_bonds", "opened_ring", "frozen_bonds", "rigid_body", "protein")}
+def citation(engine: "Engine") -> Dict[str, str]:
+    cat = load()
+    base = f"engines.{engine.short}.citation"
+    return {"text": cat.text(f"{base}.text"), "bibtex": str(cat.get(f"{base}.bibtex")), "url": cat.text(f"{base}.url")}   # bibtex has braces: raw
 
 
 def _notices(engine: "Engine", system: Optional["SystemInfo"], avail: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -135,43 +196,61 @@ def _notices(engine: "Engine", system: Optional["SystemInfo"], avail: Dict[str, 
     return out
 
 
-def build_card(engine: "Engine", prefix: Path, system: Optional["SystemInfo"] = None,
-               data_dir: Optional[Path] = None) -> Dict[str, Any]:
+def _devices(engine: "Engine", system: Optional["SystemInfo"]) -> List[Dict[str, Any]]:
+    """GPUs by their stable id (`gpu-<index>`, API_CONTRACT 2.8) with the index this engine would be given."""
+    if system is None:
+        return []
+    return [{"id": f"gpu-{g.index}", "index_for_engine": engine.to_engine_index(g.index) if engine.device_kind == "index" else None}
+            for g in system.gpus]
+
+
+def pose_doc(engine: "Engine") -> Dict[str, Any]:
+    cat = load()
+    note_id = f"engines.{engine.short}.pose"
+    return {"format": engine.pose_format, "collected": engine.pose_collected, "frame": engine.pose_frame,
+            "note": cat.text(note_id) if cat.has(note_id) else None}
+
+
+# ---- the document ---------------------------------------------------------------------------------------------------
+def build_doc(engine: "Engine", prefix: Path, system: Optional["SystemInfo"] = None,
+              data_dir: Optional[Path] = None, refresh: bool = False) -> Dict[str, Any]:
+    cat = load()
     prefix = Path(prefix)
     status = engine.detect(prefix)
-    records = {name: read_record(engine.id, name, data_dir) for name in ("limits", "selftest", "health")}
+    selftest_rec = read_record(engine.id, "selftest", data_dir)
+    health = health_of(engine, prefix, data_dir, refresh)
     avail = availability(engine, system)
     gpu_names = [g.name for g in system.gpus] if system is not None else []
-    state = _state(status.installed, avail, records, gpu_names)
-    unverified = is_unverified(engine.id)
+    limits = engine.limits(prefix, data_dir) if status.installed else unknown_limits()
     reads = engine.input_file_for(None, {})
-    card: Dict[str, Any] = {
-        "id": engine.id, "name": engine.name, "short": engine.short, "monogram": MONOGRAM.get(engine.id, engine.short.upper()),
-        "component": engine.component, "capabilities": sorted(engine.capabilities),
+    unverified = is_unverified(engine.id)
+    blocked = avail["notice"]
+    return {
+        "id": engine.id, "name": engine.name, "component": engine.component, "capabilities": sorted(engine.capabilities),
         "installed": status.installed, "message": status.message,
-        "state": state["state"], "state_reason": state["reason"],
-        "verified": not unverified, "chip": load().text("ui.evidence.unverified") if unverified else None,
-        "version": _version(engine, prefix, records),
+        "version": _version(engine, health, selftest_rec, limits),
+        "state": _state(status.installed, avail, health, selftest_rec, gpu_names),
+        "health": health.public(),
+        "selftest": smoke_test(engine, selftest_rec), "selftest_stale": selftest_stale(selftest_rec, gpu_names),
+        "verified": not unverified,
+        "blocked": {"code": blocked["code"], "reason": blocked["title"]} if blocked else None,
+        "runtime_model": engine.runtime_model,
+        "ligand_formats": list(engine.ligand_formats), "receptor_format": engine.receptor_format,
+        "reads_file": reads["format"], "reads_file_rule": engine.reads_file_rule(),
+        "needs_box": engine.needs_box,
+        "protein": {"treatment": engine.protein_treatment, "sentence": cat.text(f"engines.{engine.short}.card.protein")},
+        "molecule": {"treatment": engine.molecule_treatment, "sentence": cat.text(f"engines.{engine.short}.card.molecule")},
         "card": card_copy(engine),
-        "reads_file": {"default": reads["format"], "basis": reads["basis"], "reason": reads["reason"],
-                       "options": list(engine.ligand_formats) or ["smiles"]},
-        "needs": {"box": "needs_box" in engine.capabilities or "needs_grid_maps" in engine.capabilities,
-                  "box_or_reference": "needs_box_or_reference" in engine.capabilities,
-                  "smiles": "needs_smiles" in engine.capabilities, "pdbqt": "needs_pdbqt" in engine.capabilities},
-        "scores": _scores(engine),
-        "limits": engine.limits(prefix, data_dir),
-        "constraints": engine.constraints(),
-        "quality_bands": quality_bands() if engine.id == "autodock-gpu" else None,
-        "speed": engine.speed(records.get("selftest")),
+        "score": score_defs(engine),
+        "limits": limits, "quality_bands": engine.quality_bands(),
+        "torsional_term_kcal_per_bond": engine.torsional_term_kcal_per_bond,
+        "device_index_base": engine.device_index_base if engine.device_kind == "index" else None,
+        "device_kind": engine.device_kind,
+        "devices": _devices(engine, system),
+        "timing": engine.timing(selftest_rec),
         "presets": _presets.describe_presets(engine.id),
-        "devices": engine.devices_info(),
-        "honours": _honours(engine),
+        "pose": pose_doc(engine),
         "notices": _notices(engine, system, avail),
-        "availability": avail,
-        "selftest": _selftest_summary(records.get("selftest")),
-        "health": _health_summary(records.get("health")),
+        "citation": citation(engine), "licence": cat.text(f"engines.{engine.short}.licence"),
+        "schema_url": f"/api/engines/{engine.id}/schema",
     }
-    if unverified:
-        card["speed"] = {"seconds_per_molecule": None, "evidence": UNVERIFIED,
-                         "basis": load().text("engines.card.no_estimate"), "measured_here": None}
-    return card

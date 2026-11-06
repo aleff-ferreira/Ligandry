@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .errors import ApiError, Command, Fix, LigandryError, Subject
 
@@ -23,7 +23,10 @@ FigureState = Literal["value", "zero", "estimated", "missing", "not_applicable",
 
 
 class Notice(BaseModel):
+    """The Notice of API_CONTRACT 2.3: `id` is the instance id, `code` the stable id (a producer that sends only
+    `id` gets `code` equal to it, so every notice carries both)."""
     id: str
+    code: Optional[str] = Field(None, description="stable id (T-*, BOX-*, LIB-*); equals `id` unless the producer set it")
     severity: Severity
     title: str
     cause: Optional[str] = None
@@ -33,6 +36,12 @@ class Notice(BaseModel):
     fixes: List[Fix] = Field(default_factory=list)
     evidence: Optional[Evidence] = None
     persistent: bool = False
+
+    @model_validator(mode="after")
+    def _code_defaults_to_id(self) -> "Notice":
+        if self.code is None:
+            self.code = self.id
+        return self
 
 
 class DecisionOption(BaseModel):
@@ -87,10 +96,12 @@ class Figure(BaseModel):
 
 def api_error(status: int, code: str, title: str, *, cause: Optional[str] = None, effect: Optional[str] = None,
               fixes: Optional[List[Fix]] = None, raw: Optional[str] = None, subject: Optional[Subject] = None,
-              severity: Optional[Severity] = None) -> LigandryError:
-    """The exception to `raise`: B1's handler answers with the error object and this status."""
+              severity: Optional[Severity] = None, fields: Optional[List[Dict[str, Any]]] = None,
+              current: Any = None) -> LigandryError:
+    """The exception to `raise`: B1's handler answers with the error object and this status. `fields` names the
+    offending keys of a 422 (contract 1.2); `current` rides along on a 409 or 412 (the document as it is now)."""
     return LigandryError(status, code, title, severity=severity, cause=cause, effect=effect, fixes=fixes or [], raw=raw,
-                         subject=subject)
+                         subject=subject, fields=fields, current=current)
 
 
 def figure(value: Optional[float], unit: Optional[str], basis: str, evidence: Optional[Evidence] = None,

@@ -37,9 +37,12 @@ CREATE TABLE IF NOT EXISTS exports (
 """
 _RUN_COLUMNS = {"plan_id": "TEXT", "plan_hash": "TEXT", "record": "TEXT", "notes": "TEXT", "tags": "TEXT",
                 "paused": "INTEGER DEFAULT 0", "stage": "TEXT", "epoch": "INTEGER DEFAULT 0", "meta": "TEXT",
-                "updated": "REAL", "interrupted": "INTEGER DEFAULT 0"}
-_RESULT_COLUMNS = {"meta": "TEXT", "key": "TEXT", "code": "TEXT", "batch": "INTEGER", "flex": "TEXT"}
+                "updated": "REAL", "interrupted": "INTEGER DEFAULT 0", "starred": "INTEGER DEFAULT 0",
+                "draft_id": "TEXT", "record_hash": "TEXT", "is_example": "INTEGER DEFAULT 0",
+                "is_trust_check": "INTEGER DEFAULT 0", "replicate_group": "TEXT", "started": "REAL"}
+_RESULT_COLUMNS = {"meta": "TEXT", "key": "TEXT", "code": "TEXT", "batch": "INTEGER", "flex": "TEXT", "raw": "TEXT"}
 _JSON_RUN = ("config", "record", "tags", "meta")
+RECONCILE_REASON = "found running with no process when the server started"
 
 
 def result_key(run_id: str, engine: str, ligand: str) -> str:
@@ -65,6 +68,8 @@ class RunStore:
             self._db.execute("CREATE INDEX IF NOT EXISTS results_run_status ON results(run_id, status)")
             self._db.execute("CREATE INDEX IF NOT EXISTS results_run_key ON results(run_id, key)")
             self._db.commit()
+            newest = self._db.execute("SELECT MAX(created) AS t FROM runs").fetchone()
+            self._last_created = float(newest["t"] or 0.0)
 
     def _ensure_columns(self, table: str, columns: Dict[str, str]) -> None:
         present = {r["name"] for r in self._db.execute(f"PRAGMA table_info({table})")}
@@ -85,20 +90,29 @@ class RunStore:
     # ---- runs ----------------------------------------------------------------------------------
     def create_run(self, name: str, config: Dict[str, Any], plan_id: Optional[str] = None,
                    plan_hash: Optional[str] = None, record: Optional[Dict[str, Any]] = None,
-                   meta: Optional[Dict[str, Any]] = None, tags: Optional[Sequence[str]] = None) -> str:
+                   meta: Optional[Dict[str, Any]] = None, tags: Optional[Sequence[str]] = None,
+                   draft_id: Optional[str] = None, is_example: bool = False, is_trust_check: bool = False,
+                   replicate_group: Optional[str] = None) -> str:
         run_id = uuid.uuid4().hex[:12]
-        now = time.time()
+        with self._lock:
+            # The list of screens is newest first by `created`. A wall clock that steps back (a WSL2 host re-syncing its clock
+            # does, by seconds) must not put a new screen below an older one: `created` never goes back past the last one.
+            now = self._last_created = max(time.time(), self._last_created + 1e-6)
         self._exec("INSERT INTO runs (id, name, status, config, created, finished, plan_id, plan_hash, record, tags, "
-                   "paused, stage, epoch, meta, updated, interrupted) VALUES (?,?,?,?,?,NULL,?,?,?,?,0,'queued',?,?,?,0)",
+                   "paused, stage, epoch, meta, updated, interrupted, draft_id, is_example, is_trust_check, replicate_group) "
+                   "VALUES (?,?,?,?,?,NULL,?,?,?,?,0,'queued',?,?,?,0,?,?,?,?)",
                    (run_id, name, "queued", json.dumps(config, default=str), now, plan_id, plan_hash,
                     json.dumps(record, default=str) if record is not None else None, json.dumps(list(tags or [])),
-                    int(now), json.dumps(meta or {}, default=str), now))
+                    int(now), json.dumps(meta or {}, default=str), now, draft_id, int(is_example), int(is_trust_check),
+                    replicate_group))
         return run_id
 
-    def set_status(self, run_id: str, status: str) -> None:
-        done = time.time() if status in TERMINAL else None
-        self._exec("UPDATE runs SET status=?, finished=COALESCE(?, finished), updated=?, interrupted=0 WHERE id=?",
-                   (status, done, time.time(), run_id))
+    def set_status(self, run_id: str, status: str, when: Optional[float] = None) -> None:
+        now = when if when is not None else time.time()
+        done = now if status in TERMINAL else None
+        started = now if status == "running" else None
+        self._exec("UPDATE runs SET status=?, finished=COALESCE(?, finished), started=COALESCE(started, ?), updated=?, "
+                   "interrupted=0 WHERE id=?", (status, done, started, now, run_id))
 
     def set_stage(self, run_id: str, stage: str) -> None:
         self._exec("UPDATE runs SET stage=?, updated=? WHERE id=?", (stage, time.time(), run_id))
@@ -110,9 +124,39 @@ class RunStore:
         self._exec("UPDATE runs SET epoch=?, updated=? WHERE id=?", (epoch, time.time(), run_id))
 
     def set_record(self, run_id: str, record: Dict[str, Any], plan_id: Optional[str] = None,
-                   plan_hash: Optional[str] = None) -> None:
-        self._exec("UPDATE runs SET record=?, plan_id=COALESCE(?, plan_id), plan_hash=COALESCE(?, plan_hash), updated=? "
-                   "WHERE id=?", (json.dumps(record, default=str), plan_id, plan_hash, time.time(), run_id))
+                   plan_hash: Optional[str] = None, record_hash: Optional[str] = None) -> None:
+        self._exec("UPDATE runs SET record=?, plan_id=COALESCE(?, plan_id), plan_hash=COALESCE(?, plan_hash), "
+                   "record_hash=COALESCE(?, record_hash), updated=? WHERE id=?",
+                   (json.dumps(record, default=str), plan_id, plan_hash, record_hash, time.time(), run_id))
+
+    def finalize_record(self, run_id: str, observed: Dict[str, Any], status: Optional[str] = None,
+                        finished: Optional[float] = None) -> Optional[str]:
+        """Add the run's observations to its sealed record and (re)compute `record_hash` (canonical JSON, API_CONTRACT
+        1.3). With B3's `ligandry.record` installed the contract fields (`effective_seeds`, `timeline`, `failures`,
+        receipts summary, `finished_at`) are grown by its `finish` and the hash is its `hash_of`, so the record the
+        runner seals is the one `GET /api/runs/{id}/record` answers with, byte for byte. The plan part never changes."""
+        from .results import sha256_of
+        run = self.get_run(run_id)
+        if run is None:
+            return None
+        record = dict(run.get("record") or {"schema": 1, "run_id": run_id, "legacy": True})
+        view = {**run, "status": status or run.get("status"), "finished": finished or run.get("finished") or time.time()}
+        try:
+            from . import record as record_module
+        except ImportError:
+            record_module = None
+        if record_module is not None:
+            try:
+                record = record_module.finish(record, view, self.results(run_id))
+            except Exception:                                        # noqa: BLE001  a record helper never blocks finishing a run
+                pass
+        record["observed"] = observed
+        record.pop("record_hash", None)
+        digest = record_module.hash_of(record) if record_module is not None and hasattr(record_module, "hash_of") else sha256_of(record)
+        record["record_hash"] = digest
+        self._exec("UPDATE runs SET record=?, record_hash=?, updated=? WHERE id=?",
+                   (json.dumps(record, default=str), digest, time.time(), run_id))
+        return digest
 
     def update_meta(self, run_id: str, **patch: Any) -> Dict[str, Any]:
         """Merge `patch` into the run's meta document two levels deep, so `engines={id: {...}}` updates one engine."""
@@ -135,9 +179,11 @@ class RunStore:
             return meta
 
     def patch_run(self, run_id: str, name: Optional[str] = None, notes: Optional[str] = None,
-                  tags: Optional[Sequence[str]] = None) -> None:
-        self._exec("UPDATE runs SET name=COALESCE(?, name), notes=COALESCE(?, notes), tags=COALESCE(?, tags), updated=? WHERE id=?",
-                   (name, notes, json.dumps(list(tags)) if tags is not None else None, time.time(), run_id))
+                  tags: Optional[Sequence[str]] = None, starred: Optional[bool] = None) -> None:
+        self._exec("UPDATE runs SET name=COALESCE(?, name), notes=COALESCE(?, notes), tags=COALESCE(?, tags), "
+                   "starred=COALESCE(?, starred), updated=? WHERE id=?",
+                   (name, notes, json.dumps(list(tags)) if tags is not None else None,
+                    None if starred is None else int(starred), time.time(), run_id))
 
     def delete_run(self, run_id: str) -> None:
         with self._lock:
@@ -150,12 +196,15 @@ class RunStore:
         return self._run_dict(rows[0]) if rows else None
 
     def list_runs(self, status: Optional[str] = None, q: Optional[str] = None, tag: Optional[str] = None,
-                  limit: Optional[int] = None, offset: int = 0) -> List[Dict[str, Any]]:
+                  limit: Optional[int] = None, offset: int = 0, starred: Optional[bool] = None) -> List[Dict[str, Any]]:
         rows = [self._run_dict(r) for r in self._rows("SELECT * FROM runs ORDER BY created DESC")]
         if status:
-            rows = [r for r in rows if r["status"] == status]
+            wanted = set(status.split(","))
+            rows = [r for r in rows if r["status"] in wanted or ("interrupted" in wanted and r["interrupted"])]
         if tag:
             rows = [r for r in rows if tag in r["tags"]]
+        if starred is not None:
+            rows = [r for r in rows if r["starred"] == starred]
         if q:
             needle = q.lower()
             rows = [r for r in rows if needle in (r["name"] or "").lower() or needle in (r["notes"] or "").lower()
@@ -176,17 +225,25 @@ class RunStore:
         d["meta"] = _loads(d.get("meta"), {})
         d["paused"] = bool(d.get("paused"))
         d["interrupted"] = bool(d.get("interrupted"))
+        d["starred"] = bool(d.get("starred"))
+        d["is_example"] = bool(d.get("is_example"))
+        d["is_trust_check"] = bool(d.get("is_trust_check"))
         d["epoch"] = int(d.get("epoch") or 0)
         return d
 
     def reconcile_interrupted(self, active: Iterable[str]) -> List[str]:
-        """Runs left `running` or `pausing` by a process that no longer exists become `interrupted` (resumable)."""
+        """Runs left `running` or `queued` by a process that no longer exists become `interrupted` (UX_SPEC 6.1 and
+        Home rule 4: the status the page shows with Continue), with the `interrupted` flag set and `meta.reconciled`
+        (API_CONTRACT 8.3: `{at, from, to, reason}`), so a snapshot never claims work that no process is doing."""
         live = set(active)
         changed = []
         for row in self._rows("SELECT id, status FROM runs WHERE status IN ('running', 'queued')"):
             if row["id"] not in live:
-                self._exec("UPDATE runs SET status='interrupted', interrupted=1, paused=0, updated=? WHERE id=?",
-                           (time.time(), row["id"]))
+                now = time.time()
+                self._exec("UPDATE runs SET status='interrupted', interrupted=1, paused=0, finished=COALESCE(finished, ?), "
+                           "updated=? WHERE id=?", (now, now, row["id"]))
+                self.update_meta(row["id"], reconciled={"at": now, "from": row["status"], "to": "interrupted",
+                                                        "reason": RECONCILE_REASON}, stopping=False)
                 changed.append(row["id"])
         return changed
 
@@ -201,15 +258,18 @@ class RunStore:
         if status is None:
             status = "failed" if res.error or res.score is None else "done"
         code = details.get("code")
+        raw = details.get("raw")
+        if raw is None and status == "failed" and code in ("ADG-REFUSED", "ENGINE_EXIT"):
+            raw = res.error                                            # the engine's own lines, verbatim
         row = {"run_id": run_id, "ligand": res.ligand, "engine": res.engine, "status": status, "score": res.score,
                "direction": res.score_direction, "extras": numeric, "pose_path": str(res.pose_path) if res.pose_path else None,
                "error": res.error, "updated": time.time(), "meta": details,
-               "key": result_key(run_id, res.engine, res.ligand), "code": code, "batch": batch, "flex": flex or {}}
+               "key": result_key(run_id, res.engine, res.ligand), "code": code, "batch": batch, "flex": flex or {}, "raw": raw}
         self._exec("INSERT OR REPLACE INTO results (run_id, ligand, engine, status, score, direction, extras, pose_path, "
-                   "error, updated, meta, key, code, batch, flex) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   "error, updated, meta, key, code, batch, flex, raw) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                    (run_id, res.ligand, res.engine, status, res.score, res.score_direction, json.dumps(numeric),
                     row["pose_path"], res.error, row["updated"], json.dumps(details, default=str), row["key"], code,
-                    batch, json.dumps(flex or {}, default=str)))
+                    batch, json.dumps(flex or {}, default=str), raw))
         return row
 
     def mark_skipped(self, run_id: str, ligand: str, engine: str, reason: str, code: str = "SKIPPED") -> None:
@@ -217,8 +277,8 @@ class RunStore:
         self.save_result(run_id, Result(ligand, engine, error=reason, extras={"_details": {"code": code}}), status="skipped")
 
     def counts(self, run_id: str) -> Dict[str, int]:
-        """{'done': n, 'failed': m, ...} for a run, computed in SQL."""
-        out = {"done": 0, "failed": 0}
+        """{'done': n, 'failed': m, 'skipped': k} for a run, computed in SQL (API_CONTRACT 8.3: `skipped` is always there)."""
+        out = {"done": 0, "failed": 0, "skipped": 0}
         for r in self._rows("SELECT status, COUNT(*) AS n FROM results WHERE run_id=? GROUP BY status", (run_id,)):
             out[r["status"]] = r["n"]
         return out
@@ -258,6 +318,9 @@ class RunStore:
             sql += " AND status IN (%s)" % ",".join("?" * len(statuses))
             args += list(statuses)
         return [self._result_dict(r) for r in self._rows(sql + " ORDER BY ligand, engine", tuple(args))]
+
+    def ligand_names(self, run_id: str) -> List[str]:
+        return [r["ligand"] for r in self._rows("SELECT DISTINCT ligand FROM results WHERE run_id=? ORDER BY ligand", (run_id,))]
 
     def results_version(self, run_id: str) -> tuple:
         """(row count, newest update) of a run's results: a cheap key for caching the shaped table."""
@@ -332,6 +395,14 @@ class RunStore:
         done = time.time() if status in ("ready", "failed") else None
         self._exec("UPDATE exports SET status=?, result=?, finished=COALESCE(?, finished) WHERE id=?",
                    (status, json.dumps(result, default=str), done, export_id))
+
+    def list_exports(self, run_id: str) -> List[Dict[str, Any]]:
+        out = []
+        for r in self._rows("SELECT * FROM exports WHERE run_id=? ORDER BY created DESC", (run_id,)):
+            d = dict(r)
+            d["request"], d["result"] = _loads(d["request"], {}), _loads(d["result"], {})
+            out.append(d)
+        return out
 
     def get_export(self, export_id: str) -> Optional[Dict[str, Any]]:
         rows = self._rows("SELECT * FROM exports WHERE id=?", (export_id,))

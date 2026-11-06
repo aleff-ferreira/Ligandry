@@ -8,3 +8,8 @@ build/
 .ligandry/
 runs/
 *.sif
+
+# The interface build: `npm run build` in apps/web writes here and the release wheel carries it (UX_SPEC 10.9).
+# The committed ligandry/web/index.html is the placeholder (`ligandry serve` refuses to serve it); hashed bundles are never committed.
+ligandry/web/*
+!ligandry/web/index.html

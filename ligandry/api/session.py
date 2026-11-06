@@ -2,12 +2,16 @@
 
 ``ligandry setup`` mints a one-time 128-bit token and opens ``http://127.0.0.1:{port}/#t={token}``. The page
 exchanges it at ``POST /api/session`` for an HttpOnly, SameSite=Strict cookie. From then on every ``/api/*``
-request needs that cookie (``/api/health`` and ``/api/session`` excepted) and a ``Host`` from the loopback
-allow-list; a mutating request also needs an ``Origin`` equal to the server's own when it carries one, and a
-multipart upload the non-simple header ``X-Ligandry-Upload: 1``. No ``Access-Control-Allow-*`` header is ever sent,
-so a page on another origin can neither read an answer nor send a non-simple request, and a DNS-rebound page fails
-on ``Host``. Tokens, sessions and the launcher's control key live in this process's memory only: a restarted server
-needs a fresh link (``ligandry open``).
+request needs that cookie (``GET /api/health``, ``/api/session``, ``/api/session/links`` and the read-only
+``GET /api/messages`` excepted) and a ``Host`` from the allow-list: the loopback names, plus this computer's own
+names once Settings, Advanced allows other computers to connect (SEC-1; then the persistent LAN token shown once in
+Settings signs them in). A mutating request also needs an ``Origin`` equal to the server's own when it carries one,
+and a multipart upload the non-simple header ``X-Ligandry-Upload: 1``; a Host or Origin failure is 403 ``E_ORIGIN``
+(API_CONTRACT 1.1). No ``Access-Control-Allow-*`` header is ever sent, so a page on another origin can neither read
+an answer nor send a non-simple request, and a DNS-rebound page fails on ``Host``. One-time tokens and the launcher's
+control key live in this process's memory only. Sessions do too, unless the launcher asked for them to be kept
+(``persist_to``: ``<data>/sessions.json``, mode 0600, API_CONTRACT 4.1), so a restarted server keeps the browser
+signed in instead of needing a fresh link.
 """
 
 from __future__ import annotations
@@ -16,6 +20,8 @@ import hmac
 import os
 import re
 import secrets
+import socket
+import subprocess
 import threading
 import time
 from datetime import datetime, timezone
@@ -26,7 +32,11 @@ from fastapi import APIRouter, Header, Request, Response
 from pydantic import BaseModel, Field
 from starlette.datastructures import MutableHeaders
 
+from pathlib import Path
+
 from .. import __version__
+from .. import settings as _settings
+from ..paths import read_private_json, write_private_json
 from . import capabilities
 from .errors import ApiError, Command, Fix, LigandryError, error_response
 
@@ -36,7 +46,7 @@ COOKIE_REFRESH_AFTER = 24 * 3600            # the browser's copy slides too: the
 TOKEN_MAX_AGE = 24 * 3600                   # SEC-2: a link is valid until used or 24 h
 DEV_TOKEN = "dev"                           # accepted with LIGANDRY_DEV=1 only, from loopback only (10.9)
 MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
-COOKIE_EXEMPT = {"/api/health", "/api/session", "/api/session/links"}
+COOKIE_EXEMPT = {"/api/health", "/api/session", "/api/session/links", "/api/messages"}   # SEC-4: the catalogue is read-only and a signed-out page needs its sentences
 LOOPBACK_NAMES = ("127.0.0.1", "localhost", "[::1]")
 LOOPBACK_CLIENTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
 _LOOPBACK_ORIGIN = re.compile(r"^http://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$")
@@ -48,6 +58,7 @@ _lock = threading.Lock()
 _tokens: Dict[str, float] = {}                      # token -> expires_at
 _sessions: Dict[str, Tuple[float, float]] = {}      # sid -> (expires_at, cookie_sent_at)
 _control_key: Optional[str] = None
+_store: Optional[Path] = None                       # where sessions are kept between server starts, when asked
 on_quit: Callable[[], None] = lambda: None          # `ligandry serve` installs the hook that stops the server
 
 
@@ -57,6 +68,38 @@ def _purge(now: float) -> None:
         del _tokens[token]
     for sid in [s for s, (exp, _) in _sessions.items() if exp <= now]:
         del _sessions[sid]
+
+
+def _save_locked() -> None:
+    """Write the live sessions to the store (caller holds the lock). A failure to write never fails a request."""
+    if _store is None:
+        return
+    try:
+        write_private_json(_store, {sid: list(entry) for sid, entry in _sessions.items()})
+    except OSError:
+        pass
+
+
+def persist_to(path: Optional[Path]) -> None:
+    """Keep sessions in ``path`` (``<data>/sessions.json``) across server starts; None turns persistence off.
+    Sessions already in the file are loaded now, expired ones dropped."""
+    global _store
+    with _lock:
+        _store = Path(path) if path else None
+        if _store is None:
+            return
+        doc = read_private_json(_store)
+        now = time.time()
+        if isinstance(doc, dict):
+            for sid, entry in doc.items():
+                try:
+                    exp, sent = float(entry[0]), float(entry[1])
+                except (TypeError, ValueError, IndexError):
+                    continue
+                if isinstance(sid, str) and len(sid) == 32 and exp > now:
+                    _sessions[sid] = (exp, sent)
+        _purge(now)
+        _save_locked()
 
 
 def add_token(token: str) -> None:
@@ -83,14 +126,18 @@ def redeem(token: str, *, loopback: bool) -> Optional[str]:
     with _lock:
         now = time.time()
         _purge(now)
+        lan = _settings.lan_token()
         if token == DEV_TOKEN and dev_mode() and loopback:
             pass
+        elif lan is not None and hmac.compare_digest(token, lan):
+            pass                                            # SEC-1: the persistent LAN token, shown once in Settings
         elif token not in _tokens:
             return None
         else:
             del _tokens[token]
         sid = secrets.token_hex(16)
         _sessions[sid] = (now + SESSION_MAX_AGE, now)
+        _save_locked()
         return sid
 
 
@@ -111,12 +158,24 @@ def touch(sid: str) -> Optional[bool]:
             return None
         refresh = now - entry[1] >= COOKIE_REFRESH_AFTER
         _sessions[sid] = (now + SESSION_MAX_AGE, now if refresh else entry[1])
+        if refresh:                                     # the file slides once a day too, like the browser's copy
+            _save_locked()
         return refresh
 
 
 def revoke(sid: str) -> None:
     with _lock:
         _sessions.pop(sid, None)
+        _save_locked()
+
+
+def revoke_all() -> int:
+    """SEC-7: quitting signs every browser out, not only the one that asked."""
+    with _lock:
+        count = len(_sessions)
+        _sessions.clear()
+        _save_locked()
+        return count
 
 
 def set_control_key(key: str) -> None:
@@ -129,11 +188,12 @@ def check_control(key: str) -> bool:
 
 
 def reset() -> None:
-    """Forget every token, session and the control key (tests)."""
-    global _control_key
+    """Forget every token, session, the control key and the store (tests)."""
+    global _control_key, _store
     with _lock:
         _tokens.clear()
         _sessions.clear()
+        _store = None
     _control_key = None
 
 
@@ -173,12 +233,44 @@ def server_port(scope: dict) -> int:
     return server[1] or 80
 
 
+_lan_names: Tuple[float, Set[str]] = (0.0, set())
+
+
+def lan_names() -> Set[str]:
+    """This computer's own names and addresses (contract 1.1: "plus the LAN name when enabled"), cached a minute."""
+    global _lan_names
+    at, names = _lan_names
+    if names and time.time() - at < 60:
+        return names
+    found: Set[str] = set()
+    try:
+        host = socket.gethostname()
+        found.update({host, host.lower(), f"{host}.local", socket.getfqdn(host)})
+        for entry in socket.getaddrinfo(host, None):
+            address = entry[4][0]
+            found.add(f"[{address}]" if ":" in address else address)
+    except OSError:
+        pass
+    try:
+        out = subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=2).stdout
+        found.update(f"[{a}]" if ":" in a else a for a in out.split())
+    except (OSError, subprocess.SubprocessError):
+        pass
+    found -= {"", "localhost", "127.0.0.1", "[::1]"}
+    _lan_names = (time.time(), found)
+    return found
+
+
 def allowed_hosts(scope: dict) -> Set[str]:
-    """SEC-4: the loopback names with the port this server is bound to (TestClient and uvicorn both fill `server`)."""
+    """SEC-4: the loopback names with the port this server is bound to (TestClient and uvicorn both fill `server`),
+    plus this computer's own names when Settings, Advanced allows other computers to connect (SEC-1)."""
     port = server_port(scope)
-    hosts = {f"{name}:{port}" for name in LOOPBACK_NAMES}
+    names: Set[str] = set(LOOPBACK_NAMES)
+    if _settings.lan_access_enabled():
+        names |= lan_names()
+    hosts = {f"{name}:{port}" for name in names}
     if port == 80:
-        hosts.update(LOOPBACK_NAMES)
+        hosts.update(names)
     return hosts
 
 
@@ -204,10 +296,10 @@ def refuse(scope: dict) -> Optional[Tuple[int, ApiError]]:
         return None
     host = _header(scope, "host") or ""
     hosts = allowed_hosts(scope)
-    if host not in hosts:
+    if host not in hosts:                                   # contract 1.1: Host outside the allow-list is 403 E_ORIGIN
         port = server_port(scope)
         return 403, ApiError(
-            code="E_HOST_NOT_ALLOWED", severity="blocker", title="Ligandry does not answer to this address.",
+            code="E_ORIGIN", severity="blocker", title="Ligandry does not answer to this address.",
             cause=f"The request named '{host}'. Ligandry answers only to {', '.join(sorted(hosts))}.",
             effect="Nothing was changed.",
             fixes=[Fix(id="own_address", label="Open Ligandry at its own address", kind="link",
@@ -216,7 +308,7 @@ def refuse(scope: dict) -> Optional[Tuple[int, ApiError]]:
     if method in MUTATING:
         origin = _header(scope, "origin")
         if origin is not None and not _origin_ok(origin, host):
-            return 403, ApiError(code="E_ORIGIN_NOT_ALLOWED", severity="blocker",
+            return 403, ApiError(code="E_ORIGIN", severity="blocker",
                                  title="Another web page tried to change something in Ligandry.",
                                  cause=f"The request came from '{origin}', not from Ligandry's own page.",
                                  effect="Nothing was changed.", detail="Origin not allowed")
@@ -278,8 +370,12 @@ class SessionIn(BaseModel):
 
 
 class SessionOut(BaseModel):
+    """The session document (contract 4.1, 4.2): `ok` and `lan_enabled` are the contract's fields, `signed_in`,
+    `version` and `stopping` the ones the page read first; all stay."""
+    ok: bool = Field(True, description="the request itself succeeded")
     signed_in: bool
     expires_at: Optional[str] = Field(None, description="ISO-8601; slides with every request")
+    lan_enabled: bool = Field(False, description="Settings, Advanced: other computers may connect (never in this version)")
     version: str = __version__
     stopping: bool = Field(False, description="after DELETE: the server is shutting down")
 
@@ -298,35 +394,44 @@ def link_for(port: int, token: str) -> str:
     return f"http://127.0.0.1:{port}/#t={token}"
 
 
+def lan_enabled() -> bool:
+    """Settings, Advanced, `lan_access` (SEC-1): read from the settings file so the answer never lies. When it is on,
+    the launcher binds every interface at the next start and the persistent LAN token signs other computers in."""
+    try:
+        return _settings.lan_access_enabled()
+    except Exception:                                   # noqa: BLE001  a damaged settings file is not a sign-in failure
+        return False
+
+
 @router.get("", response_model=SessionOut)
 def session_state(request: Request) -> SessionOut:
     """Whether this browser is signed in. The page asks first and shows the "not signed in" message otherwise."""
     sid = request.cookies.get(COOKIE)
     exp = expires_at(sid) if sid else None
-    return SessionOut(signed_in=exp is not None, expires_at=_iso(exp) if exp else None)
+    return SessionOut(signed_in=exp is not None, expires_at=_iso(exp) if exp else None, lan_enabled=lan_enabled())
 
 
-@router.post("", response_model=SessionOut)
+@router.post("", response_model=SessionOut, status_code=201)
 def sign_in(body: SessionIn, request: Request, response: Response) -> SessionOut:
-    """Exchange the one-time token for the session cookie (SEC-3)."""
+    """Exchange the one-time token for the session cookie (SEC-3; contract 4.1: 201, `Set-Cookie`)."""
     sid = redeem(body.token, loopback=is_loopback(request.scope))
     if sid is None:
         raise LigandryError(401, "E_TOKEN_INVALID", "This link has already been used or has expired.",
                             cause=FRESH_LINK, effect="Nothing was changed.", fixes=[_fresh_link_fix()])
     response.headers.append("set-cookie", cookie_header(sid))
-    return SessionOut(signed_in=True, expires_at=_iso(expires_at(sid) or time.time()))
+    return SessionOut(signed_in=True, expires_at=_iso(expires_at(sid) or time.time()), lan_enabled=lan_enabled())
 
 
 @router.delete("", response_model=SessionOut)
 def sign_out(request: Request, response: Response) -> SessionOut:
-    """Quit and sign out (SEC-7): revokes this session and stops the server."""
+    """Quit and sign out (SEC-7, contract 4.2): revokes every session and stops the server once the answer is out."""
     sid = request.cookies.get(COOKIE)
     if not sid or expires_at(sid) is None:
         raise LigandryError(401, "E_NOT_SIGNED_IN", NOT_SIGNED_IN, cause=FRESH_LINK, fixes=[_fresh_link_fix()])
-    revoke(sid)
+    revoke_all()
     response.headers.append("set-cookie", cookie_header("", max_age=0))
     on_quit()
-    return SessionOut(signed_in=False, stopping=True)
+    return SessionOut(signed_in=False, stopping=True, lan_enabled=lan_enabled())
 
 
 @router.post("/links", response_model=LinkOut)
@@ -340,17 +445,21 @@ def fresh_link(request: Request, x_ligandry_control: Optional[str] = Header(None
     return LinkOut(url=link_for(server_port(request.scope), token), expires_at=_iso(time.time() + TOKEN_MAX_AGE))
 
 
-def test_client(app, *, port: int = 8000):
+def make_client(app, *, port: int = 8000):
     """A signed-in TestClient for the test suites: mints a token in-process and exchanges it, the way the page does.
     The base URL is loopback so `Host` passes the allow-list, and the upload header is preset so multipart tests
-    behave like the page (the refusal without it has its own test)."""
+    behave like the page (the refusal without it has its own test). Not named `test_*`: pytest would collect it as a
+    test in every module that imports it."""
     from fastapi.testclient import TestClient
 
     client = TestClient(app, base_url=f"http://127.0.0.1:{port}", headers={"X-Ligandry-Upload": "1"})
     answer = client.post("/api/session", json={"token": mint_token()})
-    if answer.status_code != 200:
+    if answer.status_code // 100 != 2:
         raise RuntimeError(f"test sign-in failed: {answer.status_code} {answer.text}")
     return client
+
+
+make_client.__test__ = False                   # never a pytest item, even if a test module re-exports it under a test_ name
 
 
 capabilities.enable("session_token")

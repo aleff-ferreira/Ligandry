@@ -1,0 +1,187 @@
+{
+ "id": "HF13",
+ "prefix": {},
+ "probes": {
+  "cudart": {
+   "devices": [
+    {
+     "compute_cap": "12.0",
+     "free_mb": 6999,
+     "index": 0,
+     "total_mb": 8150
+    }
+   ],
+   "driver_cuda": "13.1",
+   "runtime_cuda": "12.9"
+  },
+  "localhost_proxied": false,
+  "network": {
+   "archives.boost.io": {
+    "ms": 400,
+    "ok": true
+   },
+   "conda.anaconda.org": {
+    "ms": 210,
+    "ok": true
+   },
+   "files.pythonhosted.org": {
+    "ms": 95,
+    "ok": true
+   },
+   "github.com": {
+    "ms": 120,
+    "ok": true
+   },
+   "huggingface.co": {
+    "ms": 300,
+    "ok": true
+   },
+   "pypi.org": {
+    "ms": 90,
+    "ok": true
+   },
+   "release-assets.githubusercontent.com": {
+    "ms": 140,
+    "ok": true
+   },
+   "zenodo.org": {
+    "ms": 900,
+    "ok": true
+   }
+  },
+  "network_default": {
+   "ms": 150,
+   "ok": true
+  },
+  "rate_limit": {
+   "limit": 60,
+   "remaining": 55,
+   "reset": 1800000000,
+   "reset_in_s": 1800
+  },
+  "speed_bytes_per_s": 8400000.0,
+  "sudo": "password",
+  "writable": true
+ },
+ "states": [
+  "S22",
+  "S23",
+  "S28",
+  "S29",
+  "S30",
+  "S31",
+  "S32",
+  "S33",
+  "S34",
+  "S38",
+  "S42",
+  "S47"
+ ],
+ "system": {
+  "arch": "x86_64",
+  "cgroup_cpu_limit": null,
+  "cgroup_memory_limit_mb": null,
+  "container": false,
+  "cpu_affinity": 24,
+  "cpu_count": 24,
+  "distro": "ubuntu",
+  "distro_like": "debian",
+  "distro_version": "24.04",
+  "glibc": "2.39",
+  "gpus": [
+   {
+    "compute_cap": "12.0",
+    "driver": "592.02",
+    "index": 0,
+    "memory_free_mb": 7320,
+    "memory_mb": 8151,
+    "name": "NVIDIA GeForce RTX 5070 Laptop GPU"
+   }
+  ],
+  "jetson": false,
+  "kernel": "6.6.114.1-microsoft-standard-WSL2",
+  "leaky_env": [],
+  "libs": {
+   "libOpenCL.so.1": null,
+   "libX11.so.6": "/lib/x86_64-linux-gnu/libX11.so.6",
+   "libXext.so.6": "/lib/x86_64-linux-gnu/libXext.so.6",
+   "libXrender.so.1": "/lib/x86_64-linux-gnu/libXrender.so.1",
+   "libcuda.so.1": "/usr/lib/wsl/lib/libcuda.so.1",
+   "libgomp.so.1": "/lib/x86_64-linux-gnu/libgomp.so.1"
+  },
+  "mounts": {
+   "prefix": {
+    "exists": true,
+    "free_mb": 442000,
+    "fstype": "ext4",
+    "network_or_windows": false,
+    "noexec": false,
+    "options": "rw,relatime",
+    "path": "~/.ligandry",
+    "target": "/",
+    "total_mb": 1000000
+   },
+   "tmp": {
+    "exists": true,
+    "free_mb": 442000,
+    "fstype": "ext4",
+    "network_or_windows": false,
+    "noexec": false,
+    "options": "rw,relatime",
+    "path": "/tmp",
+    "target": "/",
+    "total_mb": 1000000
+   }
+  },
+  "nvidia_smi": {
+   "cuda_version": "13.1",
+   "driver": "592.02",
+   "ok": true,
+   "present": true,
+   "returncode": 0,
+   "stderr": ""
+  },
+  "opencl": {
+   "icds": [],
+   "loader": null,
+   "platforms": []
+  },
+  "os": "linux",
+  "proxy": {},
+  "python": "3.12.3",
+  "ram_available_mb": 18048,
+  "ram_mb": 21006,
+  "root_user": false,
+  "sources": {},
+  "tools": {
+   "apptainer": null,
+   "clinfo": null,
+   "conda": "/home/aleff/anaconda3/condabin/conda",
+   "curl": "/usr/bin/curl",
+   "docker": null,
+   "g++": "/usr/bin/g++",
+   "gcc": "/usr/bin/gcc",
+   "git": "/usr/bin/git",
+   "make": "/usr/bin/make",
+   "mamba": null,
+   "micromamba": null,
+   "node": null,
+   "npm": null,
+   "nvcc": null,
+   "nvidia-smi": "/usr/lib/wsl/lib/nvidia-smi",
+   "podman": null,
+   "python3": "/usr/bin/python3",
+   "rsync": "/usr/bin/rsync",
+   "sbatch": null,
+   "singularity": null,
+   "ssh": "/usr/bin/ssh",
+   "sudo": "/usr/bin/sudo",
+   "uv": null,
+   "wget": "/usr/bin/wget"
+  },
+  "wsl": true,
+  "wsl_kind": "2"
+ },
+ "time_scale": 0.002,
+ "title": "Fault-injection host (HF02 plus LIGANDRY_FAULT=...)"
+}

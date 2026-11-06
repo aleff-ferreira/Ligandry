@@ -1,0 +1,35 @@
+{
+ "version": 1,
+ "files": [
+  {
+   "name": "cofactor_fixture.pdb",
+   "sha256": "c13a9a9a3bf3e81c079e1f37d8bd80dbf5cf38133712bde186ac1146c89017fe",
+   "bytes": 17112
+  },
+  {
+   "name": "example/drugs.smi",
+   "sha256": "a23d7ba19426709e23bd27711d1f0e5c04fca006de8df89066eede00a62c5c50",
+   "bytes": 765
+  },
+  {
+   "name": "rehearsal/peptides.fasta",
+   "sha256": "92edd686b4a17db0098fa70d0bb12734ca9dacfc8d45f8f421c673c2e4b551a9",
+   "bytes": 288
+  },
+  {
+   "name": "rehearsal/rehearsal.smi",
+   "sha256": "2d46b3fbd41401c68a5adaf1cfc39a169a4e099ac10b31484ec19341b40b1506",
+   "bytes": 250
+  },
+  {
+   "name": "rehearsal/rigid_benznidazole.pdbqt",
+   "sha256": "80baadc5ceb1fcf093c764cb84b20601815d58070f4fd61c7a33fc80aa889415",
+   "bytes": 1723
+  },
+  {
+   "name": "tr.pdb",
+   "sha256": "24a01a4ccd8a841baca67e41b97e564ebe09faaa25671d2de8e85aca1ddbcd13",
+   "bytes": 1214323
+  }
+ ]
+}

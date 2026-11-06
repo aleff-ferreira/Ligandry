@@ -7,25 +7,26 @@ import time
 import pytest
 from pydantic import ValidationError
 
+from documented import read_stream
 from ligandry.api import jobs
 from ligandry.api.app import app
 from ligandry.api.errors import LigandryError
 from ligandry.api.events import EventBuffer
-from ligandry.api.session import test_client
+from ligandry.api.session import make_client
 
 
 @pytest.fixture
 def client(monkeypatch, tmp_path):
     monkeypatch.setenv("LIGANDRY_HOME", str(tmp_path))
-    return test_client(app)
+    return make_client(app)
 
 
 def events_of(client, job_id, **headers):
-    with client.stream("GET", f"/api/jobs/{job_id}/events", headers=headers) as r:
-        lines = list(r.iter_lines())
+    lines = read_stream(client, f"/api/jobs/{job_id}/events", **headers).lines          # a stream that never ends fails after 30 s, never stalls
     data = [json.loads(line[6:]) for line in lines if line.startswith("data: ")]
-    ids = [int(line[4:]) for line in lines if line.startswith("id: ")]
-    return data, ids
+    ids = [line[4:] for line in lines if line.startswith("id: ")]
+    assert all(i.startswith(f"{jobs.EPOCH}.") for i in ids), ids    # v2 framing: `id: <epoch>.<seq>` (contract 1.6)
+    return data, [int(i.split(".", 1)[1]) for i in ids]
 
 
 def wait(job, timeout=5):
@@ -43,35 +44,42 @@ def test_a_job_reports_progress_a_result_and_a_closed_stream(client):
     job = jobs.start("ingest", counting, title="Reading molecules")
     wait(job)
     out = client.get(f"/api/jobs/{job.id}").json()
-    assert out["status"] == "done" and out["result_ref"] == "/api/libraries/abc" and out["error"] is None
-    assert out["progress"] == {"phase": "counting", "done": 2, "total": 3}
-    assert out["last_event_seq"] == 4 and out["epoch"] == jobs.EPOCH and out["cancel_requested"] is False
+    assert out["status"] == "finished" and out["result_url"] == "/api/libraries/abc" and out["error"] is None
+    assert out["result_ref"] == {"kind": "library", "id": "abc"}                   # contract 1.5: a Subject
+    assert out["progress"]["phase"] == "counting" and out["progress"]["done"] == 2 and out["progress"]["total"] == 3
+    assert out["progress"]["indeterminate"] is False and out["progress"]["elapsed_s"] >= 0
+    assert out["last_event_seq"] == 5 and out["epoch"] == jobs.EPOCH and out["cancel_requested"] is False
     assert out["created_at"] <= out["started_at"] <= out["finished_at"]
     data, ids = events_of(client, job.id)
-    assert [e["type"] for e in data] == ["job.progress"] * 3 + ["library.ingest.progress", "job.finished", "end"]
-    assert ids == [0, 1, 2, 3, 4]                                  # the synthetic `end` carries no id
+    assert [e["type"] for e in data] == ["job.started"] + ["job.progress"] * 3 + ["library.ingest.progress", "job.finished", "end"]
+    assert ids == [0, 1, 2, 3, 4, 5]                               # the synthetic `end` carries no id
     for e in data:
-        assert e["scope"] == "job" and e["v"] == 1 and e["epoch"] == jobs.EPOCH and e["job_id"] == job.id
-        assert isinstance(e["ts"], float)
-    assert data[4]["result_ref"] == "/api/libraries/abc" and data[4]["status"] == "done" and data[5]["seq"] == 5
+        assert e["scope"] == "job" and e["v"] == 2 and e["epoch"] == jobs.EPOCH and e["job_id"] == job.id and e["kind"] == "ingest"
+        assert isinstance(e["ts"], str) and e["ts"].endswith("Z")   # ISO-8601 (contract 1.6)
+    assert data[5]["result_ref"] == {"kind": "library", "id": "abc"} and data[5]["result_url"] == "/api/libraries/abc"
+    assert data[5]["status"] == "finished" and data[6]["seq"] == 6
 
 
 def test_resume_with_last_event_id_and_a_late_reader(client):
     job = jobs.start("ingest", counting)
     wait(job)
-    data, ids = events_of(client, job.id, **{"Last-Event-ID": "2"})
-    assert ids == [3, 4] and [e["type"] for e in data] == ["library.ingest.progress", "job.finished", "end"]
-    data, ids = events_of(client, job.id, **{"Last-Event-ID": "4"})
+    data, ids = events_of(client, job.id, **{"Last-Event-ID": f"{jobs.EPOCH}.3"})
+    assert ids == [4, 5] and [e["type"] for e in data] == ["library.ingest.progress", "job.finished", "end"]
+    data, ids = events_of(client, job.id, **{"Last-Event-ID": "3"})                   # a bare seq (v1 form) still works
+    assert ids == [4, 5]
+    data, ids = events_of(client, job.id, **{"Last-Event-ID": f"{jobs.EPOCH}.5"})
     assert ids == [] and [e["type"] for e in data] == ["end"]      # it had everything: only the close
 
 
 def test_a_dropped_tail_sends_reset_first(client):
     job = jobs.Job(id="t" * 12, kind="k", title="t", events=EventBuffer(maxlen=2, epoch=jobs.EPOCH, scope="job"))
     jobs._jobs[job.id] = job
-    jobs._run(job, counting)                                       # synchronously: 5 events, 2 retained
-    data, ids = events_of(client, job.id, **{"Last-Event-ID": "0"})
-    assert [e["type"] for e in data] == ["reset", "library.ingest.progress", "job.finished", "end"] and ids == [3, 4]
-    assert data[0]["as_of"] and data[0]["seq"] == 3
+    jobs._run(job, counting)                                       # synchronously: 6 events, 2 retained
+    data, ids = events_of(client, job.id, **{"Last-Event-ID": f"{jobs.EPOCH}.0"})
+    assert [e["type"] for e in data] == ["reset", "library.ingest.progress", "job.finished", "end"] and ids == [4, 5]
+    assert data[0]["as_of"] == 4 and data[0]["seq"] == 4
+    data, _ = events_of(client, job.id, **{"Last-Event-ID": f"{jobs.EPOCH - 1}.5"})
+    assert data[0]["type"] == "reset"                                # another epoch: the client's view is stale (contract 1.6)
 
 
 def test_cancel_is_cooperative(client):
@@ -82,11 +90,12 @@ def test_cancel_is_cooperative(client):
 
     job = jobs.start("slow", forever)
     r = client.post(f"/api/jobs/{job.id}/cancel")
-    assert r.status_code == 202 and r.json()["cancel_requested"] is True
+    assert r.status_code == 202 and r.json()["ok"] is True and r.json()["status"] == "cancelling"     # contract 4.15
+    assert r.json()["job"]["cancel_requested"] is True
     wait(job)
     assert client.get(f"/api/jobs/{job.id}").json()["status"] == "cancelled"
     r = client.post(f"/api/jobs/{job.id}/cancel")
-    assert r.status_code == 409 and r.json()["code"] == "E_JOB_FINISHED"
+    assert r.status_code == 409 and r.json()["code"] == "NOT_CANCELLABLE"
     data, _ = events_of(client, job.id)
     assert data[-2]["type"] == "job.finished" and data[-2]["status"] == "cancelled"
 
@@ -123,12 +132,22 @@ def test_keepalive_while_nothing_happens(client, monkeypatch):
     monkeypatch.setattr(jobs, "KEEPALIVE_S", 0.05)
     gate = threading.Event()
     job = jobs.start("wait", lambda ctx: gate.wait(5) and None)
-    with client.stream("GET", f"/api/jobs/{job.id}/events") as r:
-        lines = r.iter_lines()
-        assert next(lines) == ": keepalive"
-        gate.set()
-        rest = list(lines)
-    assert any(line.startswith("data: ") and '"job.finished"' in line for line in rest)
+    # Starlette's TestClient returns a streaming response only once the app has finished it, so the job must
+    # end on its own (a timer), not after the first line is read.
+    threading.Timer(0.4, gate.set).start()
+    lines = read_stream(client, f"/api/jobs/{job.id}/events").lines
+    frames = [line for line in lines if line.startswith("event: ") or line == ": keepalive"]
+    assert frames[0] == "event: job.started" and ": keepalive" in frames        # nothing happened after the start: a keepalive
+    assert frames.index(": keepalive") < frames.index("event: job.finished")
+    assert any(line.startswith("data: ") and '"job.finished"' in line for line in lines)
+
+
+def test_a_job_returning_a_non_reference_still_finishes_and_closes_its_stream(client):
+    job = jobs.start("odd", lambda ctx: False)                        # not a str: used to kill the worker and hang readers
+    wait(job)
+    assert job.closed.is_set() and job.status == "finished" and job.result_ref is None
+    lines = read_stream(client, f"/api/jobs/{job.id}/events").lines
+    assert any('"job.finished"' in line for line in lines)
 
 
 def test_known_event_types_are_validated_when_emitted():

@@ -2,15 +2,21 @@ import ligandry.system as system
 from ligandry.system import GPU, SystemInfo
 
 
+BANNER = "NVIDIA-SMI 592.02   Driver Version: 592.02   CUDA Version: 13.0"
+
+
 def smi(monkeypatch, *outputs):
-    """Replace nvidia-smi: each call returns the next output (None = the driver rejected the query)."""
+    """Replace nvidia-smi: each `--query-gpu` call returns the next output (None = the driver rejected the query, as
+    older ones do for `compute_cap`); the banner read after a successful query names the driver's CUDA version."""
     queue, calls = list(outputs), []
 
-    def fake_run(cmd, timeout=8):
+    def fake_run_full(cmd, timeout=8):
         calls.append(cmd)
-        return queue.pop(0)
+        out = queue.pop(0)
+        return (1, "", 'Field "compute_cap" is not a valid field to query.') if out is None else (0, out, "")
 
-    monkeypatch.setattr(system, "_run", fake_run)
+    monkeypatch.setattr(system, "_run_full", fake_run_full)
+    monkeypatch.setattr(system, "_run", lambda cmd, timeout=8: BANNER)
     monkeypatch.setattr(system.shutil, "which", lambda name: "/usr/bin/nvidia-smi")
     return calls
 
@@ -21,16 +27,18 @@ def host(*gpus):
 
 
 def test_reads_compute_capability(monkeypatch):
-    smi(monkeypatch, "NVIDIA GeForce RTX 5070 Laptop GPU, 8151, 592.02, 12.0")
-    (gpu,) = system._detect_gpus()
+    smi(monkeypatch, "0, NVIDIA GeForce RTX 5070 Laptop GPU, 8151, 7321, 592.02, 12.0")
+    (gpu,), facts = system._detect_nvidia()
     assert (gpu.name, gpu.memory_mb, gpu.driver, gpu.compute_cap, gpu.cc_major) == (
         "NVIDIA GeForce RTX 5070 Laptop GPU", 8151, "592.02", "12.0", 12)
+    assert (gpu.index, gpu.memory_free_mb) == (0, 7321)
+    assert facts["present"] and facts["ok"] and facts["driver"] == "592.02" and facts["cuda_version"] == "13.0"
 
 
 def test_older_driver_without_compute_cap_still_lists_the_gpu(monkeypatch):
-    calls = smi(monkeypatch, None, "Tesla T4, 15360, 535.104")
-    (gpu,) = system._detect_gpus()
-    assert gpu.compute_cap is None and gpu.cc_major is None and len(calls) == 2
+    calls = smi(monkeypatch, None, "0, Tesla T4, 15360, 15000, 535.104")
+    (gpu,), facts = system._detect_nvidia()
+    assert gpu.compute_cap is None and gpu.cc_major is None and len(calls) == 2 and facts["ok"]
     caps = host(gpu).capabilities
     assert "gpu:nvidia" in caps and not any(c.startswith("gpu:cc") for c in caps) and "gpu:blackwell" not in caps
 

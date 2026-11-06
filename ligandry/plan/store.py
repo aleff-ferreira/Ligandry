@@ -4,16 +4,26 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from ..paths import get_data
 from ..prep.meeko_worker import canonical_json
 
 _LOCK = threading.Lock()
 _DRAFT_ID = r"^[0-9a-f]{12}$"
+
+
+def data_dir() -> Path:
+    """Where drafts, plans, audits and policies live: the data folder (API_CONTRACT 1.9), the same one as the screens
+    (`ligandry.api.runstate.data_dir`), so `POST /api/runs {plan_id}` finds the plan this API stored and
+    `POST /api/samples/{id}/open` hands out a `draft_url` that answers. It was the install prefix while the run store
+    was; both moved together."""
+    return get_data()
 
 
 class Conflict(Exception):
@@ -116,29 +126,68 @@ class DraftStore:
         return out
 
 
+    def set_plan_link(self, draft_id: str, plan_id: str, plan_hash: str) -> None:
+        """Record the last Plan computed for a draft (`Draft.plan`, API_CONTRACT 7.1) without touching the ETag check."""
+        with _LOCK:
+            current, _ = self.get(draft_id)
+            current["plan"] = {"plan_id": plan_id, "plan_hash": plan_hash, "at": now()}
+            self._path(draft_id).write_text(json.dumps(current))
+
+    def mark_started(self, draft_id: str, run_id: str) -> None:
+        with _LOCK:
+            current, _ = self.get(draft_id)
+            current.update(status="started", run_id=run_id, updated=now(), version=current.get("version", 0) + 1)
+            self._path(draft_id).write_text(json.dumps(current))
+
+
 class PlanStore:
-    """Plans are immutable: `plan_id` is derived from the content hash, so saving the same plan twice is a no-op."""
+    """Plans are immutable in their inputs: `plan_id` is derived from the hash of the inputs, so recomputing the same
+    draft with the same tools overwrites the same folder (the audit fills in) and a changed input is a new plan.
+    Beside `plan.json` and `ledger.json` the folder keeps the draft the plan was computed from and the private facts
+    (server paths, ids) that never leave the server."""
 
     def __init__(self, data_dir: Path):
         self.root = Path(data_dir) / "plans"
 
-    def save(self, plan: Dict[str, Any], ledger: List[Dict[str, Any]]) -> None:
+    def _dir(self, plan_id: str) -> Path:
+        if not re.fullmatch(r"[0-9a-f]{12}", plan_id or ""):
+            raise NotFound(plan_id)
+        return self.root / plan_id
+
+    def save(self, plan: Dict[str, Any], ledger: List[Dict[str, Any]], draft: Optional[Dict[str, Any]] = None,
+             private: Optional[Dict[str, Any]] = None) -> None:
         d = self.root / plan["plan_id"]
         d.mkdir(parents=True, exist_ok=True)
-        (d / "plan.json").write_text(json.dumps(plan))
-        (d / "ledger.json").write_text(json.dumps(ledger))
+        with _LOCK:
+            (d / "plan.json").write_text(json.dumps(plan, default=str))
+            (d / "ledger.json").write_text(json.dumps(ledger, default=str))
+            if draft is not None:
+                (d / "draft.json").write_text(json.dumps(draft, default=str))
+            if private is not None:
+                (d / "private.json").write_text(json.dumps(private, default=str))
 
     def load(self, plan_id: str) -> Dict[str, Any]:
-        path = self.root / plan_id / "plan.json"
+        path = self._dir(plan_id) / "plan.json"
         if not path.is_file():
             raise NotFound(plan_id)
         return json.loads(path.read_text())
 
     def ledger(self, plan_id: str) -> List[Dict[str, Any]]:
-        path = self.root / plan_id / "ledger.json"
+        path = self._dir(plan_id) / "ledger.json"
         if not path.is_file():
             raise NotFound(plan_id)
         return json.loads(path.read_text())
 
+    def draft(self, plan_id: str) -> Optional[Dict[str, Any]]:
+        path = self._dir(plan_id) / "draft.json"
+        return json.loads(path.read_text()) if path.is_file() else None
+
+    def private(self, plan_id: str) -> Dict[str, Any]:
+        path = self._dir(plan_id) / "private.json"
+        return json.loads(path.read_text()) if path.is_file() else {}
+
     def exists(self, plan_id: str) -> bool:
-        return (self.root / plan_id / "plan.json").is_file()
+        try:
+            return (self._dir(plan_id) / "plan.json").is_file()
+        except NotFound:
+            return False

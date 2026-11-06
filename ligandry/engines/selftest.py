@@ -30,7 +30,7 @@ from ..prep.grid import GridSpec, ensure_grid, pdbqt_atom_types
 from ..prep.tools import PrepError, find_tool
 from ..runtime import cudart_probe
 from . import adg_log
-from .base import REGISTRY, BatchSpec, Box, Engine, JobSpec, Ligand
+from .base import REGISTRY, BatchSpec, Box, Engine, JobSpec, Ligand, limits_from_plan
 from .health import diagnose
 from .records import now, write_record
 
@@ -43,7 +43,8 @@ BOX_EDGE_A = 14.0
 ADG_PARAMS = {"nrun": 3, "nev": 50_000, "heuristics": False, "autostop": False, "seed": 7}
 GNINA_PARAMS = {"exhaustiveness": 1, "num_modes": 1, "cnn_scoring": "rescore", "seed": 7}
 VERIFIER_NAMES = {"autodock-gpu-dock": "autodock-gpu", "gnina-dock": "gnina"}     # manifest `selftest` -> engine
-_RE_GNINA_VERSION = re.compile(r"gnina (v?[\d.]+\S*)")
+_RE_GNINA_VERSION = re.compile(r"gnina (v?[\d.]+)")
+_RE_DEVICE_ID = re.compile(r"^(?:gpu-)?(\d+)(?:-[0-9a-f]+)?$")                     # 'gpu-0', 'gpu-0-ab12cd34' or '0'
 _TORCH_ENV = {"boltz2": "boltz2", "dynamicbind": "dynamicbind"}
 Log = Callable[[str], None]
 
@@ -153,19 +154,29 @@ def _workdir(data_dir: Path, engine_id: str) -> Path:
 
 
 def _limits(engine: Engine, prefix: Path, data_dir: Path, workdir: Path) -> Dict[str, Any]:
-    """The planner's probe (`plan.limits`), which stores the result where `describe()` reads it."""
+    """The planner's probe (`plan.limits`), which stores the result where `describe()` reads it; returned as the
+    contract's `Limits` (API_CONTRACT 2.5)."""
     from ..plan import limits as plan_limits
 
+    Path(workdir).mkdir(parents=True, exist_ok=True)       # the probe makes its temporary folder inside it
     found = plan_limits.engine_limits(prefix, data_dir, engine.id, probe=True, workdir=workdir)
     if found is None:
         raise plan_limits.ProbeFailed("the probe returned nothing and no headers or table apply")
-    doc = found.to_dict()
-    doc["evidence"] = {"probe": "measured_here", "headers": "engine_docs"}.get(found.source, "unverified")
-    return doc
+    return limits_from_plan(found.to_dict())
+
+
+def device_params(engine: Engine, device: Optional[str]) -> Dict[str, Any]:
+    """The engine's device parameter for a device id the interface stores (`gpu-<index>`), in the engine's own base."""
+    if not device or engine.device_param is None or engine.device_index_base is None:
+        return {}
+    m = _RE_DEVICE_ID.match(device.strip())
+    if not m:
+        raise ValueError(f"unknown device id {device!r}")
+    return {engine.device_param: engine.to_engine_index(int(m.group(1)))}
 
 
 def _autodock(engine: Engine, prefix: Path, data_dir: Path, exe: Path, doc: Dict[str, Any], probe_limits: bool,
-              timeout: float, log: Log) -> Dict[str, Any]:
+              timeout: float, log: Log, device: Dict[str, Any]) -> Dict[str, Any]:
     from ..plan import limits as plan_limits
 
     cat = load()
@@ -183,7 +194,7 @@ def _autodock(engine: Engine, prefix: Path, data_dir: Path, exe: Path, doc: Dict
     env = engine.environment(prefix)
     try:
         batch = BatchSpec(RECEPTOR, [Ligand(LIGAND, path=LIGAND_PDBQT)], workdir / "dock", box,
-                          {"maps_fld": str(maps.fld), **ADG_PARAMS})
+                          {"maps_fld": str(maps.fld), **ADG_PARAMS, **device})
         engine.prepare_batch(batch)
         t0 = time.monotonic()
         proc = _run(engine.build_batch_command(batch, exe), workdir / "dock", env, timeout)
@@ -191,8 +202,8 @@ def _autodock(engine: Engine, prefix: Path, data_dir: Path, exe: Path, doc: Dict
         output = (proc.stdout or "") + (proc.stderr or "")
         doc["log_tail"] = _tail(output)
         doc["engine_version"] = adg_log.version(output)
-        device = adg_log.device(output)
-        doc["device"] = {"name": device, "source": "the engine's own log"} if device else None
+        device_name = adg_log.device(output)
+        doc["device"] = {"name": device_name, "source": "the engine's own log"} if device_name else None
         dlg = workdir / "dock" / f"{LIGAND}.dlg"
         parsed = parse_dlg(dlg) if dlg.is_file() else None
         if proc.returncode != 0 or parsed is None:
@@ -220,21 +231,22 @@ def _autodock(engine: Engine, prefix: Path, data_dir: Path, exe: Path, doc: Dict
                                              raw=str(exc), engine=engine.name, reason=str(exc))
         lim = doc["limits"] or {}
         if lim.get("max_torsions"):
-            doc["sentence"] = cat.text("install.test.autodock-gpu.ok", s=f"{docking_seconds:.1f}", gpu=device or "GPU",
+            doc["sentence"] = cat.text("engines.selftest.adg.ok", s=f"{docking_seconds:.1f}", gpu=device_name or "GPU",
                                        torsions=lim["max_torsions"], atoms=lim["max_atoms"])
         else:
-            doc["sentence"] = cat.text("install.test.autodock-gpu.ok_no_limits", s=f"{docking_seconds:.1f}", gpu=device or "GPU")
+            doc["sentence"] = cat.text("engines.selftest.adg.ok_no_limits", s=f"{docking_seconds:.1f}", gpu=device_name or "GPU")
         return doc
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
 
-def _gnina(engine: Engine, prefix: Path, data_dir: Path, exe: Path, doc: Dict[str, Any], timeout: float) -> Dict[str, Any]:
+def _gnina(engine: Engine, prefix: Path, data_dir: Path, exe: Path, doc: Dict[str, Any], timeout: float,
+           device: Dict[str, Any]) -> Dict[str, Any]:
     cat = load()
     workdir = _workdir(data_dir, engine.id)
     env = engine.environment(prefix)
     try:
-        job = JobSpec(RECEPTOR, Ligand(LIGAND, path=LIGAND_SDF), workdir, fragment_box(), dict(GNINA_PARAMS))
+        job = JobSpec(RECEPTOR, Ligand(LIGAND, path=LIGAND_SDF), workdir, fragment_box(), {**GNINA_PARAMS, **device})
         cmd = engine.build_command(job, exe)
         t0 = time.monotonic()
         with _GpuSampler() as sampler:
@@ -252,10 +264,10 @@ def _gnina(engine: Engine, prefix: Path, data_dir: Path, exe: Path, doc: Dict[st
         doc["docking"] = {"ligand": LIGAND, "seconds": docking_seconds, "score": result.score, "unit": "kcal/mol",
                           "direction": "lower_better", "extras": dict(result.extras), "box_edge_A": BOX_EDGE_A,
                           "free_bonds": {"written": None, "engine_confirmed": None, "verdict": "not_verifiable",
-                                         "reason": cat.text("flex.basis.gnina_not_reported")}}
+                                         "reason": cat.text("engines.selftest.gn.free_bonds_not_reported")}}
         doc["scope"] = "docking"
         doc["ok"] = True
-        key = "install.test.gnina.ok" if doc["gpu_use"]["state"] == "observed" else "install.test.gnina.ok_gpu_unverified"
+        key = "engines.selftest.gn.ok" if doc["gpu_use"]["state"] == "observed" else "engines.selftest.gn.ok_gpu_unverified"
         doc["sentence"] = cat.text(key, s=f"{docking_seconds:.1f}")
         return doc
     finally:
@@ -287,21 +299,24 @@ def _torch_kernels(engine: Engine, prefix: Path, doc: Dict[str, Any], timeout: f
     wanted = {f"sm_{cc.replace('.', '')}" for cc in ccs}
     included = bool(wanted & set(info.get("arch_list", [])))
     doc["ok"] = included
-    doc["sentence"] = cat.text("install.test.torch.ok" if included else "install.test.torch.missing", cc=", ".join(ccs))
+    doc["sentence"] = cat.text("engines.selftest.torch.ok" if included else "engines.selftest.torch.missing", cc=", ".join(ccs))
     if not included:
         doc["error"] = notice("E_WRONG_ARCH", "failure", subject={"kind": "engine", "id": engine.id}, raw=json.dumps(info),
-                              engine=engine.name, detail=cat.text("install.test.torch.detail", cc=", ".join(ccs),
+                              engine=engine.name, detail=cat.text("engines.selftest.torch.detail", cc=", ".join(ccs),
                                                                  arches=", ".join(info.get("arch_list", [])) or "none"))
     return doc
 
 
 def run_selftest(engine_id: str, prefix: Path, probe_limits: bool = True, record: bool = True, timeout: float = 600.0,
-                 log: Optional[Log] = None, data_dir: Optional[Path] = None) -> Dict[str, Any]:
-    """Run the engine's real self-test and record it. Never raises for an engine failure: the document says why."""
+                 log: Optional[Log] = None, data_dir: Optional[Path] = None, device: Optional[str] = None) -> Dict[str, Any]:
+    """Run the engine's real self-test and record it. Never raises for an engine failure: the document says why.
+    `device` is the interface's device id (`gpu-<index>`); it is converted to the engine's own index base."""
     engine = REGISTRY[engine_id]
     prefix, data_dir = Path(prefix), Path(data_dir or get_data())
     say = log or (lambda _: None)
     doc = _doc(engine)
+    doc["requested_device"] = device
+    chosen = device_params(engine, device)
     status = engine.detect(prefix)
     if not status.installed or status.executable is None:
         reason = status.message or load().text("engines.selftest.not_installed", engine=engine.name)
@@ -316,9 +331,9 @@ def run_selftest(engine_id: str, prefix: Path, probe_limits: bool = True, record
         return _finish(doc, record, data_dir)
     say(f"self-test: {engine.name}")
     if engine.id == "autodock-gpu":
-        _autodock(engine, prefix, data_dir, status.executable, doc, probe_limits, timeout, say)
+        _autodock(engine, prefix, data_dir, status.executable, doc, probe_limits, timeout, say, chosen)
     elif engine.id == "gnina":
-        _gnina(engine, prefix, data_dir, status.executable, doc, timeout)
+        _gnina(engine, prefix, data_dir, status.executable, doc, timeout, chosen)
     elif engine.id in _TORCH_ENV:
         _torch_kernels(engine, prefix, doc, timeout)
     else:

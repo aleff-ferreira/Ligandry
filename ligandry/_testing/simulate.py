@@ -28,6 +28,8 @@ FIXTURE_DIR = Path(__file__).parent / "fixtures" / "hosts"
 FAULT_NAMES = ("disk_full", "net_down", "build_fail", "checksum", "glibc_old", "driver_old", "no_git", "slow_net", "host_down",
                "state_corrupt", "stale_lock", "step_killed", "gpu_changed", "port_busy")
 SLOW_BPS = 60_000                    # the 60 KB/s measured on this host during research [N install-map 1.5]
+KILLED_INSTALL_ID = "a11ed0000001"   # the interrupted install a fixture leaves behind (S32); an Id of API_CONTRACT 0.3
+STALE_INSTALL_ID = "a11ed0000002"    # the dead-pid lock (S33)
 _cache: Dict[str, dict] = {}
 _prepared: Dict[str, str] = {}       # prefix path -> fixture id, so a prefix is prepared once per process
 
@@ -134,16 +136,12 @@ class SimulatedProbes:
         out = {}
         for host in hosts:
             entry = dict(table.get(host, default))
-            if fault_active("net_down"):
-                entry = {"ok": False, "ms": 3000, "error": "dns", "detail": "simulated: network down"}
             entry.setdefault("ms", 150)
             entry.setdefault("error", "")
             out[host] = entry
         return out
 
     def speed(self) -> Optional[float]:
-        if fault_active("net_down"):
-            return None
         if fault_active("slow_net"):
             return float(SLOW_BPS)
         return self.p.get("speed_bytes_per_s")
@@ -167,6 +165,9 @@ class SimulatedProbes:
 
     def localhost_proxied(self) -> bool:
         return self.p.get("localhost_proxied", False)
+
+    def pending_restart(self) -> bool:
+        return bool(self.p.get("pending_restart", False))
 
 
 def simulated_probes(name_or_path: str, system: SystemInfo) -> SimulatedProbes:
@@ -205,7 +206,7 @@ def prepare_prefix(data: dict, prefix: Prefix) -> None:
         prefix.state_file.write_text('{"core": {"name": "Ligandry Core", "gro')          # the torn write of install-map 1.4
     if fault_active("stale_lock") or spec.get("stale_lock"):
         prefix.root.mkdir(parents=True, exist_ok=True)
-        prefix.lock_file.write_text(json.dumps({"pid": 2147483646, "install_id": "i-stale", "started_at": "2026-10-13T09:00:00Z", "face": "terminal"}))
+        prefix.lock_file.write_text(json.dumps({"pid": 2147483646, "install_id": STALE_INSTALL_ID, "started_at": "2026-10-13T09:00:00Z", "face": "terminal"}))
     if fault_active("step_killed") or spec.get("interrupted"):
         _write_interrupted_journal(prefix)
     _prepared[key] = data.get("id", key)
@@ -225,9 +226,9 @@ def _write_interrupted_journal(prefix: Prefix) -> None:
         {"type": "component.started", "component": "autogrid4", "index": 2, "count": 3},
         {"type": "step.started", "component": "autogrid4", "step": 0, "title": "Install AutoGrid4 from conda-forge", "signature": "sim"},
     ]
-    with open(prefix.journal_file("i-killed"), "w") as fh:
+    with open(prefix.journal_file(KILLED_INSTALL_ID), "w") as fh:
         for seq, ev in enumerate(events):
-            fh.write(json.dumps({"seq": seq, "epoch": 1, "ts": "2026-10-13T09:0%d:00Z" % (seq % 10), "install_id": "i-killed", **ev}) + "\n")
+            fh.write(json.dumps({"seq": seq, "epoch": 1, "ts": "2026-10-13T09:0%d:00Z" % (seq % 10), "install_id": KILLED_INSTALL_ID, **ev}) + "\n")
     state = prefix.read_state()
     state.setdefault("core", {"name": "Ligandry Core", "group": "core"})
     state.setdefault("rdkit-meeko", {"name": "RDKit + Meeko", "group": "prep", "health": {"state": "verified"}})
@@ -263,6 +264,7 @@ class SimulatedExecutor:
         if ctx.dry_run:
             return
         cdir = ctx.prefix.component_dir(ctx.comp.id)
+        cdir.mkdir(parents=True, exist_ok=True)
         est = step.get("est_seconds") or [2, 10]
         seconds = est[0] * self.time_scale
         if kind in _NETWORK_STEPS:
@@ -285,8 +287,8 @@ class SimulatedExecutor:
         host = (step.get("url") or f"https://github.com/{step.get('repo', '')}").split("/")[2]
         if fault_active("net_down"):
             raise InstallError(f"could not reach {host}: simulated outage", "E_NET_UNREACHABLE", data={"host": host})
-        if step["type"] == "download" and fault_fire("host_down"):
-            raise InstallError(f"{host} answered HTTP 504 three times", "E_NET_HOST", data={"host": host, "attempts": 3})
+        if fault_fire("host_down"):                       # one host down once (S22): the step is retried, visibly
+            raise InstallError(f"{host} answered HTTP 504", "E_NET_HOST", data={"host": host, "attempts": 1, "status": 504})
         rate = float(SLOW_BPS) if fault_active("slow_net") else 8.4e6
         ticks = 8
         disk_full_at = 4 if fault_active("disk_full") else None
@@ -298,7 +300,7 @@ class SimulatedExecutor:
             ctx.progress("downloading", bytes_done=done, bytes_total=total, rate_bps=rate, eta_s=(total - done) / rate, indeterminate=False)
 
         self._sleep_ticks(ctx, seconds, ticks, tick)
-        if step["type"] in ("download", "github_release") and fault_fire("checksum"):
+        if step["type"] in _NETWORK_STEPS and fault_fire("checksum"):
             if ctx.on_retry:
                 ctx.on_retry({"attempt": 2, "of": 2, "delay_s": 0, "code": "E_CHECKSUM_MISMATCH",
                               "error": f"{step.get('asset') or step.get('name') or 'the file'} did not match its checksum; downloading it again once"})

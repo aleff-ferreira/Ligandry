@@ -1,14 +1,15 @@
-"""Engines (UX_SPEC 11.2): the cards of `describe()`, the annotated schemas, decoded health, real self-tests, the
-limits probe, and the consensus recipes. Every response has a model; every failure is the one error object.
+"""Engines (UX_SPEC 4.4, 7.1, 11.2; API_CONTRACT 4.16 to 4.20): the `EngineDoc` of `describe()`, the annotated schemas,
+decoded health, real self-tests and the limits probe as jobs. Every response has a model; every failure is the one error
+object. The consensus recipes (`GET /api/consensus/presets`) are served by `ligandry/api/results.py`, which the contract
+names as their owner (8.13); they used to be served here too, and the first router included won.
 
 Routes:
-    GET  /api/engines                      every engine's card, in the card order of 4.4
-    GET  /api/engines/{id}                 one card
-    GET  /api/engines/{id}/schema          JSON schema with `x-ligandry` annotations (10.7)
-    GET  /api/engines/{id}/health          start-up probe with the decoded cause and the cudart probe
-    POST /api/engines/{id}/selftest        a real docking (a few seconds), recorded; AutoDock-GPU also probes limits
-    POST /api/engines/{id}/probe-limits    N and N+1 torsions and atoms against the installed build
-    GET  /api/consensus/presets            recipes with their formula, direction per term and URL-safe ids
+    GET  /api/engines                      every engine's document, in the card order of 4.4 (`?refresh=1` re-probes health)
+    GET  /api/engines/{id}                 one document
+    GET  /api/engines/{id}/schema          JSON schema with `x-ligandry` on every property and on the root (10.7)
+    GET  /api/engines/{id}/health          start-up probe with the decoded cause and the cudart probe; recorded
+    POST /api/engines/{id}/selftest        202 JobRef: a real docking of the test molecule (about a second), recorded
+    POST /api/engines/{id}/probe-limits    202 JobRef: N and N+1 torsions and atoms against the installed build
 
 No server path leaves this module: the engine's log lines and the limits notes have the home, prefix and data
 folders replaced before they are returned (11.1 rule 3).
@@ -20,330 +21,330 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..engines import REGISTRY
-from ..engines import presets as _presets
+from ..engines import describe as _describe
+from ..engines.base import limits_from_plan, unknown_limits
 from ..engines.describe import ORDER, STATES
 from ..engines.health import diagnose
 from ..engines.selftest import run_selftest
+from ..installer import Prefix
 from ..messages import load as _catalogue
+from ..messages import notice as _notice
 from ..paths import get_data, get_home
 from ..system import detect
-from . import capabilities
-from .errors import LigandryError, Subject
+from . import answers, capabilities, jobs
+from .errors import Fix, LigandryError, Subject
+from .jobs import JobRef
 
 router = APIRouter(prefix="/api", tags=["engines"])
 capabilities.enable("limits_probe")
 
 Evidence = Literal["measured_here", "your_history", "engine_docs", "estimate", "unverified"]
 Severity = Literal["info", "heads_up", "decision", "blocker", "failure", "invalid"]
+Direction = Literal["lower_better", "higher_better"]
+LimitSource = Literal["probe", "headers", "table", "engine_docs", "unknown"]
+HealthCode = Literal["E_LIB_MISSING", "E_GLIBC_TOO_OLD", "E_WRONG_ARCH", "E_DRIVER_TOO_OLD", "E_EXEC_FORMAT", "E_NOT_INSTALLED",
+                     "E_PROBE_TIMEOUT"]
 
 
-# ---- models -------------------------------------------------------------------------------------------------------
+# ---- shared models (API_CONTRACT 2) ------------------------------------------------------------------------------------
+class Range(BaseModel):
+    low: float
+    high: float
+
+
 class FixOut(BaseModel):
+    """`Fix` (API_CONTRACT 1.2); the catalogue's entries may carry the runtime details of their kind."""
     model_config = ConfigDict(extra="allow")
     id: str
     label: str
-    kind: Literal["apply", "navigate", "command", "link", "recheck"]
+    kind: Literal["apply", "navigate", "command", "link", "recheck", "install", "retry"]
 
 
 class NoticeOut(BaseModel):
-    """The one error / notice object (11.1 rule 2): `code` and `id` are the same stable id."""
-    model_config = ConfigDict(extra="allow")
+    """The one notice object (API_CONTRACT 2.3): `code` is the stable id, `id` the instance id (`code` alone, or
+    `code:subject` when the notice names its subject)."""
     id: str
     code: str
     severity: Severity
     title: str
     cause: Optional[str] = None
     effect: Optional[str] = None
-    fixes: List[FixOut] = Field(default_factory=list)
     raw: Optional[str] = None
-    subject: Optional[Dict[str, str]] = None
+    subject: Optional[Subject] = None
+    fixes: List[FixOut] = Field(default_factory=list)
     evidence: Optional[Evidence] = None
     persistent: bool = False
-
-
-class CardCopy(BaseModel):
-    what: str
-    protein: str
-    molecule: str
-    ids: Dict[str, str]
-    reads_file_note: Optional[str] = None
-
-
-class ReadsFile(BaseModel):
-    default: str
-    basis: Literal["engine", "estimated"]
-    reason: str
-    options: List[str]
-
-
-class Needs(BaseModel):
-    box: bool
-    box_or_reference: bool
-    smiles: bool
-    pdbqt: bool
-
-
-class ScoreOut(BaseModel):
-    model_config = ConfigDict(extra="allow")
-    id: str
-    label: str
-    unit: str
-    direction: Literal["lower_better", "higher_better"]
-    definition: str
-    primary: bool
+    group: Optional[str] = None
 
 
 class LimitsOut(BaseModel):
-    model_config = ConfigDict(extra="allow")
-    max_torsions: int
-    max_atoms: int
-    max_atom_types: int
-    source: Literal["probe", "headers", "table"]
-    engine_version: str
-    checked_at: str
-    verified: bool
-    evidence: Evidence
+    """`Limits` (API_CONTRACT 2.5): read from the installed engine, never typed into the interface."""
+    max_torsions: Optional[int] = None
+    max_atoms: Optional[int] = None
+    max_atom_types: Optional[int] = None
     max_grid_points: Optional[int] = None
-    atom_types_source: Optional[str] = None
-    notes: List[str] = Field(default_factory=list)
+    max_edge_A: Optional[Dict[str, float]] = None
+    source: LimitSource
+    engine_version: Optional[str] = None
+    checked_at: Optional[str] = None
+    evidence: Evidence
 
 
-class ConstraintOut(BaseModel):
-    model_config = ConfigDict(extra="allow")
-    id: str
+class QualityBandsOut(BaseModel):
+    caution_torsions: int
+    unreliable_torsions: int
     source: str
     evidence: Evidence
-    basis: str
 
 
-class QualityBand(BaseModel):
+# ---- the engine document (API_CONTRACT 4.16) ----------------------------------------------------------------------------
+class EngineHealthOut(BaseModel):
+    """`EngineHealth` (API_CONTRACT 4.18): the legacy four fields plus the decoded cause and the CUDA probe."""
+    ok: bool
+    message: str
+    missing_libs: List[str]
+    version: Optional[str] = None
+    code: Optional[HealthCode] = None
+    decoded: Optional[Dict[str, Optional[str]]] = None
+    cuda: Optional[Dict[str, Any]] = None
+    fixes: List[FixOut] = Field(default_factory=list)
+    raw: Optional[str] = None
+    checked_at: str
+    seconds: float
+
+
+class Decoded(BaseModel):
+    code: str
+    library: Optional[str] = None
+    need: Optional[str] = None
+    have: Optional[str] = None
+
+
+class SmokeTestOut(BaseModel):
+    """`SmokeTest` (API_CONTRACT 4.7): the last real self-test of this engine on this computer."""
     id: str
-    min_free_bonds: int
-    max_free_bonds: Optional[int] = None
-    warning: Optional[str] = None
+    title: str
+    status: Literal["ok", "failed", "not_run"]
+    seconds: Optional[float] = None
+    detail: str
+    limits: Optional[LimitsOut] = None
+    decoded: Optional[Decoded] = None
+    log_tail: List[str] = Field(default_factory=list)
+    at: Optional[str] = None
+    gpu: Optional[str] = None
 
 
-class QualityBands(BaseModel):
-    caution_above: int
-    unreliable_from: int
-    bands: List[QualityBand]
+class Blocked(BaseModel):
+    code: str
+    reason: str
+
+
+class Treatment(BaseModel):
+    treatment: str
+    sentence: str
+
+
+class ProteinTreatment(Treatment):
+    treatment: Literal["rigid", "rigid_unless_flexres", "predicted", "moves"]
+
+
+class MoleculeTreatment(Treatment):
+    treatment: Literal["free_bonds_from_file", "own_perception_or_file", "generated"]
+
+
+class CardCopy(BaseModel):
+    """The final copy of the engine card (UX_SPEC 4.4)."""
+    what: str
+    protein: str
+    molecule: str
+    score: str
+    reads: str
+
+
+class ScoreDef(BaseModel):
+    key: str
+    label: str
+    unit: str
+    direction: Direction
+    description: str
+    typical: Optional[Range] = None
+    uncertainty_note: Optional[str] = None
+
+
+class ScoreBlock(BaseModel):
+    primary: ScoreDef
+    extras: List[ScoreDef]
+
+
+class DeviceRef(BaseModel):
+    id: str
+    index_for_engine: Optional[int] = None
+
+
+class Timing(BaseModel):
+    per_ligand_s: Optional[Range] = None
     evidence: Evidence
-    basis: str
-
-
-class Seconds(BaseModel):
-    value: Optional[float] = None
-    evidence: Evidence
-    basis: str
+    basis: Optional[str] = None
+    measured_at: Optional[str] = None
 
 
 class BucketOut(BaseModel):
-    min_free_bonds: int
     max_free_bonds: Optional[int] = None
-    label: str
     values: Dict[str, Any]
-    warnings: List[str]
+    warn: Optional[str] = None
     evidence: Evidence
 
 
 class PresetOut(BaseModel):
-    id: str
-    name: str
+    """`PresetDoc` (API_CONTRACT 4.16): a named list of values the person can read and change."""
+    id: Literal["fast_triage", "balanced", "max_accuracy"]
+    title: str
     values: Dict[str, Any]
-    seconds_per_molecule: Seconds
-    buckets: List[BucketOut]
-    notes: List[str]
-    recommended: bool
-
-
-class SpeedRange(BaseModel):
-    low: float
-    high: float
-
-
-class MeasuredHere(BaseModel):
-    seconds: float
-    at: Optional[str] = None
-    basis: str
-
-
-class SpeedOut(BaseModel):
-    seconds_per_molecule: Optional[SpeedRange] = None
+    by_free_bonds: Optional[List[BucketOut]] = None
+    per_ligand_s: Optional[Range] = None
     evidence: Evidence
-    basis: str
-    measured_here: Optional[MeasuredHere] = None
+    basis: Optional[str] = None
+    accuracy_note: Optional[str] = None
 
 
-class DevicesOut(BaseModel):
-    param: Optional[str] = None
-    index_base: Optional[int] = None
-    note: str
+class PoseOut(BaseModel):
+    format: Literal["pdbqt", "sdf", "pdb", "none"]
+    collected: bool
+    frame: Literal["receptor", "prediction"]
+    note: Optional[str] = None
 
 
-class HonourOut(BaseModel):
-    status: Literal["honoured", "changed", "not_applicable"]
+class Citation(BaseModel):
     text: str
-    evidence: Evidence
-    basis: str
+    bibtex: str
+    url: str
 
 
-class Availability(BaseModel):
-    status: Literal["available", "blocked"]
-    notice: Optional[NoticeOut] = None
-
-
-class SelfTestSummary(BaseModel):
-    ok: bool
-    at: Optional[str] = None
-    seconds: Optional[float] = None
-    sentence: Optional[str] = None
-    age_days: Optional[float] = None
-    stale: bool
-    error: Optional[NoticeOut] = None
-
-
-class HealthSummary(BaseModel):
-    ok: bool
-    at: Optional[str] = None
-    message: Optional[str] = None
-    error: Optional[NoticeOut] = None
-    cuda: Optional[Dict[str, Any]] = None
-
-
-class VersionOut(BaseModel):
-    value: Optional[str] = None
-    source: Optional[str] = None
-
-
-class EngineCard(BaseModel):
-    """What the Engines step and the Engines page render about one engine (4.4, 7.1)."""
+class EngineDoc(BaseModel):
+    """`EngineDoc` (API_CONTRACT 4.16): what the Engines step and the Engines page render about one engine."""
     id: str
     name: str
-    short: str
-    monogram: str
     component: str
     capabilities: List[str]
     installed: bool
-    message: Optional[str] = None
-    state: Literal["ready", "check_stale", "needs_repair", "not_installed", "not_available", "unknown"]
-    state_reason: Optional[str] = None
-    verified: bool = Field(description="false for engines never run on a Ligandry host: the card shows `Not verified`")
-    chip: Optional[str] = None
-    version: VersionOut
+    message: str
+    version: Optional[str] = None
+    state: Literal["ready", "check_again", "needs_repair", "needs_rebuild", "not_installed", "not_available",
+                   "update_available", "installing"]
+    health: EngineHealthOut
+    selftest: Optional[SmokeTestOut] = None
+    selftest_stale: bool
+    verified: bool = Field(description="false for engines never run on a Ligandry computer: every claim carries 'Not verified'")
+    blocked: Optional[Blocked] = None
+    runtime_model: Literal["per_ligand", "batch"]
+    ligand_formats: List[str]
+    receptor_format: Optional[str] = None
+    reads_file: Literal["pdbqt", "sdf", "smiles", "pdb"]
+    reads_file_rule: str
+    needs_box: Literal["required", "box_or_reference", "optional_hint", "none"]
+    protein: ProteinTreatment
+    molecule: MoleculeTreatment
     card: CardCopy
-    reads_file: ReadsFile
-    needs: Needs
-    scores: List[ScoreOut]
-    limits: Optional[LimitsOut] = None
-    constraints: List[ConstraintOut]
-    quality_bands: Optional[QualityBands] = None
-    speed: SpeedOut
+    score: ScoreBlock
+    limits: LimitsOut
+    quality_bands: Optional[QualityBandsOut] = None
+    torsional_term_kcal_per_bond: Optional[float] = None
+    device_index_base: Optional[Literal[0, 1]] = None
+    device_kind: Literal["index", "count", "none"]
+    devices: List[DeviceRef]
+    timing: Timing
     presets: List[PresetOut]
-    devices: DevicesOut
-    honours: Dict[str, HonourOut]
+    pose: PoseOut
     notices: List[NoticeOut]
-    availability: Availability
-    selftest: Optional[SelfTestSummary] = None
-    health: Optional[HealthSummary] = None
+    citation: Citation
+    licence: str
+    schema_url: str
 
 
-class XLigandry(BaseModel):
-    model_config = ConfigDict(extra="allow")
+# ---- the schema (API_CONTRACT 4.17) ------------------------------------------------------------------------------------
+class CostHint(BaseModel):
+    kind: Literal["time", "disk", "vram", "accuracy"]
+    text: str
+    evidence: Evidence
+
+
+class XLigandryProperty(BaseModel):
+    """`XLigandryProperty` (4.17) plus `presets` (UX_SPEC 10.7) and the option labels of a choice control."""
     label: str
     help: str
     unit: Optional[str] = None
-    level: Literal["basic", "advanced", "managed"]
+    level: Literal["basic", "advanced", "managed", "expert"]
     group: str
-    recommended: Optional[Dict[str, float]] = None
+    recommended: Optional[Range] = None
     engine_default: Any = None
-    requires: List[Dict[str, Any]] = Field(default_factory=list)
-    visible_if: Optional[Dict[str, Any]] = None
-    presets: Dict[str, Any] = Field(default_factory=dict)
+    requires: List[str] = Field(default_factory=list)
+    visible_if: Optional[str] = None
     warnings: List[str] = Field(default_factory=list)
-    cost_hint: Optional[str] = None
-    ignored: bool = False
+    cost_hint: Optional[CostHint] = None
+    honoured: bool
+    index_base: Optional[Literal[0, 1]] = None
+    kind: Literal["file", "device", "seed", "number", "choice", "switch", "text", "residues"]
+    presets: Dict[str, Any] = Field(default_factory=dict)
     option_labels: Optional[Dict[str, str]] = None
+    decision: Optional[str] = None
 
 
 class PropertyOut(BaseModel):
     model_config = ConfigDict(extra="allow", populate_by_name=True)
     type: str
-    x_ligandry: XLigandry = Field(alias="x-ligandry")
+    x_ligandry: XLigandryProperty = Field(alias="x-ligandry")
+
+
+class GroupOut(BaseModel):
+    id: str
+    title: str
+    order: int
+
+
+class RuleOut(BaseModel):
+    id: str
+    severity: Severity
+    fields: List[str]
+    text: str
+    fix: Optional[FixOut] = None
+
+
+class XLigandryRoot(BaseModel):
+    presets: List[PresetOut]
+    groups: List[GroupOut]
+    rules: List[RuleOut]
+    managed: List[str]
 
 
 class SchemaOut(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
     type: str
     properties: Dict[str, PropertyOut]
     required: List[str] = Field(default_factory=list)
+    x_ligandry: XLigandryRoot = Field(alias="x-ligandry")
 
 
-class EngineHealthOut(BaseModel):
-    """The legacy four fields, plus the decoded error and the CUDA probe when they exist."""
-    ok: bool
-    message: str
-    missing_libs: List[str]
-    version: Optional[str] = None
-    error: Optional[NoticeOut] = None
-    cuda: Optional[Dict[str, Any]] = None
+# ---- self-test and probe (API_CONTRACT 4.19, 4.20) ----------------------------------------------------------------------
+class SelfTestIn(BaseModel):
+    probe_limits: Optional[bool] = Field(None, description="also probe the N and N+1 ceilings (AutoDock-GPU); default yes")
+    device: Optional[str] = Field(None, description="a device id from the host facts (`gpu-0`); the engine's own index base is applied")
 
 
-class SelfTestOut(BaseModel):
-    model_config = ConfigDict(extra="allow")
-    engine: str
-    ok: bool
-    started_at: str
-    finished_at: str
-    seconds: float
-    engine_version: Optional[str] = None
-    device: Optional[Dict[str, Any]] = None
-    sentence: Optional[str] = None
-    scope: Optional[Literal["docking", "kernels"]] = None
-    error: Optional[NoticeOut] = None
-    log_tail: List[str] = Field(default_factory=list)
-    docking: Optional[Dict[str, Any]] = None
-    gpu_use: Optional[Dict[str, Any]] = None
-    limits: Optional[LimitsOut] = None
-    limits_error: Optional[NoticeOut] = None
-
-
-class ProbeLimitsOut(BaseModel):
-    ok: bool
-    limits: Optional[LimitsOut] = None
-    error: Optional[NoticeOut] = None
-
-
-class TermOut(BaseModel):
-    source: str
-    label: str
-    unit: Optional[str] = None
-    weight: float
-    direction: Literal["lower_better", "higher_better"]
-
-
-class ConsensusPresetOut(BaseModel):
-    id: str
-    name: str
-    formula: str
-    method: str
-    terms: List[TermOut]
-    engines: List[str]
-    legacy: bool
-    legacy_id: Optional[str] = None
-    note: Optional[str] = None
+class ProbeLimitsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
 
 # ---- helpers ------------------------------------------------------------------------------------------------------
 def _engine(engine_id: str):
     engine = REGISTRY.get(engine_id)
     if engine is None:
-        cat = _catalogue()
-        raise LigandryError(404, "E_UNKNOWN_ENGINE", cat.text("errors.E_UNKNOWN_ENGINE.title", engine=engine_id),
-                            cause=cat.text("errors.E_UNKNOWN_ENGINE.cause", engines=", ".join(REGISTRY)),
-                            effect=cat.text("errors.E_UNKNOWN_ENGINE.effect"), subject=Subject(kind="engine", id=engine_id))
+        raise LigandryError(404, "E_NOT_FOUND", "That engine does not exist.",            # the API's own 404 code (1.2)
+                            cause=f"No engine has the id '{engine_id}'. The engines are {', '.join(REGISTRY)}.",
+                            effect="Nothing was changed.", subject=Subject(kind="engine", id=engine_id))
     return engine
 
 
@@ -362,79 +363,130 @@ def redact(value: Any, folders: Optional[List[Path]] = None) -> Any:
     return value
 
 
+def _fixes(items: List[Dict[str, Any]]) -> List[Fix]:
+    return [Fix(**{k: v for k, v in f.items() if k in Fix.model_fields}) for f in items]
+
+
+def _require_installed(engine) -> None:
+    status = engine.detect(get_home())
+    if status.installed:
+        return
+    n = _notice("NOT_INSTALLED", "blocker", subject={"kind": "engine", "id": engine.id}, engine=engine.name,
+                reason=status.message or "component not installed", fixes={"install_engine": {"component": engine.component}})
+    raise LigandryError(409, "NOT_INSTALLED", n["title"], cause=n["cause"], effect=n["effect"], fixes=_fixes(n["fixes"]),
+                        subject=Subject(kind="engine", id=engine.id))
+
+
+def _require_unlocked() -> None:
+    """409 E_LOCKED while an install is writing the prefix (a stale lock with a dead pid does not count)."""
+    lock = Prefix(get_home()).read_lock()
+    if lock is None or lock.stale:
+        return
+    n = _notice("E_LOCKED", "blocker", subject={"kind": "install", "id": lock.install_id}, time=lock.started_at,
+                origin=lock.face)
+    raise LigandryError(409, "E_LOCKED", n["title"], cause=n["cause"], effect=n["effect"], fixes=_fixes(n["fixes"]),
+                        subject=Subject(kind="install", id=lock.install_id))
+
+
 # ---- routes -------------------------------------------------------------------------------------------------------
-@router.get("/engines", response_model=List[EngineCard])
-def engines() -> List[Dict[str, Any]]:
-    """Every engine's card, AutoDock-GPU first (the fixed card order of 4.4)."""
+@router.get("/engines", response_model=List[EngineDoc])
+def engines(refresh: bool = Query(False, description="1: probe each installed engine's start-up again")) -> List[Dict[str, Any]]:
+    """Every engine's document, AutoDock-GPU first (the fixed card order of 4.4)."""
     prefix, data, system = get_home(), get_data(), detect()
     order = [e for e in ORDER if e in REGISTRY] + [e for e in REGISTRY if e not in ORDER]
-    return [redact(REGISTRY[e].describe(prefix, system, data)) for e in order]
+    return [redact(REGISTRY[e].describe(prefix, system, data, refresh=refresh)) for e in order]
 
 
-@router.get("/engines/{engine_id}", response_model=EngineCard)
-def engine_card(engine_id: str) -> Dict[str, Any]:
-    return redact(_engine(engine_id).describe(get_home(), detect(), get_data()))
+@router.get("/engines/{engine_id}", response_model=EngineDoc, responses=answers.errors(404))
+def engine_doc(engine_id: str, refresh: bool = Query(False)) -> Dict[str, Any]:
+    return redact(_engine(engine_id).describe(get_home(), detect(), get_data(), refresh=refresh))
 
 
-@router.get("/engines/{engine_id}/schema", response_model=SchemaOut)
+@router.get("/engines/{engine_id}/schema", response_model=SchemaOut, response_model_by_alias=True, responses=answers.errors(404))
 def engine_schema(engine_id: str) -> Dict[str, Any]:
-    """The parameter schema with a complete `x-ligandry` block per property; the form is generated from it."""
+    """The parameter schema with a complete `x-ligandry` block per property and on the root; the form is generated from it."""
     return _engine(engine_id).schema()
 
 
-@router.get("/engines/{engine_id}/health", response_model=EngineHealthOut, response_model_exclude_unset=True)
-def engine_health(engine_id: str) -> EngineHealthOut:
-    """Starts the installed binary and decodes what it printed; CUDA engines also get the driver asked (a few seconds)."""
+@router.get("/engines/{engine_id}/health", response_model=EngineHealthOut, responses=answers.errors(404))
+def engine_health(engine_id: str) -> Dict[str, Any]:
+    """Starts the installed binary and decodes what it printed; CUDA engines also get the driver asked (a few seconds).
+    The result is recorded with the engine, so the card can say `Needs repair` without probing again."""
     health = diagnose(_engine(engine_id), get_home(), record=True, data_dir=get_data())
-    fields: Dict[str, Any] = {"ok": health.ok, "message": health.message, "missing_libs": health.missing_libs,
-                              "version": health.version}
-    if health.error is not None:
-        fields["error"] = redact(health.error)
-    if health.cuda is not None:
-        fields["cuda"] = redact(health.cuda)
-    return EngineHealthOut(**fields)
+    return redact(health.public())
 
 
-@router.post("/engines/{engine_id}/selftest", response_model=SelfTestOut)
-def engine_selftest(engine_id: str, probe_limits: bool = True) -> Dict[str, Any]:
-    """A real docking of a test molecule on this computer, recorded with the engine (a few seconds; 200 even when it
-    fails: the document carries the error object and the engine's last lines)."""
-    _engine(engine_id)
-    return redact(run_selftest(engine_id, get_home(), probe_limits=probe_limits, data_dir=get_data()))
+def _selftest_job(engine, probe_limits: Optional[bool], device: Optional[str], prefix: Path, data: Path):
+    cat = _catalogue()
+    want_limits = engine.id == "autodock-gpu" if probe_limits is None else bool(probe_limits)
+
+    def run(ctx: jobs.JobContext):
+        ctx.progress("selftest", label=cat.text("engines.selftest.title", engine=engine.name))
+        doc = run_selftest(engine.id, prefix, probe_limits=want_limits, device=device, data_dir=data, log=lambda line: ctx.log(line))
+        smoke = _describe.smoke_test(engine, doc)
+        ctx.emit("selftest.result", engine=engine.id, smoke_test=redact(smoke), limits=redact(smoke.get("limits")) if smoke else None)
+        return Subject(kind="engine", id=engine.id)
+
+    return run
 
 
-@router.post("/engines/{engine_id}/probe-limits", response_model=ProbeLimitsOut)
-def engine_probe_limits(engine_id: str) -> Dict[str, Any]:
-    """Probe the installed build's torsion and atom ceilings (N and N+1) and store them with the engine."""
-    from ..plan import limits as plan_limits
-    from ..messages import notice
-
+@router.post("/engines/{engine_id}/selftest", response_model=JobRef, status_code=202,
+             responses=answers.errors(404, 409, s409="`NOT_INSTALLED` (the engine is not installed; `fixes` installs it) or `E_LOCKED` (an installation is writing the prefix)"))
+def engine_selftest(engine_id: str, body: Optional[SelfTestIn] = None) -> JobRef:
+    """A real docking of the bundled test molecule against the receptor fragment with the installed binary (about a
+    second), recorded with the engine; AutoDock-GPU also probes its limits. 202 with the job; the result is the
+    engine document's `selftest` (and `limits`)."""
     engine = _engine(engine_id)
-    cat = _catalogue()
-    if engine_id != "autodock-gpu":
-        err = notice("E_LIMITS_PROBE_FAILED", "failure", subject={"kind": "engine", "id": engine_id}, engine=engine.name,
-                     reason=cat.text("engines.limits.no_probe", engine=engine.name))
-        return {"ok": False, "limits": None, "error": err}
-    data = get_data()
-    (data / "tmp").mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="probe-limits-", dir=str(data / "tmp")) as tmp:
-        found = plan_limits.engine_limits(get_home(), data, engine_id, probe=True, workdir=Path(tmp))
-    if found is None or found.source != "probe":
-        reason = cat.text("engines.limits.not_installed", engine=engine.name) if found is None else "; ".join(
-            n for n in found.notes if n.startswith("probe failed")) or cat.text("engines.limits.probe_no_verdict")
-        err = notice("E_LIMITS_PROBE_FAILED", "failure", subject={"kind": "engine", "id": engine_id}, engine=engine.name,
-                     reason=reason)
-        doc = None if found is None else {**found.to_dict(), "evidence": "engine_docs" if found.source == "headers" else "unverified"}
-        return {"ok": False, "limits": redact(doc), "error": err}
-    return {"ok": True, "limits": redact({**found.to_dict(), "evidence": "measured_here"}), "error": None}
+    _require_installed(engine)
+    _require_unlocked()
+    body = body or SelfTestIn()
+    job = jobs.start("engine.selftest", _selftest_job(engine, body.probe_limits, body.device, get_home(), get_data()),
+                     title=_catalogue().text("engines.selftest.title", engine=engine.name), cancellable=False)
+    return jobs.ref_of(job)
 
 
-@router.get("/consensus/presets", response_model=List[ConsensusPresetOut])
-def consensus_presets() -> List[Dict[str, Any]]:
-    """Named recipes with their formula and the direction of every term; the legacy DBSA recipe is marked `legacy`."""
+def _probe_job(engine, prefix: Path, data: Path):
     cat = _catalogue()
-    out = []
-    for recipe in _presets.describe_recipes():
-        note = recipe.pop("note")
-        out.append({**recipe, "note": cat.text(note) if note else None})
-    return out
+
+    def run(ctx: jobs.JobContext):
+        ctx.progress("probe", label=cat.text("engines.selftest.probe_title", engine=engine.name))
+        smoke = _describe.smoke_test(engine, _describe.read_record(engine.id, "selftest", data)) or _describe.not_run_smoke_test(engine)
+        if engine.id != "autodock-gpu":
+            limits = engine.limits(prefix, data)
+            n = _notice("X-NO-LIMITS-PROBE", "info", subject={"kind": "engine", "id": engine.id}, engine=engine.name)
+            ctx.emit("notice", notice=redact(n), id=n["id"], code=n["code"], severity=n["severity"], title=n["title"])
+            ctx.emit("selftest.result", engine=engine.id, smoke_test=redact(smoke), limits=redact(limits))
+            return Subject(kind="engine", id=engine.id)
+        from ..plan import limits as plan_limits
+
+        (data / "tmp").mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="probe-limits-", dir=str(data / "tmp")) as tmp:
+            found = plan_limits.engine_limits(prefix, data, engine.id, probe=True, workdir=Path(tmp))
+        limits = limits_from_plan(found.to_dict()) if found is not None else unknown_limits()
+        if found is None or found.source != "probe":
+            reason = cat.text("engines.limits.not_installed", engine=engine.name) if found is None else "; ".join(
+                n for n in found.notes if n.startswith("probe failed")) or cat.text("engines.limits.probe_no_verdict")
+            err = _notice("E_LIMITS_PROBE_FAILED", "failure", subject={"kind": "engine", "id": engine.id}, engine=engine.name,
+                          reason=redact(reason))
+            ctx.emit("notice", notice=redact(err), id=err["id"], code=err["code"], severity=err["severity"], title=err["title"])
+        ctx.emit("selftest.result", engine=engine.id, smoke_test=redact(smoke), limits=redact(limits))
+        return Subject(kind="engine", id=engine.id)
+
+    return run
+
+
+@router.post("/engines/{engine_id}/probe-limits", response_model=JobRef, status_code=202,
+             responses=answers.errors(404, 409, s409="`NOT_INSTALLED` (the engine is not installed; `fixes` installs it) or `E_LOCKED` (an installation is writing the prefix)"))
+def engine_probe_limits(engine_id: str, body: Optional[ProbeLimitsIn] = None) -> JobRef:
+    """Probe the installed build's torsion and atom ceilings (N and N+1) and store them with the engine. 202 with the
+    job; the result is the engine document's `limits` (`source: 'probe'`). An engine without a probe finishes with
+    `source: 'unknown'` and a notice, never a guessed number."""
+    engine = _engine(engine_id)
+    _require_installed(engine)
+    _require_unlocked()
+    job = jobs.start("engine.probe_limits", _probe_job(engine, get_home(), get_data()),
+                     title=_catalogue().text("engines.selftest.probe_title", engine=engine.name), cancellable=False)
+    return jobs.ref_of(job)
+
+
+__all__ = ["router", "EngineDoc", "EngineHealthOut", "SchemaOut", "SmokeTestOut", "LimitsOut", "NoticeOut", "STATES"]

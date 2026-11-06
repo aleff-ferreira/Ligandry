@@ -1,0 +1,16 @@
+{
+  "_about": "Golden free-bond counts of docs/design/notes/flexibility.md Table A (4.1, 4.4, 4.6), keyed to Meeko 0.8.0 and RDKit 2026.09.1 (UX_SPEC 5.12). `free` is the number of BRANCH lines written and parsed back; `rdkit_strict` the heavy-atom-graph baseline; `torsdof` Meeko's own line. A Meeko or RDKit upgrade that moves a count fails tests/test_flex_audit.py loudly and is reviewed.",
+  "versions": {"meeko": "0.8.0", "rdkit": "2026.09.1"},
+  "molecules": {
+    "benznidazole": {"smiles": "Cc1ccc(CNC(=O)Cn2cnc([N+](=O)[O-])n2)cc1", "free": 5, "rdkit_strict": 5, "torsdof": 5, "flags": [], "penalty_kcal": 1.49},
+    "muscone": {"smiles": "CC1CCCCCCCCCCCCC(=O)C1", "free": 14, "rdkit_strict": 0, "torsdof": 0, "flags": ["TORSDOF_MISMATCH"], "cut": 1, "pseudo_atoms": 2, "penalty_kcal": 4.18},
+    "erythromycin_A": {"smiles": "CC[C@@H]1[C@@]([C@@H]([C@H](C(=O)[C@@H](C[C@@]([C@@H]([C@H]([C@@H]([C@H](C(=O)O1)C)O[C@H]2C[C@@]([C@H]([C@@H](O2)C)O)(C)OC)C)O[C@H]3[C@@H]([C@H](C[C@H](O3)C)N(C)C)O)(C)O)C)C)O)(C)O", "free": 25, "rdkit_strict": 7, "torsdof": 12, "flags": ["TORSDOF_MISMATCH"], "cut": 1, "penalty_kcal": 7.46},
+    "pep9_KLVFFAEDV": {"sequence": "KLVFFAEDV", "free": 39, "rdkit_strict": 34, "torsdof": 39, "flags": [], "polar_h": 5, "penalty_kcal": 11.63, "polar_h_frozen_free": 34},
+    "estradiol": {"smiles": "C[C@]12CC[C@H]3[C@H]([C@@H]1CC[C@@H]2O)CCc1cc(O)ccc13", "free": 2, "rdkit_strict": 0, "torsdof": 2, "flags": [], "polar_h": 2},
+    "adamantane": {"smiles": "C1C2CC3CC1CC(C2)C3", "free": 0, "rdkit_strict": 0, "torsdof": 0, "flags": [], "candidates": 0},
+    "tetrasalicylide": {"smiles": "O=C1Oc2ccccc2C(=O)Oc2ccccc2C(=O)Oc2ccccc2C(=O)Oc2ccccc21", "free": 0, "rdkit_strict": 0, "torsdof": 0, "flags": ["MACRO_KEPT_RIGID"], "macro_sub": "no_cc_bond"},
+    "cyclotetracontane": {"smiles": "C1CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC1", "free": 0, "rdkit_strict": 0, "torsdof": 0, "flags": ["MACRO_KEPT_RIGID"], "macro_sub": "too_large"},
+    "pep15_KLVFFAEDVRGSPWY": {"sequence": "KLVFFAEDVRGSPWY", "free": 62, "rdkit_strict": 54, "torsdof": 62, "polar_h_frozen_free": 55}
+  },
+  "probe": {"_about": "AutoDock-GPU v1.6 as built here names its own limits in the rejection message; N docks and N+1 is rejected (flexibility.md 4.8, 7.4). The numbers are read from the engine, never typed here."}
+}

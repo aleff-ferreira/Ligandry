@@ -58,14 +58,17 @@ def plain_line(event: Dict[str, Any]) -> Optional[str]:
         if status == "installed_not_working":
             return f"[!!] {c:<14} installed but cannot start ({event.get('code')})"
         if status == "not_attempted":
-            return f"[  ] {c:<14} waiting - {event.get('reason', '')}"
+            return f"[  ] {c:<14} {'skipped' if event.get('reason') == 'skipped' else 'waiting - ' + str(event.get('reason', ''))}"
         if status == "cancelled":
             return f"[!!] {c:<14} stopped"
         return f"[!!] {c:<14} failed ({event.get('code')}): {event.get('message', '')}"
     if t == "rollback.started":
         return f"[rollback] removing the partial install of {c}"
     if t == "error":
-        return f"[!!] {event.get('code')}: {event.get('title', '')}. {event.get('cause', '')}".rstrip()
+        err = event.get("error") or event
+        return f"[!!] {err.get('code')}: {err.get('title', '')}. {err.get('cause', '')}".rstrip()
+    if t == "step.stalled":
+        return f"[..] {c:<14} no data for {event.get('since_s')} s. Still trying (attempt {event.get('attempt')} of {event.get('max_attempts')}, next retry in {human_seconds(event.get('next_retry_s'))})"
     if t == "needs_input":
         cmds = "; ".join(cmd.get("text", "") for cmd in event.get("commands", []))
         return f"[!!] {c:<14} needs a system package. Run: {cmds}"
@@ -154,29 +157,42 @@ class TerminalRenderer:
 
 
 def plan_text(plan: Dict[str, Any], system_line: str) -> str:
-    """The plan as the CLI prints it (3.4.5)."""
+    """The plan as the CLI prints it (3.4.5), from the InstallPlan document of API_CONTRACT 4.8."""
     lines = [f"Plan for this computer ({system_line})"]
     for c in plan["components"]:
-        if c["status"] != "install":
+        if c["status"] == "installed":
             lines.append(f"  {c['id']:<14}{c['why']:<44} already installed")
             continue
-        words = c["compatibility"]["status"]
-        note = ("; ".join(c["compatibility"]["notes"]))[:60]
-        size = human_bytes(c["download_mb"] * 1e6)
-        lines.append(f"  {c['id']:<14}{c['why']:<44}{size:>8}   {words}{('  ' + note) if note else ''}")
+        if c["status"] == "deferred":
+            lines.append(f"  {c['id']:<14}{c['why']:<44} later")
+            continue
+        if c["status"] == "excluded":
+            lines.append(f"  {c['id']:<14}not installed: {c.get('reason') or 'cannot run on this computer'}")
+            continue
+        compat = c.get("compatibility") or {}
+        words = compat.get("status", "ok")
+        note = ("; ".join(compat.get("notes") or []))[:60]
+        size = human_bytes(c["download_bytes"])
+        extra = [s["title"] for s in c["steps"] if s["type"] in ("micromamba", "python")]
+        adds = f"  (adds {', '.join(extra)})" if extra else ""
+        lines.append(f"  {c['id']:<14}{c['why']:<44}{size:>8}   {words}{('  ' + note) if note else ''}{adds}")
     for e in plan["excluded"]:
-        lines.append(f"  {e['id']:<14}not installed: {e['reason']}")
-    for b in plan["bootstrap"]:
-        lines.append(f"  (adds {b['tool']}, {human_bytes(b['size'])})")
+        if not any(c["id"] == e["id"] for c in plan["components"]):
+            lines.append(f"  {e['id']:<14}not installed: {e['reason']}")
     t = plan["totals"]
     disk = plan["disk"]
-    free = f"You have {human_bytes(disk['free_mb'] * 1e6)} free." if disk.get("free_mb") is not None else ""
-    when = f" About {human_seconds(t['seconds'][0])} to {human_seconds(t['seconds'][1])} ({t['evidence'].replace('_', ' ')})." if t.get("seconds") else " No time estimate yet."
-    lines.append(f"Download about {human_bytes(t['download_mb'] * 1e6)}. Disk about {human_bytes(t['disk_mb'] * 1e6)}. {free}{when}")
+    mount = (disk.get("by_mount") or [{}])[0]
+    free = f"You have {human_bytes(mount['free_bytes'])} free." if mount.get("free_bytes") else ""
+    when = (f" About {human_seconds(t['seconds'][0])} to {human_seconds(t['seconds'][1])} ({t['evidence'].replace('_', ' ')})."
+            if t.get("seconds") else " No time estimate yet.")
+    lines.append(f"Download about {human_bytes(t['download_bytes'])}. Disk about {human_bytes(t['disk_bytes'])}. {free}{when}")
     lines.append("Sites contacted: " + ", ".join(h["host"] for h in plan["hosts"]) if plan["hosts"] else "Sites contacted: none")
-    lines.append("Will not touch: " + ", ".join(plan["will_not_touch"]) + ". Never uses sudo.")
-    for card in plan["needs_input"]:
+    lines.append("Will not touch: " + ", ".join(w for w in plan["will_not_touch"] if not w.endswith(".")) + ". Never uses sudo.")
+    card = (plan.get("prerequisites") or {}).get("system_step")
+    if card:
         lines.append(f"[!!] {card['title']}\n     Run this once, then check again:  {card['command']['text']}")
     for b in plan["blockers"]:
-        lines.append(f"[!!] {b['title']}. {b['cause']} {b['effect']}")
+        if b.get("code") == "E_SUDO_NEEDED":
+            continue
+        lines.append(f"[!!] {b['title']}. {b.get('cause') or ''} {b.get('effect') or ''}".rstrip())
     return "\n".join(lines)

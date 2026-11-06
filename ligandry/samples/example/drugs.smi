@@ -1,0 +1,9 @@
+# The Example set: five drugs used against trypanosomatids, SMILES checked with RDKit (formula in the comment), plus the thesis control.
+# Benznidazole C12H12N4O3 - Nifurtimox C10H13N3O5S - Fexinidazole C12H13N3O3S - Clomipramine C19H23ClN2 - Quinacrine C23H30ClN3O
+# ts2 is trypanothione disulfide (C27H47N9O10S2), the substrate of trypanothione reductase: the control, docked exactly like the library.
+O=C(Cn1ccnc1[N+](=O)[O-])NCc1ccccc1 Benznidazole
+CC1CS(=O)(=O)CCN1/N=C/c1ccc([N+](=O)[O-])o1 Nifurtimox
+Cn1c(COc2ccc(SC)cc2)ncc1[N+](=O)[O-] Fexinidazole
+CN(C)CCCN1c2ccccc2CCc2ccc(Cl)cc21 Clomipramine
+CCN(CC)CCCC(C)Nc1c2ccc(Cl)cc2nc2ccc(OC)cc12 Quinacrine
+N[C@@H](CCC(=O)N[C@@H](CS1)C(=O)NCC(=O)NCCCNCCCCNC(=O)CNC(=O)[C@H](CS1)NC(=O)CC[C@H](N)C(=O)O)C(=O)O ts2
