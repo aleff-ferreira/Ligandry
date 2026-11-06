@@ -4,7 +4,7 @@
 // means nothing is left to replay. Keepalive every 15 s; 30 s of silence switches to snapshot polling every 5 s and
 // shows "stream quiet". Terminal events close the stream for good. Events apply once per animation frame; progress is
 // coalesced to 4 Hz; log lines go to a 5,000-line ring; a hidden tab closes the stream after 30 s and resyncs on return.
-import { PROGRESS_EVENTS, TERMINAL_EVENTS, parseEvent, type StreamEvent } from './events';
+import { LOG_EVENTS, PROGRESS_EVENTS, TERMINAL_EVENTS, parseEvent, parseEventId, type StreamEvent } from './events';
 
 export type StreamState = 'connecting' | 'live' | 'quiet' | 'reconnecting' | 'closed' | 'ended';
 
@@ -66,6 +66,15 @@ export interface StreamHandle {
 }
 
 const openScopes = new Map<string, () => void>();
+
+/** Every typed event name of contract 11 except the two control events, which carry an empty body and get their own listener. */
+const NAMED_EVENTS = [
+  'install.plan', 'install.started', 'component.started', 'step.started', 'step.skipped', 'step.progress', 'step.log', 'step.retrying', 'step.stalled', 'step.finished',
+  'component.verifying', 'component.finished', 'rollback.started', 'rollback.finished', 'needs_input', 'install.paused', 'install.resumed', 'install.progress', 'error', 'install.finished',
+  'run.started', 'run.stage', 'prep.started', 'prep.ligand', 'prep.receptor', 'prep.maps', 'prep.finished', 'engine.started', 'engine.progress', 'result', 'notice', 'log.batch',
+  'decision.opened', 'decision.answered', 'run.pausing', 'run.paused', 'run.resumed', 'run.stopping', 'engine.finished', 'run.finished',
+  'job.started', 'job.progress', 'job.log', 'job.finished', 'plan.audit.started', 'plan.audit.ligand', 'plan.audit.finished', 'library.ingest.progress', 'doctor.step', 'export.file', 'selftest.result',
+] as const;
 
 export function openStream(options: StreamOptions): StreamHandle {
   const timing = { ...DEFAULT_TIMING, ...options.timing };
@@ -152,9 +161,10 @@ export function openStream(options: StreamOptions): StreamHandle {
       lastSeq = event.seq;
       return;
     }
-    if (idField !== null) {
-      const n = Number(idField);
-      if (Number.isFinite(n)) lastSeq = n;
+    const id = parseEventId(idField);
+    if (id) {
+      lastSeq = id.seq;
+      if (id.epoch !== null) epoch = id.epoch;
     } else if (typeof event.seq === 'number') lastSeq = Math.max(lastSeq, event.seq);
     if (PROGRESS_EVENTS.has(event.type)) {
       const key = `${event.type}:${(event as { engine?: string; component?: string }).engine ?? (event as { component?: string }).component ?? ''}`;
@@ -166,8 +176,7 @@ export function openStream(options: StreamOptions): StreamHandle {
       }
       lastProgressAt.set(key, now);
     }
-    if (event.type === 'log.batch') log.push(event.lines);
-    if (event.type === 'step.log') log.push(event.lines);
+    if (LOG_EVENTS.has(event.type) && 'lines' in event && Array.isArray(event.lines)) log.push(event.lines);
     queue.push(event);
     schedule();
     if (TERMINAL_EVENTS.has(event.type)) {
@@ -180,11 +189,16 @@ export function openStream(options: StreamOptions): StreamHandle {
     if (closed) return;
     const url = new URL(options.url, typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1');
     if (lastSeq >= 0) url.searchParams.set('after', String(lastSeq));
+    if (epoch !== undefined) url.searchParams.set('epoch', String(epoch));
     source = new EventSource(url.toString(), { withCredentials: true });
     source.onopen = () => {
       armQuiet();
     };
     source.onmessage = (e: MessageEvent<string>) => handle(e.data, e.lastEventId || null);
+    // v2 frames name their type in `event:` (contract 1.6), so every known type needs a listener; `onmessage` keeps v1.
+    for (const named of NAMED_EVENTS) {
+      source.addEventListener(named, (e) => handle((e as MessageEvent<string>).data, (e as MessageEvent<string>).lastEventId || null));
+    }
     for (const named of ['reset', 'end']) {
       source.addEventListener(named, (e) => {
         const me = e as MessageEvent<string>;

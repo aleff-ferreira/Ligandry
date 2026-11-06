@@ -1,24 +1,74 @@
-// Query option factories (no React): one place for paths, keys and stale times (UX_SPEC 10.5).
+// Query option factories (no React): one place for paths, keys and stale times (UX_SPEC 10.5). Types come from the
+// generated contract (packages/api-client/schema.d.ts); names follow docs/API_CONTRACT.md.
 import { queryOptions } from '@tanstack/react-query';
 import type { components } from '../../../../../packages/api-client/schema';
 import { api, unwrap } from './client';
 import { STALE, keys } from './keys';
 
 export type Schemas = components['schemas'];
-export type SystemInfo = Schemas['SystemInfo'];
-export type Capabilities = Schemas['Capabilities'];
-export type StatusDoc = Schemas['Status'];
-export type HomeDoc = Schemas['Home'];
-export type SettingsDoc = Schemas['Settings'];
-export type NetworkDoc = Schemas['NetworkState'];
-export type RunSummary = Schemas['RunSummary'];
-export type DraftSummary = Schemas['DraftSummary'];
-export type EngineDescribe = Schemas['EngineDescribe'];
-export type ComponentDoc = Schemas['Component'];
-export type Sample = Schemas['Sample'];
+export type SystemDoc = Schemas['SystemDoc'];
+export type Features = Schemas['Features'];
+export type StatusDoc = Schemas['StatusDoc'];
+export type HomeDoc = Schemas['HomeDoc'];
+export type SettingsDoc = Schemas['SettingsDoc'];
+export type SettingsPatch = Schemas['SettingsPatch'];
+export type AppearanceSettings = Schemas['AppearanceSettings'];
+export type NetworkDoc = Schemas['NetworkDoc'];
+export type RunRow = Schemas['RunRow'];
+export type RunDoc = Schemas['RunDoc'];
+export type Draft = Schemas['Draft'];
+export type EngineDoc = Schemas['EngineDoc'];
+export type EngineState = Schemas['EngineState'];
+export type ComponentDoc = Schemas['ComponentDoc'];
+export type SampleDoc = Schemas['SampleDoc'];
 export type ReceptorSummary = Schemas['ReceptorSummary'];
+export type ReceptorDoc = Schemas['ReceptorDoc'];
 export type LibrarySummary = Schemas['LibrarySummary'];
-export type HealthDoc = Schemas['Health'];
+export type Health = Schemas['Health'];
+export type Fix = Schemas['Fix'];
+export type Notice = Schemas['Notice'];
+export type Decision = Schemas['Decision'];
+export type Figure = Schemas['Figure'];
+export type Evidence = Schemas['Evidence'];
+export type InstallState = Schemas['InstallState'];
+export type GpuInfo = Schemas['GpuInfo'];
+export type Job = Schemas['Job'];
+export type MessagesOut = Schemas['MessagesOut'];
+export type ConsensusPresetsDoc = Schemas['ConsensusPresetsDoc'];
+export type PoliciesDoc = Schemas['PoliciesDoc'];
+export type Policy = Schemas['Policy'];
+export type PreflightDoc = Schemas['PreflightDoc'];
+export type PreflightCheck = Schemas['PreflightCheck'];
+export type ProfileDoc = Schemas['ProfileDoc'];
+export type Profile = Schemas['Profile'];
+export type InstallPlan = Schemas['InstallPlan'];
+export type DoctorReport = Schemas['DoctorReport'];
+export type EngineSchema = Schemas['EngineSchema'];
+export type Plan = Schemas['Plan'];
+export type FlexAudit = Schemas['FlexAudit'];
+export type ResultRow = Schemas['ResultRow'];
+export type ResultsSummary = Schemas['ResultsSummary'];
+export type LigandDetail = Schemas['LigandDetail'];
+export type PoseListDoc = Schemas['PoseListDoc'];
+export type PoseRow = Schemas['PoseRow'];
+export type RecordDoc = Schemas['RecordDoc'];
+export type ReceiptsDoc = Schemas['ReceiptsDoc'];
+export type Receipt = Schemas['Receipt'];
+export type LedgerDoc = Schemas['LedgerDoc'];
+export type LedgerRow = Schemas['LedgerRow'];
+export type CompareDoc = Schemas['CompareDoc'];
+export type CompareRow = Schemas['CompareRow'];
+export type ExportDoc = Schemas['ExportDoc'];
+
+/** The capability flags of UX_SPEC 11.5. The contract names the object `features` (1.7); the current server still
+ *  sends it as `capabilities` (a boolean record) with the host tokens in `capability_tokens`. Both are read. */
+export function featuresOf(system: Pick<SystemDoc, 'features' | 'capabilities'> | null | undefined): Features {
+  if (!system) return {};
+  if (system.features) return system.features;
+  const c = system.capabilities;
+  if (c && !Array.isArray(c)) return c;
+  return {};
+}
 
 export const healthQuery = () =>
   queryOptions({
@@ -64,10 +114,31 @@ export const settingsQuery = () =>
     staleTime: STALE.catalogue,
   });
 
+export const policiesQuery = () =>
+  queryOptions({
+    queryKey: keys.policies(),
+    queryFn: async () => unwrap(await api.GET('/api/settings/policies')),
+    staleTime: STALE.catalogue,
+  });
+
+export const messagesQuery = () =>
+  queryOptions({
+    queryKey: keys.messages(),
+    queryFn: async () => unwrap(await api.GET('/api/messages')),
+    staleTime: STALE.catalogue,
+  });
+
 export const enginesQuery = () =>
   queryOptions({
     queryKey: keys.engines(),
     queryFn: async () => unwrap(await api.GET('/api/engines')),
+    staleTime: STALE.system,
+  });
+
+export const engineQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.engine(id),
+    queryFn: async () => unwrap(await api.GET('/api/engines/{id}', { params: { path: { id } } })),
     staleTime: STALE.system,
   });
 
@@ -83,6 +154,14 @@ export const runsQuery = () =>
     queryKey: keys.runs(),
     queryFn: async () => unwrap(await api.GET('/api/runs')),
     staleTime: STALE.live,
+    select: (data): RunRow[] => (Array.isArray(data) ? data : data.rows),
+  });
+
+export const runQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.run(id),
+    queryFn: async () => unwrap(await api.GET('/api/runs/{id}', { params: { path: { id } } })),
+    staleTime: STALE.live,
   });
 
 export const draftsQuery = () =>
@@ -90,6 +169,7 @@ export const draftsQuery = () =>
     queryKey: keys.drafts(),
     queryFn: async () => unwrap(await api.GET('/api/drafts')),
     staleTime: STALE.live,
+    select: (data): Draft[] => data.rows,
   });
 
 export const samplesQuery = () =>
@@ -97,6 +177,7 @@ export const samplesQuery = () =>
     queryKey: keys.samples(),
     queryFn: async () => unwrap(await api.GET('/api/samples')),
     staleTime: STALE.catalogue,
+    select: (data): SampleDoc[] => data.samples,
   });
 
 export const receptorsQuery = () =>
@@ -104,6 +185,7 @@ export const receptorsQuery = () =>
     queryKey: keys.receptors(),
     queryFn: async () => unwrap(await api.GET('/api/receptors')),
     staleTime: STALE.catalogue,
+    select: (data): ReceptorSummary[] => data.rows,
   });
 
 export const receptorQuery = (id: string) =>
@@ -118,9 +200,10 @@ export const librariesQuery = () =>
     queryKey: keys.libraries(),
     queryFn: async () => unwrap(await api.GET('/api/libraries')),
     staleTime: STALE.catalogue,
+    select: (data): LibrarySummary[] => (Array.isArray(data) ? data : data.rows),
   });
 
-export const libraryQuery = (id: string, page: { cursor?: string; limit?: number } = {}) =>
+export const libraryQuery = (id: string, page: { cursor?: string; limit?: number; offset?: number } = {}) =>
   queryOptions({
     queryKey: keys.library(id, page),
     queryFn: async () => unwrap(await api.GET('/api/libraries/{id}', { params: { path: { id }, query: page } })),
@@ -131,5 +214,147 @@ export const installCurrentQuery = () =>
   queryOptions({
     queryKey: keys.installCurrent(),
     queryFn: async () => unwrap(await api.GET('/api/install/current')),
+    staleTime: STALE.live,
+  });
+
+export const consensusPresetsQuery = () =>
+  queryOptions({
+    queryKey: keys.consensusPresets(),
+    queryFn: async () => unwrap(await api.GET('/api/consensus/presets')),
+    staleTime: STALE.catalogue,
+  });
+
+export const jobQuery = (id: string, refetchInterval: number | false = false) =>
+  queryOptions({
+    queryKey: keys.job(id),
+    queryFn: async () => unwrap(await api.GET('/api/jobs/{id}', { params: { path: { id } } })),
+    staleTime: STALE.live,
+    refetchInterval,
+  });
+
+export const preflightQuery = () =>
+  queryOptions({
+    queryKey: keys.preflight(),
+    queryFn: async () => unwrap(await api.GET('/api/preflight')),
+    staleTime: STALE.live,
+  });
+
+export const profilesQuery = () =>
+  queryOptions({
+    queryKey: keys.profiles(),
+    queryFn: async () => unwrap(await api.GET('/api/profiles')),
+    staleTime: STALE.system,
+  });
+
+export const installQuery = (id: string, refetchInterval: number | false = false) =>
+  queryOptions({
+    queryKey: keys.install(id),
+    queryFn: async () => unwrap(await api.GET('/api/install/{id}', { params: { path: { id } } })),
+    staleTime: STALE.live,
+    refetchInterval,
+  });
+
+export const engineSchemaQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.engineSchema(id),
+    queryFn: async () => unwrap(await api.GET('/api/engines/{id}/schema', { params: { path: { id } } })),
+    staleTime: STALE.catalogue,
+  });
+
+export const doctorReportQuery = () =>
+  queryOptions({
+    queryKey: keys.doctorReport(),
+    queryFn: async () => unwrap(await api.GET('/api/doctor/report')),
+    staleTime: STALE.live,
+  });
+
+export const draftQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.draft(id),
+    queryFn: async () => unwrap(await api.GET('/api/drafts/{id}', { params: { path: { id } } })),
+    staleTime: STALE.live,
+  });
+
+export const planQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.plan(id),
+    queryFn: async () => unwrap(await api.GET('/api/plan/{id}', { params: { path: { id } } })),
+    staleTime: STALE.live,
+  });
+
+export const planLigandsQuery = (id: string, page: { cursor?: string; limit?: number } = {}) =>
+  queryOptions({
+    queryKey: keys.planLigands(id, page),
+    queryFn: async () => unwrap(await api.GET('/api/plan/{id}/ligands', { params: { path: { id }, query: page } })),
+    staleTime: STALE.live,
+  });
+
+export const planLigandAuditQuery = (id: string, name: string) =>
+  queryOptions({
+    queryKey: keys.planLigandAudit(id, name),
+    queryFn: async () => unwrap(await api.GET('/api/plan/{id}/ligands/{name}/audit', { params: { path: { id, name } } })),
+    staleTime: STALE.live,
+  });
+
+export const resultsQuery = (id: string, query: { cursor?: string; limit?: number; sort?: string; filter?: string; q?: string } = {}) =>
+  queryOptions({
+    queryKey: keys.results(id, query, query.sort),
+    queryFn: async () => unwrap(await api.GET('/api/runs/{id}/results', { params: { path: { id }, query } })),
+    staleTime: STALE.live,
+  });
+
+export const resultSummaryQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.resultSummary(id),
+    queryFn: async () => unwrap(await api.GET('/api/runs/{id}/results/summary', { params: { path: { id } } })),
+    staleTime: STALE.live,
+  });
+
+export const resultQuery = (id: string, ligand: string) =>
+  queryOptions({
+    queryKey: keys.result(id, ligand),
+    queryFn: async () => unwrap(await api.GET('/api/runs/{id}/results/{ligand}', { params: { path: { id, ligand } } })),
+    staleTime: STALE.live,
+  });
+
+export const posesQuery = (id: string, ligand: string) =>
+  queryOptions({
+    queryKey: keys.poses(id, ligand),
+    queryFn: async () => unwrap(await api.GET('/api/runs/{id}/results/{ligand}/poses', { params: { path: { id, ligand } } })),
+    staleTime: STALE.live,
+  });
+
+export const runLedgerQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.runLedger(id),
+    queryFn: async () => unwrap(await api.GET('/api/runs/{id}/ledger', { params: { path: { id } } })),
+    staleTime: STALE.live,
+  });
+
+export const recordQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.record(id),
+    queryFn: async () => unwrap(await api.GET('/api/runs/{id}/record', { params: { path: { id } } })),
+    staleTime: STALE.live,
+  });
+
+export const receiptsQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.receipts(id),
+    queryFn: async () => unwrap(await api.GET('/api/runs/{id}/receipts', { params: { path: { id } } })),
+    staleTime: STALE.live,
+  });
+
+export const compareQuery = (a: string, b: string) =>
+  queryOptions({
+    queryKey: keys.compare(a, b),
+    queryFn: async () => unwrap(await api.GET('/api/compare', { params: { query: { a, b } } })),
+    staleTime: STALE.live,
+  });
+
+export const exportJobQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.exportJob(id),
+    queryFn: async () => unwrap(await api.GET('/api/exports/{id}', { params: { path: { id } } })),
     staleTime: STALE.live,
   });

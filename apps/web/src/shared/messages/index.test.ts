@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import forbidden from '../../../test/lint-fixtures/forbidden.json';
 import { catalogue, copy, copyCode, glossary } from './index';
 
 describe('message catalogue loader (UX_SPEC 9.4)', () => {
@@ -14,15 +15,18 @@ describe('message catalogue loader (UX_SPEC 9.4)', () => {
   it('lists the 66 glossary terms of Appendix A.5', () => {
     expect(glossary()).toHaveLength(66);
   });
-  it('contains no forbidden copy (1.3): no exclamation marks, no Oops, no Are you sure, no emoji, no previous interface name', () => {
-    const previousName = ['VS', 'UI'].join('_');
+  it('contains no forbidden copy (1.3): no exclamation marks, no forbidden phrases, no emoji, no previous interface name', () => {
+    // The phrases themselves live in test/lint-fixtures/forbidden.json so this file passes the same scan (HT02).
+    const previousName = forbidden.previous_interface;
     const emoji = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+    // An entry is a string, a plural object, or the fixes of a code (`{id, label, kind}` rows): flatten to strings.
+    const strings = (value: unknown): string[] =>
+      typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(strings) : [];
     for (const [id, entry] of Object.entries(catalogue)) {
-      const texts = typeof entry === 'string' ? [entry] : Object.values(entry);
-      for (const text of texts) {
+      for (const text of strings(entry)) {
         expect(text, id).not.toMatch(/!/);
-        expect(text, id).not.toMatch(/\bOops\b/);
-        expect(text, id).not.toMatch(/Are you sure/);
+        for (const phrase of forbidden.copy) expect(text, id).not.toContain(phrase);
+        for (const flag of forbidden.converter_flags) expect(text, id).not.toContain(flag);
         expect(text, id).not.toMatch(emoji);
         expect(text, id).not.toContain(previousName);
         expect(text, id).not.toContain(previousName.replace('_', ' '));

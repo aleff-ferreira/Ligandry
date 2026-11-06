@@ -1,0 +1,168 @@
+// Overlays (UX_SPEC 8.13): Dialog (confirmations only, the primary button names the consequence), Sheet, Popover,
+// HoverCard, Tooltip (never the only carrier of information). Radix handles focus; Esc closes; glass has a solid fallback.
+import * as RadixDialog from '@radix-ui/react-dialog';
+import * as RadixHoverCard from '@radix-ui/react-hover-card';
+import * as RadixPopover from '@radix-ui/react-popover';
+import * as RadixTooltip from '@radix-ui/react-tooltip';
+import { X } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { copy } from '../messages';
+import { Button } from './Button';
+import { cn } from './cn';
+
+/**
+ * The close control of an overlay. It is a labelled button, not an `IconButton`: an IconButton always carries a
+ * tooltip, and a tooltip inside a dialog eats the first `Escape` (it closes the tooltip, not the dialog), which
+ * breaks the one rule every overlay shares (2.7: Esc closes the topmost overlay).
+ */
+function CloseButton({ label, className }: { label: string; className?: string }) {
+  return (
+    <Button variant="ghost" size="sm" aria-label={label} className={cn('px-0 w-8', className)}>
+      <span className="inline-flex" aria-hidden="true">
+        <X size={16} />
+      </span>
+    </Button>
+  );
+}
+
+export interface DialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  description?: ReactNode;
+  children?: ReactNode;
+  /** The buttons; the primary one names the consequence (`Stop and discard the batch`). */
+  actions: ReactNode;
+  /** A Decision card never closes on Esc (2.8); a confirmation does. */
+  dismissable?: boolean;
+  className?: string;
+}
+
+export function Dialog({ open, onOpenChange, title, description, children, actions, dismissable = true, className }: DialogProps) {
+  return (
+    <RadixDialog.Root open={open} onOpenChange={dismissable ? onOpenChange : () => undefined}>
+      <RadixDialog.Portal>
+        <RadixDialog.Overlay className="fixed inset-0 z-[var(--z-dialog)] bg-scrim" />
+        <RadixDialog.Content
+          className={cn('glass fixed left-1/2 top-1/2 z-[var(--z-dialog)] w-[min(32rem,calc(100vw-2*var(--gutter)))] -translate-x-1/2 -translate-y-1/2 rounded-3 border border-line-2 p-6 shadow-modal', className)}
+          onEscapeKeyDown={(e) => {
+            if (!dismissable) e.preventDefault();
+          }}
+        >
+          <RadixDialog.Title className="text-lg font-[600] text-ink">{title}</RadixDialog.Title>
+          {description ? <RadixDialog.Description className="mt-2 text-ink-2">{description}</RadixDialog.Description> : null}
+          {children ? <div className="mt-4">{children}</div> : null}
+          <div className="mt-6 flex flex-wrap justify-end gap-2">{actions}</div>
+          {dismissable ? (
+            <RadixDialog.Close asChild>
+              <CloseButton label={copy('ui.dialog.close')} className="absolute right-3 top-3" />
+            </RadixDialog.Close>
+          ) : null}
+        </RadixDialog.Content>
+      </RadixDialog.Portal>
+    </RadixDialog.Root>
+  );
+}
+
+export interface SheetProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  children: ReactNode;
+  side?: 'right' | 'bottom';
+  className?: string;
+}
+
+/** A drawer from the right (the molecule drawer, the log drawer) or the bottom on narrow screens. */
+export function Sheet({ open, onOpenChange, title, children, side = 'right', className }: SheetProps) {
+  return (
+    <RadixDialog.Root open={open} onOpenChange={onOpenChange}>
+      <RadixDialog.Portal>
+        <RadixDialog.Overlay className="fixed inset-0 z-[var(--z-dialog)] bg-scrim" />
+        <RadixDialog.Content
+          className={cn(
+            'glass fixed z-[var(--z-dialog)] flex flex-col border-line-2 shadow-modal',
+            side === 'right' ? 'inset-y-0 right-0 w-[min(40rem,100vw)] border-l' : 'inset-x-0 bottom-0 max-h-[85vh] rounded-t-3 border-t',
+            className,
+          )}
+        >
+          <header className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
+            <RadixDialog.Title className="text-md font-[600] text-ink">{title}</RadixDialog.Title>
+            <RadixDialog.Close asChild>
+              <CloseButton label={copy('ui.sheet.close')} />
+            </RadixDialog.Close>
+          </header>
+          <div className="panel-scroll min-h-0 flex-1 p-4">{children}</div>
+        </RadixDialog.Content>
+      </RadixDialog.Portal>
+    </RadixDialog.Root>
+  );
+}
+
+export interface PopoverProps {
+  trigger: ReactNode;
+  children: ReactNode;
+  label: string;
+  side?: 'top' | 'bottom' | 'left' | 'right';
+  align?: 'start' | 'center' | 'end';
+  className?: string;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}
+
+export function Popover({ trigger, children, label, side = 'bottom', align = 'start', className, open, onOpenChange }: PopoverProps) {
+  return (
+    <RadixPopover.Root open={open} onOpenChange={onOpenChange}>
+      <RadixPopover.Trigger asChild>{trigger}</RadixPopover.Trigger>
+      <RadixPopover.Portal>
+        <RadixPopover.Content
+          side={side}
+          align={align}
+          sideOffset={6}
+          aria-label={label}
+          className={cn('glass z-[var(--z-palette)] w-[min(24rem,calc(100vw-2*var(--gutter)))] rounded-3 border border-line-2 p-4 text-sm text-ink shadow-pop', className)}
+        >
+          {children}
+        </RadixPopover.Content>
+      </RadixPopover.Portal>
+    </RadixPopover.Root>
+  );
+}
+
+export interface HoverCardProps {
+  trigger: ReactNode;
+  children: ReactNode;
+  className?: string;
+}
+
+/** Opens on focus as well as hover, stays open while hovered, Esc dismisses (9.1 1.4.13). */
+export function HoverCard({ trigger, children, className }: HoverCardProps) {
+  return (
+    <RadixHoverCard.Root openDelay={250} closeDelay={150}>
+      <RadixHoverCard.Trigger asChild>{trigger}</RadixHoverCard.Trigger>
+      <RadixHoverCard.Portal>
+        <RadixHoverCard.Content sideOffset={6} className={cn('glass z-[var(--z-tooltip)] w-[min(22rem,calc(100vw-2*var(--gutter)))] rounded-3 border border-line-2 p-3 text-sm text-ink shadow-pop', className)}>
+          {children}
+        </RadixHoverCard.Content>
+      </RadixHoverCard.Portal>
+    </RadixHoverCard.Root>
+  );
+}
+
+export function TooltipProvider({ children }: { children: ReactNode }) {
+  return <RadixTooltip.Provider delayDuration={400}>{children}</RadixTooltip.Provider>;
+}
+
+/** A tooltip repeats what is already visible or in the accessible name; it never carries information alone. */
+export function Tooltip({ text, children }: { text: string; children: ReactNode }) {
+  return (
+    <RadixTooltip.Root>
+      <RadixTooltip.Trigger asChild>{children}</RadixTooltip.Trigger>
+      <RadixTooltip.Portal>
+        <RadixTooltip.Content side="bottom" sideOffset={6} className="z-[var(--z-tooltip)] rounded-1 border border-line-2 bg-surface-2 px-2 py-1 text-xs text-ink shadow-pop">
+          {text}
+        </RadixTooltip.Content>
+      </RadixTooltip.Portal>
+    </RadixTooltip.Root>
+  );
+}

@@ -1,0 +1,13 @@
+{
+  "_comment": "Canned facts the gallery prints. They live in data, not in code, because the page never holds an engine limit or a scientific threshold of its own (UX_SPEC L2, lint no-magic-limits). The values are the ones measured on this host for the AutoDock-GPU build in docs/design/notes and the 15-mer of 5.12.",
+  "over_limit": { "free_bonds": 62, "limit": 57, "engine": "AutoDock-GPU" },
+  "score_kcal_mol": -7.14,
+  "score_invalid_kcal_mol": -8.2,
+  "score_uncertainty": { "low": -7.6, "high": -6.4 },
+  "estimate_seconds": 2460,
+  "elapsed_seconds": 200,
+  "install_fraction": 0.43,
+  "seed": 8415,
+  "basis": "dlg:example/benznidazole.dlg line 412",
+  "record_hash": "a3f9c2e1b70d4455aa1c93e2f0b8d7c6a3f9c2e1b70d4455aa1c93e2f0b8d7c6"
+}

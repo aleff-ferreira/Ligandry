@@ -1,0 +1,152 @@
+{
+  "_comment": "A simulated machine for the installer matrix (UX_SPEC 3.12, 13.4). `system` is a SystemInfo document as GET /api/system returns it; `preflight` overrides single checks of P01..P17. The fake API reads this file (apps/web/fake-api) and `ligandry serve --simulate-host` will read the same one.",
+  "id": "HF14",
+  "title": "aarch64 with an OpenCL device",
+  "covers": [
+    "S14"
+  ],
+  "variants": {},
+  "system": {
+    "os": "linux",
+    "distro": "ubuntu",
+    "distro_version": "24.04",
+    "distro_like": [
+      "debian"
+    ],
+    "arch": "aarch64",
+    "wsl": false,
+    "wsl_kind": null,
+    "kernel": "6.8.0-45-generic",
+    "glibc": "2.39",
+    "python": "3.12.3",
+    "cpu_count": 16,
+    "cpu_affinity": 16,
+    "memory_total_bytes": 34359738368,
+    "memory_available_bytes": 25769803776,
+    "swap_bytes": 2147483648,
+    "root": false,
+    "sudo": "password",
+    "container": null,
+    "supported": {
+      "status": "supported_with_limits",
+      "reason": "On aarch64 only the parts that build from source are offered.",
+      "state_id": "S14"
+    },
+    "gpus": [],
+    "nvidia": {
+      "smi": null,
+      "ok": null,
+      "stderr": null,
+      "driver": null,
+      "cuda_driver_version": null,
+      "cuda_runtime_version": null,
+      "source": "shutil.which"
+    },
+    "opencl": {
+      "loader": "/usr/lib/aarch64-linux-gnu/libOpenCL.so.1",
+      "icd_files": [
+        {
+          "path": "/etc/OpenCL/vendors/mali.icd",
+          "library": "libmali.so",
+          "resolves": true
+        }
+      ],
+      "platforms": [
+        "ARM Platform"
+      ],
+      "devices": [
+        {
+          "platform": "ARM Platform",
+          "name": "Mali-G610",
+          "type": "GPU"
+        }
+      ],
+      "source": "/etc/OpenCL/vendors"
+    },
+    "tools": {
+      "git": "2.43.0",
+      "g++": "13.2.0",
+      "cmake": "3.28.3",
+      "curl": "8.5.0",
+      "wget": "1.21.4",
+      "python3": "3.12.3",
+      "uv": null,
+      "micromamba": null,
+      "tcsh": null,
+      "rsync": "3.2.7"
+    },
+    "capabilities": [
+      "os:linux",
+      "arch:aarch64"
+    ],
+    "fetchers": {
+      "curl": "8.5.0",
+      "wget": "1.21.4",
+      "python3": "3.12.3",
+      "ca_bundle": "/etc/ssl/certs/ca-certificates.crt"
+    },
+    "proxy": {
+      "https_proxy": null,
+      "http_proxy": null,
+      "no_proxy": null,
+      "ca_file": null,
+      "localhost_proxied": false
+    },
+    "disks": [
+      {
+        "path": "~/.ligandry",
+        "role": "prefix",
+        "fstype": "ext4",
+        "free_bytes": 476741369856,
+        "total_bytes": 999653638144,
+        "writable": true,
+        "noexec": false,
+        "warning": null,
+        "source": "findmnt -T"
+      },
+      {
+        "path": "~/.local/share/ligandry",
+        "role": "data",
+        "fstype": "ext4",
+        "free_bytes": 476741369856,
+        "total_bytes": 999653638144,
+        "writable": true,
+        "noexec": false,
+        "warning": null,
+        "source": "findmnt -T"
+      },
+      {
+        "path": "/tmp",
+        "role": "tmp",
+        "fstype": "tmpfs",
+        "free_bytes": 17179869184,
+        "total_bytes": 17179869184,
+        "writable": true,
+        "noexec": false,
+        "warning": null,
+        "source": "findmnt -T"
+      }
+    ],
+    "prefix": {
+      "path": "~/.ligandry",
+      "exists": false,
+      "state": "absent",
+      "components": 0,
+      "size_bytes": null,
+      "holds_data": false
+    },
+    "network": {
+      "online": true,
+      "speed_bps": 12582912,
+      "checked_at": null,
+      "work_offline": false
+    }
+  },
+  "preflight": {
+    "P02": {
+      "status": "note",
+      "detail": "This is an aarch64 machine: the prebuilt parts are for x86_64, so the plan builds from source.",
+      "state_id": "S14"
+    }
+  }
+}

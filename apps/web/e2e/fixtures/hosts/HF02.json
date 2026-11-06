@@ -1,0 +1,161 @@
+{
+  "_comment": "A simulated machine for the installer matrix (UX_SPEC 3.12, 13.4). `system` is a SystemInfo document as GET /api/system returns it; `preflight` overrides single checks of P01..P17. The fake API reads this file (apps/web/fake-api) and `ligandry serve --simulate-host` will read the same one.",
+  "id": "HF02",
+  "title": "This host: WSL2, Blackwell sm_120, 24 CPUs, 20 GB, the source-build path",
+  "covers": [
+    "S11",
+    "S25"
+  ],
+  "variants": {
+    "a": "the build is remembered from a previous install (S11 second visit)"
+  },
+  "system": {
+    "os": "linux",
+    "distro": "ubuntu",
+    "distro_version": "24.04",
+    "distro_like": [
+      "debian"
+    ],
+    "arch": "x86_64",
+    "wsl": true,
+    "wsl_kind": "wsl2",
+    "kernel": "6.6.114.1-microsoft-standard-WSL2",
+    "glibc": "2.39",
+    "python": "3.12.3",
+    "cpu_count": 24,
+    "cpu_affinity": 24,
+    "memory_total_bytes": 21474836480,
+    "memory_available_bytes": 16106127360,
+    "swap_bytes": 2147483648,
+    "root": false,
+    "sudo": "password",
+    "container": null,
+    "supported": {
+      "status": "supported",
+      "reason": null,
+      "state_id": null
+    },
+    "gpus": [
+      {
+        "index": 0,
+        "id": "gpu-0-5070abcd",
+        "name": "NVIDIA GeForce RTX 5070 Laptop GPU",
+        "memory_mb": 8151,
+        "memory_free_mb": 6912,
+        "driver": "592.02",
+        "compute_cap": "12.0",
+        "utilisation_pct": 5,
+        "temperature_c": null,
+        "power_w": null,
+        "unavailable_reason": "WSL does not expose temperature or power",
+        "uuid": "GPU-5070abcd",
+        "source": "nvidia-smi"
+      }
+    ],
+    "nvidia": {
+      "smi": "/usr/lib/wsl/lib/nvidia-smi",
+      "ok": true,
+      "stderr": null,
+      "driver": "592.02",
+      "cuda_driver_version": "13.1",
+      "cuda_runtime_version": "13.1",
+      "source": "nvidia-smi"
+    },
+    "opencl": {
+      "loader": null,
+      "icd_files": [],
+      "platforms": [],
+      "devices": [],
+      "source": "ldconfig -p"
+    },
+    "tools": {
+      "git": "2.43.0",
+      "g++": "13.2.0",
+      "cmake": "3.28.3",
+      "curl": "8.5.0",
+      "wget": "1.21.4",
+      "python3": "3.12.3",
+      "uv": null,
+      "micromamba": null,
+      "tcsh": null,
+      "rsync": "3.2.7"
+    },
+    "capabilities": [
+      "os:linux",
+      "arch:x86_64",
+      "gpu:nvidia",
+      "cuda:13.1",
+      "wsl2",
+      "gpu:blackwell"
+    ],
+    "fetchers": {
+      "curl": "8.5.0",
+      "wget": "1.21.4",
+      "python3": "3.12.3",
+      "ca_bundle": "/etc/ssl/certs/ca-certificates.crt"
+    },
+    "proxy": {
+      "https_proxy": null,
+      "http_proxy": null,
+      "no_proxy": null,
+      "ca_file": null,
+      "localhost_proxied": false
+    },
+    "disks": [
+      {
+        "path": "~/.ligandry",
+        "role": "prefix",
+        "fstype": "ext4",
+        "free_bytes": 476741369856,
+        "total_bytes": 1080184274944,
+        "writable": true,
+        "noexec": false,
+        "warning": null,
+        "source": "findmnt -T"
+      },
+      {
+        "path": "~/.local/share/ligandry",
+        "role": "data",
+        "fstype": "ext4",
+        "free_bytes": 476741369856,
+        "total_bytes": 1080184274944,
+        "writable": true,
+        "noexec": false,
+        "warning": null,
+        "source": "findmnt -T"
+      },
+      {
+        "path": "/tmp",
+        "role": "tmp",
+        "fstype": "ext4",
+        "free_bytes": 476741369856,
+        "total_bytes": 1080184274944,
+        "writable": true,
+        "noexec": false,
+        "warning": null,
+        "source": "findmnt -T"
+      }
+    ],
+    "prefix": {
+      "path": "~/.ligandry",
+      "exists": false,
+      "state": "absent",
+      "components": 0,
+      "size_bytes": null,
+      "holds_data": false
+    },
+    "network": {
+      "online": true,
+      "speed_bps": 12582912,
+      "checked_at": null,
+      "work_offline": false
+    }
+  },
+  "preflight": {
+    "P12": {
+      "status": "note",
+      "detail": "This graphics card is newer than the prebuilt engines: AutoDock-GPU is built from source here.",
+      "state_id": "S11"
+    }
+  }
+}

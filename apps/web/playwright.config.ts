@@ -1,4 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 
@@ -11,12 +12,18 @@ process.env.LD_LIBRARY_PATH = [browserLibs, process.env.LD_LIBRARY_PATH].filter(
 
 const FAKE_PORT = Number(process.env.FAKE_API_PORT ?? 8001);
 export const FAKE_ORIGIN = `http://127.0.0.1:${FAKE_PORT}`;
+// The gallery and the visual baselines run against the dev server, which is the only place /__gallery is served
+// (the production bundle never carries it, 2.3).
+const DEV_PORT = Number(process.env.LIGANDRY_DEV_PORT ?? 5173);
+export const DEV_ORIGIN = `http://127.0.0.1:${DEV_PORT}`;
 const REAL_ORIGIN = process.env.LIGANDRY_REAL_ORIGIN ?? 'http://127.0.0.1:8000';
 
+// On this host the cached Chromium is launched by path (13.1); on a runner, where `playwright install` put the
+// browser where Playwright expects it, the path is left to Playwright.
 const chromium = {
   ...devices['Desktop Chrome'],
   launchOptions: {
-    executablePath: chromiumPath,
+    ...(existsSync(chromiumPath) ? { executablePath: chromiumPath } : {}),
     args: ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
   },
   viewport: { width: 1440, height: 900 },
@@ -44,22 +51,31 @@ export default defineConfig({
     actionTimeout: 15_000,
   },
   projects: [
-    { name: 'mock', use: { ...chromium }, grepInvert: /@real/ },
+    // The everyday suite: the built page served by the fake API.
+    { name: 'mock', use: { ...chromium }, grepInvert: /@real|@visual|@gallery/ },
     { name: 'mock-reduced-motion', use: { ...chromium, reducedMotion: 'reduce' }, grep: /@motion/ },
     { name: 'mock-forced-colors', use: { ...chromium, forcedColors: 'active' }, grep: /@forced-colors/ },
     { name: 'mock-light', use: { ...chromium, colorScheme: 'light' }, grep: /@light/ },
-    {
-      name: 'real-temp',
-      use: { ...chromium, baseURL: REAL_ORIGIN },
-      grep: /@real/,
-    },
+    // The gallery and the visual baselines (13.5), which only the dev server serves.
+    { name: 'gallery', use: { ...chromium, baseURL: DEV_ORIGIN }, grep: /@gallery/ },
+    { name: 'visual', use: { ...chromium, baseURL: DEV_ORIGIN, reducedMotion: 'reduce' }, grep: /@visual/ },
+    { name: 'real-temp', use: { ...chromium, baseURL: REAL_ORIGIN }, grep: /@real/ },
   ],
   webServer: process.env.LIGANDRY_NO_WEBSERVER
     ? undefined
-    : {
-        command: `node fake-api/server.mjs --port ${FAKE_PORT} --static ../../ligandry/web`,
-        url: `${FAKE_ORIGIN}/api/health`,
-        reuseExistingServer: !process.env.CI,
-        timeout: 30_000,
-      },
+    : [
+        {
+          command: `node fake-api/server.mjs --port ${FAKE_PORT} --static ${process.env.LIGANDRY_WEB_OUT ?? '../../ligandry/web'}`,
+          url: `${FAKE_ORIGIN}/api/health`,
+          reuseExistingServer: !process.env.CI,
+          timeout: 30_000,
+        },
+        {
+          command: `npx vite --port ${DEV_PORT} --strictPort`,
+          env: { API_TARGET: FAKE_ORIGIN },
+          url: `${DEV_ORIGIN}/__gallery`,
+          reuseExistingServer: !process.env.CI,
+          timeout: 60_000,
+        },
+      ],
 });

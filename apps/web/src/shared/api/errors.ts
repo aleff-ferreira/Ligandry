@@ -15,6 +15,8 @@ export class AppError extends Error {
   readonly subject: { kind: SubjectKind; id: string } | undefined;
   readonly status: number;
   readonly id: string;
+  /** The server's `current` document on 409 and 412 (the fresh plan, the other tab's draft, the referencing screens). */
+  readonly current: unknown;
 
   constructor(init: {
     code: string;
@@ -28,6 +30,7 @@ export class AppError extends Error {
     raw?: string;
     subject?: { kind: SubjectKind; id: string };
     id?: string;
+    current?: unknown;
   }) {
     super(init.title);
     this.name = 'AppError';
@@ -42,6 +45,7 @@ export class AppError extends Error {
     this.raw = init.raw;
     this.subject = init.subject;
     this.id = init.id ?? AppError.newId();
+    this.current = init.current;
   }
 
   static newId(): string {
@@ -102,11 +106,29 @@ function fromCatalogue(code: string, status: number, params: Record<string, stri
 
 /** Map a failed fetch Response body (already parsed when JSON) into an AppError. */
 export function toAppError(status: number, body: unknown, origin = ''): AppError {
-  if (isErrorObject(body)) {
-    const o = body;
+  // Contract 1.2: `{detail, error: {...}}`; the current server flattens the same fields into the body. Both are read.
+  const nested = typeof body === 'object' && body !== null && 'error' in body ? (body as { error?: unknown }).error : undefined;
+  const current = typeof body === 'object' && body !== null && 'current' in body ? (body as { current?: unknown }).current : undefined;
+  const o = isErrorObject(nested) ? nested : isErrorObject(body) ? body : null;
+  if (o) {
     const fixes = o.fixes ?? [];
     const todo = fixes.map((f) => f.label).join(' / ') || undefined;
-    return new AppError({ code: o.code, status, severity: o.severity, title: o.title, cause: o.cause, effect: o.effect, todo, fixes, raw: o.raw, subject: o.subject });
+    const withId = o as ErrorObject & { request_id?: unknown };
+    const id = typeof withId.request_id === 'string' ? withId.request_id : undefined;
+    return new AppError({
+      code: o.code,
+      status,
+      severity: o.severity,
+      title: o.title,
+      cause: o.cause ?? undefined,
+      effect: o.effect ?? undefined,
+      todo,
+      fixes,
+      raw: o.raw ?? undefined,
+      subject: o.subject ?? undefined,
+      id,
+      current,
+    });
   }
   const detail = (body as { detail?: unknown } | null)?.detail;
   if (typeof detail === 'string') {

@@ -1,0 +1,6 @@
+{
+  "_comment": "Strings that must appear nowhere in product copy or source (UX_SPEC 1.3, U4). Kept here, outside the linted tree, so the tests that assert their absence do not themselves contain them.",
+  "copy": ["Oops", "Are you sure"],
+  "converter_flags": ["-xr", "--rigid"],
+  "previous_interface": "VS_UI"
+}

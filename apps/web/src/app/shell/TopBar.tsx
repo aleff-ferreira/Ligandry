@@ -1,0 +1,103 @@
+// The top bar (UX_SPEC 2.2): logo, breadcrumb with the object's state, palette trigger, GPU chip (free VRAM; amber
+// dot when the self-test is stale), Needs-you count, the notices bell, the install pill, and `?` (the palette scoped
+// to Why; it never opens documentation).
+import { useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
+import { HelpCircle, Search } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { installCurrentQuery, statusQuery, type StatusDoc } from '../../shared/api';
+import { formatBytes, formatPercent } from '../../shared/lib';
+import { copy } from '../../shared/messages';
+import { useShellSlots } from '../../shared/shell';
+import { Breadcrumb, Button, IconButton, Kbd, StatusPill, cn } from '../../shared/ui';
+import { NoticesBell } from '../notices/NoticesBell';
+
+const POLL_VISIBLE_MS = 5_000;
+const POLL_HIDDEN_MS = 30_000;
+const POLL_INSTALL_MS = 2_000;
+
+/** The strip is polled: 5 s visible, 30 s hidden, 2 s while an install runs (10.6). */
+export function useStatusPoll(enabled: boolean): StatusDoc | undefined {
+  const [visible, setVisible] = useState(() => typeof document === 'undefined' || document.visibilityState !== 'hidden');
+  useEffect(() => {
+    const on = () => setVisible(document.visibilityState !== 'hidden');
+    document.addEventListener('visibilitychange', on);
+    return () => document.removeEventListener('visibilitychange', on);
+  }, []);
+  const [installing, setInstalling] = useState(false);
+  const interval = installing ? POLL_INSTALL_MS : visible ? POLL_VISIBLE_MS : POLL_HIDDEN_MS;
+  const { data } = useQuery({ ...statusQuery(enabled ? interval : false), enabled });
+  useEffect(() => {
+    setInstalling(Boolean(data?.install && (data.install.status === 'running' || data.install.status === 'needs_input')));
+  }, [data]);
+  return data;
+}
+
+function GpuChip({ status }: { status: StatusDoc | undefined }) {
+  const gpu = status?.gpus[0];
+  if (!gpu) return <span className="hidden text-xs text-ink-3 md:inline">{status ? copy('ui.topbar.gpu_none') : null}</span>;
+  const stale = status?.engines.some((e) => e.state === 'check_again');
+  const free = gpu.memory_used_mb === null ? null : formatBytes((gpu.memory_total_mb - gpu.memory_used_mb) * 1024 ** 2);
+  const total = formatBytes(gpu.memory_total_mb * 1024 ** 2);
+  const label = free ? copy('ui.topbar.gpu_label', { name: gpu.name, free, total }) : gpu.name;
+  return (
+    <Link to="/engines" className="hidden h-8 items-center gap-2 rounded-2 border border-line-2 bg-surface-2 px-2 text-xs no-underline text-ink md:inline-flex" aria-label={label} title={stale ? copy('ui.topbar.gpu_stale') : label}>
+      <span className={cn('inline-block h-2 w-2 rounded-pill', stale ? 'bg-warn' : 'bg-ok')} aria-hidden="true" />
+      <span className="num">{free ? copy('ui.topbar.gpu_short', { free, total }) : gpu.name}</span>
+      {stale ? <span className="sr-only">{copy('ui.topbar.gpu_stale')}</span> : null}
+    </Link>
+  );
+}
+
+function InstallPill({ enabled }: { enabled: boolean }) {
+  const { data } = useQuery({ ...installCurrentQuery(), enabled, refetchInterval: POLL_INSTALL_MS });
+  const install = data?.install;
+  if (!install || (install.status !== 'running' && install.status !== 'needs_input' && install.status !== 'paused')) return null;
+  const percent = install.progress.fraction === null ? copy('ui.install_pill.waiting_build') : formatPercent(install.progress.fraction);
+  const text = install.status === 'needs_input' ? copy('ui.install_pill.needs_input') : copy('ui.install_pill.progress', { percent });
+  return (
+    <Link to={`/setup/install/${install.id}` as never} className="inline-flex h-8 items-center gap-2 rounded-pill border border-line-2 bg-surface-2 px-3 text-xs no-underline text-ink" aria-label={copy('ui.install_pill.label', { percent })} data-install-pill="">
+      <StatusPill kind={install.status === 'needs_input' ? 'decision' : 'running'} word={text} />
+    </Link>
+  );
+}
+
+export function TopBar({ onPalette, onWhy, signedIn }: { onPalette: () => void; onWhy: () => void; signedIn: boolean }) {
+  const crumbs = useShellSlots((s) => s.breadcrumb);
+  const status = useStatusPoll(signedIn);
+  const needs = status?.needs_you ?? 0;
+  return (
+    <header className="app-top flex items-center gap-3 border-b border-line bg-surface-1 px-[var(--gutter)]">
+      <Link to="/" className="flex items-center gap-2 no-underline" aria-label={copy('ui.app.name')}>
+        <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" className="text-ink">
+          <path d="M8 3H4v18h4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx="14" cy="12" r="4.5" fill="none" stroke="currentColor" strokeWidth="2" />
+        </svg>
+        <span className="hidden text-base font-[600] text-ink sm:inline">{copy('ui.app.name')}</span>
+      </Link>
+      <Breadcrumb crumbs={crumbs} className="min-w-0 flex-1" />
+      {/* One control, two shapes: a wide trigger from 640 px, an icon below it. The display switch lives on a wrapper
+          because a utility class cannot override the Button's own `inline-flex` (both are single classes, 8.14). */}
+      <span className="hidden shrink-0 sm:flex sm:min-w-56">
+        <Button variant="secondary" size="sm" onClick={onPalette} aria-label={copy('ui.topbar.palette_label')} icon={<Search size={14} />} className="w-full justify-between text-ink-3">
+          <span>{copy('ui.topbar.palette')}</span>
+          <Kbd keys="ctrl+k" />
+        </Button>
+      </span>
+      <span className="flex shrink-0 sm:hidden">
+        <IconButton label={copy('ui.topbar.palette_label')} variant="ghost" onClick={onPalette}>
+          <Search size={18} />
+        </IconButton>
+      </span>
+      <GpuChip status={status} />
+      <Link to="/screens" className={cn('inline-flex h-8 shrink-0 items-center rounded-pill border px-2 text-xs no-underline sm:px-3', needs ? 'border-ink text-ink' : 'border-line-2 text-ink-3')} aria-label={needs ? copy('ui.topbar.needs_you', { count: needs }) : copy('ui.topbar.needs_you_none')} data-needs-you={needs}>
+        <StatusPill kind="decision" word={needs ? copy('ui.topbar.needs_you', { count: needs }) : copy('ui.topbar.needs_you_none')} />
+      </Link>
+      <NoticesBell enabled={signedIn} />
+      <InstallPill enabled={signedIn} />
+      <IconButton label={copy('ui.topbar.why_label')} variant="ghost" onClick={onWhy}>
+        <HelpCircle size={18} />
+      </IconButton>
+    </header>
+  );
+}
