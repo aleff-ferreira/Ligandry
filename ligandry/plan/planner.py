@@ -1,0 +1,103 @@
+"""From a request to a Plan, and from a Plan to what the runner launches (API_CONTRACT 7.2, 8.1).
+
+`plan_from_legacy` turns the legacy `POST /api/runs` body into a Draft so it passes the same audit and Decision gate as
+the wizard (FX-7, U7, MD18); `run_config` turns an approved Plan into the configuration `ligandry.api.runs._launch`
+hands the Campaign (the legacy `RunIn` shape plus the plan's flexibility, overrides, per-engine file choice, the audit
+folder to adopt prepared files from, and the skips every Decision decided). Nothing here decides anything scientific:
+it carries the Plan's answers.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from ..engines import REGISTRY
+from .models import Ack, Draft, DecisionAnswer, EngineDraft, FlexibilityDraft, LigandDraft, MoleculesDraft, PocketDraft, TargetDraft
+from .plan import PlanContext, compute_plan
+
+LEGACY_OPTIONS = {"dock_as_supplied": "dock_rigid", "dock_as_is": "dock_as_is", "leave_out": "leave_out", "re_prepare": "re_prepare",
+                  "dock_rigid": "dock_rigid"}
+
+
+def reads_a_file(config: Dict[str, Any], engines: Optional[Dict[str, Any]] = None) -> bool:
+    """True when a selected engine reads a prepared ligand file (then the audit gate applies; API_CONTRACT 1.8)."""
+    registry = engines if engines is not None else REGISTRY
+    for e in config.get("engines", []):
+        engine = registry.get(e.get("engine_id") or e.get("id"))
+        if engine is not None and tuple(getattr(engine, "ligand_formats", ()) or ()):
+            return True
+    return False
+
+
+def plan_from_legacy(config: Dict[str, Any]) -> Draft:
+    """The implicit draft of a legacy body (`RunIn` plus the additive `flexibility`, `receptor_id`/`target_id`, `seeds`)."""
+    flexibility = dict(config.get("flexibility") or {})
+    ack = flexibility.get("ack")
+    ligands = [LigandDraft(name=l["name"], smiles=l.get("smiles"), sequence=l.get("sequence"), path=l.get("path"))
+               for l in config.get("ligands") or []]
+    seeds = config.get("seeds") or {}
+    engines = []
+    for e in config.get("engines", []):
+        eid = e.get("engine_id") or e.get("id")
+        params = dict(e.get("params") or {})
+        engine_seeds = list(seeds.get(eid) or ([params["seed"]] if "seed" in params else []))
+        engines.append(EngineDraft(id=eid, use=True, preset="custom", params=params, workers=e.get("workers"),
+                                   batch_size=e.get("batch_size"), timeout_s=e.get("timeout"), seeds=engine_seeds))
+    decisions: Dict[str, DecisionAnswer] = {}
+    for kind, answers in (config.get("decisions") or {}).items():
+        if not isinstance(answers, dict):
+            continue
+        if "option" in answers and all(isinstance(v, str) for v in answers.values()) and set(answers) <= {"option", "reason", "at"}:
+            decisions[kind] = DecisionAnswer(option=LEGACY_OPTIONS.get(answers["option"], answers["option"]), reason=answers.get("reason"))
+            continue
+        for name, option in answers.items():
+            if not isinstance(option, str):
+                continue
+            key = kind if name == "*" or kind in ("supplied_pdbqt", "over_limit_remainder", "rigid_ack") else f"{kind}:{name}"
+            decisions[key] = DecisionAnswer(option=LEGACY_OPTIONS.get(option, option))
+    box = config.get("box") or None
+    draft = Draft(
+        name=config.get("name") or "screen",
+        target=TargetDraft(receptor_id=config.get("receptor_id") or config.get("target_id"), path=config.get("receptor"),
+                           ph=float(config.get("ph", 7.4))),
+        pocket=PocketDraft(center=list(box["center"]) if box else None, size=list(box["size"]) if box else None,
+                           spacing=float(config.get("grid_spacing", 0.375))),
+        molecules=MoleculesDraft(library_id=config.get("library_id") or None, ligands=ligands, controls=list(config.get("controls") or [])),
+        engines=engines,
+        flexibility=FlexibilityDraft(**{k: v for k, v in flexibility.items() if k != "ack"}, ack=Ack(**ack) if isinstance(ack, dict) else None),
+        decisions=decisions)
+    return draft
+
+
+def build(draft: Draft, ctx: PlanContext) -> Tuple[Dict[str, Any], List[Dict[str, Any]], Dict[str, Any]]:
+    """`compute_plan` as documents."""
+    plan, ledger, private = compute_plan(draft, ctx)
+    return plan.model_dump(), ledger, private
+
+
+def run_config(plan: Dict[str, Any], private: Dict[str, Any], draft: Optional[Dict[str, Any]] = None,
+               name: Optional[str] = None) -> Dict[str, Any]:
+    """What `POST /api/runs` launches for an approved Plan: the legacy `RunIn` shape plus the Plan's facts."""
+    draft = draft or {}
+    engines = []
+    for ep in plan.get("engines", []):
+        if not ep.get("use", True):
+            continue
+        estimate = (ep.get("estimate") or {}).get("per_ligand_s") or {}
+        engines.append({"engine_id": ep["id"], "params": dict((private.get("engine_params") or {}).get(ep["id"]) or ep.get("params") or {}),
+                        "workers": ep.get("workers") or 1, "batch_size": ep.get("batch_size"), "timeout": ep.get("timeout_s"),
+                        "seconds_per_ligand": estimate.get("high"), "skip": dict((private.get("skips") or {}).get(ep["id"]) or {}),
+                        "seeds": list(ep.get("seeds") or [])})
+    receptor = private.get("prepared_receptor_path") or private.get("receptor_path")
+    library_id = private.get("library_id")
+    ligands = [] if library_id else [{k: l.get(k) for k in ("name", "smiles", "sequence", "path")} for l in private.get("ligands") or []]
+    answers = {did: {"option": a.get("option"), **({"reason": a["reason"]} if a.get("reason") else {})}
+               for did, a in (draft.get("decisions") or {}).items() if isinstance(a, dict) and a.get("option")}
+    return {"name": name or plan.get("name") or draft.get("name") or "screen", "receptor": receptor, "target_id": private.get("receptor_id"),
+            "ligands": ligands, "library_id": library_id, "engines": engines, "box": private.get("box"),
+            "ph": private.get("ph", 7.4), "grid_spacing": private.get("spacing", 0.375), "controls": list(private.get("controls") or []),
+            "decisions": answers, "tags": [], "notes": None,
+            "flexibility": private.get("flexibility"), "overrides": private.get("overrides") or {}, "reads_file": private.get("reads_file") or {},
+            "ligand_dir": private.get("ligand_dir"), "plan_id": plan.get("plan_id"), "plan_hash": plan.get("plan_hash"),
+            "draft_id": plan.get("draft_id"), "seeds": plan.get("seeds") or {}}

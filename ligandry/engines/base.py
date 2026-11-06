@@ -3,10 +3,11 @@
 Engines never build shell strings: `build_command` returns an argument list.
 `detect()` is advisory: it reports where an engine can run, it never blocks configuring one.
 
-Besides running, an engine describes itself (`describe()`: the card of UX_SPEC 4.4 with sentences, scores, limits,
-presets and evidence tags), says what it does with a flexibility request (`honours()`, UX_SPEC 5.8) and which
-prepared file it reads for a molecule (`input_file_for()`, UX_SPEC 5.8), so that no page holds an engine fact of
-its own (L2).
+Besides running, an engine describes itself (`describe()`: the `EngineDoc` of API_CONTRACT 4.16, the card of
+UX_SPEC 4.4 with sentences, scores, limits, presets and evidence tags), says what it does with a flexibility request
+(`honours()`, UX_SPEC 5.8) and which prepared file it reads for a molecule (`input_file_for()`, UX_SPEC 5.8), so that
+no page holds an engine fact of its own (L2). Every fact the card prints is a class attribute or a method here, with
+its evidence, never a literal in the interface.
 """
 
 from __future__ import annotations
@@ -25,6 +26,9 @@ if TYPE_CHECKING:                                     # pragma: no cover
 
 HONOUR_KINDS = ("free_bonds", "opened_ring", "frozen_bonds", "rigid_body", "protein")
 HONOUR_STATUSES = ("honoured", "changed", "not_applicable")
+LIMIT_SOURCES = ("probe", "headers", "table", "engine_docs", "unknown")
+LIMIT_EVIDENCE = {"probe": "measured_here", "headers": "engine_docs", "table": "unverified", "engine_docs": "engine_docs",
+                  "unknown": "unverified"}
 
 
 @dataclass
@@ -84,6 +88,23 @@ class EngineStatus:
     message: str = ""
 
 
+def unknown_limits(engine_version: Optional[str] = None) -> Dict[str, Any]:
+    """The `Limits` document of API_CONTRACT 2.5 when nothing is known: nulls with `source: 'unknown'`, never a guess."""
+    return {"max_torsions": None, "max_atoms": None, "max_atom_types": None, "max_grid_points": None, "max_edge_A": None,
+            "source": "unknown", "engine_version": engine_version, "checked_at": None, "evidence": UNVERIFIED}
+
+
+def limits_from_plan(doc: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    """`ligandry.plan.limits.Limits` (probe, headers or table) as the contract's `Limits`, with its evidence tag."""
+    if not doc:
+        return None
+    source = doc.get("source") if doc.get("source") in LIMIT_SOURCES else "unknown"
+    return {"max_torsions": doc.get("max_torsions"), "max_atoms": doc.get("max_atoms"), "max_atom_types": doc.get("max_atom_types"),
+            "max_grid_points": doc.get("max_grid_points"), "max_edge_A": doc.get("max_edge_A"), "source": source,
+            "engine_version": doc.get("engine_version"), "checked_at": doc.get("checked_at"),
+            "evidence": doc.get("evidence") or LIMIT_EVIDENCE[source]}
+
+
 class Engine(ABC):
     id: str = ""
     name: str = ""
@@ -95,7 +116,18 @@ class Engine(ABC):
     uses_cuda: bool = False               # the health check also initialises CUDA through the runtime library
     device_param: Optional[str] = None    # the parameter that names a graphics card, if any
     device_index_base: Optional[int] = None   # AutoDock-GPU counts cards from 1, GNINA and DynamicBind from 0
+    device_kind: str = "none"             # index (which card) | count (how many) | none (API_CONTRACT 4.16)
     HONOURS: Dict[str, str] = {}          # flexibility request kind -> honoured | changed | not_applicable
+    # ---- card facts (API_CONTRACT 4.16); each adapter states its own ---------------------------------------------
+    runtime_model: str = "per_ligand"     # per_ligand | batch
+    needs_box: str = "required"           # required | box_or_reference | optional_hint | none
+    protein_treatment: str = "rigid"      # rigid | rigid_unless_flexres | predicted | moves
+    molecule_treatment: str = "free_bonds_from_file"   # free_bonds_from_file | own_perception_or_file | generated
+    pose_format: str = "none"             # pdbqt | sdf | pdb | none
+    pose_collected: bool = False
+    pose_frame: str = "receptor"          # receptor | prediction
+    torsional_term_kcal_per_bond: Optional[float] = None
+    citation_url: str = ""
 
     @abstractmethod
     def detect(self, prefix: Path) -> EngineStatus: ...
@@ -125,36 +157,51 @@ class Engine(ABC):
         """Command `health` runs to see whether the executable starts; override when it is not runnable itself."""
         return [str(executable), "--version"]
 
+    def parse_version(self, first_line: Optional[str]) -> Optional[str]:
+        """The engine's own version from the first line its start-up probe printed; None when the line is not one."""
+        return first_line or None
+
     def health(self, prefix: Path, executable: Optional[Path] = None) -> Health:
-        """Can the installed engine start? Cheap: it never launches real work. `health.diagnose` decodes the answer."""
+        """Can the installed engine start? Cheap: it never launches real work. `health.diagnose` decodes the answer
+        into the contract's `EngineHealth`; this keeps the legacy four-field `Health` for the CLI and the runner."""
         exe = executable or self.detect(prefix).executable
         if exe is None:
             return Health(False, "component not installed")
         return probe(self.probe_command(exe), self.environment(prefix))
 
-    # ---- describing itself (UX_SPEC 4.4, 5.8, 11.2) ---------------------------------------------
-    def describe(self, prefix: Path, system: Optional["SystemInfo"] = None,
-                 data_dir: Optional[Path] = None) -> Dict[str, Any]:
-        """The engine card: sentences, scores, limits with provenance, presets, honours table, state on this host."""
-        from .describe import build_card                  # late: describe imports the rule modules
+    # ---- describing itself (UX_SPEC 4.4, 5.8, 7.1; API_CONTRACT 4.16) -------------------------------------------
+    def describe(self, prefix: Path, system: Optional["SystemInfo"] = None, data_dir: Optional[Path] = None,
+                 refresh: bool = False) -> Dict[str, Any]:
+        """The `EngineDoc`: sentences, scores, limits with provenance, presets, health, self-test, state on this host."""
+        from .describe import build_doc                   # late: describe imports the rule modules
 
-        return build_card(self, prefix, system, data_dir)
+        return build_doc(self, prefix, system, data_dir, refresh=refresh)
+
+    def selftest(self, prefix: Path, probe_limits: bool = True, device: Optional[str] = None,
+                 data_dir: Optional[Path] = None, log: Any = None) -> Dict[str, Any]:
+        """A real docking of the bundled test molecule on this computer, recorded with the engine (API_CONTRACT 4.19)."""
+        from .selftest import run_selftest
+
+        return run_selftest(self.id, prefix, probe_limits=probe_limits, device=device, data_dir=data_dir, log=log)
 
     def defaults(self) -> Dict[str, Any]:
         """Ligandry's default for every parameter that has one (the schema's `default`)."""
         return {k: p["default"] for k, p in self.schema().get("properties", {}).items() if "default" in p}
 
     def scores(self) -> List[Dict[str, Any]]:
-        """Score definitions: id (a Result field), unit, direction, whether it is the primary score."""
+        """Score definitions (`ScoreDef` without the catalogue's words): key, unit, direction, primary, typical range,
+        uncertainty note. `key` is the field of `Result` (`score`) or of `Result.extras`."""
         return []
 
     def constraints(self) -> List[Dict[str, Any]]:
-        """Limits other than torsions / atoms / atom types (box ceilings, affinity atoms), each with provenance."""
+        """Limits other than torsions / atoms / atom types (box ceilings, affinity atoms), each with provenance.
+        `ligandry.pocket` reads these by id (`grid_points_per_axis`, `grid_spacing_A`, `box_edge_A`, `box`)."""
         return []
 
-    def limits(self, prefix: Path, data_dir: Optional[Path] = None) -> Optional[Dict[str, Any]]:
-        """The probed limits document stored with the engine, or None when the engine has no such ceilings."""
-        return None
+    def limits(self, prefix: Path, data_dir: Optional[Path] = None) -> Dict[str, Any]:
+        """The `Limits` of API_CONTRACT 2.5: read from the installed engine (probe, headers, table, documentation),
+        with `source`, `checked_at` and `evidence`; `source: 'unknown'` and nulls when nothing is known."""
+        return unknown_limits()
 
     def _limits_document(self, prefix: Path, data_dir: Optional[Path] = None) -> Optional[Dict[str, Any]]:
         """`plan.limits` (B3) keeps the stored probe, the headers and the table; here it gains its evidence tag."""
@@ -162,23 +209,17 @@ class Engine(ABC):
         from ..plan import limits as plan_limits
 
         found = plan_limits.engine_limits(Path(prefix), Path(data_dir or get_data()), self.id, probe=False)
-        if found is None:
-            return None
-        doc = found.to_dict()
-        doc["evidence"] = {"probe": "measured_here", "headers": "engine_docs"}.get(found.source, "unverified")
-        return doc
+        return limits_from_plan(found.to_dict()) if found is not None else None
 
-    def speed(self, selftest: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Seconds per molecule with evidence; an engine never run on a Ligandry host shows no estimate (L8)."""
-        return {"seconds_per_molecule": None, "evidence": UNVERIFIED,
-                "basis": _catalogue().text("engines.card.no_estimate"), "measured_here": None}
+    def quality_bands(self) -> Optional[Dict[str, Any]]:
+        """`QualityBands` (API_CONTRACT 2.5): free-bond counts above which docking gets less reliable, with provenance."""
+        return None
 
-    def _measured_here(self, selftest: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-        docking = (selftest or {}).get("docking") or {}
-        if not selftest or not selftest.get("ok") or docking.get("seconds") is None:
-            return None
-        return {"seconds": docking["seconds"], "at": selftest.get("finished_at"),
-                "basis": _catalogue().text("engines.card.selftest_basis")}
+    def timing(self, selftest: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Seconds per molecule with evidence (`EngineDoc.timing`); an engine never run on a Ligandry host shows no
+        estimate at all (L8): `per_ligand_s` null, evidence `unverified`."""
+        return {"per_ligand_s": None, "evidence": UNVERIFIED, "basis": _catalogue().text("engines.card.no_estimate"),
+                "measured_at": None}
 
     def honours(self, kind: str, **detail: Any) -> Dict[str, Any]:
         """What this engine does with a flexibility request, in its own words (UX_SPEC 5.8)."""
@@ -190,13 +231,13 @@ class Engine(ABC):
 
     def input_file_for(self, audit: Optional[Mapping[str, Any]], settings: Mapping[str, Any]) -> Dict[str, Any]:
         """Which prepared file this engine reads for a molecule: format, whether the count is the engine's own
-        or estimated, and why. `audit` is the molecule's flexibility audit (UX_SPEC 11.4 `FlexAudit`) or None."""
+        or estimated, and why. `audit` is the molecule's flexibility audit (API_CONTRACT 2.7 `FlexAudit`) or None."""
         fmt = self.ligand_formats[0] if self.ligand_formats else "smiles"
         return {"format": fmt, "basis": "engine", "reason": _catalogue().text(f"engines.{self.short}.card.reads_file")}
 
-    def devices_info(self) -> Dict[str, Any]:
-        return {"param": self.device_param, "index_base": self.device_index_base,
-                "note": _catalogue().text(f"engines.{self.short}.devices")}
+    def reads_file_rule(self) -> str:
+        """One sentence on how the file an engine reads is chosen (`EngineDoc.reads_file_rule`)."""
+        return _catalogue().text(f"engines.{self.short}.reads_file.rule")
 
     def to_engine_index(self, device_index: int) -> Optional[int]:
         """The value of the device parameter for the device the interface stores as a 0-based index."""
@@ -208,9 +249,9 @@ class Engine(ABC):
     def unverified(self) -> bool:
         return is_unverified(self.id)
 
-    def _notes_speed(self, low: float, high: float, basis: str, selftest: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-        return {"seconds_per_molecule": {"low": low, "high": high}, "evidence": ESTIMATE, "basis": basis,
-                "measured_here": self._measured_here(selftest)}
+    def _notes_timing(self, low: float, high: float, basis: str) -> Dict[str, Any]:
+        """A per-molecule range measured on the notes' host: an estimate here, with the measurement as its basis."""
+        return {"per_ligand_s": {"low": low, "high": high}, "evidence": ESTIMATE, "basis": basis, "measured_at": None}
 
 
 @dataclass
@@ -224,6 +265,8 @@ class BatchSpec:
 
 class BatchEngine(Engine):
     """Engines that screen a whole library in one process (model loaded once), e.g. DynamicBind."""
+
+    runtime_model = "batch"
 
     @abstractmethod
     def prepare_batch(self, batch: BatchSpec) -> None: ...

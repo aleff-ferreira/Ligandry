@@ -14,6 +14,7 @@ environment (`AUTODOCK_GPU=/opt/ad/autodock_gpu ./pipeline_run.sh`) instead of b
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import shlex
@@ -150,7 +151,8 @@ elif suffix in (".sdf", ".sd"):
             items.append({"name": name, "path": str(staging / f"{name}.sdf")})
 else:
     sys.exit(f"unsupported library format: {library.name} (use .smi, .sdf or .fasta)")
-print(json.dumps({"outdir": outdir, "seed": seed, "optimize": True, "formats": ["pdbqt"], "items": items}))
+flexibility = json.loads(@@FLEX_JSON@@)      # the screen's flexibility options, passed to the same Meeko worker Ligandry uses
+print(json.dumps({"outdir": outdir, "seed": seed, "optimize": True, "formats": @@FORMATS@@, "items": items, "flexibility": flexibility}))
 PY
 "$PYTHON" prep/meeko_worker.py prep/job.json > prep/ligand_results.jsonl
 PREPARED=$(grep -c '"ok": true' prep/ligand_results.jsonl || true)
@@ -219,7 +221,7 @@ for row in rows[:10]:
     print(f"  {row[0]:<24} {row[1]:>8.2f} kcal/mol   Ki {row[2]}")
 PY
 echo "Done $(date). Results: $WORKDIR/results.csv" | tee -a summary.txt
-"""
+@@EXTRA_STAGES@@"""
 
 
 def _ligandry_script(config: Dict[str, Any]) -> str:
@@ -240,11 +242,22 @@ def _ligandry_script(config: Dict[str, Any]) -> str:
     device = str(config.get("device", "all"))
     if device != "all":
         device = str(int(device))
+    for flag in ("heurmax", "asfreq", "stopstd", "psize", "lsit", "rmstol"):
+        if config.get(flag) is not None:
+            extra += [f"--{flag}", str(float(config[flag]) if flag in ("stopstd", "rmstol") else int(config[flag]))]
+    if config.get("autostop") is False:
+        extra += ["--autostop", "0"]
+    flex = config.get("flexibility")
+    if flex is not None and not isinstance(flex, dict):
+        raise ValueError("flexibility must be an object")
+    formats = ["pdbqt"] + (["sdf"] if config.get("want_sdf") else [])
     return _fill(LIGANDRY, {
         "WORKDIR": _sh(config["workdir"]), "RECEPTOR": _sh(config["receptor"]), "LIBRARY": _sh(config["library"]),
         "CENTER": "%g %g %g" % center, "NPTS": "%d %d %d" % npts, "SPACING": f"{spacing:g}",
         "NRUN": str(int(config.get("nrun", 20))), "DEVICE": _sh(device), "SEED": str(int(config.get("seed", 42))),
         "PH": f"{float(config.get('ph', 7.4)):g}", "AD_EXTRA": " ".join(shlex.quote(e) for e in extra),
+        "FLEX_JSON": repr(json.dumps(flex, sort_keys=True)), "FORMATS": json.dumps(formats),
+        "EXTRA_STAGES": str(config.get("extra_stages") or ""),
         "WORKER": _embed(_HERE / "prep" / "meeko_worker.py", "LIGANDRY_MEEKO_WORKER"),
         "DLG": _embed(_HERE / "dlg.py", "LIGANDRY_DLG_PARSER")})
 
@@ -398,3 +411,100 @@ def generate_slurm_script(config: Dict[str, Any], flavor: str = "ligandry") -> s
               "# Load site modules here, e.g.:  module load cuda  (and the tools your cluster provides)\n\n")
     body = generate_bash_script(config, flavor)
     return header + body.split("\n", 1)[1]
+
+
+# ---------------------------------------------------------------------------------------------------
+GNINA_STAGE = r"""
+# ---- 6. GNINA (every effective parameter of the screen; the CNN re-scores the Vina poses) -------------------
+GNINA="${GNINA:-gnina}"
+echo "[6] GNINA" | tee -a summary.txt
+mkdir -p docking/gnina
+for f in "$WORKDIR"/ligands/*.@@GNINA_INPUT@@; do
+  name=$(basename "$f" .@@GNINA_INPUT@@)
+  "$GNINA" -r "$RECEPTOR_PDB_FOR_GNINA" -l "$f" --center_x @@CX@@ --center_y @@CY@@ --center_z @@CZ@@ \
+      --size_x @@SX@@ --size_y @@SY@@ --size_z @@SZ@@ @@GNINA_EXTRA@@ -o "docking/gnina/$name.sdf.gz" \
+      > "docking/gnina/$name.log" 2>&1 || echo "  gnina failed for $name (see docking/gnina/$name.log)" | tee -a summary.txt
+done
+"""
+
+
+def _engine_param_lines(engine_id: str, params: Dict[str, Any], command: Optional[List[str]], seeds: Any) -> str:
+    lines = [f"# engine {engine_id}: every effective parameter of the screen (I15, HT12)"]
+    for key in sorted(params):
+        lines.append(f"#   {key} = {params[key]!r}")
+    if seeds:
+        lines.append(f"#   planned seeds: {seeds}")
+    if command:
+        lines.append("#   recorded command line: " + " ".join(shlex.quote(str(c)) for c in command))
+    return "\n".join(lines) + "\n"
+
+
+def run_script_config(run: Dict[str, Any], library: str, workdir: str) -> Dict[str, Any]:
+    """The script configuration behind a stored run: the box, the receptor, every AutoDock-GPU parameter, the planned
+    seed, the flexibility options; other engines become stages or documented sections (API_CONTRACT 8.15)."""
+    config = run.get("config") or {}
+    meta = run.get("meta") or {}
+    engines = {e["engine_id"]: e for e in config.get("engines", []) if isinstance(e, dict)}
+    box = config.get("box") or {}
+    if not box.get("center") or not box.get("size"):
+        raise ValueError("this screen has no search box recorded: a blind screen cannot be exported as a script")
+    adg = engines.get("autodock-gpu") or (next(iter(engines.values()), {}) if engines else {})
+    params = dict(adg.get("params") or {})
+    seeds = meta.get("seeds") or {}
+    planned = [s for e in engines.values() for s in (e.get("seeds") or [])]
+    recorded = [v.get("value") for v in seeds.values() if isinstance(v, dict) and v.get("value") is not None]
+    seed = params.get("seed") or (seeds.get("autodock-gpu") or {}).get("value") or (adg.get("seeds") or [None])[0] or (planned + recorded + [42])[0]
+    out: Dict[str, Any] = {"workdir": workdir, "receptor": config.get("receptor") or "receptor.pdb", "library": library,
+                           "grid_center": list(box["center"]), "grid_size": list(box["size"]),
+                           "grid_spacing": config.get("grid_spacing", 0.375), "ph": config.get("ph", 7.4), "seed": int(seed),
+                           "nrun": params.get("nrun", 20), "device": params.get("device", "all") if not params.get("all_devices") else "all",
+                           "flexibility": config.get("flexibility"), "want_sdf": "gnina" in engines}
+    for key in ("lsmet", "heuristics", "nev", "ngen", "heurmax", "asfreq", "stopstd", "psize", "lsit", "rmstol", "autostop"):
+        if params.get(key) is not None:
+            out[key] = params[key]
+    header = ["# Generated by Ligandry from the stored plan of screen %r (%s)" % (run.get("name"), run.get("id")),
+              f"# plan_hash {run.get('plan_hash') or ((run.get('record') or {}).get('plan_hash') if isinstance(run.get('record'), dict) else '') or 'none'}",
+              "# Needs the tools Ligandry installed (RDKit + Meeko, AutoGrid4, AutoDock-GPU, GNINA when used); the limits are re-checked here:",
+              "#   AutoDock-GPU refuses a molecule over its own torsion or atom limit and says so in its output (kept per molecule)."]
+    commands = meta.get("commands") or {}
+    for eid, e in engines.items():
+        header.append(_engine_param_lines(eid, e.get("params") or {}, commands.get(eid), e.get("seeds")).rstrip("\n"))
+    extra_stages = ""
+    if "gnina" in engines:
+        gp = dict(engines["gnina"].get("params") or {})
+        gseed = gp.get("seed") or (seeds.get("gnina") or {}).get("value")
+        gextra = []
+        for key in ("exhaustiveness", "num_modes", "cnn_scoring", "cnn", "cpu"):
+            if gp.get(key) is not None:
+                gextra += [f"--{key}", str(gp[key])]
+        if gseed is not None:
+            gextra += ["--seed", str(int(gseed))]
+        cx, cy, cz = (float(v) for v in box["center"])
+        sx, sy, sz = (float(v) for v in box["size"])
+        reads_pdbqt = (config.get("reads_file") or {}).get("gnina") == "pdbqt"
+        stage = GNINA_STAGE.replace("@@GNINA_INPUT@@", "pdbqt" if reads_pdbqt else "sdf")
+        for key, value in (("@@CX@@", cx), ("@@CY@@", cy), ("@@CZ@@", cz), ("@@SX@@", sx), ("@@SY@@", sy), ("@@SZ@@", sz)):
+            stage = stage.replace(key, f"{value:g}")
+        stage = stage.replace("@@GNINA_EXTRA@@", " ".join(shlex.quote(x) for x in gextra))
+        stage = stage.replace("$RECEPTOR_PDB_FOR_GNINA", '"${RECEPTOR_PDB:-$RECEPTOR}"')
+        extra_stages += stage
+    for eid in engines:
+        if eid not in ("autodock-gpu", "gnina"):
+            extra_stages += (f"\n# ---- {eid}: not exported as a stage in this version; its effective parameters are listed in the header "
+                             f"and its recorded command line is above. ----\n")
+    out["header"] = "\n".join(header) + "\n"
+    out["extra_stages"] = extra_stages
+    return out
+
+
+def generate_run_script(run: Dict[str, Any], fmt: str = "bash", flavor: str = "ligandry", library: str = "library.smi",
+                        workdir: str = "./ligandry_run") -> str:
+    """A standalone script that reproduces a stored screen for every selected engine with every effective parameter."""
+    config = run_script_config(run, library, workdir)
+    make = generate_bash_script if fmt == "bash" else generate_slurm_script
+    script = make(config, flavor)
+    lines = script.split("\n")
+    cut = 1
+    while cut < len(lines) and lines[cut].startswith("#SBATCH"):      # SLURM reads its directives before any other line
+        cut += 1
+    return "\n".join(lines[:cut]) + "\n" + config["header"] + "\n".join(lines[cut:])

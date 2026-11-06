@@ -39,9 +39,15 @@ class DynamicBind(BatchEngine):
     component = "dynamicbind"
     capabilities = frozenset({"flexible_protein", "returns_pose", "needs_smiles", "batch", "predicts_pkd"})
     uses_cuda = True
-    device_param, device_index_base = "device", 0
+    device_param, device_index_base, device_kind = "device", 0, "index"
     HONOURS = {"free_bonds": "not_applicable", "opened_ring": "not_applicable", "frozen_bonds": "not_applicable",
                "rigid_body": "not_applicable", "protein": "not_applicable"}
+    # ---- card facts (API_CONTRACT 4.16); every one of them unverified on a Ligandry computer ----
+    runtime_model = "batch"
+    needs_box = "none"                            # blind: the whole protein is searched
+    protein_treatment = "moves"
+    molecule_treatment = "generated"
+    pose_format, pose_collected, pose_frame = "none", False, "prediction"    # DB-POSES-LOST
 
     def detect(self, prefix: Path) -> EngineStatus:
         script = prefix / "components" / self.component / "DynamicBind" / SCRIPT
@@ -52,8 +58,10 @@ class DynamicBind(BatchEngine):
         return EngineStatus(weights.exists(), executable=script, message=msg)
 
     def scores(self) -> List[Dict[str, Any]]:
-        return [{"id": "score", "unit": "pK", "direction": "higher_better", "primary": True},
-                {"id": "lddt", "unit": "0 to 1", "direction": "higher_better", "primary": False}]
+        return [{"key": "score", "unit": "pK", "direction": "higher_better", "primary": True, "typical": None,
+                 "uncertainty_note": "a pKd-like value, the opposite direction of docking energies (not verified on a Ligandry computer)"},
+                {"key": "lddt", "unit": "", "direction": "higher_better", "primary": False, "typical": {"low": 0.0, "high": 1.0},
+                 "uncertainty_note": "about 0.5 is usable and 0.7 high: a rule of thumb, not measured here"}]
 
     def constraints(self) -> List[Dict[str, Any]]:
         return [{"id": "box", "max": None, "source": "engine_docs", "evidence": ENGINE_DOCS,

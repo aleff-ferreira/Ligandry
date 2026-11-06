@@ -1,0 +1,5 @@
+# Rehearsal molecules: each one raises exactly one card. The last line is malformed on purpose (a problem with its line number).
+CC1CCCCCCCCCCCC(=O)C1 muscone
+C1C2CC3CC1CC(C2)C3 adamantane
+O=C(NCc1ccccc1)c1ccc(F)cc1 fluoro_amide
+C1CC(( broken_smiles

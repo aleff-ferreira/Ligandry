@@ -10,6 +10,7 @@ import stat
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import get_args, get_origin
 
 import pytest
@@ -20,10 +21,12 @@ from starlette.responses import JSONResponse, Response
 
 from ligandry import __version__, cli
 from ligandry.api import session
-from ligandry.api.app import NO_INTERFACE, WEB_DIR, app, build_app, web_state
-from ligandry.api.session import test_client
+from ligandry.api.app import NO_INTERFACE, WEB_DIR, api_routes, app, build_app, web_state
+from ligandry.api.session import make_client
 
 BASE = "http://127.0.0.1:8000"
+ROOT = Path(__file__).resolve().parent.parent
+PLACEHOLDER_DIR = ROOT / "apps" / "web" / "placeholder"      # the committed placeholder (W9); ligandry/web may hold a build
 
 
 def built_site(root):
@@ -35,19 +38,22 @@ def built_site(root):
 
 # ---- 3.2, 10.9: the page ------------------------------------------------------------------------------------------------------------
 def test_the_committed_placeholder_is_marked_and_never_served():
-    assert web_state(WEB_DIR) == "placeholder"                 # the checkout ships the placeholder; the wheel gets a build
-    assert 'name="ligandry-placeholder"' in (WEB_DIR / "index.html").read_text()
-    c = TestClient(app, base_url=BASE)
+    assert web_state(PLACEHOLDER_DIR) == "placeholder"         # what ensure-web.mjs copies when no build exists (10.9)
+    assert 'name="ligandry-placeholder"' in (PLACEHOLDER_DIR / "index.html").read_text()
+    assert web_state(WEB_DIR) in ("placeholder", "built")      # the package dir holds either; never anything else
+    c = TestClient(build_app(PLACEHOLDER_DIR), base_url=BASE)
     r = c.get("/")
     assert r.status_code == 503 and NO_INTERFACE in r.text and "<title>Ligandry</title>" in r.text
     assert c.get("/screens/new/target").status_code == 503
-    assert c.get("/api/health").json() == {"status": "ok", "version": __version__, "web": "placeholder"}
+    health = c.get("/api/health").json()
+    assert {k: health[k] for k in ("status", "version", "web")} == {"status": "ok", "version": __version__, "web": "placeholder"}
+    assert health["uptime_s"] >= 0 and health["features_url"] == "/api/system"          # contract 12
     assert c.get("/docs").status_code == 200
 
 
 def test_a_built_interface_is_served_with_spa_fallback_and_cache_rules(tmp_path):
     site = build_app(built_site(tmp_path / "web"))
-    c = test_client(site)
+    c = make_client(site)
     home = c.get("/")
     assert home.status_code == 200 and "<title>Ligandry</title>" in home.text
     assert home.headers["cache-control"] == "no-cache"
@@ -62,9 +68,13 @@ def test_a_built_interface_is_served_with_spa_fallback_and_cache_rules(tmp_path)
 
 
 def test_a_missing_build_is_reported_not_served(tmp_path):
-    c = TestClient(build_app(tmp_path / "nowhere"), base_url=BASE)
+    site = build_app(tmp_path / "nowhere")
+    c = TestClient(site, base_url=BASE)
     assert c.get("/api/health").json()["web"] == "missing" and c.get("/").status_code == 503
-    assert c.get("/api/nope").status_code == 404 and c.get("/api/nope").json()["code"] == "E_NOT_FOUND"
+    r = c.get("/api/nope")                                     # SEC-4: not signed in, the guard answers before any route
+    assert r.status_code == 401 and r.json()["code"] == "E_NOT_SIGNED_IN"
+    r = make_client(site).get("/api/nope")
+    assert r.status_code == 404 and r.json()["code"] == "E_NOT_FOUND"
 
 
 def test_the_web_dir_can_be_overridden_for_development(tmp_path, monkeypatch):
@@ -74,23 +84,19 @@ def test_the_web_dir_can_be_overridden_for_development(tmp_path, monkeypatch):
 
 
 # ---- 11.1 rule 1: response models -----------------------------------------------------------------------------------------------
-LEGACY_UNTYPED = {                 # routes that predate the rule; the list only shrinks (owners: B4 libraries, B5 runs/export)
-    "GET /api/engines/{engine_id}/schema",
-    "DELETE /api/libraries/{library_id}", "GET /api/libraries", "GET /api/libraries/{library_id}", "POST /api/libraries",
-    "POST /api/libraries/kmers", "POST /api/libraries/paths",
-    "GET /api/runs", "GET /api/runs/{run_id}", "POST /api/runs", "POST /api/runs/{run_id}/pause",
-    "POST /api/runs/{run_id}/restart", "GET /api/runs/{run_id}/results", "POST /api/runs/{run_id}/resume",
-    "POST /api/runs/{run_id}/stop",
-}
+LEGACY_UNTYPED: set = set()        # routes without a model yet; the list only shrinks. Empty: every route has one (B5's runs, results, poses and export routes went last)
 
 
 def _typed(route: APIRoute) -> bool:
     model = route.response_model
     if isinstance(model, type) and issubclass(model, BaseModel):
         return True
-    if get_origin(model) in (list, dict):
+    if get_origin(model) is not None:
         args = [a for a in get_args(model) if isinstance(a, type) and issubclass(a, BaseModel)]
         if args:
+            return True
+    for spec in (route.responses or {}).values():
+        if isinstance(spec, dict) and isinstance(spec.get("model"), type) and issubclass(spec["model"], BaseModel):
             return True
     streamed = isinstance(route.response_class, type) and issubclass(route.response_class, Response) \
         and not issubclass(route.response_class, JSONResponse)
@@ -98,13 +104,71 @@ def _typed(route: APIRoute) -> bool:
 
 
 def test_every_new_api_route_has_a_response_model():
-    for route in app.routes:
-        if not isinstance(route, APIRoute) or not route.path.startswith("/api/"):
+    served = [s for s in api_routes(app) if s.path.startswith("/api/")]
+    assert len(served) > 40, "the flattener must see the included routers' routes, not only the app's own"
+    untyped = {f"{'/'.join(sorted(s.methods))} {s.path}" for s in served if not _typed(s.route)}
+    assert untyped <= LEGACY_UNTYPED, f"{sorted(untyped - LEGACY_UNTYPED)} have no Pydantic response model (UX_SPEC 11.1 rule 1)"
+    assert {f"{'/'.join(sorted(s.methods))} {s.path}" for s in served} >= {"GET /api/system", "GET /api/status", "GET /api/settings",
+                                                                         "PUT /api/settings", "GET /api/jobs", "GET /api/jobs/{job_id}"}
+
+
+MODELS_MODULES = ("install", "preflight", "plan", "drafts", "receptors", "libraries", "samples", "machine", "settings", "jobs", "messages", "engines")
+
+
+def test_every_route_of_the_models_modules_declares_a_real_model_or_its_media_types():
+    """The strict reading of 11.1 rule 1 for the modules of the MODELS stream: no entry of their own in LEGACY_UNTYPED; a JSON route
+    has a declared `response_model` (the main answer, validated by FastAPI), a file or a stream has `response_class` and its media
+    types listed in `responses`, and every other documented answer is a model or content, never an empty promise."""
+    checked = 0
+    served_by_key: dict = {}
+    for served in api_routes(app):
+        served_by_key.setdefault(f"{'/'.join(sorted(served.methods))} {served.path}", []).append(served.route)
+    for served in api_routes(app):
+        route = served.route
+        module = route.endpoint.__module__.rsplit(".", 1)[-1]
+        if module not in MODELS_MODULES or not served.path.startswith("/api/"):
             continue
-        key = f"{'/'.join(sorted(route.methods))} {route.path}"
-        if _typed(route):
-            continue
-        assert key in LEGACY_UNTYPED, f"{key} has no Pydantic response model (UX_SPEC 11.1 rule 1)"
+        key = f"{'/'.join(sorted(served.methods))} {served.path}"
+        checked += 1
+        if all(_typed(r) for r in served_by_key[key]):             # a path served twice is listed for the copy that routing reaches first
+            assert key not in LEGACY_UNTYPED, f"{key} is typed now: remove it from LEGACY_UNTYPED"
+        streamed = isinstance(route.response_class, type) and issubclass(route.response_class, Response) and not issubclass(route.response_class, JSONResponse)
+        if streamed:
+            assert (route.responses.get(200) or {}).get("content"), f"{key}: a file or a stream lists its media types under responses[200]"
+        else:
+            assert route.response_model is not None, f"{key}: a JSON route declares its response_model"
+        for status, spec in (route.responses or {}).items():
+            assert isinstance(spec, dict) and (spec.get("model") is not None or spec.get("content")), f"{key}: the documented {status} says nothing"
+    assert checked > 80, "the flattener must see every module's routes"
+
+
+def test_every_router_module_under_the_api_package_is_included():
+    """app.py includes every `router` a module under ligandry.api exports, directly or nested in another's."""
+    import importlib
+    import pkgutil
+
+    from fastapi import APIRouter
+
+    import ligandry.api as api_pkg
+    from ligandry.api.app import NESTED, router_modules
+
+    served = {(m, s.path) for s in api_routes(app) for m in s.methods}
+    with_router = []
+    for module_info in pkgutil.iter_modules(api_pkg.__path__):
+        module = importlib.import_module(f"ligandry.api.{module_info.name}")
+        router = getattr(module, "router", None)
+        if isinstance(router, APIRouter):
+            with_router.append(module_info.name)
+            for route in router.routes:
+                if isinstance(route, APIRoute) and module_info.name not in NESTED:      # a nested router's prefix is its parent's
+                    assert all((m, route.path) in served for m in route.methods), (module_info.name, route.path)
+    assert set(router_modules()) | NESTED == set(with_router)
+    assert {"session", "jobs", "engines", "runs", "libraries", "messages", "machine", "settings"} <= set(router_modules())
+    paths = {s.path for s in api_routes(app)}
+    assert {"/api/health", "/api/system", "/api/status", "/api/settings", "/api/jobs", "/api/components", "/api/engines",
+            "/api/runs/{run_id}/results"} <= paths                      # the nested results router is served too
+    assert set(app.openapi()["paths"]) >= {p for p in paths if p.startswith("/api/")}   # and FastAPI agrees on every path
+    assert app.routes[-1].name == "web"                                 # the page is mounted last
 
 
 # ---- 3.3 to 3.5: the launcher ------------------------------------------------------------------------------------------------------
@@ -117,7 +181,7 @@ def free_port() -> int:
 def http(url, method="GET", headers=None, data=None):
     request = urllib.request.Request(url, method=method, headers=headers or {}, data=data)
     with urllib.request.urlopen(request, timeout=5) as r:
-        return r.status, dict(r.headers), r.read()
+        return r.status, r.headers, r.read()                  # HTTPMessage: case-insensitive (uvicorn sends `set-cookie`)
 
 
 def link_in(text, port):
@@ -129,7 +193,7 @@ def link_in(text, port):
 def sign_in(port, token):
     status, headers, _ = http(f"http://127.0.0.1:{port}/api/session", "POST", {"Content-Type": "application/json"},
                               json.dumps({"token": token}).encode())
-    assert status == 200 and headers["Set-Cookie"].startswith("ligandry_sid=")
+    assert status == 201 and headers["Set-Cookie"].startswith("ligandry_sid=")        # contract 4.1
     return headers["Set-Cookie"].split(";")[0]
 
 
@@ -171,7 +235,7 @@ def test_setup_starts_a_detached_server_prints_the_link_and_stop_ends_it(launche
         sign_in(port, token)
     assert refused.value.code == 401
     body = json.loads(http(f"http://127.0.0.1:{port}/api/system", headers={"Cookie": cookie})[2])
-    assert body["capabilities"]["session_token"] is True
+    assert body["features"]["session_token"] is True and "os:linux" in body["capabilities"]
     assert cli.main(["open", "--no-browser", "--no-wait"]) == 0  # reuses the running server with a fresh link
     out = capsys.readouterr().out
     assert "already running" in out and json.loads(registration.read_text())["pid"] == info["pid"]
@@ -212,7 +276,7 @@ def test_a_busy_port_moves_to_the_next_free_one(launcher, capsys):
 
 
 def test_setup_refuses_the_placeholder_and_the_missing_page(launcher, monkeypatch, capsys):
-    monkeypatch.setenv("LIGANDRY_WEB_DIR", str(WEB_DIR))
+    monkeypatch.setenv("LIGANDRY_WEB_DIR", str(PLACEHOLDER_DIR))
     assert cli.main(["setup", "--no-browser", "--no-wait"]) == 1
     assert NO_INTERFACE in capsys.readouterr().out and cli._read_registration() is None
     monkeypatch.setenv("LIGANDRY_WEB_DIR", str(launcher / "nowhere"))
@@ -277,7 +341,7 @@ def test_serve_takes_the_launcher_handshake_and_warns_about_the_placeholder(monk
     import uvicorn
 
     monkeypatch.setattr(uvicorn, "run", lambda *a, **kw: None)
-    monkeypatch.setenv("LIGANDRY_WEB_DIR", str(WEB_DIR))
+    monkeypatch.setenv("LIGANDRY_WEB_DIR", str(PLACEHOLDER_DIR))
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"token": "a" * 32, "control": "k" * 32}) + "\n"))
     session.reset()
     assert cli.main(["serve", "--launcher"]) == 0

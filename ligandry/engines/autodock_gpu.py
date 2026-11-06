@@ -29,7 +29,8 @@ from typing import Any, Dict, List, Optional
 from ..dlg import DlgResult, estimate_ki, extract_pose, is_dlg_complete, parse_dlg
 from ..runtime import cuda_environment
 from .annotations import annotate
-from .base import BatchEngine, BatchSpec, EngineStatus, JobSpec, Result, register
+from . import adg_log
+from .base import BatchEngine, BatchSpec, EngineStatus, JobSpec, Result, register, unknown_limits
 from .evidence import ESTIMATE, NOTES_HOST
 
 _FLD_FILE = re.compile(r"\bfile=(\S+)")
@@ -196,8 +197,18 @@ class AutoDockGPU(BatchEngine):
     uses_cuda = True                              # the health check initialises CUDA through the runtime library
     device_param = "device"
     device_index_base = 1                         # `--devnum` counts GPUs from 1 (GNINA and DynamicBind from 0)
+    device_kind = "index"
     HONOURS = {"free_bonds": "honoured", "opened_ring": "honoured", "frozen_bonds": "honoured", "rigid_body": "honoured",
                "protein": "honoured"}
+    # ---- card facts (API_CONTRACT 4.16) ----
+    runtime_model = "batch"                       # one process docks a whole batch
+    needs_box = "required"
+    protein_treatment = "rigid"
+    molecule_treatment = "free_bonds_from_file"   # the BRANCH records of the prepared PDBQT are exactly what it moves
+    pose_format, pose_collected, pose_frame = "pdbqt", True, "receptor"
+    torsional_term_kcal_per_bond = TORSIONAL_TERM_KCAL
+    QUALITY_CAUTION_FREE_BONDS = 15               # the engine README advises raising the budget from here (engine-params 3.1)
+    QUALITY_UNRELIABLE_FREE_BONDS = 25            # seeds moved 1 to 2.3 kcal/mol for 16 to 26 free bonds (engine-params 3.1.3)
 
     def detect(self, prefix: Path) -> EngineStatus:
         exe = prefix / "components" / self.component / "autodock_gpu"
@@ -208,12 +219,18 @@ class AutoDockGPU(BatchEngine):
     def environment(self, prefix: Path) -> Dict[str, str]:
         return cuda_environment(prefix)           # a no-op for the OpenCL build
 
+    def parse_version(self, first_line: Optional[str]) -> Optional[str]:
+        return adg_log.version(first_line or "")
+
     # ---- card facts (UX_SPEC 4.4) -------------------------------------------------------------------
     def scores(self) -> List[Dict[str, Any]]:
-        return [{"id": "score", "unit": "kcal/mol", "direction": "lower_better", "primary": True,
-                 "torsional_term_kcal_per_free_bond": TORSIONAL_TERM_KCAL},
-                {"id": "ki_uM", "unit": "µM", "direction": "lower_better", "primary": False},
-                {"id": "top_cluster_size", "unit": "poses", "direction": "higher_better", "primary": False}]
+        return [{"key": "score", "unit": "kcal/mol", "direction": "lower_better", "primary": True, "typical": {"low": -12.0, "high": 0.0},
+                 "uncertainty_note": f"AutoDock scores carry about 2 kcal/mol of uncertainty; between seeds the best energy of a "
+                                     f"drug-like molecule moved 0.11 kcal/mol on average at 50 runs and 0.25 at 10 ({NOTES_HOST})"},
+                {"key": "ki_uM", "unit": "µM", "direction": "lower_better", "primary": False, "typical": None,
+                 "uncertainty_note": "derived from the score: about 2 kcal/mol of uncertainty is a roughly 30-fold range on Ki"},
+                {"key": "top_cluster_size", "unit": "poses", "direction": "higher_better", "primary": False, "typical": None,
+                 "uncertainty_note": None}]
 
     def constraints(self) -> List[Dict[str, Any]]:
         refused = f"refused by the engine with its own message ({NOTES_HOST})"
@@ -226,13 +243,17 @@ class AutoDockGPU(BatchEngine):
                 {"id": "torsional_term_kcal_per_free_bond", "value": TORSIONAL_TERM_KCAL, "unit": "kcal/mol", "source": "dlg",
                  "evidence": ESTIMATE, "basis": "DLG torsional free energies: 11.63/39, 4.18/14, 7.46/25, 3.58/12 (flexibility.md 4.8)"}]
 
-    def limits(self, prefix: Path, data_dir: Optional[Path] = None) -> Optional[Dict[str, Any]]:
+    def limits(self, prefix: Path, data_dir: Optional[Path] = None) -> Dict[str, Any]:
         """The probed limits stored with the engine (`plan.limits`); else its headers or the build table, tagged as such."""
-        return self._limits_document(prefix, data_dir)
+        return self._limits_document(prefix, data_dir) or unknown_limits()
 
-    def speed(self, selftest: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        return self._notes_speed(0.3, 2.0, f"drug-like molecules at 20 runs; 20 to 100 s for 23 to 39 free bonds ({NOTES_HOST})",
-                                 selftest)
+    def quality_bands(self) -> Optional[Dict[str, Any]]:
+        return {"caution_torsions": self.QUALITY_CAUTION_FREE_BONDS, "unreliable_torsions": self.QUALITY_UNRELIABLE_FREE_BONDS,
+                "source": f"the engine README advises raising the budget from about 15 free bonds; seeds moved 1 to 2.3 kcal/mol "
+                          f"for 16 to 26 free bonds at 20 runs ({NOTES_HOST})", "evidence": ESTIMATE}
+
+    def timing(self, selftest: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        return self._notes_timing(0.3, 2.0, f"drug-like molecules at 20 runs; 20 to 100 s for 23 to 39 free bonds ({NOTES_HOST})")
 
     def schema(self) -> Dict[str, Any]:
         # `maps_fld` is not required: a run builds the maps from the protein and box unless maps are supplied.

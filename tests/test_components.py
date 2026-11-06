@@ -6,6 +6,10 @@ from ligandry.system import GPU, SystemInfo
 
 BLACKWELL = GPU("RTX 5070", 8151, "592.02", "12.0")
 AMPERE = GPU("A100", 40960, "550.54", "8.0")
+# The pinned release assets of autodock-gpu.toml (tag v1.6; each step carries its own sha256).
+CUDA12_ASSET = "adgpu-v1.6_linux_x64_cuda12_128wi"
+OPENCL_ASSET = "adgpu-v1.6_linux_x64_ocl_128wi"
+ARM_ASSET = "adgpu-v1.6_linux_aarch64_ocl_128wi"
 
 
 def host(**kw):
@@ -24,16 +28,23 @@ def test_all_manifests_load_and_profiles_are_valid():
 
 def test_resolve_puts_dependencies_first():
     order = [c.id for c in Catalog.load().resolve(["gnina"])]
-    assert order == ["core", "cuda-runtime", "gnina"]
+    assert order == ["core", "cuda-core", "cuda-dnn", "gnina"]
 
 
-def test_cuda_runtime_provides_the_libraries_the_gnina_binary_loads():
-    # `ldd gnina` on the 1.3.3 release wants cuDNN 9, cudart, cuBLAS(+Lt), cuFFT, cuSPARSE and cuSOLVER.
+def test_the_cuda_components_provide_the_libraries_the_gnina_binary_loads():
+    # `ldd gnina` on the 1.3.3 release wants cuDNN 9, cudart, cuBLAS(+Lt), cuFFT, cuSPARSE and cuSOLVER. cudart and
+    # cuRAND come from cuda-core (shared with the ready-made AutoDock-GPU), the deep-learning set from cuda-dnn.
     cat = Catalog.load()
-    assert cat.get("cuda-runtime").group == "runtime"
-    wheels = " ".join(cat.get("cuda-runtime").install[0]["packages"])
-    for lib in ("cudnn", "cuda-runtime", "cublas", "cufft", "cusparse", "cusolver"):
-        assert f"nvidia-{lib}-cu12" in wheels
+    assert cat.get("cuda-core").group == cat.get("cuda-dnn").group == "runtime"
+    core = " ".join(cat.get("cuda-core").install[0]["packages"])
+    dnn = " ".join(cat.get("cuda-dnn").install[0]["packages"])
+    assert "nvidia-cuda-runtime-cu12" in core and "nvidia-curand-cu12" in core
+    for lib in ("cudnn", "cublas", "cufft", "cusparse", "cusolver"):
+        assert f"nvidia-{lib}-cu12" in dnn
+    assert {"cuda-core", "cuda-dnn"} <= set(cat.get("gnina").requires)
+    legacy = cat.get("cuda-runtime")                        # the combined layout of older installs: never offered, provides both
+    assert legacy.hidden and set(legacy.provides) == {"cuda-core", "cuda-dnn"}
+    assert "cuda-runtime" not in [c.id for c in cat.components.values() if not c.hidden]
 
 
 def test_unknown_component_has_helpful_error():
@@ -61,11 +72,15 @@ def test_step_conditions():
 
 def test_autodock_variant_selection_is_exclusive():
     steps = Catalog.load().get("autodock-gpu").install
+    releases = [s for s in steps if s["type"] == "github_release"]
+    assert all(s["tag"] == "v1.6" and len(s["sha256"]) == 64 for s in releases)      # pinned: tag, exact asset, digest
+
     def picked(caps):
-        return [s["asset_glob"] for s in steps if step_applies(s, caps)]
-    assert picked({"arch:x86_64", "gpu:nvidia"}) == ["adgpu-v*_linux_x64_cuda12_128wi"]
-    assert picked({"arch:x86_64"}) == ["adgpu-v*_linux_x64_ocl_128wi"]
-    assert picked({"arch:aarch64"}) == ["adgpu-v*_linux_aarch64_ocl_128wi"]
+        return [s["asset"] for s in releases if step_applies(s, caps)]
+    assert picked({"arch:x86_64", "gpu:nvidia"}) == [CUDA12_ASSET]
+    assert picked({"arch:x86_64"}) == [OPENCL_ASSET]
+    assert picked({"arch:aarch64"}) == [ARM_ASSET]
+    assert picked({"arch:x86_64", "gpu:nvidia", "gpu:blackwell"}) == []           # no ready-made binary: the source build applies
 
 
 # ---- host-dependent variants and dependencies ------------------------------------------------
@@ -75,26 +90,31 @@ def applicable(cid, h):
 
 def test_autodock_gpu_variant_follows_the_gpu_generation():
     assert [s["type"] for s in applicable("autodock-gpu", host(gpus=[BLACKWELL]))] == ["conda_env", "git", "run", "copy"]
-    assert [s["asset_glob"] for s in applicable("autodock-gpu", host(gpus=[AMPERE]))] == ["adgpu-v*_linux_x64_cuda12_128wi"]
-    assert [s["asset_glob"] for s in applicable("autodock-gpu", host())] == ["adgpu-v*_linux_x64_ocl_128wi"]
+    assert [s["asset"] for s in applicable("autodock-gpu", host(gpus=[AMPERE]))] == [CUDA12_ASSET]
+    assert [s["asset"] for s in applicable("autodock-gpu", host())] == [OPENCL_ASSET]
     build = applicable("autodock-gpu", host(gpus=[BLACKWELL]))[2]
     assert "TARGETS={cuda_targets}" in build["cmd"] and build["cwd"].endswith("/src")
 
 
-def test_cuda_runtime_is_a_dependency_only_where_it_is_used():
+def test_cuda_core_is_a_dependency_only_where_it_is_used():
     cat = Catalog.load()
 
     def plan(h):
         return [c.id for c in cat.resolve(["autodock-gpu"], h.capabilities)]
 
-    assert plan(host(gpus=[AMPERE])) == ["core", "cuda-runtime", "autodock-gpu"]
+    assert plan(host(gpus=[AMPERE])) == ["core", "cuda-core", "autodock-gpu"]
     assert plan(host(gpus=[BLACKWELL])) == ["core", "autodock-gpu"]       # the source build links its own libraries
     assert plan(host()) == ["core", "autodock-gpu"]
     assert [c.id for c in cat.resolve(["autodock-gpu"])] == ["core", "autodock-gpu"]    # no host: unconditional only
-    assert "autodock-gpu" in cat.dependents("cuda-runtime")
+    assert "autodock-gpu" in cat.dependents("cuda-core")
+    # GNINA's binary always loads cuDNN and the rest, whatever the GPU generation
+    assert "gnina" in cat.dependents("cuda-dnn") and "gnina" in cat.dependents("cuda-core")
+    assert [c.id for c in cat.resolve(["gnina"], host(gpus=[BLACKWELL]).capabilities)] == ["core", "cuda-core", "cuda-dnn", "gnina"]
 
 
-def test_building_from_source_is_announced_as_a_caveat():
+def test_building_from_source_is_announced():
     r = rate(Catalog.load().get("autodock-gpu"), host(gpus=[BLACKWELL]))
-    assert r.status == "caveats" and "built from source" in r.reasons[0] and r.remote_possible
-    assert rate(Catalog.load().get("autodock-gpu"), host(gpus=[AMPERE])).status == "ok"
+    assert r.status == "ok" and r.remote_possible                         # it works here; the build is good to know, not a limit
+    assert any("builds it for exactly your GPU" in note for note in r.notes) and not r.caveats
+    ampere = rate(Catalog.load().get("autodock-gpu"), host(gpus=[AMPERE]))
+    assert ampere.status == "ok" and ampere.notes == []

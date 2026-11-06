@@ -107,6 +107,21 @@ def test_store_run_document_fields_and_migration(tmp_path):
     assert s.get_run(rid) is None and s.get_ranking(rid) is None
 
 
+def test_screens_are_listed_in_the_order_they_were_made_even_when_the_clock_steps_back(tmp_path, monkeypatch):
+    """A WSL2 host steps its wall clock back by seconds when it re-syncs; a screen made after the step still lists first."""
+    import types
+
+    from ligandry import runstore
+    clock = iter([1000.0, 997.5, 997.6, 1005.0])
+    monkeypatch.setattr(runstore, "time", types.SimpleNamespace(time=lambda: next(clock)))
+    store = RunStore(tmp_path / "db.sqlite")
+    ids = [store.create_run(name, {}) for name in ("a", "b", "c", "d")]
+    assert [r["id"] for r in store.list_runs()] == ids[::-1]
+    created = [store.get_run(i)["created"] for i in ids]
+    assert created == sorted(created) and len(set(created)) == 4 and created[0] == 1000.0 and created[3] == 1005.0
+    assert RunStore(tmp_path / "db.sqlite")._last_created == 1005.0       # a restarted server carries on from the newest screen
+
+
 # ---- campaign with fake engines --------------------------------------------------------------
 class FakeEngine(Engine):
     id, name, component = "fake", "Fake", "fake"
@@ -161,10 +176,12 @@ class FakeBatch(BatchEngine):
 def fakes():
     register(FakeEngine())
     register(FakeBatch())
+    register(Gated())
+    register(GatedBatch())
     FakeBatch.calls = 0
     yield
-    REGISTRY.pop("fake", None)
-    REGISTRY.pop("fakebatch", None)
+    for engine_id in ("fake", "fakebatch", "gated", "gatedbatch"):
+        REGISTRY.pop(engine_id, None)
 
 
 def make(tmp_path, ligands, engines, **kw):
@@ -180,6 +197,52 @@ def types(events):
     return [e["type"] for e in events]
 
 
+def wait_until(what, predicate, timeout=10.0):
+    """Poll until `predicate()` is true. The wait is hard and short, so a defect fails the test instead of stalling the
+    suite; and what a test waits for is a state of the run (a molecule in flight, a pause reached), never a fixed sleep:
+    under load a run can still be preparing after any fixed time."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if predicate():
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"timed out after {timeout:g} s waiting for {what}")
+
+
+def run_in_thread(campaign):
+    """Run the campaign in a thread; returns (thread, list that receives the final status)."""
+    status = []
+    thread = threading.Thread(target=lambda: status.append(campaign.run()), daemon=True)
+    thread.start()
+    return thread, status
+
+
+class Gated(FakeEngine):
+    """A molecule finishes when the test creates its gate file, so a test decides what is in flight and when it ends."""
+    id = "gated"
+    gates = Path(".")
+
+    def build_command(self, job, executable):
+        code = ("import os, time\n"
+                f"gate = {str(Gated.gates / job.ligand.name)!r}\n"
+                "while not os.path.exists(gate):\n    time.sleep(0.01)\n"
+                "print('SCORE -1')")
+        return [str(executable), "-c", code]
+
+
+class GatedBatch(FakeBatch):
+    """A batch engine whose every batch ends when the test creates the gate file."""
+    id, name, component = "gatedbatch", "GatedBatch", "gatedbatch"
+    gate = Path(".")
+
+    def build_batch_command(self, batch, executable):
+        code = ("import os, time\n"
+                f"gate = {str(GatedBatch.gate)!r}\n"
+                "while not os.path.exists(gate):\n    time.sleep(0.01)\n"
+                "print('ok')")
+        return [str(executable), "-c", code]
+
+
 def test_campaign_runs_failures_do_not_stop_run(tmp_path):
     ligs = [Ligand("l1"), Ligand("l2"), Ligand("bad"), Ligand("l4 x")]
     store, rid, c, events = make(tmp_path, ligs, [EngineRun("fake", workers=3)])
@@ -190,22 +253,42 @@ def test_campaign_runs_failures_do_not_stop_run(tmp_path):
     assert store.get_run(rid)["status"] == "done"
     assert types(events)[0] == "run.started" and events[-1]["type"] == "run.finished"
     assert events[0]["expected"] == {"fake": 4} and events[0]["total"] == 4
-    assert events[-1]["counts"] == {"done": 3, "failed": 1}
+    # API_CONTRACT 11.2: `run.finished.counts` is the funnel (a molecule lands in one bucket); the pair counts the first
+    # stream carried stay available as `pairs`. This asserted the pair counts under `counts`, which the web client rejects.
+    assert events[-1]["counts"] == {"input": 4, "prepared": 4, "prep_failed": 0, "docked": 3, "failed": 1, "skipped": 0, "not_attempted": 0}
+    assert events[-1]["pairs"] == {"done": 3, "failed": 1, "skipped": 0}
+    assert {e["source"] for e in events if e["type"] == "prep.ligand"} == {"structure_3d"}      # no audit, no SMILES: a structure file
     progress = [e for e in events if e["type"] == "engine.progress"]
-    assert max(e["done"] for e in progress) == 4 and all(e["source"] == "molecule" for e in progress)
+    assert max(e["done"] for e in progress) == 4 and all(e["source"] == "per_ligand" for e in progress)
     assert all({"rate", "eta_s", "total"} <= set(e) for e in progress)
-    stages = [(e["stage"], e["state"]) for e in events if e["type"] == "run.stage"]
-    assert stages[:2] == [("prepare", "running"), ("prepare", "done")] and ("fake", "done") in stages and stages[-1] == ("rank", "done")
+    stages = [(e["stage"], e["engine"], e["state"]) for e in events if e["type"] == "run.stage"]
+    assert stages[:2] == [("prep", None, "running"), ("prep", None, "done")] and ("engine", "fake", "done") in stages
+    assert stages[-2:] == [("rank", None, "done"), ("finished", None, "done")]
     doc = store.get_run(rid)
-    assert doc["stage"] == "done" and doc["meta"]["names"]["l4_x"] == "l4 x" and doc["meta"]["expected"] == {"fake": 4}
+    assert doc["stage"] == "finished" and doc["meta"]["names"]["l4_x"] == "l4 x" and doc["meta"]["expected"] == {"fake": 4}
     assert doc["meta"]["engines"]["fake"]["state"] == "done" and doc["meta"]["engines"]["fake"]["done"] == 3
-    assert doc["meta"]["funnel"] == {"input": 4, "prepared": 4, "prep_failed": 0} and "cpu_count" in doc["meta"]["host"]
+    assert doc["meta"]["funnel"] == {"input": 4, "prepared": 4, "prep_failed": 0, "docked": 3, "failed": 1, "skipped": 0,
+                                     "not_attempted": 0} and "cpu_count" in doc["meta"]["host"]
     assert doc["meta"]["commands"]["fake"][0] == sys.executable
-    assert doc["meta"]["seeds"]["fake"] == {"value": None, "source": "engine_has_no_seed_parameter"}
+    assert doc["meta"]["seeds"]["fake"] == {"value": None, "source": "engine_has_no_seed_parameter", "planned": []}
     result_events = [e for e in events if e["type"] == "result"]
     assert {e["status"] for e in result_events} == {"done", "failed"} and all("flex" in e for e in result_events)
     assert [e for e in events if e["type"] == "prep.ligand"][0]["ok"] is True
-    assert next(e for e in events if e["type"] == "prep.finished")["by_reason"] == {}
+    assert next(e for e in events if e["type"] == "prep.finished")["by_reason"] == []
+
+
+def test_prep_events_say_where_each_molecule_came_from_and_the_stream_obeys_the_event_contract(tmp_path):
+    ligs = [Ligand("a", smiles="CC"), Ligand("b", sequence="GG"), Ligand("c")] + pdbqt_ligands(tmp_path, {"d": 2})
+    store, rid, c, events = make(tmp_path, ligs, [EngineRun("fake")])
+    c.run()
+    source = {e["name"]: e["source"] for e in events if e["type"] == "prep.ligand"}
+    assert source == {"a": "smiles", "b": "sequence", "c": "structure_3d", "d": "supplied_pdbqt"}   # a FlexAudit source kind, never null
+    finished = events[-1]
+    assert finished["type"] == "run.finished" and set(finished["counts"]) == {"input", "prepared", "prep_failed", "docked", "failed",
+                                                                              "skipped", "not_attempted"}
+    assert all(isinstance(v, int) for v in finished["counts"].values())
+    # every event carries its run id and the engine of a stage event is a string or null (11.2)
+    assert all(e["run_id"] == rid for e in events)
 
 
 def test_campaign_resume_skips_completed_work(tmp_path):
@@ -253,14 +336,62 @@ def test_campaign_stop(tmp_path):
     register(Slow())
     try:
         store, rid, c, events = make(tmp_path, [Ligand(f"l{i}") for i in range(4)], [EngineRun("slow", workers=2)])
-        threading.Timer(0.5, c.stop).start()
         t0 = time.time()
-        assert c.run() == "stopped" and time.time() - t0 < 10
+        thread, status = run_in_thread(c)
+        # stop with both workers' molecules in flight (a fixed timer cannot promise that: under load the run may still be
+        # preparing, with nothing in flight and nothing to discard)
+        wait_until("two molecules in flight", lambda: (c.discarding() or {}).get("ligands") == 2)
+        answer = c.stop()
+        thread.join(timeout=10)
+        assert not thread.is_alive() and status == ["stopped"] and time.time() - t0 < 10
         assert store.get_run(rid)["status"] == "stopped"
+        assert answer["discarding"] == {"engine": "slow", "batch": None, "ligands": 2}       # API_CONTRACT 8.6
         assert "run.stopping" in types(events) and events[-1]["status"] == "stopped"
-        assert store.get_run(rid)["meta"]["stopped_batch"]["discarded"] == 1
+        stopping = next(e for e in events if e["type"] == "run.stopping")
+        assert stopping["discarding"] == {"engine": "slow", "batch": None, "ligands": 2} and stopping["keep_partial"] is True
+        assert types(events).index("run.started") < types(events).index("run.stopping") < types(events).index("run.finished")
+        # the stop records what it discarded: both molecules in flight (the old single slot said 1 whatever the workers)
+        sb = store.get_run(rid)["meta"]["stopped_batch"]
+        assert sb == {"engine": "slow", "batch": None, "kept": 0, "discarded": 2, "keep_partial": True}
+        assert store.counts(rid) == {"done": 0, "failed": 0, "skipped": 0}
+        fin = next(e for e in events if e["type"] == "engine.finished")
+        assert fin["status"] == "stopped" and "2 molecule(s)" in fin["message"] and "redone on resume" in fin["message"]
+        assert store.get_run(rid)["meta"]["engines"]["slow"]["progress"]["done"] == 0       # a cancelled molecule is not progress
+        assert store.get_run(rid)["paused"] is False and store.get_run(rid)["meta"]["stopping"] is False
     finally:
         REGISTRY.pop("slow")
+
+
+def test_a_stop_asked_before_anything_is_in_flight_discards_nothing_and_says_so(tmp_path):
+    store, rid, c, events = make(tmp_path, [Ligand("l1"), Ligand("l2")], [EngineRun("fake")])
+    answer = c.stop()                                    # before run() began: nothing in flight, nothing yet prepared
+    assert answer["discarding"] is None and c.stop()["discarding"] is None and events == []   # asking twice changes nothing
+    assert c.run() == "stopped"
+    assert types(events)[:2] == ["run.started", "run.stopping"]       # held until the run was announced (API_CONTRACT 11.2)
+    assert types(events).count("run.stopping") == 1
+    assert next(e for e in events if e["type"] == "run.stopping")["discarding"] is None
+    doc = store.get_run(rid)
+    assert doc["status"] == "stopped" and doc["meta"]["stopped_batch"] is None and doc["paused"] is False
+    assert store.results(rid) == [] and not any(t.startswith(("prep.", "engine.")) for t in types(events))   # nothing prepared or run
+    assert events[-1]["type"] == "run.finished" and events[-1]["status"] == "stopped"
+
+
+def test_a_stop_while_paused_ends_the_run_and_clears_the_pause(tmp_path):
+    Gated.gates = tmp_path / "gates"
+    Gated.gates.mkdir()
+    store, rid, c, events = make(tmp_path, [Ligand(f"l{i}") for i in range(3)], [EngineRun("gated")])
+    thread, status = run_in_thread(c)
+    wait_until("a molecule in flight", lambda: c.discarding() is not None)
+    c.pause()
+    (Gated.gates / "l0").touch()
+    wait_until("the pause to be reached", lambda: store.get_run(rid)["paused"] and "run.paused" in types(events))
+    assert c.discarding() is None                                      # paused between molecules: nothing in flight
+    answer = c.stop()
+    thread.join(timeout=10)
+    assert not thread.is_alive() and status == ["stopped"] and answer["discarding"] is None
+    doc = store.get_run(rid)
+    assert doc["paused"] is False and doc["meta"]["pausing"] is None and doc["meta"]["stopped_batch"] is None
+    assert store.counts(rid)["done"] == 1 and next(e for e in events if e["type"] == "run.stopping")["discarding"] is None
 
 
 def test_campaign_pause_is_recorded_and_resume_continues(tmp_path):
@@ -271,14 +402,16 @@ def test_campaign_pause_is_recorded_and_resume_continues(tmp_path):
     register(Slowish())
     try:
         store, rid, c, events = make(tmp_path, [Ligand(f"l{i}") for i in range(3)], [EngineRun("slowish")])
-        threading.Timer(0.1, c.pause).start()
+        threading.Timer(0.1, c.pause).start()                # may land before the run has even announced itself
         worker = threading.Thread(target=c.run)
         worker.start()
-        deadline = time.time() + 5
-        while time.time() < deadline and not store.get_run(rid)["paused"]:
-            time.sleep(0.05)
+        # The document is stored first and `run.paused` follows (the page reads the document when it hears the event, so
+        # the event must never be the first to tell): wait for both, a flag alone is a race with the emit.
+        wait_until("the pause to be reached", lambda: store.get_run(rid)["paused"] and "run.paused" in types(events))
         assert store.get_run(rid)["paused"] is True and c.paused              # queryable, not inferred from events
         assert "run.pausing" in types(events) and "run.paused" in types(events)
+        order = types(events)
+        assert order.index("run.started") < order.index("run.pausing") < order.index("run.paused")    # API_CONTRACT 11.2
         done_while_paused = store.counts(rid)["done"]
         time.sleep(0.6)
         assert store.counts(rid)["done"] == done_while_paused               # nothing new started while paused
@@ -289,6 +422,79 @@ def test_campaign_pause_is_recorded_and_resume_continues(tmp_path):
         assert store.counts(rid)["done"] == 3
     finally:
         REGISTRY.pop("slowish")
+
+
+def test_a_pause_asked_before_the_run_started_keeps_the_stream_in_order(tmp_path):
+    Gated.gates = tmp_path / "gates"
+    Gated.gates.mkdir()
+    store, rid, c, events = make(tmp_path, [Ligand("l0"), Ligand("l1")], [EngineRun("gated")])
+    snapshots = []
+    c.on_event = lambda e: (events.append(e), snapshots.append(store.get_run(rid)["meta"].get("pausing"))
+                            if e["type"] == "run.pausing" else None)
+    answer = c.pause()                                   # nothing exists yet: the run has still to prepare its molecules
+    assert answer == {"waiting_for": "the molecules to be prepared", "eta_s": None} and events == []     # nothing may precede run.started
+    thread, status = run_in_thread(c)
+    wait_until("the pause to be reached", lambda: store.get_run(rid)["paused"] and "run.paused" in types(events))
+    order = types(events)
+    assert order[:2] == ["run.started", "run.pausing"] and order.index("run.paused") > 1
+    pausing = events[1]
+    assert pausing["reason"] == "user" and pausing["waiting_for"] == {"engine": "gated", "batch": None, "ligand": None}   # an EngineId, never null
+    assert snapshots == [{"waiting_for": "the molecules to be prepared", "eta_s": None}]     # the document said so when the event went out
+    assert store.get_run(rid)["meta"]["pausing"] is None and store.counts(rid)["done"] == 0   # reached before any molecule started
+    assert c.discarding() is None
+    c.resume()
+    wait_until("the first molecule", lambda: c.discarding() is not None)
+    for name in ("l0", "l1"):
+        (Gated.gates / name).touch()
+    thread.join(timeout=10)
+    assert status == ["done"] and store.counts(rid)["done"] == 2
+    final = types(events)
+    assert final.index("run.resumed") > final.index("run.paused") and final.count("run.pausing") == 1
+
+
+def test_a_pause_with_several_workers_is_reached_when_the_last_molecule_in_flight_ends(tmp_path):
+    Gated.gates = tmp_path / "gates"
+    Gated.gates.mkdir()
+    store, rid, c, events = make(tmp_path, [Ligand(f"l{i}") for i in range(4)], [EngineRun("gated", workers=2)])
+    thread, status = run_in_thread(c)
+    wait_until("two molecules in flight", lambda: (c.discarding() or {}).get("ligands") == 2)
+    answer = c.pause()
+    assert answer["waiting_for"] == "gated: 2 molecules"               # the engine's name first, then what it is working on
+    (Gated.gates / "l0").touch()                                       # one of the two ends; the other is still in flight
+    wait_until("the first molecule to be saved", lambda: store.counts(rid)["done"] == 1)
+    time.sleep(0.4)                                                    # long enough for a worker to wrongly announce the pause
+    assert store.get_run(rid)["paused"] is False and "run.paused" not in types(events)
+    assert store.get_run(rid)["meta"]["pausing"] == {"waiting_for": "gated: 2 molecules", "eta_s": None}   # still pausing, as asked
+    (Gated.gates / "l1").touch()
+    wait_until("the pause to be reached", lambda: store.get_run(rid)["paused"] and "run.paused" in types(events))
+    assert store.counts(rid)["done"] == 2 and c.discarding() is None   # both finished, no third was started
+    paused_at = types(events).index("run.paused")
+    assert "result" not in types(events)[paused_at:]                   # no result arrives while the page says Paused
+    time.sleep(0.3)
+    assert store.counts(rid)["done"] == 2
+    c.resume()
+    for name in ("l2", "l3"):
+        (Gated.gates / name).touch()
+    thread.join(timeout=10)
+    assert status == ["done"] and store.counts(rid)["done"] == 4
+
+
+def test_the_answers_name_the_engine_and_the_batch_in_flight(tmp_path):
+    GatedBatch.gate = tmp_path / "batch.gate"
+    store, rid, c, events = make(tmp_path, [Ligand(f"l{i}") for i in range(5)], [EngineRun("gatedbatch", batch_size=2)])
+    assert c.waiting_for == "the molecules to be prepared"             # before the engine stage: what the run is doing
+    thread, status = run_in_thread(c)
+    wait_until("the first batch in flight", lambda: c.discarding() is not None)
+    assert c.discarding() == {"engine": "gatedbatch", "batch": 0, "ligands": 2}
+    assert c.pause() == {"waiting_for": "gatedbatch: batch 1 of 3", "eta_s": None}
+    GatedBatch.gate.touch()                                            # the first batch ends and the pause is reached
+    wait_until("the pause to be reached", lambda: store.get_run(rid)["paused"] and "run.paused" in types(events))
+    assert store.counts(rid)["done"] == 2 and c.discarding() is None and c.waiting_for == "gatedbatch: the next batch"
+    pausing = next(e for e in events if e["type"] == "run.pausing")
+    assert pausing["waiting_for"] == {"engine": "gatedbatch", "batch": 0, "ligand": None}
+    c.stop()
+    thread.join(timeout=10)
+    assert status == ["stopped"] and store.get_run(rid)["meta"]["stopped_batch"] is None   # paused between batches: nothing lost
 
 
 # ---- seeds, skips, flexibility ---------------------------------------------------------------
@@ -312,12 +518,13 @@ def test_seeds_are_concrete_and_recorded_even_when_omitted(tmp_path):
         c.run()
         seeds = store.get_run(rid)["meta"]["seeds"]
         assert seeds["seeded"]["source"] == "generated" and isinstance(seeds["seeded"]["value"], int)
+        assert seeds["seeded"]["planned"] == [seeds["seeded"]["value"]]          # the seed that ran is the one planned
         assert Seeded.seen == [seeds["seeded"]["value"]]                   # the engine ran with the recorded seed
         started = next(e for e in events if e["type"] == "engine.started" and e["engine"] == "seeded")
         assert started["seed"] == seeds["seeded"]
         store2, rid2, c2, _ = make(tmp_path / "b", [Ligand("l1")], [EngineRun("seeded", {"seed": 11})])
         c2.run()
-        assert store2.get_run(rid2)["meta"]["seeds"]["seeded"] == {"value": 11, "source": "given"}
+        assert store2.get_run(rid2)["meta"]["seeds"]["seeded"] == {"value": 11, "source": "given", "planned": [11]}
     finally:
         REGISTRY.pop("seeded", None)
 
@@ -476,17 +683,18 @@ def test_per_molecule_progress_from_the_engine_log_and_stop_keeps_finished_molec
         store, rid, c, events = make(tmp_path, [Ligand(f"m{i}") for i in range(6)], [EngineRun("progressive")])
         assert c.run() == "done"
         progress = [e for e in events if e["type"] == "engine.progress" and e["source"] == "engine_log"]
-        assert [e["done"] for e in progress] == [1, 2, 3, 4, 5, 6] and all(e["batch"] == 0 for e in progress)
-        assert events[-1]["counts"] == {"done": 6, "failed": 0}
+        assert [e["done"] for e in progress] == [1, 2, 3, 4, 5, 6] and all(e["batch"]["index"] == 0 for e in progress)
+        assert all(e["batch"]["count"] == 6 and e["batch"]["started_at"] for e in progress)      # contract 11.2 `batch`
+        assert events[-1]["counts"]["docked"] == 6 and events[-1]["pairs"] == {"done": 6, "failed": 0, "skipped": 0}      # funnel, then pairs
         # stop in the middle of a batch: molecules whose output exists are kept, the rest will be redone
-        Progressive.delay = 0.3
+        Progressive.delay = 0.2
         store2, rid2, c2, events2 = make(tmp_path / "s", [Ligand(f"m{i}") for i in range(6)], [EngineRun("progressive")])
-        threading.Timer(0.8, c2.stop).start()
+        c2.on_event = lambda e: (events2.append(e), c2.stop() if e.get("type") == "engine.progress" and e.get("done") == 2 else None)
         assert c2.run() == "stopped"
         kept = store2.counts(rid2)["done"]
         assert 1 <= kept <= 4
         sb = store2.get_run(rid2)["meta"]["stopped_batch"]
-        assert sb == {"engine": "progressive", "batch": 0, "kept": kept, "discarded": 6 - kept}
+        assert sb == {"engine": "progressive", "batch": 0, "kept": kept, "discarded": 6 - kept, "keep_partial": True}
         fin = next(e for e in events2 if e["type"] == "engine.finished")
         assert fin["status"] == "stopped" and f"kept {kept} finished" in fin["message"]
         # resume: only the discarded molecules run again, and finished ones are not redone

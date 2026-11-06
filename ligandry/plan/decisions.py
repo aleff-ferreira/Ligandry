@@ -28,13 +28,19 @@ def _names(names: Sequence[str]) -> List[str]:
     return list(names)[:MAX_NAMES]
 
 
+def _affects(names: Sequence[str], engines: Optional[List[str]] = None) -> Affects:
+    """API_CONTRACT 2.3: the names travel when 20 or fewer."""
+    names = list(names)
+    return Affects(ligands=len(names), engines=list(engines or []), ligand_names=names if len(names) <= 20 else None)
+
+
 def rigid_body_found(name: str, candidates: int, has_structure: bool, cause: Optional[str] = None) -> Decision:
     did = f"rigid_body_found:{name}"
     question = "This molecule would be docked as one rigid piece. What should happen?"
     if cause:
         question = f"{cause} This molecule would be docked as one rigid piece. What should happen?"
     return Decision(
-        id=did, kind="rigid_body_found", question=question, affects=Affects(ligands=1), ligands=[name],
+        id=did, kind="rigid_body_found", question=question, affects=_affects([name]), ligands=[name],
         options=[
             _option(did, "re_prepare", "Re-prepare it from the structure",
                     f"Ligandry builds the file itself; its {candidates} bonds that can twist become free.",
@@ -59,7 +65,7 @@ def supplied_pdbqt(names: Sequence[str], zero_free: int, without_structure: int,
                 question += f" Their structures have {ranges} rotatable bonds."
             question += " They would be docked as rigid pieces."
     return Decision(
-        id=did, kind="supplied_pdbqt", question=question, affects=Affects(ligands=n), ligands=_names(names),
+        id=did, kind="supplied_pdbqt", question=question, affects=_affects(names), ligands=_names(names),
         options=[
             _option(did, "re_prepare", "Re-prepare from the structure", "Ligandry builds and audits each file itself.",
                     recommended=True, available=without_structure == 0,
@@ -79,7 +85,7 @@ def over_limit(engine_id: str, engine_name: str, names: Sequence[str], what: str
                 else f"1 molecule has more {unit} than {engine_name} can take.")
     question += f" The limit here is {limit} ({source}, checked {checked_at[:10]})."
     return Decision(
-        id=did, kind="over_limit", question=question, affects=Affects(ligands=n, engines=[engine_id]), ligands=_names(names),
+        id=did, kind="over_limit", question=question, affects=_affects(names, [engine_id]), ligands=_names(names),
         options=[
             _option(did, "skip_engine", f"Skip them only for {engine_name}", "The other engines still dock them."),
             _option(did, "skip_all", "Skip them everywhere", "No engine docks them; they stay listed as skipped."),
@@ -93,7 +99,7 @@ def engine_cannot_honour_rings(engine_id: str, engine_name: str, names: Sequence
     n = len(names)
     did = f"engine_cannot_honour:{engine_id}"
     return Decision(
-        id=did, kind="engine_cannot_honour", affects=Affects(ligands=n, engines=[engine_id]), ligands=_names(names),
+        id=did, kind="engine_cannot_honour", affects=_affects(names, [engine_id]), ligands=_names(names),
         question=f"{engine_name} cannot bend large rings. {n:,} molecule{'s have' if n != 1 else ' has'} one.",
         options=[
             _option(did, "run_with_change", f"Run {engine_name} with these rings fixed (marked in results)",
@@ -106,7 +112,7 @@ def engine_cannot_honour_internal(engine_id: str, engine_name: str, names: Seque
     n = len(names)
     did = f"engine_cannot_honour:{engine_id}"
     return Decision(
-        id=did, kind="engine_cannot_honour", affects=Affects(ligands=n, engines=[engine_id]), ligands=_names(names),
+        id=did, kind="engine_cannot_honour", affects=_affects(names, [engine_id]), ligands=_names(names),
         question=f"{engine_name} decides how the molecule moves; a rigid body or frozen bonds cannot be requested.",
         options=[
             _option(did, "run_with_change", "Run it anyway (the engine decides)", "Your flexibility settings do not apply in this engine."),
@@ -127,10 +133,23 @@ def rigid_ack(n: int) -> Decision:
         ])
 
 
+def prep_failed(name: str, error: str, code: str) -> Decision:
+    """UX_SPEC 5.5: a molecule the worker could not prepare shows `Could not be prepared` and its Decision; never a rigid
+    fallback (FX-12). `re_prepare` runs the worker again; `leave_out` excludes the molecule from every engine."""
+    did = f"prep_failed:{name}"
+    return Decision(
+        id=did, kind="prep_failed", affects=_affects([name]), ligands=[name], step="molecules",
+        question=f"{name} could not be prepared ({code}): {error.strip().splitlines()[0][:200] if error else 'no reason given'}. What should happen?",
+        options=[
+            _option(did, "re_prepare", "Re-prepare", "The worker tries again with the same settings; a second failure is shown the same way."),
+            _option(did, "leave_out", "Leave it out", "Not docked by any engine; listed as left out."),
+        ])
+
+
 def over_limit_remainder(engine_names: str, limit: str) -> Decision:
     did = "over_limit_remainder"
     return Decision(
-        id=did, kind="over_limit", affects=Affects(ligands=0), required=True,
+        id=did, kind="over_limit_remainder", affects=Affects(ligands=0), required=True, step="review",
         question=copy.REMAINDER_QUESTION.format(engines=engine_names, limit=limit),
         options=[
             _option(did, "skip_and_list", "skip them and list them", "They stay in the tables as skipped (your choice)."),
@@ -143,7 +162,7 @@ def hetero_group(group: str, count: int, role: Optional[str]) -> Decision:
     did = f"hetero_group:{group}"
     what = f"{group} x{count}" + (f" ({role})" if role else "")
     return Decision(
-        id=did, kind="hetero_group", affects=Affects(ligands=0),
+        id=did, kind="hetero_group", affects=Affects(ligands=0), step="target",
         question=f"{what} found. Cofactors shape many pockets. Keep them as part of the protein?",
         options=[
             DecisionOption(id="keep", label="Keep as part of the protein",
@@ -159,7 +178,7 @@ def nonstandard_residue(residue: str, count: int, standard: Optional[str]) -> De
     did = f"nonstandard_residue:{residue}"
     as_what = f"Treat them as {standard}" if standard else "Treat them as the closest standard residue"
     return Decision(
-        id=did, kind="nonstandard_residue", affects=Affects(ligands=0), question=f"{residue} x{count} found. {as_what}?",
+        id=did, kind="nonstandard_residue", affects=Affects(ligands=0), step="target", question=f"{residue} x{count} found. {as_what}?",
         options=[_option(did, "treat_as_standard", as_what, "The residue is renamed before preparation."),
                  _option(did, "remove", "Remove", "Taken out of the protein before docking.")])
 
@@ -167,7 +186,7 @@ def nonstandard_residue(residue: str, count: int, standard: Optional[str]) -> De
 def msa_server(engine_id: str) -> Decision:
     did = f"msa_server:{engine_id}"
     return Decision(
-        id=did, kind="msa_server", affects=Affects(ligands=0, engines=[engine_id]),
+        id=did, kind="msa_server", affects=Affects(ligands=0, engines=[engine_id]), step="engines",
         question="Boltz-2 needs an evolutionary alignment of your protein. Use the free ColabFold server (your protein's "
                  "sequence is sent to api.colabfold.com), choose your own alignment file, or skip it (less accurate).",
         options=[_option(did, "colabfold", "Use the ColabFold server", "Your protein's sequence is sent to api.colabfold.com."),
@@ -178,7 +197,7 @@ def msa_server(engine_id: str) -> Decision:
 def box_conflict(engine_id: str, engine_name: str) -> Decision:
     did = f"box_conflict:{engine_id}"
     return Decision(
-        id=did, kind="box_conflict", affects=Affects(ligands=0, engines=[engine_id]),
+        id=did, kind="box_conflict", affects=Affects(ligands=0, engines=[engine_id]), step="pocket",
         question=f"{engine_name} was given both a box and a reference molecule. Which defines where it searches?",
         options=[_option(did, "box", "The box from the Pocket step", "The reference molecule is ignored for the box."),
                  _option(did, "reference", "The reference molecule (autobox)", "The box from the Pocket step is ignored.")])

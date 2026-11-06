@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from ..messages import load as _catalogue
 from ..runtime import cuda_environment
 from .annotations import annotate
-from .base import Engine, EngineStatus, JobSpec, Result, register
+from .base import Engine, EngineStatus, JobSpec, Result, register, unknown_limits
 from .evidence import ESTIMATE, NOTES_HOST, UNVERIFIED
 
 # Tags GNINA writes on every pose. CNN_VS = CNNscore * CNNaffinity, the metric GNINA recommends for screening.
@@ -26,6 +26,7 @@ CNN_MODES = ("none", "rescore", "refinement", "metrorescore", "metrorefine", "al
 CNN_SLOW_MODES = ("refinement", "metrorescore", "metrorefine", "all")
 CNN_CUBE_A = 24.0                                   # the network sees a cube of about 24 Å (engine-params 3.2.4 [I])
 READS_FILE_SETTING = "reads_file"                   # params key: "pdbqt" | "sdf" to force the input file
+_RE_VERSION = re.compile(r"gnina (v?[\d.]+)")
 
 
 def _read(path: Path) -> str:
@@ -58,9 +59,15 @@ class Gnina(Engine):
     capabilities = frozenset({"needs_box_or_reference", "returns_pose", "cnn_scoring", "flexible_residues"})
     ligand_formats = ("sdf", "mol2", "pdbqt", "pdb")
     uses_cuda = True
-    device_param, device_index_base = "device", 0
+    device_param, device_index_base, device_kind = "device", 0, "index"
     HONOURS = {"free_bonds": "honoured", "opened_ring": "changed", "frozen_bonds": "honoured", "rigid_body": "honoured",
                "protein": "honoured"}
+    # ---- card facts (API_CONTRACT 4.16) ----
+    runtime_model = "per_ligand"
+    needs_box = "box_or_reference"
+    protein_treatment = "rigid_unless_flexres"
+    molecule_treatment = "own_perception_or_file"   # its own rotatable bonds from an SDF; the audited ones from the PDBQT
+    pose_format, pose_collected, pose_frame = "sdf", True, "receptor"
 
     def detect(self, prefix: Path) -> EngineStatus:
         exe = prefix / "components" / self.component / "gnina"
@@ -71,13 +78,23 @@ class Gnina(Engine):
         # The release binary is not fully static: it loads cuDNN/cuBLAS/... from the cuda-runtime env.
         return cuda_environment(prefix)
 
+    def parse_version(self, first_line: Optional[str]) -> Optional[str]:
+        m = _RE_VERSION.search(first_line or "")
+        return m.group(1) if m else None
+
     # ---- card facts ------------------------------------------------------------------------------
     def scores(self) -> List[Dict[str, Any]]:
-        return [{"id": "score", "unit": "kcal/mol", "direction": "lower_better", "primary": True},
-                {"id": "cnn_score", "unit": "0 to 1", "direction": "higher_better", "primary": False},
-                {"id": "cnn_affinity", "unit": "pK", "direction": "higher_better", "primary": False},
-                {"id": "cnn_vs", "unit": "", "direction": "higher_better", "primary": False},
-                {"id": "cnn_variance", "unit": "", "direction": "lower_better", "primary": False}]
+        return [{"key": "score", "unit": "kcal/mol", "direction": "lower_better", "primary": True, "typical": {"low": -12.0, "high": -3.0},
+                 "uncertainty_note": f"exhaustiveness 8 against 64 moved the best Vina energy by 0.5 to 0.9 kcal/mol for 2 of 3 molecules ({NOTES_HOST})"},
+                {"key": "cnn_score", "unit": "", "direction": "higher_better", "primary": False, "typical": {"low": 0.0, "high": 1.0}, "uncertainty_note": None},
+                {"key": "cnn_affinity", "unit": "pK", "direction": "higher_better", "primary": False, "typical": {"low": 3.8, "high": 5.4},
+                 "uncertainty_note": f"3.8 to 5.4 for the molecules tried ({NOTES_HOST}); the ensemble's disagreement is CNNaffinity_variance"},
+                {"key": "cnn_vs", "unit": "", "direction": "higher_better", "primary": False, "typical": None, "uncertainty_note": None},
+                {"key": "cnn_variance", "unit": "", "direction": "lower_better", "primary": False, "typical": None, "uncertainty_note": None}]
+
+    def limits(self, prefix: Path, data_dir: Optional[Path] = None) -> Dict[str, Any]:
+        """No ceiling was reached (a 39-free-bond peptide docked, boxes to 60 Å): nothing is known, nothing is guessed."""
+        return unknown_limits()
 
     def constraints(self) -> List[Dict[str, Any]]:
         return [{"id": "box_edge_A", "max": None, "unit": "Å", "source": "measurement", "evidence": ESTIMATE,
@@ -87,9 +104,9 @@ class Gnina(Engine):
                 {"id": "cnn_cube_A", "value": CNN_CUBE_A, "unit": "Å", "source": "inference", "evidence": UNVERIFIED,
                  "basis": "very long molecules are scored on the part inside the network's cube (engine-params 3.2.4)"}]
 
-    def speed(self, selftest: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        return self._notes_speed(4.0, 15.0, f"one process per molecule, rescore mode; 9.8 s on the TR protein ({NOTES_HOST})",
-                                 selftest)
+    def timing(self, selftest: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        return self._notes_timing(4.0, 15.0, f"one process per molecule, rescore mode; 9.8 s on average (6.7 to 14.8) on the TR protein, "
+                                             f"3.6 to 5.7 s on an 81-atom fragment ({NOTES_HOST})")
 
     def honours(self, kind: str, **detail: Any) -> Dict[str, Any]:
         reads = detail.pop("reads_file", "sdf")

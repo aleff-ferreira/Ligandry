@@ -1,7 +1,9 @@
-"""Named Policies: a saved, visible answer to one class of Decision (UX_SPEC 2.8).
+"""Named Policies: a saved, visible answer to one class of Decision (UX_SPEC 2.8, API_CONTRACT 7.9).
 
-Allowed classes: `over_limit`, `supplied_pdbqt`, `engine_cannot_honour`. A Policy never answers `rigid_ack`,
-`hetero_group`, `msa_server`, `box_conflict` or `nonstandard_residue`: those have no safe pre-answer. There is no
+Allowed classes and answers (the contract's words): `over_limit` (`skip_and_list` | `fail_visibly` | `pause_and_ask`;
+it answers `over_limit` and `over_limit_remainder` as one class), `supplied_pdbqt` (`re_prepare_when_structure_else_ask`),
+`engine_cannot_honour` (`run_with_change` | `skip_for_engine`). A Policy never answers `rigid_ack`, `hetero_group`,
+`msa_server`, `box_conflict` or `nonstandard_residue` (422 `POLICY_CLASS`): those have no safe pre-answer. There is no
 default Policy; a Policy applies only when a draft lists it, and the Plan, the Sentence and the Record name it.
 """
 
@@ -10,8 +12,9 @@ from __future__ import annotations
 import json
 import re
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -20,20 +23,36 @@ from .models import AnsweredBy, Decision
 PolicyClass = Literal["over_limit", "supplied_pdbqt", "engine_cannot_honour"]
 FORBIDDEN_CLASSES = ("rigid_ack", "hetero_group", "msa_server", "box_conflict", "nonstandard_residue")
 ANSWERS: Dict[str, List[str]] = {
-    "over_limit": ["skip_engine", "skip_all", "fail_visibly", "pause_and_ask"],
-    "supplied_pdbqt": ["re_prepare_or_ask", "dock_as_is", "leave_out"],
-    "engine_cannot_honour": ["run_with_change", "skip_engine"],
+    "over_limit": ["skip_and_list", "fail_visibly", "pause_and_ask"],
+    "supplied_pdbqt": ["re_prepare_when_structure_else_ask"],
+    "engine_cannot_honour": ["run_with_change", "skip_for_engine"],
 }
+# a Policy answer -> the option of each Decision kind it answers (None: the Decision stays open and asks)
+OPTION_FOR: Dict[str, Dict[str, Optional[str]]] = {
+    "skip_and_list": {"over_limit": "skip_engine", "over_limit_remainder": "skip_and_list"},
+    "fail_visibly": {"over_limit": "fail_visibly", "over_limit_remainder": "fail_visibly"},
+    "pause_and_ask": {"over_limit": None, "over_limit_remainder": "pause_and_ask"},
+    "re_prepare_when_structure_else_ask": {"supplied_pdbqt": "re_prepare"},
+    "run_with_change": {"engine_cannot_honour": "run_with_change"},
+    "skip_for_engine": {"engine_cannot_honour": "skip_engine"},
+}
+CLASS_OF_KIND = {"over_limit": "over_limit", "over_limit_remainder": "over_limit", "supplied_pdbqt": "supplied_pdbqt",
+                 "engine_cannot_honour": "engine_cannot_honour"}
 _LOCK = threading.Lock()
 
 
+def now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
 class Policy(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,39}$")
     name: str = Field(min_length=1, max_length=80)
-    decision_class: PolicyClass
+    decision_class: PolicyClass = Field(alias="class")
     answer: str
-    note: Optional[str] = None
+    description: str = ""
+    created_at: Optional[str] = None
 
     @field_validator("answer")
     @classmethod
@@ -43,25 +62,44 @@ class Policy(BaseModel):
             raise ValueError(f"a {klass} policy answers one of {ANSWERS[klass]}, not {value!r}")
         return value
 
+    def to_doc(self) -> Dict[str, Any]:
+        """The contract's `Policy` (7.9): `class`, not `decision_class`; `used_by` is filled by the API."""
+        return {"id": self.id, "name": self.name, "class": self.decision_class, "answer": self.answer,
+                "created_at": self.created_at, "used_by": [], "description": self.description}
+
 
 class PolicyStore:
-    """Policies live in `<data dir>/settings/policies.json`."""
+    """Policies live in `<data dir>/policies.json` (API_CONTRACT 7.9)."""
 
     def __init__(self, data_dir: Path):
-        self.path = Path(data_dir) / "settings" / "policies.json"
+        self.path = Path(data_dir) / "policies.json"
 
     def load(self) -> Dict[str, Policy]:
         if not self.path.is_file():
             return {}
-        return {p["id"]: Policy(**p) for p in json.loads(self.path.read_text())}
+        try:
+            rows = json.loads(self.path.read_text())
+        except ValueError:
+            return {}
+        out: Dict[str, Policy] = {}
+        for row in rows:
+            if "class" not in row and "decision_class" in row:
+                row = {**row, "class": row.pop("decision_class")}
+            try:
+                out[row["id"]] = Policy(**row)
+            except Exception:                                      # noqa: BLE001  a damaged row is skipped, never guessed
+                continue
+        return out
 
     def save(self, policies: Dict[str, Policy]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps([p.model_dump() for p in policies.values()], indent=1))
+        self.path.write_text(json.dumps([p.model_dump(by_alias=True) for p in policies.values()], indent=1))
 
     def put(self, policy: Policy) -> Policy:
         with _LOCK:
             policies = self.load()
+            if policy.created_at is None:
+                policy.created_at = policies[policy.id].created_at if policy.id in policies else now()
             policies[policy.id] = policy
             self.save(policies)
         return policy
@@ -81,25 +119,23 @@ def slug(name: str) -> str:
 
 
 def apply_policies(decisions: List[Decision], policies: Dict[str, Policy], chosen: List[str]) -> List[Dict[str, str]]:
-    """Answer every open Decision whose class a chosen Policy covers. Returns the `policies_applied` list of the Plan.
+    """Answer every open Decision whose class a chosen Policy covers. Returns the Plan's `policies_applied`
+    (`{decision_id, policy_id, policy_name, option}`, API_CONTRACT 7.2).
 
-    `supplied_pdbqt` with answer `re_prepare_or_ask` re-prepares when a structure exists and otherwise leaves the
-    Decision open (the Policy's own definition, UX_SPEC 2.8).
+    `supplied_pdbqt` with `re_prepare_when_structure_else_ask` re-prepares when a structure exists and otherwise leaves
+    the Decision open; `pause_and_ask` answers only the remainder radio and leaves a concrete over-limit Decision open.
     """
     applied = []
     by_class = {policies[pid].decision_class: policies[pid] for pid in chosen if pid in policies}
     for decision in decisions:
-        policy = by_class.get(decision.kind)
+        policy = by_class.get(CLASS_OF_KIND.get(decision.kind, ""))
         if decision.answered_by is not None or policy is None:
             continue
-        answer = policy.answer
-        if decision.kind == "supplied_pdbqt" and answer == "re_prepare_or_ask":
-            option = next((o for o in decision.options if o.id == "re_prepare"), None)
-            if option is None or not option.available:
-                continue                                            # ask: the structure is missing
-            answer = "re_prepare"
-        if not any(o.id == answer and o.available for o in decision.options):
+        option = OPTION_FOR.get(policy.answer, {}).get(decision.kind)
+        if option is None:
             continue
-        decision.answered_by = AnsweredBy(option=answer, policy=policy.id)
-        applied.append({"decision": decision.id, "policy": policy.id, "option": answer, "name": policy.name})
+        if not any(o.id == option and o.available for o in decision.options):
+            continue                                                # ask: the structure is missing, or the option is gone
+        decision.answered_by = AnsweredBy(option=option, policy=policy.id, at=now())
+        applied.append({"decision_id": decision.id, "policy_id": policy.id, "policy_name": policy.name, "option": option})
     return applied

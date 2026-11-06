@@ -1,0 +1,381 @@
+"""The export zip (UX_SPEC 6.10, API_CONTRACT 8.15): what you chose, previewed before anything is written.
+
+Every file the zip holds is listed with a size estimate and every cap is stated first (`preview`); the build then
+writes exactly that list. `record.json` travels by default so no file leaves without its provenance, and every
+non-CSV file embeds the plan hash (an SDF property, a PDB `REMARK`, an HTML `<meta>`, a script comment, a JSON
+field). The CSV is the one of `GET /api/runs/{id}/results.csv` (state column, flexibility columns, `record_hash`).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shutil
+import time
+import zipfile
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence
+
+from . import poses as pose_layer
+from .poses import PoseError
+from .results import ResultsTable, csv_text, parse_atoms
+
+CITATIONS = {
+    "autodock-gpu": ("Santos-Martins D, et al. Accelerating AutoDock4 with GPUs and gradient-based local search. "
+                     "J Chem Theory Comput 2021;17:1060-1073.",
+                     "@article{santosmartins2021autodockgpu, title={Accelerating AutoDock4 with GPUs and Gradient-Based Local Search}, "
+                     "author={Santos-Martins, Diogo and Solis-Vasquez, Leonardo and Tillack, Andreas F and Sanner, Michel F and Koch, Andreas and Forli, Stefano}, "
+                     "journal={Journal of Chemical Theory and Computation}, volume={17}, number={2}, pages={1060--1073}, year={2021}}"),
+    "gnina": ("McNutt AT, et al. GNINA 1.0: molecular docking with deep learning. J Cheminform 2021;13:43.",
+              "@article{mcnutt2021gnina, title={GNINA 1.0: molecular docking with deep learning}, author={McNutt, Andrew T and Francoeur, Paul and "
+              "Aggarwal, Rishal and Masuda, Tomohide and Meli, Rocco and Ragoza, Matthew and Sunseri, Jocelyn and Koes, David Ryan}, "
+              "journal={Journal of Cheminformatics}, volume={13}, number={1}, pages={43}, year={2021}}"),
+    "meeko": ("Meeko: preparation of small molecules for AutoDock (Forli Lab). https://github.com/forlilab/Meeko",
+              "@misc{meeko, title={Meeko}, author={{Forli Lab}}, howpublished={\\url{https://github.com/forlilab/Meeko}}}"),
+}
+VIEWER_CAP = 30                       # complexes a viewer script loads before it is capped (stated, never silent)
+POSE_BYTES, COMPLEX_BYTES, FLEX_BYTES, ROW_BYTES = 6_000, 60_000, 4_000, 400
+
+
+def _safe(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", name).strip("._") or "molecule"
+
+
+def selected_names(table: ResultsTable, what: Dict[str, Any]) -> List[str]:
+    """The molecules an export covers: everything, the current filter, a selection, or the top N of the main ranking."""
+    kind = what.get("kind", "all")
+    if kind == "selected":
+        wanted = set(what.get("names") or [])
+        return [r["ligand"] for r in table.rows if r["ligand"] in wanted]
+    if kind == "top":
+        return table.ranked_names[: int(what.get("n") or 50)]
+    if kind == "filter":
+        clauses = [c for c in (what.get("filter") or "").split(";") if c.strip() and not c.strip().startswith("v=")]
+        rows = table.filter(table.rows, clauses, what.get("q"))
+        return [r["ligand"] for r in table.sort(rows, None)]
+    return [r["ligand"] for r in table.sort(table.rows, None)]
+
+
+def _plan_hash(run: Dict[str, Any]) -> str:
+    record = run.get("record") if isinstance(run.get("record"), dict) else {}
+    return run.get("plan_hash") or record.get("plan_hash") or ""
+
+
+def _done_cells(table: ResultsTable, names: Sequence[str]) -> List[tuple]:
+    out = []
+    for row in table.rows:
+        if row["ligand"] not in set(names):
+            continue
+        for engine, cell in row["engines"].items():
+            if cell.get("has_pose"):
+                out.append((row["ligand"], engine, cell))
+    return out
+
+
+def preview(run: Dict[str, Any], table: ResultsTable, names: Sequence[str], request: Dict[str, Any]) -> Dict[str, Any]:
+    """The files the zip will hold with size estimates, and every cap, before anything is produced."""
+    include, what = request.get("include", {}), request.get("what", {})
+    folder = _folder(run)
+    cells = _done_cells(table, names)
+    files: List[Dict[str, Any]] = []
+    caps: List[Dict[str, Any]] = []
+    if include.get("table_csv", True):
+        files.append({"path": f"{folder}/table.csv", "bytes_estimate": ROW_BYTES * max(1, len(names)), "count": len(names)})
+    if include.get("record_json", True):
+        files.append({"path": f"{folder}/record.json", "bytes_estimate": 20_000, "count": None})
+    if include.get("best_pose_sdf", True):
+        files.append({"path": f"{folder}/poses/", "bytes_estimate": POSE_BYTES * len(cells), "count": len(cells)})
+    all_poses = include.get("all_poses")
+    if all_poses:
+        cap = int((all_poses or {}).get("max") or 9)
+        files.append({"path": f"{folder}/poses_all/", "bytes_estimate": POSE_BYTES * len(cells) * cap, "count": len(cells) * cap})
+        caps.append({"item": "all_poses", "cap": cap, "of": None, "text": f"At most {cap} poses per molecule and engine are written."})
+    if include.get("pdbqt_poses"):
+        files.append({"path": f"{folder}/poses_pdbqt/", "bytes_estimate": POSE_BYTES * len(cells), "count": len(cells)})
+    if include.get("complexes_pdb", True):
+        files.append({"path": f"{folder}/complexes/", "bytes_estimate": COMPLEX_BYTES * len(cells), "count": len(cells)})
+    viewer = include.get("viewer_script")
+    if viewer and cells:
+        loaded = min(VIEWER_CAP, len(cells))
+        files.append({"path": f"{folder}/complexes/load.{'pml' if viewer == 'pymol' else 'cxc'}", "bytes_estimate": 2_000, "count": loaded})
+        if len(cells) > VIEWER_CAP:
+            caps.append({"item": "viewer_script", "cap": VIEWER_CAP, "of": len(cells),
+                         "text": f"The {'PyMOL' if viewer == 'pymol' else 'ChimeraX'} script loads {VIEWER_CAP} of {len(cells)} complexes; every complex is still in complexes/."})
+    if include.get("report_html", True):
+        files.append({"path": f"{folder}/report.html", "bytes_estimate": 60_000, "count": None})
+    if include.get("script"):
+        fmt = (include.get("script") or {}).get("format", "bash")
+        files.append({"path": f"{folder}/run.{'sbatch' if fmt == 'slurm' else 'sh'}", "bytes_estimate": 60_000, "count": None})
+    if include.get("flex_audit_json", True):
+        audited = _audit_files(run, names)
+        files.append({"path": f"{folder}/flexibility/", "bytes_estimate": FLEX_BYTES * len(audited), "count": len(audited)})
+    if include.get("citations_bibtex"):
+        files.append({"path": f"{folder}/citations.bib", "bytes_estimate": 2_000, "count": None})
+    if include.get("engine_outputs"):
+        outputs = _engine_outputs(table, names)
+        files.append({"path": f"{folder}/engine_outputs/", "bytes_estimate": sum(p.stat().st_size for _, _, p in outputs if p.is_file()), "count": len(outputs)})
+    if include.get("maps"):
+        maps = _map_files(run)
+        files.append({"path": f"{folder}/maps/", "bytes_estimate": sum(p.stat().st_size for p in maps), "count": len(maps)})
+    if include.get("figures"):
+        files.append({"path": f"{folder}/figures/", "bytes_estimate": 20_000, "count": 1})
+    return {"files": files, "total_bytes_estimate": sum(f["bytes_estimate"] for f in files), "caps": caps, "molecules": len(names),
+            "what": what.get("kind", "all")}
+
+
+def _folder(run: Dict[str, Any]) -> str:
+    return f"ligandry_{_safe(run.get('name') or run['id'])[:60]}"
+
+
+def _audit_files(run: Dict[str, Any], names: Sequence[str]) -> List[tuple]:
+    from .api.runstate import run_dir
+    meta = run.get("meta") or {}
+    safe_of = {original: safe for safe, original in (meta.get("names") or {}).items()}
+    dirs = [run_dir(run["id"]) / "prep" / "ligands"]
+    if (run.get("config") or {}).get("ligand_dir"):
+        dirs.insert(0, Path(run["config"]["ligand_dir"]))
+    out = []
+    for name in names:
+        safe = safe_of.get(name, _safe(name))
+        for d in dirs:
+            path = d / f"{safe}.flex.json"
+            if path.is_file():
+                out.append((name, path))
+                break
+    return out
+
+
+def _engine_outputs(table: ResultsTable, names: Sequence[str]) -> List[tuple]:
+    """(ligand, engine, output file) of every docked pair: the engine's own file (DLG, SDF.gz, PDBQT, PDB)."""
+    out = []
+    run_id = table.run["id"]
+    for ligand, engine, _cell in _done_cells(table, names):
+        row = _result_row(run_id, ligand, engine)
+        if row and row.get("pose_path"):
+            out.append((ligand, engine, Path(row["pose_path"])))
+    return out
+
+
+def _map_files(run: Dict[str, Any]) -> List[Path]:
+    for e in (run.get("config") or {}).get("engines", []):
+        fld = (e.get("params") or {}).get("maps_fld") if isinstance(e, dict) else None
+        if fld and Path(fld).is_file():
+            return [p for p in Path(fld).parent.iterdir() if p.is_file()]
+    from .api.runstate import run_dir
+    for batch in sorted((run_dir(run["id"]) / "autodock-gpu").glob("batch_*/maps")) if (run_dir(run["id"]) / "autodock-gpu").is_dir() else []:
+        return [p for p in batch.iterdir() if p.is_file()]
+    return []
+
+
+def _complex_pdb(receptor_text: str, pose_pdb: str, ligand: str, engine: str, plan_hash: str) -> str:
+    body = [l for l in receptor_text.splitlines() if l.startswith(("ATOM", "HETATM", "TER"))]
+    lig = [l for l in pose_pdb.splitlines() if l.startswith(("ATOM", "HETATM"))]
+    lig = [("HETATM" + l[6:17] + "LIG L 999" + l[26:]) if len(l) > 26 else l for l in lig]
+    head = [f"REMARK   Ligandry complex: {ligand} docked by {engine}", f"REMARK   plan_hash {plan_hash or 'none (legacy screen)'}",
+            "REMARK   receptor as prepared (docking frame); ligand pose as HETATM LIG"]
+    return "\n".join(head + body + ["TER"] + lig + ["END"]) + "\n"
+
+
+def _viewer_script(kind: str, files: Sequence[str]) -> str:
+    if kind == "pymol":
+        lines = ["# Ligandry: load the exported complexes (PyMOL)"] + [f"load {f}" for f in files] + ["hide everything", "show cartoon", "show sticks, resn LIG", "zoom resn LIG, 8"]
+    else:
+        lines = ["# Ligandry: load the exported complexes (ChimeraX)"] + [f"open {f}" for f in files] + ["cartoon", "show :LIG atoms", "view :LIG"]
+    return "\n".join(lines) + "\n"
+
+
+def _citations(engines: Sequence[str]) -> str:
+    entries = [CITATIONS[e][1] for e in engines if e in CITATIONS] + [CITATIONS["meeko"][1]]
+    return "\n\n".join(entries) + "\n"
+
+
+def build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path, ctx: Any = None) -> Dict[str, Any]:
+    """Write the zip at `out`. `ctx` (a job context) gets progress and one `export.file` event per file."""
+    from .api import results as results_api
+    from .api.runstate import get_run, prefix_dir, run_dir
+    from . import report as report_module
+
+    run = get_run(run_id)
+    table = results_api.table_for(run_id)
+    include, csv_opts = request.get("include", {}), request.get("csv", {})
+    folder = _folder(run)
+    plan_hash = _plan_hash(run)
+    files: List[Dict[str, Any]] = []
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(".part")
+    steps = 0
+
+    def progress(phase: str, done: int, total: int) -> None:
+        if ctx is not None:
+            ctx.progress(phase, done, total, label=phase)
+
+    def add_text(zf: zipfile.ZipFile, path: str, text: str, count: Optional[int] = None) -> None:
+        data = text.encode("utf-8")
+        zf.writestr(f"{folder}/{path}", data)
+        files.append({"path": f"{folder}/{path}", "bytes": len(data), "count": count})
+        if ctx is not None:
+            ctx.emit("export.file", path=f"{folder}/{path}", bytes=len(data), count=count)
+
+    def add_file(zf: zipfile.ZipFile, path: str, source: Path) -> None:
+        zf.write(source, f"{folder}/{path}")
+        size = source.stat().st_size
+        files.append({"path": f"{folder}/{path}", "bytes": size, "count": None})
+        if ctx is not None:
+            ctx.emit("export.file", path=f"{folder}/{path}", bytes=size, count=None)
+
+    if ctx is not None:
+        ctx.check_cancel()
+    with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        if include.get("table_csv", True):
+            progress("table", 0, 1)
+            add_text(zf, "table.csv", csv_text(run, table, names=names, header_comments=bool(csv_opts.get("header_comments"))), count=len(names))
+        if include.get("record_json", True):
+            record = run.get("record") if isinstance(run.get("record"), dict) else {"run_id": run_id, "legacy": True}
+            record = {**record, "record_hash": run.get("record_hash"), "plan_hash": plan_hash or record.get("plan_hash"),
+                      "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "export": {"what": request.get("what"), "molecules": len(names)}}
+            add_text(zf, "record.json", json.dumps(_public(record), indent=2, default=str))
+        cells = _done_cells(table, names)
+        receptor_text = None
+        try:
+            receptor_text, _ = pose_layer.receptor_pdb(run, run_dir(run_id))
+        except PoseError:
+            receptor_text = None
+        rows_by_name = {r["ligand"]: r for r in table.rows}
+        box = (run.get("config") or {}).get("box")
+        want_best = include.get("best_pose_sdf", True)
+        want_all = include.get("all_poses")
+        want_pdbqt = include.get("pdbqt_poses")
+        want_complex = include.get("complexes_pdb", True)
+        complex_files: List[str] = []
+        for i, (ligand, engine, cell) in enumerate(cells):
+            if ctx is not None:
+                ctx.check_cancel()
+            progress("poses", i, len(cells))
+            row = _result_row(run_id, ligand, engine)
+            if row is None:
+                continue
+            listing = pose_layer.list_poses(row)
+            if not listing.get("available"):
+                continue
+            best = int(listing.get("best") or 1)
+            props = {"ligandry_engine": engine, "ligandry_ligand": ligand, "score": row.get("score"),
+                     "flex_free_bonds": (row.get("flex") or {}).get("free_bonds"), "flex_options_hash": (row.get("flex") or {}).get("options_hash"),
+                     "seed": ",".join(str(s) for s in ((row.get("meta") or {}).get("seeds") or [])) or None, "plan_hash": plan_hash}
+            stem = f"{_safe(ligand)}_{engine}"
+            if want_best:
+                try:
+                    text, _ = pose_layer.pose_file(row, best, "sdf", prefix_dir(), properties=props)
+                    add_text(zf, f"poses/{stem}.sdf", text, count=1)
+                except PoseError as exc:                              # no converter: the PDBQT form, said plainly in its name
+                    try:
+                        text, _ = pose_layer.pose_file(row, best, "pdbqt", prefix_dir())
+                        add_text(zf, f"poses/{stem}.pdbqt", f"REMARK  plan_hash {plan_hash}\nREMARK  SDF not available: {exc.cause or exc.title}\n" + text, count=1)
+                    except PoseError:
+                        pass
+            if want_all:
+                cap = int((want_all or {}).get("max") or 9)
+                kept = [p for p in listing["poses"]][:cap]
+                for p in kept:
+                    try:
+                        text, _ = pose_layer.pose_file(row, int(p["n"]), "sdf", prefix_dir(), properties={**props, "pose_index": p["n"]})
+                        add_text(zf, f"poses_all/{stem}_pose{int(p['n']):03d}.sdf", text, count=1)
+                    except PoseError:
+                        break
+            if want_pdbqt:
+                try:
+                    text, _ = pose_layer.pose_file(row, best, "pdbqt", prefix_dir())
+                    add_text(zf, f"poses_pdbqt/{stem}.pdbqt", f"REMARK  plan_hash {plan_hash}\n" + text, count=1)
+                except PoseError:
+                    pass
+            if want_complex and receptor_text:
+                try:
+                    pose_pdb, _ = pose_layer.pose_file(row, best, "pdb", prefix_dir())
+                    path = f"complexes/{stem}.pdb"
+                    add_text(zf, path, _complex_pdb(receptor_text, pose_pdb, ligand, engine, plan_hash), count=1)
+                    complex_files.append(f"{stem}.pdb")
+                except PoseError:
+                    pass
+        viewer = include.get("viewer_script")
+        if viewer and complex_files:
+            add_text(zf, f"complexes/load.{'pml' if viewer == 'pymol' else 'cxc'}", _viewer_script(viewer, complex_files[:VIEWER_CAP]),
+                     count=min(VIEWER_CAP, len(complex_files)))
+        if include.get("report_html", True):
+            progress("report", 0, 1)
+            from .api.runs import run_document
+            add_text(zf, "report.html", report_module.render(run, run_document(run), table, top=20, names=names))
+        if include.get("script"):
+            from .export import generate_run_script
+            fmt = (include.get("script") or {}).get("format", "bash")
+            flavor = (include.get("script") or {}).get("flavor", "ligandry")
+            library_file, library_text = _library_file(run, names)
+            if library_text is not None:
+                add_text(zf, f"inputs/{library_file}", library_text, count=len(names))
+            name = f"run.{'sbatch' if fmt == 'slurm' else 'sh'}"
+            try:
+                add_text(zf, name, generate_run_script(run, fmt=fmt, flavor=flavor, library=f"inputs/{library_file}", workdir="./ligandry_run"))
+            except (ValueError, KeyError) as exc:                    # said in the zip, never silently dropped
+                add_text(zf, f"{name}.NOT_GENERATED.txt", f"The script could not be generated from this screen: {exc}\nplan_hash {plan_hash}\n")
+        if include.get("flex_audit_json", True):
+            audits = _audit_files(run, names)
+            for i, (name, path) in enumerate(audits):
+                try:
+                    doc = json.loads(path.read_text())
+                except ValueError:
+                    continue
+                add_text(zf, f"flexibility/{_safe(name)}.flex.json", json.dumps({**doc, "plan_hash": plan_hash}, indent=1), count=1)
+        if include.get("citations_bibtex"):
+            add_text(zf, "citations.bib", f"% Ligandry export, plan_hash {plan_hash}\n" + _citations(table.engines))
+        if include.get("engine_outputs"):
+            for ligand, engine, path in _engine_outputs(table, names):
+                if path.is_file():
+                    add_file(zf, f"engine_outputs/{engine}/{path.name}", path)
+                    if engine == "autodock-gpu":
+                        dlg = pose_layer._dlg_path({"pose_path": str(path)})
+                        if dlg is not None and dlg != path:
+                            add_file(zf, f"engine_outputs/{engine}/{dlg.name}", dlg)
+        if include.get("maps"):
+            for path in _map_files(run):
+                add_file(zf, f"maps/{path.name}", path)
+        if include.get("figures"):
+            add_text(zf, "figures/scores.svg", report_module.distribution_svg(table))
+        add_text(zf, "MANIFEST.json", json.dumps({"plan_hash": plan_hash, "record_hash": run.get("record_hash"), "run_id": run_id,
+                                                  "files": files, "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, indent=1))
+    shutil.move(str(tmp), str(out))
+    digest = hashlib.sha256(out.read_bytes()).hexdigest()
+    filename = f"{folder}_{(run.get('record_hash') or plan_hash or run_id)[:8]}.zip"
+    return {"files": files, "bytes": out.stat().st_size, "sha256": digest, "filename": filename, "molecules": len(names)}
+
+
+def _public(doc: Any) -> Any:
+    from .api.runstate import redact
+    return redact(doc)
+
+
+def _result_row(run_id: str, ligand: str, engine: str) -> Optional[Dict[str, Any]]:
+    from .api.runstate import store
+    rows = store().results(run_id, engine=engine, ligand=ligand)
+    return rows[0] if rows else None
+
+
+def _library_file(run: Dict[str, Any], names: Sequence[str]) -> tuple:
+    """The molecules as a `.smi` (SMILES + name) or `.fasta` the exported script can read; None when they are files only."""
+    config = run.get("config") or {}
+    wanted = set(names)
+    ligands: List[Dict[str, Any]] = [l for l in config.get("ligands", []) if isinstance(l, dict)]
+    if config.get("library_id"):
+        try:
+            from .api.libraries import load_ligands
+            ligands = [{"name": l.name, "smiles": l.smiles, "sequence": l.sequence} for l in load_ligands(config["library_id"])]
+        except Exception:                                             # noqa: BLE001  the set is gone: the script says so
+            ligands = []
+    ligands = [l for l in ligands if l.get("name") in wanted]
+    if ligands and all(l.get("sequence") for l in ligands) and not all(l.get("smiles") for l in ligands):
+        return "library.fasta", "".join(f">{_safe(l['name'])}\n{l['sequence']}\n" for l in ligands)
+    lines = [f"{l['smiles']} {_safe(l['name'])}" for l in ligands if l.get("smiles")]
+    without = [l["name"] for l in ligands if not l.get("smiles")]
+    head = [f"# {len(without)} molecule(s) have no SMILES recorded (structure files only); the script cannot rebuild them: "
+            + ", ".join(_safe(n) for n in without[:20])] if without else []
+    if not ligands:
+        head = ["# the molecule set of this screen is no longer available"]
+    return "library.smi", "\n".join(head + lines) + "\n"

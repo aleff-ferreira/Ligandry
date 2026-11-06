@@ -70,6 +70,10 @@ class HostProbes:
     def localhost_proxied(self) -> bool:
         return localhost_proxied()
 
+    def pending_restart(self) -> bool:
+        """Ubuntu writes /var/run/reboot-required after a driver or kernel update (UX_SPEC S36)."""
+        return os.path.exists("/var/run/reboot-required")
+
 
 def current_probes(system: SystemInfo) -> HostProbes:
     """Real probes, or the fixture's when `LIGANDRY_SIMULATE_HOST` is set (lazy import, UX_SPEC SEC-9)."""

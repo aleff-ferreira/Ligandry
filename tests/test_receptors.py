@@ -1,19 +1,26 @@
-"""Targets (receptors): analysis document, Decisions and notices of NEW.TARGET, choices, cleaning, preparation,
-box suggestion and checks of NEW.POCKET, pockets, saved boxes, deletion while referenced.
+"""Targets (receptors), API_CONTRACT 5 and UX_SPEC 4.1, 4.2, 7.5: the analysis document, Decisions and notices of
+NEW.TARGET, choices with `If-Match`, cleaning, preparation (202 job or 200 when current), box suggestion and checks
+of NEW.POCKET with ceilings read from the engines, reference files, the pocket scan (a job, labelled Not verified),
+named pockets, deletion while referenced.
 
 Preparation runs against stand-in `pdb2pqr` and `mk_prepare_receptor.py` executables in a temporary prefix; the
-opt-in test at the end uses the real tools of ~/.ligandry (read-only) on the 15,000-atom thesis protein.
+opt-in tests at the end use the real tools of ~/.ligandry (read-only) on the 15,000-atom thesis protein.
 """
 
+import gzip
+import hashlib
 import io
 import json
 import os
 import stat
+import time
 import urllib.error
 from pathlib import Path
 
 import pytest
+from fastapi.responses import JSONResponse, Response
 
+from documented import documented, file_answer, operation
 from ligandry import targets
 from ligandry.api import session
 from ligandry.api.app import app
@@ -64,7 +71,7 @@ def home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def client(home):
-    return session.test_client(app)
+    return session.make_client(app)
 
 
 def upload(client, path: Path, name=None, filename=None):
@@ -83,43 +90,78 @@ def standin_prefix(home: Path) -> Path:
     return home
 
 
+def wait_job(client, ref, timeout=30):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        job = client.get(f"/api/jobs/{ref['job_id']}").json()
+        if job["status"] in ("finished", "failed", "cancelled"):
+            return job
+        time.sleep(0.05)
+    raise AssertionError("the job did not finish")
+
+
 # ---- the analysis document ------------------------------------------------------------------------------------
 def test_thesis_receptor_report(client):
     r = upload(client, TR)
     assert r.status_code == 201, r.text
     doc = r.json()
     a = doc["analysis"]
-    assert doc["format"] == "pdb" and doc["status"] == "ready" and doc["decisions"] == []
-    assert [(c["id"], c["kind"], c["residues"]) for c in a["chains"]] == [("A", "protein", 491), ("B", "protein", 491)]
-    assert a["atoms"]["total"] == 14938 and a["atoms"]["hydrogens"] == 7464 and a["residues"] == 982
-    assert a["hydrogens"]["present"] is True and a["hetero_groups"] == [] and a["waters"]["count"] == 0 and a["ions"] == []
-    assert a["chains"][0]["sequence"].startswith("MPRAYDLVVLGAGSGG") and len(a["chains"][0]["sequence"]) == 491
-    assert [(d["a"], d["b"]) for d in a["disulfides"]] == [("A:CYS52", "A:CYS57"), ("B:CYS52", "B:CYS57")]
-    assert a["gaps"] == [] and a["altlocs"]["atoms"] == 0 and a["models"] == 1 and a["bounding_box"]["size"] == [79.0, 82.64, 113.42]
+    # the contract's ReceptorDoc (5.2)
+    assert doc["format"] == "pdb" and doc["status"] == "ready" and doc["decisions"] == [] and doc["open_decisions"] == 0
+    assert doc["atoms"] == 14938 and doc["hydrogens"] == 7464 and doc["heavy_atoms"] == 7474 and doc["hydrogens_state"] == "present"
+    assert doc["models"] == 1 and doc["model_chosen"] == 1 and doc["residues"] == 982 and doc["size_bytes"] == TR.stat().st_size
+    assert [(c["id"], c["kind"], c["residues"], c["keep"], c["first_resnum"], c["last_resnum"]) for c in doc["chains"]] == [
+        ("A", "protein", 491, True, 1, 491), ("B", "protein", 491, True, 1, 491)]
+    assert doc["chains"][0]["sequence"].startswith("MPRAYDLVVLGAGSGG") and len(doc["chains"][0]["sequence"]) == 491 and doc["chains"][0]["gaps"] == []
+    assert [(d["a"], d["b"]) for d in doc["disulfides"]] == [("A:CYS52", "A:CYS57"), ("B:CYS52", "B:CYS57")]
+    assert doc["altlocs"] == {"atoms": 0, "policy": "highest_occupancy", "near_pocket": None, "labels": []}
+    assert doc["waters"] == {"count": 0, "choice": "remove"} and doc["hetero"] == [] and doc["nonstandard_residues"] == []
+    assert doc["ph"] == 7.4 and doc["ph_used"] is False and doc["ph_recommended"] == [6.0, 8.0]
+    assert doc["bounding_box"]["size"] == [79.0, 82.64, 113.42] and len(doc["center_of_mass"]) == 3
+    assert all(abs(c - m) < 10 for c, m in zip(doc["bounding_box"]["center"], doc["center_of_mass"]))
+    assert doc["flexibility"]["treatment"] == "rigid" and doc["flexibility"]["available"] is False and doc["flexibility"]["reason"]
+    assert doc["prepared"] is None and doc["prepared_state"]["state"] == "none" and doc["pockets"] == [] and doc["prepare_job"] is None
+    assert doc["source"] == {"kind": "upload", "pdb_id": None, "filename": "tr.pdb", "sample_id": None} and doc["is_example"] is False
+    assert doc["etag"].startswith('"') and r.headers.get("etag") is None   # the etag is in the document; GET also sends the header
+    assert client.get(f"/api/receptors/{doc['id']}").headers["etag"] == doc["etag"]
+    assert len(doc["histidines"]) == 20 and doc["histidines"][0] == {"id": "A:40", "near_pocket": None, "from_file": "HID", "propka": None, "choice": None}
+    # the full report travels beside it
+    assert a["atoms"]["total"] == 14938 and a["hydrogens"]["present"] is True and a["hetero_groups"] == [] and a["ions"] == []
     assert doc["choices"]["chains"] == ["A", "B"] and doc["choices"]["waters"] == "remove" and doc["choices"]["ph"] == 7.4
-    notices = {n["id"]: n for n in doc["notices"]}
+    notices = {n["code"]: n for n in doc["notices"]}
+    assert all(n["id"] and n["code"] for n in doc["notices"])
     assert notices["T-HYDROGENS"]["title"].startswith("Found in your file (7,464). Kept as they are.")
     assert "pH is not used" in notices["T-HYDROGENS"]["title"]
     assert notices["X-REC-RIGID"]["title"].startswith("The protein is held still for AutoDock-GPU, Vina-GPU and GNINA")
     assert "T-WATER" not in notices and "T-ADDITIVES" not in notices
-    assert len(a["histidines"]) == 20 and a["histidines"][0]["state_in_file"] == "HID"
     assert doc["sha256"] == "24a01a4ccd8a841baca67e41b97e564ebe09faaa25671d2de8e85aca1ddbcd13"
-    # the summary row of the list page carries counts, never a path
-    (row,) = client.get("/api/receptors").json()
-    assert row["id"] == doc["id"] and row["chains"] == 2 and row["atoms"] == 14938 and row["used_by"] == []
-    assert "/" not in json.dumps(doc).replace("kcal/mol", "")
+    # the list is a Page of summaries (5.2): counts and hashes, never a path, no sequences
+    page = client.get("/api/receptors").json()
+    assert page["total"] == 1 and page["next_cursor"] is None and page["applied"]["sort"] == "-created_at"
+    (row,) = page["rows"]
+    assert row["id"] == doc["id"] and len(row["chains"]) == 2 and row["atoms"] == 14938 and row["used_by"] == []
+    assert "sequence" not in row["chains"][0] and "notices" not in row and "analysis" not in row
+    assert "/" not in json.dumps(doc).replace("kcal/mol", "").replace("/api/receptors/", "")
+    small = client.get("/api/receptors?limit=1").json()
+    assert len(small["rows"]) == 1 and small["next_cursor"] is None
 
 
 def test_fragment_without_hydrogens_gets_the_ph_rule(client):
     doc = upload(client, FRAGMENT).json()
     a = doc["analysis"]
     assert a["hydrogens"] == {"present": False, "count": 0, "fraction": 0.0, "rule": f"at least {int(MIN_H_FRACTION * 100)} percent of the protein atoms"}
-    assert a["chains"][0]["kind"] == "peptide" and doc["status"] == "ready"
-    notices = {n["id"]: n["title"] for n in doc["notices"]}
+    assert doc["hydrogens_state"] == "absent" and doc["ph_used"] is True
+    assert doc["chains"][0]["kind"] == "protein" and doc["chains"][0]["peptide"] is True and doc["status"] == "ready"
+    notices = {n["code"]: n["title"] for n in doc["notices"]}
     assert notices["T-HYDROGENS"] == "Hydrogens will be added at pH 7.4 with PDB2PQR and PROPKA."
-    doc = client.patch(f"/api/receptors/{doc['id']}", json={"ph": 6.5}).json()
-    assert {n["id"]: n["title"] for n in doc["notices"]}["T-HYDROGENS"] == "Hydrogens will be added at pH 6.5 with PDB2PQR and PROPKA."
-    assert doc["ph_recommended"] == [6.0, 8.0]
+    r = client.patch(f"/api/receptors/{doc['id']}", json={"ph": 6.5}, headers={"If-Match": doc["etag"]})
+    assert r.status_code == 200, r.text
+    doc2 = r.json()
+    assert {n["code"]: n["title"] for n in doc2["notices"]}["T-HYDROGENS"] == "Hydrogens will be added at pH 6.5 with PDB2PQR and PROPKA."
+    assert doc2["ph"] == 6.5 and doc2["etag"] != doc["etag"]
+    # a stale If-Match is refused with the current document (5.3)
+    stale = client.patch(f"/api/receptors/{doc['id']}", json={"ph": 7.0}, headers={"If-Match": doc["etag"]})
+    assert stale.status_code == 412 and stale.json()["code"] == "E_PRECONDITION" and stale.json()["current"]["ph"] == 6.5
     bad = client.patch(f"/api/receptors/{doc['id']}", json={"ph": 20})
     assert bad.status_code == 422 and bad.json()["code"] == "T-PH"
 
@@ -127,14 +169,17 @@ def test_fragment_without_hydrogens_gets_the_ph_rule(client):
 def test_cofactor_fixture_raises_one_decision_per_group_and_names_additives(client):
     doc = upload(client, COFACTOR).json()
     a = doc["analysis"]
-    assert doc["status"] == "needs_you"
-    groups = {g["resname"]: g for g in a["hetero_groups"]}
-    assert groups["FAD"]["role"] == {"label": "flavin adenine dinucleotide", "kind": "cofactor", "guess": False}
-    assert groups["NDP"]["role"]["label"] == "NADPH" and groups["GOL"]["additive"] is True and groups["GOL"]["count"] == 2
-    assert groups["SO4"]["additive"] is True and groups["FAD"]["additive"] is False
-    assert [(i["resname"], i["role"]["label"]) for i in a["ions"]] == [("ZN", "zinc")]
-    assert a["waters"]["count"] == 3 and a["altlocs"] == {"atoms": 2, "residues": 1, "labels": ["A", "B"]}
-    assert a["nonstandard_residues"] == [{"resname": "MSE", "count": 1, "treat_as": "MET"}]
+    assert doc["status"] == "needs_you" and doc["open_decisions"] == 4
+    groups = {g["key"]: g for g in doc["hetero"]}
+    assert set(groups) == {"FAD", "NDP", "GOL", "SO4", "ZN"}
+    assert groups["FAD"]["category"] == "cofactor" and groups["FAD"]["role_label"] == "flavin adenine dinucleotide" and groups["FAD"]["role_source"] == "lookup"
+    assert groups["FAD"]["default"] is None and groups["FAD"]["choice"] is None and groups["FAD"]["decision_id"] == "hetero_group:FAD"
+    assert groups["NDP"]["role_label"] == "NADPH" and groups["GOL"]["category"] == "additive" and groups["GOL"]["count"] == 2
+    assert groups["GOL"]["default"] == "remove" and groups["GOL"]["choice"] == "remove" and groups["GOL"]["decision_id"] is None
+    assert groups["ZN"]["category"] == "metal" and groups["ZN"]["role_label"] == "zinc"
+    assert [p["treatment"] for p in groups["FAD"]["per_engine"]] == ["part_of_receptor"] * 3 + ["removed_by_engine", "ignored_sequence_only"]
+    assert doc["waters"] == {"count": 3, "choice": "remove"} and doc["altlocs"]["atoms"] == 2 and doc["altlocs"]["labels"] == ["A", "B"]
+    assert doc["nonstandard_residues"] == [{"resname": "MSE", "count": 1, "mapping": "MET", "choice": None, "decision_id": "nonstandard_residue:MSE"}]
     assert a["chains"][0]["seqres_residues"] == 14 and a["chains"][0]["unmodelled"] == 4
     decisions = {d["id"]: d for d in doc["decisions"]}
     assert set(decisions) == {"hetero_group:FAD", "hetero_group:NDP", "hetero_group:ZN", "nonstandard_residue:MSE"}
@@ -145,7 +190,7 @@ def test_cofactor_fixture_raises_one_decision_per_group_and_names_additives(clie
     assert "AutoDock-GPU, GNINA, Vina-GPU: part of the receptor" in fad["options"][0]["consequence"]
     assert decisions["nonstandard_residue:MSE"]["question"] == "MSE x1 found. Treat them as methionine?"
     assert doc["choices"]["hetero"] == {"FAD": None, "NDP": None, "ZN": None} and doc["choices"]["additives"] == {"GOL": "remove", "SO4": "remove"}
-    notices = {n["id"]: n["title"] for n in doc["notices"]}
+    notices = {n["code"]: n["title"] for n in doc["notices"]}
     assert notices["T-ADDITIVES"] == "Removed as crystallisation additives: glycerol (GOL) x2, sulfate (SO4) x1."
     assert notices["T-WATER"].startswith("3 waters are removed.")
     assert notices["T-ALTLOC"] == "2 atoms have two possible positions. Using the more likely one (A)."
@@ -153,8 +198,8 @@ def test_cofactor_fixture_raises_one_decision_per_group_and_names_additives(clie
     # an unknown group is a guess
     text = COFACTOR.read_text().replace("GOL A 601", "XYZ A 601")
     r = client.post("/api/receptors", files={"file": ("odd.pdb", text.encode())})
-    xyz = [g for g in r.json()["analysis"]["hetero_groups"] if g["resname"] == "XYZ"][0]
-    assert xyz["role"] == {"label": "unknown group", "kind": "unknown", "guess": True} and "hetero_group:XYZ" in {d["id"] for d in r.json()["decisions"]}
+    xyz = [g for g in r.json()["hetero"] if g["resname"] == "XYZ"][0]
+    assert xyz["category"] == "unknown" and xyz["role_source"] == "guess" and "hetero_group:XYZ" in {d["id"] for d in r.json()["decisions"]}
 
 
 def test_prepare_is_refused_until_every_decision_is_answered(client, home):
@@ -164,33 +209,75 @@ def test_prepare_is_refused_until_every_decision_is_answered(client, home):
     r = client.post(f"/api/receptors/{tid}/prepare")
     assert r.status_code == 409
     err = r.json()
-    assert err["code"] == "E_DECISIONS_OPEN" and err["title"] == "4 decisions to make first." and err["severity"] == "decision"
-    assert {"code", "severity", "title", "cause", "effect", "fixes", "raw", "subject"} <= set(err)
-    # answer them through the Decision patches
+    assert documented(r, "POST", "/api/receptors/{target_id}/prepare").error.code == "DECISIONS_OPEN"         # the documented refusal (ErrorBody)
+    assert err["code"] == "DECISIONS_OPEN" and err["title"] == "4 decisions to make first." and err["severity"] == "decision"
+    assert {"code", "severity", "title", "cause", "effect", "fixes", "raw", "subject", "request_id"} <= set(err["error"])
+    assert sorted(err["current"]["decisions"]) == ["hetero_group:FAD", "hetero_group:NDP", "hetero_group:ZN", "nonstandard_residue:MSE"]
+    # answer them through the Decision patches (and keep chain A only: chain B is the fixture's translated copy)
     doc = client.patch(f"/api/receptors/{tid}", json={"hetero": {"FAD": "keep", "NDP": "remove", "ZN": "keep"},
-                                                      "nonstandard": {"MSE": "treat"}}).json()
-    assert doc["status"] == "ready" and all(d["answered_by"] for d in doc["decisions"])
+                                                      "nonstandard": {"MSE": "map"}, "chains": ["A"]}).json()
+    assert doc["status"] == "ready" and all(d["answered_by"] for d in doc["decisions"]) and doc["open_decisions"] == 0
     assert {d["id"]: d["answered_by"]["option"] for d in doc["decisions"]} == {
         "hetero_group:FAD": "keep", "hetero_group:NDP": "remove", "hetero_group:ZN": "keep", "nonstandard_residue:MSE": "treat"}
-    assert "T-HETERO-KEEP-UNVERIFIED" in {n["id"] for n in doc["notices"]}
+    assert {g["key"]: g["choice"] for g in doc["hetero"]} == {"FAD": "keep", "NDP": "remove", "ZN": "keep", "GOL": "remove", "SO4": "remove"}
+    assert doc["nonstandard_residues"][0]["choice"] == "map" and doc["nonstandard_residues"][0]["decision_id"] is None
+    assert doc["chains"][1]["keep"] is False
+    assert "T-HETERO-KEEP-UNVERIFIED" in {n["code"] for n in doc["notices"]}
     # the cleaned structure the viewer gets: FAD and ZN kept, NDP, additives and waters gone, MSE now MET
-    pdb = client.get(f"/api/receptors/{tid}/structure").text
+    r = client.get(f"/api/receptors/{tid}/structure")
+    pdb = r.text
+    assert r.headers["x-ligandry-view"] == "cleaned" and len(r.headers["x-ligandry-sha256"]) == 64
     assert " FAD " in pdb and "ZN" in pdb and " NDP " not in pdb and " HOH " not in pdb and " GOL " not in pdb and " SO4 " not in pdb
     assert " MSE " not in pdb and " MET A   1" in pdb and "SE  " not in pdb
     assert sum(1 for l in pdb.splitlines() if l[12:16].strip() == "CB" and l[22:26].strip() == "3") == 1    # one altloc kept
+    assert client.get(f"/api/receptors/{tid}/structure?view=prepared").status_code == 409
+    assert client.get(f"/api/receptors/{tid}/structure?view=prepared").json()["code"] == "NOT_PREPARED"
+    # preparation is a job (5.5); the result is the receptor
     r = client.post(f"/api/receptors/{tid}/prepare")
-    assert r.status_code == 200, r.text
-    card = r.json()["prepared_card"]
-    assert card["state"] == "done" and card["hydrogens_added"] is True and card["ph_used"] == 7.4 and len(card["sha256"]) == 64
+    assert r.status_code == 202, r.text
+    ref = r.json()
+    assert documented(r, "POST", "/api/receptors/{target_id}/prepare").kind == "receptor.prepare"            # the route's own model: a JobRef
+    assert ref["kind"] == "receptor.prepare" and ref["events_url"] == f"/api/jobs/{ref['job_id']}/events"
+    assert client.get(f"/api/receptors/{tid}").json()["prepare_job"]["job_id"] == ref["job_id"]
+    job = wait_job(client, ref)
+    assert job["status"] == "finished", job
+    assert job["result_ref"] == {"kind": "target", "id": tid} and job["result_url"] == f"/api/receptors/{tid}"
+    doc = client.get(f"/api/receptors/{tid}").json()
+    card = doc["prepared"]
+    assert doc["prepare_job"] is None and doc["prepared_state"]["state"] == "done"
+    assert card["hydrogens"] == "added" and card["ph"] == 7.4 and len(card["sha256"]) == 64 and len(card["options_hash"]) == 64
     assert card["text"] == ("What we changed: removed 3 waters and 3 additives and NDP x1 and chain B; kept FAD x1, ZN x1; treated MSE x1 as MET; "
                             "chose one position for 1 atom with alternates; added hydrogens at pH 7.4. Prepared protein sha256 " + card["sha256"][:8] + "...")
-    assert "HD" in card["atom_types"] and card["atoms"] > 0 and "file" not in card
-    assert "T-NOH-ADDED" in {n["id"] for n in r.json()["notices"]}
-    prepared = client.get(f"/api/receptors/{tid}/structure?which=prepared")
-    assert prepared.status_code == 200 and prepared.text.count("\n") == card["atoms"]
+    assert card["actions"] == ["removed 3 waters and 3 additives and NDP x1 and chain B", "kept FAD x1, ZN x1", "treated MSE x1 as MET",
+                               "chose one position for 1 atom with alternates", "added hydrogens at pH 7.4"]
+    assert "HD" in card["atom_types"] and card["atoms"] > 0 and card["kept_hetero_verified"] is False
+    assert card["files"]["pdbqt"] == f"/api/receptors/{tid}/structure?view=prepared&format=pdbqt"
+    assert "T-NOH-ADDED" in {n["code"] for n in doc["notices"]}
+    prepared = client.get(card["files"]["pdbqt"])
+    assert prepared.status_code == 200 and prepared.text.count("\n") == card["atoms"] and prepared.headers["x-ligandry-sha256"] == card["sha256"]
+    assert "attachment" in prepared.headers["content-disposition"]
+    # prepared and current: no second job (200 with the document); force makes a new one
+    again = client.post(f"/api/receptors/{tid}/prepare")
+    assert again.status_code == 200 and again.json()["prepared"]["sha256"] == card["sha256"]
+    assert documented(again, "POST", "/api/receptors/{target_id}/prepare").prepared.sha256 == card["sha256"]    # the other documented answer: a ReceptorDoc
+    waited = client.post(f"/api/receptors/{tid}/prepare?wait=1", json={"force": True})
+    assert waited.status_code == 200 and documented(waited, "POST", "/api/receptors/{target_id}/prepare").prepared_state.state == "done"
+    forced = client.post(f"/api/receptors/{tid}/prepare", json={"force": True})
+    assert forced.status_code == 202
+    wait_job(client, forced.json())
     # changing a choice makes the prepared protein stale and never changes it silently
     doc = client.patch(f"/api/receptors/{tid}", json={"waters": "keep"}).json()
-    assert doc["prepared_card"]["state"] == "stale"
+    assert doc["prepared"] is None and doc["prepared_state"]["state"] == "stale"
+    # ... and preparing again is a job, not a 200
+    assert client.post(f"/api/receptors/{tid}/prepare").status_code == 202
+
+
+def test_prepare_without_the_tool_environment_is_a_503_with_the_install_fix(client):
+    doc = upload(client, TR).json()
+    r = client.post(f"/api/receptors/{doc['id']}/prepare")
+    assert r.status_code == 503 and r.json()["code"] == "E_WORKER_UNAVAILABLE"
+    assert documented(r, "POST", "/api/receptors/{target_id}/prepare").error.code == "E_WORKER_UNAVAILABLE"
+    assert [f["component"] for f in r.json()["fixes"]] == ["rdkit-meeko"]
 
 
 def test_keep_both_chains_default_and_chain_validation(client):
@@ -201,9 +288,11 @@ def test_keep_both_chains_default_and_chain_validation(client):
     r = client.patch(f"/api/receptors/{tid}", json={"chains": []})
     assert r.status_code == 422 and r.json()["code"] == "T-CHAINS-NONE"
     doc = client.patch(f"/api/receptors/{tid}", json={"chains": ["A"], "name": "TR chain A"}).json()
-    assert doc["choices"]["chains"] == ["A"] and doc["name"] == "TR chain A"
+    assert doc["choices"]["chains"] == ["A"] and doc["name"] == "TR chain A" and [c["keep"] for c in doc["chains"]] == [True, False]
     pdb = client.get(f"/api/receptors/{tid}/structure").text
     assert not any(l[21] == "B" for l in pdb.splitlines() if l.startswith("ATOM"))
+    assert client.get(f"/api/receptors/{tid}/structure?view=original").text == TR.read_text()
+    assert client.get(f"/api/receptors/{tid}/structure?view=cleaned&format=pdbqt").status_code == 422
 
 
 def test_histidine_override_rewrites_ring_hydrogens(tmp_path):
@@ -228,51 +317,56 @@ def test_prepare_with_histidine_choice_records_it(client, home):
     doc = upload(client, TR).json()
     r = client.patch(f"/api/receptors/{doc['id']}", json={"histidines": {"A:461": "HIE", "Z:1": "HID"}})
     assert r.status_code == 422 and r.json()["code"] == "T-HIS-UNKNOWN"
-    client.patch(f"/api/receptors/{doc['id']}", json={"histidines": {"A:461": "HIE"}})
-    card = client.post(f"/api/receptors/{doc['id']}/prepare").json()["prepared_card"]
-    assert card["state"] == "done" and card["histidines_applied"] == {"A:461": "HIE"} and card["hydrogens_added"] is False
+    doc = client.patch(f"/api/receptors/{doc['id']}", json={"histidines": {"A:461": "HIE"}}).json()
+    assert [h for h in doc["histidines"] if h["id"] == "A:461"][0]["choice"] == "HIE"
+    r = client.post(f"/api/receptors/{doc['id']}/prepare?wait=1")
+    assert r.status_code == 200, r.text
+    card = r.json()["prepared"]
+    assert card["histidines_applied"] == {"A:461": "HIE"} and card["hydrogens"] == "kept" and card["ph"] is None
     assert card["text"].endswith("kept your hydrogens; set 1 histidine form as you chose. Prepared protein sha256 " + card["sha256"][:8] + "...")
+    assert card["tool_versions"] == {"pdb2pqr": None, "propka": None, "meeko": None}        # stand-ins have no versions
 
 
-def test_failure_notices_on_upload(client):
+def test_failure_codes_on_upload(client):
+    """A file that cannot be a target is refused with its T-* code and nothing is stored (5.1)."""
     cases = {
-        "T-EMPTY": b"REMARK nothing here\n",
-        "T-NOT-PROTEIN": b"".join(f"HETATM{i:5d}  C{i:<2d} LIG A 900      {i * 1.5:8.3f}{0.0:8.3f}{0.0:8.3f}  1.00  0.00           C\n".encode()
-                                  for i in range(1, 15)),
-        "T-CA-ONLY": "".join(l + "\n" for l in FRAGMENT.read_text().splitlines() if l[12:16].strip() == "CA").encode(),
-        "T-NO-PROTEIN": b"".join(f"ATOM  {i:5d}  P    DA A{i:4d}      {i * 3.4:8.3f}{0.0:8.3f}{0.0:8.3f}  1.00  0.00           P\n".encode()
-                                 for i in range(1, 9)),
+        "T-EMPTY": (422, b"REMARK nothing here\n"),
+        "T-NOT-PROTEIN": (422, b"".join(f"HETATM{i:5d}  C{i:<2d} LIG A 900      {i * 1.5:8.3f}{0.0:8.3f}{0.0:8.3f}  1.00  0.00           C\n".encode()
+                                        for i in range(1, 15))),
+        "T-CA-ONLY": (422, "".join(l + "\n" for l in FRAGMENT.read_text().splitlines() if l[12:16].strip() == "CA").encode()),
+        "T-NO-PROTEIN": (422, b"".join(f"ATOM  {i:5d}  P    DA A{i:4d}      {i * 3.4:8.3f}{0.0:8.3f}{0.0:8.3f}  1.00  0.00           P\n".encode()
+                                       for i in range(1, 9))),
+        "T-UNREADABLE": (415, b"ATOM      1  N   MET A   1      abc\n"),
     }
-    for code, data in cases.items():
+    for code, (status, data) in cases.items():
         r = client.post("/api/receptors", files={"file": ("x.pdb", data)})
-        assert r.status_code == 201, code
-        doc = r.json()
-        blockers = [n for n in doc["notices"] if n["severity"] == "blocker"]
-        assert doc["status"] == "blocked" and [b["id"] for b in blockers] == [code], (code, doc["notices"])
-        assert client.post(f"/api/receptors/{doc['id']}/prepare").status_code == 409
-    assert {n["id"]: n["title"] for n in client.post("/api/receptors", files={"file": ("x.pdb", cases["T-NO-PROTEIN"])}).json()["notices"]}[
-        "T-NO-PROTEIN"] == "No protein found in this file: it contains 1 DNA or RNA chain and 0 other groups. Ligandry docks into proteins."
-    bad = client.post("/api/receptors", files={"file": ("bad.pdb", b"ATOM      1  N   MET A   1      abc\n")})
-    assert bad.status_code == 201 and bad.json()["status"] == "error"
-    (notice,) = bad.json()["notices"]
-    assert notice["id"] == "T-UNREADABLE" and notice["title"].startswith("That file is not a protein structure we can read: line 1:")
+        assert r.status_code == status, (code, r.text)
+        err = r.json()
+        assert err["code"] == code and err["error"]["code"] == code and err["effect"] == "Nothing was stored.", err
+    assert client.get("/api/receptors").json()["total"] == 0
+    r = client.post("/api/receptors", files={"file": ("x.pdb", cases["T-NO-PROTEIN"][1])}).json()
+    assert r["title"] == "No protein found in this file: it contains 1 DNA or RNA chain and 0 other groups. Ligandry docks into proteins."
+    r = client.post("/api/receptors", files={"file": ("x.pdb", cases["T-NOT-PROTEIN"][1])}).json()
+    assert r["title"] == "This file looks like a small molecule, not a protein. Add it in the Molecules step."
+    assert [(f["kind"], f["to"]) for f in r["fixes"]] == [("navigate", "molecules")]
+    r = client.post("/api/receptors", files={"file": ("bad.pdb", cases["T-UNREADABLE"][1])}).json()
+    assert r["title"].startswith("That file is not a protein structure we can read: line 1:") and r["cause"].startswith("line 1:")
     too_big = client.post("/api/receptors", files={"file": ("big.pdb", b"A" * (targets.MAX_UPLOAD_BYTES + 1))})
     assert too_big.status_code == 413 and too_big.json()["code"] == "T-TOO-BIG"
     assert client.post("/api/receptors", json={"pdb_id": "zz"}).status_code == 422
     assert client.get("/api/receptors/0123456789ab").status_code == 404
-    assert client.get("/api/receptors/0123456789ab").json()["code"] == "E_TARGET_UNKNOWN"
+    assert client.get("/api/receptors/0123456789ab").json()["code"] == "E_NOT_FOUND"
+    assert client.get("/api/receptors/not-an-id").status_code == 404
 
 
 def test_gzipped_pdb_and_pdbqt_uploads(client):
-    import gzip
     r = client.post("/api/receptors", files={"file": ("frag.pdb.gz", gzip.compress(FRAGMENT.read_bytes()))})
-    assert r.status_code == 201 and r.json()["gzipped"] is True and r.json()["analysis"]["atoms"]["total"] == 81
+    assert r.status_code == 201 and r.json()["gzipped"] is True and r.json()["atoms"] == 81
     r = client.post("/api/receptors", files={"file": ("frag.pdbqt", (DATA / "receptor_fragment.pdbqt").read_bytes())})
     doc = r.json()
-    assert doc["format"] == "pdbqt" and doc["choices"]["as_is"] is True
-    assert "T-PDBQT-AS-IS" in {n["id"] for n in doc["notices"]} and doc["analysis"]["atoms"]["hydrogens"] > 0
-    elements = {c["id"] for c in doc["analysis"]["chains"]}
-    assert elements == {"A"} and doc["analysis"]["ions"] == []                     # NA/OA types are not sodium or unknown
+    assert doc["format"] == "pdbqt" and doc["choices"]["as_is"] is True and doc["ph_used"] is False
+    assert "T-PDBQT-AS-IS" in {n["code"] for n in doc["notices"]} and doc["hydrogens"] > 0
+    assert [c["id"] for c in doc["chains"]] == ["A"] and doc["hetero"] == []                     # NA/OA types are not sodium or unknown
 
 
 def test_fetch_by_pdb_id_uses_rcsb_or_says_offline(client, monkeypatch):
@@ -292,126 +386,183 @@ def test_fetch_by_pdb_id_uses_rcsb_or_says_offline(client, monkeypatch):
     monkeypatch.setattr("ligandry.api.receptors.urllib.request.urlopen", fake_open)
     r = client.post("/api/receptors", json={"pdb_id": "1bzl"})
     assert r.status_code == 201 and calls == ["https://files.rcsb.org/download/1bzl.pdb"]
-    assert r.json()["source"] == {"kind": "pdb_id", "filename": None, "pdb_id": "1BZL", "sample_id": None} and r.json()["name"] == "1BZL"
+    assert r.json()["source"] == {"kind": "pdb_fetch", "filename": None, "pdb_id": "1BZL", "sample_id": None} and r.json()["name"] == "1BZL"
 
     def offline(url, timeout=0):
         raise urllib.error.URLError("no network")
 
     monkeypatch.setattr("ligandry.api.receptors.urllib.request.urlopen", offline)
     r = client.post("/api/receptors", json={"pdb_id": "1bzl"})
-    assert r.status_code == 503 and r.json()["code"] == "T-FETCH-OFFLINE"
-    assert r.json()["detail"]["title"] == "Needs the internet. The PDB could not be reached."
+    assert r.status_code == 409 and r.json()["code"] == "E_OFFLINE"
+    assert r.json()["title"] == "Needs the internet. The PDB could not be reached."
+    assert [f["label"] for f in r.json()["fixes"]] == ["Upload the file instead"]
 
     def missing(url, timeout=0):
         raise urllib.error.HTTPError(url, 404, "nf", {}, None)
 
     monkeypatch.setattr("ligandry.api.receptors.urllib.request.urlopen", missing)
     r = client.post("/api/receptors", json={"pdb_id": "9zzz"})
-    assert r.status_code == 404 and r.json()["code"] == "T-FETCH-UNKNOWN"
+    assert r.status_code == 404 and r.json()["code"] == "E_NOT_FOUND"
 
 
 # ---- boxes --------------------------------------------------------------------------------------------------
+def levels(chk):
+    return {c["code"]: c["level"] for c in chk["checks"]}
+
+
 def test_thesis_box_check_and_cost_are_measured_on_tr(client):
     tid = upload(client, TR).json()["id"]
-    r = client.post(f"/api/receptors/{tid}/box/check", json={"center": THESIS_CENTRE, "size": THESIS_SIZE,
+    r = client.post(f"/api/receptors/{tid}/box/check", json={"box": {"center": THESIS_CENTRE, "size": THESIS_SIZE},
                                                              "engines": ["autodock-gpu", "gnina", "vina-gpu", "boltz2", "dynamicbind"]})
     assert r.status_code == 200, r.text
     chk = r.json()
-    assert chk["intervals"] == [80, 70, 70] and chk["points"] == [81, 71, 71] and chk["size"] == [30.0, 26.25, 26.25]
+    box = chk["box"]
+    assert box["intervals"] == [80, 70, 70] and box["points"] == [81, 71, 71] and box["size_snapped"] == [30.0, 26.25, 26.25]
+    assert box["size"] == THESIS_SIZE and box["center"] == THESIS_CENTRE and box["spacing"] == 0.375 and box["source"]["way"] == "coordinates"
+    assert box["volume_A3"] == pytest.approx(30.0 * 26.25 * 26.25, abs=0.1) and box["snapped_notes"] == []
     assert chk["readout"] == "80 x 70 x 70 intervals = 81 x 71 x 71 grid points" and chk["valid"] is True
-    assert chk["cost"] == {"grid_points": 408321, "maps": 10, "maps_mb": 36.0, "autogrid_seconds": 9.0, "evidence": "measured_here",
-                           "basis": chk["cost"]["basis"]}
-    assert chk["blocked_engines"] == [] and {k: v["status"] for k, v in chk["engines"].items()} == {
-        "autodock-gpu": "ok", "gnina": "ok", "vina-gpu": "ok", "boltz2": "not_used", "dynamicbind": "not_used"}
-    assert chk["near_protein_fraction"] > 0.5 and chk["residues_inside"]["count"] > 50
-    assert {c["id"]: c["level"] for c in chk["checks"]} == {"BOX-BURIED": "ok", "ADG-BOX-SMALL": "info"}
+    cost = chk["cost"]
+    assert cost["evidence"] == "measured_here" and cost["grid_points"] == 408321 and cost["maps"] == 10 and cost["maps_mb"] == 36.0
+    assert cost["maps_bytes"] == 36_000_000 and cost["autogrid_seconds"] == {"low": 9.0, "high": 9.0} and cost["receptor_atoms"] == 7474
+    assert cost["cached"] is False and "Measured on this protein" in cost["basis"]
+    assert chk["blocked_engines"] == [] and {k: v["status"] for k, v in chk["per_engine"].items()} == {
+        "autodock-gpu": "ok", "gnina": "ok", "vina-gpu": "ok", "boltz2": "ignores_box", "dynamicbind": "ignores_box"}
+    assert chk["buried_fraction"] > 0.5 and chk["residues_inside"]["count"] > 50 and chk["residues_inside"]["truncated"] is False
+    assert levels(chk) == {"BOX-BURIED": "ok", "ADG-BOX-SMALL": "info"}
+    assert {c["code"]: c["severity"] for c in chk["checks"]} == {"BOX-BURIED": "info", "ADG-BOX-SMALL": "info"}
+    assert all(c["id"] and c["code"] and c["title"] == c["text"] for c in chk["checks"])
     assert "A:HIS461" in chk["histidines_inside"]
-    assert chk["engines"]["autodock-gpu"]["limits"]["source"] == "table"
+    adg = chk["per_engine"]["autodock-gpu"]
+    assert adg["limit"]["source"] == "table" and adg["limit"]["max_points"] and adg["limit"]["max_edge_A"] == pytest.approx((adg["limit"]["max_points"] - 1) * 0.375)
+    assert adg["limit"]["evidence"] in ("estimate", "unverified", "engine_docs", "measured_here") and adg["limits"]["source"] == "table"
+    # the legacy flat body still works
+    flat = client.post(f"/api/receptors/{tid}/box/check", json={"center": THESIS_CENTRE, "size": THESIS_SIZE}).json()
+    assert flat["box"]["points"] == [81, 71, 71]
 
 
 def test_big_box_blocks_autodock_gpu_before_any_map_is_built(client):
     tid = upload(client, TR).json()["id"]
-    chk = client.post(f"/api/receptors/{tid}/box/check", json={"center": THESIS_CENTRE, "size": [96, 96, 96],
+    chk = client.post(f"/api/receptors/{tid}/box/check", json={"box": {"center": THESIS_CENTRE, "size": [96, 96, 96]},
                                                                "engines": ["autodock-gpu", "gnina", "vina-gpu"]}).json()
-    levels = {c["id"]: c for c in chk["checks"]}
-    assert levels["ADG-BOX-MAX"]["level"] == "block" and levels["ADG-BOX-MAX"]["engine"] == "autodock-gpu"
-    assert levels["ADG-BOX-MAX"]["text"] == ("This box is 96.0 Å wide. AutoDock-GPU supports at most 255 grid points per side, which is "
-                                             "95.25 Å at 0.375 Å spacing. Make the box smaller or the spacing coarser.")
-    assert levels["ADG-BOX-BIG"]["level"] == "warn" and levels["VG-BOX"]["level"] == "block" and levels["VG-BOX"]["evidence"] == "unverified"
-    assert chk["blocked_engines"] == ["autodock-gpu", "vina-gpu"] and chk["engines"]["gnina"]["status"] == "ok"
-    assert chk["cost"]["evidence"] == "estimate" and chk["points"] == [257, 257, 257]
-    coarse = client.post(f"/api/receptors/{tid}/box/check", json={"center": THESIS_CENTRE, "size": [96, 96, 96], "spacing": 0.5,
+    by = {c["code"]: c for c in chk["checks"]}
+    adg_max = chk["per_engine"]["autodock-gpu"]["limit"]["max_points"]
+    assert by["ADG-BOX-MAX"]["level"] == "block" and by["ADG-BOX-MAX"]["severity"] == "blocker" and by["ADG-BOX-MAX"]["engine"] == "autodock-gpu"
+    assert by["ADG-BOX-MAX"]["subject"] == {"kind": "engine", "id": "autodock-gpu"} and by["ADG-BOX-MAX"]["id"] == "ADG-BOX-MAX:autodock-gpu"
+    assert by["ADG-BOX-MAX"]["title"] == (f"This box is 96.0 Å wide. AutoDock-GPU supports at most {adg_max} grid points per side, which is "
+                                          f"{(adg_max - 1) * 0.375:.2f} Å at 0.375 Å spacing. Make the box smaller or the spacing coarser.")
+    assert by["ADG-BOX-MAX"]["values"]["max_grid_points_per_axis"] == adg_max and by["ADG-BOX-MAX"]["values"]["edge"] == 96.0
+    assert by["ADG-BOX-BIG"]["level"] == "warn" and by["VG-BOX"]["level"] == "block" and by["VG-BOX"]["evidence"] == "unverified"
+    assert chk["blocked_engines"] == ["autodock-gpu", "vina-gpu"] and chk["per_engine"]["gnina"]["status"] == "ok"
+    assert chk["per_engine"]["autodock-gpu"]["notice_ids"] == ["ADG-BOX-MAX:autodock-gpu", "ADG-BOX-BIG:autodock-gpu"]
+    assert chk["cost"]["evidence"] == "estimate" and chk["box"]["points"] == [adg_max + 2] * 3
+    assert chk["cost"]["autogrid_seconds"]["low"] < chk["cost"]["autogrid_seconds"]["high"]
+    coarse = client.post(f"/api/receptors/{tid}/box/check", json={"box": {"center": THESIS_CENTRE, "size": [96, 96, 96]}, "spacing": 0.5,
                                                                   "engines": ["autodock-gpu"]}).json()
-    assert "ADG-BOX-MAX" not in {c["id"] for c in coarse["checks"]} and coarse["points"] == [193, 193, 193]
-    spacing = client.post(f"/api/receptors/{tid}/box/check", json={"center": THESIS_CENTRE, "size": THESIS_SIZE, "spacing": 1.5,
+    assert "ADG-BOX-MAX" not in levels(coarse) and coarse["box"]["points"] == [193, 193, 193]
+    spacing = client.post(f"/api/receptors/{tid}/box/check", json={"box": {"center": THESIS_CENTRE, "size": THESIS_SIZE}, "spacing": 1.5,
                                                                    "engines": ["autodock-gpu"]}).json()
-    assert {c["id"]: c["level"] for c in spacing["checks"]}["ADG-SPACING"] == "block" and spacing["blocked_engines"] == ["autodock-gpu"]
-    warn = client.post(f"/api/receptors/{tid}/box/check", json={"center": THESIS_CENTRE, "size": [30.2, 26.25, 26.25], "spacing": 0.6,
+    assert levels(spacing)["ADG-SPACING"] == "block" and spacing["blocked_engines"] == ["autodock-gpu"]
+    warn = client.post(f"/api/receptors/{tid}/box/check", json={"box": {"center": THESIS_CENTRE, "size": [30.2, 26.25, 26.25]}, "spacing": 0.6,
                                                                 "engines": ["autodock-gpu"]}).json()
-    assert {c["id"]: c["level"] for c in warn["checks"]}["ADG-SPACING"] == "warn"
-    assert warn["snapped_notes"] == ["Snapped from 30.2 to 30.0 Å: sizes are multiples of 2 spacings."] and warn["size"][0] == 30.0
-    far = client.post(f"/api/receptors/{tid}/box/check", json={"center": [300, 300, 300], "size": [20, 20, 20]}).json()
-    assert {c["id"]: c["level"] for c in far["checks"]} >= {"BOX-BURIED": "warn", "BOX-CENTRE": "warn"}
-    small = client.post(f"/api/receptors/{tid}/box/check", json={"center": THESIS_CENTRE, "size": [20, 20, 20], "longest_molecule_angstrom": 18})
-    assert {c["id"]: c["level"] for c in small.json()["checks"]}["ADG-BOX-SMALL"] == "warn"
-    invalid = client.post(f"/api/receptors/{tid}/box/check", json={"center": THESIS_CENTRE, "size": [4, 20, 20]}).json()
-    assert invalid["valid"] is False and {c["id"] for c in invalid["checks"]} >= {"BOX-SIZE"}
+    assert levels(warn)["ADG-SPACING"] == "warn"
+    assert warn["box"]["snapped_notes"][0] == "Snapped from 30.2 to 30.0 Å: sizes are multiples of 2 spacings." and warn["box"]["size_snapped"][0] == 30.0
+    assert len(warn["box"]["snapped_notes"]) == 3 and warn["box"]["size_snapped"] == [30.0, 26.4, 26.4]   # every snap is reported, none is silent
+    far = client.post(f"/api/receptors/{tid}/box/check", json={"box": {"center": [300, 300, 300], "size": [20, 20, 20]}}).json()
+    assert levels(far).items() >= {"BOX-BURIED": "warn", "BOX-CENTRE": "warn"}.items()
+    small = client.post(f"/api/receptors/{tid}/box/check", json={"box": {"center": THESIS_CENTRE, "size": [20, 20, 20]}, "longest_molecule_angstrom": 18})
+    assert levels(small.json())["ADG-BOX-SMALL"] == "warn"
+    invalid = client.post(f"/api/receptors/{tid}/box/check", json={"box": {"center": THESIS_CENTRE, "size": [4, 20, 20]}}).json()
+    assert invalid["valid"] is False and {c["code"] for c in invalid["checks"]} >= {"BOX-SIZE"}
+    refused = client.post(f"/api/receptors/{tid}/box/check", json={"box": {"center": THESIS_CENTRE, "size": [-5, 0, 1e6]}})
+    assert refused.status_code == 422 and refused.json()["code"] == "BOX-SIZE" and len(refused.json()["fields"]) == 2
 
 
 def test_box_suggestions_for_each_way(client):
     tid = upload(client, TR).json()["id"]
-    r = client.post(f"/api/receptors/{tid}/box/suggest", json={"mode": "residues", "residues": "A:461, B:466"})
+    r = client.post(f"/api/receptors/{tid}/box/suggest", json={"mode": "residues", "residues": ["A:461", "B:466"]})
     assert r.status_code == 200, r.text
     s = r.json()
-    assert s["selection"] == ["A:HIS461", "B:GLU466"] and s["selection_atoms"] == 19 and s["padding"] == 4.0
+    assert s["selection"] == ["A:HIS461", "B:GLU466"] and s["selection_atoms"] == 19 and s["box"]["padding"] == 4.0
     assert s["rationale"] == "Around 2 residues you chose, plus 4 Å." and s["check"]["picked_inside_fraction"] == 1.0
-    assert {c["id"]: c["level"] for c in s["check"]["checks"]}["BOX-PICK-IN"] == "ok"
-    r = client.post(f"/api/receptors/{tid}/box/suggest", json={"mode": "residues", "residues": "A:4x61"})
+    assert s["box"]["source"] == {"way": "residues", "detail": "around 2 residues"} and s["mode"] == "residues" and s["reference"] is None
+    assert levels(s["check"])["BOX-PICK-IN"] == "ok" and s["residues_inside"]["count"] >= 2
+    assert client.post(f"/api/receptors/{tid}/box/suggest", json={"mode": "residues", "residues": "A:461, B:466"}).json()["selection"] == s["selection"]
+    r = client.post(f"/api/receptors/{tid}/box/suggest", json={"mode": "residues", "residues": ["A:4x61"]})
     assert r.status_code == 422 and r.json()["code"] == "BOX-PICK-TEXT"
-    r = client.post(f"/api/receptors/{tid}/box/suggest", json={"mode": "ligand", "group": "FAD"})
-    assert r.status_code == 422 and r.json()["code"] == "BOX-GROUP" and "No group named FAD" in r.json()["detail"]["title"]
+    r = client.post(f"/api/receptors/{tid}/box/suggest", json={"mode": "ligand", "hetero_key": "FAD"})
+    assert r.status_code == 422 and r.json()["code"] == "BOX-GROUP" and "No group named FAD" in r.json()["title"]
     blind = client.post(f"/api/receptors/{tid}/box/suggest", json={"mode": "blind", "engines": ["autodock-gpu", "gnina"]}).json()
-    assert blind["size"] == [86.25, 90.75, 120.0] and "Do not rank them together" in blind["rationale"]
-    assert blind["check"]["blocked_engines"] == ["autodock-gpu"]
+    assert blind["box"]["size_snapped"] == [86.25, 90.75, 120.0] and "Do not rank them together" in blind["rationale"]
+    assert blind["check"]["blocked_engines"] == ["autodock-gpu"] and blind["box"]["source"]["way"] == "blind"
+    # a reference molecule file: uploaded once, used by id (5.6)
     sdf = ("ref\n  tool\n\n  2  1  0  0  0  0  0  0  0  0999 V2000\n"
            f"{58.0:10.4f}{58.0:10.4f}{49.0:10.4f} C   0  0  0  0  0  0  0  0  0  0  0  0\n"
            f"{62.0:10.4f}{60.0:10.4f}{51.0:10.4f} N   0  0  0  0  0  0  0  0  0  0  0  0\n  1  2  1  0\nM  END\n$$$$\n")
-    ref = client.post(f"/api/receptors/{tid}/box/suggest", json={"mode": "reference", "reference": {"filename": "ref.sdf", "text": sdf}}).json()
-    assert ref["center"] == [60.0, 59.0, 50.0] and ref["size"] == [12.0, 10.5, 10.5] and ref["check"]["reference_inside_fraction"] == 1.0
-    chk = client.post(f"/api/receptors/{tid}/box/check", json={"center": [40, 40, 40], "size": [10, 10, 10],
-                                                               "reference": {"filename": "ref.sdf", "text": sdf}}).json()
-    assert {c["id"]: c["level"] for c in chk["checks"]}["BOX-REF-IN"] == "warn"
-    # around a molecule in the structure (the synthetic FAD)
+    up = client.post(f"/api/receptors/{tid}/reference", files={"file": ("ref.sdf", sdf.encode())})
+    assert up.status_code == 201, up.text
+    ref_doc = up.json()
+    assert ref_doc["atoms"] == 2 and ref_doc["extent"] == [4.0, 2.0, 2.0] and ref_doc["centroid"] == [60.0, 59.0, 50.0] and ref_doc["format"] == "sdf"
+    ref = client.post(f"/api/receptors/{tid}/box/suggest", json={"mode": "reference_file", "reference_file_id": ref_doc["reference_file_id"]}).json()
+    assert ref["box"]["center"] == [60.0, 59.0, 50.0] and ref["box"]["size_snapped"] == [12.0, 10.5, 10.5] and ref["check"]["reference_inside_fraction"] == 1.0
+    assert ref["reference"] == {"kind": "sdf", "atoms": 2, "extent": [4.0, 2.0, 2.0], "reference_file_id": ref_doc["reference_file_id"]}
+    assert [x["reference_file_id"] for x in client.get(f"/api/receptors/{tid}").json()["references"]] == [ref_doc["reference_file_id"]]
+    assert client.post(f"/api/receptors/{tid}/box/suggest", json={"mode": "reference_file", "reference_file_id": "ref_nope"}).status_code == 422
+    assert client.post(f"/api/receptors/{tid}/box/suggest", json={"mode": "reference_file"}).json()["code"] == "BOX-REF-EMPTY"
+    assert client.post(f"/api/receptors/{tid}/reference", files={"file": ("junk.sdf", b"not a molecule")}).status_code == 415
+    chk = client.post(f"/api/receptors/{tid}/box/check", json={"box": {"center": [40, 40, 40], "size": [10, 10, 10]},
+                                                               "reference_file_id": ref_doc["reference_file_id"]}).json()
+    assert levels(chk)["BOX-REF-IN"] == "warn"
+    # around a molecule in the structure (the synthetic FAD), by hetero key
     cid = upload(client, COFACTOR).json()["id"]
-    fad = client.post(f"/api/receptors/{cid}/box/suggest", json={"mode": "ligand", "group": "fad", "padding": 2}).json()
+    fad = client.post(f"/api/receptors/{cid}/box/suggest", json={"mode": "ligand", "hetero_key": "FAD", "padding": 2}).json()
     assert fad["rationale"] == "Around FAD: its extent plus 2 Å on every side." and fad["selection"] == ["A:FAD500"] and fad["selection_atoms"] == 15
-    assert fad["check"]["picked_inside_fraction"] == 1.0
+    assert fad["check"]["picked_inside_fraction"] == 1.0 and fad["box"]["padding"] == 2.0
+    assert client.post(f"/api/receptors/{cid}/box/suggest", json={"mode": "ligand", "hetero_key": "FAD:A:500"}).json()["selection"] == ["A:FAD500"]
 
 
-def test_pocket_scan_is_labelled_not_verified_and_feeds_a_suggestion(client):
+def test_pocket_scan_is_a_job_labelled_not_verified_and_feeds_a_suggestion(client):
     tid = upload(client, TR).json()["id"]
-    r = client.post(f"/api/receptors/{tid}/pockets")
-    assert r.status_code == 200, r.text
-    doc = r.json()
-    assert doc["evidence"] == "unverified" and doc["pockets"] and doc["pockets"][0]["rank"] == 1
-    assert all(p["evidence"] == "unverified" and p["residues"] and "points" not in p for p in doc["pockets"])
-    assert doc["note"].startswith("Suggestions from a geometric scan. They are starting points")
-    s = client.post(f"/api/receptors/{tid}/box/suggest", json={"mode": "pocket", "pocket_rank": 2}).json()
-    assert s["evidence"] == "unverified" and s["pocket"]["rank"] == 2 and s["mode"] == "pocket"
+    before = client.get(f"/api/receptors/{tid}/pockets").json()
+    assert before["scanned"] is False and before["pockets"] == [] and before["at"] is None
+    r = client.post(f"/api/receptors/{tid}/pockets", json={"max_pockets": 3})
+    assert r.status_code == 202, r.text
+    ref = r.json()
+    assert documented(r, "POST", "/api/receptors/{target_id}/pockets").kind == "receptor.pockets"
+    assert ref["kind"] == "receptor.pockets"
+    job = wait_job(client, ref)
+    assert job["status"] == "finished" and job["result_url"] == f"/api/receptors/{tid}/pockets"
+    doc = client.get(f"/api/receptors/{tid}/pockets").json()
+    assert doc["scanned"] is True and doc["evidence"] == "unverified" and len(doc["pockets"]) == 3 and doc["pockets"][0]["rank"] == 1
+    assert all(p["verified"] is False and p["residues"] and p["id"].startswith("pocket_") and p["method"] == doc["method"] for p in doc["pockets"])
+    assert doc["note"].startswith("Suggestions from a geometric scan. They are starting points") and doc["at"]
+    second = doc["pockets"][1]
+    s = client.post(f"/api/receptors/{tid}/box/suggest", json={"mode": "pocket", "pocket_id": second["id"]}).json()
+    assert s["evidence"] == "unverified" and s["pocket"]["rank"] == 2 and s["mode"] == "pocket" and s["box"]["source"]["way"] == "pocket"
+    assert client.post(f"/api/receptors/{tid}/box/suggest", json={"mode": "pocket", "pocket_id": "pocket_nope"}).status_code == 422
     assert client.post(f"/api/receptors/{tid}/box/suggest", json={"mode": "pocket", "pocket_rank": 99}).status_code == 422
+    sync = client.post(f"/api/receptors/{tid}/pockets?wait=1")
+    assert sync.status_code == 200 and len(sync.json()["pockets"]) == 5
+    shown = documented(sync, "POST", "/api/receptors/{target_id}/pockets")                          # 200 PocketsDoc, the document GET answers too
+    assert shown.scanned is True and shown.evidence == "unverified" and documented(client.get(f"/api/receptors/{tid}/pockets"), "GET", "/api/receptors/{target_id}/pockets").at == shown.at
 
 
-def test_saved_boxes_and_redock_stub(client):
+def test_saved_pockets_and_redock_capability(client):
     tid = upload(client, TR).json()["id"]
-    r = client.post(f"/api/receptors/{tid}/boxes", json={"name": "Thesis box", "center": THESIS_CENTRE, "size": THESIS_SIZE, "source": "coordinates"})
-    assert r.status_code == 201 and r.json()["name"] == "Thesis box" and r.json()["size"] == THESIS_SIZE
-    box_id = r.json()["id"]
+    r = client.post(f"/api/receptors/{tid}/pockets/save", json={"name": "Thesis box", "box": {"center": THESIS_CENTRE, "size": THESIS_SIZE}})
+    assert r.status_code == 201, r.text
+    saved = r.json()
+    assert saved["name"] == "Thesis box" and saved["box"]["size_snapped"] == THESIS_SIZE and saved["box"]["points"] == [81, 71, 71]
+    assert saved["box"]["source"]["way"] == "coordinates" and saved["created_at"]
+    dup = client.post(f"/api/receptors/{tid}/pockets/save", json={"name": "thesis box", "box": {"center": THESIS_CENTRE, "size": THESIS_SIZE}})
+    assert dup.status_code == 422 and dup.json()["fields"][0]["loc"] == ["body", "name"]
     doc = client.get(f"/api/receptors/{tid}").json()
-    assert [b["id"] for b in doc["saved_boxes_list"]] == [box_id] and doc["saved_boxes"] == 1
-    assert client.delete(f"/api/receptors/{tid}/boxes/{box_id}").json() == {"ok": True, "id": box_id}
-    assert client.delete(f"/api/receptors/{tid}/boxes/{box_id}").status_code == 404
+    assert [p["id"] for p in doc["pockets"]] == [saved["id"]]
+    assert client.delete(f"/api/receptors/{tid}/pockets/{saved['id']}").json() == {"ok": True}
+    assert client.delete(f"/api/receptors/{tid}/pockets/{saved['id']}").status_code == 404
     assert client.post(f"/api/receptors/{tid}/redock").json() == {"capability": "redock_check", "available": False,
                                                                  "reason": "Not available yet in this version"}
+    flags = client.get("/api/system").json()["features"]
+    assert flags["receptor_upload"] and flags["box_suggest"] and flags["pocket_scan"] and not flags["redock_check"] and not flags["receptor_flex"]
 
 
 def test_delete_refuses_while_a_screen_references_the_target(client, home):
@@ -419,13 +570,15 @@ def test_delete_refuses_while_a_screen_references_the_target(client, home):
     tid = upload(client, FRAGMENT).json()["id"]
     other = upload(client, FRAGMENT).json()["id"]
     store = RunStore(Path(os.environ["LIGANDRY_DATA"]) / "ligandry.db")
-    store.create_run("my first screen", {"target_id": tid, "receptor": "x"})
+    rid = store.create_run("my first screen", {"target_id": tid, "receptor": "x"})
     r = client.delete(f"/api/receptors/{tid}")
     assert r.status_code == 409
     err = r.json()
-    assert err["code"] == "E_TARGET_IN_USE" and err["title"] == "This target is used by 1 screen: my first screen."
-    assert client.get(f"/api/receptors/{tid}").json()["used_by"] == [{"id": store.list_runs()[0]["id"], "name": "my first screen", "status": "queued"}]
-    assert client.delete(f"/api/receptors/{other}").json() == {"ok": True, "id": other}
+    assert err["code"] == "REFERENCED" and err["title"] == "This target is used by 1 screen: my first screen."
+    assert err["current"] == {"used_by": [{"run_id": rid, "name": "my first screen"}]}
+    assert client.get(f"/api/receptors/{tid}").json()["used_by"] == [{"run_id": rid, "name": "my first screen", "status": "queued"}]
+    freed = client.delete(f"/api/receptors/{other}").json()
+    assert freed["ok"] is True and freed["freed_bytes"] > FRAGMENT.stat().st_size
     assert client.get(f"/api/receptors/{other}").status_code == 404
 
 
@@ -445,7 +598,6 @@ def test_worker_env_and_in_process_analysis_agree(tmp_path):
         proc = subprocess.run([str(python), str(targets.WORKER), "analyse", str(path)], capture_output=True, text=True, timeout=120)
         worker = json.loads(proc.stdout)["analysis"]
         assert worker == ra.analyse_file(path), path.name
-    import gzip
     gz = tmp_path / "frag.pdb.gz"
     gz.write_bytes(gzip.compress(FRAGMENT.read_bytes()))
     proc = subprocess.run([str(python), str(targets.WORKER), "analyse", str(gz)], capture_output=True, text=True, timeout=120)
@@ -462,15 +614,94 @@ def test_real_preparation_of_the_thesis_protein(tmp_path, monkeypatch):
             (home / name).symlink_to(Path.home() / ".ligandry" / name)
     monkeypatch.setenv("LIGANDRY_HOME", str(home))
     monkeypatch.setenv("LIGANDRY_DATA", str(tmp_path / "data"))
-    client = session.test_client(app)
+    client = session.make_client(app)
     doc = upload(client, TR).json()
     assert doc["analysis_backend"] == "worker"
-    r = client.post(f"/api/receptors/{doc['id']}/prepare")
+    r = client.post(f"/api/receptors/{doc['id']}/prepare?wait=1")
     assert r.status_code == 200, r.text
-    card = r.json()["prepared_card"]
-    assert card["state"] == "done" and card["hydrogens_added"] is False and card["atoms"] == 9138      # the thesis PDBQT atom count [N]
+    card = r.json()["prepared"]
+    assert card["hydrogens"] == "kept" and card["atoms"] == 9138                                  # the thesis PDBQT atom count [N]
     assert {"HD", "C", "N", "OA", "SA", "A"} <= set(card["atom_types"]) and card["polar_hydrogens"] > 1000
     assert card["text"].startswith("What we changed: removed nothing; kept your hydrogens. Prepared protein sha256 ")
+    assert card["tool_versions"]["meeko"]
     print(f"\nreal preparation of tr.pdb took {card['seconds']} s")
-    cif = client.get(f"/api/receptors/{doc['id']}/structure?format=cif&which=cleaned")
-    assert cif.status_code == 200 and cif.text.startswith("data_")
+    cif = client.get(f"/api/receptors/{doc['id']}/structure?format=cif&view=cleaned")
+    assert cif.status_code == 200 and cif.text.startswith("data_") and cif.headers["x-ligandry-view"] == "cleaned"
+
+
+# ---- the structure is a documented file answer (UX_SPEC 11.1 rule 1; API_CONTRACT 5.4) ----------------------------------------------
+def test_the_structure_is_a_documented_file_with_its_headers_and_refusals(client):
+    route = operation("GET", "/api/receptors/{target_id}/structure")
+    assert route.response_model is None and issubclass(route.response_class, Response) and not issubclass(route.response_class, JSONResponse)
+    assert set(route.responses[200]["content"]) == {"chemical/x-pdb", "chemical/x-mmcif", "chemical/x-pdbqt"} and set(route.responses[200]["headers"]) >= {
+        "X-Ligandry-Sha256", "X-Ligandry-View", "Content-Disposition"} and {404, 409} <= set(route.responses)
+    tid = upload(client, FRAGMENT).json()["id"]
+    r = client.get(f"/api/receptors/{tid}/structure")
+    file_answer(r, "GET", "/api/receptors/{target_id}/structure")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("chemical/x-pdb") and r.headers["x-ligandry-view"] == "cleaned"
+    assert hashlib.sha256(r.content).hexdigest() == r.headers["x-ligandry-sha256"] and "content-disposition" not in r.headers
+    r = client.get(f"/api/receptors/{tid}/structure", params={"view": "original", "download": 1})
+    file_answer(r, "GET", "/api/receptors/{target_id}/structure")
+    assert r.headers["content-disposition"] == 'attachment; filename="receptor_fragment.pdb.original.pdb"' and r.headers["x-ligandry-view"] == "original"
+    assert r.content == FRAGMENT.read_bytes()
+    r = client.get(f"/api/receptors/{tid}/structure", params={"which": "original"})                    # the legacy alias of `view`
+    assert r.status_code == 200 and r.headers["x-ligandry-view"] == "original"
+    # the refusals are the one error object, documented
+    r = client.get(f"/api/receptors/{tid}/structure", params={"view": "prepared"})
+    assert r.status_code == 409 and documented(r, "GET", "/api/receptors/{target_id}/structure").error.code == "NOT_PREPARED"
+    assert r.json()["fixes"][0]["id"] == "prepare"
+    r = client.get(f"/api/receptors/{tid}/structure", params={"format": "pdbqt"})
+    assert r.status_code == 422 and documented(r, "GET", "/api/receptors/{target_id}/structure").error.code == "E_VALIDATION"
+    r = client.get(f"/api/receptors/{tid}/structure", params={"format": "cif"})                        # needs the rdkit-meeko worker, absent here
+    assert r.status_code == 503 and documented(r, "GET", "/api/receptors/{target_id}/structure").error.code == "E_WORKER_UNAVAILABLE"
+    r = client.get("/api/receptors/000000000000/structure")
+    assert r.status_code == 404 and documented(r, "GET", "/api/receptors/{target_id}/structure").error.code == "E_NOT_FOUND"
+    assert client.get(f"/api/receptors/{tid}/structure", params={"view": "nope"}).status_code == 422
+
+
+def test_mmcif_is_made_from_what_has_residues_and_a_failing_conversion_leaks_no_path(client, home, tmp_path, monkeypatch):
+    """`view=prepared&format=cif` converts the prepared PDB (it used to hand the PDBQT to gemmi and answer 500); a PDBQT has
+    no residues, so asking for mmCIF of one is a 422; a conversion that fails answers with the tool's words minus our folders."""
+    pdbqt = upload(client, DATA / "receptor_fragment.pdbqt").json()
+    r = client.get(f"/api/receptors/{pdbqt['id']}/structure", params={"view": "original", "format": "cif"})
+    assert r.status_code == 422 and documented(r, "GET", "/api/receptors/{target_id}/structure").error.code == "E_VALIDATION"
+    assert "PDBQT" in r.json()["title"] and str(tmp_path) not in r.text
+    standin_prefix(home)
+    tid = upload(client, FRAGMENT).json()["id"]
+    assert client.post(f"/api/receptors/{tid}/prepare?wait=1").status_code == 200
+    r = client.get(f"/api/receptors/{tid}/structure", params={"view": "prepared", "format": "cif"})              # no worker python here
+    assert r.status_code == 503 and r.json()["code"] == "E_WORKER_UNAVAILABLE" and r.json()["fixes"][0]["component"] == "rdkit-meeko"
+
+    class Failed:
+        returncode, stdout = 1, ""
+        stderr = f"Traceback ...\nRuntimeError: Unknown format of {targets.root()}/{tid}/prepared/x.pdb and {home}/envs and {Path.home()}/secret\n"
+
+    monkeypatch.setattr(targets, "_worker_python", lambda prefix: Path("/usr/bin/true"))
+    monkeypatch.setattr("ligandry.api.receptors.subprocess.run", lambda *a, **k: Failed())
+    r = client.get(f"/api/receptors/{tid}/structure", params={"view": "prepared", "format": "cif"})
+    assert r.status_code == 500 and r.json()["code"] == "E_INTERNAL" and r.json()["title"] == "Converting the structure failed."
+    assert "<data>/targets/" in r.json()["raw"] and "<prefix>/envs" in r.json()["raw"] and "~/secret" in r.json()["raw"]
+    assert str(tmp_path) not in r.text and str(Path.home()) not in r.text                                       # the tool's words, minus every folder
+
+
+def test_the_prepared_structure_converts_to_mmcif_with_the_real_worker(home):
+    """The documented `chemical/x-mmcif` answer for every view, made by the real gemmi worker of ~/.ligandry (read-only)."""
+    real = Path.home() / ".ligandry"
+    try:
+        for tool in ("meeko-python", "mk_prepare_receptor", "pdb2pqr"):
+            find_tool(real, tool)
+    except PrepError as exc:
+        pytest.skip(str(exc))
+    home.mkdir(parents=True, exist_ok=True)
+    for name in ("components", "envs", "bin"):
+        if (real / name).exists():
+            (home / name).symlink_to(real / name)
+    c = session.make_client(app)
+    tid = upload(c, FRAGMENT).json()["id"]
+    assert c.post(f"/api/receptors/{tid}/prepare?wait=1").status_code == 200
+    for view in ("original", "cleaned", "prepared"):
+        r = c.get(f"/api/receptors/{tid}/structure", params={"view": view, "format": "cif"})
+        assert r.status_code == 200 and r.headers["content-type"].startswith("chemical/x-mmcif") and r.headers["x-ligandry-view"] == view, view
+        assert r.text.startswith("data_") and "_atom_site.Cartn_x" in r.text and str(home) not in r.text
+        file_answer(r, "GET", "/api/receptors/{target_id}/structure")
+    assert c.get(f"/api/receptors/{tid}/structure", params={"view": "prepared", "format": "pdbqt"}).headers["content-type"].startswith("chemical/x-pdbqt")

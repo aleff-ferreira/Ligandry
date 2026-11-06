@@ -1,12 +1,14 @@
 #!/bin/sh
 # Ligandry bootstrap (UX_SPEC 3.3): one command, no root, no shell-profile edits.
 #
-#     curl -fsSL <INSTALL_URL> | sh          wget -qO- <INSTALL_URL> | sh          ./install.sh
+#     curl -fsSL <INSTALL_URL> | sh
+#     wget -qO- <INSTALL_URL> | sh
+#     ./install.sh
 #
 # It looks at the computer, fetches a pinned uv and checks it against its published sha256, makes the launcher
 # environment with the Ligandry wheel (server extra), links ~/.local/bin/ligandry and hands over to `ligandry setup`,
-# which starts the detached server and opens the browser. POSIX sh: /bin/sh is dash and has no pipefail, so every
-# download is checked by exit status and the first failure is named.
+# which starts the detached server and opens the browser. POSIX sh: /bin/sh is dash, which cannot fail a pipeline on
+# an inner command's status, so every download is checked by exit status and the first failure is named.
 #
 # Options: --no-browser --no-wait --port N (passed to setup), --prefix DIR, --allow-root, --allow-unsupported.
 # Environment: LIGANDRY_HOME (prefix), LIGANDRY_WHEEL (a local wheel), LIGANDRY_WHEEL_URL, LIGANDRY_UV_VERSION,
@@ -111,6 +113,10 @@ esac
 
 NEAREST="$PREFIX"
 while [ ! -d "$NEAREST" ]; do NEAREST="$(dirname "$NEAREST")"; done
+case ",$(findmnt -no OPTIONS -T "$NEAREST" 2>/dev/null)," in
+  *,noexec,*) bad "Install folder" "$(pretty "$PREFIX") is on a filesystem mounted noexec: programs cannot run from it."
+              line "Choose another folder: LIGANDRY_HOME=/path  (then run the same command again)"; die 1 ;;
+esac
 FREE_KB="$(df -Pk "$NEAREST" | sed -n '2p' | tr -s ' ' | cut -d' ' -f4)"
 FREE_MB=$(( ${FREE_KB:-0} / 1024 ))
 if [ "$FREE_MB" -lt "$MIN_FREE_MB" ]; then
@@ -163,10 +169,16 @@ except Exception:
     sys.exit(7)
 EOF
 
+CURL_CA=""; WGET_CA=""
+if [ -n "${SSL_CERT_FILE:-}" ] && [ -f "$SSL_CERT_FILE" ]; then   # a company certificate store (3.3: SSL_CERT_FILE honoured)
+  CURL_CA="--cacert $SSL_CERT_FILE"; WGET_CA="--ca-certificate=$SSL_CERT_FILE"
+fi
 fetch_once() {   # URL DEST -> 0 ok, 22 the host answered but has no such file, 7 unreachable
   case "$FETCHER" in
-    curl) curl -fsSL --connect-timeout 15 --max-time 900 -o "$2" "$1" && return 0; rc=$? ;;
-    wget) wget -q -T 15 -O "$2" "$1" && return 0; rc=$? ;;
+    # shellcheck disable=SC2086
+    curl) curl -fsSL $CURL_CA --connect-timeout 15 --max-time 900 -o "$2" "$1" && return 0; rc=$? ;;
+    # shellcheck disable=SC2086
+    wget) wget -q $WGET_CA -T 15 -O "$2" "$1" && return 0; rc=$? ;;
     *) python3 "$PYFETCH" "$1" "$2" && return 0; rc=$? ;;
   esac
   rm -f "$2"

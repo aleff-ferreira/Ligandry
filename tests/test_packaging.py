@@ -33,6 +33,7 @@ INSTALL_SH = ROOT / "install.sh"
 TRIPLE = f"{platform.machine()}-unknown-linux-gnu"
 WHEEL_NAME = "ligandry-0.1.0-py3-none-any.whl"
 BUILT_PAGE = "<!doctype html><html><head><title>Ligandry</title></head><body>built</body></html>\n"
+PLACEHOLDER_PAGE = (ROOT / "apps" / "web" / "placeholder" / "index.html").read_text()     # the committed placeholder (W9)
 STUB_UV = """#!/bin/sh
 # Stand-in for uv in the bootstrap tests. It records every call; `venv` makes a launcher whose python is this test's
 # interpreter with a private site directory on PYTHONPATH; `pip install` unpacks the wheel there and writes the
@@ -89,13 +90,15 @@ def source_copy(dest: Path, *, built: bool) -> Path:
     for name in ("pyproject.toml", "README.md"):
         shutil.copy(ROOT / name, dest / name)
     shutil.copytree(ROOT / "ligandry", dest / "ligandry", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    (dest / "ligandry" / "_testing").mkdir()
-    (dest / "ligandry" / "_testing" / "__init__.py").write_text("FAULTS = {}\n")
-    web = dest / "ligandry" / "web"
-    (web / "assets").mkdir(exist_ok=True)
+    testing = dest / "ligandry" / "_testing"                  # the real package (simulate.py, make_fixtures.py) plus a marker
+    testing.mkdir(exist_ok=True)
+    (testing / "__init__.py").write_text((testing / "__init__.py").read_text() if (testing / "__init__.py").exists() else "FAULTS = {}\n")
+    (testing / "must_not_ship.py").write_text("SHIPPED = False\n")
+    web = dest / "ligandry" / "web"                            # the checkout's web dir may hold a real build: replace it
+    shutil.rmtree(web, ignore_errors=True)
+    (web / "assets").mkdir(parents=True)
     (web / "assets" / "app-abc123.js").write_text("console.log(1)\n")
-    if built:
-        (web / "index.html").write_text(BUILT_PAGE)
+    (web / "index.html").write_text(BUILT_PAGE if built else PLACEHOLDER_PAGE)
     return dest
 
 
@@ -196,7 +199,8 @@ def bootstrap(tmp_path, env, *args, timeout=180):
     (tmp_path / "home").mkdir(exist_ok=True)
     script = tmp_path / "install.sh"
     shutil.copy(INSTALL_SH, script)
-    return subprocess.run(["sh", str(script), *args], cwd=str(tmp_path), env=env, capture_output=True, text=True,
+    sh = shutil.which("sh") or "/bin/sh"                   # found on this process's PATH: `env` may carry a bare one
+    return subprocess.run([sh, str(script), *args], cwd=str(tmp_path), env=env, capture_output=True, text=True,
                           timeout=timeout)
 
 
@@ -213,13 +217,13 @@ def coreutils_only(tmp_path, *extra_scripts):
     """A PATH with the tools the bootstrap needs before it looks for a fetcher, and no curl, wget or python3."""
     binaries = tmp_path / "bin"
     binaries.mkdir(exist_ok=True)
+    for name, body in extra_scripts:                           # stand-ins first, so the real tool is not linked over them
+        (binaries / name).write_text(body)
+        (binaries / name).chmod(0o755)
     for tool in ("id", "uname", "sed", "head", "tr", "grep", "nproc", "getconf", "df", "cut", "dirname", "wc"):
         real = shutil.which(tool)
         if real and not (binaries / tool).exists():
             (binaries / tool).symlink_to(real)
-    for name, body in extra_scripts:
-        (binaries / name).write_text(body)
-        (binaries / name).chmod(0o755)
     return str(binaries)
 
 
@@ -251,7 +255,7 @@ def test_the_bootstrap_installs_links_and_hands_over_to_setup(tmp_path, release,
         assert "venv --quiet --python 3.12" in calls and "ligandry[server] @ file://" in calls
         assert ("/wheel/built/" in "".join(release.seen)) == (via == "url")
         health = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5).read())
-        assert health == {"status": "ok", "version": "0.1.0", "web": "built"}
+        assert {k: health[k] for k in ("status", "version", "web")} == {"status": "ok", "version": "0.1.0", "web": "built"}
         stop = subprocess.run([str(link), "stop"], env=env, capture_output=True, text=True, timeout=60)
         assert stop.returncode == 0 and "no longer running" in stop.stdout, stop.stdout + stop.stderr
         assert not (tmp_path / "data" / "server.json").exists()

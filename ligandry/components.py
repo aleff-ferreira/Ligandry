@@ -36,7 +36,14 @@ PROFILES: Dict[str, List[str]] = {
              "backend-slurm", "backend-container", "sample-data"],
     "hpc-worker": ["core", "rdkit-meeko", "openbabel", "autodock-gpu", "autogrid4", "vina-gpu",
                    "gnina", "boltz2", "dynamicbind"],
+    # the goal cards of UX_SPEC SETUP.CHOOSE (API_CONTRACT 4.6): one engine each, resolved with its dependencies
+    "example_only": ["core", "sample-data"],
+    "gnina": ["core", "rdkit-meeko", "autogrid4", "gnina", "sample-data"],
+    "boltz2": ["core", "rdkit-meeko", "boltz2", "sample-data"],
+    "dynamicbind": ["core", "rdkit-meeko", "dynamicbind", "sample-data"],
 }
+PROFILE_ENGINE: Dict[str, Optional[str]] = {"starter": "autodock-gpu", "minimal": None, "docking": None, "full": None, "hpc-worker": None,
+                                            "example_only": None, "gnina": "gnina", "boltz2": "boltz2", "dynamicbind": "dynamicbind"}
 PROFILE_TITLES: Dict[str, Tuple[str, str]] = {
     "starter": ("Start docking on this computer",
                 "The launcher, molecule preparation, scoring maps, the cheapest working docking engine for this GPU and the Example data."),
@@ -44,6 +51,10 @@ PROFILE_TITLES: Dict[str, Tuple[str, str]] = {
     "docking": ("Every docking engine", "Preparation tools and all docking engines that can run here."),
     "full": ("Everything", "All engines, preparation tools, backends and the Example data that can run here."),
     "hpc-worker": ("Worker for a cluster", "Engines and preparation tools without the interface, for a machine that only runs jobs."),
+    "example_only": ("Just look around with the Example", "The Example screen's protein and molecules, nothing else."),
+    "gnina": ("Add AI re-scoring (GNINA)", "GNINA plus the GPU libraries it needs, added automatically."),
+    "boltz2": ("Predict how molecules bind with AI (Boltz-2)", "Boltz-2 and its model download step."),
+    "dynamicbind": ("Flexible-protein docking (DynamicBind)", "DynamicBind, which lets the protein move."),
 }
 
 
@@ -317,7 +328,7 @@ class ResolvedProfile:
     title: str
     description: str
     components: List[str]                       # in install order, dependencies included, unavailable dropped
-    dropped: List[Dict[str, str]]               # {id, reason}
+    dropped: List[Dict[str, Optional[str]]]     # {id, reason, state_id}
     note: str = ""
 
 
@@ -330,12 +341,13 @@ def resolve_profile(name: str, catalog: Catalog, system: SystemInfo) -> Resolved
     """
     title, description = PROFILE_TITLES.get(name, (name, ""))
     wanted = list(PROFILES[name])
-    dropped: List[Dict[str, str]] = []
+    dropped: List[Dict[str, Optional[str]]] = []
     note = ""
     caps = system.capabilities
     if name == "starter" and "autodock-gpu" in wanted and not (caps & {"gpu:nvidia", "opencl"}):
         wanted.remove("autodock-gpu")
-        dropped.append({"id": "autodock-gpu", "reason": "No NVIDIA GPU and no OpenCL driver: docking cannot run here, preparation can"})
+        dropped.append({"id": "autodock-gpu", "reason": "No NVIDIA GPU and no OpenCL driver: docking cannot run here, preparation can",
+                        "state_id": "S07" if system.wsl and system.wsl_kind == "2" else "S08"})
         note = "prepare only"
     keep: List[str] = []
     for cid in wanted:
@@ -343,9 +355,12 @@ def resolve_profile(name: str, catalog: Catalog, system: SystemInfo) -> Resolved
         compat = rate(comp, system)
         deps_unavailable = [d for d in catalog.resolve([cid], caps) if rate(d, system).status == "unavailable" and d.id != cid]
         if compat.status == "unavailable":
-            dropped.append({"id": cid, "reason": compat.caveats[0] if compat.caveats else "cannot run on this computer"})
+            dropped.append({"id": cid, "reason": compat.caveats[0] if compat.caveats else "cannot run on this computer",
+                            "state_id": compat.states[0] if compat.states else None})
         elif deps_unavailable:
-            dropped.append({"id": cid, "reason": f"needs {deps_unavailable[0].display_title}, which cannot run here"})
+            dep_states = rate(deps_unavailable[0], system).states
+            dropped.append({"id": cid, "reason": f"needs {deps_unavailable[0].display_title}, which cannot run here",
+                            "state_id": dep_states[0] if dep_states else None})
         else:
             keep.append(cid)
     order = [c.id for c in catalog.resolve(keep, caps)]

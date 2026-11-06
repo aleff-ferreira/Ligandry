@@ -1,9 +1,12 @@
 """Box suggestion, box checks, cost price tag and the geometric pocket scan (NEW.POCKET, UX_SPEC 4.2).
 
 Everything here is computed on the server from the target's atom table (`prep/receptor_analysis.atom_table`), so the
-page contains no rule (L2). Thresholds that belong to an engine are read from the engine object when it exposes them
-(`limits()` or `describe()["limits"]`, asked of B6) and otherwise from `FALLBACK_LIMITS`, a table copied from the
-research notes with its evidence and date; `source: "table"` marks that the number was not read from the engine.
+page contains no rule (L2). Every ceiling that belongs to an engine is read from the engine object
+(`Engine.constraints()`, the engine module's own statement of what it refuses, with its evidence) and, when a probe or
+the engine's headers were stored for it (`plan.limits`), from that document; this module holds **no engine number**.
+The `source` of a limit follows API_CONTRACT 2.5: `probe` or `headers` when such a document exists, `table` when the
+number comes from the engine module's table of observations, `engine_docs` when the engine quotes its documentation,
+`unknown` when nothing is known.
 
 Sizes are in angstrom. A box is snapped so each edge is an even number of grid intervals (AutoGrid wants even
 counts); the grid reported to the user is exactly the one `GridSpec.from_box` gives a run, so the two never differ.
@@ -30,7 +33,6 @@ CENTRE_OUTSIDE_ANGSTROM = 10.0   # BOX-CENTRE: centre further than this outside 
 MOLECULE_CLEARANCE_ANGSTROM = 4.0  # ADG-BOX-SMALL: an edge must exceed the longest molecule + this [I]
 CHECK_LATTICE_ANGSTROM = 2.0
 MAX_RESIDUES_LISTED = 400
-NOTE_DATE = "2026-10-13"
 
 # Measured on this host for the thesis receptor (trypanothione reductase, 9,138 PDBQT atoms), 31 ligands, 20 runs
 # [N engine-params.md 2.2.1]: (grid points on the long axis cubed is what the time follows, so the key is total points).
@@ -48,22 +50,12 @@ RECEPTOR_SIZE_EXPONENT = math.log(9.0 / FRAGMENT_SECONDS_30A) / math.log(TR_HEAV
 BYTES_PER_MAP_POINT = 8.0           # AutoGrid maps are text: 5 to 9 bytes per value in the measured files
 TR_ORIGINAL_SHA256 = "24a01a4ccd8a841baca67e41b97e564ebe09faaa25671d2de8e85aca1ddbcd13"   # sha256 of the thesis tr.pdb
 
-# Engine ceilings copied from the notes; `source: "table"` because they were not read from the installed engine.
-FALLBACK_LIMITS: Dict[str, Dict[str, Any]] = {
-    "autodock-gpu": {"uses_box": True, "max_grid_points_per_axis": 255, "max_spacing_angstrom": 1.0,
-                     "warn_spacing_angstrom": 0.5, "warn_edge_angstrom": 60.0, "source": "table", "evidence": "measured_here",
-                     "checked_at": NOTE_DATE, "engine_version": "v1.6 (source build, sm_120)",
-                     "basis": "96 A at 0.375 A refused: 'Each dimension of the grid must be below 256'; spacing 1.5 refused [N engine-params A.2]"},
-    "gnina": {"uses_box": True, "max_edge_angstrom": None, "source": "table", "evidence": "measured_here", "checked_at": NOTE_DATE,
-              "engine_version": "1.3.3", "basis": "no ceiling found up to 60 A [N engine-params 2.2]"},
-    "vina-gpu": {"uses_box": True, "max_edge_angstrom": 70.0, "max_edge_angstrom_by_variant": {"vina": 100.0, "quickvina": 70.0},
-                 "source": "table", "evidence": "unverified", "checked_at": NOTE_DATE, "engine_version": "2.1",
-                 "basis": "under 100 A (Vina variant) or 70 A (QuickVina variants) [N engine-params 2.2, unverified]"},
-    "boltz2": {"uses_box": False, "source": "table", "evidence": "engine_docs", "checked_at": NOTE_DATE,
-               "basis": "co-folding: reads the sequence only [N api-map 6.2]"},
-    "dynamicbind": {"uses_box": False, "source": "table", "evidence": "engine_docs", "checked_at": NOTE_DATE,
-                    "basis": "blind: no box [N api-map 6.2]"},
-}
+# Capability tokens (engines/base.py) that say an engine reads the box; an engine with none of them and a `box`
+# constraint saying it is not used (DynamicBind) or a co-folding engine (Boltz-2) ignores the box.
+BOX_CAPABILITIES = ("needs_box", "needs_box_or_reference", "needs_grid_maps")
+# `Engine.constraints()` sources that are the engine module's own table of what it observed or was told, so the
+# contract source is `table`; `probe` and `headers` only come from a stored limits document (plan.limits).
+TABLE_SOURCES = ("engine_message", "measurement", "inference", "adapter", "table")
 
 _RES_REF = re.compile(r"^(?:(?P<chain>[A-Za-z0-9]{1,2}):)?(?:[A-Z]{3})?(?P<lo>-?\d+)(?:-(?P<hi>-?\d+))?(?P<icode>[A-Z])?$")
 
@@ -180,11 +172,16 @@ def fmt_angstrom(value: float) -> str:
     return text + "0" if text.endswith(".") else text
 
 
-def snap_size(size: Sequence[float], spacing: float = DEFAULT_SPACING) -> Tuple[List[float], List[str]]:
-    """Sizes rounded to an even number of grid intervals; notes name each change (`Snapped from 30.2 to 30.0 Å`)."""
+def snap_size(size: Sequence[float], spacing: float = DEFAULT_SPACING, mode: str = "nearest") -> Tuple[List[float], List[str]]:
+    """Sizes snapped to an even number of grid intervals; notes name each change (`Snapped from 30.2 to 30.0 Å`).
+
+    `nearest` is for a size the user typed (the box stays as close as possible to what was asked); `up` is for a box
+    built around a selection, so the selection plus its padding always fits and the padding is never silently cut.
+    """
     out, notes = [], []
     for s in size:
-        n = max(2, int(round(float(s) / spacing / 2.0)) * 2)
+        pairs = float(s) / spacing / 2.0
+        n = max(2, (int(math.ceil(pairs - 1e-6)) if mode == "up" else int(round(pairs))) * 2)
         snapped = round(n * spacing, 4)
         if abs(snapped - float(s)) >= 0.05:
             notes.append(f"Snapped from {fmt_angstrom(float(s))} to {fmt_angstrom(snapped)} Å: sizes are multiples of 2 spacings.")
@@ -274,13 +271,17 @@ def suggest(table: AtomTable, mode: str, *, group: Optional[str] = None, chain: 
                        pocket={k: v for k, v in p.items() if k != "points"})
     else:
         raise BoxError("BOX-MODE", f"Unknown way to make a box: {mode}.")
-    s.size, s.snapped_notes = snap_size([min(max(sz, SIZE_MIN), SIZE_MAX) for sz in s.size], spacing)
+    # a box around a selection snaps up, so the selection plus its padding always fits; the whole-protein box snaps
+    # to the nearest even count (its padding is generous and the control's ceiling cuts it anyway)
+    s.size, s.snapped_notes = snap_size([min(max(sz, SIZE_MIN), SIZE_MAX) for sz in s.size], spacing,
+                                        mode="nearest" if mode == "blind" else "up")
     return s
 
 
-# ---- limits from the engines (B6) or the table ---------------------------------------------------------------
+# ---- limits read from the engines -------------------------------------------------------------------------------
 def _from_constraints(engine: Any) -> Dict[str, Any]:
-    """The box ceilings an engine states about itself (`Engine.constraints()`, B6), in this module's keys."""
+    """The box ceilings an engine states about itself (`Engine.constraints()`), in this module's keys, each with the
+    evidence and the basis the engine gave for it."""
     constraints = getattr(engine, "constraints", None)
     if not callable(constraints):
         return {}
@@ -289,14 +290,17 @@ def _from_constraints(engine: Any) -> Dict[str, Any]:
     except Exception:                                   # noqa: BLE001  an engine that cannot describe itself does not break a check
         return {}
     found: Dict[str, Any] = {}
-    if "grid_points_per_axis" in rows and rows["grid_points_per_axis"].get("max"):
+    used: List[Dict[str, Any]] = []
+    if rows.get("grid_points_per_axis", {}).get("max"):
         found["max_grid_points_per_axis"] = int(rows["grid_points_per_axis"]["max"])
+        used.append(rows["grid_points_per_axis"])
     if "grid_spacing_A" in rows:
         c = rows["grid_spacing_A"]
         if c.get("max"):
             found["max_spacing_angstrom"] = float(c["max"])
         if c.get("warn_above"):
             found["warn_spacing_angstrom"] = float(c["warn_above"])
+        used.append(c)
     if "box_edge_A" in rows:
         c = rows["box_edge_A"]
         if c.get("warn_above"):
@@ -306,25 +310,58 @@ def _from_constraints(engine: Any) -> Dict[str, Any]:
         if c.get("max_by_variant"):
             found["max_edge_angstrom_by_variant"] = dict(c["max_by_variant"])
             found["max_edge_angstrom"] = min(float(v) for v in c["max_by_variant"].values())
-    if found:
-        evidence = {c.get("evidence") for c in rows.values() if c.get("evidence")}
-        found["source"] = "engine"
-        found["evidence"] = "measured_here" if evidence == {"measured_here"} else ("unverified" if "unverified" in evidence else "estimate")
-        found["basis"] = "; ".join(str(c.get("basis")) for c in rows.values() if c.get("basis"))[:400]
-    if getattr(engine, "needs_box", None) is False or "needs_smiles" in getattr(engine, "capabilities", ()):
+        used.append(c)
+    if "box" in rows and rows["box"].get("max") is None:
         found["uses_box"] = False
+        used.append(rows["box"])
+    if used:
+        sources = {str(c.get("source")) for c in used}
+        found["source"] = "engine_docs" if sources == {"engine_docs"} else "table"
+        found["evidence"] = next((c.get("evidence") for c in used if c.get("evidence")), "unverified")
+        found["basis"] = "; ".join(str(c.get("basis")) for c in used if c.get("basis"))[:400]
     return found
 
 
-def engine_box_limits(engine_id: str) -> Dict[str, Any]:
-    """Per-engine box ceilings: what the engine states about itself when it does (`source: engine`), else the note
-    table (`source: table`, not read from the engine)."""
-    table = FALLBACK_LIMITS.get(engine_id, {"uses_box": True, "source": "table", "evidence": "unverified", "basis": "no ceiling known"})
+def _uses_box(engine: Any, found: Dict[str, Any]) -> bool:
+    if "uses_box" in found:
+        return bool(found["uses_box"])
+    caps = set(getattr(engine, "capabilities", ()) or ())
+    if any(c in caps for c in BOX_CAPABILITIES):
+        return True
+    return not ("co_folds" in caps or "needs_smiles" in caps)
+
+
+def _stored_limits(engine_id: str, prefix: Optional[Any], data_dir: Optional[Any]) -> Optional[Dict[str, Any]]:
+    """The probe or headers document stored for the engine (`plan.limits`), read from disk only: a check never probes."""
+    try:
+        from .paths import get_data
+        from .plan import limits as plan_limits
+        found = plan_limits.load_limits(data_dir or get_data(), engine_id)
+    except Exception:                                   # noqa: BLE001  no plan module, no data folder: nothing stored
+        return None
+    return found.to_dict() if found is not None else None
+
+
+def engine_box_limits(engine_id: str, prefix: Optional[Any] = None, data_dir: Optional[Any] = None) -> Dict[str, Any]:
+    """Per-engine box ceilings read from the engine (API_CONTRACT 2.5): `uses_box`, the ceilings the engine states,
+    `source` (`probe` | `headers` | `table` | `engine_docs` | `unknown`), `evidence`, `basis`, `engine_version`,
+    `checked_at`. This module types no number of its own."""
     engine = REGISTRY.get(engine_id)
-    found = _from_constraints(engine) if engine is not None else {}
-    if any(k in found for k in ("max_grid_points_per_axis", "max_edge_angstrom", "max_spacing_angstrom")):
-        return {**table, **found}
-    return dict(table)
+    if engine is None:
+        return {"uses_box": True, "source": "unknown", "evidence": "unverified", "engine_version": None, "checked_at": None,
+                "basis": f"no engine '{engine_id}' is installed or registered, so no ceiling is known"}
+    found = _from_constraints(engine)
+    doc: Dict[str, Any] = {"uses_box": _uses_box(engine, found), "source": found.get("source", "unknown"),
+                           "evidence": found.get("evidence", "unverified"), "engine_version": None, "checked_at": None,
+                           "basis": found.get("basis") or "the engine states no box ceiling"}
+    doc.update({k: v for k, v in found.items() if k not in ("source", "evidence", "basis", "uses_box")})
+    stored = _stored_limits(engine_id, prefix, data_dir)
+    if stored:
+        doc["engine_version"], doc["checked_at"] = stored.get("engine_version"), stored.get("checked_at")
+        if stored.get("source") in ("probe", "headers") and stored.get("max_grid_points"):
+            doc["source"] = stored["source"]
+            doc["evidence"] = "measured_here" if stored["source"] == "probe" else "engine_docs"
+    return doc
 
 
 # ---- checks ----------------------------------------------------------------------------------------------
@@ -374,13 +411,20 @@ def cost_estimate(points: Tuple[int, int, int], receptor_heavy_atoms: Optional[i
     xs = [m[0] for m in TR_MEASUREMENTS]
     secs = float(np.interp(total, xs, [m[1] for m in TR_MEASUREMENTS]))
     mbs = float(np.interp(total, xs, [m[2] for m in TR_MEASUREMENTS]))
-    if total > xs[-1]:                                                  # beyond the table: extend linearly in points
+    beyond = total > xs[-1]
+    if beyond:                                                          # beyond the table: extend linearly in points
         secs = TR_MEASUREMENTS[-1][1] * total / xs[-1]
         mbs = TR_MEASUREMENTS[-1][2] * total / xs[-1]
     if is_tr:
+        measured = next((m for m in TR_MEASUREMENTS if m[0] == total), None)
+        if measured is not None:                                        # exactly a box whose maps were built here
+            return {"grid_points": total, "maps": n_maps, "maps_mb": round(measured[2] * n_maps / 10.0, 1),
+                    "autogrid_seconds": round(measured[1], 1), "evidence": "measured_here",
+                    "basis": f"Measured on this protein (9,138 receptor atoms) on this computer for the {measured[3]} box "
+                             "[engine-params.md 2.2.1]; the first build only, then cached."}
         return {"grid_points": total, "maps": n_maps, "maps_mb": round(mbs * n_maps / 10.0, 1), "autogrid_seconds": round(secs, 1),
-                "evidence": "measured_here", "basis": "Interpolated on the box-size table measured on this protein (9,138 receptor atoms) "
-                "on this computer [engine-params.md 2.2.1]; the first build only, then cached."}
+                "evidence": "estimate", "basis": ("Extended beyond" if beyond else "Interpolated on") + " the box-size table measured "
+                "on this protein (9,138 receptor atoms) on this computer [engine-params.md 2.2.1]; these maps were never built here."}
     if receptor_heavy_atoms:
         factor = (receptor_heavy_atoms / TR_HEAVY_ATOMS) ** RECEPTOR_SIZE_EXPONENT
     else:

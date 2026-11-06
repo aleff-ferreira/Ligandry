@@ -220,8 +220,9 @@ def prepare_ligands(ligands: Sequence[Ligand], outdir: Path, prefix: Path, forma
     for lig in result.ligands:
         if lig.name in result.errors:
             continue
-        if "pdbqt" in lig.files and "pdbqt" in formats:
+        if "pdbqt" in lig.files:
             intake.append(lig)                                         # supplied by the user: audit, never regenerate (I7)
+            continue                                                   # and never build another file beside it: the engines read it as supplied
         missing = _needs(lig, formats)
         if not missing:
             continue
@@ -239,6 +240,8 @@ def prepare_ligands(ligands: Sequence[Ligand], outdir: Path, prefix: Path, forma
         if smiles:                                                     # the structure says how many bonds could twist
             todo.append({"name": lig.name, "smiles": smiles, "audit_only": True})
     if not todo:
+        for lig in intake:                                             # files without a SMILES: the intake audit reads the file alone
+            _finish_intake(result, lig, None, outdir, dry_run)
         return result
     try:
         python = worker_python(prefix, python)

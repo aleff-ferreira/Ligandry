@@ -6,6 +6,10 @@ exact argument lists, per-engine expected totals and counts, the stage, and the 
 result (the written `BRANCH` count and what the engine confirmed). Batch engines are fed in batches bucketed by
 free-bond count and sized so a batch lasts a few minutes, so progress, pause and stop have a useful granularity;
 per-molecule progress comes from the engine's own log lines when the adapter can read them.
+
+Stages are the contract's (API_CONTRACT 8.3): `queued`, `prep`, `engine` (with `current_engine`), `rank`,
+`finished`; events are the run scope of API_CONTRACT 11.2. The audit gate (FX-7) sits in `_run_engine`: a
+molecule Ligandry prepared without an audit record is failed with `AUDIT_MISSING`, never docked.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from bisect import bisect_left
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
@@ -39,6 +44,15 @@ MIN_BATCH, MAX_BATCH = 10, 1000
 RATE_WINDOW_S = 60.0                         # measured rate over the last minute (UX_SPEC 6.1)
 ETA_MIN_SAMPLES, ETA_MIN_SECONDS = 20, 30.0  # an ETA is shown only after 20 samples or 30 s
 _HOST_TTL_S = 60.0
+STAGES = ("queued", "prep", "engine", "rank", "finished")
+NOT_CONVERGED = {"evaluation_cap": "the evaluation limit was reached before the search converged",
+                 "generation_cap": "the generation limit was reached before the search converged"}
+
+
+def _iso(ts: Optional[float]) -> Optional[str]:
+    if ts is None:
+        return None
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def sanitize_ligand_names(ligands: List[Ligand]) -> Tuple[List[Ligand], Dict[str, str]]:
@@ -71,6 +85,7 @@ class EngineRun:
     seconds_per_ligand: Optional[float] = None   # the plan's estimate when it has one (its evidence stays in the plan)
     buckets: Sequence[int] = DEFAULT_FREE_BOND_BUCKETS
     skip: Dict[str, str] = field(default_factory=dict)   # original ligand name -> reason chosen by the user
+    seeds: List[int] = field(default_factory=list)       # the plan's seeds (the first one runs; the rest are recorded)
 
 
 class ProgressMeter:
@@ -99,7 +114,8 @@ class ProgressMeter:
             eta = None
             if rate and (len(self._samples) >= ETA_MIN_SAMPLES or elapsed >= ETA_MIN_SECONDS):
                 eta = round((self.total - self.done) / rate, 1)
-            return {"done": self.done, "total": self.total, "rate": rate, "eta_s": eta, "elapsed_s": round(elapsed, 1)}
+            return {"done": self.done, "total": self.total, "rate": rate, "rate_per_s": rate, "eta_s": eta,
+                    "eta_evidence": "measured_here" if eta is not None else None, "elapsed_s": round(elapsed, 1)}
 
 
 class BatchPlanner:
@@ -123,6 +139,9 @@ class BatchPlanner:
             self._measured[bucket] = seconds / n
             self._any = seconds / n
 
+    def seconds_per_ligand(self, bucket: int) -> Optional[float]:
+        return self._measured.get(bucket) or self._any or self.estimate
+
 
 _host_cache: Dict[str, Any] = {}
 
@@ -139,10 +158,23 @@ def host_info() -> Dict[str, Any]:
                "python": info.python,
                "gpus": [{"index": i, "name": g.name, "memory_mb": g.memory_mb, "driver": g.driver,
                          "compute_cap": g.compute_cap} for i, g in enumerate(info.gpus)]}
+        for extra in ("glibc", "distro_version"):
+            if hasattr(info, extra):
+                doc[extra] = getattr(info, extra)
     except Exception as exc:                                     # noqa: BLE001  detection never blocks a run
         doc = {"error": f"host detection failed: {exc}"}
     _host_cache.update({"at": now, "info": doc})
     return doc
+
+
+def host_fingerprint(doc: Dict[str, Any], prefix: Optional[Path] = None) -> Optional[Dict[str, Any]]:
+    """The contract's `HostFingerprint` (API_CONTRACT 2.8) from the detection document the run stored."""
+    if not doc or "error" in doc:
+        return None
+    gpus = doc.get("gpus") or []
+    return {"glibc": doc.get("glibc"), "arch": doc.get("arch"), "gpus": [g.get("name") for g in gpus if isinstance(g, dict)],
+            "driver": next((g.get("driver") for g in gpus if isinstance(g, dict) and g.get("driver")), None),
+            "prefix": str(prefix) if prefix else "<ligandry>", "distro_version": doc.get("distro_version") or doc.get("distro")}
 
 
 def tool_versions(prefix: Path) -> Dict[str, Any]:
@@ -159,20 +191,52 @@ def tool_versions(prefix: Path) -> Dict[str, Any]:
         return {}
 
 
+def takes_seed(engine: Any) -> bool:
+    """Whether the engine has a `seed` parameter. The annotated schema is the authority; when its copy cannot be
+    rendered (a catalogue gap in another stream), the structural annotation table answers, so a screen still gets a
+    concrete, recorded seed instead of dying before it starts."""
+    try:
+        return "seed" in (engine.schema().get("properties") or {})
+    except Exception:                                                # noqa: BLE001  the catalogue copy is incomplete
+        try:
+            from .engines.annotations import ANNOTATIONS
+            return "seed" in ANNOTATIONS.get(engine.id, {})
+        except Exception:                                            # noqa: BLE001
+            return False
+
+
+def make_notice(code: str, severity: str, title: str, *, cause: Optional[str] = None, effect: Optional[str] = None,
+                raw: Optional[str] = None, subject: Optional[Dict[str, str]] = None, evidence: Optional[str] = None,
+                persistent: bool = False, group: Optional[str] = None, **extra: Any) -> Dict[str, Any]:
+    """One Notice of API_CONTRACT 2.3; `id` is the instance id (code plus subject), `code` the stable id."""
+    ident = code if not subject else f"{code}:{subject.get('id')}"
+    return {"id": ident, "code": code, "severity": severity, "title": title, "cause": cause, "effect": effect, "raw": raw,
+            "subject": subject, "fixes": [], "evidence": evidence, "persistent": persistent, "group": group or code, **extra}
+
+
 class Campaign:
     def __init__(self, store: RunStore, run_id: str, receptor: Path, ligands: List[Ligand],
                  engines: List[EngineRun], prefix: Path, workdir: Path, box: Optional[Box] = None,
                  backend: Optional[Backend] = None, on_event: Optional[Callable[[Event], None]] = None,
-                 plan_id: Optional[str] = None, audits: Optional[Dict[str, Dict[str, Any]]] = None):
+                 plan_id: Optional[str] = None, audits: Optional[Dict[str, Dict[str, Any]]] = None,
+                 flexibility: Optional[Dict[str, Any]] = None, overrides: Optional[Dict[str, Dict[str, Any]]] = None,
+                 reads_file: Optional[Dict[str, str]] = None, ligand_dir: Optional[Path] = None,
+                 controls: Optional[Sequence[str]] = None, epoch_reason: str = "start", plan: Optional[Dict[str, Any]] = None):
         self.store, self.run_id, self.receptor = store, run_id, Path(receptor)
         self.ligands, self.back = sanitize_ligand_names(ligands)
         self.engines, self.prefix, self.workdir, self.box = engines, Path(prefix), Path(workdir), box
         self.backend = backend or LocalBackend()
         self.on_event = on_event or (lambda e: None)
         self.plan_id = plan_id
+        self.plan = plan
+        self.epoch_reason = epoch_reason
         self.audits: Dict[str, Dict[str, Any]] = dict(audits or {})      # original name -> flexibility audit (plan)
+        self.flexibility, self.overrides = flexibility, dict(overrides or {})
+        self.reads_file, self.ligand_dir = dict(reads_file or {}), (Path(ligand_dir) if ligand_dir else None)
+        self.controls = set(controls or [])
         self.grid_spacing, self.ph = 0.375, 7.4          # AutoGrid spacing (A) and receptor protonation pH
         self.ligand_errors: Dict[str, str] = {}          # filled by _prepare: ligand -> why it could not be prepared
+        self.ligand_error_codes: Dict[str, str] = {}
         self.engine_errors: Dict[str, str] = {}          # filled by _prepare: engine -> why it cannot run
         self.engine_inputs: Dict[str, EngineInputs] = {}
         self.free_bonds: Dict[str, Optional[int]] = {}   # safe name -> BRANCH lines of the prepared PDBQT
@@ -182,85 +246,292 @@ class Campaign:
         self.stopped_batch: Optional[Dict[str, Any]] = None
         self._supplied = {l.name for l in self.ligands if "pdbqt" in l.files}   # user-prepared files (I7)
         self._counts: Dict[str, Dict[str, int]] = {}
+        self._engine_started: Dict[str, float] = {}
         self._cancel = threading.Event()
+        self._keep_partial = True
         self._running = threading.Event()
-        self._running.set()                # cleared while paused
-        self._pause_lock = threading.Lock()
-        self._paused_announced = False
-        self._waiting_for = "the molecule in progress"
+        self._running.set()                # cleared from the moment a pause is asked for until it is lifted
+        # One lock orders every control transition together with the control event it emits, so a stream never shows
+        # `run.resumed` before the `run.paused` it answers, and none of them before `run.started` (API_CONTRACT 11.2).
+        self._ctl = threading.RLock()
+        self._announced = False            # `run.started` is out: control events may flow
+        self._held: List[Tuple[str, Dict[str, Any]]] = []     # control events asked for before the run started
+        self._pause_reached = False        # `paused` was stored and announced for the pause that is in force
+        # What is in flight right now, for the answers of pause and stop (API_CONTRACT 8.6): the molecules a per-molecule
+        # engine is working on, or the batch a batch engine is. Written by the workers, read by the API thread.
+        self._unit_lock = threading.Lock()
+        self._inflight: Dict[str, str] = {}      # safe name -> original name
+        self._batch: Optional[Dict[str, Any]] = None
+        self._eta_s: Optional[float] = None
+        self._stage = "queued"
+        self._current_engine: Optional[str] = None
 
     # ---- control -----------------------------------------------------------------------------
-    def stop(self) -> None:
-        self._emit("run.stopping", waiting_for=self._waiting_for)
-        self.store.set_stage(self.run_id, "stopping")
-        self._cancel.set()
-        self._running.set()                # release paused workers so they can exit
+    def stop(self, keep_partial: bool = True) -> Dict[str, Any]:
+        """Ends now. Finished batches are kept; the in-flight batch is parsed for finished molecules when the engine
+        supports it and `keep_partial` is true, otherwise discarded (redone on resume). A stop asked for before any
+        molecule or batch is in flight discards nothing and says so (`discarding` is None)."""
+        with self._ctl:
+            discarding = self.discarding()
+            if self._cancel.is_set():
+                return {"discarding": discarding, "keep_partial": self._keep_partial}      # already stopping
+            self._keep_partial = keep_partial
+            waiting = self._waiting_now()
+            self.store.set_paused(self.run_id, False)              # a stop supersedes a pause
+            self.store.update_meta(self.run_id, stopping=True, pausing=None)     # the state first, then the event that reports it
+            self._emit_control("run.stopping", waiting_for=waiting["text"], discarding=discarding, keep_partial=keep_partial)
+            self._cancel.set()             # after the event: nothing the cancel causes can be announced before it
+            self._running.set()            # release paused workers so they can exit
+        return {"discarding": discarding, "keep_partial": keep_partial}
 
-    def pause(self) -> None:
-        self._running.clear()
-        self._emit("run.pausing", waiting_for=self._waiting_for)
+    def discarding(self) -> Optional[Dict[str, Any]]:
+        """What a stop would throw away right now: the batch in progress of a batch engine, or the molecules a
+        per-molecule engine is working on (API_CONTRACT 8.6). None when nothing is in flight."""
+        with self._unit_lock:
+            if self._batch is not None:
+                return {"engine": self._batch["engine"], "batch": self._batch["index"], "ligands": self._batch["count"]}
+            if self._inflight and self._current_engine:
+                return {"engine": self._current_engine, "batch": None, "ligands": len(self._inflight)}
+        return None
+
+    def pause(self) -> Dict[str, Any]:
+        """Finish the molecule or batch in progress, then wait. Answers what it waits for in the engine's own terms
+        (`apislow: aa`, `autodock-gpu: batch 2 of 5`); before the first molecule is in flight it says what the run is
+        doing instead. Asking again, or asking a run that is stopping, changes nothing."""
+        with self._ctl:
+            waiting = self._waiting_now()
+            if self._cancel.is_set() or not self._running.is_set():
+                return {"waiting_for": waiting["text"], "eta_s": waiting["eta_s"]}
+            self._running.clear()
+            self._pause_reached = False
+            self.store.update_meta(self.run_id, pausing={"waiting_for": waiting["text"], "eta_s": waiting["eta_s"]})
+            self._emit_control("run.pausing", reason="user", eta_s=waiting["eta_s"], waiting_for_text=waiting["text"],
+                               waiting_for={"engine": waiting["engine"], "batch": waiting["batch"], "ligand": waiting["ligand"]})
+        return {"waiting_for": waiting["text"], "eta_s": waiting["eta_s"]}
 
     def resume(self) -> None:
-        self._running.set()
-        self.store.set_paused(self.run_id, False)
-        self._emit("run.resumed")
+        with self._ctl:
+            if self._running.is_set():
+                return                     # nothing was asked to pause: no event for a change that did not happen
+            self._pause_reached = False
+            self.store.set_paused(self.run_id, False)
+            self.store.update_meta(self.run_id, pausing=None)
+            self._running.set()
+            self._emit_control("run.resumed")
 
     @property
     def paused(self) -> bool:
+        """A pause is in force: asked for, and perhaps not yet reached (the run document's `paused` says reached)."""
         return not self._running.is_set() and not self._cancel.is_set()
+
+    @property
+    def stopping(self) -> bool:
+        return self._cancel.is_set()
+
+    @property
+    def waiting_for(self) -> str:
+        return self._waiting_now()["text"]
+
+    def _waiting_now(self) -> Dict[str, Any]:
+        """What a pause would wait for and a stop would discard, as `{engine, batch, ligand, count, eta_s, text}`. The
+        engine is always a real engine id (the first one before the engine stage), as the event contract has it."""
+        with self._unit_lock:
+            engine = self._current_engine
+            if self._batch is not None:
+                b = self._batch
+                return {"engine": b["engine"], "batch": b["index"], "ligand": None, "count": b["count"], "eta_s": b["eta_s"],
+                        "text": f"{b['engine']}: batch {b['index'] + 1} of {b['of']}"}
+            if self._inflight and engine:
+                names = list(self._inflight.values())
+                return {"engine": engine, "batch": None, "ligand": names[0], "count": len(names), "eta_s": self._eta_s,
+                        "text": f"{engine}: {names[0]}" if len(names) == 1 else f"{engine}: {len(names)} molecules"}
+        if engine:
+            unit = "batch" if isinstance(REGISTRY.get(engine), BatchEngine) else "molecule"
+            return {"engine": engine, "batch": None, "ligand": None, "count": 0, "eta_s": None, "text": f"{engine}: the next {unit}"}
+        text = "the results to be ranked" if self._stage in ("rank", "finished") else "the molecules to be prepared"
+        return {"engine": self.engines[0].engine_id if self.engines else None, "batch": None, "ligand": None, "count": 0,
+                "eta_s": None, "text": text}
+
+    def _pausing_meta(self) -> Optional[Dict[str, Any]]:
+        """The run document's `pausing` while a pause is asked for and not yet reached (API_CONTRACT 8.3)."""
+        if self._running.is_set() or self._pause_reached or self._cancel.is_set():
+            return None
+        waiting = self._waiting_now()
+        return {"waiting_for": waiting["text"], "eta_s": waiting["eta_s"]}
 
     def _emit(self, type_: str, **data: Any) -> None:
         self.on_event({"type": type_, "run_id": self.run_id, **data})
 
-    def _gate(self) -> None:
-        """Block while paused. The paused state is announced once and stored, so it is queryable (UX_SPEC 6.1)."""
-        if self._running.is_set() or self._cancel.is_set():
+    def _emit_control(self, type_: str, **data: Any) -> None:
+        """Emit a control event (`run.pausing`, `run.paused`, `run.resumed`, `run.stopping`). One asked for before
+        `run.started` went out is held and follows it, in the order it was asked: a stream always begins with
+        `run.started` (API_CONTRACT 11.2). Call with `self._ctl` held."""
+        if not self._announced:
+            self._held.append((type_, data))
             return
-        with self._pause_lock:
-            if not self._paused_announced:
-                self._paused_announced = True
-                self.store.set_paused(self.run_id, True)
-                self._emit("run.paused")
-        while not self._running.wait(0.1):
-            if self._cancel.is_set():
+        self._emit(type_, **data)
+
+    def _announce_paused_if_idle(self) -> None:
+        """`paused` is true once nothing is in flight: the run document says it (stored first) and `run.paused` follows.
+        With several workers the pause is reached when the last molecule in flight has finished, never before: results
+        that arrive while the page says Paused would be a lie."""
+        with self._ctl:
+            if self._pause_reached or self._running.is_set() or self._cancel.is_set():
                 return
-        with self._pause_lock:
-            self._paused_announced = False
+            with self._unit_lock:
+                if self._inflight or self._batch is not None:
+                    return
+            self._pause_reached = True
+            self.store.set_paused(self.run_id, True)
+            self.store.update_meta(self.run_id, pausing=None)
+            self._emit_control("run.paused")
+
+    def _gate(self) -> None:
+        """Block while a pause is in force, between molecules and between batches. The state is stored when the pause
+        is reached, so it is queryable and never inferred from events (UX_SPEC 6.1)."""
+        while not self._cancel.is_set() and not self._running.is_set():
+            self._announce_paused_if_idle()
+            self._running.wait(0.1)
+
+    def _set_stage(self, stage: str, engine: Optional[str] = None) -> None:
+        self._stage, self._current_engine = stage, engine
+        self.store.set_stage(self.run_id, stage)
+        self.store.update_meta(self.run_id, current_engine=engine)
+
+    def _note_discarded(self, engine_id: str) -> None:
+        """A molecule of a per-molecule engine was cancelled in flight: it has no result and is redone on resume."""
+        with self._unit_lock:
+            sb = self.stopped_batch
+            n = (sb["discarded"] if sb and sb.get("engine") == engine_id and sb.get("batch") is None else 0) + 1
+            self.stopped_batch = {"engine": engine_id, "batch": None, "kept": 0, "discarded": n, "keep_partial": self._keep_partial}
 
     # ---- execution ---------------------------------------------------------------------------
     def run(self) -> str:
         expected = {e.engine_id: len(self.ligands) - len(e.skip) for e in self.engines}
         self.store.set_status(self.run_id, "running")
-        self.store.set_stage(self.run_id, "prepare")
-        self.store.update_meta(self.run_id, names=self.back, plan_id=self.plan_id, started=time.time(),
-                               host=host_info(), expected=expected, total=len(self.ligands),
-                               engines={e.engine_id: {"state": "waiting", "done": 0, "failed": 0, "skipped": 0,
-                                                      "expected": expected[e.engine_id]} for e in self.engines},
-                               funnel={"input": len(self.ligands)})
-        self._emit("run.started", plan_id=self.plan_id, engines=[e.engine_id for e in self.engines],
-                   total=len(self.ligands), expected=expected)
+        self.store.set_paused(self.run_id, False)                  # a pause belongs to the campaign that was asked to pause
+        self._set_stage("prep")
+        host = host_info()                                         # a process the first time: the screen already says it is running
+        with self._ctl:
+            # A pause or stop asked for while the run was being set up is in force: keep it in the document, announce
+            # `run.started` first and then the control events that were held for it (API_CONTRACT 11.2).
+            self.store.update_meta(self.run_id, names=self.back, plan_id=self.plan_id, started=time.time(),
+                                   host=host, expected=expected, total=len(self.ligands), stopping=self._cancel.is_set(),
+                                   pausing=self._pausing_meta(), epoch_reason=self.epoch_reason, controls=sorted(self.controls),
+                                   engines={e.engine_id: {"state": "waiting", "done": 0, "failed": 0, "skipped": 0,
+                                                          "expected": expected[e.engine_id], "seeds": list(e.seeds)} for e in self.engines},
+                                   funnel={"input": len(self.ligands)})
+            self._emit("run.started", plan_id=self.plan_id, engines=[e.engine_id for e in self.engines],
+                       total=len(self.ligands), expected=expected, epoch_reason=self.epoch_reason)
+            self._announced = True
+            held, self._held = self._held, []
+            for type_, data in held:
+                self._emit(type_, **data)
         try:
-            self._prepare()
+            if not self._cancel.is_set():                          # stopped before it began: nothing to prepare
+                self._prepare()
             for er in self.engines:
                 if self._cancel.is_set():
                     break
                 self._run_engine(er)
         except Exception as exc:                                     # noqa: BLE001
-            self.store.set_status(self.run_id, "failed")
-            self.store.set_stage(self.run_id, "failed")
-            self._emit("run.finished", status="failed", counts=self.store.counts(self.run_id), error=str(exc))
+            self._set_stage("finished")
+            counts = self.store.counts(self.run_id)
+            self.store.update_meta(self.run_id, finished=time.time(), funnel=self._funnel(), stopping=False, pausing=None,
+                                   error=str(exc), summary=self.summary("failed", counts))
+            now = time.time()
+            record_hash = self._finalize_record("failed", counts, self.summary("failed", counts), now)
+            self.store.set_paused(self.run_id, False)                # a finished screen is not paused
+            self.store.set_status(self.run_id, "failed", when=now)
+            self._emit("run.stage", stage="finished", state="failed", engine=None, counts=self._funnel())
+            self._emit("run.finished", status="failed", counts=self._funnel(), pairs=counts, error=str(exc), record_hash=record_hash,
+                       summary=self.summary("failed", counts))
             raise
         status = "stopped" if self._cancel.is_set() else "done"
-        extra: Dict[str, Any] = {}
+        extra: Dict[str, Any] = {"error": None}
         counts = self.store.counts(self.run_id)
         if status == "done" and counts["failed"] and not counts["done"]:
             status, extra = "failed", {"error": "no ligand succeeded"}      # every engine failed on every ligand
-        self._emit("run.stage", stage="rank", state="done", counts=counts)
-        self.store.update_meta(self.run_id, finished=time.time(), stopped_batch=self.stopped_batch)
-        self.store.set_stage(self.run_id, status)
-        self.store.set_status(self.run_id, status)
-        self._emit("run.finished", status=status, counts=counts, **extra)
+        self._set_stage("rank")
+        self._emit("run.stage", stage="rank", state="done", engine=None, counts=self._funnel())
+        summary = self.summary(status, counts)
+        self.store.update_meta(self.run_id, finished=time.time(), stopped_batch=self.stopped_batch, funnel=self._funnel(),
+                               stopping=False, pausing=None, summary=summary, error=extra.get("error"))
+        self._set_stage("finished")
+        now = time.time()
+        record_hash = self._finalize_record(status, counts, summary, now)   # before the terminal status: a restart may follow at once
+        self.store.set_paused(self.run_id, False)                    # a finished screen is not paused
+        self.store.set_status(self.run_id, status, when=now)
+        # the stage states of API_CONTRACT 11.2 are running, done, failed and skipped: a stopped screen did reach its end
+        self._emit("run.stage", stage="finished", state="failed" if status == "failed" else "done", engine=None, counts=self._funnel())
+        self._emit("run.finished", status=status, counts=self._funnel(), pairs=counts, record_hash=record_hash, summary=summary, **extra)
         return status
+
+    def _record_hash(self) -> Optional[str]:
+        run = self.store.get_run(self.run_id) or {}
+        return run.get("record_hash") or ((run.get("record") or {}).get("plan_hash"))
+
+    def _finalize_record(self, status: str, counts: Dict[str, int], summary: str, finished: Optional[float] = None) -> Optional[str]:
+        """The Record grows with what was observed (UX_SPEC 6.8, L9): the seeds that ran and the seeds the engines
+        reported, versions, host and GPU, argument lists, timings, counts and every failure; then it gets its hash."""
+        run = self.store.get_run(self.run_id) or {}
+        meta = run.get("meta") or {}
+        effective: Dict[str, List[int]] = {}
+        failures = []
+        for r in self.store.results(self.run_id):
+            for s in ((r.get("meta") or {}).get("seeds") or []):
+                if isinstance(s, int) and s not in effective.setdefault(r["engine"], []):
+                    effective[r["engine"]].append(s)
+            if r["status"] in ("failed", "skipped") or (r.get("flex") or {}).get("valid") is False:
+                failures.append({"ligand": r["ligand"], "engine": r["engine"], "status": r["status"], "code": r.get("code"),
+                                 "message": (r.get("error") or "")[:500]})
+        engines_meta = meta.get("engines") or {}
+        timeline = [{"stage": "prep", "engine": None, "seconds": (meta.get("prep") or {}).get("seconds")}]
+        timeline += [{"stage": "engine", "engine": eid, "seconds": doc.get("seconds"), "status": doc.get("state")}
+                     for eid, doc in engines_meta.items() if isinstance(doc, dict)]
+        observed = {"status": status, "finished_at": _iso(finished or time.time()), "started_at": _iso(meta.get("started")), "counts": counts,
+                    "funnel": self._funnel(), "summary": summary, "seeds": self.seeds, "effective_seeds": effective,
+                    "versions": self.versions, "host": meta.get("host"), "devices": meta.get("devices"),
+                    "commands": {e: list(c) for e, c in self.commands.items()}, "timeline": timeline,
+                    "stopped_batch": self.stopped_batch, "epoch_reason": self.epoch_reason,
+                    "failures": failures[:1000], "failures_total": len(failures),
+                    "molecules": len(self.ligands), "prep_failed": len(self.ligand_errors)}
+        try:
+            return self.store.finalize_record(self.run_id, observed, status=status, finished=finished)
+        except Exception:                                            # noqa: BLE001  the record never blocks finishing a run
+            return self._record_hash()
+
+    def summary(self, status: str, counts: Dict[str, int]) -> str:
+        """The finished line (UX_SPEC 6.1): never 'completed successfully' when there were problems."""
+        lead = {"done": "Finished", "stopped": "Stopped", "failed": "Nothing succeeded"}.get(status, status.capitalize())
+        n = len(self.ligands)
+        by_engine = self.store.counts_by_engine(self.run_id)
+        parts = []
+        for i, er in enumerate(self.engines):
+            engine = REGISTRY.get(er.engine_id)
+            name = engine.name if engine else er.engine_id
+            done = by_engine.get(er.engine_id, {}).get("done", 0)
+            parts.append(f"{done:,} of {n:,} molecules docked by {name}" if i == 0 else f"{done:,} by {name}")
+        problems = sum(1 for r in self.store.results(self.run_id)
+                       if r["status"] in ("failed", "skipped") or (r.get("flex") or {}).get("valid") is False)
+        tail = "No problems." if not problems else (f"{problems:,} has problems." if problems == 1 else f"{problems:,} have problems.")
+        return f"{lead}: {', '.join(parts)}. {tail}" if parts else f"{lead}. {tail}"
+
+    def _funnel(self) -> Dict[str, int]:
+        """The run-level funnel of API_CONTRACT 8.3 from the stored rows: every molecule lands in exactly one bucket
+        after `prepared`/`prep_failed` (docked, failed, skipped, not_attempted)."""
+        rows = self.store.results(self.run_id)
+        by_ligand: Dict[str, set] = {}
+        for r in rows:
+            by_ligand.setdefault(r["ligand"], set()).add(r["status"] if (r.get("flex") or {}).get("valid", True) else "failed")
+        names = [self.back[l.name] for l in self.ligands]
+        docked = sum(1 for n in names if "done" in by_ligand.get(n, set()))
+        failed = sum(1 for n in names if "done" not in by_ligand.get(n, set()) and "failed" in by_ligand.get(n, set()))
+        skipped = sum(1 for n in names if by_ligand.get(n) and by_ligand[n] <= {"skipped"})
+        not_attempted = sum(1 for n in names if not by_ligand.get(n))
+        return {"input": len(self.ligands), "prepared": len(self.ligands) - len(self.ligand_errors),
+                "prep_failed": len(self.ligand_errors), "docked": docked, "failed": failed, "skipped": skipped,
+                "not_attempted": not_attempted}
 
     def _prepare(self) -> None:
         """Prepare receptor, grid maps and ligand files for the engines that will run (see prep.stage)."""
@@ -272,34 +543,125 @@ class Campaign:
             if self.backend.local and not (er.executable or engine.detect(self.prefix).executable):
                 continue                                             # not installed: _run_engine reports it, no point preparing
             pairs.append((engine, er.params))
-        self._emit("run.stage", stage="prepare", state="running", counts={"input": len(self.ligands)})
+        self._emit("run.stage", stage="prep", state="running", engine=None, counts={"input": len(self.ligands)})
+        needs_maps = any("needs_grid_maps" in e.capabilities and not p.get("maps_fld") for e, p in pairs)
+        needs_receptor = any(e.receptor_format == "pdbqt" for e, _ in pairs) or needs_maps
+        self._emit("prep.started", ligands=len(self.ligands), receptor=needs_receptor,
+                   maps="build" if needs_maps else "none")
         t0 = time.monotonic()
+        started_at = time.time()
+        marks = {"ligands_done": started_at}      # wall clock of the last molecule reported: the receptor and the maps follow it
+        grid_root = self.prefix / "cache" / "grids"
+        grids_before = {p.name: p.stat().st_mtime for p in grid_root.iterdir()} if grid_root.is_dir() else {}
+        seen_live: set = set()
+
+        by_name = {lig.name: lig for lig in self.ligands}
+
+        def on_ligand(event: Dict[str, Any]) -> None:
+            name = event.get("name")
+            original = self.back.get(name, name)
+            seen_live.add(name)
+            marks["ligands_done"] = time.time()
+            self._emit("prep.ligand", name=original, safe_name=name, ok=event.get("ok", False), free_bonds=event.get("free_bonds"),
+                       flags=list(event.get("flags") or []), seconds=event.get("seconds") or 0.0, error=event.get("error"),
+                       source=event.get("source") or self._source_kind(by_name.get(name)), chunk=event.get("chunk", 0))
+
         prepared = prepare_inputs(pairs, self.receptor, self.ligands, self.box, self.prefix, self.workdir,
                                   log=lambda m: self._emit("log", engine="prep", ligand="", line=m),
-                                  spacing=self.grid_spacing, ph=self.ph)
+                                  spacing=self.grid_spacing, ph=self.ph, flexibility=self.flexibility,
+                                  overrides=self.overrides, reads_file=self.reads_file, ligand_dir=self.ligand_dir,
+                                  on_ligand=on_ligand)
         self.ligands = prepared.ligands
         self.ligand_errors, self.engine_errors = prepared.ligand_errors, prepared.engine_errors
+        self.ligand_error_codes = dict(getattr(prepared, "ligand_error_codes", {}) or {})
         self.engine_inputs = prepared.engine_inputs
         self._collect_audits(prepared)
+        prep_seconds = dict(getattr(prepared, "prep_seconds", {}) or {})
         for lig in self.ligands:
             self.free_bonds[lig.name] = count_branches(lig.files["pdbqt"]) if "pdbqt" in lig.files else None
             original = self.back[lig.name]
             error = self.ligand_errors.get(lig.name)
             audit = self.audits.get(original) or {}
-            self._emit("prep.ligand", name=original, free_bonds=self.free_bonds[lig.name], flags=list(audit.get("flags", [])),
-                       seconds=None, ok=error is None, error=error)
+            if lig.name in seen_live:
+                continue                                             # already announced while it was prepared
+            self._emit("prep.ligand", name=original, safe_name=lig.name, free_bonds=self.free_bonds[lig.name],
+                       flags=list(audit.get("flags", [])), seconds=prep_seconds.get(lig.name) or 0.0, ok=error is None, error=error,
+                       source=(audit.get("source") or {}).get("kind") or self._source_kind(lig), chunk=0)
+        self._emit_receptor_and_maps(needs_receptor, needs_maps, grid_root, grids_before, started_at, marks["ligands_done"])
         by_reason: Dict[str, int] = {}
-        for reason in self.ligand_errors.values():
-            by_reason[reason] = by_reason.get(reason, 0) + 1
+        for name, reason in self.ligand_errors.items():
+            code = self.ligand_error_codes.get(name) or reason
+            by_reason[code] = by_reason.get(code, 0) + 1
         self.versions["tools"] = tool_versions(self.prefix)
         self._record_grid_provenance()
         counts = {"input": len(self.ligands), "prepared": len(self.ligands) - len(self.ligand_errors),
                   "prep_failed": len(self.ligand_errors)}
+        seconds = round(time.monotonic() - t0, 2)
         self.store.update_meta(self.run_id, funnel=counts, versions=self.versions,
-                               prep={"seconds": round(time.monotonic() - t0, 2), "engine_errors": dict(self.engine_errors)})
-        self._emit("prep.finished", by_reason=by_reason, ligand_errors=len(self.ligand_errors),
-                   engine_errors=dict(self.engine_errors))
-        self._emit("run.stage", stage="prepare", state="done", counts=counts)
+                               prep={"seconds": seconds, "engine_errors": dict(self.engine_errors),
+                                     "reused": list(getattr(prepared, "reused", []) or [])})
+        flagged = sum(1 for a in self.audits.values() if a.get("flags"))
+        rigid = sum(1 for a in self.audits.values() if "RIGID_BODY" in (a.get("flags") or []))
+        self._emit("prep.finished", by_reason=[{"code": c, "count": n} for c, n in sorted(by_reason.items())],
+                   ligand_errors=len(self.ligand_errors), engine_errors=dict(self.engine_errors), flagged=flagged,
+                   rigid_bodies=rigid, seconds=seconds)
+        self._emit("run.stage", stage="prep", state="done", engine=None, counts=counts)
+
+    def _source_kind(self, lig: Optional[Ligand]) -> str:
+        """Where a molecule came from, as a FlexAudit source kind (API_CONTRACT 2.x), for a molecule whose audit does not
+        say: a supplied PDBQT, a SMILES, a sequence, else a structure file."""
+        if lig is not None and lig.name in self._supplied:
+            return "supplied_pdbqt"
+        if lig is not None and lig.smiles:
+            return "smiles"
+        if lig is not None and lig.sequence:
+            return "sequence"
+        return "structure_3d"
+
+    def _emit_receptor_and_maps(self, needs_receptor: bool, needs_maps: bool, grid_root: Path, before: Dict[str, float],
+                                started_at: float, ligands_done: float) -> None:
+        """`prep.receptor` and `prep.maps` with the seconds each took (API_CONTRACT 11.2: a number). The preparation layer
+        reports no per-step timing, so the seconds are read from the files themselves: the prepared receptor was written
+        `mtime - ligands_done` seconds after the molecules were done, and the maps `newest file - receptor` after that.
+        Work that an earlier attempt or the cache already did took 0 seconds in this run."""
+        receptor_done = ligands_done
+        if needs_receptor:
+            prepared_dir = self.workdir / "prep" / "receptor"
+            pdbqt = next(iter(sorted(prepared_dir.glob("*.pdbqt"))), None) if prepared_dir.is_dir() else None
+            failed = next((e for e in self.engine_errors.values() if "receptor" in e), None)
+            sha, seconds = None, 0.0
+            if pdbqt is not None:
+                import hashlib
+                sha = hashlib.sha256(pdbqt.read_bytes()).hexdigest()
+                written = pdbqt.stat().st_mtime
+                if written >= started_at:                            # written by this run, not adopted from an earlier one
+                    seconds, receptor_done = max(0.0, written - ligands_done), max(ligands_done, written)
+            elif failed:
+                seconds = max(0.0, time.time() - ligands_done)       # the time spent until it gave up
+            hydrogens = "kept"
+            try:
+                from .prep.receptor import has_hydrogens
+                hydrogens = "kept" if has_hydrogens(self.receptor) else "added"
+            except Exception:                                        # noqa: BLE001  a PDBQT receptor needs no reading
+                pass
+            self._emit("prep.receptor", status="failed" if failed and pdbqt is None else "done", hydrogens=hydrogens,
+                       seconds=round(seconds, 2), sha256=sha, error=failed if pdbqt is None else None)
+        if needs_maps:
+            failed = next((e for e in self.engine_errors.values() if "grid" in e or "box" in e), None)
+            after = {p.name: p.stat().st_mtime for p in grid_root.iterdir()} if grid_root.is_dir() else {}
+            used = [i.params.get("maps_fld") for i in self.engine_inputs.values() if i.params.get("maps_fld")]
+            key = Path(used[0]).parent.name if used else None
+            built = key is not None and (key not in before or after.get(key, 0) > before.get(key, 0))
+            size, seconds = None, 0.0
+            if key and (grid_root / key).is_dir():
+                files = [p for p in (grid_root / key).iterdir() if p.is_file()]
+                size = sum(p.stat().st_size for p in files)
+                if built and files:
+                    seconds = max(0.0, max(p.stat().st_mtime for p in files) - receptor_done)
+            elif failed:
+                seconds = max(0.0, time.time() - receptor_done)
+            self._emit("prep.maps", status="failed" if failed else ("built" if built else "cached"), key=key,
+                       seconds=round(seconds, 2), bytes=size, error=failed)
 
     def _collect_audits(self, prepared: Any) -> None:
         """Flexibility audits: from the plan, from the preparation layer when it returns them, or from `<name>.flex.json`."""
@@ -309,12 +671,14 @@ class Campaign:
             original = self.back[lig.name]
             if original in self.audits:
                 continue
-            path = self.workdir / "prep" / "ligands" / f"{lig.name}.flex.json"
-            if path.is_file():
-                try:
-                    self.audits[original] = json.loads(path.read_text())
-                except ValueError:
-                    pass
+            for directory in ([self.ligand_dir] if self.ligand_dir else []) + [self.workdir / "prep" / "ligands"]:
+                path = Path(directory) / f"{lig.name}.flex.json"
+                if path.is_file():
+                    try:
+                        self.audits[original] = json.loads(path.read_text())
+                        break
+                    except ValueError:
+                        pass
 
     def _record_grid_provenance(self) -> None:
         for engine_id, inputs in self.engine_inputs.items():
@@ -363,18 +727,46 @@ class Campaign:
         row = self.store.save_result(self.run_id, replace(res, ligand=original), batch=batch, flex=flex)
         tally = self._counts.setdefault(res.engine, {"done": 0, "failed": 0, "skipped": 0})
         tally[row["status"]] = tally.get(row["status"], 0) + 1
+        subject = {"kind": "ligand", "id": original}
         for notice in (row["meta"].get("notices") or []):
-            notice = {**notice, "subject": {"kind": "ligand", "id": original}}
-            self.store.add_notice(self.run_id, notice, engine=res.engine)
-            self._emit("notice", id=notice["id"], severity=notice["severity"], subject=notice["subject"],
-                       text=notice.get("title"), raw=notice.get("raw"), engine=res.engine)
+            notice = {**make_notice(notice.get("code") or notice.get("id"), notice.get("severity", "heads_up"), notice.get("title") or notice.get("id"),
+                                    cause=notice.get("cause"), effect=notice.get("effect"), raw=notice.get("raw"), subject=subject,
+                                    evidence=notice.get("evidence"), persistent=bool(notice.get("persistent", True))),
+                      **{k: v for k, v in notice.items() if k not in ("id", "code", "severity", "title", "cause", "effect", "raw", "subject", "fixes", "evidence", "persistent", "group")}}
+            self._announce(notice, res.engine)
+        stop = row["meta"].get("stop") if isinstance(row["meta"].get("stop"), dict) else None
+        if row["status"] == "done" and stop and stop.get("reason") in NOT_CONVERGED:
+            counters = ", ".join(f"{k} {stop[k]:,}" for k in ("evals_performed", "evals_set", "generations_used", "generations_max")
+                                 if isinstance(stop.get(k), int))
+            self._announce(make_notice("ADG-NOT-CONVERGED", "heads_up", NOT_CONVERGED[stop["reason"]],
+                                       cause=f"The engine's own counters: {counters}." if counters else None,
+                                       effect="The score may improve with a larger search budget.",
+                                       raw=str(stop.get("text")), subject=subject, evidence="measured_here", persistent=True), res.engine)
+        invalid = None
         if not flex["valid"]:
-            self._emit("notice", id="ENGINE_DISAGREES", severity="invalid", subject={"kind": "ligand", "id": original},
-                       text=f"The engine used {flex['engine_confirmed']['value']} free bonds; Ligandry wrote {flex['free_bonds']}. "
-                            "This score is not valid.", engine=res.engine)
+            invalid = "ENGINE_DISAGREES"
+            self._announce(make_notice("ENGINE_DISAGREES", "invalid", "The engine moved a different number of free bonds than Ligandry wrote.",
+                                       cause=f"The engine used {flex['engine_confirmed']['value']} free bonds; Ligandry wrote {flex['free_bonds']}.",
+                                       effect="This score is not valid and is left out of every ranking.", subject=subject,
+                                       evidence="measured_here", persistent=True,
+                                       text=f"The engine used {flex['engine_confirmed']['value']} free bonds; Ligandry wrote {flex['free_bonds']}. "
+                                            "This score is not valid."), res.engine)
         self._emit("result", engine=res.engine, ligand=original, status=row["status"], score=res.score, error=res.error,
-                   code=row["code"], flex={"free_bonds": flex["free_bonds"], "engine_confirmed": flex["engine_confirmed"],
-                                            "flags": flex["flags"]})
+                   code=row["code"], score_figure=self._score_figure(row, res.engine), invalid=invalid,
+                   flex={"free_bonds": flex["free_bonds"], "engine_confirmed": flex["engine_confirmed"].get("value"),
+                         "basis": {"engine": "engine", "estimated": "estimated"}.get(flex["engine_confirmed"].get("basis"), "n/a"),
+                         "flags": flex["flags"]})
+
+    def _announce(self, notice: Dict[str, Any], engine: str) -> None:
+        """Store a notice and put it on the notices lane (UX_SPEC 6.1): the structured object plus the flat fields v1 readers used."""
+        self.store.add_notice(self.run_id, notice, engine=engine)
+        self._emit("notice", notice=notice, id=notice.get("code") or notice["id"], code=notice.get("code"), severity=notice["severity"],
+                   subject=notice.get("subject"), text=notice.get("text") or notice.get("title"), raw=notice.get("raw"), engine=engine)
+
+    @staticmethod
+    def _score_figure(row: Dict[str, Any], engine: str) -> Dict[str, Any]:
+        from .results import _score_figure
+        return _score_figure(row, engine)
 
     def _fail_all(self, engine_id: str, ligands: List[Ligand], msg: str, code: str = "ENGINE_FAILED",
                   batch: Optional[int] = None) -> None:
@@ -391,21 +783,25 @@ class Campaign:
     # ---- engines -----------------------------------------------------------------------------
     def _seed(self, engine: Any, er: EngineRun) -> None:
         """A concrete seed for every engine that takes one, recorded whether the user gave it or not (L9)."""
-        if "seed" not in (engine.schema().get("properties") or {}):
-            self.seeds[er.engine_id] = {"value": None, "source": "engine_has_no_seed_parameter"}
+        if not takes_seed(engine):
+            self.seeds[er.engine_id] = {"value": None, "source": "engine_has_no_seed_parameter", "planned": list(er.seeds)}
             return
-        if er.params.get("seed") is None:
+        if er.params.get("seed") is None and er.seeds:
+            er.params["seed"] = int(er.seeds[0])
+            self.seeds[er.engine_id] = {"value": er.params["seed"], "source": "plan", "planned": list(er.seeds)}
+        elif er.params.get("seed") is None:
             er.params["seed"] = random.SystemRandom().randrange(1, 2 ** 31 - 1)
-            self.seeds[er.engine_id] = {"value": er.params["seed"], "source": "generated"}
+            self.seeds[er.engine_id] = {"value": er.params["seed"], "source": "generated", "planned": [er.params["seed"]]}
         else:
-            self.seeds[er.engine_id] = {"value": er.params["seed"], "source": "given"}
+            self.seeds[er.engine_id] = {"value": er.params["seed"], "source": "given", "planned": list(er.seeds) or [er.params["seed"]]}
 
     def _run_engine(self, er: EngineRun) -> None:
         engine = REGISTRY.get(er.engine_id)
         if engine is None:
             raise ValueError(f"Unknown engine '{er.engine_id}'")
         self._counts.setdefault(er.engine_id, {"done": 0, "failed": 0, "skipped": 0})
-        self.store.set_stage(self.run_id, f"dock:{er.engine_id}")
+        self._engine_started[er.engine_id] = time.monotonic()
+        self._set_stage("engine", er.engine_id)
         self._seed(engine, er)
         settled = self.store.settled_pairs(self.run_id)
         for lig in self.ligands:
@@ -418,9 +814,11 @@ class Campaign:
         total = len(self.ligands) - len(er.skip)
         meter = ProgressMeter(total, done=total - len(pending))
         self.store.update_meta(self.run_id, seeds=self.seeds)
-        self._engine_state(er.engine_id, "running", expected=total, pending=len(pending))
-        self._emit("run.stage", stage=er.engine_id, state="running", counts={"done": meter.done, "total": total})
-        self._emit("engine.started", engine=er.engine_id, total=total, pending=len(pending), seed=self.seeds[er.engine_id])
+        self._engine_state(er.engine_id, "running", expected=total, pending=len(pending), seeds=self.seeds[er.engine_id].get("planned", []))
+        self._emit("run.stage", stage="engine", state="running", engine=er.engine_id, counts={"done": meter.done, "total": total})
+        self._emit("engine.started", engine=er.engine_id, total=total, pending=len(pending), seed=self.seeds[er.engine_id],
+                   seeds=[s for s in [self.seeds[er.engine_id].get("value")] if s is not None], batches=None,
+                   version=self.versions.get(er.engine_id), device=self._device_label(er))
         if not pending:                                              # fully resumed: nothing to launch or probe
             self._finish_engine(er.engine_id, "done", meter)
             return
@@ -439,7 +837,7 @@ class Campaign:
             # Fail once with a diagnosis instead of once per ligand with a loader error.
             health = engine.health(self.prefix, exe)
             self.versions[er.engine_id] = health.version
-            self.store.update_meta(self.run_id, versions=self.versions)
+            self.store.update_meta(self.run_id, versions=self.versions, engines={er.engine_id: {"version": health.version}})
             if not health.ok:
                 msg = f"engine not runnable: {health.message}"
                 self._fail_all(er.engine_id, pending, msg, code="ENGINE_UNHEALTHY")
@@ -454,23 +852,29 @@ class Campaign:
             if "needs_smiles" in engine.capabilities and not lig.smiles:
                 why = self.ligand_errors.get(lig.name, "no SMILES available")
                 self._save(Result(lig.name, er.engine_id, error=f"ligand preparation failed: {why}",
-                                  extras={"_details": {"code": "PREP_FAILED"}}))
+                                  extras={"_details": {"code": self.ligand_error_codes.get(lig.name, "PREP_FAILED")}}))
                 continue
-            if engine.ligand_formats:
-                path = lig.file_for(engine.ligand_formats)
+            formats = inputs.ligand_formats or engine.ligand_formats
+            if formats:
+                path = inputs.ligand_files.get(lig.name) or lig.file_for(formats)
                 if path is None:
-                    why = self.ligand_errors.get(lig.name, f"no {engine.ligand_formats[0]} structure available")
+                    why = self.ligand_errors.get(lig.name, f"no {formats[0]} structure available")
                     self._save(Result(lig.name, er.engine_id, error=f"ligand preparation failed: {why}",
-                                      extras={"_details": {"code": "PREP_FAILED"}}))
+                                      extras={"_details": {"code": self.ligand_error_codes.get(lig.name, "PREP_FAILED")}}))
+                    continue
+                if lig.name not in self._supplied and self.back[lig.name] not in self.audits:
+                    # FX-7: a file Ligandry wrote without its audit record never reaches an engine.
+                    self._save(Result(lig.name, er.engine_id, error="no flexibility audit for this molecule: not docked",
+                                      extras={"_details": {"code": "AUDIT_MISSING"}}))
                     continue
                 lig = replace(lig, path=path)
             runnable.append(lig)
         if len(pending) - len(runnable):                             # failed preparations count as settled work
             meter.add(len(pending) - len(runnable))
-            self._progress(er.engine_id, meter, "batch" if isinstance(engine, BatchEngine) else "molecule")
+            self._progress(er.engine_id, meter, "batch" if isinstance(engine, BatchEngine) else "per_ligand")
         device = {"index": er.params.get("device"), "all": bool(er.params.get("all_devices")),
                   "index_base": getattr(engine, "device_index_base", None)}
-        self.store.update_meta(self.run_id, devices={er.engine_id: device})
+        self.store.update_meta(self.run_id, devices={er.engine_id: device}, engines={er.engine_id: {"device": self._device_label(er)}})
 
         if isinstance(engine, BatchEngine):
             self._run_batches(engine, er, exe, runnable, env, inputs, meter)
@@ -479,9 +883,9 @@ class Campaign:
                 self._gate()
                 if self._cancel.is_set():
                     return
-                self._run_one(engine, er, exe, lig, env, inputs)
-                meter.add(1)
-                self._progress(er.engine_id, meter, "molecule")
+                if self._run_one(engine, er, exe, lig, env, inputs):     # a molecule that was cancelled in flight is not done
+                    meter.add(1)
+                    self._progress(er.engine_id, meter, "per_ligand")
 
             with ThreadPoolExecutor(max_workers=max(1, er.workers)) as pool:
                 list(pool.map(job, runnable))
@@ -489,36 +893,60 @@ class Campaign:
         message = None
         if status == "stopped" and self.stopped_batch and self.stopped_batch["engine"] == er.engine_id:
             sb = self.stopped_batch
-            message = (f"kept {sb['kept']} finished molecule(s) of the batch in progress; "
-                       f"{sb['discarded']} will be redone on resume")
+            if sb.get("batch") is None:
+                message = f"{sb['discarded']} molecule(s) were in progress and will be redone on resume"
+            else:
+                message = (f"kept {sb['kept']} finished molecule(s) of the batch in progress; "
+                           f"{sb['discarded']} will be redone on resume")
         self._finish_engine(er.engine_id, status, meter, message=message)
 
+    def _device_label(self, er: EngineRun) -> Optional[str]:
+        if er.params.get("all_devices"):
+            return "all"
+        index = er.params.get("device")
+        return None if index is None else str(index)
+
     def _finish_engine(self, engine_id: str, status: str, meter: ProgressMeter, message: Optional[str] = None) -> None:
-        self._engine_state(engine_id, status, progress=meter.payload())
-        self._emit("run.stage", stage=engine_id, state=status, counts={"done": meter.done, "total": meter.total})
-        self._emit("engine.finished", engine=engine_id, status=status, message=message)
+        seconds = round(time.monotonic() - self._engine_started.get(engine_id, time.monotonic()), 2)
+        self._engine_state(engine_id, status, progress=meter.payload(), message=message, seconds=seconds)
+        self.store.update_meta(self.run_id, funnel=self._funnel())
+        self._emit("run.stage", stage="engine", state=status if status in ("done", "failed", "skipped") else ("done" if status == "stopped" else "failed"),
+                   engine=engine_id, counts={"done": meter.done, "total": meter.total})
+        tally = dict(self._counts.get(engine_id, {"done": 0, "failed": 0, "skipped": 0}))
+        self._emit("engine.finished", engine=engine_id, status=status, message=message, seconds=seconds,
+                   counts={"done": tally.get("done", 0), "failed": tally.get("failed", 0), "skipped": tally.get("skipped", 0)})
 
     def _progress(self, engine_id: str, meter: ProgressMeter, source: str, **more: Any) -> None:
         payload = meter.payload()
+        tally = self._counts.get(engine_id, {"done": 0, "failed": 0, "skipped": 0})
         self._engine_state(engine_id, "running", progress=payload, **more)
-        self._emit("engine.progress", engine=engine_id, source=source, **payload, **more)
+        batch = more.get("batch")
+        self._emit("engine.progress", engine=engine_id, source=source, **payload, failed=tally.get("failed", 0),
+                   skipped=tally.get("skipped", 0), **{k: v for k, v in more.items() if k != "batch"},
+                   batch=batch if isinstance(batch, dict) or batch is None else {"index": batch, "count": None, "started_at": None})
 
     def _logger(self, engine_id: str, tag: str, tail: deque, reader: Any = None,
                 on_event: Optional[Callable[[Any], None]] = None) -> Callable[[str], None]:
         def log(line: str) -> None:
             tail.append(line)
-            self._emit("log", engine=engine_id, ligand=tag, line=line)
-            if reader is not None:
-                for ev in reader.feed(line):
-                    if on_event:
-                        on_event(ev)
+            events = list(reader.feed(line)) if reader is not None else []
+            current = getattr(reader, "current_ligand", None) if reader is not None else None
+            self._emit("log", engine=engine_id, ligand=current or tag, batch=tag if current else None, line=line)
+            for ev in events:
+                if on_event:
+                    on_event(ev)
         return log
 
     def _run_one(self, engine, er: EngineRun, exe: Path, lig: Ligand, env: Optional[Dict[str, str]],
-                 inputs: EngineInputs) -> None:
+                 inputs: EngineInputs) -> bool:
+        """Dock one molecule. True when it ended with a result row (done or failed), False when a stop cancelled it
+        in flight: it has no result, is counted as discarded, and is redone on resume."""
         wdir = self.workdir / er.engine_id / lig.name
         tail: deque = deque(maxlen=15)
-        self._waiting_for = f"{er.engine_id}: {self.back.get(lig.name, lig.name)}"
+        original = self.back.get(lig.name, lig.name)
+        with self._unit_lock:                                        # in flight from here: what pause waits for, stop discards
+            self._inflight[lig.name] = original
+            self._eta_s = er.seconds_per_ligand
         try:
             wdir.mkdir(parents=True, exist_ok=True)
             job = JobSpec(inputs.receptor, lig, wdir, self.box, dict(inputs.params))
@@ -530,15 +958,20 @@ class Campaign:
                                   self._logger(er.engine_id, lig.name, tail), self._cancel, er.timeout)
             if rc != 0:
                 self._save(Result(lig.name, er.engine_id, error=f"exit {rc}: " + " | ".join(list(tail)[-3:]),
-                                  extras={"_details": {"code": "ENGINE_EXIT", "exit_code": rc}}))
-                return
+                                  extras={"_details": {"code": "ENGINE_EXIT", "exit_code": rc, "raw": "\n".join(tail)}}))
+                return True
             self._save(engine.parse(job, "\n".join(tail)))
+            return True
         except CancelledError:
-            self.stopped_batch = {"engine": er.engine_id, "batch": None, "kept": 0, "discarded": 1}
-            return
+            self._note_discarded(er.engine_id)
+            return False
         except Exception as exc:                                    # noqa: BLE001  one bad ligand must not kill the run
             self._save(Result(lig.name, er.engine_id, error=f"{type(exc).__name__}: {exc}",
                               extras={"_details": {"code": "ENGINE_EXCEPTION"}}))
+            return True
+        finally:
+            with self._unit_lock:
+                self._inflight.pop(lig.name, None)
 
     def _bucket(self, engine: Any, er: EngineRun, lig: Ligand) -> int:
         """Free-bond band of a ligand for engines that read the prepared PDBQT; one band for every other engine."""
@@ -554,7 +987,8 @@ class Campaign:
             groups.setdefault(self._bucket(engine, er, lig), []).append(lig)
         planner = BatchPlanner(er.batch_seconds, er.seconds_per_ligand, er.batch_size)
         planned = sum(-(-len(g) // planner.size(b, len(g))) for b, g in groups.items()) if pending else 0
-        batches = {"done": 0, "planned": planned, "buckets": {str(b): len(g) for b, g in sorted(groups.items())}}
+        batches = {"done": 0, "planned": planned, "buckets": {str(b): len(g) for b, g in sorted(groups.items())},
+                   "current_started_at": None}
         self._engine_state(er.engine_id, "running", batches=batches)
         idx = 0
         for bucket in sorted(groups):
@@ -566,30 +1000,42 @@ class Campaign:
                 if self._cancel.is_set():
                     return
                 chunk = group[pos:pos + planner.size(bucket, len(group) - pos)]
-                self._waiting_for = f"{er.engine_id} batch {idx + 1} ({len(chunk)} molecules)"
-                seconds = self._run_batch(engine, er, exe, chunk, idx, env, inputs, meter, bucket)
+                per = planner.seconds_per_ligand(bucket)
+                started_at = time.time()
+                batches = {**batches, "current_started_at": started_at}
+                self._engine_state(er.engine_id, "running", batches=batches)
+                with self._unit_lock:                                # in flight from here: `apislow: batch 2 of 5`
+                    self._batch = {"engine": er.engine_id, "index": idx, "of": max(batches["planned"], idx + 1), "count": len(chunk),
+                                   "eta_s": round(per * len(chunk), 1) if per else None}
+                try:
+                    seconds = self._run_batch(engine, er, exe, chunk, idx, env, inputs, meter, bucket, started_at)
+                finally:
+                    with self._unit_lock:
+                        self._batch = None
                 if seconds is None:                                  # stopped inside this batch
                     return
                 planner.observe(bucket, len(chunk), seconds)
                 pos += len(chunk)
                 idx += 1
                 remaining = (len(group) - pos) + sum(len(groups[b]) for b in groups if b > bucket)
-                batches = {**batches, "done": idx, "planned": idx + (-(-remaining // planner.size(bucket, remaining)) if remaining else 0)}
+                batches = {**batches, "done": idx, "current_started_at": None,
+                           "planned": idx + (-(-remaining // planner.size(bucket, remaining)) if remaining else 0)}
                 self._progress(er.engine_id, meter, "batch", batches=batches)
 
     def _run_batch(self, engine: BatchEngine, er: EngineRun, exe: Path, chunk: List[Ligand], idx: int,
                    env: Optional[Dict[str, str]], inputs: EngineInputs, meter: ProgressMeter,
-                   bucket: int) -> Optional[float]:
+                   bucket: int, started_at: Optional[float] = None) -> Optional[float]:
         """Dock one batch; returns the wall time in seconds, or None when the run was stopped during it."""
         wdir = self.workdir / er.engine_id / f"batch_{idx:05d}"
         tail: deque = deque(maxlen=15)
         reader = engine.log_reader() if hasattr(engine, "log_reader") else None
         done_before = meter.done
+        batch_doc = {"index": idx, "count": len(chunk), "started_at": _iso(started_at or time.time())}
 
         def on_log_event(ev: Any) -> None:
             if ev.kind == "finished":
                 meter.add(1)
-                self._progress(er.engine_id, meter, "engine_log", batch=idx)
+                self._progress(er.engine_id, meter, "engine_log", batch=batch_doc)
             elif ev.kind == "notice" and ev.notice:
                 pass                                                 # stored with the result when the batch is parsed
 
@@ -616,10 +1062,12 @@ class Campaign:
             meter.done = done_before + len(chunk)                     # the batch is the unit of truth once it ends
             return seconds
         except CancelledError:
-            kept = engine.parse_partial(batch, reader) if hasattr(engine, "parse_partial") else []   # type: ignore[attr-defined]
+            kept = (engine.parse_partial(batch, reader) if hasattr(engine, "parse_partial") and self._keep_partial   # type: ignore[attr-defined]
+                    else [])
             for res in kept:
                 self._save(res, batch=idx)
-            self.stopped_batch = {"engine": er.engine_id, "batch": idx, "kept": len(kept), "discarded": len(chunk) - len(kept)}
+            self.stopped_batch = {"engine": er.engine_id, "batch": idx, "kept": len(kept), "discarded": len(chunk) - len(kept),
+                                  "keep_partial": self._keep_partial}
             meter.done = done_before + len(kept)
             return None
         except Exception as exc:                                    # noqa: BLE001

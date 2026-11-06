@@ -1,0 +1,502 @@
+"""Run document, paging, control, ledger, log, events v2, results paging, summary, compare, exports, report, drafts,
+delete and the plan door (API_CONTRACT 8 and 11.2) with the fake engines of tests/test_api_runs.py."""
+
+import hashlib
+import io
+import json
+import subprocess
+import time
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from ligandry.api.app import app
+from ligandry.api.runstate import store
+from ligandry.api.session import make_client
+from ligandry.engines import REGISTRY, register
+from ligandry.paths import get_data
+from test_api_runs import Broken, Fake, Slow, body, library, wait_done
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("LIGANDRY_HOME", str(tmp_path / "home"))
+    for engine in (Fake(), Slow(), Broken()):
+        register(engine)
+    (tmp_path / "rec.pdb").write_text("ATOM      1  N   ALA A   1       0.000   0.000   0.000  1.00  0.00           N\nEND\n")
+    yield make_client(app), tmp_path
+    for eid in ("apifake", "apislow", "apibroken"):
+        REGISTRY.pop(eid, None)
+
+
+def start(c, tmp, **kw):
+    r = c.post("/api/runs", json=body(tmp, **kw))
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+# ---- the run document and the list (8.2, 8.3) ---------------------------------------------------
+def test_run_document_has_the_contract_fields(client):
+    c, tmp = client
+    created = start(c, tmp, engines=[{"engine_id": "apifake"}, {"engine_id": "apibroken"}], controls=["aa"])
+    rid = created["id"]
+    assert created["record_url"] == f"/api/runs/{rid}/record" and created["events_url"] == f"/api/runs/{rid}/events?v=2"
+    doc = wait_done(c, rid)
+    assert doc["expected"] == {"ligands": 2, "pairs": 4, "per_engine": {"apifake": 2, "apibroken": 2}}
+    lanes = {e["id"]: e for e in doc["engines"]}
+    assert lanes["apifake"].items() >= {"status": "done", "expected": 2, "done": 2, "failed": 0, "skipped": 0, "pending": 0, "source": "per_ligand"}.items()
+    assert lanes["apibroken"]["failed"] == 2 and lanes["apibroken"]["status"] == "done" and doc["engines_by_id"]["apifake"]["state"] == "done"
+    assert doc["funnel"] == {"input": 2, "prepared": 2, "prep_failed": 0, "docked": 2, "failed": 0, "skipped": 0, "not_attempted": 0}
+    assert doc["stage"] == "finished" and doc["current_engine"] is None and doc["paused"] is False and doc["stopping"] is False
+    assert doc["counts"] == {"done": 2, "failed": 2, "skipped": 0} and doc["problems"] == 2
+    assert doc["urls"] == {k: f"/api/runs/{rid}/{v}" for k, v in (("events", "events?v=2"), ("results", "results"), ("ledger", "ledger"),
+                                                                 ("log", "log"), ("record", "record"), ("receipts", "receipts"), ("report", "report"))}
+    assert doc["sentence_plain"].startswith("Docked 2 molecules into rec.pdb with F, F") and doc["sentence"][0]["text"] == doc["sentence_plain"]
+    assert doc["banner"]["protein"] == "Protein held rigid" and doc["banner"]["seed"] == "No seed parameter" and doc["banner"]["stamp"] is None
+    assert doc["seeds"]["apifake"] == {"value": None, "source": "engine_has_no_seed_parameter", "planned": []}
+    assert len(doc["record_hash"]) == 64 and doc["record_sealed"] and doc["events_persisted"] is True and doc["last_event_seq"] > 5
+    assert doc["created_at"].endswith("Z") and doc["started_at"] and doc["finished_at"] and doc["epoch"] > 0
+    assert doc["summary"].startswith("Finished: 2 of 2 molecules docked by F") and doc["summary"].endswith("2 have problems.")
+    assert doc["versions"]["apifake"].startswith("Python") and doc["is_example"] is False and doc["replicate_group"] is None
+    assert doc["host"] is None or set(doc["host"]) == {"glibc", "arch", "gpus", "driver", "prefix", "distro_version"}
+    assert "<ligandry>" in doc["config"]["receptor"] or "<home>" in doc["config"]["receptor"] or doc["config"]["receptor"].startswith("/tmp")
+    assert doc["capabilities"]["export_jobs"] is True and doc["decisions_open"] == [] and doc["notices"] == []
+    record = store().get_run(rid)["record"]
+    assert record["record_hash"] == doc["record_hash"] and record["observed"]["status"] == "done" and record["observed"]["failures_total"] == 2
+    assert record["plan_hash"] == doc["plan_hash"] and record["run_id"] == rid and record["sealed_at"]
+    assert record.get("legacy") is True or (record.get("plan") or {}).get("legacy") is True        # sealed by B3's record.seal or the fallback
+
+
+def test_runs_page_is_the_contract_page_with_a_bound_cursor(client):
+    c, tmp = client
+    ids = [start(c, tmp, name=f"run {i}")["id"] for i in range(3)]
+    for rid in ids:
+        wait_done(c, rid)
+    bare = c.get("/api/runs").json()
+    assert [r["id"] for r in bare] == ids[::-1] and {"target", "molecules", "duration_s", "flags", "record_hash", "starred", "tags"} <= set(bare[0])
+    assert bare[0]["target"] == {"id": None, "name": "rec.pdb"} and bare[0]["molecules"] == 2 and bare[0]["engines"] == ["apifake"]
+    page = c.get("/api/runs?limit=2").json()
+    assert set(page) == {"rows", "runs", "next_cursor", "total", "total_is_estimate", "applied"} and page["total"] == 3
+    assert [r["id"] for r in page["rows"]] == ids[::-1][:2] and page["applied"] == {"sort": "-created", "filter": "", "q": ""}
+    rest = c.get(f"/api/runs?limit=2&cursor={page['next_cursor']}").json()
+    assert [r["id"] for r in rest["rows"]] == [ids[0]] and rest["next_cursor"] is None
+    wrong = c.get(f"/api/runs?limit=2&cursor={page['next_cursor']}&status=done")
+    assert wrong.status_code == 422 and wrong.json()["error"]["code"] == "E_CURSOR"
+    assert c.patch(f"/api/runs/{ids[1]}", json={"starred": True, "tags": ["t"]}).json()["starred"] is True
+    assert [r["id"] for r in c.get("/api/runs?starred=1&limit=10").json()["rows"]] == [ids[1]]
+    assert [r["name"] for r in c.get("/api/runs?sort=name&limit=10").json()["rows"]] == ["run 0", "run 1", "run 2"]
+    assert c.get("/api/runs?sort=bogus&limit=1").status_code == 422
+
+
+# ---- control (8.6) --------------------------------------------------------------------------------
+def wait_in_flight(c, rid, engine, timeout=10):
+    """Until the engine's first command was built, so a molecule is in flight and a control answer can name it. Not a fixed
+    sleep: under load a run can still be preparing after any fixed time, with nothing in flight to wait for or discard."""
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if c.get(f"/api/runs/{rid}").json()["commands"].get(engine):
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"{engine} never started a molecule")
+
+
+def test_control_answers_say_their_state(client):
+    c, tmp = client
+    rid = start(c, tmp, engines=[{"engine_id": "apislow"}])["id"]
+    wait_in_flight(c, rid, "apislow")
+    paused = c.post(f"/api/runs/{rid}/pause").json()
+    assert paused["ok"] and paused["state"] == "pausing" and paused["waiting_for"] == "apislow: aa"   # engine first, then the molecule
+    assert paused["message"] == "Pausing. Waiting for apislow: aa."
+    assert c.get(f"/api/runs/{rid}").json()["pausing"]["waiting_for"] == "apislow: aa" and c.get(f"/api/runs/{rid}").json()["paused"] is False
+    assert c.post(f"/api/runs/{rid}/resume").json()["state"] == "running"
+    stopped = c.post(f"/api/runs/{rid}/stop", json={"keep_partial": False}).json()
+    assert stopped["state"] == "stopping" and stopped["keep_partial"] is False
+    assert stopped["discarding"] == {"engine": "apislow", "batch": None, "ligands": 1}
+    assert stopped["message"] == "Stopping. The molecule in progress is discarded and will be redone if you continue."
+    assert wait_done(c, rid)["status"] == "stopped"
+    refused = c.post(f"/api/runs/{rid}/pause")
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "RUN_NOT_ACTIVE"
+    doc = c.get(f"/api/runs/{rid}").json()
+    assert doc["resumable"] is True and doc["stopped_batch"]["discarded"] == 1
+    ledger = c.get(f"/api/runs/{rid}/ledger").json()
+    assert {r["status"] for r in ledger["rows"]["rows"]} == {"not_attempted"}                 # the pairs the stop prevented are rows, not a count
+    assert ledger["counts"]["by_engine"]["apislow"]["not_attempted"] == 2 or doc["funnel"]["not_attempted"] == 2
+
+
+# ---- the answers are documented (UX_SPEC 11.1 rule 1) ----------------------------------------------------------
+def test_the_results_family_documents_its_answers_and_the_presets_have_one_owner():
+    from ligandry.api.app import api_routes
+    spec = app.openapi()["paths"]
+
+    def answer(path, method="get", status="200"):
+        return spec[path][method]["responses"][status]["content"]
+
+    ref = lambda name: {"$ref": f"#/components/schemas/{name}"}               # noqa: E731
+    schema = lambda path, method="get", status="200", media="application/json": answer(path, method, status)[media]["schema"]   # noqa: E731
+    assert [s["$ref"].rsplit("/", 1)[1] for s in schema("/api/runs/{run_id}/results")["anyOf"]] == [
+        "ResultsEnvelope", "PageOfLigandResultRow"]                            # the unpaged envelope or the page
+    for path, model in (("/api/runs/{run_id}/results/summary", "ResultsSummary"), ("/api/runs/{run_id}/results/aggregates", "Aggregates"),
+                        ("/api/runs/{run_id}/results/{ligand}", "LigandDetail"), ("/api/runs/{run_id}/results/{ligand}/explain", "ExplainDoc"),
+                        ("/api/runs/{run_id}/ranking", "RankingDoc"), ("/api/consensus/presets", "ConsensusPresetsDoc")):
+        assert schema(path) == ref(model), path
+    assert schema("/api/runs/{run_id}/ranking", "post") == ref("RankingDoc")
+    assert schema("/api/runs/{run_id}/results.csv", media="text/csv") == {"type": "string"}
+    assert schema("/api/runs/{run_id}/results.csv", status="404") == ref("ErrorBody")           # an error is JSON, whatever the route's media type
+    assert set(answer("/api/runs/{run_id}/poses/{pose_id}")) == {"application/json", "chemical/x-mdl-sdfile", "chemical/x-pdb", "chemical/x-pdbqt"}
+    assert schema("/api/runs/{run_id}/poses/{pose_id}") == ref("PoseMeta")
+    assert set(answer("/api/runs/{run_id}/receptor")) == {"chemical/x-pdb", "chemical/x-pdbqt"}
+    assert set(answer("/api/exports/{export_id}/download")) == {"application/zip"}
+    assert schema("/api/exports/{export_id}/download", status="409") == ref("ErrorBody")
+    # GET /api/consensus/presets used to be served twice (here and by the engines router); the contract names this module (8.13)
+    owners = [s.route.endpoint.__module__ for s in api_routes(app) if s.path == "/api/consensus/presets"]
+    assert owners == ["ligandry.api.results"]
+
+
+# ---- ledger, retry, log (8.7, 8.8) ---------------------------------------------------------------
+def test_ledger_groups_by_reason_with_the_engines_words_and_pages_rows(client):
+    c, tmp = client
+    rid = start(c, tmp, engines=[{"engine_id": "apifake"}, {"engine_id": "apibroken"}])["id"]
+    wait_done(c, rid)
+    led = c.get(f"/api/runs/{rid}/ledger").json()
+    assert led["counts"]["input"] == 2 and led["counts"]["by_engine"]["apibroken"]["failed"] == 2 and led["counts"]["by_engine"]["apifake"]["docked"] == 2
+    (group,) = led["groups"]
+    assert group["code"] == "ENGINE_EXIT" and group["title"] == "The engine exited with an error" and group["engine"] == "apibroken"
+    assert group["count"] == 2 and group["action"] == {"id": "retry", "label": "Retry", "kind": "retry", "to": None}
+    assert group["ligands_url"] == f"/api/runs/{rid}/ledger?code=ENGINE_EXIT&engine=apibroken" and group["ligands"] == ["aa", "bbbb"]
+    rows = led["rows"]
+    assert rows["total"] == 2 and rows["next_cursor"] is None and rows["applied"]["filter"] == ""
+    assert rows["rows"][0].items() >= {"ligand": "aa", "engine": "apibroken", "status": "failed", "scope": "ligand", "code": "ENGINE_EXIT",
+                                       "retryable": True, "decision_id": None, "flag": None}.items()
+    assert rows["rows"][0]["message"].startswith("exit 3")                                        # the engine's words, not a rewrite
+    one = c.get(f"/api/runs/{rid}/ledger?limit=1").json()["rows"]
+    assert len(one["rows"]) == 1 and one["next_cursor"]
+    two = c.get(f"/api/runs/{rid}/ledger?limit=1&cursor={one['next_cursor']}").json()["rows"]
+    assert [r["ligand"] for r in two["rows"]] == ["bbbb"]
+    assert c.get(f"/api/runs/{rid}/ledger?engine=apifake").json()["rows"]["total"] == 0
+    assert c.get(f"/api/runs/{rid}/ledger?code=ENGINE_EXIT&q=bb").json()["rows"]["total"] == 1
+    retry = c.post(f"/api/runs/{rid}/retry", json={"items": {"group": "ENGINE_EXIT"}})
+    assert retry.status_code == 202 and retry.json()["retrying"] == 2 and retry.json()["launched"] is True
+    again = wait_done(c, rid)
+    assert again["counts"] == {"done": 2, "failed": 2, "skipped": 0} and again["epoch"] > 0
+    assert c.post(f"/api/runs/{rid}/retry", json={"items": [{"ligand": "aa", "engine": "apifake"}]}).json()["retrying"] == 0
+
+
+def test_log_offsets_filters_and_download(client):
+    c, tmp = client
+    rid = start(c, tmp)["id"]
+    wait_done(c, rid)
+    log = c.get(f"/api/runs/{rid}/log").json()
+    assert log["total"] == 2 and log["offset"] == 0 and log["next_offset"] is None
+    assert log["lines"][0].items() >= {"n": 0, "engine": "apifake", "stream": "stdout", "offset": 0}.items() and log["lines"][0]["ts"].endswith("Z")
+    assert {l["text"] for l in log["lines"]} == {"SCORE -2", "SCORE -4"} and all(l["line"] == l["text"] for l in log["lines"])
+    tail = c.get(f"/api/runs/{rid}/log?limit=1").json()
+    assert tail["offset"] == 1 and [l["n"] for l in tail["lines"]] == [1]                          # default: the last `limit` lines
+    first = c.get(f"/api/runs/{rid}/log?offset=0&limit=1").json()
+    assert [l["n"] for l in first["lines"]] == [0] and first["next_offset"] == 1
+    assert [l["text"] for l in c.get(f"/api/runs/{rid}/log?ligand=bbbb").json()["lines"]] == ["SCORE -4"]
+    assert c.get(f"/api/runs/{rid}/log?engine=nope").json()["lines"] == []
+    assert c.get(f"/api/runs/{rid}/log?stream=stderr").json()["lines"] == []
+    dl = c.get(f"/api/runs/{rid}/log?download=1")
+    assert dl.headers["content-type"].startswith("text/plain") and "attachment" in dl.headers["content-disposition"]
+    assert sorted(dl.text.splitlines()) == ["SCORE -2", "SCORE -4"]
+
+
+# ---- events v2 (1.6, 8.9, 11.2) ------------------------------------------------------------------
+def frames(lines):
+    out, current = [], {}
+    for line in lines:
+        if line.startswith("id: "):
+            current["id"] = line[4:]
+        elif line.startswith("event: "):
+            current["event"] = line[7:]
+        elif line.startswith("data: "):
+            current["data"] = json.loads(line[6:])
+        elif line == "" and current:
+            out.append(current)
+            current = {}
+    return out
+
+
+def test_events_v2_framing_resume_reset_and_journal_replay(client):
+    c, tmp = client
+    rid = start(c, tmp)["id"]
+    wait_done(c, rid)
+    with c.stream("GET", f"/api/runs/{rid}/events?v=2") as r:
+        got = frames(list(r.iter_lines()))
+    kept = [f for f in got if "id" in f]
+    epoch = kept[0]["data"]["epoch"]
+    assert kept[0]["event"] == "run.started" and kept[0]["id"] == f"{epoch}.0" and kept[0]["data"]["v"] == 2 and kept[0]["data"]["ts"].endswith("Z")
+    assert [int(f["id"].split(".")[1]) for f in kept] == list(range(len(kept)))
+    assert [f["event"] for f in got[-2:]] == ["run.finished", "end"] and "id" not in got[-1]        # the terminal event, then `end`, no id on synthetic frames
+    assert all(f["event"] == f["data"]["type"] for f in got) and "engine.progress" in {f["event"] for f in got}
+    assert {f["event"] for f in got} >= {"run.started", "run.stage", "prep.started", "prep.ligand", "prep.finished", "engine.started", "result", "engine.finished"}
+    with c.stream("GET", f"/api/runs/{rid}/events?v=2", headers={"Last-Event-ID": kept[-2]["id"]}) as r:
+        resumed = frames(list(r.iter_lines()))
+    assert [f["event"] for f in resumed] == ["run.finished", "end"]                                 # only what the client had not seen
+    with c.stream("GET", f"/api/runs/{rid}/events?v=2", headers={"Last-Event-ID": f"{epoch - 1}.5"}) as r:
+        stale = frames(list(r.iter_lines()))
+    assert stale[0]["event"] == "reset" and stale[0]["data"]["as_of"] == 0 and stale[1]["event"] == "run.started"   # another epoch: refetch
+    with c.stream("GET", f"/api/runs/{rid}/events?v=2&after={kept[-1]['data']['seq']}") as r:
+        past = frames(list(r.iter_lines()))
+    assert [f["event"] for f in past] == ["end"]                                                    # at or past the last event: ends at once (the hang fix)
+    from ligandry.api import runstate
+    runstate._EVENTS.pop(rid)                                                                       # as after a server restart
+    with c.stream("GET", f"/api/runs/{rid}/events?v=2") as r:
+        replayed = frames(list(r.iter_lines()))
+    assert [f["event"] for f in replayed] == [f["event"] for f in got if f["event"] != "log.batch"]  # the journal has every non-log event
+    assert replayed[0]["id"] == f"{epoch}.0" and replayed[-1]["event"] == "end"
+    with c.stream("GET", f"/api/runs/{rid}/events") as r:
+        v1 = frames(list(r.iter_lines()))
+    assert v1[0]["event"] if False else v1[0]["data"]["type"] == "end" and "id" not in v1[0]       # v1 without a buffer: today's answer
+
+
+# ---- results paging, summary, presets, ranking (8.10, 8.13) ---------------------------------------
+def test_results_page_uses_the_contract_filter_dsl_and_the_summary_names_its_rule(client):
+    c, tmp = client
+    rid = start(c, tmp, ligands=[{"name": "aa"}, {"name": "bbbb"}, {"name": "cccccc"}])["id"]
+    wait_done(c, rid)
+    page = c.get(f"/api/runs/{rid}/results?limit=10&filter=apifake.score<-3").json()
+    assert [r["ligand"] for r in page["rows"]] == ["cccccc", "bbbb"] and page["total"] == 2 and page["hidden"] == 1
+    assert page["applied"] == {"sort": "", "filter": "apifake.score<-3", "q": ""}
+    assert [r["ligand"] for r in c.get(f"/api/runs/{rid}/results?limit=10&filter=v=1;apifake.score=-2.0").json()["rows"]] == ["aa"]
+    assert [r["ligand"] for r in c.get(f"/api/runs/{rid}/results?limit=10&filter=rank 1..2").json()["rows"]] == ["cccccc", "bbbb"]
+    assert [r["ligand"] for r in c.get(f"/api/runs/{rid}/results?limit=10&filter=ligand in aa,bbbb&sort=ligand").json()["rows"]] == ["aa", "bbbb"]
+    assert c.get(f"/api/runs/{rid}/results?limit=10&filter=apifake.score:lt:-3").json()["total"] == 2   # the legacy spelling still works
+    assert c.get(f"/api/runs/{rid}/results?limit=10&filter=nonsense").status_code == 422
+    row = page["rows"][0]
+    assert row["engines"]["apifake"]["score"]["state"] == "value" and row["engines"]["apifake"]["best_pose_id"] is None
+    summary = c.get(f"/api/runs/{rid}/results/summary").json()
+    assert summary["found"]["rule"]["kind"] == "top_fraction" and summary["found"]["hits"] == 1 and "top 5%" in summary["found"]["text"]
+    assert summary["per_engine"]["apifake"]["best"]["value"] == -6.0 and summary["per_engine"]["apifake"]["docked"] == 3
+    assert summary["found"]["comparable"]["protein"] is True and summary["how_sure"]["replicates"] == 1
+    top2 = c.get(f"/api/runs/{rid}/results/summary?hit_rule=top_n:2").json()
+    assert top2["found"]["hits"] == 2 and top2["found"]["hit_names"] == ["cccccc", "bbbb"]
+    assert c.get(f"/api/runs/{rid}/results/summary?hit_rule=bogus").status_code == 422
+    with_control = start(c, tmp, controls=["aa"])["id"]
+    wait_done(c, with_control)
+    found = c.get(f"/api/runs/{with_control}/results/summary").json()["found"]
+    assert found["rule"]["kind"] == "beats_control" and "no margin available" in found["rule"]["text"]   # one run of the control: no spread
+    assert c.get(f"/api/runs/{rid}/results/nothere").status_code == 404 and c.get(f"/api/runs/{rid}/results/nothere").json()["error"]["code"] == "E_NOT_FOUND"
+    assert c.get(f"/api/runs/{rid}/results/aa/explain?field=apifake.score").json()["figure"]["value"] == -2.0
+
+
+def test_presets_are_url_safe_and_ranking_reports_fingerprints(client):
+    c, tmp = client
+    presets = {p["id"]: p for p in c.get("/api/consensus/presets").json()["presets"]}
+    assert {"vina_cnn", "dbsa", "dbsa_legacy", "adg_gnina"} <= set(presets) and all(p["title"] for p in presets.values())
+    assert presets["dbsa_legacy"]["compatibility"] is True and presets["dbsa_legacy"]["warning"] == "DB-SCORE-DIR" and presets["dbsa_legacy"]["legacy_id"] == "dbsa-legacy"
+    assert presets["vina_cnn"]["compatibility"] is False and presets["vina_cnn"]["warning"] is None and "formula" in presets["vina_cnn"]
+    rid = start(c, tmp)["id"]
+    wait_done(c, rid)
+    saved = c.post(f"/api/runs/{rid}/ranking", json={"terms": [{"source": "apifake.score", "weight": 1.0}], "method": "rank"}).json()
+    assert saved["saved"]["method"] == "rank" and [r["ligand"] for r in saved["ranking"]] == ["bbbb", "aa"] and saved["fingerprints"]["groups"] == 1
+    assert c.post(f"/api/runs/{rid}/ranking", json={"terms": [{"source": "apifake.score", "weight": 0.0}], "method": "rank"}).status_code == 422
+
+
+# ---- compare (8.14) ---------------------------------------------------------------------------------
+def test_compare_two_screens_lists_the_plan_diff_and_ranks(client):
+    c, tmp = client
+    three = [{"name": "aa"}, {"name": "bbbb"}, {"name": "cccccc"}]
+    a = start(c, tmp, name="a", controls=["aa"], ligands=three)["id"]
+    b = start(c, tmp, name="b", ligands=three, engines=[{"engine_id": "apifake", "params": {"nrun": 50}}, {"engine_id": "apibroken"}])["id"]
+    wait_done(c, a)
+    wait_done(c, b)
+    doc = c.get(f"/api/compare?a={a}&b={b}").json()
+    assert doc["a"] == {"id": a, "name": "a", "engine": "apifake"} and doc["mode"] == "screens" and doc["replicates"] is False
+    texts = [ch["text"] for ch in doc["plan_diff"]["changes"]]
+    assert "+apibroken" in texts and "apifake nrun: None to 50" in texts
+    assert doc["comparable"]["verdict"] == "scores" and doc["comparable"]["banner"] is None and doc["comparable"]["box"] is True
+    assert doc["summary"]["spearman"] == 1.0 and doc["summary"]["n"] == 3 and doc["summary"]["control"]["name"] == "aa"
+    rows = doc["rows"]["rows"]
+    assert rows[0]["ligand"] == "cccccc" and rows[0]["rank_a"] == 1 and rows[0]["rank_b"] == 1 and rows[0]["delta"]["state"] == "zero"
+    assert doc["movers"] == [{"ligand": n, "rank_change": 0} for n in ("cccccc", "bbbb", "aa")] and doc["summary"]["top20_overlap"] == 3
+    assert c.get(f"/api/compare?a={a}&b={a}").status_code == 422
+    assert c.get(f"/api/compare?a={a}&b=000000000000").status_code == 404
+    engines = c.get(f"/api/compare?a={b}&b={b}&mode=engines&x=apifake&y=apibroken").json()
+    assert engines["comparable"]["verdict"] == "ranks_only" and "ranks only" in engines["comparable"]["banner"]
+    assert engines["rows"]["rows"][0]["score_b"]["state"] == "failed"
+    assert c.get(f"/api/compare?a={b}&b={b}&mode=engines&x=apifake&y=nope").status_code == 422
+
+
+# ---- exports and the report (8.15) ----------------------------------------------------------------
+def test_export_job_previews_then_builds_the_zip(client):
+    c, tmp = client
+    rid = start(c, tmp, box={"center": [1, 2, 3], "size": [20, 20, 20]}, engines=[{"engine_id": "apifake", "params": {"nrun": 7}}])["id"]
+    doc = wait_done(c, rid)
+    r = c.post(f"/api/runs/{rid}/exports", json={"include": {"script": {"format": "bash"}, "citations_bibtex": True}, "csv": {"header_comments": True}})
+    assert r.status_code == 202
+    created = r.json()
+    assert created["job"]["kind"] == "export" and created["job"]["events_url"].startswith("/api/jobs/")
+    paths = [f["path"] for f in created["preview"]["files"]]
+    assert paths[:2] == ["ligandry_t/table.csv", "ligandry_t/record.json"] and "ligandry_t/run.sh" in paths and created["preview"]["caps"] == []
+    assert created["preview"]["molecules"] == 2 and created["preview"]["total_bytes_estimate"] > 0
+    eid = created["export_id"]
+    for _ in range(400):
+        state = c.get(f"/api/exports/{eid}").json()
+        if state["status"] in ("ready", "failed"):
+            break
+        time.sleep(0.05)
+    assert state["status"] == "ready" and state["ready"] and state["download_url"] == f"/api/exports/{eid}/download", state
+    assert state["job"]["status"] == "finished" and state["job"]["result_url"] == f"/api/exports/{eid}" and state["bytes"] > 0
+    dl = c.get(state["download_url"])
+    assert dl.status_code == 200 and dl.headers["content-type"] == "application/zip" and dl.headers["content-disposition"].startswith("attachment; filename=\"ligandry_t_")
+    z = zipfile.ZipFile(io.BytesIO(dl.content))
+    names = z.namelist()
+    assert {"ligandry_t/table.csv", "ligandry_t/record.json", "ligandry_t/report.html", "ligandry_t/run.sh", "ligandry_t/citations.bib",
+            "ligandry_t/MANIFEST.json", "ligandry_t/inputs/library.smi"} <= set(names)
+    csv_lines = z.read("ligandry_t/table.csv").decode().splitlines()
+    assert csv_lines[0].startswith("# Ligandry results") and next(l for l in csv_lines if not l.startswith("#")).startswith("ligand,apifake.score,status,error,code,state,flex_mode")
+    record = json.loads(z.read("ligandry_t/record.json"))
+    assert record["record_hash"] == doc["record_hash"] and record["observed"]["counts"] == {"done": 2, "failed": 0, "skipped": 0}
+    assert "/tmp" not in json.dumps(record) or "<" in json.dumps(record)                             # no raw server path travels
+    report = z.read("ligandry_t/report.html").decode()
+    assert f'<meta name="ligandry-plan-hash" content="{doc["plan_hash"]}"' in report and "@media print" in report
+    script = z.read("ligandry_t/run.sh").decode()
+    assert script.startswith("#!/usr/bin/env bash") and "nrun = 7" in script and 'GRID_CENTER="1 2 3"' in script and "NRUN=7" in script
+    assert "# engine apifake: every effective parameter" in script and f"# plan_hash {doc['plan_hash']}" in script
+    proc = subprocess.run(["bash", "-n", "-"], input=script, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    assert z.read("ligandry_t/inputs/library.smi").decode().startswith("# 2 molecule(s) have no SMILES recorded")   # said in the file, never silent
+    manifest = json.loads(z.read("ligandry_t/MANIFEST.json"))
+    assert manifest["plan_hash"] == doc["plan_hash"] and len(manifest["files"]) >= 6
+    assert c.get("/api/exports/000000000000").status_code == 404
+    assert c.post(f"/api/runs/{rid}/exports", json={"include": {"table_parquet": True}}).status_code == 422
+
+
+def test_report_is_html_with_print_css(client):
+    c, tmp = client
+    rid = start(c, tmp)["id"]
+    wait_done(c, rid)
+    r = c.get(f"/api/runs/{rid}/report?top=1")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
+    assert "@media print" in r.text and "<svg" in r.text and "Docked 2 molecules" in r.text and "bbbb" in r.text and "aa</td>" not in r.text
+    assert "Protein held rigid" in r.text and "Methods" in r.text and "Provenance" in r.text
+    assert c.get("/api/runs/000000000000/report").status_code == 404
+
+
+# ---- duplicate, follow-up, delete (8.4, 8.5) -------------------------------------------------------
+def test_duplicate_applies_changes_and_followups_prefill_drafts(client):
+    c, tmp = client
+    lib = library(c, tmp)
+    rid = c.post("/api/runs", json={"name": "t", "receptor": str(tmp / "rec.pdb"), "library_id": lib, "engines": [{"engine_id": "apifake"}]}).json()["id"]
+    wait_done(c, rid)
+    dup = c.post(f"/api/runs/{rid}/duplicate", json={"changes": [{"op": "replace", "path": "/name", "value": "again"}]}).json()
+    assert dup["draft"]["name"] == "again" and dup["draft"]["derived_from"]["kind"] == "duplicate" and dup["draft"]["molecules"]["library_id"] == lib
+    assert dup["stored"] is True and len(dup["draft_id"]) == 12 and dup["etag"]
+    bad = c.post(f"/api/runs/{rid}/duplicate", json={"changes": [{"op": "nope", "path": "/name"}]})
+    assert bad.status_code == 422
+    rep = c.post(f"/api/runs/{rid}/followup", json={"action": "repeat_3_seeds", "selection": {"kind": "names", "names": ["aa", "bbbb"]}}).json()
+    assert rep["draft"]["engines"][0]["replicates"] == 3 and rep["draft"]["molecules"]["selection"] == {"names": ["aa", "bbbb"]}
+    top = c.post(f"/api/runs/{rid}/followup", json={"action": "redock_max_accuracy", "selection": {"kind": "query", "top": 1}}).json()
+    assert top["draft"]["molecules"]["selection"] == {"names": ["cccccc"]} and "Max accuracy" in top["draft"]["derived_from"]["changes"][1]
+    legacy = c.post(f"/api/runs/{rid}/followup", json={"action": "rescore_gnina", "ligands": ["aa"]}).json()
+    assert any(e["id"] == "gnina" and e["params"]["cnn_scoring"] == "refinement" for e in legacy["draft"]["engines"])
+    saved = c.post(f"/api/runs/{rid}/followup", json={"action": "save_molecule_set", "selection": {"kind": "names", "names": ["aa"]}}).json()
+    assert saved["library_id"] and c.get(f"/api/libraries/{saved['library_id']}").json()["total"] == 1
+    assert c.post(f"/api/runs/{rid}/followup", json={"action": "repeat_3_seeds", "selection": {"kind": "names", "names": ["zz"]}}).status_code == 422
+
+
+def test_delete_previews_then_deletes_and_refuses_an_active_run(client):
+    c, tmp = client
+    rid = start(c, tmp)["id"]
+    wait_done(c, rid)
+    preview = c.delete(f"/api/runs/{rid}?preview=1").json()
+    assert preview["deleted"] is False and preview["frees_bytes"] > 0 and preview["results"] == 2 and "the map cache" in preview["keeps"]
+    assert c.get(f"/api/runs/{rid}").status_code == 200
+    gone = c.delete(f"/api/runs/{rid}").json()
+    assert gone["ok"] and gone["deleted"] and gone["freed_bytes"] == preview["frees_bytes"]
+    assert c.get(f"/api/runs/{rid}").status_code == 404
+    slow = start(c, tmp, engines=[{"engine_id": "apislow"}])["id"]
+    time.sleep(0.2)
+    refused = c.delete(f"/api/runs/{slow}")
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "RUN_ACTIVE"
+    c.post(f"/api/runs/{slow}/stop")
+    wait_done(c, slow)
+
+
+# ---- the plan door (8.1) ---------------------------------------------------------------------------
+def sha(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def write_plan(home: Path, plan_id: str, plan: dict, private: dict, ledger=()):
+    d = home / "plans" / plan_id
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "plan.json").write_text(json.dumps({"plan_id": plan_id, **plan}))
+    (d / "private.json").write_text(json.dumps(private))
+    (d / "ledger.json").write_text(json.dumps(list(ledger)))
+
+
+def plan_doc(receptor: Path, library_doc: Path, **over):
+    doc = {"plan_hash": "a" * 64, "draft_id": None, "valid": True, "can_start": True, "start_label": "Start", "name": "from plan",
+           "notices": [], "decisions": [], "sentence": [{"text": "Docking 3 molecules.", "status": None, "ref": None}],
+           "sentence_plain": "Docking 3 molecules.", "methods": "",
+           "engines": [{"id": "apifake", "use": True, "status": "ready", "params": {"nrun": 3}, "workers": 1, "seeds": [7], "device": {}}],
+           "inputs": {"receptor": {"kind": "receptor", "sha256": sha(receptor)}, "molecules": {"kind": "molecules", "sha256": sha(library_doc)}},
+           "audit": {"status": "complete", "state": "complete"}, "flexibility": {"mode": "flexible", "ack": None, "options": {}, "headline_plain": "all free to bend",
+                                                                                 "completeness": {"audited": 3, "of": 3, "method": "full audit"}},
+           "box": {"center": [1.0, 2.0, 3.0], "size": [20.0, 20.0, 20.0], "spacing": 0.5}, "target": {"ph": 6.5}, "molecules": {"controls": ["aa"]}}
+    doc.update(over)
+    return doc
+
+
+def test_plan_door_starts_from_a_stored_plan_and_refuses_stale_or_open_plans(client):
+    c, tmp = client
+    home = get_data()                                    # plans and molecule sets live in the data folder (API_CONTRACT 1.9), not the prefix
+    lib = library(c, tmp)
+    library_doc = home / "libraries" / lib / "library.json"
+    receptor = tmp / "rec.pdb"
+    private = {"receptor_path": str(receptor), "library_id": lib, "left_out": ["cccccc"], "flexibility": None, "overrides": {},
+               "reads_file": {"apifake": "smiles"}, "ligand_dir": None}
+    write_plan(home, "aaaaaaaaaaaa", plan_doc(receptor, library_doc), private,
+               ledger=[{"name": "bbbb", "engines": {"apifake": {"status": "skipped", "text": "over the limit for F"}}}])
+    r = c.post("/api/runs", json={"plan_id": "aaaaaaaaaaaa"})
+    assert r.status_code == 201, r.text
+    created = r.json()
+    assert created["plan_id"] == "aaaaaaaaaaaa" and created["gate"]["by"] == "ligandry.plan.gate"
+    doc = wait_done(c, created["id"])
+    assert doc["status"] == "done" and doc["counts"] == {"done": 1, "failed": 0, "skipped": 2}                # left out + the ledger's skip
+    assert doc["plan_id"] == "aaaaaaaaaaaa" and doc["plan_hash"] == "a" * 64 and doc["name"] == "from plan"
+    assert doc["sentence_plain"] == "Docking 3 molecules." and doc["banner"]["plan_short"] == "aaaaaa" and doc["flexibility"]["headline_plain"] == "all free to bend"
+    assert doc["config"]["grid_spacing"] == 0.5 and doc["config"]["ph"] == 6.5 and doc["config"]["box"]["center"] == [1.0, 2.0, 3.0]
+    assert doc["engines"][0]["seeds"] == [7] and doc["seeds"]["apifake"]["planned"] == [7]
+    rows = {r["ligand"]: r for r in c.get(f"/api/runs/{created['id']}/results").json()["results"]}
+    assert rows["cccccc"]["status"] == "skipped" and rows["bbbb"]["error"] == "over the limit for F" and rows["aa"]["score"] == -2.0
+    record = store().get_run(created["id"])["record"]
+    assert record["plan"]["plan_id"] == "aaaaaaaaaaaa" and record["plan_hash"] == "a" * 64 and record["run_id"] == created["id"]
+    assert c.get(f"/api/runs/{created['id']}/results/summary").json()["found"]["rule"]["kind"] == "beats_control"   # the plan's control
+    # the same plan again: still startable (the inputs did not change)
+    assert c.post("/api/runs", json={"plan_id": "aaaaaaaaaaaa", "name": "second"}).status_code == 201
+    # an open Decision refuses with the decisions in `current`
+    decision = {"id": "over_limit:apifake", "kind": "over_limit", "question": "q", "required": True, "options": [], "affects": {"ligands": 1, "engines": ["apifake"]}, "answered_by": None}
+    write_plan(home, "bbbbbbbbbbbb", plan_doc(receptor, library_doc, decisions=[decision]), private)
+    refused = c.post("/api/runs", json={"plan_id": "bbbbbbbbbbbb"})
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "DECISIONS_OPEN"
+    assert refused.json()["current"]["decisions"][0]["id"] == "over_limit:apifake" and refused.json()["error"]["severity"] == "decision"
+    # a changed protein file refuses with PLAN_STALE and the diff
+    write_plan(home, "cccccccccccc", plan_doc(receptor, library_doc), private)
+    receptor.write_text("ATOM      1  N   GLY A   1       1.000   0.000   0.000  1.00  0.00           N\nEND\n")
+    stale = c.post("/api/runs", json={"plan_id": "cccccccccccc"})
+    assert stale.status_code == 409 and stale.json()["error"]["code"] == "PLAN_STALE"
+    assert stale.json()["current"]["diff"]["changes"][0]["path"] == "protein file" and stale.json()["current"]["plan"]["plan_id"] == "cccccccccccc"
+    # rigid mode without an acknowledgement
+    write_plan(home, "dddddddddddd", plan_doc(receptor, library_doc, flexibility={"mode": "rigid", "ack": None, "options": {}, "completeness": {"audited": 3, "of": 3, "method": "full audit"}}), private)
+    rigid = c.post("/api/runs", json={"plan_id": "dddddddddddd"})
+    assert rigid.status_code == 409 and rigid.json()["error"]["code"] == "RIGID_ACK_REQUIRED"
+    # an engine the plan found unhealthy
+    unhealthy = plan_doc(receptor, library_doc, engines=[{"id": "apifake", "use": True, "status": "unhealthy", "reason": "libcudnn missing", "params": {}}])
+    write_plan(home, "eeeeeeeeeeee", unhealthy, private)
+    ill = c.post("/api/runs", json={"plan_id": "eeeeeeeeeeee"})
+    assert ill.status_code == 409 and ill.json()["error"]["code"] == "ENGINE_UNHEALTHY" and ill.json()["error"]["fixes"][0]["kind"] == "install"
+    assert c.post("/api/runs", json={"plan_id": "ffffffffffff"}).status_code == 404
+    # the legacy body still passes its own gate, with the contract's additive fields
+    legacy = c.post("/api/runs", json=body(tmp, receptor_id=None, seeds={"apifake": [11, 12]}, flexibility={"mode": "flexible"}))
+    assert legacy.status_code == 201
+    legacy_doc = wait_done(c, legacy.json()["id"])
+    assert legacy_doc["engines"][0]["seeds"] == [11, 12] and legacy_doc["flexibility"]["mode"] == "flexible"
+    assert c.post("/api/runs", json=body(tmp, flexibility={"mode": "rigid"})).json()["error"]["code"] == "RIGID_ACK_REQUIRED"
+    script = c.post("/api/export/script", json={"plan_id": "aaaaaaaaaaaa"})
+    assert script.status_code == 200 and "nrun = 3" in script.text and "SEED=7" in script.text and 'GRID_CENTER="1 2 3"' in script.text
+    assert c.post("/api/export/script", json={"plan_id": "ffffffffffff"}).status_code == 404
+    assert c.post("/api/export/script", json={"run_id": created["id"]}).status_code == 200

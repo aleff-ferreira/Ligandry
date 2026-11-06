@@ -17,14 +17,22 @@ import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import base64
+import hashlib
+
 from .dlg import DlgResult, extract_pose, parse_dlg
 from .prep.tools import PrepError, find_tool
-from .results import parse_atoms
+from .results import EXTRA_META, SCORE_META, contacts as distance_contacts, figure, missing, not_applicable, parse_atoms
 
 WORKER = Path(__file__).parent / "pose_worker.py"
 _SDF_TAG = re.compile(r">\s*<([^>]+)>[^\n]*\n([^\n]*)")
 _MODEL = re.compile(r"^MODEL\s+(\d+)", re.M)
+_POSE_ID = re.compile(r"^([0-9a-f]{16})-(\d+)$")
 POSE_FORMATS = ("sdf", "pdbqt", "pdb")
+MEDIA = {"sdf": "chemical/x-mdl-sdfile", "pdbqt": "chemical/x-pdbqt", "pdb": "chemical/x-pdb", "cif": "chemical/x-mmcif"}
+NATIVE_FORMAT = {"autodock-gpu": "pdbqt", "gnina": "sdf", "vina-gpu": "pdbqt", "boltz2": "pdb", "dynamicbind": "none"}
+FRAME = {"boltz2": "prediction"}
+DEFAULT_CONTACT_CUTOFF_A = 4.5                   # UX_SPEC 6.5: pocket residues within 4.5 A by default, adjustable
 
 
 class PoseError(Exception):
@@ -349,3 +357,237 @@ def receptor_pdb(run: Dict[str, Any], run_directory: Path) -> Tuple[str, Dict[st
             text = pdbqt_to_pdb(text, Path(receptor).stem)
         return text, {"source": "input file", "frame": "docking", "name": Path(receptor).stem}
     raise PoseError("E_RECEPTOR_UNAVAILABLE", "The receptor of this screen is not on disk any more.")
+
+
+# ---- pose ids ---------------------------------------------------------------------------------------
+def pose_id(key: str, n: int) -> str:
+    """`<result key>-<n>`: the result row's opaque key (which already hashes the run id) plus the pose number, so an id
+    from another run or another molecule decodes to nothing here (AC-MOLECULE-01)."""
+    return f"{key}-{int(n)}"
+
+
+def parse_pose_id(text: str) -> Optional[Tuple[Optional[str], Optional[Tuple[str, str]], int]]:
+    """(result key, (engine, safe name) or None, pose number) of a pose id in either spelling: `<key>-<n>` (ours) or the
+    contract's `urlsafe_b64(json([engine, safe_name, index]))`. None when it is neither."""
+    m = _POSE_ID.match(text or "")
+    if m:
+        return m.group(1), None, int(m.group(2))
+    try:
+        padded = text + "=" * (-len(text) % 4)
+        engine, name, index = json.loads(base64.urlsafe_b64decode(padded.encode()).decode())
+        return None, (str(engine), str(name)), int(index)
+    except Exception:                                             # noqa: BLE001  not a pose id at all
+        return None
+
+
+# ---- the listing of API_CONTRACT 9.1 ------------------------------------------------------------------
+def _centroid(atoms: Sequence[Dict[str, Any]]) -> Optional[List[float]]:
+    heavy = [a for a in atoms if a.get("element") != "H"]
+    if not heavy:
+        return None
+    return [round(sum(a[k] for a in heavy) / len(heavy), 3) for k in ("x", "y", "z")]
+
+
+def in_box(centroid: Optional[Sequence[float]], box: Optional[Dict[str, Any]]) -> Optional[bool]:
+    if centroid is None or not box or not box.get("center") or not box.get("size"):
+        return None
+    return all(abs(c - bc) <= bs / 2 for c, bc, bs in zip(centroid, box["center"], box["size"]))
+
+
+def _rmsd_figure(value: Optional[float], basis: str) -> Dict[str, Any]:
+    if value is None:
+        return missing("atom lists differ: no RMSD", basis=basis)
+    return figure(value, basis, unit="Å", direction="lower_better")
+
+
+def _pose_atoms(result: Dict[str, Any], n: int) -> List[Dict[str, Any]]:
+    try:
+        text, _ = pose_text(result, n, "pdb")
+    except PoseError:
+        return []
+    return parse_atoms(text)
+
+
+def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[Dict[str, Any]] = None,
+                  engine: Optional[str] = None) -> Dict[str, Any]:
+    """`PoseListDoc` (API_CONTRACT 9.1) for one molecule from its stored result rows (one per engine)."""
+    engines: Dict[str, Any] = {}
+    ligand = results[0]["ligand"] if results else ""
+    for result in results:
+        eid = result["engine"]
+        if engine and eid != engine:
+            continue
+        listing = list_poses(result)
+        key = result.get("key") or ""
+        native = NATIVE_FORMAT.get(eid, "none")
+        frame = FRAME.get(eid, "receptor")
+        doc: Dict[str, Any] = {"available": bool(listing.get("available")), "reason": listing.get("reason"),
+                               "code": listing.get("code"), "native_format": native, "frame": frame,
+                               "best_pose_id": None, "engine_top_pose_id": None, "poses": [], "note": listing.get("rmsd_note"),
+                               "pose_choice": listing.get("pose_choice")}
+        if not listing.get("available"):
+            engines[eid] = doc
+            continue
+        best = listing.get("best")
+        engine_top = {"autodock-gpu": best, "gnina": 1, "vina-gpu": 1, "boltz2": 1}.get(eid, best)
+        dlg = _dlg_path(result) if eid == "autodock-gpu" else None
+        source = dlg.name if dlg is not None else Path(result.get("pose_path") or "").name
+        poses = []
+        for p in listing["poses"]:
+            n = int(p["n"])
+            atoms = _pose_atoms(result, n)
+            centroid = _centroid(atoms)
+            basis = f"{'dlg' if eid == 'autodock-gpu' else 'engine'}:{source}#pose {n}"
+            scores: Dict[str, Any] = {}
+            if eid == "autodock-gpu":
+                scores["energy"] = figure(p.get("energy_kcal_mol"), basis, unit="kcal/mol", direction="lower_better")
+                for term, value in (p.get("breakdown") or {}).items():
+                    scores[f"term_{term}"] = figure(value, basis, unit="kcal/mol")
+                cluster = ({"rank": p.get("cluster"), "size": p.get("cluster_size"), "lowest_energy": None, "mean_energy": None}
+                           if p.get("cluster") is not None else None)
+                if cluster is not None:
+                    for c in listing.get("clusters") or []:
+                        if c["rank"] == cluster["rank"]:
+                            cluster.update(lowest_energy=c["lowest_energy_kcal_mol"], mean_energy=c["mean_energy_kcal_mol"], size=c["size"])
+                ref = p.get("reference_rmsd_angstrom")
+            elif eid == "gnina":
+                scores["minimizedAffinity"] = figure(p.get("minimized_affinity_kcal_mol"), basis, unit="kcal/mol", direction="lower_better")
+                for key_, tag in (("cnn_score", "CNNscore"), ("cnn_affinity", "CNNaffinity"), ("cnn_vs", "CNN_VS"), ("cnn_variance", "CNNaffinity_variance")):
+                    meta = EXTRA_META.get(key_, {})
+                    scores[tag] = figure(p.get(key_), basis, unit=meta.get("unit"), direction=meta.get("direction")) if p.get(key_) is not None \
+                        else missing(f"GNINA wrote no {tag} for this pose", basis=basis)
+                cluster, ref = None, None
+            elif eid == "vina-gpu":
+                scores["vina"] = figure(p.get("vina_kcal_mol"), basis, unit="kcal/mol", direction="lower_better")
+                cluster, ref = None, None
+            else:
+                scores["score"] = figure(result.get("score"), basis, unit=SCORE_META.get(eid, {}).get("unit"),
+                                         direction=SCORE_META.get(eid, {}).get("direction"))
+                cluster, ref = None, None
+            rmsd_best = p.get("rmsd_to_best_angstrom")
+            poses.append({"pose_id": pose_id(key, n), "index": n, "run": n if eid == "autodock-gpu" else None, "cluster": cluster,
+                          "scores": scores, "rmsd_to_best_A": _rmsd_figure(rmsd_best, basis),
+                          "rmsd_to_reference_A": figure(ref, basis, unit="Å", direction="lower_better") if ref is not None else None,
+                          "rmsd_to_control_A": None, "is_best": n == best, "is_engine_top": n == engine_top,
+                          "in_box": in_box(centroid, box) if frame == "receptor" else None, "centroid": centroid,
+                          "atoms": len(atoms) or None, "url": f"/api/runs/{run_id}/poses/{pose_id(key, n)}"})
+        doc.update({"poses": poses, "best_pose_id": pose_id(key, best) if best is not None else None,
+                    "engine_top_pose_id": pose_id(key, engine_top) if engine_top is not None else None,
+                    "clusters": listing.get("clusters"), "n_runs": listing.get("n_runs")})
+        engines[eid] = doc
+    return {"ligand": ligand, "engines": engines}
+
+
+# ---- serving one pose (API_CONTRACT 9.2) ------------------------------------------------------------------
+def _strip_hydrogens(text: str, fmt: str) -> str:
+    if fmt not in ("pdb", "pdbqt"):
+        return text
+    out = []
+    for line in text.splitlines():
+        if line.startswith(("ATOM", "HETATM")):
+            element = (line[76:78].strip() if len(line) >= 78 else "") or line[12:16].strip()[:1]
+            atype = line[77:].strip() if fmt == "pdbqt" and len(line) > 77 else ""
+            if element == "H" or atype in ("H", "HD"):
+                continue
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
+def _with_sdf_properties(record: str, properties: Dict[str, Any]) -> str:
+    """Append SDF properties the record does not already carry (the worker wrote the engine's own: seed, run, terms)."""
+    body = record.rstrip("\n")
+    if body.endswith("$$$$"):
+        body = body[: -4].rstrip("\n")
+    present = {m.group(1) for m in _SDF_TAG.finditer(body)}
+    extra = "".join(f"\n>  <{k}>\n{v}\n" for k, v in properties.items() if v is not None and k not in present)
+    return body + extra + "\n$$$$\n"
+
+
+def pose_file(result: Dict[str, Any], n: int, fmt: str, prefix: Optional[Path], hydrogens: bool = True,
+              properties: Optional[Dict[str, Any]] = None) -> Tuple[str, str]:
+    """(text, media type) of pose `n`; SDF records carry `properties` (scores, flexibility, seed, plan hash)."""
+    if fmt == "cif":
+        raise PoseError("E_POSE_FORMAT", "mmCIF output is not available in this version.", status=422)
+    text, media = pose_text(result, n, fmt, prefix)
+    if fmt == "sdf" and properties:
+        text = _with_sdf_properties(text, properties)
+    if not hydrogens:
+        text = _strip_hydrogens(text, fmt)
+    return text, media
+
+
+def pose_meta(run_id: str, result: Dict[str, Any], n: int, fmt: str, prefix: Optional[Path], box: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    text, _ = pose_text(result, n, fmt if fmt in ("sdf", "pdbqt", "pdb") else "pdb", prefix)
+    atoms = _pose_atoms(result, n)
+    listing = list_poses(result)
+    pose = next((p for p in listing.get("poses", []) if int(p["n"]) == n), {})
+    eid = result["engine"]
+    scores = {k: v for k, v in pose.items() if isinstance(v, (int, float)) and k not in ("n", "run", "cluster", "cluster_size")}
+    source = Path(result.get("pose_path") or "").name
+    return {"pose_id": pose_id(result.get("key") or "", n), "ligand": result["ligand"], "engine": eid, "index": n,
+            "format_native": NATIVE_FORMAT.get(eid, "none"), "frame": FRAME.get(eid, "receptor"), "scores": scores,
+            "atoms": len(atoms), "sha256": hashlib.sha256(text.encode()).hexdigest(),
+            "source": {"file": source, "model": n if eid in ("autodock-gpu", "vina-gpu") else None},
+            "centroid": _centroid(atoms), "in_box": in_box(_centroid(atoms), box), "moved_bonds": None,
+            "url": f"/api/runs/{run_id}/poses/{pose_id(result.get('key') or '', n)}"}
+
+
+# ---- energy (API_CONTRACT 9.4) ------------------------------------------------------------------------
+def energy_doc(result: Dict[str, Any], n: Optional[int], per_bond_kcal: float) -> Dict[str, Any]:
+    """The DLG breakdown of one AutoDock-GPU pose, never synthesised: another engine answers `available: false`."""
+    eid = result["engine"]
+    if eid != "autodock-gpu":
+        name = {"gnina": "GNINA", "vina-gpu": "Vina-GPU", "boltz2": "Boltz-2", "dynamicbind": "DynamicBind"}.get(eid, eid)
+        return {"available": False, "engine": eid, "reason": f"not available: {name} reports no energy terms"}
+    if result.get("status") != "done":
+        return {"available": False, "engine": eid, "reason": f"not available: {result.get('error') or result.get('status')}"}
+    dlg = _dlg_path(result)
+    parsed = parse_dlg(dlg) if dlg else None
+    if parsed is None:
+        return {"available": False, "engine": eid, "reason": "not available: the DLG of this molecule is not on disk any more"}
+    run = n if n is not None else parsed.best_run
+    terms = parsed.breakdowns.get(run) or {}
+    if not terms:
+        return {"available": False, "engine": eid, "reason": f"not available: the DLG has no energy breakdown for run {run}"}
+    basis = f"dlg:{dlg.name}#run {run}"
+    free = parsed.ligand_torsions
+    torsional = terms.get("torsional")
+    per = round(torsional / free, 4) if torsional is not None and free else per_bond_kcal
+    energy = parsed.energies.get(run)
+    text = (f"{torsional:+.2f} = {free} free bonds × {per:.4f} kcal/mol" if torsional is not None and free is not None
+            else "no torsional term in the DLG")
+    return {"available": True, "engine": eid, "pose_id": pose_id(result.get("key") or "", run), "run": run,
+            "terms": {k: (figure(terms[k], basis, unit="kcal/mol") if k in terms else missing("not printed in the DLG", basis=basis))
+                      for k in ("intermolecular", "vdw_hbond_desolv", "electrostatic", "internal", "torsional", "unbound")},
+            "torsional_breakdown": {"free_bonds": free, "per_bond_kcal": per, "total_kcal": torsional, "text": text},
+            "score_with_term": figure(energy, basis, unit="kcal/mol", direction="lower_better"),
+            "score_without_term": (figure(round(energy - torsional, 2), basis, unit="kcal/mol", direction="lower_better")
+                                   if energy is not None and torsional is not None else missing("no torsional term", basis=basis)),
+            "source": {"file": dlg.name, "run": run}}
+
+
+# ---- contacts (API_CONTRACT 9.5) ------------------------------------------------------------------------
+def contacts_doc(result: Dict[str, Any], n: int, receptor_text: str, cutoff: float, prefix: Optional[Path]) -> Dict[str, Any]:
+    """Residues within `cutoff` of the pose: a distance-only observation, never a hydrogen-bond claim (UX_SPEC 6.4)."""
+    text, _ = pose_text(result, n, "pdb", prefix)
+    ligand_atoms = parse_atoms(text)
+    for i, atom in enumerate(ligand_atoms):
+        atom["index"] = i
+    found = distance_contacts(parse_atoms(receptor_text), ligand_atoms, cutoff=cutoff)
+    by_res: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+    name_index = {a["name"]: a["index"] for a in ligand_atoms}
+    for pair in found["pairs"]:
+        key = (pair["chain"], pair["resnum"], pair["resname"])
+        entry = by_res.setdefault(key, {"atoms": set(), "ligand": set(), "min": pair["distance_angstrom"]})
+        entry["atoms"].add(pair["receptor_atom"])
+        entry["ligand"].add(name_index.get(pair["ligand_atom"], -1))
+        entry["min"] = min(entry["min"], pair["distance_angstrom"])
+    residues = []
+    for (chain, resnum, resname), entry in by_res.items():
+        digits = "".join(ch for ch in resnum if ch.isdigit() or ch == "-")
+        residues.append({"chain": chain, "resnum": int(digits) if digits else 0, "icode": (resnum[len(digits):] or None) if digits else None,
+                         "resname": resname, "min_distance_A": entry["min"], "atoms_within": len(entry["atoms"]),
+                         "ligand_atoms": sorted(i for i in entry["ligand"] if i >= 0)})
+    residues.sort(key=lambda r: r["min_distance_A"])
+    return {"method": "distance_only", "cutoff_A": cutoff, "pose_id": pose_id(result.get("key") or "", n), "residues": residues,
+            "typed": None, "note": "distance only: not a hydrogen-bond claim", "pairs": found["pairs"][:500]}

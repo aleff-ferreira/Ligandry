@@ -18,6 +18,7 @@ from __future__ import annotations
 import gzip
 import json
 import math
+import re
 import sys
 from collections import OrderedDict
 from pathlib import Path
@@ -80,6 +81,14 @@ AD_TYPE_ELEMENT = {"HD": "H", "H": "H", "HS": "H", "A": "C", "C": "C", "G0": "C"
                    "N": "N", "NA": "N", "NS": "N", "OA": "O", "OS": "O", "O": "O", "W": "O", "S": "S", "SA": "S",
                    "P": "P", "F": "F", "CL": "Cl", "BR": "Br", "I": "I", "ZN": "Zn", "MG": "Mg", "MN": "Mn",
                    "CA": "Ca", "FE": "Fe", "CU": "Cu", "NI": "Ni", "CO": "Co", "SI": "Si", "B": "B", "SE": "Se"}
+
+
+# atomic masses for the centre of mass (an element outside this table counts as carbon)
+MASSES = {"H": 1.008, "D": 2.014, "C": 12.011, "N": 14.007, "O": 15.999, "S": 32.06, "P": 30.974, "F": 18.998, "Cl": 35.45,
+          "Br": 79.904, "I": 126.90, "Na": 22.99, "K": 39.098, "Mg": 24.305, "Ca": 40.078, "Zn": 65.38, "Fe": 55.845,
+          "Mn": 54.938, "Cu": 63.546, "Ni": 58.693, "Co": 58.933, "Se": 78.971, "Cd": 112.41, "Hg": 200.59, "B": 10.81, "Si": 28.085}
+
+_COORD_RE = re.compile(r"-?\d+\.\d+")
 
 
 class Unreadable(ValueError):
@@ -155,7 +164,12 @@ def read_pdb_text(text: str, pdbqt: bool = False) -> Tuple[List[Atom], Dict[str,
             try:
                 x, y, z = float(line[30:38]), float(line[38:46]), float(line[46:54])
             except ValueError:
-                raise Unreadable(f"the coordinates of this {rec.strip()} record are not numbers", n)
+                # files written by hand or by a converter that shifted the columns: read the first three decimal
+                # numbers after the residue field (gemmi does the same); anything else is unreadable, with the line
+                floats = _COORD_RE.findall(line[26:])
+                if len(floats) < 3:
+                    raise Unreadable(f"the coordinates of this {rec.strip()} record are not numbers", n)
+                x, y, z = (float(v) for v in floats[:3])
             try:
                 serial = int(line[6:11])
             except ValueError:
@@ -404,11 +418,16 @@ def analyse_atoms(atoms: List[Atom], seqres: Dict[str, List[str]], n_models: int
     for c1, r1, c2, r2 in ssbond:
         if (c1, r1, c2, r2) not in seen_pairs and (c2, r2, c1, r1) not in seen_pairs:
             disulfides.append({"a": f"{c1}:CYS{r1}", "b": f"{c2}:CYS{r2}", "distance_angstrom": None, "source": "SSBOND record"})
+    com = None
     if kept:
         mn = [min(a.x for a in kept), min(a.y for a in kept), min(a.z for a in kept)]
         mx = [max(a.x for a in kept), max(a.y for a in kept), max(a.z for a in kept)]
         bbox = {"min": [round(v, 3) for v in mn], "max": [round(v, 3) for v in mx],
                 "center": [round((lo + hi) / 2, 3) for lo, hi in zip(mn, mx)], "size": [round(hi - lo, 3) for lo, hi in zip(mn, mx)]}
+        weights = [MASSES.get(a.element, 12.0) for a in kept]
+        total_mass = sum(weights) or 1.0
+        com = [round(sum(w * a.x for w, a in zip(weights, kept)) / total_mass, 3), round(sum(w * a.y for w, a in zip(weights, kept)) / total_mass, 3),
+               round(sum(w * a.z for w, a in zip(weights, kept)) / total_mass, 3)]
     else:
         bbox = None
     protein_chains = [c for c in chain_docs if c["kind"] in ("protein", "peptide")]
@@ -430,6 +449,7 @@ def analyse_atoms(atoms: List[Atom], seqres: Dict[str, List[str]], n_models: int
         "histidines": histidines,
         "residues": sum(c["residues"] for c in chain_docs),
         "bounding_box": bbox,
+        "center_of_mass": com,
         "protein_chains": [c["id"] for c in protein_chains],
         "ca_only": bool(protein_chains) and all(c["ca_only"] for c in protein_chains),
         "additive_list": [{"resname": k, "label": v} for k, v in ADDITIVES.items()],

@@ -1,17 +1,21 @@
 """The paged store of one molecule set: SQLite, so a 100,000-row set pages in milliseconds (UX_SPEC 11.2, 4.3).
 
 `library.json` used to hold every ligand and was re-read per request (9.4 MB at 100,000 rows [N api-map 3.3]).
-Now `set.sqlite` holds the rows, the intake problems and the per-file results; `library.json` keeps only the summary.
+Now `set.sqlite` holds the rows, the intake problems, the per-file results and the 2D drawings; `library.json` keeps
+the summary plus an export of the selected rows for `load_ligands` (API_CONTRACT 6.1).
 
 Cursor pagination is keyset-based (`sort column, seq`), so a page costs the same at row 1 and row 90,000; the cursor
-is opaque to clients. Filters are a small fixed vocabulary (`selected:true`, `role:control_binder`, `flag:SALT`,
-`format:smi`, `is_3d:true`, `duplicate:false`, `described:true`), `q` matches name or SMILES.
+is opaque to clients and valid only for the sort and filter it was made for (contract 1.4, `E_CURSOR`).
+Filters are the DSL of UX_SPEC 2.4: `v=1;` prefix optional, clauses `field op value` joined by `;`, ops `=`, `!=`,
+`<`, `<=`, `>`, `>=`, `in` (comma list), `has` (tags, flags, prechecks) and `a..b` ranges. The first store's
+`key:value` spellings (`selected:true`, `flag:SALT`) still parse. `q` matches name, SMILES or sequence.
 """
 
 from __future__ import annotations
 
 import base64
 import json
+import re
 import sqlite3
 import threading
 from pathlib import Path
@@ -22,31 +26,48 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS ligands (
   seq INTEGER PRIMARY KEY,
   name TEXT NOT NULL UNIQUE, name_as_given TEXT, smiles TEXT, smiles_as_written TEXT, sequence TEXT, format TEXT,
-  files TEXT, is_3d INTEGER, source_file TEXT, line INTEGER,
+  files TEXT, is_3d INTEGER, source_file TEXT, line INTEGER, record INTEGER,
   canonical TEXT, fragments INTEGER, largest TEXT, duplicate_of TEXT, selected INTEGER NOT NULL DEFAULT 1,
   role TEXT, tags TEXT NOT NULL DEFAULT '[]',
-  mw REAL, heavy_atoms INTEGER, rotatable_bonds INTEGER, hbd INTEGER, hba INTEGER, logp REAL, charge INTEGER, formula TEXT,
+  mw REAL, heavy_atoms INTEGER, atoms INTEGER, rotatable_bonds INTEGER, hbd INTEGER, hba INTEGER, logp REAL, charge INTEGER,
+  formula TEXT, longest_A REAL,
   flags TEXT NOT NULL DEFAULT '[]', descriptors_state TEXT NOT NULL DEFAULT 'pending', descriptors_note TEXT,
-  provenance TEXT, pdbqt_audit TEXT);
+  provenance TEXT, pdbqt_audit TEXT, salt_choice TEXT, elements TEXT);
 CREATE INDEX IF NOT EXISTS ligands_selected ON ligands(selected, seq);
+CREATE INDEX IF NOT EXISTS ligands_mw ON ligands(mw, seq);
+CREATE INDEX IF NOT EXISTS ligands_heavy ON ligands(heavy_atoms, seq);
+CREATE INDEX IF NOT EXISTS ligands_rot ON ligands(rotatable_bonds, seq);
+CREATE INDEX IF NOT EXISTS ligands_dup ON ligands(duplicate_of);
 CREATE TABLE IF NOT EXISTS problems (
   seq INTEGER PRIMARY KEY, source_file TEXT, line INTEGER, name TEXT, text TEXT, reason TEXT, code TEXT, raw TEXT);
 CREATE TABLE IF NOT EXISTS files (
   name TEXT PRIMARY KEY, format TEXT, bytes INTEGER, read INTEGER NOT NULL DEFAULT 0, valid INTEGER NOT NULL DEFAULT 0,
   problems INTEGER NOT NULL DEFAULT 0, note TEXT, needs_mapping TEXT);
+CREATE TABLE IF NOT EXISTS depictions (name TEXT PRIMARY KEY, drawing TEXT);
 """
 COLUMNS = ("seq", "name", "name_as_given", "smiles", "smiles_as_written", "sequence", "format", "files", "is_3d",
-           "source_file", "line", "canonical", "fragments", "largest", "duplicate_of", "selected", "role", "tags", "mw",
-           "heavy_atoms", "rotatable_bonds", "hbd", "hba", "logp", "charge", "formula", "flags", "descriptors_state",
-           "descriptors_note", "provenance", "pdbqt_audit")
-JSON_COLUMNS = ("files", "tags", "flags", "provenance", "pdbqt_audit")
+           "source_file", "line", "record", "canonical", "fragments", "largest", "duplicate_of", "selected", "role", "tags",
+           "mw", "heavy_atoms", "atoms", "rotatable_bonds", "hbd", "hba", "logp", "charge", "formula", "longest_A", "flags",
+           "descriptors_state", "descriptors_note", "provenance", "pdbqt_audit", "salt_choice", "elements")
+JSON_COLUMNS = ("files", "tags", "flags", "provenance", "pdbqt_audit", "elements")
 SORTS = {"seq": "seq", "name": "name", "mw": "mw", "heavy_atoms": "heavy_atoms", "rotatable_bonds": "rotatable_bonds",
-         "charge": "charge", "logp": "logp", "line": "line", "hbd": "hbd", "hba": "hba"}
+         "charge": "charge", "logp": "logp", "line": "line", "hbd": "hbd", "hba": "hba", "atoms": "atoms", "longest_A": "longest_A"}
+NUMERIC = {"mw", "heavy_atoms", "atoms", "rotatable_bonds", "hbd", "hba", "logp", "charge", "line", "seq", "longest_A", "fragments"}
+TEXT = {"name", "smiles", "canonical", "sequence", "format", "role", "source_file", "formula", "duplicate_of", "descriptors_state", "file"}
+BOOLS = {"selected", "is_3d", "duplicate", "described"}
+LISTS = {"tag": "tags", "tags": "tags", "flag": "flags", "flags": "flags", "precheck": "flags", "prechecks": "flags"}
 NULL_LAST = 1e300
+_CLAUSE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_.]*)\s*(<=|>=|!=|=|<|>|\s+in\s+|\s+has\s+|:)\s*(.*?)\s*$")
+_RANGE = re.compile(r"^(-?\d+(?:\.\d+)?)?\.\.(-?\d+(?:\.\d+)?)?$")
+_TRUE = ("true", "1", "yes", "on")
 
 
 class StoreError(ValueError):
-    """A bad cursor, sort or filter; the message says which."""
+    """A bad cursor, sort or filter; the message says which. `code` is the stable id (E_CURSOR, E_VALIDATION)."""
+
+    def __init__(self, message: str, code: str = "E_VALIDATION"):
+        super().__init__(message)
+        self.code = code
 
 
 def encode_cursor(parts: Sequence[Any]) -> str:
@@ -58,7 +79,115 @@ def decode_cursor(cursor: str) -> List[Any]:
         padded = cursor + "=" * (-len(cursor) % 4)
         return json.loads(base64.urlsafe_b64decode(padded.encode()).decode())
     except Exception:                                   # noqa: BLE001  any malformed cursor is one error
-        raise StoreError("The page cursor is not one this set handed out.") from None
+        raise StoreError("The page cursor is not one this set handed out.", "E_CURSOR") from None
+
+
+def _bool(value: str) -> int:
+    return 1 if value.strip().lower() in _TRUE else 0
+
+
+def parse_filter(text: Optional[str]) -> List[Tuple[str, str, str]]:
+    """`v=1;mw<=500;flag has SALT;role in control_binder,control_nonbinder;heavy_atoms 10..40` -> (field, op, value)."""
+    out: List[Tuple[str, str, str]] = []
+    for raw in (text or "").split(";"):
+        clause = raw.strip()
+        if not clause or re.fullmatch(r"v\s*=\s*\d+", clause):
+            continue
+        m = _CLAUSE.match(clause)
+        if not m:
+            parts = clause.split(None, 1)
+            if len(parts) == 2 and _RANGE.match(parts[1]):
+                out.append((parts[0], "..", parts[1]))
+                continue
+            raise StoreError(f"The filter clause '{clause}' is not `field op value`.")
+        field, op, value = m.group(1), m.group(2).strip(), m.group(3)
+        if op == ":":
+            op = "has" if field.lower() in LISTS else "="
+        if op == "=" and _RANGE.match(value) and ".." in value:
+            op = ".."
+        out.append((field, op, value))
+    return out
+
+
+def filter_sql(text: Optional[str], q: Optional[str] = None) -> Tuple[List[str], List[Any]]:
+    """SQL clauses and parameters for a filter string plus free text."""
+    clauses: List[str] = []
+    params: List[Any] = []
+    for field, op, value in parse_filter(text):
+        key = field.lower()
+        if key in LISTS:
+            col = LISTS[key]
+            values = [v.strip() for v in value.split(",") if v.strip()] if op in ("in", "has") else [value]
+            if not values:
+                raise StoreError(f"The filter {field} {op} needs a value.")
+            sub = " OR ".join(f"{col} LIKE ?" for _ in values)
+            clauses.append(f"({sub})" if op != "!=" else f"NOT ({sub})")
+            params += [f'%"{v.upper() if col == "flags" else v}"%' for v in values]
+        elif key in BOOLS:
+            if key == "duplicate":
+                clauses.append("duplicate_of IS NOT NULL" if _bool(value) ^ (op == "!=") else "duplicate_of IS NULL")
+            elif key == "described":
+                clauses.append("descriptors_state='done'" if _bool(value) ^ (op == "!=") else "descriptors_state!='done'")
+            else:
+                clauses.append(f"{key}{'!=' if op == '!=' else '='}?")
+                params.append(_bool(value))
+        elif key in NUMERIC:
+            if op == "..":
+                m = _RANGE.match(value)
+                if not m:
+                    raise StoreError(f"The range '{value}' for {field} is not `low..high`.")
+                if m.group(1) is not None:
+                    clauses.append(f"{key} >= ?")
+                    params.append(float(m.group(1)))
+                if m.group(2) is not None:
+                    clauses.append(f"{key} <= ?")
+                    params.append(float(m.group(2)))
+            elif op == "in":
+                values = [v.strip() for v in value.split(",") if v.strip()]
+                try:
+                    nums = [float(v) for v in values]
+                except ValueError:
+                    raise StoreError(f"The filter {field} in needs numbers.") from None
+                clauses.append(f"{key} IN ({', '.join('?' * len(nums))})")
+                params += nums
+            elif op == "has":
+                raise StoreError(f"`has` does not apply to the number {field}.")
+            else:
+                try:
+                    num = float(value)
+                except ValueError:
+                    raise StoreError(f"The filter {field} {op} needs a number, not '{value}'.") from None
+                clauses.append(f"{key} {op} ?")
+                params.append(num)
+        elif key in TEXT:
+            col = "source_file" if key == "file" else key
+            if op == "in":
+                values = [v.strip() for v in value.split(",") if v.strip()]
+                if value.strip().lower() in ("none", "null", "") or any(v.lower() in ("none", "null") for v in values):
+                    values = [v for v in values if v.lower() not in ("none", "null")]
+                    clauses.append(f"({col} IS NULL" + (f" OR {col} IN ({', '.join('?' * len(values))})" if values else "") + ")")
+                else:
+                    clauses.append(f"{col} IN ({', '.join('?' * len(values))})")
+                params += values
+            elif op == "has":
+                clauses.append(f"{col} LIKE ?")
+                params.append(f"%{value}%")
+            elif value.strip().lower() in ("none", "null", ""):
+                clauses.append(f"{col} IS {'NOT ' if op == '!=' else ''}NULL")
+            elif op in ("=", "!="):
+                clauses.append(f"{col} {op} ?")
+                params.append(value)
+            else:
+                clauses.append(f"{col} {op} ?")
+                params.append(value)
+        else:
+            known = sorted(NUMERIC | TEXT | BOOLS | set(LISTS))
+            raise StoreError(f"Unknown filter field '{field}'. Fields: {', '.join(known)}.")
+    if q:
+        like = f"%{q}%"
+        clauses.append("(name LIKE ? OR smiles LIKE ? OR sequence LIKE ? OR name_as_given LIKE ? OR canonical LIKE ?)")
+        params += [like, like, like, like, like]
+    return clauses, params
 
 
 class LibStore:
@@ -69,6 +198,15 @@ class LibStore:
         self._lock = threading.RLock()
         with self._lock:
             self._db.executescript("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;" + SCHEMA)
+            self._migrate()
+
+    def _migrate(self) -> None:
+        """A set written by the first store lacks the newer columns; add them so it still opens."""
+        have = {r[1] for r in self._db.execute("PRAGMA table_info(ligands)").fetchall()}
+        for col, decl in (("record", "INTEGER"), ("atoms", "INTEGER"), ("longest_A", "REAL"), ("salt_choice", "TEXT"), ("elements", "TEXT")):
+            if col not in have:
+                self._db.execute(f"ALTER TABLE ligands ADD COLUMN {col} {decl}")
+        self._db.commit()
 
     def close(self) -> None:
         with self._lock:
@@ -78,6 +216,11 @@ class LibStore:
     def set_meta(self, key: str, value: Any) -> None:
         with self._lock:
             self._db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, json.dumps(value)))
+            self._db.commit()
+
+    def set_meta_many(self, values: Dict[str, Any]) -> None:
+        with self._lock:
+            self._db.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", [(k, json.dumps(v)) for k, v in values.items()])
             self._db.commit()
 
     def get_meta(self, key: str, default: Any = None) -> Any:
@@ -136,6 +279,14 @@ class LibStore:
                 self._db.executemany(f"UPDATE ligands SET {', '.join(f'{k}=?' for k in keys)} WHERE name=?", params)
             self._db.commit()
 
+    def update_where(self, where: str, params: Sequence[Any], **fields: Any) -> int:
+        enc = {k: (json.dumps(v) if k in JSON_COLUMNS and not isinstance(v, str) else v) for k, v in fields.items()}
+        with self._lock:
+            cur = self._db.execute(f"UPDATE ligands SET {', '.join(f'{k}=?' for k in enc)} {('WHERE ' + where) if where else ''}",
+                                   tuple(enc.values()) + tuple(params))
+            self._db.commit()
+            return cur.rowcount
+
     def delete(self, names: Iterable[str]) -> None:
         with self._lock:
             self._db.executemany("DELETE FROM ligands WHERE name=?", [(n,) for n in names])
@@ -145,6 +296,7 @@ class LibStore:
         with self._lock:
             self._db.execute("UPDATE ligands SET name=? WHERE name=?", (new, old))
             self._db.execute("UPDATE ligands SET duplicate_of=? WHERE duplicate_of=?", (new, old))
+            self._db.execute("UPDATE depictions SET name=? WHERE name=?", (new, old))
             self._db.commit()
 
     def get(self, name: str) -> Optional[Dict[str, Any]]:
@@ -152,84 +304,66 @@ class LibStore:
             row = self._db.execute("SELECT * FROM ligands WHERE name=?", (name,)).fetchone()
         return self._decode(row) if row else None
 
-    def rows(self, where: str = "", params: Sequence[Any] = ()) -> List[Dict[str, Any]]:
+    def rows(self, where: str = "", params: Sequence[Any] = (), limit: Optional[int] = None, offset: int = 0) -> List[Dict[str, Any]]:
         with self._lock:
-            cur = self._db.execute(f"SELECT * FROM ligands {('WHERE ' + where) if where else ''} ORDER BY seq", tuple(params))
+            sql = (f"SELECT * FROM ligands {('WHERE ' + where) if where else ''} ORDER BY seq"
+                   + (f" LIMIT {int(limit)}" if limit else (" LIMIT -1" if offset else "")) + (f" OFFSET {int(offset)}" if offset else ""))
+            cur = self._db.execute(sql, tuple(params))
             return [self._decode(r) for r in cur.fetchall()]
+
+    def iter_columns(self, columns: Sequence[str], where: str = "", params: Sequence[Any] = ()) -> Iterable[tuple]:
+        """Raw tuples of a few columns in `seq` order, without JSON decoding: for hashes and exports of big sets."""
+        with self._lock:
+            cur = self._db.execute(f"SELECT {', '.join(columns)} FROM ligands {('WHERE ' + where) if where else ''} ORDER BY seq", tuple(params))
+            return cur.fetchall()
 
     def count(self, where: str = "", params: Sequence[Any] = ()) -> int:
         with self._lock:
             return self._db.execute(f"SELECT COUNT(*) FROM ligands {('WHERE ' + where) if where else ''}", tuple(params)).fetchone()[0]
 
-    def names(self) -> List[str]:
+    def names(self, where: str = "", params: Sequence[Any] = ()) -> List[str]:
         with self._lock:
-            return [r[0] for r in self._db.execute("SELECT name FROM ligands ORDER BY seq").fetchall()]
+            return [r[0] for r in self._db.execute(f"SELECT name FROM ligands {('WHERE ' + where) if where else ''} ORDER BY seq",
+                                                   tuple(params)).fetchall()]
+
+    def exists(self, name: str) -> bool:
+        with self._lock:
+            return self._db.execute("SELECT 1 FROM ligands WHERE name=?", (name,)).fetchone() is not None
 
     # ---- paging ------------------------------------------------------------------------------------------
     @staticmethod
-    def _filter_sql(filters: Sequence[str], q: Optional[str]) -> Tuple[List[str], List[Any]]:
-        clauses, params = [], []
-        for f in filters:
-            key, _, value = f.partition(":")
-            value = value.strip().lower()
-            if key == "selected":
-                clauses.append("selected=?")
-                params.append(1 if value in ("true", "1", "yes") else 0)
-            elif key == "role":
-                if value in ("none", "", "null"):
-                    clauses.append("role IS NULL")
-                else:
-                    clauses.append("role=?")
-                    params.append(value)
-            elif key == "flag":
-                clauses.append("flags LIKE ?")
-                params.append(f'%"{value.upper()}"%')
-            elif key == "format":
-                clauses.append("format=?")
-                params.append(value)
-            elif key == "is_3d":
-                clauses.append("is_3d=?")
-                params.append(1 if value in ("true", "1", "yes") else 0)
-            elif key == "duplicate":
-                clauses.append("duplicate_of IS NOT NULL" if value in ("true", "1", "yes") else "duplicate_of IS NULL")
-            elif key == "described":
-                clauses.append("descriptors_state='done'" if value in ("true", "1", "yes") else "descriptors_state!='done'")
-            elif key == "tag":
-                clauses.append("tags LIKE ?")
-                params.append(f'%"{value}"%')
-            elif key in ("mw_max", "heavy_atoms_max", "rotatable_bonds_max", "mw_min", "heavy_atoms_min", "rotatable_bonds_min"):
-                col, _, bound = key.rpartition("_")
-                try:
-                    num = float(value)
-                except ValueError:
-                    raise StoreError(f"The filter {f} needs a number.")
-                clauses.append(f"{col} {'<=' if bound == 'max' else '>='} ?")
-                params.append(num)
-            else:
-                raise StoreError(f"Unknown filter '{key}'. Filters: selected, role, flag, format, is_3d, duplicate, described, tag, "
-                                 "mw_min/max, heavy_atoms_min/max, rotatable_bonds_min/max.")
-        if q:
-            like = f"%{q}%"
-            clauses.append("(name LIKE ? OR smiles LIKE ? OR sequence LIKE ? OR name_as_given LIKE ?)")
-            params += [like, like, like, like]
+    def _where(filter_text: Optional[str], q: Optional[str], selection: Optional[str]) -> Tuple[List[str], List[Any]]:
+        clauses, params = filter_sql(filter_text, q)
+        if selection == "selected":
+            clauses.append("selected=1")
+        elif selection == "controls":
+            clauses.append("role IS NOT NULL")
+        elif selection == "problems":
+            clauses.append("(flags != '[]' OR duplicate_of IS NOT NULL)")
+        elif selection not in (None, "", "all"):
+            raise StoreError(f"Unknown selection '{selection}'. Selections: all, selected, controls, problems.")
         return clauses, params
 
-    def page(self, cursor: Optional[str] = None, limit: int = 100, sort: str = "seq", filters: Sequence[str] = (),
-             q: Optional[str] = None) -> Dict[str, Any]:
-        """One page: `rows`, `next_cursor` (None at the end), `total` of the filtered set, `total_is_estimate` False."""
+    def page(self, cursor: Optional[str] = None, limit: int = 200, sort: str = "seq", filter_text: Optional[str] = None,
+             q: Optional[str] = None, selection: Optional[str] = None, filters: Sequence[str] = ()) -> Dict[str, Any]:
+        """One page: `rows`, `next_cursor` (None at the end), `total` of the filtered set, `total_is_estimate` False.
+        `filters` (the first store's `key:value` list) is folded into the DSL for callers that still send it."""
         limit = max(1, min(int(limit), 1000))
+        if filters:
+            filter_text = ";".join([filter_text] * bool(filter_text) + list(filters))
         desc = sort.startswith("-")
         key = sort.lstrip("-")
         if key not in SORTS:
             raise StoreError(f"Unknown sort '{key}'. Sorts: {', '.join(SORTS)}.")
         col = SORTS[key]
-        clauses, params = self._filter_sql(filters, q)
+        clauses, params = self._where(filter_text, q, selection)
+        view = json.dumps([sort, filter_text or "", q or "", selection or ""])
         sort_expr = "seq" if col == "seq" else f"COALESCE({col}, {NULL_LAST})" if col != "name" else "name"
         order = "DESC" if desc else "ASC"
         if cursor:
             parts = decode_cursor(cursor)
-            if len(parts) != 3 or parts[0] != sort:
-                raise StoreError("The page cursor belongs to a different sort order.")
+            if len(parts) != 3 or parts[0] != view:
+                raise StoreError("The page cursor belongs to a different sort, filter or search.", "E_CURSOR")
             cmp = "<" if desc else ">"
             if col == "seq":
                 clauses.append(f"seq {cmp} ?")
@@ -238,10 +372,10 @@ class LibStore:
                 clauses.append(f"({sort_expr}, seq) {cmp} (?, ?)")
                 params += [parts[1], parts[2]]
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-        sql = (f"SELECT * FROM ligands {where} ORDER BY {sort_expr} {order}, seq {order} LIMIT ?")
+        sql = f"SELECT * FROM ligands {where} ORDER BY {sort_expr} {order}, seq {order} LIMIT ?"
         with self._lock:
             rows = [self._decode(r) for r in self._db.execute(sql, tuple(params) + (limit + 1,)).fetchall()]
-            base_clauses, base_params = self._filter_sql(filters, q)
+            base_clauses, base_params = self._where(filter_text, q, selection)
             total = self._db.execute(f"SELECT COUNT(*) FROM ligands {('WHERE ' + ' AND '.join(base_clauses)) if base_clauses else ''}",
                                      tuple(base_params)).fetchone()[0]
         next_cursor = None
@@ -249,8 +383,20 @@ class LibStore:
             rows = rows[:limit]
             last = rows[-1]
             value = last["seq"] if col == "seq" else (last["name"] if col == "name" else (last[col] if last[col] is not None else NULL_LAST))
-            next_cursor = encode_cursor([sort, value, last["seq"]])
-        return {"rows": rows, "next_cursor": next_cursor, "total": total, "total_is_estimate": False, "limit": limit, "sort": sort}
+            next_cursor = encode_cursor([view, value, last["seq"]])
+        return {"rows": rows, "next_cursor": next_cursor, "total": total, "total_is_estimate": False, "limit": limit, "sort": sort,
+                "applied": {"sort": sort, "filter": filter_text or "", "q": q or ""}}
+
+    def count_filtered(self, filter_text: Optional[str], q: Optional[str] = None, selection: Optional[str] = None) -> int:
+        clauses, params = self._where(filter_text, q, selection)
+        return self.count(" AND ".join(clauses), params)
+
+    def names_filtered(self, filter_text: Optional[str], q: Optional[str] = None, selection: Optional[str] = None,
+                       limit: Optional[int] = None) -> List[str]:
+        clauses, params = self._where(filter_text, q, selection)
+        with self._lock:
+            sql = f"SELECT name FROM ligands {('WHERE ' + ' AND '.join(clauses)) if clauses else ''} ORDER BY seq" + (f" LIMIT {int(limit)}" if limit else "")
+            return [r[0] for r in self._db.execute(sql, tuple(params)).fetchall()]
 
     # ---- problems and files -------------------------------------------------------------------------------
     def add_problems(self, problems: Iterable[Dict[str, Any]]) -> None:
@@ -264,6 +410,28 @@ class LibStore:
         with self._lock:
             sql = "SELECT * FROM problems ORDER BY seq" + (f" LIMIT {int(limit)} OFFSET {int(offset)}" if limit else "")
             return [dict(r) for r in self._db.execute(sql).fetchall()]
+
+    def problems_page(self, cursor: Optional[str] = None, limit: int = 200, q: Optional[str] = None) -> Dict[str, Any]:
+        """Keyset page over the problems (they can outnumber the rows)."""
+        limit = max(1, min(int(limit), 1000))
+        clauses, params = [], []
+        if q:
+            clauses.append("(text LIKE ? OR reason LIKE ? OR source_file LIKE ? OR name LIKE ?)")
+            params += [f"%{q}%"] * 4
+        view = json.dumps(["problems", q or ""])
+        if cursor:
+            parts = decode_cursor(cursor)
+            if len(parts) != 2 or parts[0] != view:
+                raise StoreError("The page cursor belongs to a different search.", "E_CURSOR")
+            clauses.append("seq > ?")
+            params.append(parts[1])
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self._lock:
+            rows = [dict(r) for r in self._db.execute(f"SELECT * FROM problems {where} ORDER BY seq LIMIT ?", tuple(params) + (limit + 1,)).fetchall()]
+            total = self._db.execute(f"SELECT COUNT(*) FROM problems {('WHERE ' + clauses[0]) if q else ''}", tuple(params[:4] if q else ())).fetchone()[0]
+        next_cursor = encode_cursor([view, rows[limit - 1]["seq"]]) if len(rows) > limit else None
+        return {"rows": rows[:limit], "next_cursor": next_cursor, "total": total, "total_is_estimate": False,
+                "applied": {"sort": "line", "filter": "", "q": q or ""}}
 
     def problem_count(self) -> int:
         with self._lock:
@@ -294,30 +462,48 @@ class LibStore:
                 out.append(d)
             return out
 
+    # ---- depictions ----------------------------------------------------------------------------------------
+    def depictions(self, names: Sequence[str]) -> Dict[str, Any]:
+        if not names:
+            return {}
+        with self._lock:
+            rows = self._db.execute(f"SELECT name, drawing FROM depictions WHERE name IN ({', '.join('?' * len(names))})", tuple(names)).fetchall()
+        return {r[0]: (json.loads(r[1]) if r[1] else None) for r in rows}
+
+    def set_depictions(self, drawings: Dict[str, Any]) -> None:
+        with self._lock:
+            self._db.executemany("INSERT OR REPLACE INTO depictions VALUES (?, ?)",
+                                 [(n, json.dumps(d) if d is not None else None) for n, d in drawings.items()])
+            self._db.commit()
+
     # ---- the funnel --------------------------------------------------------------------------------------------
-    def funnel(self) -> Dict[str, int]:
+    def funnel(self) -> Dict[str, Any]:
         with self._lock:
             valid = self._db.execute("SELECT COUNT(*) FROM ligands").fetchone()[0]
             duplicates = self._db.execute("SELECT COUNT(*) FROM ligands WHERE duplicate_of IS NOT NULL").fetchone()[0]
             selected = self._db.execute("SELECT COUNT(*) FROM ligands WHERE selected=1").fetchone()[0]
             problems = self._db.execute("SELECT COUNT(*) FROM problems").fetchone()[0]
+            salts = self._db.execute("SELECT COUNT(*) FROM ligands WHERE fragments > 1").fetchone()[0]
+            described = self._db.execute("SELECT COUNT(*) FROM ligands WHERE descriptors_state='done'").fetchone()[0]
+            pending = self._db.execute("SELECT COUNT(*) FROM ligands WHERE descriptors_state='pending'").fetchone()[0]
         return {"read": valid + problems, "valid": valid, "problems": problems, "unique": valid - duplicates,
-                "duplicates": duplicates, "selected": selected}
+                "duplicates": duplicates, "selected": selected, "salts": salts, "described": described, "pending": pending}
 
     def mark_duplicates(self) -> int:
         """Rows whose canonical structure (or sequence) was seen earlier point at the first one and leave the selection."""
         with self._lock:
-            rows = self._db.execute("SELECT seq, name, canonical, sequence FROM ligands ORDER BY seq").fetchall()
+            rows = self._db.execute("SELECT seq, name, canonical, smiles, sequence FROM ligands ORDER BY seq").fetchall()
             first: Dict[str, str] = {}
             dupes = []
             for r in rows:
-                key = r["canonical"] or (("seq:" + r["sequence"]) if r["sequence"] else None)
+                key = r["canonical"] or (("seq:" + r["sequence"]) if r["sequence"] else (("smi:" + r["smiles"]) if r["smiles"] else None))
                 if not key:
                     continue
                 if key in first:
                     dupes.append((first[key], r["name"]))
                 else:
                     first[key] = r["name"]
+            self._db.execute("UPDATE ligands SET duplicate_of=NULL, selected=1 WHERE duplicate_of IS NOT NULL")
             self._db.executemany("UPDATE ligands SET duplicate_of=?, selected=0 WHERE name=?", dupes)
             self._db.commit()
         return len(dupes)

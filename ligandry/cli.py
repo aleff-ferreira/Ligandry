@@ -26,12 +26,14 @@ from pathlib import Path
 from typing import List, Optional, TextIO, Tuple
 
 from . import __version__
+from . import settings as _settings
 from .components import PROFILES, Catalog, rate
-from .installer import DEFAULT_PREFIX, InstallError, Prefix, install, uninstall
+from .installer import DEFAULT_PREFIX, InstallError, Prefix, TerminalRenderer, exit_code, install, uninstall
 from .paths import get_data
 from .system import detect
 
-ICON = {"ok": "✓", "caveats": "!", "unavailable": "✗"}
+# ASCII-safe marks only (UX_SPEC 3.4): a component's compatibility on this host.
+ICON = {"ok": "[ok]", "caveats": "[!!]", "unavailable": "[--]"}
 
 
 def _prefix(args) -> Prefix:
@@ -70,8 +72,8 @@ def cmd_list(args) -> int:
     for group, cid, name, size, compat, inst in sorted(rows):
         print(f"[{'x' if inst else ' '}] {ICON[compat.status]} {cid:<18} {group:<8} {size:>6} MB  {name}")
         for reason in compat.reasons:
-            print(f"        └ {reason}")
-    print("\n✓ compatible   ! works with caveats (a remote backend can help)   ✗ unavailable on this host")
+            print(f"         - {reason}")
+    print("\n[ok] compatible   [!!] works with caveats (a remote backend can help)   [--] unavailable on this host")
     return 0
 
 
@@ -97,14 +99,25 @@ def _interactive_select(catalog: Catalog, info) -> List[str]:
 
 
 def cmd_install(args) -> int:
+    """`ligandry install` (UX_SPEC 3.4.5): the plan first, then the install with B2's terminal renderer (`--json`
+    prints one NDJSON event per line, the same schema as the browser's stream). Exit codes are those of 3.3."""
+    if _as_root(args):
+        return 2
     catalog, info, prefix = Catalog.load(), detect(), _prefix(args)
+    from .api.machine import supported
+    verdict = supported(info)
+    if verdict["status"] == "unsupported" and not getattr(args, "allow_unsupported", False):
+        say("bad", "This computer", f"{info.distro} {info.distro_version}, {info.arch}".strip())
+        note(verdict["reason"] or "Ligandry supports Ubuntu 20.04, 22.04 and 24.04 for now (also Ubuntu on WSL2).")
+        note("Nothing was installed.")
+        return 4
     selected: List[str] = []
     if args.profile:
         selected += PROFILES[args.profile]
     if args.with_:
         selected += [c for part in args.with_ for c in part.split(",") if c]
     if not selected:
-        if not sys.stdin.isatty():
+        if not sys.stdin.isatty() or args.json:
             print("Nothing selected. Use --with, --profile, or run interactively.", file=sys.stderr)
             return 2
         selected = _interactive_select(catalog, info)
@@ -112,21 +125,39 @@ def cmd_install(args) -> int:
     selected = [c for c in selected if c not in skip] or ["core"]
     plan = catalog.resolve(selected, info.capabilities)
     total = sum(c.size_mb for c in plan)
-    print(f"Install plan ({total} MB) into {prefix.root}:")
-    for c in plan:
-        compat = rate(c, info)
-        print(f"  {ICON[compat.status]} {c.id}")
-        for reason in compat.reasons:
-            print(f"      └ {reason}")
-    if not (args.yes or args.dry_run) and sys.stdin.isatty():
+    if not args.json:
+        print(f"Install plan ({total} MB) into {pretty(prefix.root)}:")
+        for c in plan:
+            compat = rate(c, info)
+            print(f"  {ICON[compat.status]} {c.id}")
+            for reason in compat.reasons:
+                print(f"         - {reason}")
+    if args.dry_run:
+        return 0
+    if not (args.yes or args.json) and sys.stdin.isatty():
         if input("Proceed? [Y/n] ").strip().lower() in ("n", "no"):
-            return 1
+            return 130
+    finished: dict = {}
+    renderer = TerminalRenderer(json_mode=bool(args.json))
+
+    def on_event(event: dict) -> None:
+        if event.get("type") == "install.finished":
+            finished.update(event)
+        if args.json:
+            renderer(event)
+
     try:
-        install(catalog, selected, prefix, dry_run=args.dry_run, system=info)
+        install(catalog, selected, prefix, dry_run=False, system=info, on_event=on_event,
+                log=(lambda line: None) if args.json else print)
+    except KeyboardInterrupt:
+        print("\n  Install was cancelled. Run the same command again to resume.", file=sys.stderr)
+        return 130
     except InstallError as exc:
-        print(f"\nInstall failed: {exc}", file=sys.stderr)
-        return 1
-    return 0
+        if not args.json:
+            say("bad", "Install", str(exc))
+            note(f"code {exc.code}")
+        return exit_code(finished) if finished else 1
+    return exit_code(finished) if finished else 0
 
 
 def cmd_uninstall(args) -> int:
@@ -141,10 +172,10 @@ def cmd_uninstall(args) -> int:
 
 def cmd_status(args) -> int:
     prefix = _prefix(args)
-    print(f"Prefix: {prefix.root}")
+    print(f"Prefix: {pretty(prefix.root)}")
     state = prefix.read_state()
     for cid in sorted(state):
-        print(f"  ✓ {cid}")
+        print(f"  [ok] {cid}")
     if not state:
         print("  (nothing installed)")
     return 0
@@ -160,22 +191,22 @@ def cmd_doctor(args) -> int:
         missing = [p for p in (prefix.component_dir(cid),) if not p.exists()]
         if comp is None or missing:
             bad += 1
-            print(f"  ✗ {cid}: files missing — reinstall with `ligandry uninstall {cid} && ligandry install --with {cid}`")
+            print(f"  [!!] {cid}: files missing - reinstall with `ligandry uninstall {cid} && ligandry install --with {cid}`")
         else:
-            print(f"  ✓ {cid}")
+            print(f"  [ok] {cid}")
     for engine in REGISTRY.values():                    # files being present does not mean the binary starts
         if engine.component not in installed:
             continue
         health = engine.health(prefix.root)
         if health.ok:
-            print(f"  ✓ engine {engine.id}" + (f"  ({health.version})" if health.version else ""))
+            print(f"  [ok] engine {engine.id}" + (f"  ({health.version})" if health.version else ""))
             continue
         bad += 1
-        print(f"  ✗ engine {engine.id}: {health.message}")
+        print(f"  [!!] engine {engine.id}: {health.message}")
         comp = catalog.components.get(engine.component)
         absent = [d for d in (catalog.deps_of(comp, detect().capabilities) if comp else []) if d not in installed]
         if absent:
-            print(f"      └ dependency not installed: {', '.join(absent)} — `ligandry install --with {engine.component}` adds it")
+            print(f"       - dependency not installed: {', '.join(absent)} - `ligandry install --with {engine.component}` adds it")
     return 1 if bad else 0
 
 
@@ -368,7 +399,7 @@ def _ssh_hint(port: int) -> Optional[str]:
     return f"ssh -L {port}:127.0.0.1:{port} {getpass.getuser()}@{socket.gethostname()}"
 
 
-def _print_link(port: int, url: str, opened: bool, *, setup: bool, can_wait: bool) -> None:
+def _print_link(port: int, url: str, opened: bool, *, setup: bool, can_wait: bool, no_browser: bool = False) -> None:
     bare = f"http://127.0.0.1:{port}"
     lead = "Finish setup in your browser:" if setup else "Ligandry is in your browser:"
     print()
@@ -376,6 +407,8 @@ def _print_link(port: int, url: str, opened: bool, *, setup: bool, can_wait: boo
         print(f"  {lead}   {bare}     (opened for you)")
     elif _headless():
         print(f"  {lead.rstrip(':')}, on any computer with a browser:   {url}")
+    elif no_browser:                                                   # asked not to open one: nothing failed
+        print(f"  {lead}   {url}")
     else:
         print(f"  Could not open a browser. Open this link yourself:   {url}")
     hint = _ssh_hint(port)
@@ -458,7 +491,7 @@ def _bring_up(args, *, setup: bool) -> int:
         say("ok", "Started", "Ligandry is running on this computer only" + busy)
     opened = False if args.no_browser else _open_browser(url)
     stream = _enter_stream(args)
-    _print_link(info["port"], url, opened, setup=setup, can_wait=stream is not None)
+    _print_link(info["port"], url, opened, setup=setup, can_wait=stream is not None, no_browser=bool(args.no_browser))
     if stream is not None:
         _wait_for_enter(stream, info)
     return 0
@@ -514,14 +547,16 @@ def cmd_serve(args) -> int:
 
     if _as_root(args):
         return 2
-    if args.host not in LOOPBACK:                        # SEC-1: this computer only
-        print(f"Ligandry serves this computer only: --host must be 127.0.0.1, localhost or ::1, not '{args.host}'.",
-              file=sys.stderr)
+    if args.prefix:                                  # the API finds engines, runs and libraries through LIGANDRY_HOME
+        os.environ["LIGANDRY_HOME"] = str(Path(args.prefix).expanduser())
+    lan = _settings.lan_access_enabled()             # Settings, Advanced: other computers may connect (SEC-1)
+    host = args.host or ("0.0.0.0" if lan else "127.0.0.1")
+    if host not in LOOPBACK and not lan:            # SEC-1: this computer only, unless the setting says otherwise
+        print(f"Ligandry serves this computer only: --host must be 127.0.0.1, localhost or ::1, not '{host}'. "
+              f"Other computers may connect only when Settings, Advanced allows it.", file=sys.stderr)
         return 2
     if os.environ.get("LIGANDRY_NO_AUTH"):
         print("LIGANDRY_NO_AUTH is not supported and is ignored: every request needs a session.", file=sys.stderr)
-    if args.prefix:                                  # the API finds engines, runs and libraries through LIGANDRY_HOME
-        os.environ["LIGANDRY_HOME"] = str(Path(args.prefix).expanduser())
     if args.launcher:                                # the launcher's handshake: one JSON line on stdin
         handshake = json.loads(sys.stdin.readline() or "{}")
         session.add_token(handshake["token"])
@@ -529,7 +564,7 @@ def cmd_serve(args) -> int:
     session.on_quit = _quit_soon
     if web_state(web_dir()) != "built":
         print(f"[!!] Web interface   {NO_INTERFACE} (the API is served, the page is not)", file=sys.stderr)
-    uvicorn.run("ligandry.api.app:app", host=args.host, port=args.port, reload=False)
+    uvicorn.run("ligandry.api.app:app", host=host, port=args.port, reload=False)
     return 0
 
 
@@ -547,20 +582,25 @@ def build_parser() -> argparse.ArgumentParser:
     i.add_argument("--with", dest="with_", action="append", metavar="IDS")
     i.add_argument("--without", action="append", metavar="IDS")
     i.add_argument("--profile", choices=sorted(PROFILES))
-    i.add_argument("--dry-run", action="store_true"); i.add_argument("-y", "--yes", action="store_true")
+    i.add_argument("--dry-run", action="store_true", help="print the plan and exit")
+    i.add_argument("-y", "--yes", action="store_true", help="do not ask before installing")
+    i.add_argument("--json", action="store_true", help="one NDJSON event per line (scripts, CI)")
+    i.add_argument("--allow-unsupported", action="store_true", help="try on a system Ligandry does not support (no support)")
+    i.add_argument("--allow-root", action="store_true", help="run as the administrator anyway")
     i.set_defaults(fn=cmd_install)
     u = sub.add_parser("uninstall", parents=[common], help="remove components"); u.add_argument("components", nargs="+"); u.add_argument("--force", action="store_true"); u.set_defaults(fn=cmd_uninstall)
     sub.add_parser("status", parents=[common], help="show installed components").set_defaults(fn=cmd_status)
     sub.add_parser("doctor", parents=[common], help="verify installed components").set_defaults(fn=cmd_doctor)
     s = sub.add_parser("serve", parents=[common], help="run the API and web interface in this terminal")
-    s.add_argument("--host", default="127.0.0.1"); s.add_argument("--port", type=int, default=8000)
+    s.add_argument("--host", default=None, help="127.0.0.1 (default); 0.0.0.0 only when Settings, Advanced allows other computers")
+    s.add_argument("--port", type=int, default=None, help="default: Settings, Advanced, port (8000)")
     s.add_argument("--allow-root", action="store_true", help="run as the administrator anyway")
     s.add_argument("--launcher", action="store_true", help=argparse.SUPPRESS)
     s.set_defaults(fn=cmd_serve)
     for name, text, fn in (("setup", "start Ligandry and finish setup in your browser", cmd_setup),
                            ("open", "open Ligandry in your browser (starts it when it is stopped)", cmd_open)):
         q = sub.add_parser(name, parents=[common], help=text)
-        q.add_argument("--port", type=int, default=8000, help="first port to try (default 8000)")
+        q.add_argument("--port", type=int, default=None, help="first port to try (default: Settings, Advanced, port, 8000)")
         q.add_argument("--no-browser", action="store_true", help="print the link instead of opening a browser")
         q.add_argument("--no-wait", action="store_true", help="return at once instead of waiting for Enter")
         q.add_argument("--allow-root", action="store_true", help="run as the administrator anyway")
@@ -571,6 +611,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
+    if getattr(args, "port", None) is None and args.cmd in ("serve", "setup", "open"):
+        if args.prefix:                                  # the settings file lives in the data folder of this prefix
+            os.environ["LIGANDRY_HOME"] = str(Path(args.prefix).expanduser())
+        try:
+            args.port = _settings.port()
+        except Exception:                                # noqa: BLE001  a damaged settings file never blocks a start
+            args.port = 8000
     return args.fn(args)
 
 
