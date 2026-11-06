@@ -1,0 +1,14 @@
+{
+  "_comment": "The engine facts the golden fixtures print: measured on the AutoDock-GPU build of docs/design/notes and the caution band of its README. They live in data, not in code, because the page never holds an engine limit of its own (UX_SPEC L2, lint no-magic-limits).",
+  "adg": {
+    "max_torsions": 57,
+    "max_atoms": 256,
+    "max_atom_types": 32,
+    "caution_torsions": 15,
+    "unreliable_torsions": 25,
+    "per_free_bond": 0.2983,
+    "engine_version": "1.6.0",
+    "checked_at": "2026-10-13T09:00:00.000Z",
+    "source": "probe"
+  }
+}

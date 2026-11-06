@@ -1,0 +1,159 @@
+{
+  "_comment": "A simulated machine for the installer matrix (UX_SPEC 3.12, 13.4). `system` is a SystemInfo document as GET /api/system returns it; `preflight` overrides single checks of P01..P17. The fake API reads this file (apps/web/fake-api) and `ligandry serve --simulate-host` will read the same one.",
+  "id": "HF10",
+  "title": "Proxy with TLS inspection",
+  "covers": [
+    "S20",
+    "S21"
+  ],
+  "variants": {
+    "a": "a GitHub rate limit (S21)"
+  },
+  "system": {
+    "os": "linux",
+    "distro": "ubuntu",
+    "distro_version": "24.04",
+    "distro_like": [
+      "debian"
+    ],
+    "arch": "x86_64",
+    "wsl": false,
+    "wsl_kind": null,
+    "kernel": "6.8.0-45-generic",
+    "glibc": "2.39",
+    "python": "3.12.3",
+    "cpu_count": 16,
+    "cpu_affinity": 16,
+    "memory_total_bytes": 34359738368,
+    "memory_available_bytes": 25769803776,
+    "swap_bytes": 2147483648,
+    "root": false,
+    "sudo": "password",
+    "container": null,
+    "supported": {
+      "status": "supported",
+      "reason": null,
+      "state_id": null
+    },
+    "gpus": [
+      {
+        "index": 0,
+        "id": "gpu-0-ab12cd34",
+        "name": "NVIDIA GeForce RTX 4070",
+        "memory_mb": 12288,
+        "memory_free_mb": 11264,
+        "driver": "560.35.03",
+        "compute_cap": "8.9",
+        "utilisation_pct": 3,
+        "temperature_c": 41,
+        "power_w": 18,
+        "unavailable_reason": null,
+        "uuid": "GPU-ab12cd34",
+        "source": "nvidia-smi"
+      }
+    ],
+    "nvidia": {
+      "smi": "/usr/bin/nvidia-smi",
+      "ok": true,
+      "stderr": null,
+      "driver": "560.35.03",
+      "cuda_driver_version": "12.6",
+      "cuda_runtime_version": "12.6",
+      "source": "nvidia-smi"
+    },
+    "opencl": {
+      "loader": null,
+      "icd_files": [],
+      "platforms": [],
+      "devices": [],
+      "source": "ldconfig -p"
+    },
+    "tools": {
+      "git": "2.43.0",
+      "g++": "13.2.0",
+      "cmake": "3.28.3",
+      "curl": "8.5.0",
+      "wget": "1.21.4",
+      "python3": "3.12.3",
+      "uv": null,
+      "micromamba": null,
+      "tcsh": null,
+      "rsync": "3.2.7"
+    },
+    "capabilities": [
+      "os:linux",
+      "arch:x86_64",
+      "gpu:nvidia",
+      "cuda:12.6"
+    ],
+    "fetchers": {
+      "curl": "8.5.0",
+      "wget": "1.21.4",
+      "python3": "3.12.3",
+      "ca_bundle": "/etc/ssl/certs/ca-certificates.crt"
+    },
+    "proxy": {
+      "https_proxy": "http://127.0.0.1:3128",
+      "http_proxy": "http://127.0.0.1:3128",
+      "no_proxy": "localhost",
+      "ca_file": "/usr/local/share/ca-certificates/corp.crt",
+      "localhost_proxied": true
+    },
+    "disks": [
+      {
+        "path": "~/.ligandry",
+        "role": "prefix",
+        "fstype": "ext4",
+        "free_bytes": 476741369856,
+        "total_bytes": 999653638144,
+        "writable": true,
+        "noexec": false,
+        "warning": null,
+        "source": "findmnt -T"
+      },
+      {
+        "path": "~/.local/share/ligandry",
+        "role": "data",
+        "fstype": "ext4",
+        "free_bytes": 476741369856,
+        "total_bytes": 999653638144,
+        "writable": true,
+        "noexec": false,
+        "warning": null,
+        "source": "findmnt -T"
+      },
+      {
+        "path": "/tmp",
+        "role": "tmp",
+        "fstype": "tmpfs",
+        "free_bytes": 17179869184,
+        "total_bytes": 17179869184,
+        "writable": true,
+        "noexec": false,
+        "warning": null,
+        "source": "findmnt -T"
+      }
+    ],
+    "prefix": {
+      "path": "~/.ligandry",
+      "exists": false,
+      "state": "absent",
+      "components": 0,
+      "size_bytes": null,
+      "holds_data": false
+    },
+    "network": {
+      "online": true,
+      "speed_bps": 2097152,
+      "checked_at": null,
+      "work_offline": false
+    }
+  },
+  "preflight": {
+    "P14": {
+      "status": "fix",
+      "detail": "The proxy also covers 127.0.0.1, which stops Ligandry talking to itself.",
+      "state_id": "S20"
+    }
+  }
+}

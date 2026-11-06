@@ -1,8 +1,38 @@
 [
   {
-    "name": "shell JS (React, Router, Query, Radix, motion, cmdk, zustand, zod, icons): UX_SPEC 9.2 budget 260 KB gzip",
-    "path": "../../ligandry/web/assets/index-*.js",
+    "name": "shell JS, every chunk the first paint loads (React, Router, Query, Radix, motion, cmdk, zustand, zod, icons): UX_SPEC 9.2 budget 260 KB gzip",
+    "path": [
+      "../../ligandry/web/assets/index-*.js",
+      "../../ligandry/web/assets/rolldown-runtime-*.js",
+      "../../ligandry/web/assets/shell-*.js",
+      "../../ligandry/web/assets/ui-*.js",
+      "../../ligandry/web/assets/useMutation-*.js"
+    ],
     "limit": "260 KB",
+    "gzip": true
+  },
+  {
+    "name": "the lazily loaded route chunks together (each route is split, 10.1): no budget of its own yet, kept visible",
+    "path": [
+      "../../ligandry/web/assets/_shell-*.js",
+      "../../ligandry/web/assets/screens*.js",
+      "../../ligandry/web/assets/settings*.js",
+      "../../ligandry/web/assets/targets-*.js",
+      "../../ligandry/web/assets/molecule-sets-*.js",
+      "../../ligandry/web/assets/engines-manager-*.js",
+      "../../ligandry/web/assets/examples-*.js",
+      "../../ligandry/web/assets/doctor-*.js",
+      "../../ligandry/web/assets/compare-*.js",
+      "../../ligandry/web/assets/record-*.js",
+      "../../ligandry/web/assets/run-*.js",
+      "../../ligandry/web/assets/setup-*.js",
+      "../../ligandry/web/assets/results-*.js",
+      "../../ligandry/web/assets/molecule-*.js",
+      "../../ligandry/web/assets/consensus-*.js",
+      "../../ligandry/web/assets/flexibility-*.js",
+      "../../ligandry/web/assets/export-*.js"
+    ],
+    "limit": "120 KB",
     "gzip": true
   },
   {
@@ -19,7 +49,10 @@
   },
   {
     "name": "mono subsets (8.5: 32.6 KB and 33.9 KB)",
-    "path": ["public/fonts/mono-ligandry-regular.woff2", "public/fonts/mono-ligandry-bold.woff2"],
+    "path": [
+      "public/fonts/mono-ligandry-regular.woff2",
+      "public/fonts/mono-ligandry-bold.woff2"
+    ],
     "limit": "67 KB",
     "gzip": false
   }

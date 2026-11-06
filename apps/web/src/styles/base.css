@@ -260,6 +260,47 @@
     background: var(--bg-3);
     box-shadow: inset 2px 0 0 var(--ink-1);
   }
+  /* The only things allowed to loop (8.8): an indeterminate indicator and the live-state marker; their twins are static. */
+  .progress-sweep {
+    animation: progress-sweep 1.4s var(--ease-in-out) infinite;
+  }
+  .state-glyph-running {
+    animation: spin 1.2s linear infinite;
+    transform-origin: center;
+  }
+  .app-grid {
+    display: grid;
+    height: 100%;
+    grid-template-rows: var(--layout-top-bar) minmax(0, 1fr) auto;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "top top top"
+      "rail main side"
+      "strip strip strip";
+  }
+  .app-top { grid-area: top; }
+  .app-rail { grid-area: rail; }
+  .app-main { grid-area: main; }
+  .app-side { grid-area: side; }
+  .app-strip { grid-area: strip; }
+  @media (max-width: 1023px) {
+    .app-grid {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: var(--layout-top-bar) minmax(0, 1fr) auto auto;
+      grid-template-areas:
+        "top"
+        "main"
+        "rail"
+        "strip";
+    }
+    .app-side { display: none; }
+  }
+  .content-gutter {
+    padding-inline: var(--gutter);
+  }
+  .wizard-column {
+    max-width: var(--layout-wizard-column);
+  }
 }
 
 @keyframes skeleton-shimmer {
@@ -304,7 +345,8 @@
 @media print {
   body {
     overflow: visible;
-    background: white;
+    background: var(--bg-canvas);
+    color: var(--ink-1);
   }
   .no-print {
     display: none !important;

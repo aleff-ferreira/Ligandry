@@ -59,7 +59,8 @@ function cspPlugin(): Plugin {
 export default defineConfig(({ mode, command }) => {
   const apiTarget = process.env.API_TARGET ?? 'http://127.0.0.1:8000';
   const gallery = mode !== 'production';
-  const pkg = JSON.parse(readFileSync(resolve(__dirname, 'package.json'), 'utf8')) as { version: string };
+  const here = import.meta.dirname;
+  const pkg = JSON.parse(readFileSync(resolve(here, 'package.json'), 'utf8')) as { version: string };
   const proxy = {
     '/api': { target: apiTarget, changeOrigin: false },
     '/openapi.json': { target: apiTarget, changeOrigin: false },
@@ -72,15 +73,16 @@ export default defineConfig(({ mode, command }) => {
       __APP_VERSION__: JSON.stringify(pkg.version),
     },
     build: {
-      outDir: resolve(__dirname, '../../ligandry/web'),
+      // LIGANDRY_WEB_OUT lets a parallel job build into a private folder; the default is the folder the Python package serves.
+      outDir: process.env.LIGANDRY_WEB_OUT ? resolve(process.env.LIGANDRY_WEB_OUT) : resolve(here, '../../ligandry/web'),
       emptyOutDir: true,
       sourcemap: false,
       target: 'es2022',
       assetsInlineLimit: 0,
       rollupOptions: {
         input: gallery
-          ? { main: resolve(__dirname, 'index.html'), gallery: resolve(__dirname, 'gallery/index.html') }
-          : resolve(__dirname, 'index.html'),
+          ? { main: resolve(here, 'index.html'), gallery: resolve(here, 'gallery/index.html') }
+          : resolve(here, 'index.html'),
       },
       chunkSizeWarningLimit: 1200,
     },

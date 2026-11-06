@@ -1,0 +1,165 @@
+{
+  "_comment": "A simulated machine for the installer matrix (UX_SPEC 3.12, 13.4). `system` is a SystemInfo document as GET /api/system returns it; `preflight` overrides single checks of P01..P17. The fake API reads this file (apps/web/fake-api) and `ligandry serve --simulate-host` will read the same one.",
+  "id": "HF11",
+  "title": "Compute capability below 5.0",
+  "covers": [
+    "S12",
+    "S43",
+    "S44"
+  ],
+  "variants": {
+    "a": "Pascal (S43)",
+    "b": "4 GB of video memory (S44)"
+  },
+  "system": {
+    "os": "linux",
+    "distro": "ubuntu",
+    "distro_version": "24.04",
+    "distro_like": [
+      "debian"
+    ],
+    "arch": "x86_64",
+    "wsl": false,
+    "wsl_kind": null,
+    "kernel": "6.8.0-45-generic",
+    "glibc": "2.39",
+    "python": "3.12.3",
+    "cpu_count": 16,
+    "cpu_affinity": 16,
+    "memory_total_bytes": 34359738368,
+    "memory_available_bytes": 25769803776,
+    "swap_bytes": 2147483648,
+    "root": false,
+    "sudo": "password",
+    "container": null,
+    "supported": {
+      "status": "supported",
+      "reason": null,
+      "state_id": null
+    },
+    "gpus": [
+      {
+        "index": 0,
+        "id": "gpu-0-750ti000",
+        "name": "NVIDIA GeForce GTX 750 Ti",
+        "memory_mb": 2048,
+        "memory_free_mb": 1792,
+        "driver": "470.223.02",
+        "compute_cap": "3.5",
+        "utilisation_pct": 0,
+        "temperature_c": 40,
+        "power_w": 15,
+        "unavailable_reason": null,
+        "uuid": "GPU-750ti000",
+        "source": "nvidia-smi"
+      }
+    ],
+    "nvidia": {
+      "smi": "/usr/bin/nvidia-smi",
+      "ok": true,
+      "stderr": null,
+      "driver": "470.223.02",
+      "cuda_driver_version": "11.4",
+      "cuda_runtime_version": "11.4",
+      "source": "nvidia-smi"
+    },
+    "opencl": {
+      "loader": null,
+      "icd_files": [],
+      "platforms": [],
+      "devices": [],
+      "source": "ldconfig -p"
+    },
+    "tools": {
+      "git": "2.43.0",
+      "g++": "13.2.0",
+      "cmake": "3.28.3",
+      "curl": "8.5.0",
+      "wget": "1.21.4",
+      "python3": "3.12.3",
+      "uv": null,
+      "micromamba": null,
+      "tcsh": null,
+      "rsync": "3.2.7"
+    },
+    "capabilities": [
+      "os:linux",
+      "arch:x86_64",
+      "gpu:nvidia",
+      "cuda:11.4"
+    ],
+    "fetchers": {
+      "curl": "8.5.0",
+      "wget": "1.21.4",
+      "python3": "3.12.3",
+      "ca_bundle": "/etc/ssl/certs/ca-certificates.crt"
+    },
+    "proxy": {
+      "https_proxy": null,
+      "http_proxy": null,
+      "no_proxy": null,
+      "ca_file": null,
+      "localhost_proxied": false
+    },
+    "disks": [
+      {
+        "path": "~/.ligandry",
+        "role": "prefix",
+        "fstype": "ext4",
+        "free_bytes": 476741369856,
+        "total_bytes": 999653638144,
+        "writable": true,
+        "noexec": false,
+        "warning": null,
+        "source": "findmnt -T"
+      },
+      {
+        "path": "~/.local/share/ligandry",
+        "role": "data",
+        "fstype": "ext4",
+        "free_bytes": 476741369856,
+        "total_bytes": 999653638144,
+        "writable": true,
+        "noexec": false,
+        "warning": null,
+        "source": "findmnt -T"
+      },
+      {
+        "path": "/tmp",
+        "role": "tmp",
+        "fstype": "tmpfs",
+        "free_bytes": 17179869184,
+        "total_bytes": 17179869184,
+        "writable": true,
+        "noexec": false,
+        "warning": null,
+        "source": "findmnt -T"
+      }
+    ],
+    "prefix": {
+      "path": "~/.ligandry",
+      "exists": false,
+      "state": "absent",
+      "components": 0,
+      "size_bytes": null,
+      "holds_data": false
+    },
+    "network": {
+      "online": true,
+      "speed_bps": 12582912,
+      "checked_at": null,
+      "work_offline": false
+    }
+  },
+  "preflight": {
+    "P09": {
+      "status": "blocked",
+      "detail": "This graphics card is below the lowest compute capability the engines are built for.",
+      "state_id": "S12",
+      "blocks": [
+        "autodock-gpu",
+        "gnina"
+      ]
+    }
+  }
+}

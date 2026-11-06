@@ -1,0 +1,95 @@
+# CI for the interface (UX_SPEC 13.3, 13.9). Owner: W10.
+# Three jobs: `check` is the gate every stream runs locally (`npm run check`); `e2e` drives the built page against the
+# fake API in the pinned Chromium; `generated` proves nothing generated was hand-edited. The visual baselines of 13.5
+# are not run here yet: they are taken on one machine and reviewed by W2 and the designer before they are committed
+# (see apps/web/INTEGRATION_NOTES.md).
+name: web
+
+on:
+  push:
+    paths:
+      - 'apps/web/**'
+      - 'packages/api-client/**'
+      - 'ligandry/messages/**'
+      - '.github/workflows/web.yml'
+  pull_request:
+    paths:
+      - 'apps/web/**'
+      - 'packages/api-client/**'
+      - 'ligandry/messages/**'
+      - '.github/workflows/web.yml'
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: apps/web
+
+jobs:
+  check:
+    name: check (typecheck, lint, unit, build, budgets)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: apps/web/.nvmrc
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm ci
+      # Generate, typecheck, lint, stylelint, unit tests (including the lint-rule fixtures and the static honesty
+      # scans HT02 and HT16), the production build, the size budgets of 9.2, the token contrast and palette checks of
+      # 8.14, the glyph coverage of 8.5 and the licence allow-list.
+      - run: npm run check
+      - name: the wheel must carry a real build, never the placeholder (10.9)
+        run: |
+          test -f ../../ligandry/web/index.html
+          ! grep -q 'name="ligandry-placeholder"' ../../ligandry/web/index.html
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: web-build
+          path: ligandry/web
+          retention-days: 7
+
+  generated:
+    name: generated files are in step with their source
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: apps/web/.nvmrc
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm ci
+      # The message catalogue has one source (9.4); the tokens, the API types and the licence list are generated.
+      - run: node scripts/gen-messages.mjs --check
+      - run: npm run gen:tokens && npm run gen:api && npm run gen:licenses
+      - name: nothing generated was hand-edited
+        run: git diff --exit-code -- ../../apps/web/messages ../../apps/web/src/styles/tokens.css ../../apps/web/src/shared/theme/tokens.ts ../../apps/web/src/generated ../../packages/api-client/schema.d.ts
+
+  e2e:
+    name: e2e (smoke, honesty, axe, gallery)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: apps/web/.nvmrc
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: build the page the specs drive
+        run: npm run build
+      # The config starts the fake API (and, for the gallery project, the dev server) and stops them again.
+      # LIGANDRY_CHROMIUM is unset here on purpose: on a runner the Playwright-managed browser is the right one.
+      - run: npm run test:e2e:all
+        env:
+          CI: '1'
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: apps/web/playwright-report
+          retention-days: 7

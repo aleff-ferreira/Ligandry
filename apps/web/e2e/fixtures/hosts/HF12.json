@@ -1,0 +1,171 @@
+{
+  "_comment": "A simulated machine for the installer matrix (UX_SPEC 3.12, 13.4). `system` is a SystemInfo document as GET /api/system returns it; `preflight` overrides single checks of P01..P17. The fake API reads this file (apps/web/fake-api) and `ligandry serve --simulate-host` will read the same one.",
+  "id": "HF12",
+  "title": "Small disk and a noexec /tmp",
+  "covers": [
+    "S15",
+    "S16",
+    "S17",
+    "S18",
+    "S45",
+    "S46"
+  ],
+  "variants": {
+    "a": "low memory (S17)"
+  },
+  "system": {
+    "os": "linux",
+    "distro": "ubuntu",
+    "distro_version": "24.04",
+    "distro_like": [
+      "debian"
+    ],
+    "arch": "x86_64",
+    "wsl": false,
+    "wsl_kind": null,
+    "kernel": "6.8.0-45-generic",
+    "glibc": "2.39",
+    "python": "3.12.3",
+    "cpu_count": 16,
+    "cpu_affinity": 16,
+    "memory_total_bytes": 4294967296,
+    "memory_available_bytes": 1288490188.8,
+    "swap_bytes": 2147483648,
+    "root": false,
+    "sudo": "password",
+    "container": null,
+    "supported": {
+      "status": "supported",
+      "reason": null,
+      "state_id": null
+    },
+    "gpus": [
+      {
+        "index": 0,
+        "id": "gpu-0-ab12cd34",
+        "name": "NVIDIA GeForce RTX 4070",
+        "memory_mb": 12288,
+        "memory_free_mb": 11264,
+        "driver": "560.35.03",
+        "compute_cap": "8.9",
+        "utilisation_pct": 3,
+        "temperature_c": 41,
+        "power_w": 18,
+        "unavailable_reason": null,
+        "uuid": "GPU-ab12cd34",
+        "source": "nvidia-smi"
+      }
+    ],
+    "nvidia": {
+      "smi": "/usr/bin/nvidia-smi",
+      "ok": true,
+      "stderr": null,
+      "driver": "560.35.03",
+      "cuda_driver_version": "12.6",
+      "cuda_runtime_version": "12.6",
+      "source": "nvidia-smi"
+    },
+    "opencl": {
+      "loader": null,
+      "icd_files": [],
+      "platforms": [],
+      "devices": [],
+      "source": "ldconfig -p"
+    },
+    "tools": {
+      "git": "2.43.0",
+      "g++": "13.2.0",
+      "cmake": "3.28.3",
+      "curl": "8.5.0",
+      "wget": "1.21.4",
+      "python3": "3.12.3",
+      "uv": null,
+      "micromamba": null,
+      "tcsh": null,
+      "rsync": "3.2.7"
+    },
+    "capabilities": [
+      "os:linux",
+      "arch:x86_64",
+      "gpu:nvidia",
+      "cuda:12.6"
+    ],
+    "fetchers": {
+      "curl": "8.5.0",
+      "wget": "1.21.4",
+      "python3": "3.12.3",
+      "ca_bundle": "/etc/ssl/certs/ca-certificates.crt"
+    },
+    "proxy": {
+      "https_proxy": null,
+      "http_proxy": null,
+      "no_proxy": null,
+      "ca_file": null,
+      "localhost_proxied": false
+    },
+    "disks": [
+      {
+        "path": "~/.ligandry",
+        "role": "prefix",
+        "fstype": "ext4",
+        "free_bytes": 3221225472,
+        "total_bytes": 64424509440,
+        "writable": true,
+        "noexec": false,
+        "warning": "Less than 10 GB free",
+        "source": "findmnt -T"
+      },
+      {
+        "path": "~/.local/share/ligandry",
+        "role": "data",
+        "fstype": "ext4",
+        "free_bytes": 3221225472,
+        "total_bytes": 64424509440,
+        "writable": true,
+        "noexec": false,
+        "warning": "Less than 10 GB free",
+        "source": "findmnt -T"
+      },
+      {
+        "path": "/tmp",
+        "role": "tmp",
+        "fstype": "tmpfs",
+        "free_bytes": 1073741824,
+        "total_bytes": 2147483648,
+        "writable": true,
+        "noexec": true,
+        "warning": "Mounted noexec",
+        "source": "findmnt -T"
+      }
+    ],
+    "prefix": {
+      "path": "~/.ligandry",
+      "exists": false,
+      "state": "absent",
+      "components": 0,
+      "size_bytes": null,
+      "holds_data": false
+    },
+    "network": {
+      "online": true,
+      "speed_bps": 12582912,
+      "checked_at": null,
+      "work_offline": false
+    }
+  },
+  "preflight": {
+    "P10": {
+      "status": "blocked",
+      "detail": "Your disk has 3.0 GB free; the parts you chose need more.",
+      "state_id": "S15",
+      "blocks": [
+        "gnina"
+      ]
+    },
+    "P11": {
+      "status": "fix",
+      "detail": "/tmp is mounted noexec, so build steps cannot run from it.",
+      "state_id": "S16"
+    }
+  }
+}

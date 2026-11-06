@@ -9,17 +9,26 @@ import results from '../../../messages/results.json';
 import ui from '../../../messages/ui.json';
 
 export type PluralForms = { zero?: string; one?: string; two?: string; few?: string; many?: string; other: string };
-export type CatalogueEntry = string | PluralForms;
+/** A catalogue entry may also be the fixes of a code (API_CONTRACT 1.2): `{id, label, kind}` rows, read with copyFixes. */
+export interface CatalogueFix {
+  id: string;
+  label: string;
+  kind?: string;
+  [extra: string]: unknown;
+}
+export type CatalogueEntry = string | PluralForms | CatalogueFix[];
 export type Params = Record<string, string | number | undefined | null>;
 
+const domain = (loaded: unknown): Record<string, CatalogueEntry> => loaded as Record<string, CatalogueEntry>;
+
 export const catalogue: Record<string, CatalogueEntry> = {
-  ...(ui as Record<string, CatalogueEntry>),
-  ...(errors as Record<string, CatalogueEntry>),
-  ...(install as Record<string, CatalogueEntry>),
-  ...(engines as Record<string, CatalogueEntry>),
-  ...(plan as Record<string, CatalogueEntry>),
-  ...(flex as Record<string, CatalogueEntry>),
-  ...(results as Record<string, CatalogueEntry>),
+  ...domain(ui),
+  ...domain(errors),
+  ...domain(install),
+  ...domain(engines),
+  ...domain(plan),
+  ...domain(flex),
+  ...domain(results),
 };
 
 export const CATALOGUE_DOMAINS = ['ui', 'errors', 'install', 'engines', 'plan', 'flex', 'results'] as const;
@@ -37,6 +46,8 @@ function interpolate(template: string, params?: Params): string {
 
 function resolve(entry: CatalogueEntry, params?: Params): string {
   if (typeof entry === 'string') return interpolate(entry, params);
+  // The fixes of a code read as their labels, the same way AppError builds its "what to do" line (9.4).
+  if (Array.isArray(entry)) return entry.map((f) => interpolate(f.label, params)).join(' / ');
   const count = typeof params?.count === 'number' ? params.count : Number(params?.count ?? NaN);
   const category = Number.isFinite(count) ? plural.select(count) : 'other';
   const form = entry[category] ?? entry.other;
@@ -87,7 +98,13 @@ export function copyKeys(prefix: string, suffix = ''): string[] {
 export function glossary(): { id: string; name: string; definition: string }[] {
   return copyKeys('ui.glossary.', '.name').map((id) => ({
     id,
-    name: copy(`ui.glossary.${id}.name`),
-    definition: copy(`ui.glossary.${id}.definition`),
+    name: copyCode('ui', `glossary.${id}`, 'name'),
+    definition: copyCode('ui', `glossary.${id}`, 'definition'),
   }));
+}
+
+/** The fixes of a code (`errors.E_DISK_FULL.fixes`), as rows a page can render as buttons. */
+export function copyFixes(id: string): CatalogueFix[] {
+  const entry = catalogue[id];
+  return Array.isArray(entry) ? entry : [];
 }

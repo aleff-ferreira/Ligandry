@@ -1,0 +1,689 @@
+// Inputs (UX_SPEC 8.13): TextField, NumberField (unit suffix, steppers, min and max messages), Slider (recommended band
+// and engine-default tick), Select, Combobox, SegmentedControl, Checkbox, Switch, ChoiceCard, FileDrop (with a button
+// twin), ResidueInput, SmilesInput, SeedInput. Validation text sits below the control and is linked by id; units are
+// never placeholders; NumberField formats with Intl through format.ts and never parseFloat on text (8.13).
+import * as RadixCheckbox from '@radix-ui/react-checkbox';
+import * as RadixRadio from '@radix-ui/react-radio-group';
+import * as RadixSlider from '@radix-ui/react-slider';
+import * as RadixSwitch from '@radix-ui/react-switch';
+import { Check, ChevronDown, Dices, Minus, Plus, Upload } from 'lucide-react';
+import { forwardRef, useId, useMemo, useRef, useState, type ChangeEvent, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from 'react';
+import { describedBy, formatBytes, formatDecimal, formatInteger } from '../lib';
+import { copy } from '../messages';
+import { Button, IconButton } from './Button';
+import { cn } from './cn';
+
+// ---- Field frame ----------------------------------------------------------------------------------------------------------
+export interface FieldProps {
+  label: string;
+  /** One sentence of help under the label (never in a placeholder). */
+  help?: ReactNode;
+  /** The validation message, below the control, linked by aria-describedby. */
+  error?: string;
+  /** Provenance chip or evidence chip next to the label. */
+  mark?: ReactNode;
+  required?: boolean;
+  className?: string;
+  labelHidden?: boolean;
+}
+
+function useField(props: FieldProps, explicitId?: string) {
+  const gen = useId();
+  const id = explicitId ?? gen;
+  const helpId = props.help ? `${id}-help` : undefined;
+  const errorId = props.error ? `${id}-error` : undefined;
+  return { id, helpId, errorId, describedBy: describedBy(helpId, errorId) };
+}
+
+function Frame({ field, id, helpId, errorId, children }: { field: FieldProps; id: string; helpId?: string; errorId?: string; children: ReactNode }) {
+  return (
+    <div className={cn('flex flex-col gap-1', field.className)}>
+      <div className="flex flex-wrap items-center gap-2">
+        <label htmlFor={id} className={cn('text-sm font-[500] text-ink', field.labelHidden && 'sr-only')}>
+          {field.label}
+        </label>
+        {field.mark}
+      </div>
+      {field.help ? (
+        <p id={helpId} className="text-sm text-ink-2">
+          {field.help}
+        </p>
+      ) : null}
+      {children}
+      {field.error ? (
+        <p id={errorId} className="text-sm text-crit-text" role="alert">
+          {field.error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+// ---- TextField -------------------------------------------------------------------------------------------------------------
+export interface TextFieldProps extends FieldProps, Omit<InputHTMLAttributes<HTMLInputElement>, 'className' | 'required'> {
+  mono?: boolean;
+  inputClassName?: string;
+}
+
+export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function TextField({ label, help, error, mark, required, className, labelHidden, mono, inputClassName, id: explicitId, ...rest }, ref) {
+  const field = { label, help, error, mark, required, className, labelHidden };
+  const f = useField(field, explicitId);
+  return (
+    <Frame field={field} id={f.id} helpId={f.helpId} errorId={f.errorId}>
+      <input ref={ref} id={f.id} className={cn('control w-full', mono && 'mono', inputClassName)} aria-invalid={error ? 'true' : undefined} aria-describedby={f.describedBy} aria-required={required || undefined} {...rest} />
+    </Frame>
+  );
+});
+
+export interface TextAreaProps extends FieldProps, Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, 'className' | 'required'> {
+  mono?: boolean;
+}
+
+export const TextArea = forwardRef<HTMLTextAreaElement, TextAreaProps>(function TextArea({ label, help, error, mark, required, className, labelHidden, mono, id: explicitId, rows = 4, ...rest }, ref) {
+  const field = { label, help, error, mark, required, className, labelHidden };
+  const f = useField(field, explicitId);
+  return (
+    <Frame field={field} id={f.id} helpId={f.helpId} errorId={f.errorId}>
+      <textarea ref={ref} id={f.id} rows={rows} className={cn('control h-auto w-full resize-y py-2', mono && 'mono')} aria-invalid={error ? 'true' : undefined} aria-describedby={f.describedBy} {...rest} />
+    </Frame>
+  );
+});
+
+// ---- NumberField -----------------------------------------------------------------------------------------------------------
+export interface NumberFieldProps extends FieldProps {
+  value: number | null;
+  onChange: (value: number | null) => void;
+  unit?: string;
+  min?: number;
+  max?: number;
+  step?: number;
+  decimals?: number;
+  id?: string;
+  disabledReason?: string;
+  /** Text under the control naming the bounds the server set (`At least 1`, `At most 2,048`). */
+  boundsFromServer?: boolean;
+}
+
+/** Parses typed text with Intl-aware rules: grouping separators and the U+2212 minus are accepted; nothing else is guessed. */
+export function parseNumberText(text: string): number | null {
+  const cleaned = text.trim().replace(/−/g, '-').replace(/,/g, '').replace(/\s/g, '');
+  if (cleaned === '' || cleaned === '-' || cleaned === '.') return null;
+  if (!/^-?\d*(\.\d+)?$/.test(cleaned)) return Number.NaN;
+  return Number(cleaned);
+}
+
+export function NumberField({ label, help, error, mark, required, className, labelHidden, value, onChange, unit, min, max, step = 1, decimals, id: explicitId, disabledReason, boundsFromServer = true }: NumberFieldProps) {
+  const field = { label, help, error, mark, required, className, labelHidden };
+  const f = useField(field, explicitId);
+  const fmt = (v: number) => (decimals === undefined ? (Number.isInteger(v) ? formatInteger(v) : formatDecimal(v, 2)) : formatDecimal(v, decimals));
+  const [text, setText] = useState(value === null ? '' : fmt(value));
+  const [bad, setBad] = useState(false);
+  const lastValue = useRef(value);
+  if (lastValue.current !== value) {
+    lastValue.current = value;
+    setText(value === null ? '' : fmt(value));
+    setBad(false);
+  }
+  const bounds: string[] = [];
+  if (boundsFromServer && min !== undefined) bounds.push(copy('ui.number.min', { min: fmt(min) }));
+  if (boundsFromServer && max !== undefined) bounds.push(copy('ui.number.max', { max: fmt(max) }));
+  const boundsId = bounds.length ? `${f.id}-bounds` : undefined;
+  const commit = (e: ChangeEvent<HTMLInputElement>) => {
+    setText(e.target.value);
+    const parsed = parseNumberText(e.target.value);
+    if (parsed === null) {
+      setBad(false);
+      onChange(null);
+      return;
+    }
+    if (Number.isNaN(parsed)) {
+      setBad(true);
+      return;
+    }
+    setBad(false);
+    onChange(parsed);
+  };
+  const nudge = (dir: 1 | -1) => {
+    const base = value ?? min ?? 0;
+    let next = base + dir * step;
+    if (min !== undefined) next = Math.max(min, next);
+    if (max !== undefined) next = Math.min(max, next);
+    onChange(next);
+  };
+  const disabled = Boolean(disabledReason);
+  const msg = error ?? (bad ? copy('ui.number.not_a_number') : undefined);
+  return (
+    <Frame field={{ ...field, error: msg }} id={f.id} helpId={f.helpId} errorId={msg ? `${f.id}-error` : undefined}>
+      <div className="flex items-stretch">
+        <div className={cn('control flex min-w-0 flex-1 items-center gap-2 rounded-r-none pr-2', disabled && 'text-ink-disabled')}>
+          <input
+            id={f.id}
+            type="text"
+            inputMode="decimal"
+            className="num min-w-0 flex-1 bg-transparent outline-none"
+            value={text}
+            onChange={commit}
+            disabled={disabled}
+            aria-invalid={msg ? 'true' : undefined}
+            aria-describedby={describedBy(f.helpId, msg ? `${f.id}-error` : undefined, boundsId)}
+            aria-required={required || undefined}
+          />
+          {unit ? <span className="unit text-sm">{unit}</span> : null}
+        </div>
+        <IconButton label={copy('ui.number.decrease')} className="rounded-none border-l-0" onClick={() => nudge(-1)} disabledReason={disabledReason} size="md">
+          <Minus size={16} />
+        </IconButton>
+        <IconButton label={copy('ui.number.increase')} className="rounded-l-none border-l-0" onClick={() => nudge(1)} disabledReason={disabledReason} size="md">
+          <Plus size={16} />
+        </IconButton>
+      </div>
+      {bounds.length ? (
+        <p id={boundsId} className="text-xs text-ink-3">
+          {bounds.join(' · ')}
+        </p>
+      ) : null}
+      {disabledReason ? <p className="text-sm text-ink-2">{disabledReason}</p> : null}
+    </Frame>
+  );
+}
+
+// ---- Slider ---------------------------------------------------------------------------------------------------------------
+export interface SliderProps extends FieldProps {
+  value: number;
+  onChange: (value: number) => void;
+  min: number;
+  max: number;
+  step?: number;
+  unit?: string;
+  /** The recommended band drawn on the track (from x-ligandry.recommended, never a page constant). */
+  recommended?: { min: number; max: number } | null;
+  /** The engine default tick (x-ligandry.engine_default). */
+  engineDefault?: number | null;
+  id?: string;
+  decimals?: number;
+}
+
+export function Slider({ label, help, error, mark, className, labelHidden, value, onChange, min, max, step = 1, unit, recommended, engineDefault, id: explicitId, decimals = 0 }: SliderProps) {
+  const field = { label, help, error, mark, className, labelHidden };
+  const f = useField(field, explicitId);
+  const pct = (v: number) => `${((v - min) / (max - min || 1)) * 100}%`;
+  return (
+    <Frame field={field} id={f.id} helpId={f.helpId} errorId={f.errorId}>
+      <div className="flex items-center gap-3">
+        <RadixSlider.Root id={f.id} className="relative flex h-8 flex-1 touch-none select-none items-center" value={[value]} onValueChange={([v]) => onChange(v ?? value)} min={min} max={max} step={step} aria-describedby={f.describedBy}>
+          <RadixSlider.Track className="relative h-1.5 flex-1 rounded-pill bg-surface-3">
+            {recommended ? (
+              <span className="absolute top-0 h-full rounded-pill bg-ink-3 opacity-60" style={{ left: pct(recommended.min), width: `calc(${pct(recommended.max)} - ${pct(recommended.min)})` }} title={copy('ui.slider.recommended', { min: formatDecimal(recommended.min, decimals), max: formatDecimal(recommended.max, decimals) })} />
+            ) : null}
+            <RadixSlider.Range className="absolute h-full rounded-pill bg-ink" />
+            {typeof engineDefault === 'number' ? <span className="absolute top-[-4px] h-[14px] w-[2px] bg-ink-2" style={{ left: pct(engineDefault) }} title={copy('ui.slider.engine_default', { value: formatDecimal(engineDefault, decimals) })} /> : null}
+          </RadixSlider.Track>
+          <RadixSlider.Thumb className="block h-5 w-5 rounded-pill border-2 border-ink bg-surface-1" aria-label={label} aria-valuetext={`${formatDecimal(value, decimals)}${unit ? ` ${unit}` : ''}`} />
+        </RadixSlider.Root>
+        <output className="num min-w-16 text-right text-sm" htmlFor={f.id}>
+          {formatDecimal(value, decimals)}
+          {unit ? <span className="unit"> {unit}</span> : null}
+        </output>
+      </div>
+      {recommended || typeof engineDefault === 'number' ? (
+        <p className="text-xs text-ink-3">
+          {recommended ? copy('ui.slider.recommended', { min: formatDecimal(recommended.min, decimals), max: formatDecimal(recommended.max, decimals) }) : null}
+          {recommended && typeof engineDefault === 'number' ? ' · ' : null}
+          {typeof engineDefault === 'number' ? copy('ui.slider.engine_default', { value: formatDecimal(engineDefault, decimals) }) : null}
+        </p>
+      ) : null}
+    </Frame>
+  );
+}
+
+// ---- Select ---------------------------------------------------------------------------------------------------------------
+export interface SelectOption {
+  value: string;
+  label: string;
+  disabledReason?: string;
+}
+export interface SelectProps extends FieldProps {
+  value: string;
+  onChange: (value: string) => void;
+  options: SelectOption[];
+  id?: string;
+  placeholder?: string;
+  disabledReason?: string;
+}
+
+/** A native select: the most accessible primitive; styled through the control class. */
+export function Select({ label, help, error, mark, required, className, labelHidden, value, onChange, options, id: explicitId, placeholder, disabledReason }: SelectProps) {
+  const field = { label, help, error, mark, required, className, labelHidden };
+  const f = useField(field, explicitId);
+  return (
+    <Frame field={field} id={f.id} helpId={f.helpId} errorId={f.errorId}>
+      <div className="relative">
+        <select id={f.id} className="control w-full appearance-none pr-9" value={value} onChange={(e) => onChange(e.target.value)} aria-describedby={f.describedBy} aria-invalid={error ? 'true' : undefined} disabled={Boolean(disabledReason)}>
+          {placeholder ? (
+            <option value="" disabled>
+              {placeholder}
+            </option>
+          ) : null}
+          {options.map((o) => (
+            <option key={o.value} value={o.value} disabled={Boolean(o.disabledReason)}>
+              {o.label}
+              {o.disabledReason ? ` (${o.disabledReason})` : ''}
+            </option>
+          ))}
+        </select>
+        <ChevronDown size={16} aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-ink-3" />
+      </div>
+      {disabledReason ? <p className="text-sm text-ink-2">{disabledReason}</p> : null}
+    </Frame>
+  );
+}
+
+// ---- Combobox -------------------------------------------------------------------------------------------------------------
+export interface ComboboxProps extends FieldProps {
+  value: string;
+  onChange: (value: string) => void;
+  options: SelectOption[];
+  id?: string;
+  /** Shown when nothing matches. */
+  emptyText?: string;
+}
+
+/** A text input with a filtered listbox (ARIA combobox pattern); arrows move, Enter picks, Esc closes. */
+export function Combobox({ label, help, error, mark, required, className, labelHidden, value, onChange, options, id: explicitId, emptyText }: ComboboxProps) {
+  const field = { label, help, error, mark, required, className, labelHidden };
+  const f = useField(field, explicitId);
+  const listId = `${f.id}-list`;
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const filtered = useMemo(() => options.filter((o) => o.label.toLowerCase().includes(value.toLowerCase())), [options, value]);
+  const pick = (o: SelectOption) => {
+    onChange(o.label);
+    setOpen(false);
+  };
+  return (
+    <Frame field={field} id={f.id} helpId={f.helpId} errorId={f.errorId}>
+      <div className="relative">
+        <input
+          id={f.id}
+          role="combobox"
+          aria-expanded={open}
+          aria-controls={listId}
+          aria-autocomplete="list"
+          aria-activedescendant={open && filtered[active] ? `${listId}-${active}` : undefined}
+          aria-describedby={f.describedBy}
+          className="control w-full pr-9"
+          value={value}
+          onChange={(e) => {
+            onChange(e.target.value);
+            setOpen(true);
+            setActive(0);
+          }}
+          onFocus={() => setOpen(true)}
+          onBlur={() => window.setTimeout(() => setOpen(false), 120)}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              setOpen(true);
+              setActive((a) => Math.min(filtered.length - 1, a + 1));
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              setActive((a) => Math.max(0, a - 1));
+            } else if (e.key === 'Enter' && open && filtered[active]) {
+              e.preventDefault();
+              pick(filtered[active]);
+            } else if (e.key === 'Escape') setOpen(false);
+          }}
+        />
+        <IconButton label={copy('ui.combobox.open')} variant="ghost" size="sm" className="absolute right-1 top-1/2 -translate-y-1/2" onClick={() => setOpen((o) => !o)} tabIndex={-1}>
+          <ChevronDown size={16} />
+        </IconButton>
+        {open ? (
+          <ul id={listId} role="listbox" className="absolute left-0 right-0 top-full z-[var(--z-dialog)] mt-1 max-h-64 overflow-auto rounded-2 border border-line-2 bg-surface-2 p-1 shadow-pop">
+            {filtered.length === 0 ? <li className="px-3 py-2 text-sm text-ink-3">{emptyText ?? copy('ui.combobox.no_match')}</li> : null}
+            {filtered.map((o, i) => (
+              <li
+                key={o.value}
+                id={`${listId}-${i}`}
+                role="option"
+                aria-selected={i === active}
+                className={cn('cursor-default rounded-1 px-3 py-2 text-sm', i === active && 'row-selected')}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  pick(o);
+                }}
+                onMouseEnter={() => setActive(i)}
+              >
+                {o.label}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+    </Frame>
+  );
+}
+
+// ---- SegmentedControl ---------------------------------------------------------------------------------------------------
+export interface SegmentedControlProps {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  options: { value: string; label: string; disabledReason?: string }[];
+  className?: string;
+  size?: 'md' | 'sm';
+}
+
+/** A radio group drawn as segments (arrows move, Space selects). */
+export function SegmentedControl({ label, value, onChange, options, className, size = 'md' }: SegmentedControlProps) {
+  return (
+    <RadixRadio.Root aria-label={label} value={value} onValueChange={onChange} className={cn('inline-flex rounded-2 border border-line-input bg-inset p-0.5', className)}>
+      {options.map((o) => (
+        <RadixRadio.Item
+          key={o.value}
+          value={o.value}
+          disabled={Boolean(o.disabledReason)}
+          title={o.disabledReason}
+          className={cn(
+            'rounded-1 px-3 font-[500] text-ink-2 data-[state=checked]:bg-surface-3 data-[state=checked]:text-ink disabled:text-ink-disabled',
+            size === 'md' ? 'h-[calc(var(--control-h)-6px)] text-base' : 'h-7 text-sm',
+          )}
+        >
+          {o.label}
+        </RadixRadio.Item>
+      ))}
+    </RadixRadio.Root>
+  );
+}
+
+// ---- Checkbox, Switch -----------------------------------------------------------------------------------------------------
+export interface CheckboxProps {
+  label: ReactNode;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  help?: ReactNode;
+  disabledReason?: string;
+  className?: string;
+  id?: string;
+  indeterminate?: boolean;
+}
+
+export function Checkbox({ label, checked, onChange, help, disabledReason, className, id: explicitId, indeterminate }: CheckboxProps) {
+  const gen = useId();
+  const id = explicitId ?? gen;
+  const helpId = help ? `${id}-help` : undefined;
+  const whyId = disabledReason ? `${id}-why` : undefined;
+  return (
+    <div className={cn('flex flex-col gap-1', className)}>
+      <div className="flex items-start gap-2">
+        <RadixCheckbox.Root
+          id={id}
+          checked={indeterminate ? 'indeterminate' : checked}
+          onCheckedChange={(v) => onChange(v === true)}
+          disabled={Boolean(disabledReason)}
+          aria-describedby={describedBy(helpId, whyId)}
+          className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-1 border border-line-input bg-inset data-[state=checked]:border-ink data-[state=checked]:bg-ink data-[state=indeterminate]:bg-ink disabled:border-line disabled:bg-surface-3"
+        >
+          <RadixCheckbox.Indicator className="text-canvas">{indeterminate ? <Minus size={14} aria-hidden="true" /> : <Check size={14} aria-hidden="true" />}</RadixCheckbox.Indicator>
+        </RadixCheckbox.Root>
+        <label htmlFor={id} className={cn('text-base', disabledReason && 'text-ink-disabled')}>
+          {label}
+        </label>
+      </div>
+      {help ? (
+        <p id={helpId} className="pl-7 text-sm text-ink-2">
+          {help}
+        </p>
+      ) : null}
+      {disabledReason ? (
+        <p id={whyId} className="pl-7 text-sm text-ink-2">
+          {disabledReason}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+export interface SwitchProps {
+  label: ReactNode;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  help?: ReactNode;
+  disabledReason?: string;
+  className?: string;
+  id?: string;
+}
+
+export function Switch({ label, checked, onChange, help, disabledReason, className, id: explicitId }: SwitchProps) {
+  const gen = useId();
+  const id = explicitId ?? gen;
+  const helpId = help ? `${id}-help` : undefined;
+  const whyId = disabledReason ? `${id}-why` : undefined;
+  return (
+    <div className={cn('flex flex-col gap-1', className)}>
+      <div className="flex items-center justify-between gap-3">
+        <label htmlFor={id} className={cn('text-base', disabledReason && 'text-ink-disabled')}>
+          {label}
+        </label>
+        <RadixSwitch.Root
+          id={id}
+          checked={checked}
+          onCheckedChange={onChange}
+          disabled={Boolean(disabledReason)}
+          aria-describedby={describedBy(helpId, whyId)}
+          className="relative h-6 w-11 shrink-0 rounded-pill border border-line-input bg-inset data-[state=checked]:border-ink data-[state=checked]:bg-ink disabled:border-line disabled:bg-surface-3"
+        >
+          <RadixSwitch.Thumb className="block h-4 w-4 translate-x-1 rounded-pill bg-ink transition-transform duration-[var(--dur-2)] data-[state=checked]:translate-x-6 data-[state=checked]:bg-canvas" />
+        </RadixSwitch.Root>
+      </div>
+      {help ? (
+        <p id={helpId} className="text-sm text-ink-2">
+          {help}
+        </p>
+      ) : null}
+      {disabledReason ? (
+        <p id={whyId} className="text-sm text-ink-2">
+          {disabledReason}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+// ---- ChoiceCard ---------------------------------------------------------------------------------------------------------
+export interface ChoiceCardOption {
+  value: string;
+  title: string;
+  /** One line that names the consequence. */
+  consequence: ReactNode;
+  recommended?: boolean;
+  disabledReason?: string;
+  mark?: ReactNode;
+}
+export interface ChoiceCardGroupProps {
+  /** The question, rendered as the legend (2.8 Decision card is a fieldset with legend). */
+  legend: string;
+  value: string | null;
+  onChange: (value: string) => void;
+  options: ChoiceCardOption[];
+  recommendedLabel?: string;
+  className?: string;
+}
+
+/** Radio cards in a fieldset; nothing is preselected unless `value` says so (a risky option never is, 2.8). */
+export function ChoiceCardGroup({ legend, value, onChange, options, recommendedLabel, className }: ChoiceCardGroupProps) {
+  return (
+    <fieldset className={cn('m-0 min-w-0 border-0 p-0', className)}>
+      <legend className="mb-3 text-lg font-[600] text-ink">{legend}</legend>
+      <RadixRadio.Root value={value ?? ''} onValueChange={onChange} className="grid gap-2">
+        {options.map((o) => {
+          const id = `choice-${o.value}`;
+          return (
+            <label key={o.value} htmlFor={id} className={cn('flex cursor-pointer items-start gap-3 rounded-2 border border-line-2 bg-surface-1 p-3 hover:bg-hover has-[[data-state=checked]]:border-ink has-[[data-state=checked]]:bg-surface-2', o.disabledReason && 'cursor-not-allowed')}>
+              <RadixRadio.Item id={id} value={o.value} disabled={Boolean(o.disabledReason)} className="mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-pill border border-line-input bg-inset data-[state=checked]:border-ink disabled:border-line">
+                <RadixRadio.Indicator className="h-2.5 w-2.5 rounded-pill bg-ink" />
+              </RadixRadio.Item>
+              <span className="min-w-0 flex-1">
+                <span className="flex flex-wrap items-center gap-2 font-[500] text-ink">
+                  {o.title}
+                  {o.recommended && recommendedLabel ? <span className="rounded-1 border border-line-2 px-1.5 text-xs text-ink-2">{recommendedLabel}</span> : null}
+                  {o.mark}
+                </span>
+                <span className="block text-sm text-ink-2">{o.consequence}</span>
+                {o.disabledReason ? <span className="block text-sm text-ink-2">{o.disabledReason}</span> : null}
+              </span>
+            </label>
+          );
+        })}
+      </RadixRadio.Root>
+    </fieldset>
+  );
+}
+
+// ---- FileDrop ------------------------------------------------------------------------------------------------------------
+export interface FileDropProps {
+  label: string;
+  accept: string;
+  /** Human-readable formats (`.pdb, .cif, .pdbqt, also gzipped`). */
+  formats: string;
+  onFiles: (files: File[]) => void;
+  multiple?: boolean;
+  disabledReason?: string;
+  className?: string;
+  chosen?: File[];
+}
+
+/** A drop zone with a button twin: the button is the keyboard and screen-reader path (9.1 2.5.1). */
+export function FileDrop({ label, accept, formats, onFiles, multiple = false, disabledReason, className, chosen = [] }: FileDropProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [over, setOver] = useState(false);
+  const id = useId();
+  const disabled = Boolean(disabledReason);
+  return (
+    <div
+      className={cn('flex flex-col items-center gap-2 rounded-2 border border-dashed p-6 text-center', over ? 'border-ink bg-surface-2' : 'border-line-2', disabled && 'opacity-70', className)}
+      onDragOver={(e) => {
+        if (disabled) return;
+        e.preventDefault();
+        setOver(true);
+      }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => {
+        if (disabled) return;
+        e.preventDefault();
+        setOver(false);
+        onFiles(Array.from(e.dataTransfer.files));
+      }}
+    >
+      <Upload size={24} aria-hidden="true" className="text-ink-3" />
+      <input
+        ref={inputRef}
+        id={id}
+        type="file"
+        accept={accept}
+        multiple={multiple}
+        className="sr-only"
+        aria-label={label}
+        tabIndex={-1}
+        disabled={disabled}
+        onChange={(e) => onFiles(Array.from(e.target.files ?? []))}
+      />
+      <Button onClick={() => inputRef.current?.click()} disabledReason={disabledReason} aria-describedby={`${id}-formats`}>
+        {label}
+      </Button>
+      <p className="text-sm text-ink-2">{copy('ui.file.drop')}</p>
+      <p id={`${id}-formats`} className="text-xs text-ink-3">
+        {copy('ui.file.formats', { formats })}
+      </p>
+      {chosen.length ? (
+        <ul className="text-sm text-ink">
+          {chosen.map((f) => (
+            <li key={f.name}>{copy('ui.file.chosen', { name: f.name, size: formatBytes(f.size) })}</li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+// ---- ResidueInput, SmilesInput, SeedInput ---------------------------------------------------------------------------------
+const RESIDUE = /^[A-Za-z0-9]:-?\d+[A-Za-z]?$/;
+
+/** Parses `A:461, B:466` into tokens and reports the first bad one (syntax only; the server validates meaning, L11). */
+export function parseResidues(text: string): { tokens: string[]; bad: string | null } {
+  const tokens = text
+    .split(/[\s,;]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const bad = tokens.find((t) => !RESIDUE.test(t)) ?? null;
+  return { tokens, bad };
+}
+
+export function ResidueInput({ value, onChange, className, id }: { value: string; onChange: (value: string) => void; className?: string; id?: string }) {
+  const { bad } = parseResidues(value);
+  return <TextField id={id} label={copy('ui.residue.label')} help={copy('ui.residue.help')} value={value} onChange={(e) => onChange(e.target.value)} error={bad ? copy('ui.residue.invalid', { token: bad }) : undefined} mono className={className} />;
+}
+
+export function SmilesInput({ value, onChange, problems = [], className, id }: { value: string; onChange: (value: string) => void; problems?: { line: number; reason: string }[]; className?: string; id?: string }) {
+  const lines = value.split('\n').filter((l) => l.trim()).length;
+  const first = problems[0];
+  return (
+    <div className={className}>
+      <TextArea id={id} label={copy('ui.smiles.label')} help={copy('ui.smiles.help')} value={value} onChange={(e) => onChange(e.target.value)} mono rows={6} error={first ? copy('ui.smiles.line_problem', { line: first.line, reason: first.reason }) : undefined} />
+      <p className="mt-1 text-xs text-ink-3">{copy('ui.smiles.count', { count: lines })}</p>
+    </div>
+  );
+}
+
+export interface SeedInputProps {
+  value: number;
+  onChange: (value: number, by: 'typed' | 'rerolled') => void;
+  /** Whether the current value was typed by the user (recorded as such). */
+  typed: boolean;
+  className?: string;
+  id?: string;
+}
+
+/** A seed is concrete and recorded (L9): the chosen value is shown, re-rolling is a button, typing fixes it. */
+export function SeedInput({ value, onChange, typed, className, id: explicitId }: SeedInputProps) {
+  const gen = useId();
+  const id = explicitId ?? gen;
+  const [text, setText] = useState(String(value));
+  const [bad, setBad] = useState(false);
+  const last = useRef(value);
+  if (last.current !== value) {
+    last.current = value;
+    setText(String(value));
+  }
+  return (
+    <div className={cn('flex flex-col gap-1', className)}>
+      <label htmlFor={id} className="text-sm font-[500] text-ink">
+        {copy('ui.seed.label')}
+      </label>
+      <p className="text-sm text-ink-2">{copy('ui.seed.help')}</p>
+      <div className="flex items-stretch gap-2">
+        <input
+          id={id}
+          className="control mono w-40"
+          inputMode="numeric"
+          value={text}
+          aria-invalid={bad ? 'true' : undefined}
+          aria-describedby={`${id}-status`}
+          onChange={(e) => {
+            setText(e.target.value);
+            if (/^\d+$/.test(e.target.value.trim())) {
+              setBad(false);
+              onChange(Number(e.target.value.trim()), 'typed');
+            } else setBad(true);
+          }}
+        />
+        <Button icon={<Dices size={16} />} onClick={() => onChange(Math.floor(Math.random() * 65536), 'rerolled')}>
+          {copy('ui.seed.reroll')}
+        </Button>
+      </div>
+      <p id={`${id}-status`} className={cn('text-xs', bad ? 'text-crit-text' : 'text-ink-3')}>
+        {bad ? copy('ui.seed.integer') : typed ? copy('ui.seed.fixed', { seed: formatInteger(value) }) : copy('ui.seed.chosen', { seed: formatInteger(value) })}
+      </p>
+    </div>
+  );
+}
+

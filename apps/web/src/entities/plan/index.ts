@@ -70,6 +70,17 @@ export interface Decision {
 
 export type SentenceStatus = 'default' | 'chosen' | 'decision';
 export type StepId = 'target' | 'pocket' | 'molecules' | 'engines' | 'flexibility';
+export type WizardStepId = 'overview' | StepId | 'review';
+
+export const NEW_WIZARD_STEPS: readonly { id: WizardStepId; href: string }[] = [
+  { id: 'overview', href: '/screens/new' },
+  { id: 'target', href: '/screens/new/target' },
+  { id: 'pocket', href: '/screens/new/pocket' },
+  { id: 'molecules', href: '/screens/new/molecules' },
+  { id: 'engines', href: '/screens/new/engines' },
+  { id: 'flexibility', href: '/screens/new/flexibility' },
+  { id: 'review', href: '/screens/new/review' },
+];
 
 export interface SentenceToken {
   text: string;

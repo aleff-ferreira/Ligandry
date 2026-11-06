@@ -1,0 +1,55 @@
+// The rail (UX_SPEC 2.2): Home, Screens, Targets, Molecules, Engines, Doctor, Settings (bottom). Icon and label in
+// Guided; icon with the accessible name when collapsed (`[`). The current item carries aria-current and a 2 px bar.
+import { Link, useRouterState } from '@tanstack/react-router';
+import { Activity, Boxes, Cpu, FlaskConical, Home, PanelLeftClose, PanelLeftOpen, Settings, Stethoscope } from 'lucide-react';
+import { copy } from '../../shared/messages';
+import { useUiStore } from '../../shared/shell';
+import { IconButton, cn } from '../../shared/ui';
+
+const ITEMS = [
+  { to: '/', label: () => copy('ui.rail.home'), icon: Home, exact: true },
+  { to: '/screens', label: () => copy('ui.rail.screens'), icon: Activity, exact: false },
+  { to: '/targets', label: () => copy('ui.rail.targets'), icon: Boxes, exact: false },
+  { to: '/molecules', label: () => copy('ui.rail.molecules'), icon: FlaskConical, exact: false },
+  { to: '/engines', label: () => copy('ui.rail.engines'), icon: Cpu, exact: false },
+  { to: '/doctor', label: () => copy('ui.rail.doctor'), icon: Stethoscope, exact: false },
+] as const;
+
+export function Rail() {
+  const collapsed = useUiStore((s) => s.railCollapsed);
+  const toggle = useUiStore((s) => s.toggleRail);
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const isCurrent = (to: string, exact: boolean) => (exact ? pathname === to : pathname === to || pathname.startsWith(`${to}/`));
+  const item = (to: string, label: string, Icon: typeof Home, current: boolean) => (
+    <Link
+      key={to}
+      to={to as never}
+      aria-current={current ? 'page' : undefined}
+      aria-label={collapsed ? label : undefined}
+      title={collapsed ? label : undefined}
+      className={cn(
+        'relative flex h-10 items-center gap-3 rounded-2 px-3 text-sm font-[500] no-underline text-ink-2 hover:bg-hover hover:text-ink',
+        current && 'bg-surface-2 text-ink before:absolute before:bottom-1 before:left-0 before:top-1 before:w-0.5 before:rounded-pill before:bg-ink',
+        collapsed && 'justify-center px-0',
+      )}
+    >
+      <Icon size={18} aria-hidden="true" />
+      {!collapsed ? <span>{label}</span> : null}
+    </Link>
+  );
+  return (
+    <nav aria-label={copy('ui.rail.label')} className={cn('app-rail flex flex-col gap-1 border-r border-line bg-surface-1 p-2', collapsed ? 'w-[var(--layout-rail-collapsed)]' : 'w-[var(--layout-rail)]', 'max-md:w-full max-md:flex-row max-md:overflow-x-auto max-md:border-r-0 max-md:border-t')}>
+      <ul className="flex flex-col gap-1 max-md:flex-row">
+        {ITEMS.map((i) => (
+          <li key={i.to}>{item(i.to, i.label(), i.icon, isCurrent(i.to, i.exact))}</li>
+        ))}
+      </ul>
+      <div className="mt-auto flex flex-col gap-1 max-md:ml-auto max-md:mt-0 max-md:flex-row">
+        {item('/settings/appearance', copy('ui.rail.settings'), Settings, pathname.startsWith('/settings'))}
+        <IconButton label={collapsed ? copy('ui.rail.expand') : copy('ui.rail.collapse')} variant="ghost" onClick={toggle} className="max-md:hidden">
+          {collapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
+        </IconButton>
+      </div>
+    </nav>
+  );
+}
