@@ -1,12 +1,15 @@
-// MOLECULE (UX_SPEC 6.4, route /screens/$id/results/$ligand): per-molecule scores, saved poses, and complete
-// flexibility audit with every bond's state and reason. Owner: W7, milestone M2.
+// MOLECULE (UX_SPEC 6.4, route /screens/$id/results/$ligand): per-molecule scores, tabbed Pose & 3D ViewerShell,
+// honest Energy breakdown (AC-MOLECULE-02), distance-only Contacts (AC-MOLECULE-04), and read-only FlexAuditPanel (FX-11).
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { asAppError, posesQuery, resultQuery, runQuery } from '../../shared/api';
-import { formatCount } from '../../shared/lib';
+import { useEffect, useMemo, useState } from 'react';
+import { asAppError, fetchText, posesQuery, resultQuery, runQuery } from '../../shared/api';
+import { FlexAuditPanel, type FlexAudit } from '../../shared/chem';
+import { formatCount, formatDecimal } from '../../shared/lib';
 import { copy, copyCode } from '../../shared/messages';
 import { useBreadcrumb } from '../../shared/shell';
-import { Button, EngineChip, ErrorPanel, Figure, RigidStamp, Skeleton, Tag, type FigureProps } from '../../shared/ui';
+import { Banner, Button, EngineChip, ErrorPanel, Figure, RigidStamp, Skeleton, Tabs, Tag, type FigureProps } from '../../shared/ui';
+import { ViewerShell } from '../../shared/viewer';
 
 type FigureLike = FigureProps['figure'];
 
@@ -26,10 +29,47 @@ interface NormalizedPose {
   score: FigureLike;
   rmsd_to_best: FigureLike;
   cluster_size?: number | null;
+  url?: string;
+}
+
+/** Converts SDF V2000 atom lines to minimal HETATM records when an engine serves SDF so ViewerShell plots the pose. */
+function sdfFirstModelToHetatm(text: string): string {
+  if (text.includes('ATOM  ') || text.includes('HETATM')) return text;
+  const firstModel = text.split('$$$$')[0] ?? '';
+  const lines = firstModel.split(/\r?\n/);
+  const out: string[] = [];
+  let idx = 1;
+  for (let i = 4; i < lines.length; i += 1) {
+    const line = lines[i] ?? '';
+    if (line.startsWith('M  END')) break;
+    const parts = line.trim().split(/\s+/);
+    if (parts.length >= 4) {
+      const x = Number(parts[0]);
+      const y = Number(parts[1]);
+      const z = Number(parts[2]);
+      const el = parts[3] ?? 'C';
+      if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) && /^[A-Za-z]{1,2}$/.test(el)) {
+        const serial = String(idx).padStart(5, ' ');
+        const atomName = el.padEnd(4, ' ');
+        const xs = formatDecimal(x, 3).replace(/−/g, '-').padStart(8, ' ');
+        const ys = formatDecimal(y, 3).replace(/−/g, '-').padStart(8, ' ');
+        const zs = formatDecimal(z, 3).replace(/−/g, '-').padStart(8, ' ');
+        out.push(`HETATM${serial} ${atomName} LIG L   1    ${xs}${ys}${zs}  1.00  0.00          ${el.padStart(2, ' ')}`);
+        idx += 1;
+      }
+    }
+  }
+  return out.join('\n');
 }
 
 export function MoleculePage() {
   const { id = 'run-finished', ligand = 'benznidazole' } = useParams({ strict: false }) as { id?: string; ligand?: string };
+  const [activeTab, setActiveTab] = useState('pose');
+  const [selectedPoseId, setSelectedPoseId] = useState<string | null>(null);
+  const [receptorText, setReceptorText] = useState<string | null>(null);
+  const [poseText, setPoseText] = useState<string | null>(null);
+  const [structureLoading, setStructureLoading] = useState(false);
+
   const run = useQuery(runQuery(id));
   const mol = useQuery(resultQuery(id, ligand));
   const poses = useQuery(posesQuery(id, ligand));
@@ -40,6 +80,56 @@ export function MoleculePage() {
     { label: copy('ui.results_page.title'), href: `/screens/${id}/results` },
     { label: ligand },
   ]);
+
+  const rawPoses = poses.data as (typeof poses.data & { poses?: NormalizedPose[]; receptor_url?: string }) | undefined;
+  const poseList: NormalizedPose[] = useMemo(
+    () =>
+      rawPoses?.poses ??
+      Object.entries(rawPoses?.engines ?? {}).flatMap(([engId, grp]) =>
+        (grp.poses ?? []).map((p) => ({
+          pose_id: p.pose_id,
+          rank: p.index,
+          engine: engId,
+          score: Object.values(p.scores ?? {})[0] ?? { state: 'missing' as const, basis: `pose:${p.pose_id}` },
+          rmsd_to_best: p.rmsd_to_best_A,
+          cluster_size: p.cluster?.size ?? null,
+          url: `/api/runs/${encodeURIComponent(id)}/poses/${encodeURIComponent(p.pose_id)}`,
+        })),
+      ),
+    [rawPoses, id],
+  );
+
+  const effectivePose = useMemo(
+    () => poseList.find((p) => p.pose_id === selectedPoseId) ?? poseList[0] ?? null,
+    [poseList, selectedPoseId],
+  );
+
+  useEffect(() => {
+    const recUrl = rawPoses?.receptor_url ?? `/api/runs/${encodeURIComponent(id)}/receptor`;
+    const poseUrl = effectivePose?.url ?? (effectivePose ? `/api/runs/${encodeURIComponent(id)}/poses/${encodeURIComponent(effectivePose.pose_id)}` : null);
+    let active = true;
+    setStructureLoading(true);
+    void Promise.all([
+      fetchText(recUrl).catch(() => null),
+      poseUrl ? fetchText(poseUrl).catch(() => null) : Promise.resolve(null),
+    ])
+      .then(([rec, pose]) => {
+        if (!active) return;
+        setReceptorText(rec);
+        setPoseText(pose ? sdfFirstModelToHetatm(pose) : null);
+      })
+      .finally(() => {
+        if (active) setStructureLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [id, rawPoses?.receptor_url, effectivePose]);
+
+  const combinedPdbText = useMemo(() => {
+    if (!receptorText && !poseText) return null;
+    return [receptorText, poseText].filter(Boolean).join('\n');
+  }, [receptorText, poseText]);
 
   if (mol.isPending) {
     return (
@@ -71,31 +161,196 @@ export function MoleculePage() {
     invalid?: 'ENGINE_DISAGREES' | 'FROZEN_MOVED' | 'POSE_OUTSIDE_BOX' | null;
     scores?: Record<string, FigureLike>;
     explain?: Record<string, FigureProps['provenance']>;
-    audit?: {
-      ligand: string;
+    energy_terms?: Array<{ term: string; value: FigureLike }>;
+    contacts?: Array<{ residue: string; atoms: string; distance_A: number }>;
+    audit?: FlexAudit & {
       bonds?: AuditBondRow[];
       flags?: Array<{ code: string; text: string }>;
     };
   };
   const audit = data.audit;
-  const bonds: AuditBondRow[] = audit?.bonds ?? [];
+  const hasFullAudit = Boolean(audit && 'counts' in audit && audit.counts && 'drawing' in audit && audit.drawing);
+  const bonds: AuditBondRow[] = (audit?.bonds as AuditBondRow[] | undefined) ?? [];
   const scoreMap: Record<string, FigureLike> =
     data.scores ??
     Object.fromEntries(Object.entries(data.engines ?? {}).map(([engId, cell]) => [engId, cell.score]));
 
-  const rawPoses = poses.data as (typeof poses.data & { poses?: NormalizedPose[] }) | undefined;
-  const poseList: NormalizedPose[] =
-    rawPoses?.poses ??
-    Object.entries(rawPoses?.engines ?? {}).flatMap(([engId, grp]) =>
-      (grp.poses ?? []).map((p) => ({
-        pose_id: p.pose_id,
-        rank: p.index,
-        engine: engId,
-        score: Object.values(p.scores ?? {})[0] ?? { state: 'missing' as const, basis: `pose:${p.pose_id}` },
-        rmsd_to_best: p.rmsd_to_best_A,
-        cluster_size: p.cluster?.size ?? null,
-      })),
+  const poseTabContent = (
+    <div className="space-y-4">
+      {effectivePose || combinedPdbText ? (
+        <ViewerShell
+          structureText={receptorText ?? combinedPdbText}
+          poses={
+            receptorText && poseText && effectivePose
+              ? [{ id: effectivePose.pose_id, label: effectivePose.pose_id, structureText: poseText }]
+              : undefined
+          }
+          loading={structureLoading}
+        />
+      ) : (
+        <Banner kind="info" title={copy('results.molecule.pose_unavailable')} />
+      )}
+      <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5">
+        <h2 className="text-base font-[600] text-ink">{copy('ui.molecule_page.poses')}</h2>
+        {poseList.length === 0 ? (
+          <p className="text-sm text-ink-2">{copy('results.molecule.pose_unavailable')}</p>
+        ) : (
+          <div className="panel-scroll">
+            <table className="w-full border-collapse text-sm">
+              <caption className="sr-only">{copy('ui.molecule_page.poses')}</caption>
+              <thead>
+                <tr className="border-b border-line-2 text-left text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">
+                  <th scope="col" className="py-2 pr-3">{copy('ui.molecule_page.col.pose_rank')}</th>
+                  <th scope="col" className="py-2 pr-3">{copy('ui.molecule_page.col.pose_engine')}</th>
+                  <th scope="col" className="py-2 pr-3 text-right">{copy('ui.molecule_page.col.pose_score')}</th>
+                  <th scope="col" className="py-2 pr-3 text-right">{copy('ui.molecule_page.col.pose_rmsd')}</th>
+                  <th scope="col" className="py-2 pr-3 text-right">{copy('ui.molecule_page.col.pose_cluster')}</th>
+                  <th scope="col" className="py-2 text-right">{copy('results.molecule.pose_select')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {poseList.map((p: NormalizedPose) => {
+                  const isCurrent = effectivePose?.pose_id === p.pose_id;
+                  return (
+                    <tr key={p.pose_id} className="border-b border-line last:border-0" data-pose={p.pose_id}>
+                      <th scope="row" className="num py-2 pr-3 text-left font-[500]">
+                        {formatCount(p.rank)}
+                      </th>
+                      <td className="py-2 pr-3">
+                        <EngineChip engine={p.engine} full />
+                      </td>
+                      <td className="py-2 pr-3 text-right">
+                        <Figure figure={p.score} basis={p.score.basis ?? `pose:${p.pose_id}`} />
+                      </td>
+                      <td className="py-2 pr-3 text-right">
+                        <Figure figure={p.rmsd_to_best} basis={p.rmsd_to_best.basis ?? `rmsd:${p.pose_id}`} kind="distance" />
+                      </td>
+                      <td className="num py-2 pr-3 text-right text-ink-2">
+                        {typeof p.cluster_size === 'number' ? formatCount(p.cluster_size) : null}
+                      </td>
+                      <td className="py-2 text-right">
+                        <Button size="sm" variant={isCurrent ? 'primary' : 'secondary'} onClick={() => setSelectedPoseId(p.pose_id)}>
+                          {copy('results.molecule.pose_select')}
+                        </Button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+
+  const energyTabContent =
+    data.energy_terms && data.energy_terms.length > 0 ? (
+      <section className="rounded-3 border border-line-2 bg-surface-1 p-5">
+        <table className="w-full border-collapse text-sm">
+          <thead>
+            <tr className="border-b border-line-2 text-left text-xs uppercase tracking-[0.02em] text-ink-3">
+              <th scope="col" className="py-2 pr-3">{copy('results.molecule.col_term')}</th>
+              <th scope="col" className="py-2 text-right">{copy('results.molecule.col_value')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.energy_terms.map((item) => (
+              <tr key={item.term} className="border-b border-line last:border-0">
+                <th scope="row" className="py-2 pr-3 text-left font-[500] text-ink">{item.term}</th>
+                <td className="py-2 text-right">
+                  <Figure figure={item.value} basis={item.value.basis ?? `energy:${item.term}`} kind="energy" />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+    ) : (
+      <Banner kind="info" title={copy('results.molecule.energy_unavailable', { reason: copy('results.reason.no_breakdown') })} />
     );
+
+  const contactsTabContent = (
+    <div className="space-y-3">
+      <Banner kind="info" title={copy('results.molecule.contacts_honesty')} />
+      {data.contacts && data.contacts.length > 0 ? (
+        <section className="rounded-3 border border-line-2 bg-surface-1 p-5">
+          <table className="w-full border-collapse text-sm">
+            <thead>
+              <tr className="border-b border-line-2 text-left text-xs uppercase tracking-[0.02em] text-ink-3">
+                <th scope="col" className="py-2 pr-3">{copy('results.molecule.col_residue')}</th>
+                <th scope="col" className="py-2 pr-3">{copy('results.molecule.col_atom')}</th>
+                <th scope="col" className="py-2 text-right">{copy('results.molecule.col_distance')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.contacts.map((c, idx) => (
+                <tr key={`${c.residue}-${idx}`} className="border-b border-line last:border-0">
+                  <th scope="row" className="mono py-2 pr-3 text-left font-[500] text-ink">{c.residue}</th>
+                  <td className="mono py-2 pr-3 text-ink-2">{c.atoms}</td>
+                  <td className="num py-2 text-right text-ink-2">{formatDecimal(c.distance_A, 2)} Å</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      ) : (
+        <p className="rounded-3 border border-line-2 bg-surface-1 p-5 text-sm text-ink-2">
+          {copy('results.molecule.contacts_unavailable')}
+        </p>
+      )}
+    </div>
+  );
+
+  const flexTabContent = audit ? (
+    <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5" data-flex-audit={audit.ligand}>
+      {hasFullAudit ? (
+        <FlexAuditPanel audit={audit} readOnly />
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base font-[600] text-ink">{copy('ui.molecule_page.audit')}</h2>
+            <span className="text-sm text-ink-2">{data.flex?.label}</span>
+          </div>
+          {bonds.length > 0 ? (
+            <div className="panel-scroll">
+              <table className="w-full border-collapse text-sm">
+                <caption className="sr-only">{copy('ui.molecule_page.bonds', { count: formatCount(bonds.length) })}</caption>
+                <thead>
+                  <tr className="border-b border-line-2 text-left text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">
+                    <th scope="col" className="py-2 pr-3">{copy('ui.molecule_page.col.atoms')}</th>
+                    <th scope="col" className="py-2 pr-3">{copy('ui.molecule_page.col.state')}</th>
+                    <th scope="col" className="py-2 pr-3">{copy('ui.molecule_page.col.reason')}</th>
+                    <th scope="col" className="py-2 text-right">{copy('ui.molecule_page.col.moves')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {bonds.map((b: AuditBondRow) => (
+                    <tr key={`${b.a}-${b.b}`} className="border-b border-line last:border-0">
+                      <th scope="row" className="mono py-2 pr-3 text-left font-[500]">
+                        {b.atoms}
+                      </th>
+                      <td className="py-2 pr-3">
+                        <Tag tone={b.state === 'free' ? 'strong' : 'neutral'}>{b.state}</Tag>
+                      </td>
+                      <td className="py-2 pr-3 text-ink-2">
+                        {copyCode('flex', `reason.${b.reason}`, 'title', undefined, b.reason)}
+                      </td>
+                      <td className="num py-2 text-right text-ink-2">
+                        {typeof b.moves_heavy_atoms === 'number' ? formatCount(b.moves_heavy_atoms) : null}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+        </>
+      )}
+    </section>
+  ) : (
+    <p className="text-sm text-ink-2">{copy('ui.state.no_data')}</p>
+  );
 
   return (
     <div className="content-gutter mx-auto w-full max-w-[var(--layout-content-max)] space-y-6 py-6" data-molecule-detail={data.ligand}>
@@ -131,104 +386,17 @@ export function MoleculePage() {
         </dl>
       </section>
 
-      <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5">
-        <h2 className="text-base font-[600] text-ink">{copy('ui.molecule_page.poses')}</h2>
-        {poseList.length === 0 ? (
-          <p className="text-sm text-ink-2">{copy('ui.state.no_data')}</p>
-        ) : (
-          <div className="panel-scroll">
-            <table className="w-full border-collapse text-sm">
-              <caption className="sr-only">{copy('ui.molecule_page.poses')}</caption>
-              <thead>
-                <tr className="border-b border-line-2 text-left text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">
-                  <th scope="col" className="py-2 pr-3">{copy('ui.molecule_page.col.pose_rank')}</th>
-                  <th scope="col" className="py-2 pr-3">{copy('ui.molecule_page.col.pose_engine')}</th>
-                  <th scope="col" className="py-2 pr-3 text-right">{copy('ui.molecule_page.col.pose_score')}</th>
-                  <th scope="col" className="py-2 pr-3 text-right">{copy('ui.molecule_page.col.pose_rmsd')}</th>
-                  <th scope="col" className="py-2 text-right">{copy('ui.molecule_page.col.pose_cluster')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {poseList.map((p: NormalizedPose) => (
-                  <tr key={p.pose_id} className="border-b border-line last:border-0" data-pose={p.pose_id}>
-                    <th scope="row" className="num py-2 pr-3 text-left font-[500]">
-                      {formatCount(p.rank)}
-                    </th>
-                    <td className="py-2 pr-3">
-                      <EngineChip engine={p.engine} full />
-                    </td>
-                    <td className="py-2 pr-3 text-right">
-                      <Figure figure={p.score} basis={p.score.basis ?? `pose:${p.pose_id}`} />
-                    </td>
-                    <td className="py-2 pr-3 text-right">
-                      <Figure figure={p.rmsd_to_best} basis={p.rmsd_to_best.basis ?? `rmsd:${p.pose_id}`} kind="distance" />
-                    </td>
-                    <td className="num py-2 text-right text-ink-2">
-                      {typeof p.cluster_size === 'number' ? formatCount(p.cluster_size) : null}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      {audit ? (
-        <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5" data-flex-audit={audit.ligand}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-base font-[600] text-ink">{copy('ui.molecule_page.audit')}</h2>
-            <span className="text-sm text-ink-2">{data.flex?.label}</span>
-          </div>
-
-          {(audit.flags ?? []).length > 0 ? (
-            <ul className="space-y-1 text-sm text-ink-2">
-              {(audit.flags ?? []).map((f: { code: string; text: string }) => (
-                <li key={f.code} className="flex flex-wrap items-center gap-2">
-                  <Tag>
-                    <span className="mono">{f.code}</span>
-                  </Tag>
-                  <span>{f.text}</span>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-
-          {bonds.length > 0 ? (
-            <div className="panel-scroll">
-              <table className="w-full border-collapse text-sm">
-                <caption className="sr-only">{copy('ui.molecule_page.bonds', { count: formatCount(bonds.length) })}</caption>
-                <thead>
-                  <tr className="border-b border-line-2 text-left text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">
-                    <th scope="col" className="py-2 pr-3">{copy('ui.molecule_page.col.atoms')}</th>
-                    <th scope="col" className="py-2 pr-3">{copy('ui.molecule_page.col.state')}</th>
-                    <th scope="col" className="py-2 pr-3">{copy('ui.molecule_page.col.reason')}</th>
-                    <th scope="col" className="py-2 text-right">{copy('ui.molecule_page.col.moves')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {bonds.map((b: AuditBondRow) => (
-                    <tr key={`${b.a}-${b.b}`} className="border-b border-line last:border-0">
-                      <th scope="row" className="mono py-2 pr-3 text-left font-[500]">
-                        {b.atoms}
-                      </th>
-                      <td className="py-2 pr-3">
-                        <Tag tone={b.state === 'free' ? 'strong' : 'neutral'}>{b.state}</Tag>
-                      </td>
-                      <td className="py-2 pr-3 text-ink-2">
-                        {copyCode('flex', `reason.${b.reason}`, 'title', undefined, b.reason)}
-                      </td>
-                      <td className="num py-2 text-right text-ink-2">
-                        {typeof b.moves_heavy_atoms === 'number' ? formatCount(b.moves_heavy_atoms) : null}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : null}
-        </section>
-      ) : null}
+      <Tabs
+        label={copy('ui.molecule_page.title')}
+        value={activeTab}
+        onChange={setActiveTab}
+        tabs={[
+          { value: 'pose', label: copy('results.molecule.tab_pose'), content: poseTabContent },
+          { value: 'energy', label: copy('results.molecule.tab_energy'), content: energyTabContent },
+          { value: 'contacts', label: copy('results.molecule.tab_contacts'), content: contactsTabContent },
+          { value: 'flex', label: copy('results.molecule.tab_flex'), content: flexTabContent },
+        ]}
+      />
     </div>
   );
 }

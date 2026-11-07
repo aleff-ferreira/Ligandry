@@ -6,9 +6,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useState } from 'react';
 import licences from '../../generated/licenses.json';
-import { api, asAppError, keys, policiesQuery, settingsQuery, systemQuery, type SettingsDoc } from '../../shared/api';
+import { api, asAppError, keys, settingsQuery, systemQuery, type SettingsDoc } from '../../shared/api';
 import { formatBytes, formatInteger } from '../../shared/lib';
-import { copy, copyCode } from '../../shared/messages';
+import { copy } from '../../shared/messages';
+import { PoliciesEditor } from '../../shared/plan';
 import { useAppearanceWriter, useBreadcrumb, useUiStore } from '../../shared/shell';
 import {
   Button,
@@ -375,9 +376,6 @@ function Privacy({ doc }: { doc: SettingsDoc }) {
 }
 
 function Policies() {
-  const { data, isPending } = useQuery(policiesQuery());
-  if (isPending) return <Skeleton lines={3} label={copy('ui.state.loading')} />;
-  const policies = data?.policies ?? [];
   return (
     <div>
       <Row>
@@ -385,30 +383,7 @@ function Policies() {
         <p className="mt-1 text-sm text-ink-2">{copy('ui.settings.policies.delete_note')}</p>
       </Row>
       <Row>
-        {policies.length === 0 ? (
-          <p className="text-ink-2">{copy('ui.settings.policies.none')}</p>
-        ) : (
-          <table className="w-full border-collapse text-sm">
-            <thead>
-              <tr className="border-b border-line-2 text-left text-xs uppercase tracking-[0.02em] text-ink-3">
-                <th scope="col" className="py-2 pr-3">{copy('ui.settings.policies.name')}</th>
-                <th scope="col" className="py-2 pr-3">{copy('ui.settings.policies.class')}</th>
-                <th scope="col" className="py-2 pr-3">{copy('ui.settings.policies.answer')}</th>
-                <th scope="col" className="py-2">{copy('ui.settings.policies.used', { count: 0 })}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {policies.map((policy) => (
-                <tr key={policy.id} className="border-b border-line last:border-0">
-                  <th scope="row" className="py-2 pr-3 text-left font-[500]">{policy.name}</th>
-                  <td className="py-2 pr-3 text-ink-2">{copyCode('ui', 'settings.policies.class', policy['class'], undefined, policy['class'])}</td>
-                  <td className="py-2 pr-3 text-ink-2">{policy.answer}</td>
-                  <td className="py-2 text-ink-2">{copy('ui.settings.policies.used', { count: policy.used_by?.length ?? 0 })}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
+        <PoliciesEditor />
       </Row>
     </div>
   );

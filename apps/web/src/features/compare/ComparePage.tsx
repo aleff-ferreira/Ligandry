@@ -1,11 +1,12 @@
-// COMPARE (UX_SPEC 6.8, route /compare): side-by-side comparison of two screens with plan differences, Spearman
-// correlation Figure, and matched molecule rows. Owner: W7, milestone M5.
+// COMPARE (UX_SPEC 6.8, route /compare): side-by-side comparison of two screens with URL-synced run pickers (?a=&b=),
+// comparability gate banner (AC-COMPARE-01), replicate badge (AC-COMPARE-02), plan diff, Spearman Figure, and rows.
 import { useQuery } from '@tanstack/react-query';
-import { asAppError, compareQuery } from '../../shared/api';
+import { useEffect, useMemo, useState } from 'react';
+import { asAppError, compareQuery, runsQuery } from '../../shared/api';
 import { formatCount } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { useBreadcrumb } from '../../shared/shell';
-import { Button, ErrorPanel, Figure, Skeleton, type FigureProps } from '../../shared/ui';
+import { Banner, Button, ErrorPanel, Figure, Select, Skeleton, Tag, type FigureProps } from '../../shared/ui';
 
 type FigureLike = FigureProps['figure'];
 
@@ -19,18 +20,73 @@ interface CompareTableRow {
   score_b?: FigureLike;
 }
 
+function readCompareParams(): { a: string; b: string } {
+  if (typeof window === 'undefined') return { a: 'run-finished', b: 'run-paused' };
+  const sp = new URLSearchParams(window.location.search);
+  return {
+    a: sp.get('a') || 'run-finished',
+    b: sp.get('b') || 'run-paused',
+  };
+}
+
 export function ComparePage() {
   useBreadcrumb([{ label: copy('ui.compare_page.title') }]);
-  const { data, error, isPending, refetch } = useQuery(compareQuery('run-finished', 'run-paused'));
+  const initial = useMemo(() => readCompareParams(), []);
+  const [runA, setRunA] = useState(initial.a);
+  const [runB, setRunB] = useState(initial.b);
+
+  const runs = useQuery(runsQuery());
+
+  useEffect(() => {
+    const list = runs.data ?? [];
+    if (list.length >= 2 && initial.a === 'run-finished' && initial.b === 'run-paused') {
+      const hasFinished = list.some((r) => r.id === 'run-finished');
+      const hasPaused = list.some((r) => r.id === 'run-paused');
+      if (!hasFinished || !hasPaused) {
+        setRunA(list[0]!.id);
+        setRunB(list[1]!.id);
+      }
+    }
+  }, [runs.data, initial.a, initial.b]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (runA === 'run-finished' && runB === 'run-paused' && !window.location.search) return;
+    const sp = new URLSearchParams();
+    sp.set('a', runA);
+    sp.set('b', runB);
+    const next = `?${sp.toString()}`;
+    if (window.location.search !== next) {
+      window.history.replaceState(window.history.state, '', `${window.location.pathname}${next}`);
+    }
+  }, [runA, runB]);
+
+  const sameRun = runA === runB;
+  const { data, error, isPending, refetch } = useQuery({ ...compareQuery(runA, runB), enabled: !sameRun });
+
   const doc = data as
     | (typeof data & {
+        comparable?: boolean | { ok?: boolean; banner?: string; is_replicate?: boolean };
+        is_replicate?: boolean;
         why_not?: string[];
         spearman?: FigureLike;
         differences?: Array<{ field: string; a: string; b: string }>;
         rows: CompareTableRow[] | { rows: CompareTableRow[] };
       })
     | undefined;
-  const whyNot: string[] = doc?.why_not ?? (doc?.comparable?.banner ? [doc.comparable.banner] : []);
+
+  const isComparable =
+    typeof doc?.comparable === 'boolean'
+      ? doc.comparable
+      : typeof doc?.comparable === 'object' && doc.comparable !== null
+        ? Boolean((doc.comparable as { ok?: boolean }).ok)
+        : true;
+  const isReplicate = Boolean(
+    doc?.is_replicate || (typeof doc?.comparable === 'object' && doc.comparable !== null && (doc.comparable as { is_replicate?: boolean }).is_replicate),
+  );
+  const whyNot: string[] =
+    doc?.why_not ??
+    (typeof doc?.comparable === 'object' && doc?.comparable?.banner ? [doc.comparable.banner] : []);
   const spearmanFig: FigureLike | null =
     doc?.spearman ??
     (typeof doc?.summary?.spearman === 'number'
@@ -45,12 +101,35 @@ export function ComparePage() {
     }));
   const rowList: CompareTableRow[] = Array.isArray(doc?.rows) ? doc.rows : (doc?.rows?.rows ?? []);
 
+  const runOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const r of runs.data ?? []) map.set(r.id, r.name);
+    if (!map.has(runA)) map.set(runA, data?.a?.name ?? runA);
+    if (!map.has(runB)) map.set(runB, data?.b?.name ?? runB);
+    return [...map.entries()].map(([value, label]) => ({ value, label }));
+  }, [runs.data, runA, runB, data?.a?.name, data?.b?.name]);
+
   return (
     <div className="content-gutter mx-auto w-full max-w-[var(--layout-content-max)] space-y-6 py-6" data-compare-page="">
       <span className="sr-only">COMPARE</span>
-      <h1 className="text-xl font-[600] text-ink">{copy('ui.compare_page.title')}</h1>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-xl font-[600] text-ink">{copy('ui.compare_page.title')}</h1>
+          {isReplicate ? <Tag tone="strong">{copy('results.compare.replicate_badge')}</Tag> : null}
+        </div>
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="w-56">
+            <Select label={copy('results.compare.run_a')} value={runA} onChange={setRunA} options={runOptions} />
+          </div>
+          <div className="w-56">
+            <Select label={copy('results.compare.run_b')} value={runB} onChange={setRunB} options={runOptions} />
+          </div>
+        </div>
+      </div>
 
-      {isPending ? (
+      {sameRun ? (
+        <Banner kind="info" title={copy('results.compare.same_run')} />
+      ) : isPending ? (
         <Skeleton lines={5} label={copy('ui.state.loading')} />
       ) : error || !data ? (
         <ErrorPanel
@@ -63,16 +142,17 @@ export function ComparePage() {
         />
       ) : (
         <>
+          {!isComparable || whyNot.length > 0 ? (
+            <Banner kind="heads_up" title={copy('results.compare.not_comparable_title')}>
+              {whyNot.length > 0 ? whyNot.join(' ') : copy('results.compare.not_comparable_default')}
+            </Banner>
+          ) : null}
+
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-3 border border-line-2 bg-surface-1 p-5">
             <div>
               <p className="text-sm font-[600] text-ink">
                 {data.a.name} vs {data.b.name}
               </p>
-              {whyNot.map((w: string) => (
-                <p key={w} className="mt-1 text-sm text-ink-2">
-                  {w}
-                </p>
-              ))}
             </div>
             {spearmanFig ? (
               <div className="text-right">

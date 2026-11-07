@@ -23,7 +23,35 @@ export type ComponentDoc = Schemas['ComponentDoc'];
 export type SampleDoc = Schemas['SampleDoc'];
 export type ReceptorSummary = Schemas['ReceptorSummary'];
 export type ReceptorDoc = Schemas['ReceptorDoc'];
+export type ReceptorChoices = Schemas['ReceptorChoices'];
+export type BoxSuggestIn = Schemas['BoxSuggestIn'];
+export type BoxSuggestOut = Schemas['BoxSuggestOut'];
+export type BoxCheckIn = Schemas['BoxCheckIn'];
+export type BoxCheckDoc = Schemas['BoxCheckDoc'];
+export type BoxDoc = Schemas['BoxDoc'];
+export type BoxIn = Schemas['BoxIn'];
+export type BoxSource = Schemas['BoxSource'];
+export type PocketSaveIn = Schemas['PocketSaveIn'];
+export type PocketsDoc = Schemas['PocketsDoc'];
+export type SavedPocket = Schemas['SavedPocket'];
+export type ReferenceOut = Schemas['ReferenceOut'];
 export type LibrarySummary = Schemas['LibrarySummary'];
+export type LibraryEnvelope = Schemas['LibraryEnvelope'];
+export type LigandRow = Schemas['LigandRow'];
+export type LibraryProblem = Schemas['LibraryProblem'];
+export type MappingIn = Schemas['MappingIn'];
+export type FilterPreviewIn = Schemas['FilterPreviewIn'];
+export type FilterPreviewOut = Schemas['FilterPreviewOut'];
+export type KmersIn = Schemas['KmersIn'];
+export type KmersPreview = Schemas['KmersPreview'];
+export type SelectionIn = Schemas['SelectionIn'];
+export type LigandPatchIn = Schemas['LigandPatchIn'];
+export type StorageBrowse = Schemas['StorageBrowse'];
+export type StoragePickIn = Schemas['StoragePickIn'];
+export type LigandResultRow = Schemas['LigandResultRow'];
+export type RankingDoc = Schemas['RankingDoc'];
+export type RankingIn = Schemas['RankingIn'];
+export type ExportIn = Schemas['ExportIn'];
 export type Health = Schemas['Health'];
 export type Fix = Schemas['Fix'];
 export type Notice = Schemas['Notice'];
@@ -203,10 +231,32 @@ export const librariesQuery = () =>
     select: (data): LibrarySummary[] => (Array.isArray(data) ? data : data.rows),
   });
 
-export const libraryQuery = (id: string, page: { cursor?: string; limit?: number; offset?: number } = {}) =>
+export const libraryQuery = (
+  id: string,
+  page: {
+    cursor?: string;
+    limit?: number;
+    offset?: number;
+    q?: string;
+    filter?: string;
+    sort?: string;
+    selection?: 'all' | 'selected' | 'controls' | 'problems';
+  } = {},
+) =>
   queryOptions({
     queryKey: keys.library(id, page),
     queryFn: async () => unwrap(await api.GET('/api/libraries/{id}', { params: { path: { id }, query: page } })),
+    staleTime: STALE.catalogue,
+  });
+
+export const libraryProblemsQuery = (
+  id: string,
+  page: { cursor?: string; limit?: number; q?: string } = {},
+) =>
+  queryOptions({
+    queryKey: keys.libraryProblems(id, page),
+    queryFn: async () =>
+      unwrap(await api.GET('/api/libraries/{id}/problems', { params: { path: { id }, query: { ...page, format: 'json' } } })),
     staleTime: STALE.catalogue,
   });
 
@@ -328,6 +378,13 @@ export const runLedgerQuery = (id: string) =>
   queryOptions({
     queryKey: keys.runLedger(id),
     queryFn: async () => unwrap(await api.GET('/api/runs/{id}/ledger', { params: { path: { id } } })),
+    staleTime: STALE.live,
+  });
+
+export const rankingQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.ranking(id),
+    queryFn: async () => unwrap(await api.GET('/api/runs/{id}/ranking', { params: { path: { id } } })),
     staleTime: STALE.live,
   });
 

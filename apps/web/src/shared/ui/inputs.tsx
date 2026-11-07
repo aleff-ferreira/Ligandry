@@ -151,6 +151,7 @@ export function NumberField({ label, help, error, mark, required, className, lab
     onChange(next);
   };
   const disabled = Boolean(disabledReason);
+  const whyId = disabledReason ? `${f.id}-why` : undefined;
   const msg = error ?? (bad ? copy('ui.number.not_a_number') : undefined);
   return (
     <Frame field={{ ...field, error: msg }} id={f.id} helpId={f.helpId} errorId={msg ? `${f.id}-error` : undefined}>
@@ -165,7 +166,7 @@ export function NumberField({ label, help, error, mark, required, className, lab
             onChange={commit}
             disabled={disabled}
             aria-invalid={msg ? 'true' : undefined}
-            aria-describedby={describedBy(f.helpId, msg ? `${f.id}-error` : undefined, boundsId)}
+            aria-describedby={describedBy(f.helpId, msg ? `${f.id}-error` : undefined, boundsId, whyId)}
             aria-required={required || undefined}
           />
           {unit ? <span className="unit text-sm">{unit}</span> : null}
@@ -182,7 +183,11 @@ export function NumberField({ label, help, error, mark, required, className, lab
           {bounds.join(' · ')}
         </p>
       ) : null}
-      {disabledReason ? <p className="text-sm text-ink-2">{disabledReason}</p> : null}
+      {disabledReason ? (
+        <p id={whyId} className="text-sm text-ink-2">
+          {disabledReason}
+        </p>
+      ) : null}
     </Frame>
   );
 }
@@ -255,10 +260,11 @@ export interface SelectProps extends FieldProps {
 export function Select({ label, help, error, mark, required, className, labelHidden, value, onChange, options, id: explicitId, placeholder, disabledReason }: SelectProps) {
   const field = { label, help, error, mark, required, className, labelHidden };
   const f = useField(field, explicitId);
+  const whyId = disabledReason ? `${f.id}-why` : undefined;
   return (
     <Frame field={field} id={f.id} helpId={f.helpId} errorId={f.errorId}>
       <div className="relative">
-        <select id={f.id} className="control w-full appearance-none pr-9" value={value} onChange={(e) => onChange(e.target.value)} aria-describedby={f.describedBy} aria-invalid={error ? 'true' : undefined} disabled={Boolean(disabledReason)}>
+        <select id={f.id} className="control w-full appearance-none pr-9" value={value} onChange={(e) => onChange(e.target.value)} aria-describedby={describedBy(f.describedBy, whyId)} aria-invalid={error ? 'true' : undefined} disabled={Boolean(disabledReason)}>
           {placeholder ? (
             <option value="" disabled>
               {placeholder}
@@ -273,7 +279,11 @@ export function Select({ label, help, error, mark, required, className, labelHid
         </select>
         <ChevronDown size={16} aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-ink-3" />
       </div>
-      {disabledReason ? <p className="text-sm text-ink-2">{disabledReason}</p> : null}
+      {disabledReason ? (
+        <p id={whyId} className="text-sm text-ink-2">
+          {disabledReason}
+        </p>
+      ) : null}
     </Frame>
   );
 }
@@ -375,23 +385,35 @@ export interface SegmentedControlProps {
 
 /** A radio group drawn as segments (arrows move, Space selects). */
 export function SegmentedControl({ label, value, onChange, options, className, size = 'md' }: SegmentedControlProps) {
+  const segId = useId();
+  const disabledOptions = options.filter((o) => o.disabledReason);
   return (
-    <RadixRadio.Root aria-label={label} value={value} onValueChange={onChange} className={cn('inline-flex rounded-2 border border-line-input bg-inset p-0.5', className)}>
-      {options.map((o) => (
-        <RadixRadio.Item
-          key={o.value}
-          value={o.value}
-          disabled={Boolean(o.disabledReason)}
-          title={o.disabledReason}
-          className={cn(
-            'rounded-1 px-3 font-[500] text-ink-2 data-[state=checked]:bg-surface-3 data-[state=checked]:text-ink disabled:text-ink-disabled',
-            size === 'md' ? 'h-[calc(var(--control-h)-6px)] text-base' : 'h-7 text-sm',
-          )}
-        >
-          {o.label}
-        </RadixRadio.Item>
+    <div className={cn('inline-flex flex-col gap-1', className)}>
+      <RadixRadio.Root aria-label={label} value={value} onValueChange={onChange} className="inline-flex self-start rounded-2 border border-line-input bg-inset p-0.5">
+        {options.map((o) => {
+          const whyId = o.disabledReason ? `${segId}-${o.value}-why` : undefined;
+          return (
+            <RadixRadio.Item
+              key={o.value}
+              value={o.value}
+              disabled={Boolean(o.disabledReason)}
+              aria-describedby={whyId}
+              className={cn(
+                'rounded-1 px-3 font-[500] text-ink-2 data-[state=checked]:bg-surface-3 data-[state=checked]:text-ink disabled:text-ink-disabled',
+                size === 'md' ? 'h-[calc(var(--control-h)-6px)] text-base' : 'h-7 text-sm',
+              )}
+            >
+              {o.label}
+            </RadixRadio.Item>
+          );
+        })}
+      </RadixRadio.Root>
+      {disabledOptions.map((o) => (
+        <p key={o.value} id={`${segId}-${o.value}-why`} className="text-xs text-ink-2">
+          {o.label}: {o.disabledReason}
+        </p>
       ))}
-    </RadixRadio.Root>
+    </div>
   );
 }
 
@@ -511,15 +533,17 @@ export interface ChoiceCardGroupProps {
 
 /** Radio cards in a fieldset; nothing is preselected unless `value` says so (a risky option never is, 2.8). */
 export function ChoiceCardGroup({ legend, value, onChange, options, recommendedLabel, className }: ChoiceCardGroupProps) {
+  const groupId = useId();
   return (
     <fieldset className={cn('m-0 min-w-0 border-0 p-0', className)}>
       <legend className="mb-3 text-lg font-[600] text-ink">{legend}</legend>
       <RadixRadio.Root value={value ?? ''} onValueChange={onChange} className="grid gap-2">
         {options.map((o) => {
-          const id = `choice-${o.value}`;
+          const id = `${groupId}-choice-${o.value}`;
+          const whyId = o.disabledReason ? `${id}-why` : undefined;
           return (
             <label key={o.value} htmlFor={id} className={cn('flex cursor-pointer items-start gap-3 rounded-2 border border-line-2 bg-surface-1 p-3 hover:bg-hover has-[[data-state=checked]]:border-ink has-[[data-state=checked]]:bg-surface-2', o.disabledReason && 'cursor-not-allowed')}>
-              <RadixRadio.Item id={id} value={o.value} disabled={Boolean(o.disabledReason)} className="mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-pill border border-line-input bg-inset data-[state=checked]:border-ink disabled:border-line">
+              <RadixRadio.Item id={id} value={o.value} disabled={Boolean(o.disabledReason)} aria-describedby={whyId} className="mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-pill border border-line-input bg-inset data-[state=checked]:border-ink disabled:border-line">
                 <RadixRadio.Indicator className="h-2.5 w-2.5 rounded-pill bg-ink" />
               </RadixRadio.Item>
               <span className="min-w-0 flex-1">
@@ -529,7 +553,11 @@ export function ChoiceCardGroup({ legend, value, onChange, options, recommendedL
                   {o.mark}
                 </span>
                 <span className="block text-sm text-ink-2">{o.consequence}</span>
-                {o.disabledReason ? <span className="block text-sm text-ink-2">{o.disabledReason}</span> : null}
+                {o.disabledReason ? (
+                  <span id={whyId} className="block text-sm text-ink-2">
+                    {o.disabledReason}
+                  </span>
+                ) : null}
               </span>
             </label>
           );
@@ -583,10 +611,16 @@ export function FileDrop({ label, accept, formats, onFiles, multiple = false, di
         multiple={multiple}
         className="sr-only"
         aria-label={label}
+        aria-describedby={disabledReason ? `${id}-why` : undefined}
         tabIndex={-1}
         disabled={disabled}
         onChange={(e) => onFiles(Array.from(e.target.files ?? []))}
       />
+      {disabledReason ? (
+        <span id={`${id}-why`} className="sr-only">
+          {disabledReason}
+        </span>
+      ) : null}
       <Button onClick={() => inputRef.current?.click()} disabledReason={disabledReason} aria-describedby={`${id}-formats`}>
         {label}
       </Button>

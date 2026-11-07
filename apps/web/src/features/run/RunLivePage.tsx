@@ -1,12 +1,37 @@
-// RUN.LIVE (UX_SPEC 6.1, route /screens/$id): live and finished screen view with the Run Banner, molecule funnel,
-// per-engine progress lanes, pause/resume/stop/restart actions, and sub-route links. Owner: W8, milestone M1.
+// RUN.LIVE (UX_SPEC 6.1, route /screens/$id): live and finished screen view with SSE stream sync (snapshot is truth),
+// Run Banner, molecule funnel, honest batch progress, capability-honest Stop/Pause notes, and virtualised log sheet.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { api, asAppError, keys, runQuery } from '../../shared/api';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  TERMINAL_EVENTS,
+  api,
+  asAppError,
+  keys,
+  openStream,
+  runQuery,
+  type StreamEvent,
+  type StreamHandle,
+  type StreamState,
+} from '../../shared/api';
 import { formatCount, formatDecimal, formatDuration } from '../../shared/lib';
 import { copy } from '../../shared/messages';
-import { useBreadcrumb, useRunBanner } from '../../shared/shell';
-import { Button, EngineChip, ErrorPanel, EvidenceChip, Progress, RigidStamp, Skeleton, StatusPill, Tag, type StateKind } from '../../shared/ui';
+import { useBreadcrumb, useFeature, usePageShortcut, useRunBanner } from '../../shared/shell';
+import {
+  Banner,
+  Button,
+  EngineChip,
+  ErrorPanel,
+  EvidenceChip,
+  Progress,
+  RigidStamp,
+  Sheet,
+  Skeleton,
+  StatusPill,
+  Tag,
+  type StateKind,
+} from '../../shared/ui';
 
 const RUN_STATE: Record<string, StateKind> = {
   queued: 'queued',
@@ -19,10 +44,26 @@ const RUN_STATE: Record<string, StateKind> = {
   waiting: 'waiting',
 };
 
+interface LiveLaneHint {
+  done?: number;
+  total?: number;
+  rate_per_s?: number | null;
+  eta_s?: number | null;
+}
+
 export function RunLivePage() {
   const { id = 'run-finished' } = useParams({ strict: false }) as { id?: string };
   const queryClient = useQueryClient();
+  const stopKeepsPartial = useFeature('stop_keeps_partial');
   const { data, error, isPending, refetch } = useQuery(runQuery(id));
+
+  const [streamState, setStreamState] = useState<StreamState>('closed');
+  const [laneHints, setLaneHints] = useState<Record<string, LiveLaneHint>>({});
+  const [logOpen, setLogOpen] = useState(false);
+  const [serverLogLines, setServerLogLines] = useState<string[]>([]);
+  const [logTick, setLogTick] = useState(0);
+  const streamRef = useRef<StreamHandle | null>(null);
+  const logParentRef = useRef<HTMLDivElement>(null);
 
   useBreadcrumb([
     { label: copy('ui.screens.title'), href: '/screens' },
@@ -45,6 +86,71 @@ export function RunLivePage() {
       : null,
   );
 
+  const isLiveStatus = data?.status === 'running' || data?.status === 'queued';
+
+  useEffect(() => {
+    if (!isLiveStatus || !data) {
+      streamRef.current?.close();
+      streamRef.current = null;
+      return;
+    }
+    const url = data.urls?.events ?? `/api/runs/${encodeURIComponent(id)}/events`;
+    const handle = openStream({
+      url,
+      scope: 'run',
+      after: data.last_event_seq,
+      epoch: data.epoch,
+      onState: (next) => setStreamState(next),
+      onResync: () => void refetch(),
+      onEvents: (batch: StreamEvent[]) => {
+        let shouldRefetch = false;
+        const updates: Record<string, LiveLaneHint> = {};
+        let sawLog = false;
+        for (const ev of batch) {
+          if (
+            TERMINAL_EVENTS.has(ev.type) ||
+            ev.type === 'run.paused' ||
+            ev.type === 'run.resumed' ||
+            ev.type === 'engine.finished' ||
+            ev.type === 'decision.opened'
+          ) {
+            shouldRefetch = true;
+          }
+          if (ev.type === 'engine.progress' && 'engine' in ev && typeof ev.engine === 'string') {
+            const p = ev as unknown as { engine: string; done?: number; total?: number; rate_per_s?: number | null; eta_s?: number | null };
+            updates[p.engine] = { done: p.done, total: p.total, rate_per_s: p.rate_per_s, eta_s: p.eta_s };
+          }
+          if (ev.type === 'log.batch') sawLog = true;
+        }
+        if (Object.keys(updates).length > 0) {
+          setLaneHints((prev) => ({ ...prev, ...updates }));
+        }
+        if (sawLog) setLogTick((n) => n + 1);
+        if (shouldRefetch) void refetch();
+      },
+    });
+    streamRef.current = handle;
+    return () => {
+      handle.close();
+      if (streamRef.current === handle) streamRef.current = null;
+    };
+  }, [id, isLiveStatus, data?.urls?.events, data?.epoch, refetch]);
+
+  useEffect(() => {
+    if (!logOpen) return;
+    let active = true;
+    void api
+      .GET('/api/runs/{id}/log', { params: { path: { id } } })
+      .then((res) => {
+        const lines = (res.data as { lines?: string[] } | undefined)?.lines;
+        if (active && Array.isArray(lines)) setServerLogLines(lines);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [id, logOpen]);
+
   const control = useMutation({
     mutationFn: async (action: 'pause' | 'resume' | 'stop' | 'restart') => {
       if (action === 'pause') return api.POST('/api/runs/{id}/pause', { params: { path: { id } }, body: {} });
@@ -53,6 +159,54 @@ export function RunLivePage() {
       return api.POST('/api/runs/{id}/restart', { params: { path: { id } }, body: {} });
     },
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: keys.run(id) }),
+  });
+
+  const canTogglePause = Boolean(data && (data.status === 'running' || data.paused || data.status === 'interrupted'));
+  const onTogglePause = useCallback(() => {
+    if (!data || control.isPending) return;
+    if (data.paused || data.status === 'interrupted') control.mutate('resume');
+    else if (data.status === 'running') control.mutate('pause');
+  }, [data, control]);
+
+  const pauseShortcut = useMemo(
+    () =>
+      canTogglePause
+        ? {
+            id: 'run.pause',
+            keys: 'p',
+            description: 'ui.keys.run_pause',
+            scope: 'ui.keys.scope.outside_text',
+            handler: () => onTogglePause(),
+          }
+        : null,
+    [canTogglePause, onTogglePause],
+  );
+  const logShortcut = useMemo(
+    () => ({
+      id: 'run.log',
+      keys: 'l',
+      description: 'ui.keys.run_log',
+      scope: 'ui.keys.scope.outside_text',
+      handler: () => setLogOpen((v) => !v),
+    }),
+    [],
+  );
+  usePageShortcut(pauseShortcut);
+  usePageShortcut(logShortcut);
+
+  const combinedLogLines = useMemo(() => {
+    void logTick;
+    const ringLines = streamRef.current?.log.snapshot() ?? [];
+    if (ringLines.length === 0) return serverLogLines;
+    const seen = new Set(serverLogLines);
+    return [...serverLogLines, ...ringLines.filter((l) => !seen.has(l))];
+  }, [serverLogLines, logTick]);
+
+  const logVirtualizer = useVirtualizer({
+    count: combinedLogLines.length,
+    getScrollElement: () => logParentRef.current,
+    estimateSize: () => 22,
+    overscan: 12,
   });
 
   if (isPending) {
@@ -80,6 +234,11 @@ export function RunLivePage() {
     );
   }
 
+  const reconciled = (data as typeof data & { reconciled?: { reason?: string } | null }).reconciled;
+  const openDecisionCount = (data.decisions_open ?? []).length;
+  const droppedLogs = streamRef.current?.log.droppedCount ?? 0;
+  const vLogs = logVirtualizer.getVirtualItems();
+
   return (
     <div className="content-gutter mx-auto w-full max-w-[var(--layout-content-max)] space-y-6 py-6" data-run-live={data.id}>
       <span className="sr-only">RUN.LIVE</span>
@@ -90,8 +249,12 @@ export function RunLivePage() {
           <StatusPill kind={RUN_STATE[data.paused ? 'paused' : data.status] ?? 'info'} />
           {data.is_example ? <Tag>{copy('ui.breadcrumb.state.example')}</Tag> : null}
           {data.banner?.stamp === 'rigid_body' ? <RigidStamp /> : null}
+          {isLiveStatus ? <Tag>{copy('results.live.stream_state', { state: streamState })}</Tag> : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" onClick={() => setLogOpen(true)}>
+            {copy('results.live.log_toggle')}
+          </Button>
           {data.status === 'running' && !data.paused ? (
             <Button size="sm" onClick={() => control.mutate('pause')} loading={control.isPending}>
               {copy('ui.run.live.pause')}
@@ -114,6 +277,24 @@ export function RunLivePage() {
           ) : null}
         </div>
       </div>
+
+      {data.status === 'running' || data.paused ? (
+        <p className="text-xs text-ink-3" data-control-honesty="">
+          {copy('results.live.pause_help')} {stopKeepsPartial ? copy('results.live.stop_keeps') : copy('results.live.stop_discards')}
+        </p>
+      ) : null}
+
+      {streamState === 'quiet' && isLiveStatus ? <Banner kind="info" title={copy('results.live.stream_quiet')} /> : null}
+
+      {reconciled?.reason ? (
+        <Banner kind="heads_up" title={copy('results.live.reconciled', { reason: reconciled.reason })} />
+      ) : null}
+
+      {openDecisionCount > 0 ? (
+        <Banner kind="decision" title={copy('results.live.decisions_open')}>
+          {(data.decisions_open ?? []).map((d) => (d as { title?: string }).title ?? d.question).join(' · ')}
+        </Banner>
+      ) : null}
 
       <nav aria-label={copy('ui.run.live.title')} className="flex flex-wrap gap-2 border-b border-line pb-3 text-sm">
         <Link to="/screens/$id/results" params={{ id }} className="no-underline">
@@ -160,8 +341,17 @@ export function RunLivePage() {
         <h2 className="text-sm font-[600] text-ink">{copy('ui.run.live.engines')}</h2>
         <div className="space-y-3">
           {(data.engines ?? []).map((eng) => {
-            const total = eng.expected || 1;
-            const fraction = eng.done / total;
+            const hint = laneHints[eng.id];
+            const doneCount = hint?.done ?? eng.done;
+            const totalCount = hint?.total ?? eng.expected;
+            const rate = hint?.rate_per_s !== undefined ? hint.rate_per_s : eng.rate_per_s;
+            const eta = hint?.eta_s !== undefined ? hint.eta_s : eng.eta_s;
+            // AC-RUN.LIVE-02: if an engine only reports batches without molecule-level counts yet, never fake a percentage.
+            const batchOnly = Boolean(
+              eng.batches && ((eng as { source?: string }).source === 'batch' || (eng.status === 'running' && doneCount === 0 && eng.batches.total > 0)),
+            );
+            const fraction = batchOnly ? null : totalCount > 0 ? doneCount / totalCount : 0;
+
             return (
               <div key={eng.id} className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-4" data-engine-lane={eng.id}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -170,21 +360,64 @@ export function RunLivePage() {
                     <StatusPill kind={RUN_STATE[eng.status] ?? 'info'} />
                   </div>
                   <div className="num flex flex-wrap items-center gap-3 text-xs text-ink-2">
-                    <span>
-                      {formatCount(eng.done)} / {formatCount(eng.expected)}
-                    </span>
-                    {eng.batches ? <span>{copy('ui.run.live.batch', { done: formatCount(eng.batches.done), total: formatCount(eng.batches.total) })}</span> : null}
-                    {typeof eng.rate_per_s === 'number' ? <span>{copy('ui.run.live.rate', { rate: formatDecimal(eng.rate_per_s, 1) })}</span> : null}
-                    {typeof eng.eta_s === 'number' ? <span>{formatDuration(eng.eta_s)}</span> : null}
+                    {!batchOnly ? (
+                      <span>
+                        {formatCount(doneCount)} / {formatCount(totalCount)}
+                      </span>
+                    ) : null}
+                    {eng.batches ? (
+                      <span>
+                        {copy('ui.run.live.batch', { done: formatCount(eng.batches.done), total: formatCount(eng.batches.total) })}
+                      </span>
+                    ) : null}
+                    {typeof rate === 'number' ? <span>{copy('ui.run.live.rate', { rate: formatDecimal(rate, 1) })}</span> : null}
+                    {typeof eta === 'number' ? <span>{formatDuration(eta)}</span> : null}
                     {eng.eta_evidence ? <EvidenceChip evidence={eng.eta_evidence} /> : null}
                   </div>
                 </div>
                 <Progress fraction={fraction} label={eng.id} />
+                {batchOnly && eng.batches ? (
+                  <p className="text-xs text-ink-3">
+                    {copy('results.live.batch_only', {
+                      done: formatCount(eng.batches.done),
+                      total: formatCount(eng.batches.total),
+                    })}
+                  </p>
+                ) : null}
               </div>
             );
           })}
         </div>
       </section>
+
+      <Sheet open={logOpen} onOpenChange={setLogOpen} title={copy('results.live.log_title')}>
+        <div className="space-y-3">
+          {droppedLogs > 0 ? (
+            <p className="text-xs text-ink-3">{copy('results.live.log_dropped', { count: formatCount(droppedLogs) })}</p>
+          ) : null}
+          {combinedLogLines.length === 0 ? (
+            <p className="text-sm text-ink-2">{copy('results.live.log_empty')}</p>
+          ) : (
+            <div ref={logParentRef} tabIndex={0} role="region" aria-label={copy('results.live.log_title')} className="max-h-[65vh] overflow-auto rounded-2 border border-line bg-inset p-3">
+              {vLogs.length > 0 ? (
+                <div style={{ height: `${logVirtualizer.getTotalSize()}px`, position: 'relative' }}>
+                  {vLogs.map((vi) => (
+                    <div
+                      key={vi.index}
+                      style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${vi.start}px)` }}
+                      className="mono truncate text-xs text-ink-2"
+                    >
+                      {combinedLogLines[vi.index]}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <pre className="mono whitespace-pre-wrap text-xs text-ink-2">{combinedLogLines.slice(0, 100).join('\n')}</pre>
+              )}
+            </div>
+          )}
+        </div>
+      </Sheet>
     </div>
   );
 }

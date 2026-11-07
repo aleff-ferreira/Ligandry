@@ -28,7 +28,7 @@ function DraftRow({ row }: { row: Extract<Row, { kind: 'draft' }> }) {
   return (
     <tr className="border-b border-line last:border-0" data-draft={row.id}>
       <th scope="row" className="py-2 pr-3 text-left font-[500]">
-        <Link to="/screens/new" className="no-underline hover:underline">
+        <Link to="/screens/new" search={{ draft: row.id } as never} className="no-underline hover:underline">
           {row.name}
         </Link>{' '}
         <Tag>{copy('ui.screens.draft')}</Tag>

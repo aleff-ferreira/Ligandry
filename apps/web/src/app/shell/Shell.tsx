@@ -39,7 +39,7 @@ function MarginRail() {
                 {notes.noticed.map((n) => (
                   <li key={n.id}>
                     {n.href ? (
-                      <a href={n.href} onFocus={n.onFocus}>
+                      <a href={n.href} onFocus={n.onFocus} className="inline-flex min-h-6 items-center py-0.5">
                         {n.text}
                       </a>
                     ) : (

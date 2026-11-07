@@ -1,89 +1,435 @@
-// NEW.TARGET (UX_SPEC 4.1, route /screens/new/target): choose a prepared protein target or upload a structure file.
-// Owner: W5, milestone M2.
-import { useQuery } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
-import { useState } from 'react';
-import { NEW_WIZARD_STEPS } from '../../../entities/plan';
-import { asAppError, receptorsQuery } from '../../../shared/api';
-import { formatCount } from '../../../shared/lib';
-import { copy, copyCode } from '../../../shared/messages';
-import { useBreadcrumb } from '../../../shared/shell';
-import { Button, ErrorPanel, FileDrop, Skeleton, Stepper, Tag } from '../../../shared/ui';
+// NEW.TARGET (UX_SPEC 4.1, route /screens/new/target): choose, fetch or upload a protein target, inspect the Target
+// Report, and resolve any cofactor/hetero Decisions. Renders inside StepFrame over the shared wizard draft & Plan.
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Globe } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import {
+  API_ORIGIN,
+  UPLOAD_HEADERS,
+  api,
+  asAppError,
+  keys,
+  networkQuery,
+  receptorQuery,
+  receptorsQuery,
+  settingsQuery,
+  unwrap,
+  type ReceptorChoices,
+  type ReceptorDoc,
+} from '../../../shared/api';
+import { formatCount, formatHash } from '../../../shared/lib';
+import { copy } from '../../../shared/messages';
+import { DecisionInbox, StepFrame, planField, useDecisionActions, useEngineNames, useWizard } from '../../../shared/plan';
+import type { MarginNotes } from '../../../shared/shell';
+import { Button, ChoiceCardGroup, ErrorPanel, FileDrop, Select, Skeleton, Tag, TextField } from '../../../shared/ui';
+import { TargetReport } from './TargetReport';
+import { normalizeReceptor, targetDecisionsOf } from './model';
+
+type SourceKind = 'upload' | 'pdb' | 'example' | 'saved' | 'picker';
+
+const PDB_ID_RE = /^[A-Za-z0-9]{4}$/;
+
+async function uploadReceptorFile(file: File): Promise<ReceptorDoc> {
+  const form = new FormData();
+  // AC-NEW.TARGET-05: browser upload sends the binary File and display filename only, never a server path.
+  form.append('file', file, file.name);
+  form.append('name', file.name);
+  const res = await fetch(`${API_ORIGIN}/api/receptors`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: UPLOAD_HEADERS,
+    body: form,
+  });
+  const body = (await res.json().catch(() => null)) as ReceptorDoc | { error?: unknown } | null;
+  if (!res.ok || !body || 'error' in body) {
+    throw asAppError(body ?? new Error(`HTTP ${res.status}`));
+  }
+  return body as ReceptorDoc;
+}
 
 export function NewTargetPage() {
-  useBreadcrumb([{ label: copy('ui.screens.title'), href: '/screens' }, { label: copy('ui.new_wizard.step.target') }]);
-  const { data, error, isPending, refetch } = useQuery(receptorsQuery());
-  const [selectedId, setSelectedId] = useState('tgt-tr');
-  const [uploadedFiles, setUploadedFiles] = useState<File[]>([]);
+  const queryClient = useQueryClient();
+  const { draft, loading: draftLoading, patch, planApi } = useWizard();
+  const { plan } = planApi;
+  const { answer } = useDecisionActions();
+  const engineName = useEngineNames(plan);
 
-  const steps = NEW_WIZARD_STEPS.map((s) => ({
-    id: s.id,
-    label: copyCode('ui', 'new_wizard.step', s.id),
-    href: s.href,
-    status: (s.id === 'target' ? 'current' : 'todo') as 'current' | 'todo',
-  }));
+  const receptors = useQuery(receptorsQuery());
+  const settings = useQuery(settingsQuery());
+  const network = useQuery(networkQuery());
+
+  const activeReceptorId = draft?.target?.receptor_id ?? null;
+  const activeReceptorQuery = useQuery({
+    ...receptorQuery(activeReceptorId ?? ''),
+    enabled: Boolean(activeReceptorId),
+  });
+
+  const [source, setSource] = useState<SourceKind>('saved');
+  const [chosenFiles, setChosenFiles] = useState<File[]>([]);
+  const [pdbCode, setPdbCode] = useState('');
+  const [pickerRoot, setPickerRoot] = useState('');
+
+  const uploadRoots = settings.data?.storage.upload_roots ?? [];
+  const effectiveRoot = pickerRoot || uploadRoots[0]?.id || '';
+  const browseQuery = useQuery({
+    queryKey: ['storage-browse', effectiveRoot],
+    queryFn: async () => unwrap(await api.GET('/api/storage/browse', { params: { query: { root: effectiveRoot } } })),
+    enabled: source === 'picker' && Boolean(effectiveRoot),
+  });
+
+  const offline = Boolean(settings.data?.network.work_offline) || network.data?.online === false;
+  const pdbPrivacyOff = settings.data?.privacy.pdb_fetch === false;
+  const pdbDisabledReason = offline
+    ? copy('plan.target.offline_reason')
+    : pdbPrivacyOff
+      ? copy('plan.target.pdb_privacy_off')
+      : undefined;
+
+  const selectReceptor = (id: string, doc?: ReceptorDoc) => {
+    if (doc) {
+      queryClient.setQueryData(keys.receptor(id), doc);
+    }
+    void queryClient.invalidateQueries({ queryKey: keys.receptors() });
+    patch({ target: { receptor_id: id } });
+  };
+
+  const uploadMutation = useMutation({
+    mutationFn: async (files: File[]) => {
+      const first = files[0];
+      if (!first) throw new Error('No file chosen');
+      return uploadReceptorFile(first);
+    },
+    onSuccess: (doc) => {
+      selectReceptor(doc.id, doc);
+    },
+  });
+
+  const pdbMutation = useMutation({
+    mutationFn: async (code: string) => unwrap(await api.POST('/api/receptors', { body: { pdb_id: code.trim().toUpperCase() } })),
+    onSuccess: (doc) => {
+      selectReceptor(doc.id, doc);
+    },
+  });
+
+  const pickMutation = useMutation({
+    mutationFn: async (entryName: string) => {
+      const doc = unwrap(await api.POST('/api/storage/pick', { body: { as: 'receptor', root: effectiveRoot, path: entryName } }));
+      return doc as ReceptorDoc;
+    },
+    onSuccess: (doc) => {
+      selectReceptor(doc.id, doc);
+    },
+  });
+
+  const patchChoicesMutation = useMutation({
+    mutationFn: async (choices: ReceptorChoices) => {
+      if (!activeReceptorId) throw new Error('No active target');
+      const etag = activeReceptorQuery.data?.etag;
+      const header = (etag ? { 'If-Match': etag } : {}) as { 'If-Match': string };
+      return unwrap(await api.PATCH('/api/receptors/{id}', { params: { path: { id: activeReceptorId }, header }, body: choices }));
+    },
+    onSuccess: (doc) => {
+      queryClient.setQueryData(keys.receptor(doc.id), doc);
+      planApi.refresh();
+    },
+  });
+
+  const prepareMutation = useMutation({
+    mutationFn: async () => {
+      if (!activeReceptorId) throw new Error('No active target');
+      return unwrap(await api.POST('/api/receptors/{id}/prepare', { params: { path: { id: activeReceptorId } }, body: {} }));
+    },
+    onSuccess: () => {
+      if (activeReceptorId) void queryClient.invalidateQueries({ queryKey: keys.receptor(activeReceptorId) });
+      planApi.refresh();
+    },
+  });
+
+  const normalized = useMemo(
+    () => (activeReceptorQuery.data ? normalizeReceptor(activeReceptorQuery.data) : null),
+    [activeReceptorQuery.data],
+  );
+
+  const stepDecisions = useMemo(() => targetDecisionsOf(plan?.decisions), [plan?.decisions]);
+
+  const notes = useMemo<MarginNotes>(() => {
+    const noticed = (normalized?.otherHetero ?? []).map((h) => ({
+      id: `het-${h.key}`,
+      text: `${h.resname} ×${formatCount(h.count)}`,
+      href: '#hetero',
+    }));
+    return {
+      about: copy('plan.target.about'),
+      noticed,
+      unsure: null,
+    };
+  }, [normalized?.otherHetero]);
+
+  const exampleTarget = (receptors.data ?? []).find((t) => t.is_example);
+
+  const sourceOptions = useMemo(() => {
+    const base = [
+      {
+        value: 'saved',
+        title: copy('plan.target.source.saved'),
+        consequence: copy('plan.target.source.saved_consequence'),
+      },
+      {
+        value: 'upload',
+        title: copy('plan.target.source.upload'),
+        consequence: copy('plan.target.source.upload_consequence'),
+      },
+      {
+        value: 'pdb',
+        title: copy('plan.target.source.pdb'),
+        consequence: copy('plan.target.source.pdb_consequence'),
+        disabledReason: pdbDisabledReason,
+        mark: pdbDisabledReason ? <Globe size={14} aria-hidden="true" data-offline-globe="" /> : undefined,
+      },
+      {
+        value: 'example',
+        title: copy('plan.target.source.example'),
+        consequence: copy('plan.target.source.example_consequence'),
+      },
+    ];
+    if (uploadRoots.length > 0) {
+      base.push({
+        value: 'picker',
+        title: copy('plan.target.source.picker'),
+        consequence: copy('plan.target.source.picker_consequence'),
+      });
+    }
+    return base;
+  }, [pdbDisabledReason, uploadRoots.length]);
+
+  const onHeteroDecision = (heteroKey: string, choice: 'keep' | 'remove', decisionId: string | null) => {
+    const match = stepDecisions.find(
+      (d) => d.id === decisionId || d.id.includes(heteroKey) || d.question.includes(heteroKey),
+    );
+    if (!match) return;
+    const opt = match.options.find((o) => o.id.toLowerCase().includes(choice));
+    if (opt && !opt.needs_ack) {
+      answer(match, opt);
+    }
+  };
+
+  const pdbTrimmed = pdbCode.trim();
+  const pdbValid = PDB_ID_RE.test(pdbTrimmed);
 
   return (
-    <div className="content-gutter mx-auto w-full max-w-[var(--layout-wizard-column)] space-y-6 py-6" data-new-target="">
-      <span className="sr-only">NEW.TARGET</span>
-      <Stepper label={copy('ui.new_wizard.stepper_label')} steps={steps} current="target" />
+    <StepFrame
+      step="target"
+      title={copy('plan.target.title')}
+      notes={notes}
+      continueDisabledReason={activeReceptorId ? undefined : copy('plan.target.missing_continue')}
+    >
+      <div className="space-y-6" data-new-target="">
+        <div {...planField('target', 'receptor_id')}>
+          <ChoiceCardGroup
+            legend={copy('plan.target.source_legend')}
+            value={source}
+            onChange={(v) => setSource(v as SourceKind)}
+            options={sourceOptions}
+          />
+        </div>
 
-      <h1 className="text-xl font-[600] text-ink">{copy('ui.new_wizard.target.title')}</h1>
+        {/* Source panel */}
+        {source === 'upload' ? (
+          <div className="space-y-3">
+            {uploadMutation.error ? (
+              <ErrorPanel
+                error={asAppError(uploadMutation.error)}
+                actions={
+                  chosenFiles.length > 0 ? (
+                    <Button size="sm" onClick={() => uploadMutation.mutate(chosenFiles)}>
+                      {copy('ui.action.try_again')}
+                    </Button>
+                  ) : undefined
+                }
+              />
+            ) : null}
+            <FileDrop
+              label={copy('ui.targets.add')}
+              accept=".pdb,.ent,.cif,.mmcif,.pdbqt,.gz"
+              formats=".pdb, .ent, .cif, .mmcif, .pdbqt, .gz"
+              chosen={chosenFiles}
+              disabledReason={uploadMutation.isPending ? copy('plan.target.uploading') : undefined}
+              onFiles={(files) => {
+                setChosenFiles(files);
+                if (files.length > 0) uploadMutation.mutate(files);
+              }}
+            />
+          </div>
+        ) : null}
 
-      {isPending ? (
-        <Skeleton lines={4} label={copy('ui.state.loading')} />
-      ) : error ? (
-        <ErrorPanel
-          error={asAppError(error)}
-          actions={
-            <Button size="sm" onClick={() => void refetch()}>
-              {copy('ui.action.try_again')}
+        {source === 'pdb' ? (
+          <form
+            className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (pdbValid && !pdbDisabledReason) pdbMutation.mutate(pdbTrimmed);
+            }}
+          >
+            {pdbMutation.error ? <ErrorPanel error={asAppError(pdbMutation.error)} /> : null}
+            <TextField
+              label={copy('plan.target.pdb_label')}
+              help={copy('plan.target.pdb_help')}
+              value={pdbCode}
+              onChange={(e) => setPdbCode(e.target.value)}
+              maxLength={4}
+              mono
+              error={pdbTrimmed.length > 0 && !pdbValid ? copy('plan.target.pdb_invalid') : undefined}
+              disabled={Boolean(pdbDisabledReason)}
+            />
+            <Button
+              type="submit"
+              variant="primary"
+              loading={pdbMutation.isPending}
+              disabledReason={
+                pdbDisabledReason ??
+                (pdbMutation.isPending
+                  ? copy('plan.target.pdb_fetching')
+                  : !pdbValid
+                    ? copy('plan.target.pdb_invalid')
+                    : undefined)
+              }
+            >
+              {copy('plan.target.pdb_fetch')}
             </Button>
-          }
-        />
-      ) : (
-        <ul className="space-y-2">
-          {(data ?? []).map((t) => {
-            const active = selectedId === t.id;
-            return (
-              <li key={t.id}>
-                <button
-                  type="button"
-                  onClick={() => setSelectedId(t.id)}
-                  aria-pressed={active}
-                  className={`flex w-full flex-wrap items-center justify-between gap-3 rounded-2 border px-4 py-3 text-left ${active ? 'border-ink bg-surface-2' : 'border-line-2 bg-surface-1 hover:bg-hover'}`}
-                  data-target-choice={t.id}
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="font-[600] text-ink">{t.name}</span>
-                    {t.is_example ? <Tag>{copy('ui.breadcrumb.state.example')}</Tag> : null}
-                  </div>
-                  <span className="num text-xs text-ink-2">
-                    {copy('ui.targets.chains', { count: t.chains?.length ?? 0 })} · {copy('ui.targets.atoms', { count: formatCount(t.atoms) })}
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+          </form>
+        ) : null}
 
-      <FileDrop
-        label={copy('ui.targets.add')}
-        accept=".pdb,.pdbqt,.cif,.mmcif"
-        formats=".pdb, .cif, .pdbqt"
-        chosen={uploadedFiles}
-        onFiles={setUploadedFiles}
-      />
+        {source === 'example' ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-3 border border-line-2 bg-surface-1 p-4">
+            <div className="space-y-0.5">
+              <p className="font-[600] text-ink">{exampleTarget?.name ?? 'tr.pdb'}</p>
+              <p className="text-sm text-ink-2">{copy('plan.target.source.example_consequence')}</p>
+            </div>
+            <Button
+              variant="primary"
+              onClick={() => selectReceptor(exampleTarget?.id ?? 'tgt-tr')}
+              data-select-example-target=""
+            >
+              {copy('plan.target.use_example')}
+            </Button>
+          </div>
+        ) : null}
 
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
-        <Link to="/screens/new" className="no-underline">
-          <Button>{copy('ui.action.back')}</Button>
-        </Link>
-        <Link to="/screens/new/pocket" className="no-underline">
-          <Button variant="primary">{copy('ui.action.continue')}</Button>
-        </Link>
+        {source === 'saved' ? (
+          draftLoading || receptors.isPending ? (
+            <Skeleton lines={3} label={copy('ui.state.loading')} />
+          ) : receptors.error ? (
+            <ErrorPanel
+              error={asAppError(receptors.error)}
+              actions={
+                <Button size="sm" onClick={() => void receptors.refetch()}>
+                  {copy('ui.action.try_again')}
+                </Button>
+              }
+            />
+          ) : (receptors.data ?? []).length === 0 ? (
+            <p className="rounded-2 border border-dashed border-line-2 p-4 text-sm text-ink-2">{copy('plan.target.no_saved')}</p>
+          ) : (
+            <ul className="space-y-2" data-saved-targets="">
+              {(receptors.data ?? []).map((t) => {
+                const active = activeReceptorId === t.id;
+                return (
+                  <li key={t.id}>
+                    <button
+                      type="button"
+                      onClick={() => selectReceptor(t.id)}
+                      aria-pressed={active}
+                      className={`flex w-full flex-wrap items-center justify-between gap-3 rounded-2 border px-4 py-3 text-left ${active ? 'border-ink bg-surface-2' : 'border-line-2 bg-surface-1 hover:bg-hover'}`}
+                      data-target-choice={t.id}
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-[600] text-ink">{t.name}</span>
+                        {t.is_example ? <Tag>{copy('ui.breadcrumb.state.example')}</Tag> : null}
+                        {t.sha256 ? <span className="mono text-xs text-ink-3">{formatHash(t.sha256)}</span> : null}
+                      </div>
+                      <span className="num text-xs text-ink-2">
+                        {copy('ui.targets.chains', { count: t.chains?.length ?? 0 })} · {copy('ui.targets.atoms', { count: formatCount(t.atoms) })}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )
+        ) : null}
+
+        {source === 'picker' && uploadRoots.length > 0 ? (
+          <div className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-4" data-storage-picker="receptor">
+            <Select
+              label={copy('plan.target.picker_root')}
+              value={effectiveRoot}
+              options={uploadRoots.map((r) => ({ value: r.id, label: r.path }))}
+              onChange={setPickerRoot}
+            />
+            {pickMutation.error ? <ErrorPanel error={asAppError(pickMutation.error)} /> : null}
+            {browseQuery.isPending ? (
+              <Skeleton lines={3} label={copy('ui.state.loading')} />
+            ) : (browseQuery.data?.entries ?? []).filter((e) => e.kind === 'file').length === 0 ? (
+              <p className="text-sm text-ink-2">{copy('plan.target.picker_empty')}</p>
+            ) : (
+              <ul className="space-y-1.5">
+                {(browseQuery.data?.entries ?? [])
+                  .filter((e) => e.kind === 'file')
+                  .map((entry) => (
+                    <li key={entry.name} className="flex flex-wrap items-center justify-between gap-2 rounded-2 border border-line px-3 py-2 text-sm">
+                      <span className="mono text-ink">{entry.name}</span>
+                      <Button
+                        size="sm"
+                        loading={pickMutation.isPending}
+                        disabledReason={pickMutation.isPending ? copy('plan.target.uploading') : undefined}
+                        onClick={() => pickMutation.mutate(entry.name)}
+                      >
+                        {copy('plan.target.picker_pick')}
+                      </Button>
+                    </li>
+                  ))}
+              </ul>
+            )}
+          </div>
+        ) : null}
+
+        {/* Step-scoped Plan Decisions */}
+        {stepDecisions.length > 0 ? (
+          <section aria-label={copy('plan.target.decisions')} className="space-y-3">
+            <h2 className="text-md font-[600] text-ink">{copy('plan.target.decisions')}</h2>
+            <DecisionInbox
+              decisions={stepDecisions}
+              onAnswer={answer}
+              engineName={engineName}
+              policiesHref="/settings/policies"
+            />
+          </section>
+        ) : null}
+
+        {/* Target Report */}
+        {activeReceptorId ? (
+          activeReceptorQuery.isPending ? (
+            <Skeleton lines={5} label={copy('ui.state.loading')} />
+          ) : activeReceptorQuery.error ? (
+            <ErrorPanel
+              error={asAppError(activeReceptorQuery.error)}
+              actions={
+                <Button size="sm" onClick={() => void activeReceptorQuery.refetch()}>
+                  {copy('ui.action.try_again')}
+                </Button>
+              }
+            />
+          ) : normalized ? (
+            <TargetReport
+              receptor={normalized}
+              onPatchChoices={(c) => patchChoicesMutation.mutate(c)}
+              onHeteroDecision={onHeteroDecision}
+              onPrepare={() => prepareMutation.mutate()}
+              preparing={prepareMutation.isPending}
+            />
+          ) : null
+        ) : null}
       </div>
-    </div>
+    </StepFrame>
   );
 }
