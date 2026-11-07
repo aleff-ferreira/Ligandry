@@ -348,3 +348,12 @@ def test_serve_takes_the_launcher_handshake_and_warns_about_the_placeholder(monk
     assert NO_INTERFACE in capsys.readouterr().err
     assert session.redeem("a" * 32, loopback=False) is not None and session.check_control("k" * 32)
     session.reset()
+
+
+def test_bare_ligandry_command_opens_the_workbench(launcher, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_open_browser", lambda url: True)
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    assert cli.main([]) == 0
+    out = capsys.readouterr().out
+    assert "[ok] Started" in out and "Ligandry is in your browser:" in out
+    assert cli.main(["stop"]) == 0

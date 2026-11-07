@@ -22,8 +22,10 @@ UV_BASE_URL="${LIGANDRY_UV_BASE_URL:-https://github.com/astral-sh/uv/releases/do
 UV_SHA256="${LIGANDRY_UV_SHA256:-}"          # optional extra pin; the published .sha256 file is always checked
 LIGANDRY_VERSION="0.1.0"
 WHEEL_FILE="ligandry-$LIGANDRY_VERSION-py3-none-any.whl"
-# OD1: the release location is an owner decision; until then only a local wheel or a checkout works without the variable.
-WHEEL_URL="${LIGANDRY_WHEEL_URL:-https://github.com/OWNER/ligandry/releases/download/v$LIGANDRY_VERSION/$WHEEL_FILE}"
+WHEEL_URL="${LIGANDRY_WHEEL_URL:-https://github.com/aleff-ferreira/Ligandry/releases/download/v$LIGANDRY_VERSION/$WHEEL_FILE}"
+NODE_VERSION="${LIGANDRY_NODE_VERSION:-22.22.3}"
+NODE_BASE_URL="${LIGANDRY_NODE_BASE_URL:-https://nodejs.org/dist/v$NODE_VERSION}"
+NODE_SHA256="${LIGANDRY_NODE_SHA256:-}"      # optional extra pin; SHASUMS256.txt is always checked
 PYTHON_VERSION="3.12"
 MIN_FREE_MB="${LIGANDRY_MIN_FREE_MB:-600}"   # uv, a managed Python and the launcher environment
 
@@ -213,6 +215,11 @@ checksum_ok() {  # FILE SHA256FILE [EXTRA_PIN]
   want="$(cut -d' ' -f1 "$2" | head -n 1)"; have="$(sha256_of "$1")"
   [ -n "$want" ] && [ "$want" = "$have" ] && { [ -z "${3:-}" ] || [ "$3" = "$have" ]; }
 }
+shasum_for() {   # FILENAME SHASUMS_FILE -> prints matching sha256 or nothing
+  while read -r sum file _; do
+    case "$file" in "$1"|"./$1"|"*$1") printf '%s' "$sum"; return 0 ;; esac
+  done < "$2"
+}
 
 # ---- 3. uv, pinned and checked (I-3) ------------------------------------------------------------------------------------------
 UV="$PREFIX/bin/uv"
@@ -263,8 +270,56 @@ if [ -n "${LIGANDRY_WHEEL:-}" ]; then
   WHEEL="$LIGANDRY_WHEEL"
   [ -f "$WHEEL" ] || { bad "Ligandry $LIGANDRY_VERSION" "LIGANDRY_WHEEL points to a file that does not exist: $WHEEL"; die 2; }
 elif [ -f "$SRC/pyproject.toml" ] && grep -q '^name = "ligandry"' "$SRC/pyproject.toml"; then
-  rm -rf "$PREFIX/tmp/wheel"
-  "$UV" build --quiet --wheel --out-dir "$PREFIX/tmp/wheel" "$SRC" >>"$LOG" 2>&1 || fail_with_log "could not build the Ligandry package from $SRC"
+  rm -rf "$PREFIX/tmp/src" "$PREFIX/tmp/wheel"
+  mkdir -p "$PREFIX/tmp/src"
+  cp "$SRC/pyproject.toml" "$SRC/README.md" "$PREFIX/tmp/src/"
+  cp -R "$SRC/ligandry" "$PREFIX/tmp/src/ligandry"
+  if grep -q 'name="ligandry-placeholder"' "$PREFIX/tmp/src/ligandry/web/index.html" 2>/dev/null && [ -f "$SRC/apps/web/package.json" ]; then
+    NODE_BIN_DIR=""
+    for cand in "$(command -v node 2>/dev/null || true)" "$PREFIX/tools/node/bin/node"; do
+      if [ -n "$cand" ] && [ -x "$cand" ] && "$cand" -e 'process.exit(Number(process.versions.node.split(".")[0])>=22?0:1)' >/dev/null 2>&1; then
+        cand_dir="$(dirname "$cand")"
+        if [ -x "$cand_dir/npm" ] || command -v npm >/dev/null 2>&1; then
+          NODE_BIN_DIR="$cand_dir"
+          break
+        fi
+      fi
+    done
+    if [ -z "$NODE_BIN_DIR" ]; then
+      case "$ARCH" in x86_64) NODE_ARCH="x64" ;; aarch64) NODE_ARCH="arm64" ;; esac
+      NODE_DIST="node-v$NODE_VERSION-linux-$NODE_ARCH"
+      NODE_TAR="$PREFIX/tmp/$NODE_DIST.tar.gz"
+      NODE_SUMS="$PREFIX/tmp/$NODE_DIST.SHASUMS256.txt"
+      download "$NODE_BASE_URL/$NODE_DIST.tar.gz" "$NODE_TAR"
+      download "$NODE_BASE_URL/SHASUMS256.txt" "$NODE_SUMS"
+      NODE_WANT="$(shasum_for "$NODE_DIST.tar.gz" "$NODE_SUMS")"
+      NODE_HAVE="$(sha256_of "$NODE_TAR")"
+      if [ -z "$NODE_WANT" ] || [ "$NODE_WANT" != "$NODE_HAVE" ] || { [ -n "$NODE_SHA256" ] && [ "$NODE_SHA256" != "$NODE_HAVE" ]; }; then
+        rm -f "$NODE_TAR" "$NODE_SUMS" "$PREFIX/tmp/src"
+        bad "Web build tool" "the downloaded Node.js does not match its published checksum (from $LAST_HOST)"
+        line "The file was deleted. Nothing was installed."
+        die 1
+      fi
+      rm -rf "$PREFIX/tmp/node-unpack" "$PREFIX/tools/node"
+      mkdir -p "$PREFIX/tmp/node-unpack" "$PREFIX/tools"
+      tar -xzf "$NODE_TAR" -C "$PREFIX/tmp/node-unpack" || { bad "Web build tool" "the Node.js archive could not be unpacked"; die 1; }
+      [ -d "$PREFIX/tmp/node-unpack/$NODE_DIST" ] || { bad "Web build tool" "the Node.js archive layout was unexpected"; die 1; }
+      mv "$PREFIX/tmp/node-unpack/$NODE_DIST" "$PREFIX/tools/node"
+      rm -rf "$PREFIX/tmp/node-unpack" "$NODE_TAR" "$NODE_SUMS"
+      NODE_BIN_DIR="$PREFIX/tools/node/bin"
+      "$NODE_BIN_DIR/node" --version >/dev/null 2>&1 || { bad "Web build tool" "Node.js cannot start on this computer"; die 1; }
+      ok "Web build tool" "Node.js $NODE_VERSION downloaded and checked"
+    fi
+    if [ ! -d "$SRC/apps/web/node_modules" ]; then
+      (cd "$SRC/apps/web" && PATH="$NODE_BIN_DIR:$PATH" npm ci --no-audit --no-fund) >>"$LOG" 2>&1 \
+        || fail_with_log "could not install web interface packages (npm ci)"
+    fi
+    (cd "$SRC/apps/web" && PATH="$NODE_BIN_DIR:$PATH" LIGANDRY_WEB_OUT="$PREFIX/tmp/src/ligandry/web" npm run build) >>"$LOG" 2>&1 \
+      || fail_with_log "could not build the web interface from apps/web"
+    ok "Web interface" "built from source"
+  fi
+  "$UV" build --quiet --wheel --out-dir "$PREFIX/tmp/wheel" "$PREFIX/tmp/src" >>"$LOG" 2>&1 || fail_with_log "could not build the Ligandry package from $SRC"
+  rm -rf "$PREFIX/tmp/src"
   WHEEL="$(find "$PREFIX/tmp/wheel" -name 'ligandry-*.whl' | head -n 1)"
 else
   WHEEL="$PREFIX/tmp/$WHEEL_FILE"

@@ -51,6 +51,10 @@ case "$1" in
        "$REAL_PYTHON" -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$WHEEL" "$DIR/site"
        printf '#!/bin/sh\\nexec "%s/bin/python" -m ligandry.cli "$@"\\n' "$DIR" > "$DIR/bin/ligandry"
        chmod 755 "$DIR/bin/ligandry" ;;
+  build) SRC_DIR="$(last "$@")"; OUT=""
+       while [ $# -gt 0 ]; do [ "$1" = "--out-dir" ] && OUT="$2"; shift; done
+       mkdir -p "$OUT"
+       "$REAL_UV_BUILDER" build --quiet --wheel --out-dir "$OUT" "$SRC_DIR" ;;
   *) echo "stub uv: unsupported: $*" >&2; exit 1 ;;
 esac
 """
@@ -366,3 +370,65 @@ def test_usage_errors_and_help(tmp_path, release):
     assert bootstrap(tmp_path, environment(tmp_path, release), "--bogus").returncode == 2
     helped = bootstrap(tmp_path, environment(tmp_path, release), "--help")
     assert helped.returncode == 0 and "usage: install.sh" in helped.stdout
+
+
+def test_source_checkout_builds_placeholder_web_automatically(tmp_path, release):
+    real_uv = find_uv()
+    if not real_uv:
+        pytest.skip("uv not present on test host")
+    node_arch = "x64" if platform.machine() == "x86_64" else "arm64"
+    node_dist = f"node-v22.22.3-linux-{node_arch}"
+    node_tree = tmp_path / "node_pkg" / node_dist / "bin"
+    node_tree.mkdir(parents=True)
+    (node_tree / "node").write_text("#!/bin/sh\n[ \"$1\" = \"--version\" ] && { echo v22.22.3; exit 0; }\nexit 0\n")
+    (node_tree / "node").chmod(0o755)
+    (node_tree / "npm").write_text(
+        "#!/bin/sh\n"
+        "if [ \"$1\" = \"ci\" ]; then mkdir -p node_modules; exit 0; fi\n"
+        "if [ \"$1\" = \"run\" ] && [ \"$2\" = \"build\" ]; then\n"
+        "  mkdir -p \"$LIGANDRY_WEB_OUT\"\n"
+        f"  printf '%s' '{BUILT_PAGE.strip()}' > \"$LIGANDRY_WEB_OUT/index.html\"\n"
+        "  exit 0\n"
+        "fi\n"
+        "exit 0\n"
+    )
+    (node_tree / "npm").chmod(0o755)
+    (release.root / "node").mkdir(parents=True, exist_ok=True)
+    node_tar = release.root / "node" / f"{node_dist}.tar.gz"
+    with tarfile.open(node_tar, "w:gz") as tf:
+        tf.add(tmp_path / "node_pkg" / node_dist, arcname=node_dist)
+    (release.root / "node" / "SHASUMS256.txt").write_text(f"{sha256(node_tar)}  {node_dist}.tar.gz\n")
+
+    checkout = source_copy(tmp_path / "checkout", built=False)
+    (checkout / "apps" / "web").mkdir(parents=True)
+    (checkout / "apps" / "web" / "package.json").write_text('{"name":"ligandry-web"}\n')
+    shutil.copy(INSTALL_SH, checkout / "install.sh")
+
+    no_node_bin = tmp_path / "sysbin"
+    no_node_bin.mkdir()
+    for d in os.environ["PATH"].split(os.pathsep):
+        if not d or not Path(d).is_dir():
+            continue
+        for item in Path(d).iterdir():
+            if item.name in ("node", "npm", "npx"):
+                continue
+            dest = no_node_bin / item.name
+            if not dest.exists():
+                dest.symlink_to(item)
+
+    port = free_port()
+    env = environment(tmp_path, release, path=str(no_node_bin), REAL_UV_BUILDER=real_uv,
+                      LIGANDRY_NODE_BASE_URL=f"{release.url}/node")
+    (tmp_path / "home").mkdir(exist_ok=True)
+    sh = shutil.which("sh") or "/bin/sh"
+    try:
+        proc = subprocess.run([sh, str(checkout / "install.sh"), "--no-browser", "--no-wait", "--port", str(port)],
+                              cwd=str(checkout), env=env, capture_output=True, text=True, timeout=180)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert "[ok] Web build tool  Node.js 22.22.3 downloaded and checked" in proc.stdout
+        assert "[ok] Web interface   built from source" in proc.stdout
+        assert (checkout / "ligandry" / "web" / "index.html").read_text() == PLACEHOLDER_PAGE
+        health = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5).read())
+        assert health["web"] == "built"
+    finally:
+        kill_leftover(tmp_path)
