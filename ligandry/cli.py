@@ -14,6 +14,7 @@ import json
 import os
 import platform
 import secrets
+import shutil
 import signal
 import socket
 import subprocess
@@ -447,6 +448,44 @@ def _wait_for_enter(stream: TextIO, info: dict, opener=_open_browser) -> None:
         print()
 
 
+def _auto_web_from_checkout(prefix_root: Path) -> Optional[Path]:
+    """When run directly from a source checkout whose ligandry/web is the placeholder, build apps/web into the data
+    folder so `.venv/bin/ligandry` opens in one step without dirtying git status."""
+    from .api.app import web_state
+
+    apps_web = Path(__file__).resolve().parent.parent / "apps" / "web"
+    if not (apps_web / "package.json").is_file():
+        return None
+    cache_web = get_data() / "web"
+    if web_state(cache_web) == "built":
+        return cache_web
+    candidates = [shutil.which("node"), str(prefix_root / "tools" / "node" / "bin" / "node"),
+                  str(DEFAULT_PREFIX / "tools" / "node" / "bin" / "node")]
+    node_dir: Optional[Path] = None
+    for cand in candidates:
+        if not cand or not Path(cand).is_file() or not os.access(cand, os.X_OK):
+            continue
+        probe = subprocess.run([cand, "-e", 'process.exit(Number(process.versions.node.split(".")[0])>=22?0:1)'],
+                               capture_output=True)
+        cand_dir = Path(cand).parent
+        if probe.returncode == 0 and ((cand_dir / "npm").is_file() or shutil.which("npm")):
+            node_dir = cand_dir
+            break
+    if node_dir is None:
+        return None
+    env = {**os.environ, "PATH": f"{node_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+           "LIGANDRY_WEB_OUT": str(cache_web)}
+    if not (apps_web / "node_modules").is_dir():
+        ci = subprocess.run(["npm", "ci", "--no-audit", "--no-fund"], cwd=str(apps_web), env=env, capture_output=True)
+        if ci.returncode != 0:
+            return None
+    built = subprocess.run(["npm", "run", "build"], cwd=str(apps_web), env=env, capture_output=True)
+    if built.returncode == 0 and web_state(cache_web) == "built":
+        say("ok", "Web interface", "built from apps/web")
+        return cache_web
+    return None
+
+
 def _bring_up(args, *, setup: bool) -> int:
     from .api.app import NO_INTERFACE, web_dir, web_state
     from .api.session import link_for
@@ -459,9 +498,16 @@ def _bring_up(args, *, setup: bool) -> int:
     if setup and not bootstrap:
         print(f"\nLigandry setup  -  everything goes into {pretty(_prefix(args).root)}, no sudo needed\n")
     state = web_state(web_dir())
+    if state == "placeholder" and not os.environ.get("LIGANDRY_WEB_DIR"):
+        auto_web = _auto_web_from_checkout(_prefix(args).root)
+        if auto_web is not None:
+            os.environ["LIGANDRY_WEB_DIR"] = str(auto_web)                     # inherited by _start_server
+            state = "built"
     if state != "built":
         say("bad", f"Ligandry {__version__}", NO_INTERFACE)
         note("(the web interface is missing)" if state == "missing" else "(the web interface is the build placeholder)")
+        if state == "placeholder" and not os.environ.get("LIGANDRY_WEB_DIR") and (Path(__file__).resolve().parent.parent / "apps" / "web" / "package.json").is_file():
+            note("From a git checkout, run ./install.sh once — it sets up everything and opens Ligandry automatically.")
         return 1
     if not bootstrap:
         major, minor = platform.python_version_tuple()[:2]
@@ -572,7 +618,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="ligandry", description="Ligandry installer and launcher")
     p.add_argument("--version", action="version", version=__version__)
     p.add_argument("--prefix", help=f"install location (default {DEFAULT_PREFIX})")
-    sub = p.add_subparsers(dest="cmd", required=True)
+    sub = p.add_subparsers(dest="cmd", required=False)
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--prefix", default=argparse.SUPPRESS, help="install location")
 
@@ -611,6 +657,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.cmd is None:                                 # `ligandry` with no subcommand opens the workbench
+        args.cmd = "open"
+        args.fn = cmd_open
+        args.port = None
+        args.no_browser = False
+        args.no_wait = False
+        args.allow_root = False
     if getattr(args, "port", None) is None and args.cmd in ("serve", "setup", "open"):
         if args.prefix:                                  # the settings file lives in the data folder of this prefix
             os.environ["LIGANDRY_HOME"] = str(Path(args.prefix).expanduser())
