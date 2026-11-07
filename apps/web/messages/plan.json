@@ -1032,5 +1032,7 @@
   "plan.molecules.detail.delete": "Delete set",
   "plan.molecules.detail.deleting": "Deleting molecule set...",
   "plan.molecules.detail.deleted": "Molecule set deleted.",
-  "plan.molecules.detail.in_use_reason": "Used by {count} screens; delete those screens first."
+  "plan.molecules.detail.in_use_reason": "Used by {count} screens; delete those screens first.",
+  "plan.pocket.guide_title": "Box sizing tip",
+  "plan.pocket.guide_body": "A typical active-site box is 20 to 30 Å per side (about 4 to 6 Å wider than your ligand so torsions have room to turn). Boxes above 60 Å switch to slow whole-protein blind search."
 }
