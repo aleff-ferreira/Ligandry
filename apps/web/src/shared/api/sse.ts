@@ -4,6 +4,7 @@
 // means nothing is left to replay. Keepalive every 15 s; 30 s of silence switches to snapshot polling every 5 s and
 // shows "stream quiet". Terminal events close the stream for good. Events apply once per animation frame; progress is
 // coalesced to 4 Hz; log lines go to a 5,000-line ring; a hidden tab closes the stream after 30 s and resyncs on return.
+// @copy-domains: none   (strings such as 'install.started' and 'plan.audit.ligand' here are event type names, not catalogue ids)
 import { LOG_EVENTS, PROGRESS_EVENTS, TERMINAL_EVENTS, parseEvent, parseEventId, type StreamEvent } from './events';
 
 export type StreamState = 'connecting' | 'live' | 'quiet' | 'reconnecting' | 'closed' | 'ended';

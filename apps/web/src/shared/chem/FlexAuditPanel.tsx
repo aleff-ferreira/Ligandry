@@ -564,7 +564,7 @@ function FileTab({ audit, name }: { audit: FlexAudit; name: string }) {
             {show ? copy('flex.file.hide') : copy('flex.file.show')}
           </Button>
           {show ? (
-            <pre className="mono panel-scroll max-h-72 rounded-2 border border-line-2 bg-inset p-3 text-xs" aria-label={copy('flex.file.head_label', { name })} data-file-head="">
+            <pre className="mono panel-scroll max-h-72 rounded-2 border border-line-2 bg-inset p-3 text-xs" role="region" tabIndex={0} aria-label={copy('flex.file.head_label', { name })} data-file-head="">
               {f.head.map((line, i) => (
                 <span key={i} className={cn('block', line.startsWith('BRANCH') && 'border-l-2 border-ink pl-2 font-[700]')} data-branch={line.startsWith('BRANCH') || undefined}>
                   {line}

@@ -26,7 +26,7 @@ export function CodeBlock({ lines, label, prompt = true, className, needsRoot }:
   const text = lines.join('\n');
   return (
     <div className={cn('relative rounded-2 border border-line-2 bg-inset', className)}>
-      <pre className="mono overflow-x-auto p-3 pr-24 text-sm text-ink" aria-label={label ?? copy('ui.codeblock.label')}>
+      <pre className="mono overflow-x-auto p-3 pr-24 text-sm text-ink" role="region" tabIndex={0} aria-label={label ?? copy('ui.codeblock.label')}>
         {lines.map((line, i) => (
           <span key={i} className="block">
             {prompt ? (
@@ -41,7 +41,7 @@ export function CodeBlock({ lines, label, prompt = true, className, needsRoot }:
       <Button size="sm" className="absolute right-2 top-2" onClick={() => void copyText(text)} icon={copied ? <Check size={14} /> : <Copy size={14} />} aria-label={copy('ui.copyfield.label', { what: label ?? copy('ui.codeblock.label') })}>
         {copied ? copy('ui.codeblock.copied') : copy('ui.codeblock.copy')}
       </Button>
-      {needsRoot ? <p className="border-t border-line px-3 py-1 text-xs text-ink-3">{copy('install.E_SUDO_NEEDED.title')}</p> : null}
+      {needsRoot ? <p className="border-t border-line px-3 py-1 text-xs text-ink-3">{copy('ui.codeblock.needs_root')}</p> : null}
     </div>
   );
 }

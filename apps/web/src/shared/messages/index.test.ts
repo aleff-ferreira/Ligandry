@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import forbidden from '../../../test/lint-fixtures/forbidden.json';
+import './domains/all';
 import { catalogue, copy, copyCode, glossary } from './index';
 
 describe('message catalogue loader (UX_SPEC 9.4)', () => {

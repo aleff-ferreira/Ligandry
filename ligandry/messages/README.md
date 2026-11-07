@@ -19,6 +19,18 @@ Python contract tests read it through `ligandry.messages` (`load()`, `text()`, `
 build), and `node scripts/gen-messages.mjs --check` fails when the copy is stale. Edit the files here, then run
 `npm run gen:messages` in `apps/web` (or `npm run gen`); never edit `apps/web/messages/*.json` by hand.
 
+## How the web bundle carries it
+
+The first paint needs only `ui` and `errors`; the other five domains are about three quarters of the words and belong to
+screens that load later. They are not in the shell bundle (UX_SPEC 9.2: 260 KB gzipped): each is a module of its own,
+`apps/web/src/shared/messages/domains/<domain>.ts`, and `apps/web/vite/message-domains.ts` appends its import to every
+web module that mentions one of its ids, so the words travel with the routes that use them. A shared building block
+that is loaded at first paint (`shared/ui`, `shared/shell`, `shared/api`, `app/`) must therefore only use `ui` and
+`errors` words; `apps/web/test/message-domains.test.ts` names the file that breaks this rule. A module that reads ids it
+did not write (the server's) says which domains it may meet in a comment, `@copy-domains: plan flex`; one whose strings
+only look like ids (event type names such as `install.started`) says `@copy-domains: none`.
+`apps/web/e2e/specs/honesty/HT16-no-catalogue-id-on-screen.spec.ts` walks the built page and fails on any id shown.
+
 ## Rules
 
 - Ids are `domain.id.field` (`install.S05.title`, `flex.OVER_LIMIT.body`, `engines.gn.card.protein`). The id may contain
