@@ -44,7 +44,9 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
   ref,
 ) {
   const reasonId = useId();
-  const disabled = Boolean(disabledReason) || Boolean(loading);
+  const effectiveReason = disabledReason ?? (loading ? copy('ui.state.loading') : undefined);
+  const disabled = Boolean(effectiveReason);
+  const callerDescribedBy = rest['aria-describedby'];
   const button = (
     <button
       ref={ref}
@@ -55,20 +57,20 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       data-variant={variant}
       aria-busy={loading || undefined}
       aria-pressed={pressed}
-      aria-describedby={describedBy(rest['aria-describedby'], disabledReason ? reasonId : undefined)}
       {...rest}
+      aria-describedby={describedBy(callerDescribedBy, effectiveReason ? reasonId : undefined)}
     >
       {icon ? <span className="inline-flex shrink-0" aria-hidden="true">{icon}</span> : null}
       {children}
       {iconEnd ? <span className="inline-flex shrink-0" aria-hidden="true">{iconEnd}</span> : null}
     </button>
   );
-  if (!disabledReason) return button;
+  if (!effectiveReason) return button;
   return (
     <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
       {button}
       <span id={reasonId} className="text-sm text-ink-2" data-why-not="">
-        {disabledReason}
+        {effectiveReason}
         {disabledFix ? (
           <>
             {' '}

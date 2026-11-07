@@ -136,7 +136,6 @@ export function Figure(props: FigureProps) {
           data-invalid={invalid ?? undefined}
           aria-label={invalid ? `${text}${unit ? NBSP + unit : ''} (${copy('ui.figure.not_valid')})` : undefined}
           aria-describedby={labelId}
-          onFocus={() => onOpenChange(true)}
           onMouseEnter={() => onOpenChange(true)}
         >
           {approx ? <span aria-hidden="true">{APPROX} </span> : null}
@@ -154,6 +153,7 @@ export function Figure(props: FigureProps) {
           side="bottom"
           align="start"
           sideOffset={6}
+          onOpenAutoFocus={(e) => e.preventDefault()}
           onMouseLeave={() => setOpen(false)}
           className="glass z-[var(--z-tooltip)] w-[22rem] max-w-[calc(100vw-2*var(--gutter))] rounded-3 border border-line-2 p-4 text-sm text-ink shadow-pop"
           aria-label={copy('ui.figure.open')}

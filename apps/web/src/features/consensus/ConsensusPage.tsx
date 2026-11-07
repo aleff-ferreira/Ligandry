@@ -1,19 +1,34 @@
 // CONSENSUS (UX_SPEC 6.6, route /screens/$id/consensus): consensus ranking recipes with visible formulas, compatibility
-// notes, and per-engine terms. Owner: W7, milestone M4.
-import { useQuery } from '@tanstack/react-query';
+// disclosure (AC-CONSENSUS-03), custom term weights and normalisation method, and Ctrl+Enter save. Owner: W7, M4.
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useState } from 'react';
-import { asAppError, consensusPresetsQuery, runQuery } from '../../shared/api';
-import { formatDecimal } from '../../shared/lib';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { api, asAppError, consensusPresetsQuery, keys, rankingQuery, runQuery, unwrap, type RankingIn } from '../../shared/api';
+import { formatCount, formatDecimal } from '../../shared/lib';
 import { copy } from '../../shared/messages';
-import { useBreadcrumb } from '../../shared/shell';
-import { Button, ErrorPanel, Skeleton, Tag } from '../../shared/ui';
+import { useBreadcrumb, usePageShortcut } from '../../shared/shell';
+import { Banner, Button, ErrorPanel, SegmentedControl, Skeleton, Slider, Tag, useToast } from '../../shared/ui';
+
+type NormMethod = 'minmax' | 'rank';
+
+interface TermItem {
+  id: string;
+  label: string;
+  direction: 'lower_better' | 'higher_better';
+  weight: number;
+}
 
 export function ConsensusPage() {
   const { id = 'run-finished' } = useParams({ strict: false }) as { id?: string };
+  const queryClient = useQueryClient();
+  const toast = useToast();
   const run = useQuery(runQuery(id));
   const presets = useQuery(consensusPresetsQuery());
+  const ranking = useQuery({ ...rankingQuery(id), retry: false });
+
   const [selectedId, setSelectedId] = useState('rank-mean');
+  const [method, setMethod] = useState<NormMethod>('rank');
+  const [weights, setWeights] = useState<Record<string, number>>({});
 
   useBreadcrumb([
     { label: copy('ui.screens.title'), href: '/screens' },
@@ -22,7 +37,84 @@ export function ConsensusPage() {
   ]);
 
   const list = presets.data?.presets ?? [];
-  const active = list.find((p) => p.id === selectedId) ?? list[0];
+  const normalPresets = useMemo(() => list.filter((p) => !p.compatibility), [list]);
+  const compatPresets = useMemo(() => list.filter((p) => p.compatibility), [list]);
+  const active = list.find((p) => p.id === selectedId) ?? normalPresets[0] ?? list[0];
+
+  const activeTerms: TermItem[] = useMemo(
+    () =>
+      (active?.terms ?? []).map((t) => ({
+        id: (t as { id?: string }).id ?? t.source,
+        label: t.label,
+        direction: t.direction,
+        weight: t.weight,
+      })),
+    [active],
+  );
+
+  useEffect(() => {
+    if (!active) return;
+    setMethod(active.method);
+    setWeights(
+      Object.fromEntries(
+        active.terms.map((t) => [((t as { id?: string }).id ?? t.source), Math.round(t.weight * 50) || 50]),
+      ),
+    );
+  }, [active]);
+
+  const saveRanking = useMutation({
+    mutationFn: async () => {
+      const body: RankingIn = {
+        method,
+        terms: activeTerms.map((t) => ({
+          source: t.id,
+          direction: t.direction,
+          weight: (weights[t.id] ?? 50) / 50,
+        })),
+      };
+      return unwrap(await api.POST('/api/runs/{id}/ranking', { params: { path: { id } }, body }));
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: keys.ranking(id) });
+      toast(copy('results.consensus.saved'));
+    },
+  });
+
+  const totalWeight = activeTerms.reduce((acc, t) => acc + (weights[t.id] ?? 0), 0);
+  const onSave = useCallback(() => {
+    if (totalWeight > 0 && !saveRanking.isPending) saveRanking.mutate();
+  }, [totalWeight, saveRanking]);
+
+  const saveShortcut = useMemo(
+    () => ({
+      id: 'consensus.save',
+      keys: 'ctrl+enter',
+      description: 'ui.keys.consensus_save',
+      scope: 'ui.keys.scope.everywhere',
+      allowInTextField: true,
+      handler: () => onSave(),
+    }),
+    [onSave],
+  );
+  usePageShortcut(saveShortcut);
+
+  const renderPresetCard = (p: (typeof list)[number]) => {
+    const isSelected = active?.id === p.id;
+    const title = (p as { name?: string }).name ?? p.title;
+    return (
+      <button
+        key={p.id}
+        type="button"
+        onClick={() => setSelectedId(p.id)}
+        aria-pressed={isSelected}
+        className={`rounded-3 border p-4 text-left ${isSelected ? 'border-ink bg-surface-2' : 'border-line-2 bg-surface-1 hover:bg-hover'}`}
+        data-preset={p.id}
+      >
+        <p className="font-[600] text-ink">{title}</p>
+        <p className="mt-1 text-xs text-ink-2">{p.formula}</p>
+      </button>
+    );
+  };
 
   return (
     <div className="content-gutter mx-auto w-full max-w-[var(--layout-wizard-column)] space-y-6 py-6" data-consensus-page={id}>
@@ -34,6 +126,8 @@ export function ConsensusPage() {
           <Button size="sm">{copy('ui.run.live.open_results')}</Button>
         </Link>
       </div>
+
+      <p className="text-sm text-ink-2">{copy('results.consensus.honesty')}</p>
 
       {presets.isPending ? (
         <Skeleton lines={4} label={copy('ui.state.loading')} />
@@ -48,50 +142,92 @@ export function ConsensusPage() {
         />
       ) : (
         <>
-          <section className="space-y-3">
-            <h2 className="text-sm font-[600] text-ink">{copy('ui.consensus_page.presets')}</h2>
-            <div className="grid gap-3 sm:grid-cols-3">
-              {list.map((p) => {
-                const isSelected = active?.id === p.id;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => setSelectedId(p.id)}
-                    aria-pressed={isSelected}
-                    className={`rounded-3 border p-4 text-left ${isSelected ? 'border-ink bg-surface-2' : 'border-line-2 bg-surface-1 hover:bg-hover'}`}
-                    data-preset={p.id}
-                  >
-                    <p className="font-[600] text-ink">{(p as { name?: string }).name ?? p.title}</p>
-                    <p className="mt-1 text-xs text-ink-2">{p.formula}</p>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
+          {normalPresets.length > 0 ? (
+            <section className="space-y-3">
+              <h2 className="text-sm font-[600] text-ink">{copy('results.consensus.standard')}</h2>
+              <div className="grid gap-3 sm:grid-cols-2">{normalPresets.map(renderPresetCard)}</div>
+            </section>
+          ) : null}
+
+          {compatPresets.length > 0 ? (
+            <details className="rounded-3 border border-line-2 bg-surface-1 p-4" open={normalPresets.length === 0}>
+              <summary className="cursor-pointer text-sm font-[600] text-ink">
+                {copy('results.consensus.compatibility_title')} <Tag>{formatCount(compatPresets.length)}</Tag>
+              </summary>
+              <p className="mt-2 text-xs text-ink-3">{copy('results.consensus.compatibility_note')}</p>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">{compatPresets.map(renderPresetCard)}</div>
+            </details>
+          ) : null}
 
           {active ? (
-            <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5">
+            <section className="space-y-4 rounded-3 border border-line-2 bg-surface-1 p-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-base font-[600] text-ink">{(active as { name?: string }).name ?? active.title}</h2>
-                <Tag>{copy('ui.consensus_page.method', { method: active.method })}</Tag>
+                <Tag>{copy('ui.consensus_page.method', { method })}</Tag>
               </div>
               <p className="text-sm text-ink-2">{copy('ui.consensus_page.formula', { formula: active.formula })}</p>
-              {active.warning ? <p className="text-sm text-warn-text">{active.warning}</p> : null}
+              {active.warning ? <Banner kind="heads_up" title={active.warning} /> : null}
 
-              <h3 className="pt-2 text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">{copy('ui.consensus_page.terms')}</h3>
-              <ul className="space-y-2 text-sm">
-                {active.terms.map((t) => {
-                  const termId = (t as { id?: string }).id ?? t.source;
-                  return (
-                    <li key={termId} className="flex items-center justify-between border-b border-line pb-2 last:border-0 last:pb-0">
-                      <span>
-                        <span className="font-[500] text-ink">{t.label}</span> <code className="mono text-xs text-ink-3">({termId})</code>
-                      </span>
-                      <span className="num text-ink-2">{formatDecimal(t.weight, 1)}</span>
+              <SegmentedControl
+                label={copy('results.consensus.method_label')}
+                value={method}
+                onChange={(v) => setMethod(v as NormMethod)}
+                options={[
+                  { value: 'minmax', label: copy('results.consensus.method_minmax') },
+                  { value: 'rank', label: copy('results.consensus.method_rank') },
+                ]}
+              />
+
+              <div className="space-y-3 pt-1">
+                <h3 className="text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">{copy('results.consensus.custom_weights')}</h3>
+                {activeTerms.map((t) => (
+                  <div key={t.id} className="space-y-1 border-b border-line pb-3 last:border-0 last:pb-0">
+                    <Slider
+                      label={`${t.label} (${t.id})`}
+                      value={weights[t.id] ?? 50}
+                      min={0}
+                      max={100}
+                      step={5}
+                      onChange={(val) => setWeights((prev) => ({ ...prev, [t.id]: val }))}
+                    />
+                  </div>
+                ))}
+                <ul className="sr-only">
+                  {activeTerms.map((t) => (
+                    <li key={t.id}>
+                      {t.label}: {formatDecimal((weights[t.id] ?? 50) / 50, 1)}
                     </li>
-                  );
-                })}
+                  ))}
+                </ul>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 pt-2">
+                <Button
+                  variant="primary"
+                  onClick={onSave}
+                  loading={saveRanking.isPending}
+                  disabledReason={totalWeight === 0 ? copy('results.E_WEIGHTS.cause') : undefined}
+                >
+                  {copy('results.consensus.save')}
+                </Button>
+              </div>
+              {saveRanking.error ? <ErrorPanel error={asAppError(saveRanking.error)} /> : null}
+            </section>
+          ) : null}
+
+          {ranking.data?.ranking && ranking.data.ranking.length > 0 ? (
+            <section className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-5">
+              <h2 className="text-sm font-[600] text-ink">{copy('ui.results_page.title')}</h2>
+              <ul className="space-y-1 text-sm">
+                {ranking.data.ranking.slice(0, 10).map((r) => (
+                  <li key={r.ligand} className="flex items-center justify-between border-b border-line py-1 last:border-0">
+                    <span className="mono text-ink">{r.ligand}</span>
+                    <span className="num text-ink-2">
+                      {typeof r.rank === 'number' ? `#${formatCount(r.rank)}` : null}{' '}
+                      {typeof r.combined === 'number' ? `(${formatDecimal(r.combined, 2)})` : null}
+                    </span>
+                  </li>
+                ))}
               </ul>
             </section>
           ) : null}

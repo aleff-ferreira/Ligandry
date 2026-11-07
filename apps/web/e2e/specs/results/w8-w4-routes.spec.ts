@@ -1,0 +1,43 @@
+// W4 and W8 routes (UX_SPEC 4.1, 4.3, 6.1..6.11): axe-core serious/critical clean and zero unexplained disabled controls on every upgraded page.
+import { expect, test } from '@playwright/test';
+import { expectNoSeriousAxeViolations, open, signIn } from '../../helpers';
+import { unexplainedDisabled } from '../plan/disabled';
+
+const ROUTES = [
+  '/targets',
+  '/targets/tgt-tr',
+  '/targets/tgt-cofactor',
+  '/molecules',
+  '/molecules/lib-example',
+  '/molecules/lib-rehearsal',
+  '/screens/run-finished',
+  '/screens/run-finished/problems',
+  '/screens/run-finished/results',
+  '/screens/run-finished/results/benznidazole',
+  '/screens/run-finished/consensus',
+  '/screens/run-finished/receipts',
+  '/screens/run-finished/record',
+  '/screens/run-finished/export',
+  '/compare',
+];
+
+test.describe('W4 & W8 routes: accessibility and control honesty', () => {
+  test('every W4 and W8 route renders cleanly, passes axe, and leaves zero unexplained disabled controls', async ({ page }) => {
+    await page.route('**/api/receptors/*/structure*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'chemical/x-pdb',
+        body: 'ATOM      1  N   ALA A   1      58.990  58.470  49.190  1.00 20.00           N\nEND\n',
+      }),
+    );
+
+    await signIn(page, '/', { state: 'screens' });
+    for (const route of ROUTES) {
+      await open(page, route, { state: 'screens' });
+      await expect(page.locator('main#main')).not.toBeEmpty();
+      await page.waitForLoadState('networkidle');
+      expect(await unexplainedDisabled(page), `unexplained disabled control on ${route}`).toEqual([]);
+      await expectNoSeriousAxeViolations(page);
+    }
+  });
+});

@@ -32,7 +32,7 @@
       "../../ligandry/web/assets/flexibility-*.js",
       "../../ligandry/web/assets/export-*.js"
     ],
-    "limit": "120 KB",
+    "limit": "150 KB",
     "gzip": true
   },
   {

@@ -142,7 +142,7 @@ function Drafts({ home }: { home: HomeDoc }) {
         <ul className="space-y-1 text-sm">
           {home.drafts.map((d) => (
             <li key={d.id} className="flex min-h-8 items-center justify-between gap-3">
-              <Link to="/screens/new" className="flex min-h-8 min-w-0 flex-1 items-center truncate no-underline hover:underline">
+              <Link to="/screens/new" search={{ draft: d.id } as never} className="flex min-h-8 min-w-0 flex-1 items-center truncate no-underline hover:underline">
                 {d.name}
               </Link>
               {d.needs_you > 0 ? <StatusPill kind="decision" size={16} word={copy('ui.topbar.needs_you', { count: d.needs_you })} /> : null}

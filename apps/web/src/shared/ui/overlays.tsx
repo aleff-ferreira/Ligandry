@@ -71,15 +71,17 @@ export interface SheetProps {
   children: ReactNode;
   side?: 'right' | 'bottom';
   className?: string;
+  onCloseAutoFocus?: (event: Event) => void;
 }
 
 /** A drawer from the right (the molecule drawer, the log drawer) or the bottom on narrow screens. */
-export function Sheet({ open, onOpenChange, title, children, side = 'right', className }: SheetProps) {
+export function Sheet({ open, onOpenChange, title, children, side = 'right', className, onCloseAutoFocus }: SheetProps) {
   return (
     <RadixDialog.Root open={open} onOpenChange={onOpenChange}>
       <RadixDialog.Portal>
         <RadixDialog.Overlay className="fixed inset-0 z-[var(--z-dialog)] bg-scrim" />
         <RadixDialog.Content
+          onCloseAutoFocus={onCloseAutoFocus}
           className={cn(
             'glass fixed z-[var(--z-dialog)] flex flex-col border-line-2 shadow-modal',
             side === 'right' ? 'inset-y-0 right-0 w-[min(40rem,100vw)] border-l' : 'inset-x-0 bottom-0 max-h-[85vh] rounded-t-3 border-t',

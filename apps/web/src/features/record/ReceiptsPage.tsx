@@ -1,12 +1,25 @@
-// RECEIPTS (UX_SPEC 6.7, route /screens/$id/receipts): Plan claims checked against observed engine outputs.
-// Owner: W7, milestone M2.
+// RECEIPTS (UX_SPEC 6.7, route /screens/$id/receipts): Plan claims checked against observed engine outputs, with
+// verdict filtering (AC-RECEIPTS-01, AC-RECEIPTS-02) and source basis tags. Owner: W7, milestone M2.
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
+import { useMemo, useState } from 'react';
 import { asAppError, receiptsQuery, runQuery } from '../../shared/api';
 import { formatCount } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { useBreadcrumb } from '../../shared/shell';
-import { Button, EngineChip, ErrorPanel, Skeleton, StatusPill, Tag, type StateKind } from '../../shared/ui';
+import {
+  Button,
+  EmptyState,
+  EngineChip,
+  ErrorPanel,
+  Figure,
+  SegmentedControl,
+  Skeleton,
+  StatusPill,
+  Tag,
+  type FigureProps,
+  type StateKind,
+} from '../../shared/ui';
 
 const VERDICT_STATE: Record<string, StateKind> = {
   matched: 'ok',
@@ -15,19 +28,27 @@ const VERDICT_STATE: Record<string, StateKind> = {
   not_verifiable: 'info',
 };
 
+type VerdictFilter = 'all' | 'confirmed' | 'differs' | 'not_verifiable';
+
 interface ReceiptItem {
   id: string;
   claim: string;
+  planned?: unknown;
   observed: unknown;
   verdict: string;
   engine?: string | null;
   basis?: string | null;
-  subject?: { engine?: string | null };
-  source?: { file?: string | null };
+  subject?: { engine?: string | null; ligand?: string | null };
+  source?: { file?: string | null; line?: number | null };
+}
+
+function isFigureObject(val: unknown): val is FigureProps['figure'] {
+  return Boolean(val && typeof val === 'object' && 'state' in val);
 }
 
 export function ReceiptsPage() {
   const { id = 'run-finished' } = useParams({ strict: false }) as { id?: string };
+  const [filter, setFilter] = useState<VerdictFilter>('all');
   const run = useQuery(runQuery(id));
   const receipts = useQuery(receiptsQuery(id));
 
@@ -43,16 +64,25 @@ export function ReceiptsPage() {
         summary: NonNullable<typeof receipts.data>['summary'] & { matched?: number; claims?: number };
       })
     | undefined;
-  const rows: ReceiptItem[] = rawDoc?.receipts ?? (rawDoc?.rows as ReceiptItem[] | undefined) ?? [];
+  const rows: ReceiptItem[] = useMemo(
+    () => rawDoc?.receipts ?? (rawDoc?.rows as ReceiptItem[] | undefined) ?? [],
+    [rawDoc],
+  );
   const summary = rawDoc?.summary;
   const matched = summary?.matched ?? summary?.confirmed ?? 0;
-  const claims = summary?.claims ?? (matched + (summary?.differs ?? 0) + (summary?.not_verifiable ?? 0));
+  const claims = summary?.claims ?? matched + (summary?.differs ?? 0) + (summary?.not_verifiable ?? 0);
+
+  const filteredRows = useMemo(() => {
+    if (filter === 'all') return rows;
+    if (filter === 'confirmed') return rows.filter((r) => r.verdict === 'confirmed' || r.verdict === 'matched');
+    return rows.filter((r) => r.verdict === filter);
+  }, [rows, filter]);
 
   return (
     <div className="content-gutter mx-auto w-full max-w-[var(--layout-content-max)] space-y-6 py-6" data-receipts-page={id}>
       <span className="sr-only">RECEIPTS</span>
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-[600] text-ink">{copy('ui.receipts_page.title')}</h1>
           {summary ? (
@@ -66,9 +96,22 @@ export function ReceiptsPage() {
             </p>
           ) : null}
         </div>
-        <Link to="/screens/$id/record" params={{ id }} className="no-underline">
-          <Button size="sm">{copy('ui.run.live.open_record')}</Button>
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <SegmentedControl
+            label={copy('results.receipts.filter_label')}
+            value={filter}
+            onChange={(v) => setFilter(v as VerdictFilter)}
+            options={[
+              { value: 'all', label: copy('results.receipts.filter_all') },
+              { value: 'confirmed', label: copy('results.receipts.filter_confirmed') },
+              { value: 'differs', label: copy('results.receipts.filter_differs') },
+              { value: 'not_verifiable', label: copy('results.receipts.filter_not_verifiable') },
+            ]}
+          />
+          <Link to="/screens/$id/record" params={{ id }} className="no-underline">
+            <Button size="sm">{copy('ui.run.live.open_record')}</Button>
+          </Link>
+        </div>
       </div>
 
       {receipts.isPending ? (
@@ -79,6 +122,16 @@ export function ReceiptsPage() {
           actions={
             <Button variant="primary" size="sm" onClick={() => void receipts.refetch()}>
               {copy('ui.action.try_again')}
+            </Button>
+          }
+        />
+      ) : filteredRows.length === 0 ? (
+        <EmptyState
+          illustration="no-results"
+          sentence={copy('ui.list.no_matches')}
+          action={
+            <Button variant="primary" onClick={() => setFilter('all')}>
+              {copy('ui.list.clear_filters')}
             </Button>
           }
         />
@@ -96,19 +149,28 @@ export function ReceiptsPage() {
               </tr>
             </thead>
             <tbody>
-              {rows.map((r: ReceiptItem) => {
+              {filteredRows.map((r: ReceiptItem) => {
                 const eng = r.engine ?? r.subject?.engine ?? null;
-                const basis = r.basis ?? r.source?.file ?? r.id;
-                const obsText = typeof r.observed === 'string' ? r.observed : JSON.stringify(r.observed ?? '');
+                const sourceLoc = r.source?.file ? `${r.source.file}${r.source.line ? `:${formatCount(r.source.line)}` : ''}` : null;
+                const basis = r.basis ?? sourceLoc ?? r.id;
+                const claimLabel = r.subject?.ligand ? `${r.claim} (${r.subject.ligand})` : r.claim;
                 return (
                   <tr key={r.id} className="border-b border-line last:border-0" data-receipt={r.id}>
                     <td className="py-2 pr-3">
                       <StatusPill kind={VERDICT_STATE[r.verdict] ?? 'info'} />
                     </td>
                     <th scope="row" className="py-2 pr-3 text-left font-[500] text-ink">
-                      {r.claim}
+                      {claimLabel}
                     </th>
-                    <td className="py-2 pr-3 text-ink-2">{obsText}</td>
+                    <td className="py-2 pr-3 text-ink-2">
+                      {isFigureObject(r.observed) ? (
+                        <Figure figure={r.observed} basis={r.observed.basis ?? basis} />
+                      ) : typeof r.observed === 'string' ? (
+                        r.observed
+                      ) : (
+                        JSON.stringify(r.observed ?? '')
+                      )}
+                    </td>
                     <td className="py-2 pr-3">{eng ? <EngineChip engine={eng} /> : null}</td>
                     <td className="py-2">
                       <Tag>

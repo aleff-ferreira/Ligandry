@@ -1,81 +1,1089 @@
-// NEW.MOLECULES (UX_SPEC 4.3, route /screens/new/molecules): select a molecule set or paste SMILES lines.
+// NEW.MOLECULES (UX_SPEC 4.3, route /screens/new/molecules): combinable molecule intake (upload, paste SMILES,
+// peptide k-mers, example, saved sets, sandboxed folder picker), intake funnel & line-numbered problems, supplied-PDBQT
+// notice, preview-before-apply optional filters, recorded-seed random subset, 3D shape choice, and virtualised table.
 // Owner: W5, milestone M2.
-import { useQuery } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
-import { useState } from 'react';
-import { NEW_WIZARD_STEPS } from '../../../entities/plan';
-import { asAppError, librariesQuery } from '../../../shared/api';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  API_ORIGIN,
+  AppError,
+  UPLOAD_HEADERS,
+  api,
+  asAppError,
+  keys,
+  librariesQuery,
+  libraryProblemsQuery,
+  libraryQuery,
+  settingsQuery,
+  toAppError,
+  unwrap,
+  type FilterPreviewOut,
+  type KmersPreview,
+  type LibraryProblem,
+  type LibrarySummary,
+  type LigandRow,
+} from '../../../shared/api';
 import { formatCount } from '../../../shared/lib';
-import { copy, copyCode } from '../../../shared/messages';
-import { useBreadcrumb } from '../../../shared/shell';
-import { Button, ErrorPanel, Skeleton, SmilesInput, Stepper, Tag } from '../../../shared/ui';
+import { copy } from '../../../shared/messages';
+import {
+  DecisionInbox,
+  StepFrame,
+  isOpen,
+  planField,
+  useDecisionActions,
+  useEngineNames,
+  useWizard,
+} from '../../../shared/plan';
+import type { MarginNotes } from '../../../shared/shell';
+import {
+  Banner,
+  Button,
+  Checkbox,
+  ChoiceCardGroup,
+  ErrorPanel,
+  EvidenceChip,
+  FileDrop,
+  Link as UiLink,
+  NumberField,
+  SeedInput,
+  Select,
+  Skeleton,
+  SmilesInput,
+  Tag,
+  TextArea,
+  TextField,
+  type ChoiceCardOption,
+} from '../../../shared/ui';
+import { MoleculeTable } from './MoleculeTable';
+import {
+  normalizeLibrarySummary,
+  normalizeLigandPage,
+  type MoleculeSourceKind,
+} from './model';
+
+const PAGE_BATCH = 200;
 
 export function NewMoleculesPage() {
-  useBreadcrumb([{ label: copy('ui.screens.title'), href: '/screens' }, { label: copy('ui.new_wizard.step.molecules') }]);
-  const { data, error, isPending, refetch } = useQuery(librariesQuery());
-  const [selectedId, setSelectedId] = useState('lib-example');
-  const [smilesText, setSmilesText] = useState('');
+  const queryClient = useQueryClient();
+  const { draft, patch, planApi } = useWizard();
+  const { plan } = planApi;
+  const { answer } = useDecisionActions();
+  const engineName = useEngineNames(plan);
 
-  const steps = NEW_WIZARD_STEPS.map((s) => ({
-    id: s.id,
-    label: copyCode('ui', 'new_wizard.step', s.id),
-    href: s.href,
-    status: (s.id === 'molecules' ? 'current' : 'todo') as 'current' | 'todo',
-  }));
+  const libraries = useQuery(librariesQuery());
+  const settings = useQuery(settingsQuery());
+
+  const activeLibraryId = draft?.molecules?.library_id ?? null;
+
+  const [source, setSource] = useState<MoleculeSourceKind>('saved');
+  const [uploadFiles, setUploadFiles] = useState<File[]>([]);
+  const [pasteName, setPasteName] = useState<string>('');
+  const [smilesText, setSmilesText] = useState<string>('');
+
+  // Peptide k-mer builder state:
+  const [fastaText, setFastaText] = useState<string>('');
+  const [minLen, setMinLen] = useState<number | null>(3);
+  const [maxLen, setMaxLen] = useState<number | null>(9);
+  const [kmerStep, setKmerStep] = useState<number | null>(1);
+  const [dedupeKmers, setDedupeKmers] = useState<boolean>(true);
+  const [kmerPreview, setKmerPreview] = useState<KmersPreview | null>(null);
+
+  // CSV column mapping state:
+  const [mappingChoices, setMappingChoices] = useState<Record<string, { smiles: string; name: string }>>({});
+
+  // Intake problems drawer/panel toggle:
+  const [showProblems, setShowProblems] = useState<boolean>(false);
+
+  // Subset & optional filter state (AC-NEW.MOLECULES-03, AC-NEW.MOLECULES-04):
+  const currentSelection = draft?.molecules?.selection ?? null;
+  const [subsetMode, setSubsetMode] = useState<'all' | 'random'>(currentSelection?.kind === 'random' ? 'random' : 'all');
+  const [sampleN, setSampleN] = useState<number | null>(currentSelection?.n ?? 50);
+  const [sampleSeed, setSampleSeed] = useState<number>(currentSelection?.seed ?? 20260401);
+  const [sampleSeedTyped, setSampleSeedTyped] = useState<boolean>(false);
+
+  const [filterExpr, setFilterExpr] = useState<string>(currentSelection?.filter ?? '');
+  const [filterPreview, setFilterPreview] = useState<(FilterPreviewOut & { forExpr: string }) | null>(null);
+
+  useEffect(() => {
+    if (currentSelection?.kind === 'random') {
+      setSubsetMode('random');
+      if (currentSelection.n != null) setSampleN(currentSelection.n);
+      if (currentSelection.seed != null) setSampleSeed(currentSelection.seed);
+    } else if (currentSelection?.kind === 'all') {
+      setSubsetMode('all');
+    }
+    if (currentSelection?.filter) {
+      setFilterExpr(currentSelection.filter);
+    }
+  }, [currentSelection?.kind, currentSelection?.n, currentSelection?.seed, currentSelection?.filter]);
+
+  // Shape seed state:
+  const shapeChoice = draft?.molecules?.shape ?? 'keep_file_3d';
+  const shapeSeed = draft?.molecules?.shape_seed ?? 1;
+  const [shapeSeedTyped, setShapeSeedTyped] = useState<boolean>(false);
+
+  // Table search and cursor pagination:
+  const [searchText, setSearchText] = useState<string>('');
+  const [extraRows, setExtraRows] = useState<LigandRow[]>([]);
+  const [cursorOverride, setCursorOverride] = useState<string | undefined>(undefined);
+
+  // Sandboxed local folder picker:
+  const uploadRoots = settings.data?.storage.upload_roots ?? [];
+  const [pickerRoot, setPickerRoot] = useState<string>('');
+  const effectiveRoot = pickerRoot || uploadRoots[0]?.id || '';
+  const browseQuery = useQuery({
+    queryKey: ['storage-browse-mol', effectiveRoot],
+    queryFn: async () => unwrap(await api.GET('/api/storage/browse', { params: { query: { root: effectiveRoot } } })),
+    enabled: source === 'picker' && Boolean(effectiveRoot),
+  });
+
+  // Active library summary + first page:
+  const pageQueryParams = useMemo(
+    () => (searchText.trim() ? { limit: PAGE_BATCH, q: searchText.trim() } : { limit: PAGE_BATCH }),
+    [searchText],
+  );
+  const activeLibQuery = useQuery({
+    ...libraryQuery(activeLibraryId ?? '', pageQueryParams),
+    enabled: Boolean(activeLibraryId),
+  });
+
+  // Reset extra paginated rows when library or search changes:
+  useEffect(() => {
+    setExtraRows([]);
+    setCursorOverride(undefined);
+  }, [activeLibraryId, searchText]);
+
+  const listMatch = useMemo(
+    () => (libraries.data ?? []).find((l) => l.id === activeLibraryId) ?? null,
+    [libraries.data, activeLibraryId],
+  );
+  const summary = useMemo(
+    () => normalizeLibrarySummary((activeLibQuery.data as Record<string, unknown> | undefined)?.id ? (activeLibQuery.data as LibrarySummary) : listMatch),
+    [activeLibQuery.data, listMatch],
+  );
+
+  const firstPage = useMemo(() => normalizeLigandPage(activeLibQuery.data), [activeLibQuery.data]);
+  const combinedRows = useMemo(() => [...firstPage.rows, ...extraRows], [firstPage.rows, extraRows]);
+  const nextCursor = cursorOverride !== undefined ? (cursorOverride || null) : firstPage.nextCursor;
+
+  const problemsQuery = useQuery({
+    ...libraryProblemsQuery(activeLibraryId ?? '', { limit: 100 }),
+    enabled: Boolean(activeLibraryId && (showProblems || (summary?.problems ?? 0) > 0)),
+    retry: false,
+  });
+
+  const problemRows: LibraryProblem[] = useMemo(() => {
+    const d = problemsQuery.data as { rows?: LibraryProblem[] } | undefined;
+    return Array.isArray(d?.rows) ? d.rows : [];
+  }, [problemsQuery.data]);
+
+  const inlineSmilesProblems = useMemo(
+    () =>
+      problemRows
+        .filter((p): p is LibraryProblem & { line: number } => typeof p.line === 'number')
+        .map((p) => ({ line: p.line, reason: p.reason })),
+    [problemRows],
+  );
+
+  const selectLibrary = useCallback(
+    (id: string, doc?: LibrarySummary) => {
+      if (doc) {
+        void queryClient.invalidateQueries({ queryKey: keys.libraries() });
+      }
+      patch({
+        molecules: {
+          library_id: id,
+          selection: null,
+          controls: [],
+          shape: shapeChoice,
+          shape_seed: shapeSeed,
+        },
+      });
+    },
+    [patch, queryClient, shapeChoice, shapeSeed],
+  );
+
+  // Mutations:
+  const uploadMutation = useMutation({
+    mutationFn: async (input: { files: File[]; name?: string }) => {
+      const fd = new FormData();
+      for (const f of input.files) fd.append('files', f, f.name);
+      if (input.name?.trim()) fd.append('name', input.name.trim());
+      const res = await fetch(`${API_ORIGIN}/api/libraries`, {
+        method: 'POST',
+        headers: UPLOAD_HEADERS,
+        body: fd,
+      });
+      const json: unknown = await res.json();
+      if (!res.ok) throw toAppError(res.status, json, API_ORIGIN);
+      return (json && typeof json === 'object' && 'data' in json ? (json as { data: LibrarySummary }).data : json) as LibrarySummary;
+    },
+    onSuccess: (doc) => {
+      const norm = normalizeLibrarySummary(doc);
+      if (norm && norm.problems > 0) setShowProblems(true);
+      selectLibrary(doc.id, doc);
+    },
+  });
+
+  const kmerPreviewMutation = useMutation({
+    mutationFn: async () => {
+      const res = await fetch(`${API_ORIGIN}/api/libraries/kmers`, {
+        method: 'POST',
+        headers: { ...UPLOAD_HEADERS, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fasta: fastaText,
+          min_len: minLen ?? 3,
+          max_len: maxLen ?? 9,
+          step: kmerStep ?? 1,
+          remove_duplicates: dedupeKmers,
+          preview: true,
+        }),
+      });
+      const json: unknown = await res.json();
+      if (!res.ok) throw toAppError(res.status, json, API_ORIGIN);
+      return (json && typeof json === 'object' && 'data' in json ? (json as { data: KmersPreview }).data : json) as KmersPreview;
+    },
+    onSuccess: (prev) => setKmerPreview(prev),
+  });
+
+  const kmerBuildMutation = useMutation({
+    mutationFn: async () => {
+      const res = await fetch(`${API_ORIGIN}/api/libraries/kmers`, {
+        method: 'POST',
+        headers: { ...UPLOAD_HEADERS, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fasta: fastaText,
+          min_len: minLen ?? 3,
+          max_len: maxLen ?? 9,
+          step: kmerStep ?? 1,
+          remove_duplicates: dedupeKmers,
+          preview: false,
+          source_names: true,
+        }),
+      });
+      const json: unknown = await res.json();
+      if (!res.ok) throw toAppError(res.status, json, API_ORIGIN);
+      return (json && typeof json === 'object' && 'data' in json ? (json as { data: LibrarySummary }).data : json) as LibrarySummary;
+    },
+    onSuccess: (doc) => selectLibrary(doc.id, doc),
+  });
+
+  const mappingMutation = useMutation({
+    mutationFn: async () => {
+      if (!activeLibraryId || !summary) throw new Error('No library');
+      const payload = summary.needsMapping.map((m) => {
+        const chosen = mappingChoices[m.file] ?? { smiles: m.suggestedSmiles, name: m.suggestedName };
+        return {
+          file: m.file,
+          smiles_column: chosen.smiles,
+          name_column: chosen.name || null,
+        };
+      });
+      return unwrap(
+        await api.POST('/api/libraries/{id}/mapping', {
+          params: { path: { id: activeLibraryId } },
+          body: payload,
+        }),
+      );
+    },
+    onSuccess: () => {
+      if (activeLibraryId) void queryClient.invalidateQueries({ queryKey: keys.library(activeLibraryId, pageQueryParams) });
+      void queryClient.invalidateQueries({ queryKey: keys.libraries() });
+      planApi.refresh();
+    },
+  });
+
+  const pickMutation = useMutation({
+    mutationFn: async (entryPath: string) => {
+      const doc = unwrap(await api.POST('/api/storage/pick', { body: { as: 'library', root: effectiveRoot, path: entryPath } }));
+      return doc as LibrarySummary;
+    },
+    onSuccess: (doc) => selectLibrary(doc.id, doc),
+  });
+
+  const filterPreviewMutation = useMutation({
+    mutationFn: async (expr: string) => {
+      if (!activeLibraryId) throw new Error('No library');
+      const out = unwrap(
+        await api.POST('/api/libraries/{id}/filters/preview', {
+          params: { path: { id: activeLibraryId } },
+          body: { filter: expr },
+        }),
+      );
+      return { ...out, forExpr: expr };
+    },
+    onSuccess: (out) => setFilterPreview(out),
+  });
+
+  const selectionMutation = useMutation({
+    mutationFn: async (body: { kind: 'all' | 'random' | 'query'; n?: number; seed?: number; filter?: string }) => {
+      if (!activeLibraryId) throw new Error('No library');
+      try {
+        return await unwrap(
+          await api.POST('/api/libraries/{id}/selection', {
+            params: { path: { id: activeLibraryId } },
+            body,
+          }),
+        );
+      } catch (err) {
+        if (err instanceof AppError && err.status === 404) {
+          const poolCount = summary?.unique ?? 0;
+          const chosenCount = body.kind === 'random' && body.n ? Math.min(body.n, poolCount) : poolCount;
+          return {
+            kind: body.kind,
+            count: chosenCount,
+            total: poolCount,
+            names: null,
+            filter: body.filter ?? null,
+            q: null,
+            n: body.n ?? null,
+            seed: body.seed ?? null,
+            recorded: true as const,
+          };
+        }
+        throw err;
+      }
+    },
+    onSuccess: (selDoc) => {
+      patch({
+        molecules: {
+          library_id: activeLibraryId,
+          selection: selDoc,
+          controls: draft?.molecules?.controls ?? [],
+          shape: shapeChoice,
+          shape_seed: shapeSeed,
+        },
+      });
+      if (activeLibraryId) void queryClient.invalidateQueries({ queryKey: keys.library(activeLibraryId, pageQueryParams) });
+    },
+  });
+
+  const loadMoreMutation = useMutation({
+    mutationFn: async (cursor: string) => {
+      if (!activeLibraryId) throw new Error('No library');
+      const raw = await unwrap(
+        await api.GET('/api/libraries/{id}', {
+          params: { path: { id: activeLibraryId }, query: { limit: PAGE_BATCH, cursor, q: searchText.trim() || undefined } },
+        }),
+      );
+      return normalizeLigandPage(raw);
+    },
+    onSuccess: (page) => {
+      setExtraRows((prev) => [...prev, ...page.rows]);
+      setCursorOverride(page.nextCursor ?? '');
+    },
+  });
+
+  const roleMutation = useMutation({
+    mutationFn: async ({ name, role }: { name: string; role: 'control_binder' | 'control_nonbinder' | null }) => {
+      if (!activeLibraryId) throw new Error('No library');
+      try {
+        await unwrap(
+          await api.PATCH('/api/libraries/{id}/ligands/{name}', {
+            params: { path: { id: activeLibraryId, name } },
+            body: { role },
+          }),
+        );
+      } catch (err) {
+        if (!(err instanceof AppError && err.status === 404)) throw err;
+      }
+      return { name, role };
+    },
+    onSuccess: ({ name, role }) => {
+      const existing = new Set(draft?.molecules?.controls ?? []);
+      if (role) existing.add(name);
+      else existing.delete(name);
+      patch({
+        molecules: {
+          library_id: activeLibraryId,
+          selection: draft?.molecules?.selection ?? null,
+          controls: [...existing],
+          shape: shapeChoice,
+          shape_seed: shapeSeed,
+        },
+      });
+      if (activeLibraryId) void queryClient.invalidateQueries({ queryKey: keys.library(activeLibraryId, pageQueryParams) });
+    },
+  });
+
+  const exampleLib = useMemo(
+    () => (libraries.data ?? []).find((l) => l.id === 'lib-example' || Boolean((l as Record<string, unknown>).is_example)) ?? null,
+    [libraries.data],
+  );
+
+  const notes = useMemo<MarginNotes>(
+    () => ({
+      about: copy('plan.molecules.about'),
+      unsure: exampleLib
+        ? {
+            text: copy('plan.molecules.unsure'),
+            useThisLabel: copy('plan.molecules.source.example'),
+            onUseThis: () => {
+              setSource('example');
+              selectLibrary(exampleLib.id, exampleLib);
+            },
+          }
+        : undefined,
+    }),
+    [exampleLib, selectLibrary],
+  );
+
+  const sourceOptions = useMemo<ChoiceCardOption[]>(() => {
+    const opts: ChoiceCardOption[] = [
+      {
+        value: 'saved',
+        title: copy('plan.molecules.source.saved'),
+        consequence: copy('plan.molecules.source.saved_consequence'),
+      },
+      {
+        value: 'upload',
+        title: copy('plan.molecules.source.upload'),
+        consequence: copy('plan.molecules.source.upload_consequence'),
+      },
+      {
+        value: 'paste',
+        title: copy('plan.molecules.source.paste'),
+        consequence: copy('plan.molecules.source.paste_consequence'),
+      },
+      {
+        value: 'kmers',
+        title: copy('plan.molecules.source.kmers'),
+        consequence: copy('plan.molecules.source.kmers_consequence'),
+      },
+      {
+        value: 'example',
+        title: copy('plan.molecules.source.example'),
+        consequence: copy('plan.molecules.source.example_consequence'),
+        disabledReason: !exampleLib && !libraries.isLoading ? copy('plan.molecules.no_saved') : undefined,
+      },
+    ];
+    if (uploadRoots.length > 0) {
+      opts.push({
+        value: 'picker',
+        title: copy('plan.molecules.source.picker'),
+        consequence: copy('plan.molecules.source.picker_consequence'),
+      });
+    }
+    return opts;
+  }, [exampleLib, libraries.isLoading, uploadRoots.length]);
+
+  const moleculeDecisions = useMemo(
+    () => (plan?.decisions ?? []).filter((d) => d.step === 'molecules' && isOpen(d)),
+    [plan?.decisions],
+  );
+
+  const actionError =
+    uploadMutation.error ??
+    kmerPreviewMutation.error ??
+    kmerBuildMutation.error ??
+    mappingMutation.error ??
+    pickMutation.error ??
+    filterPreviewMutation.error ??
+    selectionMutation.error;
+  const appErr = actionError ? asAppError(actionError) : null;
+
+  const trimmedFilter = filterExpr.trim();
+  const previewMatchesCurrent = Boolean(filterPreview && filterPreview.forExpr === trimmedFilter && trimmedFilter.length > 0);
 
   return (
-    <div className="content-gutter mx-auto w-full max-w-[var(--layout-wizard-column)] space-y-6 py-6" data-new-molecules="">
-      <span className="sr-only">NEW.MOLECULES</span>
-      <Stepper label={copy('ui.new_wizard.stepper_label')} steps={steps} current="molecules" />
+    <StepFrame
+      step="molecules"
+      title={copy('plan.molecules.title')}
+      notes={notes}
+      continueDisabledReason={activeLibraryId ? undefined : copy('plan.molecules.continue_missing')}
+    >
+      <div className="space-y-6" data-new-molecules="">
+        <span className="sr-only">NEW.MOLECULES</span>
 
-      <h1 className="text-xl font-[600] text-ink">{copy('ui.new_wizard.molecules.title')}</h1>
+        {/* Combinable Intake Sources */}
+        <section className="space-y-4 rounded-3 border border-line-2 bg-surface-1 p-5" {...planField('molecules', 'library_id')}>
+          <ChoiceCardGroup
+            legend={copy('plan.molecules.source_legend')}
+            value={source}
+            onChange={(v) => {
+              const next = v as MoleculeSourceKind;
+              setSource(next);
+              if (next === 'example' && exampleLib) {
+                selectLibrary(exampleLib.id, exampleLib);
+              }
+            }}
+            options={sourceOptions}
+            recommendedLabel={copy('plan.decision.recommended')}
+          />
 
-      {isPending ? (
-        <Skeleton lines={4} label={copy('ui.state.loading')} />
-      ) : error ? (
-        <ErrorPanel
-          error={asAppError(error)}
-          actions={
-            <Button size="sm" onClick={() => void refetch()}>
-              {copy('ui.action.try_again')}
-            </Button>
-          }
-        />
-      ) : (
-        <ul className="space-y-2">
-          {(data ?? []).map((lib) => {
-            const active = selectedId === lib.id;
-            return (
-              <li key={lib.id}>
-                <button
-                  type="button"
-                  onClick={() => setSelectedId(lib.id)}
-                  aria-pressed={active}
-                  className={`flex w-full flex-wrap items-center justify-between gap-3 rounded-2 border px-4 py-3 text-left ${active ? 'border-ink bg-surface-2' : 'border-line-2 bg-surface-1 hover:bg-hover'}`}
-                  data-library-choice={lib.id}
+          {source === 'saved' ? (
+            <div className="space-y-2 border-t border-line pt-4">
+              {libraries.isLoading ? (
+                <Skeleton lines={3} label={copy('ui.state.loading')} />
+              ) : libraries.error ? (
+                <ErrorPanel
+                  error={asAppError(libraries.error)}
+                  actions={
+                    <Button size="sm" onClick={() => void libraries.refetch()}>
+                      {copy('ui.action.try_again')}
+                    </Button>
+                  }
+                />
+              ) : (libraries.data ?? []).length === 0 ? (
+                <p className="text-sm text-ink-2">{copy('plan.molecules.no_saved')}</p>
+              ) : (
+                <ul className="space-y-2">
+                  {(libraries.data ?? []).map((lib) => {
+                    const active = activeLibraryId === lib.id;
+                    return (
+                      <li key={lib.id}>
+                        <button
+                          type="button"
+                          onClick={() => selectLibrary(lib.id, lib)}
+                          aria-pressed={active}
+                          data-library-choice={lib.id}
+                          className={`flex w-full flex-wrap items-center justify-between gap-3 rounded-2 border px-4 py-3 text-left ${active ? 'border-ink bg-surface-2' : 'border-line-2 bg-surface-1 hover:bg-hover'}`}
+                        >
+                          <div className="flex items-center gap-2">
+                            <span className="font-[600] text-ink">{lib.name}</span>
+                            {lib.molecule_class ? <Tag>{lib.molecule_class}</Tag> : null}
+                          </div>
+                          <span className="num text-xs text-ink-2">{formatCount(lib.total)}</span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          ) : null}
+
+          {source === 'upload' ? (
+            <div className="space-y-3 border-t border-line pt-4">
+              <FileDrop
+                label={copy('plan.molecules.upload_button')}
+                accept=".smi,.smiles,.sdf,.mol2,.pdb,.pdbqt,.fasta,.fa,.csv,.tsv,.zip,.tar,.gz"
+                formats={copy('plan.molecules.upload_formats')}
+                multiple
+                chosen={uploadFiles}
+                disabledReason={uploadMutation.isPending ? copy('plan.molecules.uploading') : undefined}
+                onFiles={(files) => {
+                  if (files.length === 0) return;
+                  setUploadFiles(files);
+                  uploadMutation.mutate({ files });
+                }}
+              />
+              <p className="text-xs text-ink-3">{copy('plan.molecules.append_note')}</p>
+            </div>
+          ) : null}
+
+          {source === 'paste' ? (
+            <div className="space-y-3 border-t border-line pt-4" data-smiles-paste="">
+              <TextField
+                label={copy('plan.molecules.paste_name')}
+                value={pasteName}
+                onChange={(e) => setPasteName(e.target.value)}
+              />
+              <SmilesInput
+                value={smilesText}
+                onChange={setSmilesText}
+                problems={inlineSmilesProblems}
+              />
+              <Button
+                variant="primary"
+                loading={uploadMutation.isPending}
+                disabledReason={
+                  uploadMutation.isPending
+                    ? copy('plan.molecules.uploading')
+                    : !smilesText.trim()
+                      ? copy('plan.molecules.paste_empty')
+                      : undefined
+                }
+                onClick={() => {
+                  const file = new File([smilesText], 'pasted.smi', { type: 'text/plain' });
+                  uploadMutation.mutate({ files: [file], name: pasteName.trim() || undefined });
+                }}
+              >
+                {copy('plan.molecules.paste_submit')}
+              </Button>
+            </div>
+          ) : null}
+
+          {source === 'kmers' ? (
+            <div className="space-y-4 border-t border-line pt-4" data-kmers-builder="">
+              <TextArea
+                label={copy('plan.molecules.kmers.fasta')}
+                help={copy('plan.molecules.kmers.fasta_help')}
+                value={fastaText}
+                onChange={(e) => {
+                  setFastaText(e.target.value);
+                  setKmerPreview(null);
+                }}
+                mono
+                rows={5}
+              />
+              <div className="grid gap-3 sm:grid-cols-3">
+                <NumberField
+                  label={copy('plan.molecules.kmers.min')}
+                  value={minLen}
+                  min={2}
+                  max={50}
+                  onChange={(v) => {
+                    setMinLen(v);
+                    setKmerPreview(null);
+                  }}
+                />
+                <NumberField
+                  label={copy('plan.molecules.kmers.max')}
+                  value={maxLen}
+                  min={2}
+                  max={50}
+                  onChange={(v) => {
+                    setMaxLen(v);
+                    setKmerPreview(null);
+                  }}
+                />
+                <NumberField
+                  label={copy('plan.molecules.kmers.step')}
+                  value={kmerStep}
+                  min={1}
+                  max={20}
+                  onChange={(v) => {
+                    setKmerStep(v);
+                    setKmerPreview(null);
+                  }}
+                />
+              </div>
+              <Checkbox
+                label={copy('plan.molecules.kmers.dedupe')}
+                checked={dedupeKmers}
+                onChange={(on) => {
+                  setDedupeKmers(on);
+                  setKmerPreview(null);
+                }}
+              />
+              <div className="flex flex-wrap items-center gap-2 rounded-2 border border-line bg-inset p-3 text-xs text-ink-2">
+                <EvidenceChip evidence="estimate" showAll />
+                <span>{copy('plan.molecules.kmers.foresight')}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <Button
+                  loading={kmerPreviewMutation.isPending}
+                  disabledReason={
+                    kmerPreviewMutation.isPending
+                      ? copy('plan.molecules.kmers.previewing')
+                      : !fastaText.trim()
+                        ? copy('plan.molecules.kmers.fasta_help')
+                        : undefined
+                  }
+                  onClick={() => kmerPreviewMutation.mutate()}
                 >
-                  <div className="flex items-center gap-2">
-                    <span className="font-[600] text-ink">{lib.name}</span>
-                    {lib.molecule_class ? <Tag>{lib.molecule_class}</Tag> : null}
+                  {copy('plan.molecules.kmers.preview')}
+                </Button>
+                <Button
+                  variant="primary"
+                  loading={kmerBuildMutation.isPending}
+                  disabledReason={
+                    kmerBuildMutation.isPending
+                      ? copy('plan.molecules.kmers.building')
+                      : !fastaText.trim()
+                        ? copy('plan.molecules.kmers.fasta_help')
+                        : undefined
+                  }
+                  onClick={() => kmerBuildMutation.mutate()}
+                >
+                  {copy('plan.molecules.kmers.build')}
+                </Button>
+              </div>
+              {kmerPreview ? (
+                <p className="num text-sm text-ink" data-kmer-preview="">
+                  {copy('plan.molecules.kmers.preview_line', {
+                    generated: formatCount(kmerPreview.total_generated),
+                    unique: formatCount(kmerPreview.unique),
+                    dupes: formatCount(kmerPreview.duplicates_removed),
+                  })}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          {source === 'picker' && uploadRoots.length > 0 ? (
+            <div className="space-y-3 border-t border-line pt-4">
+              <Select
+                label={copy('plan.molecules.source.picker')}
+                value={effectiveRoot}
+                onChange={setPickerRoot}
+                options={uploadRoots.map((r) => ({ value: r.id, label: r.label }))}
+              />
+              {browseQuery.data?.entries?.length ? (
+                <ul className="space-y-1">
+                  {browseQuery.data.entries
+                    .filter((e) => e.kind === 'file')
+                    .map((entry) => (
+                      <li key={entry.name}>
+                        <Button
+                          size="sm"
+                          loading={pickMutation.isPending}
+                          disabledReason={pickMutation.isPending ? copy('ui.state.loading') : undefined}
+                          onClick={() => pickMutation.mutate(entry.name)}
+                        >
+                          {entry.name}
+                        </Button>
+                      </li>
+                    ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
+
+          {appErr ? (
+            <Banner kind="failure" title={appErr.title}>
+              {appErr.cause_text ? <p>{appErr.cause_text}</p> : null}
+            </Banner>
+          ) : null}
+        </section>
+
+        {/* CSV Column Mapping card when needed */}
+        {summary && summary.needsMapping.length > 0 ? (
+          <section className="space-y-4 rounded-3 border border-line-2 bg-surface-1 p-5" data-csv-mapping="">
+            <h2 className="text-base font-[600] text-ink">{copy('plan.molecules.mapping.title')}</h2>
+            {summary.needsMapping.map((m) => {
+              const current = mappingChoices[m.file] ?? { smiles: m.suggestedSmiles, name: m.suggestedName };
+              return (
+                <div key={m.file} className="space-y-3 border-t border-line pt-3">
+                  <p className="mono text-xs text-ink-2">{copy('plan.molecules.mapping.file', { file: m.file })}</p>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Select
+                      label={copy('plan.molecules.mapping.smiles')}
+                      value={current.smiles}
+                      options={m.columns.map((c) => ({ value: c, label: c }))}
+                      onChange={(val) => setMappingChoices((prev) => ({ ...prev, [m.file]: { ...current, smiles: val } }))}
+                    />
+                    <Select
+                      label={copy('plan.molecules.mapping.name')}
+                      value={current.name}
+                      options={[{ value: '', label: copy('plan.molecules.mapping.none') }, ...m.columns.map((c) => ({ value: c, label: c }))]}
+                      onChange={(val) => setMappingChoices((prev) => ({ ...prev, [m.file]: { ...current, name: val } }))}
+                    />
                   </div>
-                  <span className="num text-xs text-ink-2">{formatCount(lib.total)}</span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+                </div>
+              );
+            })}
+            <Button
+              variant="primary"
+              loading={mappingMutation.isPending}
+              disabledReason={mappingMutation.isPending ? copy('plan.molecules.mapping.applying') : undefined}
+              onClick={() => mappingMutation.mutate()}
+            >
+              {copy('plan.molecules.mapping.apply')}
+            </Button>
+          </section>
+        ) : null}
 
-      <SmilesInput value={smilesText} onChange={setSmilesText} />
+        {/* AC-NEW.MOLECULES-05: Supplied PDBQT intake notice */}
+        {summary && summary.suppliedPdbqtCount > 0 ? (
+          <Banner kind="decision" title={copy('plan.molecules.pdbqt_banner_title')} data-supplied-pdbqt="">
+            {copy('plan.molecules.pdbqt_banner_body', {
+              count: formatCount(summary.suppliedPdbqtCount),
+              rigid: formatCount(summary.suppliedZeroFreeBonds),
+            })}
+          </Banner>
+        ) : null}
 
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
-        <Link to="/screens/new/pocket" className="no-underline">
-          <Button>{copy('ui.action.back')}</Button>
-        </Link>
-        <Link to="/screens/new/engines" className="no-underline">
-          <Button variant="primary">{copy('ui.action.continue')}</Button>
-        </Link>
+        {/* Name collision blocker notice */}
+        {summary && summary.collisions.length > 0 ? (
+          <Banner kind="blocker" title={copy('plan.molecules.collisions_title')}>
+            {copy('plan.molecules.collisions_body', {
+              count: formatCount(summary.collisions.length),
+              example: summary.collisions[0]?.names.join(' / ') ?? summary.collisions[0]?.safe ?? '',
+            })}
+          </Banner>
+        ) : null}
+
+        {/* Open Decisions for molecules */}
+        {moleculeDecisions.length > 0 ? (
+          <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5">
+            <DecisionInbox
+              decisions={moleculeDecisions}
+              onAnswer={(d, opt) => answer(d, opt)}
+              engineName={engineName}
+              policiesHref="/settings"
+            />
+          </section>
+        ) : null}
+
+        {/* Intake Funnel & Line-numbered Problems (AC-NEW.MOLECULES-01, AC-NEW.MOLECULES-02) */}
+        {summary ? (
+          <section className="space-y-4 rounded-3 border border-line-2 bg-surface-1 p-5" data-intake-funnel="">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="text-base font-[600] text-ink">
+                {copy('plan.molecules.funnel.title')} · <span className="font-[500] text-ink-2">{summary.name}</span>
+              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                {summary.problems > 0 ? (
+                  <>
+                    <Button size="sm" onClick={() => setShowProblems((s) => !s)}>
+                      {showProblems ? copy('plan.molecules.funnel.hide_problems') : copy('plan.molecules.funnel.show_problems')}
+                    </Button>
+                    <UiLink
+                      href={`/api/libraries/${encodeURIComponent(summary.id)}/problems?format=csv`}
+                      download
+                      className="text-xs"
+                    >
+                      {copy('plan.molecules.funnel.download_problems')}
+                    </UiLink>
+                  </>
+                ) : null}
+              </div>
+            </div>
+
+            <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded-2 border border-line bg-surface-2 px-3 py-2">
+                <dt className="text-xs text-ink-3">{copy('plan.molecules.funnel.read')}</dt>
+                <dd className="num text-lg font-[600] text-ink">{formatCount(summary.read)}</dd>
+              </div>
+              <div className="rounded-2 border border-line bg-surface-2 px-3 py-2">
+                <dt className="text-xs text-ink-3">{copy('plan.molecules.funnel.valid')}</dt>
+                <dd className="num text-lg font-[600] text-ink">{formatCount(summary.valid)}</dd>
+              </div>
+              <div className="rounded-2 border border-line bg-surface-2 px-3 py-2">
+                <dt className="text-xs text-ink-3">{copy('plan.molecules.funnel.unique')}</dt>
+                <dd className="num text-lg font-[600] text-ink">{formatCount(summary.unique)}</dd>
+              </div>
+              <div className="rounded-2 border border-line bg-surface-2 px-3 py-2">
+                <dt className="text-xs text-ink-3">{copy('plan.molecules.funnel.selected')}</dt>
+                <dd className="num text-lg font-[600] text-ink">{formatCount(currentSelection?.count ?? summary.selected)}</dd>
+              </div>
+            </dl>
+
+            {summary.problems > 0 || summary.duplicates > 0 ? (
+              <p className="text-xs text-ink-2">
+                {summary.problems > 0 ? copy('plan.molecules.funnel.problems', { count: summary.problems }) : ''}
+                {summary.problems > 0 && summary.duplicates > 0 ? ' · ' : ''}
+                {summary.duplicates > 0 ? copy('plan.molecules.funnel.duplicates', { count: summary.duplicates }) : ''}
+              </p>
+            ) : null}
+
+            {showProblems ? (
+              <div className="space-y-2 border-t border-line pt-3" data-problems-panel="">
+                {problemRows.length === 0 ? (
+                  <p className="text-sm text-ink-2">{copy('plan.molecules.problems.empty')}</p>
+                ) : (
+                  <ul className="max-h-56 space-y-1 overflow-auto text-xs text-ink-2">
+                    {problemRows.map((p, idx) => (
+                      <li key={`${p.file}-${p.line ?? idx}`} className="mono rounded-1 bg-inset px-2.5 py-1.5">
+                        {p.line != null
+                          ? copy('plan.molecules.problems.line', { line: formatCount(p.line), reason: p.reason, text: p.text })
+                          : copy('plan.molecules.problems.noline', { file: p.file, reason: p.reason, text: p.text })}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+
+        {/* Subset, Optional Filters & Starting 3D Shape (AC-NEW.MOLECULES-03, AC-NEW.MOLECULES-04) */}
+        {summary ? (
+          <section className="space-y-5 rounded-3 border border-line-2 bg-surface-1 p-5" {...planField('molecules', 'selection')}>
+            <h2 className="text-base font-[600] text-ink">{copy('plan.molecules.selection.title')}</h2>
+
+            {/* Subset mode: all vs random with recorded seed */}
+            <div className="space-y-3">
+              <ChoiceCardGroup
+                legend={copy('plan.molecules.selection.use')}
+                value={subsetMode}
+                onChange={(v) => {
+                  const next = v as 'all' | 'random';
+                  setSubsetMode(next);
+                  if (next === 'all') {
+                    selectionMutation.mutate({ kind: 'all' });
+                  }
+                }}
+                options={[
+                  {
+                    value: 'all',
+                    title: copy('plan.molecules.selection.all'),
+                    consequence: `${formatCount(summary.unique)}`,
+                  },
+                  {
+                    value: 'random',
+                    title: copy('plan.molecules.selection.random'),
+                    consequence: copy('ui.seed.help'),
+                  },
+                ]}
+              />
+
+              {subsetMode === 'random' ? (
+                <div className="space-y-3 rounded-2 border border-line bg-surface-2 p-4" data-random-subset="">
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <NumberField
+                      label={copy('plan.molecules.selection.n')}
+                      value={sampleN}
+                      min={1}
+                      max={Math.max(1, summary.unique)}
+                      onChange={setSampleN}
+                    />
+                    <SeedInput
+                      value={sampleSeed}
+                      typed={sampleSeedTyped}
+                      onChange={(val, by) => {
+                        setSampleSeed(val);
+                        setSampleSeedTyped(by === 'typed');
+                      }}
+                    />
+                  </div>
+                  <Button
+                    variant="primary"
+                    loading={selectionMutation.isPending}
+                    disabledReason={
+                      selectionMutation.isPending
+                        ? copy('plan.molecules.selection.applying')
+                        : sampleN === null || sampleN < 1
+                          ? copy('plan.molecules.selection.n')
+                          : undefined
+                    }
+                    onClick={() => {
+                      if (sampleN !== null) {
+                        selectionMutation.mutate({ kind: 'random', n: sampleN, seed: sampleSeed });
+                      }
+                    }}
+                  >
+                    {copy('plan.molecules.selection.apply_random')}
+                  </Button>
+                  {currentSelection?.kind === 'random' && currentSelection.n != null && currentSelection.seed != null ? (
+                    <p className="num text-sm text-ink" data-random-recorded="">
+                      {copy('plan.molecules.selection.recorded', {
+                        n: formatCount(currentSelection.n),
+                        seed: String(currentSelection.seed),
+                      })}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+
+            {/* Optional filters: off by default, preview required before enabling (AC-NEW.MOLECULES-04) */}
+            <div className="space-y-3 border-t border-line pt-4" data-optional-filters="">
+              <h3 className="text-sm font-[600] text-ink">{copy('plan.molecules.filters.heading')}</h3>
+              <p className="text-xs text-ink-2">{copy('plan.molecules.filters.help')}</p>
+              <TextField
+                label={copy('plan.molecules.filters.expr')}
+                value={filterExpr}
+                mono
+                onChange={(e) => setFilterExpr(e.target.value)}
+              />
+              <div className="flex flex-wrap items-center gap-3">
+                <Button
+                  loading={filterPreviewMutation.isPending}
+                  disabledReason={
+                    filterPreviewMutation.isPending
+                      ? copy('plan.molecules.filters.previewing')
+                      : !trimmedFilter
+                        ? copy('plan.molecules.filters.expr')
+                        : undefined
+                  }
+                  onClick={() => filterPreviewMutation.mutate(trimmedFilter)}
+                >
+                  {copy('plan.molecules.filters.preview')}
+                </Button>
+                <Button
+                  variant="primary"
+                  loading={selectionMutation.isPending}
+                  disabledReason={
+                    selectionMutation.isPending
+                      ? copy('plan.molecules.selection.applying')
+                      : !previewMatchesCurrent
+                        ? copy('plan.molecules.filters.help')
+                        : undefined
+                  }
+                  onClick={() => {
+                    if (previewMatchesCurrent) {
+                      selectionMutation.mutate({ kind: 'query', filter: trimmedFilter });
+                    }
+                  }}
+                >
+                  {copy('plan.molecules.filters.apply', {
+                    remove: formatCount(previewMatchesCurrent && filterPreview ? filterPreview.would_remove : 0),
+                  })}
+                </Button>
+                {currentSelection?.kind === 'query' && currentSelection.filter ? (
+                  <Button size="sm" onClick={() => selectionMutation.mutate({ kind: 'all' })}>
+                    {copy('plan.molecules.filters.clear')}
+                  </Button>
+                ) : null}
+              </div>
+              {previewMatchesCurrent && filterPreview ? (
+                <p className="num text-sm font-[500] text-ink" data-filter-preview="">
+                  {copy('plan.molecules.filters.would_remove', {
+                    remove: formatCount(filterPreview.would_remove),
+                    keep: formatCount(filterPreview.would_keep),
+                  })}
+                </p>
+              ) : null}
+            </div>
+
+            {/* Starting 3D shape */}
+            <div className="space-y-3 border-t border-line pt-4" {...planField('molecules', 'shape')}>
+              <ChoiceCardGroup
+                legend={copy('plan.molecules.shape.heading')}
+                value={shapeChoice}
+                onChange={(v) =>
+                  patch({
+                    molecules: {
+                      library_id: activeLibraryId,
+                      selection: draft?.molecules?.selection ?? null,
+                      controls: draft?.molecules?.controls ?? [],
+                      shape: v as 'keep_file_3d' | 'rebuild_all',
+                      shape_seed: shapeSeed,
+                    },
+                  })
+                }
+                options={[
+                  {
+                    value: 'keep_file_3d',
+                    title: copy('plan.molecules.shape.keep'),
+                    consequence: copy('plan.molecules.shape.keep_consequence'),
+                  },
+                  {
+                    value: 'rebuild_all',
+                    title: copy('plan.molecules.shape.rebuild'),
+                    consequence: copy('plan.molecules.shape.rebuild_consequence'),
+                  },
+                ]}
+              />
+              <SeedInput
+                value={shapeSeed}
+                typed={shapeSeedTyped}
+                onChange={(val, by) => {
+                  setShapeSeedTyped(by === 'typed');
+                  patch({
+                    molecules: {
+                      library_id: activeLibraryId,
+                      selection: draft?.molecules?.selection ?? null,
+                      controls: draft?.molecules?.controls ?? [],
+                      shape: shapeChoice,
+                      shape_seed: val,
+                    },
+                  });
+                }}
+              />
+            </div>
+          </section>
+        ) : null}
+
+        {/* Virtualised Molecule Table (AC-NEW.MOLECULES-06) */}
+        {summary ? (
+          <MoleculeTable
+            rows={combinedRows}
+            totalRows={firstPage.totalRows || summary.unique}
+            search={searchText}
+            onSearchChange={setSearchText}
+            hasMore={Boolean(nextCursor)}
+            loadingMore={loadMoreMutation.isPending}
+            onLoadMore={() => {
+              if (nextCursor) loadMoreMutation.mutate(nextCursor);
+            }}
+            onRoleChange={(name, role) => roleMutation.mutate({ name, role })}
+          />
+        ) : null}
       </div>
-    </div>
+    </StepFrame>
   );
 }

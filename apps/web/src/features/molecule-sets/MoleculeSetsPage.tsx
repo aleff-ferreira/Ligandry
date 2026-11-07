@@ -67,6 +67,16 @@ export function MoleculeSetsPage() {
             </Link>
           }
         />
+      ) : rows.length === 0 ? (
+        <EmptyState
+          illustration="no-results"
+          sentence={copy('ui.list.no_matches')}
+          action={
+            <Button variant="primary" onClick={() => setQuery('')}>
+              {copy('ui.list.clear_filters')}
+            </Button>
+          }
+        />
       ) : (
         <div className="panel-scroll">
           <table className="w-full border-collapse text-sm">
