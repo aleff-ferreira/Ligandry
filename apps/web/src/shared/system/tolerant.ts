@@ -36,14 +36,37 @@ export function normalizePreflight(doc: PreflightDoc): PreflightDoc {
   };
 }
 
+function asRangeObject(sec: unknown): { low: number; high: number } | null {
+  if (Array.isArray(sec) && sec.length >= 2 && typeof sec[0] === 'number' && typeof sec[1] === 'number') {
+    return { low: sec[0], high: sec[1] };
+  }
+  if (sec && typeof sec === 'object' && 'low' in sec && 'high' in sec) {
+    const r = sec as { low?: unknown; high?: unknown };
+    if (typeof r.low === 'number' && typeof r.high === 'number') return { low: r.low, high: r.high };
+  }
+  return null;
+}
+
 export function normalizePlan(plan: InstallPlan): InstallPlan {
+  const comps = list(plan.components);
   return {
     ...plan,
-    components: list(plan.components).map((c) => ({ ...c, included_because: list(c.included_because), steps: list(c.steps), hardware_bound: c.hardware_bound ?? null })),
-    totals: fill<InstallPlan['totals']>({ disk_bytes: 0, download_bytes: 0, peak_bytes: 0, parts: 0, seconds: null, evidence: 'estimate' }, plan.totals),
+    components: comps.map((c) => ({
+      ...c,
+      status: c.status ?? 'planned',
+      included_because: list(c.included_because),
+      steps: list(c.steps),
+      seconds: asRangeObject(c.seconds),
+      hardware_bound: c.hardware_bound ?? null,
+    })),
+    totals: {
+      ...fill<InstallPlan['totals']>({ disk_bytes: 0, download_bytes: 0, peak_bytes: 0, parts: comps.length, seconds: null, evidence: 'estimate' }, plan.totals),
+      seconds: asRangeObject(plan.totals?.seconds),
+      parts: plan.totals?.parts ?? comps.length,
+    },
     hosts: list(plan.hosts),
     will_not_touch: list(plan.will_not_touch),
-    sites_offline: plan.sites_offline === true,
+    sites_offline: Boolean(plan.sites_offline && (!Array.isArray(plan.sites_offline) || plan.sites_offline.length > 0)),
     prerequisites: { system_step: asSystemStep(plan.prerequisites?.system_step), blocking: list(plan.prerequisites?.blocking), notes: list(plan.prerequisites?.notes) },
     disk: { ...fill<InstallPlan['disk']>({ required_bytes: 0, margin_pct: 15, by_mount: [], options: [] }, plan.disk), by_mount: list(plan.disk?.by_mount), options: list(plan.disk?.options) },
     network_speed: plan.network_speed && typeof plan.network_speed === 'object' && 'bytes_per_s' in plan.network_speed ? plan.network_speed : null,
@@ -82,6 +105,20 @@ export function normalizeDoctor(report: DoctorReport): DoctorReport {
 export function normalizeProfiles(doc: ProfileDoc): ProfileDoc {
   return {
     ...doc,
-    profiles: list(doc.profiles).map((p) => ({ ...p, added_because: list(p.added_because), components: list(p.components), excluded: list(p.excluded), available: p.available !== false, seconds: p.seconds ?? null })),
+    profiles: list(doc.profiles).map((p) => {
+      const legacy = p as unknown as { name?: string; goal?: string; recommended?: boolean };
+      return {
+        ...p,
+        title: p.title ?? legacy.name ?? p.id,
+        body: p.body ?? legacy.goal ?? '',
+        preselected: p.preselected ?? legacy.recommended ?? p.id === 'starter',
+        verified: p.verified ?? true,
+        added_because: list(p.added_because),
+        components: list(p.components),
+        excluded: list(p.excluded),
+        available: p.available !== false,
+        seconds: asRangeObject(p.seconds),
+      };
+    }),
   };
 }

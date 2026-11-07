@@ -31,12 +31,18 @@ const STEPS = {
 const ORDER = ['cuda-core', 'autodock-gpu', 'prep-tools', 'gnina', 'sample-data'];
 
 export function installPlan(sc, body = {}) {
-  const selected = (body.components ?? ORDER).filter((id) => STEPS[id]);
+  const profileComps =
+    body.profile === 'docking-only'
+      ? ['cuda-core', 'autodock-gpu', 'prep-tools']
+      : ['cuda-core', 'autodock-gpu', 'prep-tools', 'gnina', 'sample-data'];
+  const requested = Array.isArray(body.with) && body.with.length > 0 ? body.with : Array.isArray(body.components) && body.components.length > 0 ? body.components : profileComps;
+  const without = new Set(Array.isArray(body.without) ? body.without : []);
+  const selected = requested.filter((id) => STEPS[id] && !without.has(id));
   const download = selected.reduce((n, id) => n + STEPS[id].reduce((m, s) => m + (s.bytes ?? 0), 0), 0);
   const slow = sc.faults.includes('slow_net');
   const blockers = [];
-  if (sc.faults.includes('disk_full')) blockers.push({ code: 'E_DISK_FULL', title: 'Your disk is full', cause: `Installing GNINA needs 4.0 GB and 0.4 GB is free.`, state_id: 'S47' });
-  if (sc.faults.includes('net_down')) blockers.push({ code: 'net.unreachable', title: 'Cannot reach github.com', cause: 'No answer after 3 tries.', state_id: 'S19' });
+  if (sc.faults.includes('disk_full')) blockers.push({ id: 'b-disk', code: 'E_DISK_FULL', severity: 'blocker', title: 'Your disk is full', cause: `Installing GNINA needs 4.0 GB and 0.4 GB is free.`, state_id: 'S47', fixes: [] });
+  if (sc.faults.includes('net_down')) blockers.push({ id: 'b-net', code: 'net.unreachable', severity: 'blocker', title: 'Cannot reach github.com', cause: 'No answer after 3 tries.', state_id: 'S19', fixes: [] });
   return {
     plan_hash: 'planhash0001',
     created_at: iso(),
@@ -46,25 +52,32 @@ export function installPlan(sc, body = {}) {
       id,
       index,
       title: id,
-      steps: STEPS[id].map((s, i) => ({ step: i, step_type: s.step_type, title: s.title, why: s.why, command: s.command, est_seconds: s.est, bytes: s.bytes, indeterminate: s.step_type === 'compile', evidence: s.step_type === 'compile' ? 'estimate' : 'measured_here' })),
+      why: STEPS[id][0]?.why ?? '',
+      status: 'planned',
+      included_because: [],
+      steps: STEPS[id].map((s, i) => ({ index: i, count: STEPS[id].length, step: i, type: s.step_type, step_type: s.step_type, title: s.title, why: s.why, applies: true, command: s.command, seconds: [s.est.low, s.est.high], est_seconds: s.est, download_bytes: s.bytes, bytes: s.bytes, indeterminate: s.step_type === 'compile', evidence: s.step_type === 'compile' ? 'estimate' : 'measured_here', phases: [], hosts: [], resumable: true })),
       download_bytes: STEPS[id].reduce((m, s) => m + (s.bytes ?? 0), 0),
       disk_bytes: STEPS[id].reduce((m, s) => m + (s.bytes ?? 0), 0) * 2,
+      peak_bytes: STEPS[id].reduce((m, s) => m + (s.bytes ?? 0), 0) * 3,
+      seconds: [30, 300],
+      evidence: 'estimate',
+      smoke_test: { id: 'smoke', title: `Self-test of ${id}` },
       can_start_example_after: id === 'autodock-gpu',
     })),
-    totals: { download_bytes: download, disk_bytes: download * 2, seconds: { low: slow ? 3600 : 240, high: slow ? 36000 : 2400 }, evidence: 'estimate' },
-    hosts: ['github.com', 'conda.anaconda.org'],
+    totals: { download_bytes: download, disk_bytes: download * 2, peak_bytes: download * 3, parts: selected.length, seconds: [slow ? 3600 : 240, slow ? 36000 : 2400], evidence: 'estimate' },
+    hosts: [{ host: 'github.com', purpose: 'releases and source', components: selected }, { host: 'conda.anaconda.org', purpose: 'chemistry packages', components: ['prep-tools'] }],
     will_not_touch: ['your system packages', 'anything outside ~/.ligandry and ~/.local/share/ligandry', 'your screens, molecule sets and maps'],
-    sites_offline: sc.faults.includes('net_down') ? ['github.com'] : [],
-    prerequisites: { needed: false, title: null, commands: [], why: 'Ligandry never runs sudo.' },
-    disk: { free_bytes: sc.faults.includes('disk_full') ? 0.4 * GB : 444 * GB, needed_bytes: download * 2 },
-    network_speed: slow ? { bytes_per_second: 60 * 1024, measured_at: iso(-60_000), evidence: 'measured_here' } : { bytes_per_second: 12 * 1024 * 1024, measured_at: iso(-60_000), evidence: 'measured_here' },
-    slow_network: slow,
+    sites_offline: sc.faults.includes('net_down'),
+    prerequisites: { system_step: null, blocking: [], notes: [] },
+    disk: { required_bytes: download * 2, margin_pct: 15, by_mount: [{ path: '~/.ligandry', required_bytes: download * 2, free_bytes: sc.faults.includes('disk_full') ? 0.4 * GB : 444 * GB, ok: !sc.faults.includes('disk_full') }], options: [] },
+    network_speed: slow ? { bytes_per_s: 60 * 1024, sample_bytes: 2 * 1024 * 1024, evidence: 'measured_here' } : { bytes_per_s: 12 * 1024 * 1024, sample_bytes: 2 * 1024 * 1024, evidence: 'measured_here' },
+    slow_network: slow ? { component: 'gnina', seconds: 3600, fixes: [] } : null,
     excluded: [],
     can_start: blockers.length === 0,
     blockers,
     notices: [],
-    equivalent_command: `ligandry install --profile starter`,
-    lock: { path: '~/.ligandry/components.lock', writable: true },
+    equivalent_command: `ligandry install --profile ${body.profile ?? 'starter'}`,
+    lock: { version: 1, created_at: iso(), host: { arch: 'x86_64', gpus: ['RTX 5070'], prefix: '~/.ligandry' }, components: [], ligandry: '0.1.0' },
   };
 }
 

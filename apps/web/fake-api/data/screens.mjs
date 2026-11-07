@@ -305,13 +305,62 @@ export function planDoc(sc, draftId = 'drf-example', planId = null) {
   const rehearsal = draftId === 'drf-rehearsal';
   const decisions = rehearsal ? rehearsalDecisions() : [];
   const engines = sc.engines.filter((e) => e.state === 'ready');
+  const molCount = rehearsal ? REHEARSAL_MOLECULES.length : EXAMPLE_MOLECULES.length;
+  const targetName = rehearsal ? 'cofactor_fixture.pdb' : 'tr.pdb';
+  const targetOpen = decisions.filter((d) => d.step === 'target').length;
+  const molOpen = decisions.filter((d) => d.step === 'molecules').length;
+  const engOpen = decisions.filter((d) => d.kind === 'over_limit' || d.kind === 'engine_cannot_honour').length;
+  const readiness = {
+    target: targetOpen > 0 ? { status: 'needs_you', text: `${targetOpen} decisions about the protein.` } : { status: 'ok', text: `${targetName}: held rigid.` },
+    pocket: rehearsal ? { status: 'missing', text: 'No pocket chosen yet.' } : { status: 'ok', text: '30.0 × 26.2 × 26.2 Å box.' },
+    molecules: molOpen > 0 ? { status: 'needs_you', text: `${molOpen} decision about supplied molecules.` } : { status: 'ok', text: `${molCount} molecules.` },
+    engines: engines.length === 0 ? { status: 'missing', text: 'No engine chosen yet.' } : engOpen > 0 ? { status: 'needs_you', text: `${engOpen} decisions about the engines.` } : { status: 'ok', text: engines.map((e) => (e.id === 'gnina' ? 'GNINA' : 'AutoDock-GPU')).join(', ') + '.' },
+    flexibility: { status: 'ok', text: `${molCount} of ${molCount} molecules audited.` },
+    disk: { status: 'note', text: 'About 240 MB of output (estimate). Free space is not checked here.' },
+    gpu: { status: 'note', text: 'GPU use is checked when the engine starts.' },
+    network: { status: 'ok', text: 'Nothing in this plan needs the internet.' },
+  };
   return {
     plan_id: planId ?? (rehearsal ? 'pln-rehearsal' : 'pln-example'),
     plan_hash: rehearsal ? 'rehearsalhash01' : 'examplehash0001',
     draft_id: draftId,
     draft_hash: `${draftId}hash`,
     valid: true,
-    can_start: decisions.length === 0,
+    can_start: decisions.length === 0 && engines.length > 0,
+    start_label:
+      decisions.length > 0
+        ? `Start blocked: ${decisions.length} decisions to make`
+        : `Start screening ${molCount} molecules · ${engines.length} engines · about 3 min`,
+    readiness,
+    target: {
+      receptor_id: rehearsal ? 'tgt-cofactor' : 'tgt-tr',
+      name: targetName,
+      chains: rehearsal ? ['A'] : ['A', 'B'],
+      waters_removed: rehearsal ? 112 : 0,
+      hetero_kept: [],
+      hetero_removed: [],
+      hydrogens: 'added',
+      rigid: true,
+    },
+    box: rehearsal
+      ? null
+      : {
+          center: [58.99, 58.47, 49.19],
+          size: [30.0, 26.25, 26.25],
+          spacing: 0.375,
+          source: { way: 'sample', detail: 'Thesis pocket (chains A and B)' },
+        },
+    molecules: {
+      library_id: rehearsal ? 'lib-rehearsal' : 'lib-example',
+      name: rehearsal ? 'When something is off' : 'Example molecules',
+      total: molCount,
+      selected: molCount,
+      controls: rehearsal ? [] : ['trypanothione-fragment'],
+      supplied_pdbqt: rehearsal ? 1 : 0,
+      shape: 'keep',
+      shape_seed: 42,
+      drawn_neutral: 0,
+    },
     sentence: exampleSentence(),
     sentence_plain: 'Docking 6 molecules (all free to bend: median 5 free bonds, longest 6) into the pocket of chains A and B of tr.pdb (30.00 x 26.25 x 26.25 A at 58.99, 58.47, 49.19) with AutoDock-GPU (Balanced) and GNINA (re-scoring). The protein is held rigid. Seed 8415.',
     notices: rehearsal
@@ -351,7 +400,60 @@ export function planDoc(sc, draftId = 'drf-example', planId = null) {
   };
 }
 
-// ---- the audit (contract 2.7, 7.4, 7.5) ----------------------------------------------------------------------------
+function build2DDrawing(name, a) {
+  if (name === 'benznidazole') {
+    // 2-nitroimidazole ring (left) -- CH2-NH-C(=O) linker -- phenyl ring (right)
+    const atoms = [
+      { i: 1, el: 'N', x: 10, y: 14, charge: 1, h: 0 },
+      { i: 2, el: 'O', x: 4, y: 6, charge: 0, h: 0 },
+      { i: 3, el: 'C', x: 35, y: 28, charge: 0, h: 0 },
+      { i: 4, el: 'C', x: 20, y: 20, charge: 0, h: 0 },
+      { i: 5, el: 'N', x: 25, y: 38, charge: 0, h: 0 },
+      { i: 6, el: 'C', x: 13, y: 31, charge: 0, h: 0 },
+      { i: 7, el: 'C', x: 50, y: 26, charge: 0, h: 0 },
+      { i: 8, el: 'N', x: 63, y: 34, charge: 0, h: 1 },
+      { i: 9, el: 'C', x: 77, y: 26, charge: 0, h: 0 },
+      { i: 10, el: 'C', x: 91, y: 34, charge: 0, h: 0 },
+      { i: 11, el: 'C', x: 104, y: 26, charge: 0, h: 0 },
+      { i: 12, el: 'C', x: 117, y: 34, charge: 0, h: 0 },
+      { i: 13, el: 'C', x: 117, y: 49, charge: 0, h: 0 },
+      { i: 14, el: 'N', x: 34, y: 15, charge: 0, h: 0 },
+      { i: 15, el: 'C', x: 77, y: 12, charge: 0, h: 0 },
+      { i: 16, el: 'O', x: 67, y: 6, charge: 0, h: 1 },
+      { i: 17, el: 'C', x: 104, y: 56, charge: 0, h: 0 },
+      { i: 18, el: 'C', x: 91, y: 49, charge: 0, h: 0 },
+    ];
+    const auditedMap = new Map(a.bonds.map((b) => [`${Math.min(b.a, b.b)}-${Math.max(b.a, b.b)}`, b]));
+    const skeletonPairs = [
+      [1, 2, 2], [1, 4, 1], [4, 14, 1], [14, 3, 2], [3, 5, 1], [5, 6, 2], [6, 4, 1],
+      [3, 7, 1], [7, 8, 1], [8, 9, 1], [9, 15, 1], [15, 16, 1], [9, 10, 1],
+      [10, 11, 2], [11, 12, 1], [12, 13, 2], [13, 17, 1], [17, 18, 2], [18, 10, 1],
+    ];
+    const bonds = skeletonPairs.map(([u, v, ord]) => {
+      const hit = auditedMap.get(`${Math.min(u, v)}-${Math.max(u, v)}`);
+      if (hit) return { a: hit.a, b: hit.b, order: hit.order === 'aromatic' ? 2 : hit.order, state: hit.state, reason: hit.reason };
+      return { a: u, b: v, order: ord, state: 'plain', reason: null };
+    });
+    return { atoms, bonds, viewBox: '0 0 126 64' };
+  }
+  const n = Math.max(3, Math.min(a.heavy_atoms, 16));
+  const atoms = Array.from({ length: n }, (_, i) => ({
+    i: i + 1,
+    el: i % 5 === 0 ? 'N' : 'C',
+    x: 24 + 18 * Math.cos((i / n) * 2 * Math.PI),
+    y: 24 + 18 * Math.sin((i / n) * 2 * Math.PI),
+    charge: 0,
+    h: 0,
+  }));
+  const audited = a.bonds.filter((b) => b.a <= n && b.b <= n).slice(0, 16);
+  const ringFallback = Array.from({ length: n }, (_, i) => ({ a: i + 1, b: ((i + 1) % n) + 1, order: 1, state: 'plain', reason: null }));
+  const seen = new Set(audited.map((b) => `${Math.min(b.a, b.b)}-${Math.max(b.a, b.b)}`));
+  const bonds = [
+    ...audited.map((b) => ({ a: b.a, b: b.b, order: b.order === 'aromatic' ? 2 : b.order, state: b.state, reason: b.reason })),
+    ...ringFallback.filter((b) => !seen.has(`${Math.min(b.a, b.b)}-${Math.max(b.a, b.b)}`)),
+  ];
+  return { atoms, bonds, viewBox: '0 0 48 48' };
+}
 const AUDITS = {
   benznidazole: {
     free: 5,
@@ -456,11 +558,7 @@ export function planLigandAudit(sc, name) {
       strict_not_written: 0,
     },
     bonds: a.bonds,
-    drawing: {
-      atoms: Array.from({ length: Math.min(a.heavy_atoms, 18) }, (_, i) => ({ i: i + 1, el: i % 5 === 0 ? 'N' : 'C', x: 20 + 18 * Math.cos((i / 9) * Math.PI), y: 20 + 18 * Math.sin((i / 9) * Math.PI), charge: 0, h: 0 })),
-      bonds: a.bonds.slice(0, 12).map((b) => ({ a: b.a, b: b.b, order: b.order, state: b.state, reason: b.reason })),
-      viewBox: '0 0 40 40',
-    },
+    drawing: build2DDrawing(name, a),
     limits: {
       'autodock-gpu': { free: a.free, max_torsions: 57, atoms: a.heavy_atoms, max_atoms: 256, atom_types: 7, max_atom_types: 14, ok: a.free <= 57, flexres_torsions: 0 },
       gnina: { free: a.free, max_torsions: null, atoms: a.heavy_atoms, max_atoms: null, atom_types: 7, max_atom_types: null, ok: null, flexres_torsions: 0 },
@@ -479,28 +577,77 @@ export function planLigandAudit(sc, name) {
   };
 }
 
-export function planLigands(sc, planId, { cursor, limit = 200 } = {}) {
+export function planLigands(sc, planId, { cursor, limit = 200, q = '', status = 'all', sort = 'name' } = {}) {
   const rehearsal = planId === 'pln-rehearsal';
-  const names = rehearsal ? REHEARSAL_MOLECULES.map((m) => m.name) : EXAMPLE_MOLECULES.map((m) => m.name);
+  const baseList = rehearsal ? REHEARSAL_MOLECULES : EXAMPLE_MOLECULES;
+  const readyEngines = sc.engines.filter((e) => e.state === 'ready');
+  let allRows = baseList.map((mol) => {
+    const name = mol.name;
+    const audit = AUDITS[name];
+    const free = audit ? audit.free : (mol.free_bonds ?? 0);
+    const atoms = audit ? audit.atoms : Math.max(18, free * 4 + 8);
+    const heavyAtoms = audit ? audit.heavy_atoms : Math.max(12, free * 3 + 5);
+    const rdkitStrict = name === 'supplied-rigid' ? null : (audit?.rdkit_strict ?? free);
+    const frozenBonds = audit ? audit.bonds.filter((b) => b.state === 'frozen') : [{ reason: 'amide' }];
+    const reasonCounts = {};
+    for (const b of frozenBonds) reasonCounts[b.reason] = (reasonCounts[b.reason] ?? 0) + 1;
+    const topReasons = Object.entries(reasonCounts).map(([code, n]) => ({ code, n }));
+    const mode = name === 'supplied-rigid' ? 'supplied' : free === 0 ? 'chemistry_rigid' : 'flexible';
+    const label =
+      mode === 'supplied'
+        ? 'Prepared elsewhere'
+        : mode === 'chemistry_rigid'
+          ? 'No bond can rotate'
+          : `${free} free bond${free === 1 ? '' : 's'}`;
+    const flags = (audit?.flags ?? []).map((f) => f.code);
+    const engines = {};
+    for (const e of readyEngines) {
+      if (name === 'peptide-15mer' && e.id === 'autodock-gpu') {
+        engines[e.id] = { status: 'needs_you', text: '62 free bonds > limit 57', estimated: false };
+      } else if (name === 'muscone' && e.id === 'gnina') {
+        engines[e.id] = { status: 'changed', text: 'ring fixed in GNINA', estimated: true };
+      } else if (name === 'supplied-rigid') {
+        engines[e.id] = { status: 'needs_you', text: 'supplied PDBQT', estimated: false };
+      } else {
+        engines[e.id] = { status: 'ok', text: 'ok', estimated: e.id === 'gnina' };
+      }
+    }
+    return {
+      name,
+      safe_name: name.replace(/[^A-Za-z0-9_-]/g, '_'),
+      source: name === 'supplied-rigid' ? 'supplied_pdbqt' : 'smiles',
+      atoms,
+      heavy_atoms: heavyAtoms,
+      free,
+      rdkit_strict: rdkitStrict,
+      torsdof: audit?.torsdof ?? free,
+      frozen: { count: frozenBonds.length, top_reasons: topReasons },
+      free_bonds: figure('value', { value: free, unit: 'free bonds', basis: 'audit:branch' }),
+      rdkit: figure(rdkitStrict === null ? 'missing' : 'value', { value: rdkitStrict, unit: 'free bonds', reason: rdkitStrict === null ? 'this file came prepared, so there is no molecular graph to count' : null, basis: 'audit:rdkit' }),
+      mode,
+      flex: { mode, free, rdkit_strict: rdkitStrict, frozen_by_user: 0, engine_confirmed: null, basis: 'engine', flags, options_hash: 'opt0001', label },
+      engines,
+      prep: { seconds: 0.4, ok: true, error: null },
+      audited: true,
+      flags,
+      decision_ids: (audit?.flags ?? []).map((f) => f.decision_id).filter(Boolean),
+      audit_url: `/api/plan/${planId}/ligands/${name}/audit`,
+    };
+  });
+  if (q) allRows = allRows.filter((r) => r.name.toLowerCase().includes(String(q).toLowerCase()));
+  if (status === 'needs_you') allRows = allRows.filter((r) => Object.values(r.engines).some((c) => c.status === 'needs_you'));
+  if (status === 'flags') allRows = allRows.filter((r) => r.flags.length > 0);
+  if (status === 'rigid') allRows = allRows.filter((r) => r.free === 0);
+  if (sort === '-free') allRows.sort((a, b) => (b.free ?? 0) - (a.free ?? 0));
+  else if (sort === 'free') allRows.sort((a, b) => (a.free ?? 0) - (b.free ?? 0));
   const start = cursor ? Number(Buffer.from(cursor, 'base64').toString('utf8')) : 0;
-  const slice = names.slice(start, start + limit);
+  const rows = allRows.slice(start, start + limit);
   return {
-    rows: slice.map((name) => {
-      const audit = AUDITS[name];
-      const free = audit ? audit.free : (EXAMPLE_MOLECULES.find((m) => m.name === name)?.free_bonds ?? 0);
-      return {
-        name,
-        free_bonds: figure('value', { value: free, unit: 'free bonds', basis: 'audit:branch' }),
-        rdkit: figure(audit?.rdkit_strict === null ? 'missing' : 'value', { value: audit?.rdkit_strict ?? free, unit: 'free bonds', reason: audit?.rdkit_strict === null ? 'this file came prepared, so there is no molecular graph to count' : null, basis: 'audit:rdkit' }),
-        mode: name === 'supplied-rigid' ? 'supplied' : free === 0 ? 'chemistry_rigid' : 'flexible',
-        flags: (audit?.flags ?? []).map((f) => f.code),
-        audit_url: `/api/plan/${planId}/ligands/${name}/audit`,
-      };
-    }),
-    next_cursor: start + limit < names.length ? Buffer.from(String(start + limit), 'utf8').toString('base64') : null,
-    total: names.length,
+    rows,
+    next_cursor: start + limit < allRows.length ? Buffer.from(String(start + limit), 'utf8').toString('base64') : null,
+    total: allRows.length,
     total_is_estimate: false,
-    applied: { sort: '', filter: '', q: '' },
+    applied: { sort: sort ?? '', filter: status === 'all' ? '' : `status=${status}`, q: q ?? '' },
   };
 }
 
