@@ -292,6 +292,21 @@ test.describe('NEW.REVIEW', () => {
       expect(await unexplainedDisabled(page)).toEqual([]);
     });
   }
+
+  // The exact commands are long single lines: in a narrow window they overflow their box in any font, so the box is a
+  // scrollable region and must be reachable by keyboard (WCAG 2.1.1, axe: scrollable-region-focusable). A wide window
+  // hides this when the command happens to fit, which is how it first slipped through on one machine and failed on another.
+  test('axe stays clean when the exact commands overflow their box (a narrow window)', async ({ page }) => {
+    await page.setViewportSize({ width: 480, height: 900 });
+    await open(page);
+    await page.getByText('Show exact commands').click();
+    const command = page.locator('pre[aria-label^="Command for"]').first();
+    await expect(command).toBeVisible();
+    expect(await command.evaluate((el) => el.scrollWidth > el.clientWidth), 'the command must overflow, or this test proves nothing').toBe(true);
+    await expectNoSeriousAxeViolations(page);
+    await command.focus();
+    await expect(command).toBeFocused();
+  });
 });
 
 void BAR;

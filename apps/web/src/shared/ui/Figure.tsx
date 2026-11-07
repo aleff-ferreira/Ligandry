@@ -87,7 +87,7 @@ export function figureText(props: Pick<FigureProps, 'figure' | 'kind' | 'where' 
       return { text: n.text, unit: n.unit || unit, approx: true };
     }
     case 'missing':
-      return { text: copy('ui.figure.not_available', { reason: figure.reason ?? copy('results.reason.engine_did_not_report') }), unit: '', approx: false };
+      return { text: copy('ui.figure.not_available', { reason: figure.reason ?? copy('ui.figure.reason.engine_did_not_report') }), unit: '', approx: false };
     case 'not_applicable':
       return { text: copy('ui.figure.not_applicable', { reason: figure.reason ?? '' }), unit: '', approx: false };
     case 'nonfinite':
@@ -134,7 +134,7 @@ export function Figure(props: FigureProps) {
           )}
           data-figure-state={figure.state}
           data-invalid={invalid ?? undefined}
-          aria-label={invalid ? `${text}${unit ? NBSP + unit : ''} (${copy('results.not_valid.title')})` : undefined}
+          aria-label={invalid ? `${text}${unit ? NBSP + unit : ''} (${copy('ui.figure.not_valid')})` : undefined}
           aria-describedby={labelId}
           onFocus={() => onOpenChange(true)}
           onMouseEnter={() => onOpenChange(true)}
@@ -143,7 +143,7 @@ export function Figure(props: FigureProps) {
           <span>{text}</span>
           {unit ? <span className="unit">{unit}</span> : null}
           {figure.state === 'estimated' || showAllEvidence ? <EvidenceChip evidence={figure.evidence ?? 'estimate'} showAll={showAllEvidence} className="ml-1" /> : null}
-          {invalid ? <span className="ml-1 text-xs font-[500] no-underline text-crit-text">{copy('results.not_valid.title')}</span> : null}
+          {invalid ? <span className="ml-1 text-xs font-[500] no-underline text-crit-text">{copy('ui.figure.not_valid')}</span> : null}
           <span id={labelId} className="sr-only">
             {copy('ui.figure.open')}
           </span>

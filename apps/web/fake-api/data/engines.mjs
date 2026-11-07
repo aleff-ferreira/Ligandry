@@ -7,6 +7,21 @@ import { resolve } from 'node:path';
 
 const iso = (offsetMs = 0) => new Date(Date.now() + offsetMs).toISOString();
 
+// The contract's citation is an object (API_CONTRACT 4.16: `{ text, bibtex, url }`), read from the same catalogue file the
+// real server reads, so the mock tier shows the sentence and not an id.
+const ENGINE_WORDS = (() => {
+  try {
+    return JSON.parse(readFileSync(resolve(import.meta.dirname, '../../../../ligandry/messages/engines.json'), 'utf8'));
+  } catch {
+    return {};
+  }
+})();
+const citationOf = (key) => ({
+  text: ENGINE_WORDS[`engines.${key}.citation.text`] ?? '',
+  bibtex: ENGINE_WORDS[`engines.${key}.citation.bibtex`] ?? '',
+  url: ENGINE_WORDS[`engines.${key}.citation.url`] ?? '',
+});
+
 const ENGINES = {
   'autodock-gpu': {
     name: 'AutoDock-GPU',
@@ -107,7 +122,7 @@ function doc(sc, id) {
           },
         ]
       : [],
-    citation: `engines.${CARD_KEY[id]}.citation`,
+    citation: citationOf(CARD_KEY[id]),
     licence: id === 'gnina' ? 'Apache-2.0' : 'LGPL-2.1',
     schema_url: `/api/engines/${id}/schema`,
   };

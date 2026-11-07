@@ -54,6 +54,9 @@ export default tseslint.config(
       'boundaries/ignore': ['**/*.test.{ts,tsx}'],
     },
     rules: {
+      // A box that scrolls must be reachable by keyboard (WCAG 2.1.1; axe: scrollable-region-focusable), so a named
+      // region, a <pre> and an <output> may take tabIndex 0. Nothing else that is not interactive may.
+      'jsx-a11y/no-noninteractive-tabindex': ['error', { tags: ['pre', 'output'], roles: ['tabpanel', 'region'], allowExpressionValues: true }],
       'ligandry/no-magic-limits': ['error', { limits: [57, 256, 32] }],
       'ligandry/no-alert': 'error',
       'ligandry/no-raw-tofixed': 'error',

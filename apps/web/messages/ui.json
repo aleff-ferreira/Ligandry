@@ -234,6 +234,8 @@
   "ui.figure.open": "Open the provenance of this number",
   "ui.figure.basis": "Basis: {basis}",
   "ui.figure.uncertainty": "between {low} and {high}",
+  "ui.figure.not_valid": "Not valid",
+  "ui.figure.reason.engine_did_not_report": "engine did not report",
 
   "ui.evidence.measured_here": "Measured here",
   "ui.evidence.your_history": "From your runs",
@@ -329,6 +331,7 @@
   "ui.codeblock.copy": "Copy",
   "ui.codeblock.copied": "Copied",
   "ui.codeblock.label": "Command",
+  "ui.codeblock.needs_root": "One-time system step",
 
   "ui.dialog.close": "Close",
   "ui.sheet.close": "Close the panel",

@@ -206,7 +206,7 @@ export function CopyField({ what, value, mono = true, className }: CopyFieldProp
   const { copied, copyText } = useCopy();
   return (
     <div className={cn('flex items-stretch gap-0', className)}>
-      <output className={cn('control flex min-w-0 flex-1 items-center overflow-x-auto rounded-r-none text-sm', mono && 'mono')} aria-label={what}>
+      <output className={cn('control flex min-w-0 flex-1 items-center overflow-x-auto rounded-r-none text-sm', mono && 'mono')} tabIndex={0} aria-label={what}>
         {value}
       </output>
       <Button size="md" className="rounded-l-none border-l-0" aria-label={copy('ui.copyfield.label', { what })} onClick={() => void copyText(value)} icon={copied ? <Check size={16} /> : <Copy size={16} />}>

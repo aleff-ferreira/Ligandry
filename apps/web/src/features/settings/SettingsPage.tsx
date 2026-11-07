@@ -526,13 +526,15 @@ function About({ doc }: { doc: SettingsDoc }) {
         <p className="num mt-1 text-sm text-ink">{copy('ui.settings.about.packages', { count: licences.packages.length })}</p>
         <details className="mt-2">
           <summary className="cursor-pointer text-sm text-ink">{copy('ui.action.show_all')}</summary>
-          <ul className="mono panel-scroll mt-2 max-h-72 space-y-0.5 text-xs text-ink-2">
-            {licences.packages.map((p) => (
-              <li key={`${p.name}@${p.version}`}>
-                {p.name} {p.version} {p.license}
-              </li>
-            ))}
-          </ul>
+          <div role="region" tabIndex={0} aria-label={copy('ui.settings.about.licences')} className="panel-scroll mt-2 max-h-72">
+            <ul className="mono space-y-0.5 text-xs text-ink-2">
+              {licences.packages.map((p) => (
+                <li key={`${p.name}@${p.version}`}>
+                  {p.name} {p.version} {p.license}
+                </li>
+              ))}
+            </ul>
+          </div>
         </details>
       </Row>
       <Row>

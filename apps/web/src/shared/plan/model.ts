@@ -1,6 +1,7 @@
 // What the wizard knows about a Plan and a draft, as pure functions (UX_SPEC 4.0, 4.6, 2.8). Nothing here decides a
 // scientific question: every status, count and label is read from what the server sent (L2, L11). The browser only
 // chooses how to present it.
+// @copy-domains: install engines plan flex results   (the Plan's notices and Decisions name ids of any domain)
 import { NEW_WIZARD_STEPS, type StepId, type WizardStepId } from '../../entities/plan';
 import type { Decision, Draft, Notice, Plan, Schemas } from '../api';
 import { hasCopy, copyCode, type Params } from '../messages';

@@ -4,6 +4,7 @@ import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { tanstackRouter } from '@tanstack/router-plugin/vite';
+import { messageDomains } from './vite/message-domains';
 
 /** The production CSP of UX_SPEC 9.3. Injected only into the built page; the dev server needs inline styles for HMR. */
 export const CSP =
@@ -67,7 +68,7 @@ export default defineConfig(({ mode, command }) => {
     '/docs': { target: apiTarget, changeOrigin: false },
   };
   return {
-    plugins: [routerPlugin(), react(), tailwindcss(), galleryPlugin(mode), cspPlugin()],
+    plugins: [messageDomains(here), routerPlugin(), react(), tailwindcss(), galleryPlugin(mode), cspPlugin()],
     define: {
       __GALLERY__: JSON.stringify(gallery),
       __APP_VERSION__: JSON.stringify(pkg.version),

@@ -2,6 +2,7 @@
 // unknown types are ignored with a development warning (forward compatible). The TypeScript twins live in
 // packages/api-client/events.d.ts. Payload fields follow the contract exactly; the envelope is lenient about the
 // fields a lagging server may omit (epoch, ts, scope, v) because the client's protocol only needs `seq` and `type`.
+// @copy-domains: none   (strings such as 'install.started' and 'plan.audit.ligand' here are event type names, not catalogue ids)
 import { z } from 'zod';
 
 const timestamp = z.string();

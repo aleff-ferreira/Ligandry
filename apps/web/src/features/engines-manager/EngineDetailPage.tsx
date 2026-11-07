@@ -2,6 +2,7 @@
 // sentences as its card), its size, version and pinned source with checksum, the probed limits with their date and
 // "Check limits again", the self-test, the devices it can use, the licence and citation text, and who needs it. The limits
 // are measured values with a basis, never literals (L2). Remove shows what goes and what stays before anything is deleted.
+// @copy-domains: engines install flex   (the engine description names its sentences by catalogue id)
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useMemo } from 'react';

@@ -94,6 +94,10 @@ These are the ones that break a build, not advice:
    `ligandry/copy-id-exists` fails on an id that is not there. The one source is `ligandry/messages/*.json`;
    `apps/web/messages/` is a generated, byte-identical copy (`npm run gen:messages`) and is never edited by hand.
    To add copy, append to the Python-side file your stream owns and regenerate.
+   Only `ui` and `errors` ship in the first paint; the other domains load with the routes that use them (the build
+   attaches them to each module that mentions one of their ids, `vite/message-domains.ts`). Shared building blocks that
+   load at first paint may use only those two; `test/message-domains.test.ts` says which file does not. See
+   `ligandry/messages/README.md`, "How the web bundle carries it".
 3. **Every number is a `Figure` with a provenance basis** (8.12, L3), in one of its eight states. A blank cell is a
    bug (L6), and `ligandry/figure-requires-provenance` fails a `Figure` without a basis.
 4. **Every disabled control states its reason** next to it (2.8), linked with `aria-describedby`. No dead buttons.

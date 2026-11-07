@@ -1,11 +1,6 @@
 // The message catalogue loader (UX_SPEC 9.4): every user-visible string comes from messages/*.json through copy().
 // Ids are `domain.id.field`; placeholders are `{name}`; plurals are explicit objects chosen by `count`.
-import engines from '../../../messages/engines.json';
 import errors from '../../../messages/errors.json';
-import flex from '../../../messages/flex.json';
-import install from '../../../messages/install.json';
-import plan from '../../../messages/plan.json';
-import results from '../../../messages/results.json';
 import ui from '../../../messages/ui.json';
 
 export type PluralForms = { zero?: string; one?: string; two?: string; few?: string; many?: string; other: string };
@@ -21,18 +16,36 @@ export type Params = Record<string, string | number | undefined | null>;
 
 const domain = (loaded: unknown): Record<string, CatalogueEntry> => loaded as Record<string, CatalogueEntry>;
 
+export const CATALOGUE_DOMAINS = ['ui', 'errors', 'install', 'engines', 'plan', 'flex', 'results'] as const;
+export type Domain = (typeof CATALOGUE_DOMAINS)[number];
+
+/**
+ * The first paint carries only the words it can show: `ui` and `errors`. Every other domain (about three quarters of the
+ * catalogue) belongs to screens that load later, so it travels with them: `domains/<domain>.ts` registers it, and the
+ * build (vite/message-domains.ts) adds that import to every module that mentions one of its ids. Nothing is imported by
+ * hand, and a module that reads ids it did not write (the server's) says so with `@copy-domains: plan flex`.
+ */
+export const LAZY_DOMAINS = ['install', 'engines', 'plan', 'flex', 'results'] as const;
+
 export const catalogue: Record<string, CatalogueEntry> = {
   ...domain(ui),
   ...domain(errors),
-  ...domain(install),
-  ...domain(engines),
-  ...domain(plan),
-  ...domain(flex),
-  ...domain(results),
 };
 
-export const CATALOGUE_DOMAINS = ['ui', 'errors', 'install', 'engines', 'plan', 'flex', 'results'] as const;
-export type Domain = (typeof CATALOGUE_DOMAINS)[number];
+const registered = new Set<string>(['ui', 'errors']);
+
+/** Adds one domain's entries to the catalogue (called by `domains/<domain>.ts` when its first user loads). */
+export function registerMessages(entries: unknown): void {
+  const added = domain(entries);
+  const first = Object.keys(added)[0];
+  if (first) registered.add(first.split('.')[0] ?? '');
+  Object.assign(catalogue, added);
+}
+
+/** Whether a domain's words are in the catalogue yet (a lazy domain is, once any module that uses it has loaded). */
+export function isDomainLoaded(name: string): boolean {
+  return registered.has(name);
+}
 
 const plural = new Intl.PluralRules('en');
 
@@ -65,7 +78,13 @@ export function copy(id: string, params?: Params): string {
   if (entry === undefined) {
     if (import.meta.env.DEV && !warned.has(id)) {
       warned.add(id);
-      console.warn(`[copy] missing catalogue id: ${id}`);
+      const name = id.split('.')[0] ?? '';
+      const lazy = (LAZY_DOMAINS as readonly string[]).includes(name) && !registered.has(name);
+      console.warn(
+        lazy
+          ? `[copy] ${id}: the '${name}' domain is not loaded. A module that uses its words must contain the id as a literal, or say '@copy-domains: ${name}' in a comment`
+          : `[copy] missing catalogue id: ${id}`,
+      );
     }
     return id;
   }
