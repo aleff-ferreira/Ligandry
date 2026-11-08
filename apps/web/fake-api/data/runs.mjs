@@ -259,10 +259,35 @@ export function moleculeDoc(sc, id, ligand) {
   const row = RESULTS.find((r) => r.ligand === ligand);
   if (!row) return null;
   const audit = planLigandAudit(sc, ligand);
+  const dg = typeof row.adg === 'number' ? row.adg : null;
+  const torsPenalty = Math.round((row.free ?? 0) * 0.2983 * 100) / 100;
+  const interMol = dg !== null ? Math.round((dg - torsPenalty) * 100) / 100 : null;
+  const energy_terms =
+    dg !== null && interMol !== null
+      ? [
+          { term: 'Estimated free energy of binding (dG)', value: figure('value', { value: dg, unit: 'kcal/mol', basis: `dlg:${ligand}.dlg` }) },
+          { term: 'Final intermolecular energy', value: figure('value', { value: interMol, unit: 'kcal/mol', basis: `dlg:${ligand}.dlg` }) },
+          { term: 'vdW + H-bond + desolvation energy', value: figure('value', { value: Math.round((interMol * 0.88) * 100) / 100, unit: 'kcal/mol', basis: `dlg:${ligand}.dlg` }) },
+          { term: 'Electrostatic energy', value: figure('value', { value: Math.round((interMol * 0.12) * 100) / 100, unit: 'kcal/mol', basis: `dlg:${ligand}.dlg` }) },
+          { term: 'Torsional free energy penalty', value: figure('value', { value: torsPenalty, unit: 'kcal/mol', basis: `dlg:${ligand}.dlg` }) },
+        ]
+      : [];
+  const contacts =
+    row.status === 'done'
+      ? [
+          { residue: 'A:LEU399', atoms: 'CD1 — C8', distance_A: 3.31 },
+          { residue: 'A:TRP21', atoms: 'NE1 — O3', distance_A: 3.44 },
+          { residue: 'A:MET113', atoms: 'SD — C10', distance_A: 3.62 },
+          { residue: 'B:HIS461', atoms: 'ND1 — N14', distance_A: 3.74 },
+          { residue: 'B:GLU466', atoms: 'OE1 — N1', distance_A: 3.89 },
+        ]
+      : [];
   return {
     run_id: id,
     ...resultRow(row),
     audit,
+    energy_terms,
+    contacts,
     poses_url: `/api/runs/${id}/results/${ligand}/poses`,
     energy_url: `/api/runs/${id}/results/${ligand}/energy`,
     contacts_url: `/api/runs/${id}/results/${ligand}/contacts`,
@@ -272,9 +297,10 @@ export function moleculeDoc(sc, id, ligand) {
 
 export function posesDoc(sc, id, ligand) {
   const row = RESULTS.find((r) => r.ligand === ligand);
-  if (!row) return { poses: [], receptor_url: `/api/runs/${id}/receptor` };
+  if (!row) return { poses: [], receptor_url: `/api/runs/${id}/receptor`, box: null };
   return {
     receptor_url: `/api/runs/${id}/receptor`,
+    box: { center: [58.99, 58.47, 49.19], size: [30.0, 26.25, 26.25] },
     poses: [
       { pose_id: `${ligand}-1`, engine: 'autodock-gpu', rank: 1, score: scoreCell(row), rmsd_to_best: figure('zero', { value: 0, unit: 'A', basis: 'dlg:cluster' }), cluster_size: 7, url: `/api/runs/${id}/poses/${ligand}-1`, format: 'sdf' },
       { pose_id: `${ligand}-2`, engine: 'gnina', rank: 2, score: gninaCell(row), rmsd_to_best: figure('value', { value: 1.4, unit: 'A', basis: 'computed:rmsd' }), cluster_size: 2, url: `/api/runs/${id}/poses/${ligand}-2`, format: 'sdf' },
@@ -287,7 +313,7 @@ export function poseFile(res, repoFile) {
   return repoFile(res, 'tests/data/gnina_benznidazole_out.sdf.gz', 'chemical/x-mdl-sdfile');
 }
 export function receptorFile(res, repoFile) {
-  return repoFile(res, 'tests/data/receptor_fragment.pdb', 'chemical/x-pdb');
+  return repoFile(res, 'ligandry/samples/tr.pdb', 'chemical/x-pdb');
 }
 
 export function recordDoc(sc, id) {

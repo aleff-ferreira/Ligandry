@@ -18,10 +18,12 @@ export function TargetDetailPage() {
   const { data, error, isPending, refetch } = useQuery(receptorQuery(id));
   const [pdbText, setPdbText] = useState<string | null>(null);
   const [pdbLoading, setPdbLoading] = useState(false);
+  const [selectedPocketIdx, setSelectedPocketIdx] = useState(0);
 
   useBreadcrumb([{ label: copy('ui.targets.title'), href: '/targets' }, { label: data?.name ?? id }]);
 
   useEffect(() => {
+    setSelectedPocketIdx(0);
     if (!data?.id) return;
     let active = true;
     setPdbLoading(true);
@@ -79,6 +81,18 @@ export function TargetDetailPage() {
   const rawWaters = data.waters as typeof data.waters | number | undefined;
   const waterCount = typeof rawWaters === 'number' ? rawWaters : (rawWaters?.count ?? 0);
   const preparedActions = data.prepared?.actions ?? [];
+  const pockets = data.pockets ?? [];
+  const activePocket = pockets[selectedPocketIdx] ?? pockets[0];
+  const rawActive = activePocket as (typeof activePocket & { center?: number[]; size?: number[] }) | undefined;
+  const activeCenter = rawActive?.center ?? rawActive?.box?.center;
+  const activeSize = rawActive?.size ?? rawActive?.box?.size;
+  const selectedBox =
+    activeCenter && activeSize && activeCenter.length >= 3 && activeSize.length >= 3
+      ? {
+          center: [activeCenter[0]!, activeCenter[1]!, activeCenter[2]!] as [number, number, number],
+          size: [activeSize[0]!, activeSize[1]!, activeSize[2]!] as [number, number, number],
+        }
+      : null;
 
   return (
     <div className="content-gutter mx-auto w-full max-w-[var(--layout-wizard-column)] space-y-6 py-6" data-target-detail={data.id}>
@@ -110,7 +124,7 @@ export function TargetDetailPage() {
 
       {remove.error ? <ErrorPanel error={asAppError(remove.error)} /> : null}
 
-      <ViewerShell structureText={pdbText} loading={pdbLoading} />
+      <ViewerShell structureText={pdbText} loading={pdbLoading} box={selectedBox} />
 
       <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5">
         <h2 className="text-base font-[600] text-ink">{copy('ui.targets.col.chains')}</h2>
@@ -161,20 +175,31 @@ export function TargetDetailPage() {
 
       <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5">
         <h2 className="text-base font-[600] text-ink">{copy('ui.targets.pockets')}</h2>
-        {(data.pockets ?? []).length === 0 ? (
+        {pockets.length === 0 ? (
           <p className="text-sm text-ink-2">{copy('ui.targets.no_pockets')}</p>
         ) : (
           <ul className="space-y-2 text-sm">
-            {(data.pockets ?? []).map((p) => {
+            {pockets.map((p, idx) => {
               const rawP = p as typeof p & { pocket_id?: string; center?: number[]; size?: number[] };
               const center = rawP.center ?? rawP.box?.center ?? [];
               const boxDims = rawP.size ?? rawP.box?.size ?? [];
+              const active = idx === selectedPocketIdx;
               return (
-                <li key={rawP.id ?? rawP.pocket_id ?? rawP.name ?? 'pocket'} className="rounded-2 border border-line p-3">
-                  <p className="font-[500] text-ink">{rawP.name}</p>
-                  <p className="num text-xs text-ink-2">
-                    ({center.map((v: number) => formatDecimal(v, 2)).join(', ')}) · {boxDims.map((v: number) => formatDecimal(v, 2)).join(' × ')} Å
-                  </p>
+                <li
+                  key={rawP.id ?? rawP.pocket_id ?? rawP.name ?? String(idx)}
+                  className={active ? 'rounded-2 border border-line-2 bg-surface-2 p-3' : 'rounded-2 border border-line p-3'}
+                >
+                  <button
+                    type="button"
+                    className="w-full text-left"
+                    aria-pressed={active}
+                    onClick={() => setSelectedPocketIdx(idx)}
+                  >
+                    <p className="font-[500] text-ink">{rawP.name}</p>
+                    <p className="num text-xs text-ink-2">
+                      ({center.map((v: number) => formatDecimal(v, 2)).join(', ')}) · {boxDims.map((v: number) => formatDecimal(v, 2)).join(' × ')} Å
+                    </p>
+                  </button>
                 </li>
               );
             })}

@@ -51,8 +51,35 @@ describe('ViewerShell', () => {
     });
   });
 
-  it('renders the interactive SVG projection when WebGL 2 is available', () => {
-    render(<ViewerShell webgl2Available structureText={SAMPLE_PDB} box={{ center: [12, 12, 14], size: [20, 20, 20] }} />);
+  it('renders the interactive SVG projection when WebGL 2 is available and toggles pocket vs whole-protein focus', async () => {
+    const user = userEvent.setup();
+    const sdfPose = [
+      'MiniLigand',
+      '',
+      '',
+      '  2  1  0  0  0  0  0  0  0  0999 V2000',
+      '   12.0000   12.0000   14.0000 C   0  0  0  0  0  0  0  0  0  0  0  0',
+      '   13.4000   12.0000   14.0000 N   0  0  0  0  0  0  0  0  0  0  0  0',
+      '  1  2  1  0',
+      'M  END',
+    ].join('\n');
+    const parsedPose = parseStructureText(sdfPose);
+    expect(parsedPose.ligandAtoms).toHaveLength(2);
+    expect(parsedPose.ligandBonds).toHaveLength(1);
+    expect(parsedPose.ligandAtoms[1]?.element).toBe('N');
+
+    render(
+      <ViewerShell
+        webgl2Available
+        structureText={SAMPLE_PDB}
+        box={{ center: [12, 12, 14], size: [20, 20, 20] }}
+        poses={[{ id: 'pose-1', label: 'Pose 1', structureText: sdfPose }]}
+      />,
+    );
     expect(screen.getByRole('img', { name: '3D structure view' })).toBeTruthy();
+    expect(screen.getByText('Docked ligand')).toBeTruthy();
+    const proteinRadio = screen.getByRole('radio', { name: 'Whole protein' });
+    await user.click(proteinRadio);
+    expect(proteinRadio.getAttribute('aria-checked')).toBe('true');
   });
 });

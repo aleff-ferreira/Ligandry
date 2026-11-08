@@ -11,6 +11,7 @@ export interface ScoreHistogramProps {
   bins: number[];
   counts: number[];
   unit?: string;
+  direction?: 'lower_better' | 'higher_better';
   engineTone?: 'ad' | 'gn' | 'vg' | 'b2' | 'db';
   controlScore?: number | null;
   onApplyRange?: (min: number | null, max: number | null) => void;
@@ -28,6 +29,7 @@ export function ScoreHistogram({
   bins,
   counts,
   unit = 'kcal/mol',
+  direction = 'lower_better',
   engineTone = 'ad',
   controlScore = null,
   onApplyRange,
@@ -142,67 +144,73 @@ export function ScoreHistogram({
 
   return (
     <ChartFrame title={copy('results.chart.histogram_title')} summary={summary} table={table} controls={controls}>
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        className="h-28 w-full select-none"
-        role="img"
-        aria-label={summary}
-        data-score-histogram="chart"
-      >
-        {usePatterns ? (
-          <defs>
-            <pattern id={patternId} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-              <rect width="6" height="6" fill={fill} fillOpacity="0.35" />
-              <line x1="0" y1="0" x2="0" y2="6" stroke={fill} strokeWidth="3" />
-            </pattern>
-          </defs>
-        ) : null}
-        <line x1={padX} y1={padTop + plotH} x2={padX + plotW} y2={padTop + plotH} stroke="var(--line-2)" strokeWidth="1" />
-        {entries.map((entry, idx) => {
-          const h = Math.max(entry.count > 0 ? 2 : 0, (entry.count / peak) * plotH);
-          const x = padX + idx * slotW + 2;
-          const y = padTop + plotH - h;
-          return (
-            <g key={entry.start}>
-              <rect
-                x={x}
-                y={y}
-                width={barW}
-                height={h}
-                rx="2"
-                fill={usePatterns ? `url(#${patternId})` : fill}
+      <div className="space-y-1">
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          className="h-24 w-full select-none"
+          role="img"
+          aria-label={summary}
+          data-score-histogram="chart"
+        >
+          {usePatterns ? (
+            <defs>
+              <pattern id={patternId} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                <rect width="6" height="6" fill={fill} fillOpacity="0.35" />
+                <line x1="0" y1="0" x2="0" y2="6" stroke={fill} strokeWidth="3" />
+              </pattern>
+            </defs>
+          ) : null}
+          <line x1={padX} y1={padTop + plotH} x2={padX + plotW} y2={padTop + plotH} stroke="var(--line-2)" strokeWidth="1" />
+          {entries.map((entry, idx) => {
+            const h = Math.max(entry.count > 0 ? 2 : 0, (entry.count / peak) * plotH);
+            const x = padX + idx * slotW + 2;
+            const y = padTop + plotH - h;
+            return (
+              <g key={entry.start}>
+                <rect
+                  x={x}
+                  y={y}
+                  width={barW}
+                  height={h}
+                  rx="2"
+                  fill={usePatterns ? `url(#${patternId})` : fill}
+                />
+                {idx === 0 || idx === barCount - 1 || idx === Math.floor(barCount / 2) ? (
+                  <text
+                    x={x + barW / 2}
+                    y={height - 6}
+                    textAnchor="middle"
+                    fontSize="10"
+                    fill="var(--ink-3)"
+                  >
+                    {formatDecimal(entry.start, 1)}
+                  </text>
+                ) : null}
+              </g>
+            );
+          })}
+          {controlX !== null && typeof controlScore === 'number' ? (
+            <g data-control-line="">
+              <line
+                x1={controlX}
+                y1={padTop}
+                x2={controlX}
+                y2={padTop + plotH}
+                stroke="var(--ok-text)"
+                strokeWidth="1.5"
+                strokeDasharray="3 2"
               />
-              {idx === 0 || idx === barCount - 1 || idx === Math.floor(barCount / 2) ? (
-                <text
-                  x={x + barW / 2}
-                  y={height - 6}
-                  textAnchor="middle"
-                  fontSize="10"
-                  fill="var(--ink-3)"
-                >
-                  {formatDecimal(entry.start, 1)}
-                </text>
-              ) : null}
+              <text x={Math.min(width - padX, Math.max(padX, controlX))} y={padTop + 9} textAnchor="middle" fontSize="9" fill="var(--ok-text)">
+                {copy('results.chart.control_marker', { score: formatDecimal(controlScore, 1) })}
+              </text>
             </g>
-          );
-        })}
-        {controlX !== null && typeof controlScore === 'number' ? (
-          <g data-control-line="">
-            <line
-              x1={controlX}
-              y1={padTop}
-              x2={controlX}
-              y2={padTop + plotH}
-              stroke="var(--ok-text)"
-              strokeWidth="1.5"
-              strokeDasharray="3 2"
-            />
-            <text x={Math.min(width - padX, Math.max(padX, controlX))} y={padTop + 9} textAnchor="middle" fontSize="9" fill="var(--ok-text)">
-              {copy('results.chart.control_marker', { score: formatDecimal(controlScore, 1) })}
-            </text>
-          </g>
-        ) : null}
-      </svg>
+          ) : null}
+        </svg>
+        <div className="flex items-center justify-between px-1 text-xs text-ink-3">
+          <span>{direction === 'higher_better' ? `← ${copy('results.chart.axis_higher')} →` : `← ${copy('results.chart.axis_energy')} →`}</span>
+          {unit ? <span className="unit">{unit}</span> : null}
+        </div>
+      </div>
     </ChartFrame>
   );
 }

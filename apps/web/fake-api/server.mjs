@@ -373,6 +373,15 @@ async function api(req, res, url, sel) {
   }
   if (is('GET', '/api/receptors')) return send(res, 200, receptorsPage(sc));
   {
+    const m = is('GET', '/api/receptors/{id}/structure');
+    if (m) {
+      const doc = receptorDoc(sc, m.id);
+      if (!doc) return fail(res, 404, 'E_NOT_FOUND', { title: 'This target is not here.' });
+      const pdbPath = m.id === 'tgt-cofactor' ? 'ligandry/samples/cofactor_fixture.pdb' : 'ligandry/samples/tr.pdb';
+      return repoFile(res, pdbPath, 'chemical/x-pdb');
+    }
+  }
+  {
     const m = is('GET', '/api/receptors/{id}');
     if (m) {
       const doc = receptorDoc(sc, m.id);

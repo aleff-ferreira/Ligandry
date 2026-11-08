@@ -700,6 +700,10 @@ export function NewPocketPage() {
                     </span>
                   ) : null}
                 </div>
+                <div className="rounded-2 border border-line bg-surface-2 px-3.5 py-2.5 text-xs text-ink-2">
+                  <span className="font-[600] text-ink">{copy('plan.pocket.guide_title')}: </span>
+                  <span>{copy('plan.pocket.guide_body')}</span>
+                </div>
 
                 <div className="grid gap-3 sm:grid-cols-3">
                   <NumberField

@@ -1159,7 +1159,7 @@
   "ui.topbar.theme_to_light": "Switch to light theme",
   "ui.topbar.theme_to_dark": "Switch to dark theme",
   "ui.home.workflow_title": "How a screen works",
-  "ui.home.workflow_subtitle": "Every step runs locally on this computer with full chemical and engine provenance.",
+  "ui.home.workflow_subtitle": "Every step runs locally on your workstation with full chemical and engine provenance.",
   "ui.home.workflow.1.title": "Protein and pocket",
   "ui.home.workflow.1.body": "Choose a protein structure and frame the 3D binding cavity where ligands will search.",
   "ui.home.workflow.1.action": "Open Targets",
