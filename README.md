@@ -77,7 +77,7 @@ As you configure your target, binding box, library, and engines, Ligandry mainta
 </p>
 
 ### 3. 3D Target Inspection & Binding-Box Geometry
-Inspect multi-chain crystal structures (powered by Mol\*), verify chain residue counts and cofactors, reuse saved active-site pockets, or define search boxes around co-crystallized ligands, chosen catalytic residues, or reference coordinates.
+Inspect multi-chain crystal structures interactively with depth-cued Cα ribbons, heteroatom-colored poses, and live binding-box wireframes — verify chain residue counts and cofactors, reuse saved active-site pockets, or define search boxes around co-crystallized ligands, chosen catalytic residues, or reference coordinates.
 
 <p align="center">
   <img src="docs/screenshots/target-3d-pocket.png" alt="3D Protein Target Structure and Saved Binding Pocket" width="100%" />

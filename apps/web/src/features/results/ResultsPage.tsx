@@ -33,6 +33,7 @@ interface ResultCol {
   label: string;
   engine: string;
   unit?: string | null;
+  direction?: 'lower_better' | 'higher_better' | null;
   kind?: string;
   primary?: boolean;
 }
@@ -427,10 +428,21 @@ export function ResultsPage() {
           bins={histogramData.bins}
           counts={histogramData.counts}
           unit={primaryCol?.unit || 'kcal/mol'}
+          direction={primaryCol?.direction ?? (primaryCol?.kind === 'affinity' ? 'higher_better' : 'lower_better')}
+          engineTone={primaryCol?.engine === 'gn' || primaryCol?.engine === 'gnina' ? 'gn' : 'ad'}
           controlScore={controlScore}
           onApplyRange={(min, max) => setScoreRange({ min, max })}
         />
       ) : null}
+
+      <section aria-label={copy('results.guide.title')} className="rounded-2 border border-line bg-surface-1 px-4 py-3 text-xs">
+        <p className="mb-1.5 font-[600] uppercase tracking-[0.02em] text-ink-3">{copy('results.guide.title')}</p>
+        <div className="grid gap-3 text-ink-2 md:grid-cols-3">
+          <p>{copy('results.guide.energy')}</p>
+          <p>{copy('results.guide.cnn')}</p>
+          <p>{copy('results.guide.ki')}</p>
+        </div>
+      </section>
 
       {hasActiveFilter ? (
         <div className="flex flex-wrap items-center gap-2 text-xs" data-active-filter="">
@@ -478,19 +490,27 @@ export function ResultsPage() {
               <caption className="sr-only">{copy('ui.results_page.title')}</caption>
               <thead className="sticky top-0 z-10 bg-surface-1">
                 <tr className="border-b border-line-2 text-left text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">
-                  <th scope="col" className="py-2 pl-3 pr-2 text-right">{copy('results.grid.col_rank')}</th>
-                  <th scope="col" className="py-2 pr-3">{copy('ui.results_page.col.ligand')}</th>
-                  <th scope="col" className="py-2 pr-3">{copy('ui.results_page.col.flex')}</th>
-                  {columns.map((col: ResultCol) => (
-                    <th key={col.id} scope="col" className="py-2 pr-3 text-right">
-                      <span className="inline-flex items-center gap-1.5">
-                        {col.engine !== 'consensus' ? <EngineChip engine={col.engine} /> : null}
-                        <span>{col.label}</span>
-                        {col.unit ? <span className="unit">({col.unit})</span> : null}
-                      </span>
-                    </th>
-                  ))}
-                  <th scope="col" className="py-2 pr-3">{copy('ui.results_page.col.flags')}</th>
+                  <th scope="col" className="py-2.5 pl-3 pr-2 text-right align-top">{copy('results.grid.col_rank')}</th>
+                  <th scope="col" className="py-2.5 pr-3 align-top">{copy('ui.results_page.col.ligand')}</th>
+                  <th scope="col" className="py-2.5 pr-3 align-top">{copy('ui.results_page.col.flex')}</th>
+                  {columns.map((col: ResultCol) => {
+                    const colDir = col.direction ?? (col.kind === 'affinity' ? 'higher_better' : 'lower_better');
+                    return (
+                      <th key={col.id} scope="col" className="py-2.5 pr-3 text-right align-top">
+                        <div className="inline-flex flex-col items-end gap-0.5 text-right">
+                          <span className="inline-flex items-center justify-end gap-1.5">
+                            {col.engine !== 'consensus' ? <EngineChip engine={col.engine} className="shrink-0" /> : null}
+                            <span>{col.label}</span>
+                            {col.unit ? <span className="unit normal-case">({col.unit})</span> : null}
+                          </span>
+                          <span className="text-xs font-[400] normal-case tracking-normal text-ink-3">
+                            {colDir === 'higher_better' ? `↑ ${copy('results.grid.dir_higher')}` : `↓ ${copy('results.grid.dir_lower')}`}
+                          </span>
+                        </div>
+                      </th>
+                    );
+                  })}
+                  <th scope="col" className="py-2.5 pr-3 align-top">{copy('ui.results_page.col.flags')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -500,14 +520,19 @@ export function ResultsPage() {
                   </tr>
                 ) : null}
                 {renderedRows.map((row: NormalizedResultRow) => (
-                  <tr key={row.ligand} className="border-b border-line last:border-0" data-result-row={row.ligand}>
+                  <tr key={row.ligand} className="border-b border-line last:border-0 hover:bg-hover" data-result-row={row.ligand}>
                     <td className="num py-2 pl-3 pr-2 text-right text-ink-3">
                       {typeof row.rank === 'number' ? formatCount(row.rank) : null}
                     </td>
                     <th scope="row" className="py-2 pr-3 text-left font-[500]">
                       <div className="flex flex-wrap items-center gap-2">
-                        <Link to="/screens/$id/results/$ligand" params={{ id, ligand: row.ligand }} className="no-underline hover:underline">
-                          {row.ligand}
+                        <Link to="/screens/$id/results/$ligand" params={{ id, ligand: row.ligand }} className="group inline-flex items-center gap-2 no-underline hover:underline">
+                          <span>{row.ligand}</span>
+                          {row.status === 'done' ? (
+                            <span aria-hidden="true" className="rounded-1 border border-line bg-surface-2 px-1.5 py-0.5 text-xs font-[400] text-ink-3 group-hover:border-line-2 group-hover:text-ink">
+                              {copy('results.grid.open_pose')} →
+                            </span>
+                          ) : null}
                         </Link>
                         {row.control ? <Tag tone="strong">{copy('ui.results_page.control', { kind: row.control })}</Tag> : null}
                         {row.stamp === 'rigid_body' ? <RigidStamp /> : null}

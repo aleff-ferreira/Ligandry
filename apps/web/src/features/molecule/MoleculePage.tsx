@@ -62,11 +62,52 @@ function sdfFirstModelToHetatm(text: string): string {
   return out.join('\n');
 }
 
+function describeScoreColumn(colId: string, fig: FigureLike): { label: string; hint: string; engine: string | null } {
+  const key = colId.toLowerCase();
+  if (key === 'adg.dg' || key === 'autodock_dg' || key === 'autodock-gpu') {
+    return {
+      label: copy('results.molecule.score.adg_dg.label'),
+      hint: copy('results.molecule.score.adg_dg.hint'),
+      engine: 'autodock-gpu',
+    };
+  }
+  if (key === 'gn.cnnaffinity' || key === 'gnina') {
+    return {
+      label: copy('results.molecule.score.gn_cnnaffinity.label'),
+      hint: copy('results.molecule.score.gn_cnnaffinity.hint'),
+      engine: 'gnina',
+    };
+  }
+  if (key === 'gn.cnnscore') {
+    return {
+      label: copy('results.molecule.score.gn_cnnscore.label'),
+      hint: copy('results.molecule.score.gn_cnnscore.hint'),
+      engine: 'gnina',
+    };
+  }
+  if (key === 'adg.ki') {
+    return {
+      label: copy('results.molecule.score.adg_ki.label'),
+      hint: copy('results.molecule.score.adg_ki.hint'),
+      engine: 'autodock-gpu',
+    };
+  }
+  return {
+    label: colId,
+    hint:
+      fig.direction === 'higher_better'
+        ? copy('results.molecule.score.generic_higher')
+        : copy('results.molecule.score.generic_lower'),
+    engine: null,
+  };
+}
+
 export function MoleculePage() {
   const { id = 'run-finished', ligand = 'benznidazole' } = useParams({ strict: false }) as { id?: string; ligand?: string };
   const [activeTab, setActiveTab] = useState('pose');
   const [selectedPoseId, setSelectedPoseId] = useState<string | null>(null);
   const [receptorText, setReceptorText] = useState<string | null>(null);
+  const [rawPoseModel, setRawPoseModel] = useState<string | null>(null);
   const [poseText, setPoseText] = useState<string | null>(null);
   const [structureLoading, setStructureLoading] = useState(false);
 
@@ -81,7 +122,11 @@ export function MoleculePage() {
     { label: ligand },
   ]);
 
-  const rawPoses = poses.data as (typeof poses.data & { poses?: NormalizedPose[]; receptor_url?: string }) | undefined;
+  const rawPoses = poses.data as (typeof poses.data & {
+    poses?: NormalizedPose[];
+    receptor_url?: string;
+    box?: { center: [number, number, number]; size: [number, number, number] } | null;
+  }) | undefined;
   const poseList: NormalizedPose[] = useMemo(
     () =>
       rawPoses?.poses ??
@@ -116,6 +161,8 @@ export function MoleculePage() {
       .then(([rec, pose]) => {
         if (!active) return;
         setReceptorText(rec);
+        const firstModel = pose ? (pose.split('$$$$')[0] ?? pose) : null;
+        setRawPoseModel(firstModel);
         setPoseText(pose ? sdfFirstModelToHetatm(pose) : null);
       })
       .finally(() => {
@@ -175,14 +222,16 @@ export function MoleculePage() {
     data.scores ??
     Object.fromEntries(Object.entries(data.engines ?? {}).map(([engId, cell]) => [engId, cell.score]));
 
+  const overlayStructure = rawPoseModel ?? poseText;
   const poseTabContent = (
     <div className="space-y-4">
       {effectivePose || combinedPdbText ? (
         <ViewerShell
-          structureText={receptorText ?? combinedPdbText}
+          structureText={receptorText ?? rawPoseModel ?? combinedPdbText}
+          box={rawPoses?.box ?? null}
           poses={
-            receptorText && poseText && effectivePose
-              ? [{ id: effectivePose.pose_id, label: effectivePose.pose_id, structureText: poseText }]
+            receptorText && overlayStructure && effectivePose
+              ? [{ id: effectivePose.pose_id, label: effectivePose.pose_id, structureText: overlayStructure }]
               : undefined
           }
           loading={structureLoading}
@@ -370,19 +419,28 @@ export function MoleculePage() {
       <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5">
         <h2 className="text-base font-[600] text-ink">{copy('ui.molecule_page.scores')}</h2>
         <dl className="grid gap-4 sm:grid-cols-3">
-          {Object.entries(scoreMap).map(([colId, fig]) => (
-            <div key={colId} className="space-y-1 rounded-2 border border-line p-3">
-              <dt className="mono text-xs text-ink-3">{colId}</dt>
-              <dd>
-                <Figure
-                  figure={fig}
-                  basis={fig.basis ?? `score:${colId}:${data.ligand}`}
-                  provenance={data.explain?.[colId]}
-                  invalid={data.invalid ?? null}
-                />
-              </dd>
-            </div>
-          ))}
+          {Object.entries(scoreMap).map(([colId, fig]) => {
+            const meta = describeScoreColumn(colId, fig);
+            return (
+              <div key={colId} className="flex flex-col justify-between space-y-2 rounded-2 border border-line bg-surface-2 p-3.5">
+                <dt className="flex items-center gap-2 text-xs font-[600] text-ink">
+                  {meta.engine ? <EngineChip engine={meta.engine} /> : null}
+                  <span>{meta.label}</span>
+                </dt>
+                <dd className="space-y-1">
+                  <div className="text-base font-[600]">
+                    <Figure
+                      figure={fig}
+                      basis={fig.basis ?? `score:${colId}:${data.ligand}`}
+                      provenance={data.explain?.[colId]}
+                      invalid={data.invalid ?? null}
+                    />
+                  </div>
+                  <p className="text-xs text-ink-3">{meta.hint}</p>
+                </dd>
+              </div>
+            );
+          })}
         </dl>
       </section>
 
