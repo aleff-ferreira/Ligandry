@@ -201,6 +201,7 @@ class ResultsSummary(BaseModel):
     how_sure: HowSure
     counts: Dict[str, Any]
     per_engine: Dict[str, EngineSummary]
+    enrichment: Optional[Dict[str, Any]] = None
     rule: Optional[Dict[str, Any]] = None
     hits: Optional[int] = None
     hit_names: Optional[List[str]] = None

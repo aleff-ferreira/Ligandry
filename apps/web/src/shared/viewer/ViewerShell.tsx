@@ -164,8 +164,10 @@ function renderMoleculeSticks(
   width: number,
   height: number,
   secondaryPose: boolean,
+  onHover?: (info: string | null) => void,
 ) {
   const projected = nodeList.map((a) => ({
+    atom: a,
     el: a.element,
     pt: projectPoint([a.x, a.y, a.z], origin, yaw, pitch, scale, width, height),
   }));
@@ -213,6 +215,15 @@ function renderMoleculeSticks(
             fill={fillVar}
             stroke="var(--bg-inset)"
             strokeWidth={1.2}
+            onPointerEnter={
+              onHover
+                ? () =>
+                    onHover(
+                      `${item.el} (${formatDecimal(item.atom.x, 1)}, ${formatDecimal(item.atom.y, 1)}, ${formatDecimal(item.atom.z, 1)}) Å`,
+                    )
+                : undefined
+            }
+            onPointerLeave={onHover ? () => onHover(null) : undefined}
           />
         );
       })}
@@ -250,6 +261,7 @@ export function ViewerShell({
   const [zoom, setZoom] = useState(1);
   const [focusOverride, setFocusOverride] = useState<'pocket' | 'protein' | null>(null);
   const [activeHandle, setActiveHandle] = useState<BoxHandleId>('centre');
+  const [hoveredHud, setHoveredHud] = useState<string | null>(null);
   const dragRef = useRef<{ x: number; y: number; yaw: number; pitch: number } | null>(null);
 
   const hasProtein = parsed.backbone.size > 0;
@@ -589,8 +601,12 @@ export function ViewerShell({
                               cx={pt[0]}
                               cy={pt[1]}
                               r={selected ? 5.5 : 4}
-                              className={selected ? 'fill-ink stroke-canvas' : 'fill-surface-2 stroke-ink'}
+                              className={cn('cursor-pointer', selected ? 'fill-ink stroke-canvas' : 'fill-surface-2 stroke-ink')}
                               strokeWidth={1.5}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setActiveHandle(h.id);
+                              }}
                             />
                           );
                         })
@@ -611,6 +627,8 @@ export function ViewerShell({
                       strokeWidth={1.25}
                       strokeDasharray="2.5 2.5"
                       opacity={0.72}
+                      onPointerEnter={() => setHoveredHud(`${formatDecimal(Math.sqrt(pair.d2), 2)} Å`)}
+                      onPointerLeave={() => setHoveredHud(null)}
                     />
                   );
                 })}
@@ -626,17 +644,35 @@ export function ViewerShell({
                       width,
                       height,
                       false,
+                      setHoveredHud,
                     )
                   : null}
                 {parsedPoses.map((pose, idx) => {
                   const poseNodes = pose.parsed.ligandAtoms.length > 0 ? pose.parsed.ligandAtoms : pose.parsed.hetero;
                   const poseLinks = pose.parsed.ligandAtoms.length > 0 ? pose.parsed.ligandBonds : pose.parsed.heteroBonds;
-                  return renderMoleculeSticks(pose.id, poseNodes, poseLinks, origin, yaw, pitch, scale, width, height, idx > 0);
+                  return renderMoleculeSticks(
+                    pose.id,
+                    poseNodes,
+                    poseLinks,
+                    origin,
+                    yaw,
+                    pitch,
+                    scale,
+                    width,
+                    height,
+                    idx > 0,
+                    setHoveredHud,
+                  );
                 })}
               </svg>
               {box ? (
                 <div className="num pointer-events-none absolute left-2.5 top-2.5 rounded-1 border border-line bg-surface-1 px-2 py-0.5 text-xs text-ink-2 opacity-90">
                   {formatDecimal(box.size[0], 1)} × {formatDecimal(box.size[1], 1)} × {formatDecimal(box.size[2], 1)} Å
+                </div>
+              ) : null}
+              {hoveredHud ? (
+                <div className="num pointer-events-none absolute bottom-2.5 left-2.5 rounded-1 border border-line-2 bg-surface-1 px-2 py-0.5 text-xs text-ink opacity-95">
+                  {hoveredHud}
                 </div>
               ) : null}
               {parsedPoses.length > 0 ? (

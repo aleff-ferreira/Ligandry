@@ -38,6 +38,7 @@ export function ScoreHistogram({
   const usePatterns = useUiStore((s) => s.appearance.patterns);
   const [minText, setMinText] = useState('');
   const [maxText, setMaxText] = useState('');
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
   const barCount = Math.min(bins.length, counts.length);
   const entries = Array.from({ length: barCount }, (_, idx) => ({
@@ -142,6 +143,8 @@ export function ScoreHistogram({
     </form>
   ) : undefined;
 
+  const hoveredEntry = hoveredIdx !== null ? entries[hoveredIdx] : undefined;
+
   return (
     <ChartFrame title={copy('results.chart.histogram_title')} summary={summary} table={table} controls={controls}>
       <div className="space-y-1">
@@ -174,6 +177,18 @@ export function ScoreHistogram({
                   height={h}
                   rx="2"
                   fill={usePatterns ? `url(#${patternId})` : fill}
+                  opacity={hoveredIdx === null || hoveredIdx === idx ? 1 : 0.65}
+                  className={onApplyRange ? 'cursor-pointer' : undefined}
+                  onMouseEnter={() => setHoveredIdx(idx)}
+                  onMouseLeave={() => setHoveredIdx(null)}
+                  onClick={() => {
+                    if (!onApplyRange) return;
+                    const loStr = formatDecimal(entry.start, 1).replace(/−/g, '-');
+                    const hiStr = formatDecimal(entry.start + step, 1).replace(/−/g, '-');
+                    setMinText(loStr);
+                    setMaxText(hiStr);
+                    onApplyRange(Number(loStr), Number(hiStr));
+                  }}
                 />
                 {idx === 0 || idx === barCount - 1 || idx === Math.floor(barCount / 2) ? (
                   <text
@@ -208,7 +223,13 @@ export function ScoreHistogram({
         </svg>
         <div className="flex items-center justify-between px-1 text-xs text-ink-3">
           <span>{direction === 'higher_better' ? `← ${copy('results.chart.axis_higher')} →` : `← ${copy('results.chart.axis_energy')} →`}</span>
-          {unit ? <span className="unit">{unit}</span> : null}
+          {hoveredEntry ? (
+            <span className="num font-[500] text-ink">
+              {formatDecimal(hoveredEntry.start, 1)}..{formatDecimal(hoveredEntry.start + step, 1)} {unit} · {formatCount(hoveredEntry.count)}
+            </span>
+          ) : unit ? (
+            <span className="unit">{unit}</span>
+          ) : null}
         </div>
       </div>
     </ChartFrame>
