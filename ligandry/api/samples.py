@@ -63,7 +63,7 @@ CATALOGUE: Dict[str, Dict[str, Any]] = {
         # open with a Decision card the Example promises not to raise (`triggers: []`). The rehearsal set keeps the default on purpose:
         # muscone is there to raise that card.
         "flexibility": {"macrocycles": "rigid"},
-        "provenance": "tr.pdb and the thesis box come from the owner's thesis workstation (VS_UI sample data). The drug SMILES were "
+        "provenance": "tr.pdb and the thesis box come from the Trypanosoma cruzi trypanothione reductase benchmark set. The drug SMILES were "
                       "rewritten and checked with RDKit 2026.09.1 (the previous set was mislabelled); ts2 is trypanothione disulfide, "
                       "the enzyme's substrate, written from its structure. Large rings are kept as drawn, as in the thesis (ts2 has "
                       "14 free bonds, not the 33 of an opened ring), so both engines move every molecule alike.",
