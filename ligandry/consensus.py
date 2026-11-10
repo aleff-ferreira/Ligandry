@@ -11,6 +11,7 @@ module keeps the arithmetic and a fallback table so ranking works without it.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Sequence
 
@@ -83,8 +84,14 @@ def describe_presets() -> List[Dict[str, object]]:
     return out
 
 
+def _finite(val: Optional[float]) -> bool:
+    return val is not None and isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
+
+
 def minmax(values: Sequence[float], higher_better: bool) -> List[float]:
     """Scale to [0, 1] where 1 is best. Constant input maps to 0.5 to avoid bias."""
+    if not values:
+        return []
     lo, hi = min(values), max(values)
     if hi == lo:
         return [0.5] * len(values)
@@ -93,14 +100,24 @@ def minmax(values: Sequence[float], higher_better: bool) -> List[float]:
 
 
 def rank_normalize(values: Sequence[float], higher_better: bool) -> List[float]:
-    """Rank-based alternative that is robust to outliers (1 = best, 0 = worst)."""
+    """Rank-based alternative that is robust to outliers (1 = best, 0 = worst), with midranks for ties."""
     n = len(values)
+    if n == 0:
+        return []
     if n == 1:
         return [0.5]
     order = sorted(range(n), key=lambda i: values[i], reverse=higher_better)
     out = [0.0] * n
-    for rank, i in enumerate(order):
-        out[i] = 1.0 - rank / (n - 1)
+    i = 0
+    while i < n:
+        j = i
+        while j + 1 < n and values[order[j + 1]] == values[order[i]]:
+            j += 1
+        avg_rank = (i + j) / 2.0
+        score = 1.0 - avg_rank / (n - 1)
+        for k in range(i, j + 1):
+            out[order[k]] = score
+        i = j + 1
     return out
 
 
@@ -112,10 +129,10 @@ def normalised_columns(table: Dict[str, Dict[str, Optional[float]]], terms: Iter
     """
     terms = list(terms)
     norm = minmax if method == "minmax" else rank_normalize
-    complete = [lig for lig, row in table.items() if all(row.get(t.source) is not None for t in terms)]
-    incomplete = [{"ligand": lig, "missing": [t.source for t in terms if row.get(t.source) is None]}
+    complete = [lig for lig, row in table.items() if all(_finite(row.get(t.source)) for t in terms)]
+    incomplete = [{"ligand": lig, "missing": [t.source for t in terms if not _finite(row.get(t.source))]}
                   for lig, row in table.items() if lig not in complete]
-    columns = {t.source: (norm([table[l][t.source] for l in complete], t.higher_better) if complete else []) for t in terms}
+    columns = {t.source: (norm([float(table[l][t.source]) for l in complete], t.higher_better) if complete else []) for t in terms}  # type: ignore[arg-type]
     return {"ligands": complete, "columns": columns, "incomplete": incomplete, "method": method}
 
 
@@ -128,19 +145,19 @@ def combine(table: Dict[str, Dict[str, Optional[float]]], terms: Iterable[Term],
     """
     terms = list(terms)
     norm = minmax if method == "minmax" else rank_normalize
-    complete = [lig for lig, row in table.items() if all(row.get(t.source) is not None for t in terms)]
+    complete = [lig for lig, row in table.items() if all(_finite(row.get(t.source)) for t in terms)]
     incomplete = [lig for lig in table if lig not in complete]
     total_w = sum(t.weight for t in terms) or 1.0
     scores = {lig: 0.0 for lig in complete}
     for t in terms:
         if not complete:
             break
-        normed = norm([table[l][t.source] for l in complete], t.higher_better)
+        normed = norm([float(table[l][t.source]) for l in complete], t.higher_better)  # type: ignore[arg-type]
         for lig, n in zip(complete, normed):
             scores[lig] += t.weight / total_w * n
     ranked = [{"ligand": l, "combined_score": scores[l], "complete": True,
                **{t.source: table[l][t.source] for t in terms}}
               for l in sorted(complete, key=lambda l: (-scores[l], l))]
     ranked += [{"ligand": l, "combined_score": None, "complete": False,
-                "missing": [t.source for t in terms if table[l].get(t.source) is None]} for l in incomplete]
+                "missing": [t.source for t in terms if not _finite(table[l].get(t.source))]} for l in incomplete]
     return ranked

@@ -295,3 +295,32 @@ def test_results_rows_carry_pose_urls_and_the_export_zip_has_poses_and_complexes
         assert adg_pose.endswith(".sdf") and "plan_hash" in z.read(adg_pose).decode()
     else:
         assert adg_pose.endswith(".pdbqt") and "SDF not available" in z.read(adg_pose).decode()
+
+
+def test_sdf_to_pdb_unique_atom_names_and_vina_poses_rmsd(tmp_path):
+    from ligandry.poses import contacts_doc, sdf_to_pdb, vina_poses
+    sdf = (
+        "mol\n  Ligandry\n\n  2  1  0  0  0  0  0  0  0  0999 V2000\n"
+        "    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n"
+        "    1.5000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n"
+        "  1  2  1  0\nM  END\n> <minimizedAffinity>\n-7.2\n\n$$$$\n"
+    )
+    pdb = sdf_to_pdb(sdf, "mol")
+    assert "C1  " in pdb and "C2  " in pdb
+    sdf_file = tmp_path / "gnina.sdf"
+    sdf_file.write_text(sdf)
+    receptor = "ATOM      1  CA  ALA A   1       0.500   0.000   0.000  1.00  0.00           C\n"
+    doc = contacts_doc({"ligand": "mol", "engine": "gnina", "status": "done", "pose_path": str(sdf_file), "key": "a" * 16},
+                       1, receptor, 4.5, None)
+    assert doc["residues"][0]["ligand_atoms"] == [0, 1]
+    vina_file = tmp_path / "vina.pdbqt"
+    vina_file.write_text(
+        "MODEL 1\nREMARK VINA RESULT:   -8.100      0.000      0.000\n"
+        "HETATM    1  C1  LIG L   1       0.000   0.000   0.000  1.00  0.00     0.000 C\nENDMDL\n"
+        "MODEL 2\nREMARK VINA RESULT:   +1.200      2.000      2.000\n"
+        "HETATM    1  C1  LIG L   1       2.000   0.000   0.000  1.00  0.00     0.000 C\nENDMDL\n"
+    )
+    vp = vina_poses({"engine": "vina-gpu", "status": "done", "pose_path": str(vina_file)})
+    assert vp["poses"][0]["rmsd_to_best_angstrom"] == 0.0 and vp["poses"][1]["rmsd_to_best_angstrom"] == 2.0
+    assert vp["poses"][1]["vina_kcal_mol"] == 1.2
+

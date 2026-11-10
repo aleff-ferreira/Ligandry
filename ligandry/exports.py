@@ -280,8 +280,13 @@ def build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path,
                     try:
                         text, _ = pose_layer.pose_file(row, int(p["n"]), "sdf", prefix_dir(), properties={**props, "pose_index": p["n"]})
                         add_text(zf, f"poses_all/{stem}_pose{int(p['n']):03d}.sdf", text, count=1)
-                    except PoseError:
-                        break
+                    except PoseError as exc:
+                        try:
+                            text, _ = pose_layer.pose_file(row, int(p["n"]), "pdbqt", prefix_dir())
+                            add_text(zf, f"poses_all/{stem}_pose{int(p['n']):03d}.pdbqt",
+                                     f"REMARK  plan_hash {plan_hash}\nREMARK  SDF not available: {exc.cause or exc.title}\n" + text, count=1)
+                        except PoseError:
+                            break
             if want_pdbqt:
                 try:
                     text, _ = pose_layer.pose_file(row, best, "pdbqt", prefix_dir())

@@ -164,9 +164,10 @@ echo "  prepared $PREPARED ligand(s), $FAILED failed (see prep/ligand_results.js
 echo "[3/5] AutoGrid4 maps" | tee -a summary.txt
 cp receptor/receptor.pdbqt grid/receptor.pdbqt
 "$PYTHON" - "$GRID_CENTER" "$GRID_NPTS" "$SPACING" > grid/receptor.gpf <<'PY'
-import glob, sys
+import glob, re, sys
 center, npts, spacing = sys.argv[1], sys.argv[2], sys.argv[3]
-types = lambda paths: sorted({l[77:].strip() for p in paths for l in open(p) if l.startswith(("ATOM", "HETATM")) and len(l) > 77} - {""})
+glue = re.compile(r"^(CG|G)\d+$")
+types = lambda paths: sorted({t for p in paths for l in open(p) if l.startswith(("ATOM", "HETATM")) and len(l) > 77 for t in [l[77:].strip()] if t and not glue.match(t)})
 receptor_types = types(["grid/receptor.pdbqt"])
 ligand_types = sorted(set(types(glob.glob("ligands/*.pdbqt"))) | {"A", "C", "HD", "N", "NA", "OA", "SA", "S"})
 if {"B", "Si"} & set(ligand_types):
@@ -183,6 +184,7 @@ for t in ligand_types:
 print("elecmap receptor.e.map\ndsolvmap receptor.d.map\ndielectric -0.1465")
 PY
 (cd grid && "$AUTOGRID4" -p receptor.gpf -l receptor.glg)
+grep -q "Successful Completion" grid/receptor.glg || { echo "AutoGrid4 did not complete cleanly (see grid/receptor.glg)" >&2; exit 1; }
 
 # ---- 4. AutoDock-GPU in batch mode (the maps are loaded once; one DLG per ligand) -------------------------
 echo "[4/5] AutoDock-GPU" | tee -a summary.txt
@@ -210,7 +212,7 @@ rows = []
 for path in sorted(Path("docking").glob("*.dlg")):
     r = parse_dlg(path)
     if r:
-        rows.append([r.name, r.best_energy, format_ki(r.ki_molar), r.rotatable_bonds, r.top_cluster_size, r.n_runs])
+        rows.append([r.name, r.best_energy, format_ki(r.ki_molar), r.ligand_torsions, r.top_cluster_size, r.n_runs])
 rows.sort(key=lambda row: row[1])
 with open("results.csv", "w", newline="") as fh:
     w = csv.writer(fh)
