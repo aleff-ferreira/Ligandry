@@ -76,3 +76,11 @@ def test_slurm_header_and_unsafe_values():
     assert "#SBATCH --time=02:30:00" in s and "#SBATCH --mem=128G" in s and s.count("#!") == 1
     with pytest.raises(ValueError, match="unsafe"):
         generate_slurm_script({**CONFIG, "partition": "gpu; scancel -u me"})
+
+
+def test_ligandry_script_filters_macrocycle_glue_atoms_and_verifies_autogrid():
+    s = generate_bash_script(CONFIG)
+    assert 're.compile(r"^(CG|G)\\d+$")' in s
+    assert 'grep -q "Successful Completion" grid/receptor.glg' in s
+    assert "r.ligand_torsions" in s
+

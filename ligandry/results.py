@@ -506,9 +506,10 @@ def histogram2d(points: Sequence[Tuple[float, float]], bins: int = 40) -> Dict[s
             "counts": counts, "n": len(pts)}
 
 
-def ranks(values: Sequence[float]) -> List[float]:
-    """Average ranks (1-based) with ties sharing the mean rank."""
-    order = sorted(range(len(values)), key=lambda i: values[i])
+def ranks(values: Sequence[float], direction: str = "lower_better") -> List[float]:
+    """Average ranks (1-based, 1 = best) with ties sharing the mean rank."""
+    reverse = direction == "higher_better"
+    order = sorted(range(len(values)), key=lambda i: values[i], reverse=reverse)
     out = [0.0] * len(values)
     i = 0
     while i < len(order):
@@ -522,10 +523,11 @@ def ranks(values: Sequence[float]) -> List[float]:
     return out
 
 
-def spearman(xs: Sequence[float], ys: Sequence[float]) -> Optional[float]:
+def spearman(xs: Sequence[float], ys: Sequence[float],
+             dir_x: str = "lower_better", dir_y: str = "lower_better") -> Optional[float]:
     if len(xs) < 3 or len(xs) != len(ys):
         return None
-    rx, ry = ranks(xs), ranks(ys)
+    rx, ry = ranks(xs, dir_x), ranks(ys, dir_y)
     mx, my = sum(rx) / len(rx), sum(ry) / len(ry)
     cov = sum((a - mx) * (b - my) for a, b in zip(rx, ry))
     vx, vy = sum((a - mx) ** 2 for a in rx), sum((b - my) ** 2 for b in ry)
@@ -541,7 +543,7 @@ def aggregates(table: ResultsTable, top_n: int = 20, point_limit: int = 20000) -
     for row in table.rows:
         for e in engines:
             cell = row["engines"].get(e)
-            if cell and cell["score_value"] is not None and (cell.get("flex") or {}).get("valid", True):
+            if cell and cell["score_value"] is not None and math.isfinite(cell["score_value"]) and (cell.get("flex") or {}).get("valid", True):
                 scores[e][row["ligand"]] = cell["score_value"]
     control = next((r for r in table.rows if r["control"]), None)
     out: Dict[str, Any] = {"engines": engines, "n": len(table.rows), "top_n": top_n, "histograms": {}, "free_bonds": {},
@@ -557,13 +559,15 @@ def aggregates(table: ResultsTable, top_n: int = 20, point_limit: int = 20000) -
     for i, a in enumerate(engines):
         for b in engines[i + 1:]:
             common = sorted(set(scores[a]) & set(scores[b]))
+            dir_a = SCORE_META.get(a, {}).get("direction", "lower_better")
+            dir_b = SCORE_META.get(b, {}).get("direction", "lower_better")
             xa, xb = [scores[a][l] for l in common], [scores[b][l] for l in common]
-            ra, rb = ranks(xa) if common else [], ranks(xb) if common else []
+            ra, rb = ranks(xa, dir_a) if common else [], ranks(xb, dir_b) if common else []
             pair = f"{a}|{b}"
             pts = list(zip(ra, rb))
             out["agreement"][pair] = ({"points": [{"ligand": l, "x": x, "y": y} for l, x, y in zip(common, ra, rb)], "n": len(common)}
                                       if len(common) <= point_limit else histogram2d(pts))
-            out["spearman"][pair] = spearman(xa, xb)
+            out["spearman"][pair] = spearman(xa, xb, dir_a, dir_b)
     tops: Dict[str, set] = {}
     for e in engines:
         direction = SCORE_META.get(e, {}).get("direction", "lower_better")

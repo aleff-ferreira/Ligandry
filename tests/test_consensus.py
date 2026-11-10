@@ -61,3 +61,49 @@ def test_normalised_columns_feed_the_browser_preview():
     ranked = combine(table, [Term("e.score", 0.5), Term("f.cnn", 0.5, higher_better=True)])
     preview = {l: 0.5 * cols["columns"]["e.score"][i] + 0.5 * cols["columns"]["f.cnn"][i] for i, l in enumerate(cols["ligands"])}
     assert {r["ligand"]: r["combined_score"] for r in ranked if r["complete"]} == preview
+
+
+def test_rank_normalize_ties_are_permutation_invariant_and_constant_is_neutral():
+    assert rank_normalize([5.0, 5.0, 5.0], higher_better=True) == [0.5, 0.5, 0.5]
+    assert rank_normalize([5.0, 5.0, 5.0], higher_better=False) == [0.5, 0.5, 0.5]
+    # Two tied top scores share the midrank of positions 0 and 1 (0.5 -> 1 - 0.5/3 = 5/6)
+    normed = rank_normalize([10.0, 30.0, 30.0, 20.0], higher_better=True)
+    assert normed[1] == normed[2] == 1.0 - 0.5 / 3
+    assert normed[3] == 1.0 - 2.0 / 3 and normed[0] == 0.0
+    # Reordering input dictionary keys does not alter rank-normalized consensus scores for tied ligands
+    t1 = {"A": {"e.score": -8.4}, "B": {"e.score": -8.4}, "C": {"e.score": -6.0}}
+    t2 = {"B": {"e.score": -8.4}, "A": {"e.score": -8.4}, "C": {"e.score": -6.0}}
+    r1 = {r["ligand"]: r["combined_score"] for r in combine(t1, [Term("e.score", 1.0)], method="rank")}
+    r2 = {r["ligand"]: r["combined_score"] for r in combine(t2, [Term("e.score", 1.0)], method="rank")}
+    assert r1 == r2 and r1["A"] == r1["B"]
+
+
+def test_nonfinite_scores_are_quarantined_as_incomplete_not_propagated():
+    table = {"A": {"e.score": -9.0}, "B": {"e.score": -5.0}, "C": {"e.score": float("nan")}, "D": {"e.score": float("inf")}}
+    ranked = combine(table, [Term("e.score", 1.0)])
+    assert [r["ligand"] for r in ranked if r["complete"]] == ["A", "B"]
+    assert ranked[0]["combined_score"] == 1.0 and ranked[1]["combined_score"] == 0.0
+    assert [r["ligand"] for r in ranked if not r["complete"]] == ["C", "D"]
+
+
+def test_cross_direction_spearman_and_ranks_preserve_sign():
+    from ligandry.results import ResultsTable, aggregates, ranks, spearman
+    # AutoDock-GPU (lower_better: -10, -8, -6) vs DynamicBind (higher_better: 9, 7, 5) agree 100% on ligand order
+    adg = [-10.0, -8.0, -6.0]
+    db = [9.0, 7.0, 5.0]
+    assert ranks(adg, "lower_better") == [1.0, 2.0, 3.0]
+    assert ranks(db, "higher_better") == [1.0, 2.0, 3.0]
+    assert spearman(adg, db, "lower_better", "higher_better") == 1.0
+    run = {"id": "r1", "status": "done", "config": {"engines": ["autodock-gpu", "dynamicbind"]}}
+    rows = [
+        {"ligand": "L1", "engine": "autodock-gpu", "status": "done", "score": -10.0},
+        {"ligand": "L2", "engine": "autodock-gpu", "status": "done", "score": -8.0},
+        {"ligand": "L3", "engine": "autodock-gpu", "status": "done", "score": -6.0},
+        {"ligand": "L1", "engine": "dynamicbind", "status": "done", "score": 9.0},
+        {"ligand": "L2", "engine": "dynamicbind", "status": "done", "score": 7.0},
+        {"ligand": "L3", "engine": "dynamicbind", "status": "done", "score": 5.0},
+    ]
+    agg = aggregates(ResultsTable(run, rows))
+    assert agg["spearman"]["autodock-gpu|dynamicbind"] == 1.0
+    assert agg["agreement"]["autodock-gpu|dynamicbind"]["points"][0] == {"ligand": "L1", "x": 1.0, "y": 1.0}
+

@@ -127,6 +127,15 @@ const BOX_SEGMENTS: [number, number][] = [
   [0, 4], [1, 5], [2, 6], [3, 7],
 ];
 
+const BOX_FACES: Record<Exclude<BoxHandleId, 'centre'>, [number, number, number, number]> = {
+  nx: [0, 2, 6, 4],
+  px: [1, 3, 7, 5],
+  ny: [0, 1, 5, 4],
+  py: [2, 3, 7, 6],
+  nz: [0, 1, 3, 2],
+  pz: [4, 5, 7, 6],
+};
+
 const HANDLES: { id: BoxHandleId; label: () => string }[] = [
   { id: 'centre', label: () => copy('ui.viewer.handle_centre') },
   { id: 'px', label: () => copy('ui.viewer.handle_px') },
@@ -420,6 +429,38 @@ export function ViewerShell({
     stepZoom(e.deltaY < 0 ? 1.12 : 0.89);
   };
 
+  const contactPairs = useMemo(() => {
+    const primaryPose = parsedPoses[0]?.parsed;
+    const ligAtoms = primaryPose
+      ? primaryPose.ligandAtoms.length > 0
+        ? primaryPose.ligandAtoms
+        : primaryPose.hetero
+      : parsed.ligandAtoms;
+    if (ligAtoms.length === 0) return [];
+    const targetAtoms: Atom3D[] = [...parsed.hetero];
+    for (const trace of parsed.backbone.values()) {
+      for (const a of trace) targetAtoms.push(a);
+    }
+    if (targetAtoms.length === 0) return [];
+    const found: { a: [number, number, number]; b: [number, number, number]; d2: number }[] = [];
+    const maxD2 = 4.8 * 4.8;
+    for (const la of ligAtoms) {
+      if (la.element === 'H') continue;
+      for (const ta of targetAtoms) {
+        if (ta.element === 'H') continue;
+        const dx = la.x - ta.x;
+        const dy = la.y - ta.y;
+        const dz = la.z - ta.z;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > 0.25 && d2 <= maxD2) {
+          found.push({ a: [la.x, la.y, la.z], b: [ta.x, ta.y, ta.z], d2 });
+        }
+      }
+    }
+    found.sort((x, y) => x.d2 - y.d2);
+    return found.slice(0, 8);
+  }, [parsed.backbone, parsed.hetero, parsed.ligandAtoms, parsedPoses]);
+
   const hasLigand = parsed.ligandAtoms.length > 0 || parsedPoses.some((p) => p.parsed.ligandAtoms.length > 0 || p.parsed.hetero.length > 0);
   const hasCofactor = parsed.hetero.length > 0;
   const minZ = ribbonChunks[0]?.avgZ ?? -20;
@@ -490,6 +531,18 @@ export function ViewerShell({
                 })}
                 {boxGeometry ? (
                   <g data-viewer-box="">
+                    {onBoxChange && activeHandle !== 'centre' ? (
+                      <polygon
+                        points={BOX_FACES[activeHandle]
+                          .map((idx) => {
+                            const pt = boxGeometry.corners2D[idx]!;
+                            return `${formatDecimal(pt[0], 1)},${formatDecimal(pt[1], 1)}`;
+                          })
+                          .join(' ')}
+                        fill="var(--div-neg)"
+                        fillOpacity={0.14}
+                      />
+                    ) : null}
                     {BOX_SEGMENTS.map(([a, b], i) => {
                       const p1 = boxGeometry.corners2D[a]!;
                       const p2 = boxGeometry.corners2D[b]!;
@@ -544,6 +597,23 @@ export function ViewerShell({
                       : null}
                   </g>
                 ) : null}
+                {contactPairs.map((pair, idx) => {
+                  const [x1, y1] = projectPoint(pair.a, origin, yaw, pitch, scale, width, height);
+                  const [x2, y2] = projectPoint(pair.b, origin, yaw, pitch, scale, width, height);
+                  return (
+                    <line
+                      key={`contact-${idx}`}
+                      x1={x1}
+                      y1={y1}
+                      x2={x2}
+                      y2={y2}
+                      stroke="var(--warn)"
+                      strokeWidth={1.25}
+                      strokeDasharray="2.5 2.5"
+                      opacity={0.72}
+                    />
+                  );
+                })}
                 {parsed.ligandAtoms.length > 0
                   ? renderMoleculeSticks(
                       'inline-lig',
@@ -567,6 +637,22 @@ export function ViewerShell({
               {box ? (
                 <div className="num pointer-events-none absolute left-2.5 top-2.5 rounded-1 border border-line bg-surface-1 px-2 py-0.5 text-xs text-ink-2 opacity-90">
                   {formatDecimal(box.size[0], 1)} × {formatDecimal(box.size[1], 1)} × {formatDecimal(box.size[2], 1)} Å
+                </div>
+              ) : null}
+              {parsedPoses.length > 0 ? (
+                <div className="pointer-events-none absolute right-2.5 top-2.5 flex flex-wrap gap-1.5">
+                  {parsedPoses.map((p, idx) => (
+                    <span
+                      key={p.id}
+                      className="inline-flex items-center gap-1.5 rounded-1 border border-line bg-surface-1 px-2 py-0.5 text-xs text-ink-2 opacity-90"
+                    >
+                      <span
+                        className={cn('inline-block h-2 w-2 rounded-pill', idx === 0 ? 'bg-ok' : 'bg-[var(--seq-2)]')}
+                        aria-hidden="true"
+                      />
+                      {p.label}
+                    </span>
+                  ))}
                 </div>
               ) : null}
             </div>

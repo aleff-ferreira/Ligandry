@@ -1801,7 +1801,9 @@ def compare(a: str = Query(..., description="run id"), b: str = Query(..., descr
     offset = jobs_api.decode_cursor(cursor, view)
     page = rows[offset: offset + limit]
     common = [n for n in names if sa.get(n, {}).get("value") is not None and sb.get(n, {}).get("value") is not None]
-    rho = results_api.shaped.spearman([sa[n]["value"] for n in common], [sb[n]["value"] for n in common]) if len(common) >= 3 else None
+    dir_x = results_api.shaped.SCORE_META.get(engine_x or "", {}).get("direction", "lower_better")
+    dir_y = results_api.shaped.SCORE_META.get(engine_y or "", {}).get("direction", "lower_better")
+    rho = results_api.shaped.spearman([sa[n]["value"] for n in common], [sb[n]["value"] for n in common], dir_x, dir_y) if len(common) >= 3 else None
     top_a = {n for n, s in sa.items() if s["rank"] is not None and s["rank"] <= 20}
     top_b = {n for n, s in sb.items() if s["rank"] is not None and s["rank"] <= 20}
     control = None

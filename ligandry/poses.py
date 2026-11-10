@@ -205,11 +205,15 @@ def vina_poses(result: Dict[str, Any]) -> Dict[str, Any]:
     if path is None or not path.is_file():
         return {"available": False, "reason": "the output file is not on disk any more", "poses": []}
     blocks = pdbqt_models(path.read_text(errors="ignore"))
+    best_atoms = parse_atoms(blocks[0]) if blocks else []
     poses = []
     for i, block in enumerate(blocks, 1):
-        m = re.search(r"REMARK VINA RESULT:\s+(-?\d+\.\d+)", block)
-        poses.append({"n": i, "vina_kcal_mol": float(m.group(1)) if m else None, "is_best": i == 1})
-    return {"available": True, "engine": result["engine"], "n_poses": len(poses), "best": 1, "poses": poses}
+        m = re.search(r"REMARK VINA RESULT:\s+([+-]?\d+\.\d+)", block)
+        atoms = parse_atoms(block)
+        poses.append({"n": i, "vina_kcal_mol": float(m.group(1)) if m else None, "is_best": i == 1,
+                      "rmsd_to_best_angstrom": heavy_rmsd(atoms, best_atoms) if i != 1 else 0.0})
+    return {"available": True, "engine": result["engine"], "n_poses": len(poses), "best": 1, "poses": poses,
+            "rmsd_note": "RMSD to the best pose: heavy atoms in file order, no symmetry correction"}
 
 
 # ---- generic -------------------------------------------------------------------------------------
@@ -339,7 +343,8 @@ def sdf_to_pdb(sdf: str, name: str = "LIG") -> str:
     atoms = _sdf_atoms(sdf)
     out = [f"COMPND    {name}"]
     for i, a in enumerate(atoms, 1):
-        out.append(f"HETATM{i:5d} {a['element']:<4} LIG L   1    {a['x']:8.3f}{a['y']:8.3f}{a['z']:8.3f}  1.00  0.00          {a['element']:>2}")
+        aname = f"{a['element']}{i}"[:4]
+        out.append(f"HETATM{i:5d} {aname:<4} LIG L   1    {a['x']:8.3f}{a['y']:8.3f}{a['z']:8.3f}  1.00  0.00          {a['element']:>2}")
     out.append("END")
     return "\n".join(out) + "\n"
 
