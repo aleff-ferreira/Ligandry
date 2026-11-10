@@ -293,9 +293,13 @@ export function MoleculePage() {
     </div>
   );
 
+  const energyMaxAbs = Math.max(
+    1,
+    ...(data.energy_terms ?? []).map((item) => (typeof item.value.value === 'number' && Number.isFinite(item.value.value) ? Math.abs(item.value.value) : 0)),
+  );
   const energyTabContent =
     data.energy_terms && data.energy_terms.length > 0 ? (
-      <section className="rounded-3 border border-line-2 bg-surface-1 p-5">
+      <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5">
         <table className="w-full border-collapse text-sm">
           <thead>
             <tr className="border-b border-line-2 text-left text-xs uppercase tracking-[0.02em] text-ink-3">
@@ -304,14 +308,30 @@ export function MoleculePage() {
             </tr>
           </thead>
           <tbody>
-            {data.energy_terms.map((item) => (
-              <tr key={item.term} className="border-b border-line last:border-0">
-                <th scope="row" className="py-2 pr-3 text-left font-[500] text-ink">{item.term}</th>
-                <td className="py-2 text-right">
-                  <Figure figure={item.value} basis={item.value.basis ?? `energy:${item.term}`} kind="energy" />
-                </td>
-              </tr>
-            ))}
+            {data.energy_terms.map((item) => {
+              const rawVal = typeof item.value.value === 'number' && Number.isFinite(item.value.value) ? item.value.value : null;
+              const pct = rawVal !== null ? Math.min(100, Math.round((Math.abs(rawVal) / energyMaxAbs) * 100)) : 0;
+              return (
+                <tr key={item.term} className="border-b border-line last:border-0">
+                  <th scope="row" className="py-2 pr-3 text-left font-[500] text-ink">
+                    <div className="space-y-1">
+                      <div>{item.term}</div>
+                      {rawVal !== null && pct > 0 ? (
+                        <div className="h-1.5 w-36 overflow-hidden rounded-pill bg-inset" aria-hidden="true">
+                          <div
+                            className={rawVal <= 0 ? 'h-full rounded-pill bg-ok' : 'h-full rounded-pill bg-warn'}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      ) : null}
+                    </div>
+                  </th>
+                  <td className="py-2 text-right align-top">
+                    <Figure figure={item.value} basis={item.value.basis ?? `energy:${item.term}`} kind="energy" />
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </section>

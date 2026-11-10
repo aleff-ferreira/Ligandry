@@ -10,6 +10,7 @@ environment once per molecule and caches the file next to the engine output.
 from __future__ import annotations
 
 import gzip
+import itertools
 import json
 import math
 import re
@@ -58,6 +59,136 @@ def heavy_rmsd(a: Sequence[Dict[str, Any]], b: Sequence[Dict[str, Any]]) -> Opti
                                for p, q in zip(ha, hb)) / len(ha)), 3)
 
 
+_LONG_BOND_ELEMENTS = {"S", "P", "Cl", "Br", "I", "Si", "Se"}
+
+
+def _dist_sq(p: Dict[str, Any], q: Dict[str, Any]) -> float:
+    return (p["x"] - q["x"]) ** 2 + (p["y"] - q["y"]) ** 2 + (p["z"] - q["z"]) ** 2
+
+
+def _build_heavy_graph(atoms: Sequence[Dict[str, Any]]) -> Tuple[List[int], Dict[int, List[int]], Dict[int, Dict[str, List[int]]], Dict[int, Any]]:
+    """Decompose heavy atoms into core vertices, core adjacency, leaf groups per core vertex, and 3-round WL colors."""
+    m = len(atoms)
+    adj: List[List[int]] = [[] for _ in range(m)]
+    for i in range(m):
+        ei = atoms[i]["element"]
+        for j in range(i + 1, m):
+            cutoff = 2.25 if (ei in _LONG_BOND_ELEMENTS or atoms[j]["element"] in _LONG_BOND_ELEMENTS) else 1.95
+            d2 = _dist_sq(atoms[i], atoms[j])
+            if 0.16 <= d2 <= cutoff * cutoff:
+                adj[i].append(j)
+                adj[j].append(i)
+    is_leaf = [len(adj[i]) == 1 and len(adj[adj[i][0]]) > 1 for i in range(m)]
+    core = [i for i in range(m) if not is_leaf[i]]
+    core_adj = {u: [v for v in adj[u] if not is_leaf[v]] for u in core}
+    leaves: Dict[int, Dict[str, List[int]]] = {u: {} for u in core}
+    for i in range(m):
+        if is_leaf[i]:
+            parent = adj[i][0]
+            leaves[parent].setdefault(atoms[i]["element"], []).append(i)
+    color: Dict[int, Any] = {
+        u: (atoms[u]["element"], len(core_adj[u]), tuple(sorted((el, len(ix)) for el, ix in leaves[u].items())))
+        for u in core
+    }
+    for _ in range(3):
+        color = {u: (color[u], tuple(sorted(color[v] for v in core_adj[u]))) for u in core}
+    return core, core_adj, leaves, color
+
+
+def _leaf_match_cost(atoms_a: Sequence[Dict[str, Any]], leaves_u: Dict[str, List[int]],
+                     atoms_b: Sequence[Dict[str, Any]], leaves_v: Dict[str, List[int]]) -> float:
+    total = 0.0
+    for el, idxs_a in leaves_u.items():
+        idxs_b = leaves_v[el]
+        k = len(idxs_a)
+        if k == 1:
+            total += _dist_sq(atoms_a[idxs_a[0]], atoms_b[idxs_b[0]])
+        elif k <= 4:
+            total += min(
+                sum(_dist_sq(atoms_a[idxs_a[r]], atoms_b[perm[r]]) for r in range(k))
+                for perm in itertools.permutations(idxs_b)
+            )
+        else:
+            rem = list(idxs_b)
+            for ia in idxs_a:
+                best_j = min(rem, key=lambda jb: _dist_sq(atoms_a[ia], atoms_b[jb]))
+                total += _dist_sq(atoms_a[ia], atoms_b[best_j])
+                rem.remove(best_j)
+    return total
+
+
+def symmetry_rmsd(a: Sequence[Dict[str, Any]], b: Sequence[Dict[str, Any]]) -> Optional[float]:
+    """Symmetry-corrected heavy-atom RMSD via WL-colored core graph isomorphism + optimal leaf matching."""
+    ha = [x for x in a if x["element"] != "H"]
+    hb = [x for x in b if x["element"] != "H"]
+    m = len(ha)
+    if not m or m != len(hb):
+        return None
+    if sorted(x["element"] for x in ha) != sorted(x["element"] for x in hb):
+        return None
+    best_sq = sum(_dist_sq(ha[i], hb[i]) for i in range(m)) if [x["element"] for x in ha] == [x["element"] for x in hb] else float("inf")
+    core_a, cadj_a, leaves_a, col_a = _build_heavy_graph(ha)
+    core_b, cadj_b, leaves_b, col_b = _build_heavy_graph(hb)
+    if len(core_a) != len(core_b) or sorted(col_a.values()) != sorted(col_b.values()):
+        return round(math.sqrt(best_sq / m), 3) if math.isfinite(best_sq) else None
+    cset_b = {v: set(cadj_b[v]) for v in core_b}
+    by_col_b: Dict[Any, List[int]] = {}
+    for v in core_b:
+        by_col_b.setdefault(col_b[v], []).append(v)
+    order_a: List[int] = []
+    remaining = set(core_a)
+    while remaining:
+        nxt = min(
+            remaining,
+            key=lambda u: (
+                0 if any(nb in order_a for nb in cadj_a[u]) else 1,
+                len(by_col_b[col_a[u]]),
+                -len(cadj_a[u]),
+                u,
+            ),
+        )
+        order_a.append(nxt)
+        remaining.remove(nxt)
+    placed_nbs = {u: [nb for nb in cadj_a[u] if order_a.index(nb) < order_a.index(u)] for u in order_a}
+    cost_cache: Dict[Tuple[int, int], float] = {}
+
+    def node_cost(u: int, v: int) -> float:
+        res = cost_cache.get((u, v))
+        if res is None:
+            res = _dist_sq(ha[u], hb[v]) + _leaf_match_cost(ha, leaves_a[u], hb, leaves_b[v])
+            cost_cache[(u, v)] = res
+        return res
+
+    mapping: Dict[int, int] = {}
+    used_b: set[int] = set()
+    states = 0
+
+    def backtrack(idx: int, acc_sq: float) -> None:
+        nonlocal best_sq, states
+        if acc_sq >= best_sq or states >= 2048:
+            return
+        if idx == len(order_a):
+            best_sq = acc_sq
+            return
+        states += 1
+        u = order_a[idx]
+        req_b = [mapping[nb] for nb in placed_nbs[u]]
+        cands = [v for v in by_col_b[col_a[u]] if v not in used_b and all(rb in cset_b[v] for rb in req_b)]
+        cands.sort(key=lambda v: node_cost(u, v))
+        for v in cands:
+            nc = acc_sq + node_cost(u, v)
+            if nc >= best_sq:
+                break
+            mapping[u] = v
+            used_b.add(v)
+            backtrack(idx + 1, nc)
+            used_b.remove(v)
+            del mapping[u]
+
+    backtrack(0, 0.0)
+    return round(math.sqrt(best_sq / m), 3) if math.isfinite(best_sq) else None
+
+
 # ---- AutoDock-GPU --------------------------------------------------------------------------------
 def _dlg_path(result: Dict[str, Any]) -> Optional[Path]:
     pose_path = result.get("pose_path")
@@ -91,6 +222,7 @@ def adg_poses(result: Dict[str, Any]) -> Dict[str, Any]:
                       "cluster_rmsd_angstrom": row.cluster_rmsd if row else None,
                       "reference_rmsd_angstrom": row.reference_rmsd if row else None,
                       "rmsd_to_best_angstrom": heavy_rmsd(atoms, best_atoms) if run != parsed.best_run else 0.0,
+                      "rmsd_symmetry_angstrom": symmetry_rmsd(atoms, best_atoms) if run != parsed.best_run else 0.0,
                       "breakdown": parsed.breakdowns.get(run, {}), "cluster_size": cluster.size if cluster else None})
     clusters = [{"rank": c.rank, "lowest_energy_kcal_mol": c.lowest_energy, "run": c.run, "mean_energy_kcal_mol": c.mean_energy,
                  "size": c.size} for c in parsed.clusters]
@@ -140,11 +272,13 @@ def gnina_poses(result: Dict[str, Any]) -> Dict[str, Any]:
     atoms_best = _sdf_atoms(scored[best_vina - 1][0])
     poses = []
     for i, (rec, tags) in enumerate(scored, 1):
+        atoms_i = _sdf_atoms(rec)
         poses.append({"n": i, "minimized_affinity_kcal_mol": float(tags["minimizedAffinity"]),
                       "cnn_score": _float(tags.get("CNNscore")), "cnn_affinity": _float(tags.get("CNNaffinity")),
                       "cnn_vs": _float(tags.get("CNN_VS")), "cnn_variance": _float(tags.get("CNNaffinity_variance")),
                       "is_best_vina": i == best_vina, "is_gnina_favourite": i == 1,
-                      "rmsd_to_best_angstrom": heavy_rmsd(_sdf_atoms(rec), atoms_best) if i != best_vina else 0.0})
+                      "rmsd_to_best_angstrom": heavy_rmsd(atoms_i, atoms_best) if i != best_vina else 0.0,
+                      "rmsd_symmetry_angstrom": symmetry_rmsd(atoms_i, atoms_best) if i != best_vina else 0.0})
     return {"available": True, "engine": "gnina", "n_poses": len(poses), "best": best_vina, "poses": poses,
             "pose_choice": {"shown": "best_vina", "pose": best_vina, "gnina_favourite": 1, "id": "GN-RANK",
                             "text": f"These numbers are for pose {best_vina} of {len(poses)}, the pose with the best Vina score. "
@@ -211,7 +345,8 @@ def vina_poses(result: Dict[str, Any]) -> Dict[str, Any]:
         m = re.search(r"REMARK VINA RESULT:\s+([+-]?\d+\.\d+)", block)
         atoms = parse_atoms(block)
         poses.append({"n": i, "vina_kcal_mol": float(m.group(1)) if m else None, "is_best": i == 1,
-                      "rmsd_to_best_angstrom": heavy_rmsd(atoms, best_atoms) if i != 1 else 0.0})
+                      "rmsd_to_best_angstrom": heavy_rmsd(atoms, best_atoms) if i != 1 else 0.0,
+                      "rmsd_symmetry_angstrom": symmetry_rmsd(atoms, best_atoms) if i != 1 else 0.0})
     return {"available": True, "engine": result["engine"], "n_poses": len(poses), "best": 1, "poses": poses,
             "rmsd_note": "RMSD to the best pose: heavy atoms in file order, no symmetry correction"}
 
@@ -401,7 +536,7 @@ def in_box(centroid: Optional[Sequence[float]], box: Optional[Dict[str, Any]]) -
 
 def _rmsd_figure(value: Optional[float], basis: str) -> Dict[str, Any]:
     if value is None:
-        return missing("atom lists differ: no RMSD", basis=basis)
+        return figure(None, basis, unit="Å", direction="lower_better", reason="atom lists differ: no RMSD")
     return figure(value, basis, unit="Å", direction="lower_better")
 
 
@@ -417,6 +552,7 @@ def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[
                   engine: Optional[str] = None) -> Dict[str, Any]:
     """`PoseListDoc` (API_CONTRACT 9.1) for one molecule from its stored result rows (one per engine)."""
     engines: Dict[str, Any] = {}
+    best_atoms_by_engine: Dict[str, List[Dict[str, Any]]] = {}
     ligand = results[0]["ligand"] if results else ""
     for result in results:
         eid = result["engine"]
@@ -441,6 +577,8 @@ def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[
         for p in listing["poses"]:
             n = int(p["n"])
             atoms = _pose_atoms(result, n)
+            if n == best and frame == "receptor" and atoms:
+                best_atoms_by_engine[eid] = atoms
             centroid = _centroid(atoms)
             basis = f"{'dlg' if eid == 'autodock-gpu' else 'engine'}:{source}#pose {n}"
             scores: Dict[str, Any] = {}
@@ -470,8 +608,10 @@ def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[
                                          direction=SCORE_META.get(eid, {}).get("direction"))
                 cluster, ref = None, None
             rmsd_best = p.get("rmsd_to_best_angstrom")
+            rmsd_sym = p.get("rmsd_symmetry_angstrom")
             poses.append({"pose_id": pose_id(key, n), "index": n, "run": n if eid == "autodock-gpu" else None, "cluster": cluster,
                           "scores": scores, "rmsd_to_best_A": _rmsd_figure(rmsd_best, basis),
+                          "rmsd_symmetry_to_best_A": _rmsd_figure(rmsd_sym, f"derived:symmetry_rmsd:{basis}"),
                           "rmsd_to_reference_A": figure(ref, basis, unit="Å", direction="lower_better") if ref is not None else None,
                           "rmsd_to_control_A": None, "is_best": n == best, "is_engine_top": n == engine_top,
                           "in_box": in_box(centroid, box) if frame == "receptor" else None, "centroid": centroid,
@@ -480,6 +620,16 @@ def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[
                     "engine_top_pose_id": pose_id(key, engine_top) if engine_top is not None else None,
                     "clusters": listing.get("clusters"), "n_runs": listing.get("n_runs")})
         engines[eid] = doc
+    for eid, doc in engines.items():
+        if doc.get("available") and eid in best_atoms_by_engine:
+            doc["cross_engine_rmsd_A"] = {
+                other_eid: _rmsd_figure(
+                    symmetry_rmsd(best_atoms_by_engine[eid], other_atoms),
+                    f"derived:symmetry_rmsd:{eid}_vs_{other_eid}",
+                )
+                for other_eid, other_atoms in best_atoms_by_engine.items()
+                if other_eid != eid
+            }
     return {"ligand": ligand, "engines": engines}
 
 

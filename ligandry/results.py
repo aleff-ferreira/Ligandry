@@ -411,6 +411,36 @@ def decode_cursor(text: str) -> Dict[str, Any]:
         raise ValueError("the cursor is not one this server produced")
 
 
+def enrichment_metrics(ranked_flags: Sequence[bool], alpha: float = 20.0) -> Optional[Dict[str, Any]]:
+    """Virtual screening enrichment metrics (ROC-AUC, BEDROC_alpha, EF_1%, EF_5%, EF_10%) when both actives and decoys exist."""
+    total = len(ranked_flags)
+    active_ranks = [i for i, is_act in enumerate(ranked_flags, 1) if is_act]
+    n_act = len(active_ranks)
+    if n_act == 0 or n_act == total:
+        return None
+    n_inact = total - n_act
+    auc = (n_act * n_inact + n_act * (n_act + 1) / 2.0 - sum(active_ranks)) / (n_act * n_inact)
+    s_obs = sum(math.exp(-alpha * r / total) for r in active_ranks) / n_act
+    s_max = sum(math.exp(-alpha * k / total) for k in range(1, n_act + 1)) / n_act
+    s_min = sum(math.exp(-alpha * (total - n_act + k) / total) for k in range(1, n_act + 1)) / n_act
+    bedroc = (s_obs - s_min) / (s_max - s_min) if s_max > s_min else 0.5
+
+    def ef_at(frac: float) -> float:
+        cutoff = max(1, math.ceil(total * frac))
+        hits_top = sum(1 for flag in ranked_flags[:cutoff] if flag)
+        return (hits_top / cutoff) / (n_act / total)
+
+    return {
+        "n_actives": n_act,
+        "n_total": total,
+        "roc_auc": figure(round(auc, 4), "derived:enrichment", unit="0 to 1", direction="higher_better"),
+        "bedroc_20": figure(round(bedroc, 4), "derived:enrichment:alpha=20", unit="0 to 1", direction="higher_better"),
+        "ef_1pct": figure(round(ef_at(0.01), 2), "derived:enrichment:top_1pct", unit="× random", direction="higher_better"),
+        "ef_5pct": figure(round(ef_at(0.05), 2), "derived:enrichment:top_5pct", unit="× random", direction="higher_better"),
+        "ef_10pct": figure(round(ef_at(0.10), 2), "derived:enrichment:top_10pct", unit="× random", direction="higher_better"),
+    }
+
+
 # ---- summary -------------------------------------------------------------------------------------
 def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[str] = None) -> Dict[str, Any]:
     """The 'what we found' card: counts, the control with its spread, and the hit rule applied, never a bare threshold."""
@@ -473,7 +503,21 @@ def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[s
     out["hits"] = len(hits)
     out["hit_names"] = [r["ligand"] for r in hits[:200]]
     out["seeds"] = (table.run.get("meta") or {}).get("seeds", {})
-    out["how_sure"] = {"replicates": 1, "text": "Docked once. Docking is random: re-run the top molecules with more seeds to measure the spread."}
+    ranked_all = sorted((r for r in table.rows if r["rank"] is not None), key=lambda r: r["rank"])
+    active_flags = [bool(r["control"] or "active" in (r.get("tags") or []) or "binder" in (r.get("tags") or [])) for r in ranked_all]
+    enr = enrichment_metrics(active_flags)
+    if enr is not None:
+        out["enrichment"] = enr
+    seed_entry = (out["seeds"] or {}).get(engine or "")
+    seed_val = seed_entry.get("value") if isinstance(seed_entry, dict) else seed_entry
+    replicates = len(seed_val) if isinstance(seed_val, (list, tuple)) and len(seed_val) > 1 else 1
+    if out.get("control") and out["control"]["spread"].get("value") is not None:
+        replicates = max(replicates, 2)
+    out["how_sure"] = (
+        {"replicates": replicates, "text": f"Docked across {replicates} seeds to measure stochastic spread."}
+        if replicates > 1
+        else {"replicates": 1, "text": "Docked once. Docking is random: re-run the top molecules with more seeds to measure the spread."}
+    )
     return out
 
 

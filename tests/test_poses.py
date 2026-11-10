@@ -324,3 +324,42 @@ def test_sdf_to_pdb_unique_atom_names_and_vina_poses_rmsd(tmp_path):
     assert vp["poses"][0]["rmsd_to_best_angstrom"] == 0.0 and vp["poses"][1]["rmsd_to_best_angstrom"] == 2.0
     assert vp["poses"][1]["vina_kcal_mol"] == 1.2
 
+
+def test_symmetry_rmsd_handles_flipped_phenyl_and_carboxylate_and_cross_engine_rmsd(client):
+    from ligandry.poses import heavy_rmsd, symmetry_rmsd
+    # A 4-substituted benzoate where ortho/meta phenyl carbons (C2<->C6, C3<->C5) and carboxylate oxygens (O1<->O2) are flipped 180 deg
+    pose_a = [
+        {"element": "N", "x": -1.40, "y": 0.00, "z": 0.00},
+        {"element": "C", "x": 0.00, "y": 0.00, "z": 0.00},
+        {"element": "C", "x": 0.70, "y": 1.21, "z": 0.00},
+        {"element": "C", "x": 2.10, "y": 1.21, "z": 0.00},
+        {"element": "C", "x": 2.80, "y": 0.00, "z": 0.00},
+        {"element": "C", "x": 2.10, "y": -1.21, "z": 0.00},
+        {"element": "C", "x": 0.70, "y": -1.21, "z": 0.00},
+        {"element": "C", "x": 4.30, "y": 0.00, "z": 0.00},
+        {"element": "O", "x": 4.90, "y": 1.08, "z": 0.00},
+        {"element": "O", "x": 4.90, "y": -1.08, "z": 0.00},
+    ]
+    pose_b = [
+        pose_a[0],
+        pose_a[1],
+        pose_a[6],  # C2 <-> C6
+        pose_a[5],  # C3 <-> C5
+        pose_a[4],
+        pose_a[3],  # C5 <-> C3
+        pose_a[2],  # C6 <-> C2
+        pose_a[7],
+        pose_a[9],  # O1 <-> O2
+        pose_a[8],  # O2 <-> O1
+    ]
+    assert heavy_rmsd(pose_a, pose_b) > 1.5
+    assert symmetry_rmsd(pose_a, pose_b) == 0.0
+    c, home = client
+    rid = seeded_run(home)
+    doc = c.get(f"/api/runs/{rid}/results/benznidazole/poses").json()
+    adg = doc["engines"]["autodock-gpu"]
+    assert adg["poses"][0]["rmsd_symmetry_to_best_A"]["value"] == 0.0
+    assert adg["poses"][1]["rmsd_symmetry_to_best_A"]["value"] <= adg["poses"][1]["rmsd_to_best_A"]["value"]
+    assert "gnina" in adg["cross_engine_rmsd_A"]
+    assert adg["cross_engine_rmsd_A"]["gnina"]["unit"] == "Å"
+

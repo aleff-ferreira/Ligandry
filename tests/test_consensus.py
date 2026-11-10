@@ -107,3 +107,32 @@ def test_cross_direction_spearman_and_ranks_preserve_sign():
     assert agg["spearman"]["autodock-gpu|dynamicbind"] == 1.0
     assert agg["agreement"]["autodock-gpu|dynamicbind"]["points"][0] == {"ligand": "L1", "x": 1.0, "y": 1.0}
 
+
+def test_enrichment_metrics_roc_auc_bedroc_and_ef_invariants():
+    from ligandry.results import ResultsTable, enrichment_metrics, summary
+    # Perfect early enrichment: 2 actives ranked 1 and 2 out of 20
+    perfect = [True, True] + [False] * 18
+    m_perf = enrichment_metrics(perfect)
+    assert m_perf["roc_auc"]["value"] == 1.0
+    assert m_perf["bedroc_20"]["value"] == 1.0
+    assert m_perf["ef_10pct"]["value"] == 10.0
+    # Worst-case enrichment: 2 actives ranked 19 and 20 out of 20
+    worst = [False] * 18 + [True, True]
+    m_worst = enrichment_metrics(worst)
+    assert m_worst["roc_auc"]["value"] == 0.0
+    assert m_worst["bedroc_20"]["value"] == 0.0
+    assert m_worst["ef_10pct"]["value"] == 0.0
+    # Degenerate all-active or all-inactive returns None
+    assert enrichment_metrics([True, True]) is None
+    assert enrichment_metrics([False, False]) is None
+    # Summary includes enrichment when a control/active is present alongside decoys
+    run = {"id": "r1", "status": "done", "config": {"engines": ["autodock-gpu"], "controls": ["ctrl"]}}
+    rows = [
+        {"ligand": "ctrl", "engine": "autodock-gpu", "status": "done", "score": -10.5},
+        {"ligand": "decoy1", "engine": "autodock-gpu", "status": "done", "score": -7.0},
+        {"ligand": "decoy2", "engine": "autodock-gpu", "status": "done", "score": -6.0},
+    ]
+    s = summary(ResultsTable(run, rows))
+    assert s["enrichment"]["roc_auc"]["value"] == 1.0
+    assert s["enrichment"]["bedroc_20"]["value"] == 1.0
+
