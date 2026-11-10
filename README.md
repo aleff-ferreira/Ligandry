@@ -2,14 +2,16 @@
 
 # Ligandry
 
-**The local-first, multi-engine molecular docking & virtual screening workbench.**
+### **The Publication-Grade, Local-First Multi-Engine Virtual Screening Workbench**
 
-Physics-based GPU docking, 3D CNN rescoring, biomolecular co-folding, and equivariant-diffusion flexible-receptor screening — unified behind one auditable scientific interface, with zero root access and a single-command install.
+**Physics-based GPU docking · 3D CNN rescoring · Biomolecular co-folding · Equivariant-diffusion flexible-receptor screening**  
+Unified in one self-explanatory, zero-root scientific workbench with cryptographic provenance, symmetry-corrected 3D pose analytics, and 1-command setup.
 
 [![Platform](https://img.shields.io/badge/platform-Ubuntu%2020.04--24.04%20%7C%20WSL2-0f172a?style=flat-square)](#1-command-quickstart)
 [![Python](https://img.shields.io/badge/python-3.10%2B%20(3.12%20managed)-1e293b?style=flat-square)](#development)
 [![Engines](https://img.shields.io/badge/engines-AutoDock--GPU%20%7C%20GNINA%20%7C%20Vina--GPU%20%7C%20Boltz--2%20%7C%20DynamicBind-2563eb?style=flat-square)](#five-engines-one-workbench)
 [![Zero Root](https://img.shields.io/badge/install-isolated%20%7E%2F.ligandry%20%C2%B7%20no%20sudo-059669?style=flat-square)](#1-command-quickstart)
+[![Scientific Rigor](https://img.shields.io/badge/rigor-SHA--256%20Sealed%20Record%20%7C%20BEDROC%E2%82%82%E2%82%80%20%7C%20Symmetry%20RMSD-7c3aed?style=flat-square)](#why-ligandry)
 
 </div>
 
@@ -23,12 +25,14 @@ Physics-based GPU docking, 3D CNN rescoring, biomolecular co-folding, and equiva
 
 ## Why Ligandry?
 
-Virtual screening pipelines normally force researchers to stitch together fragile shell scripts, conflicting Conda/CUDA stacks, silent receptor/ligand conversion scripts, and opaque CSV spreadsheets. **Ligandry** unifies and evolves the screening pipeline of [VS_UI](https://github.com/aleff-ferreira/VS_UI) and the induced-fit diffusion workflow of [DBSA](https://github.com/aleff-ferreira/DBSA) into a single, scientifically rigorous desktop/workstation workbench:
+Virtual screening pipelines typically force researchers to stitch together fragile shell scripts, conflicting Conda/CUDA environments, silent receptor/ligand conversion scripts, and opaque CSV spreadsheets. **Ligandry** unifies and evolves the high-throughput screening pipeline of [VS_UI](https://github.com/aleff-ferreira/VS_UI) and the induced-fit diffusion workflow of [DBSA](https://github.com/aleff-ferreira/DBSA) into a single, publication-grade workstation & cluster workbench designed so that **external documentation is unnecessary**:
 
-- **One Command from Zero to Browser** — Clone and run `./install.sh`. No `sudo`, no global Python or Conda conflicts, no manual frontend builds, and no shell-profile edits. Everything lives cleanly inside `~/.ligandry`.
+- **1-Command Setup from Zero to Browser** — Clone and run `./install.sh`. No `sudo`, no global Python or Conda conflicts, no manual frontend builds, and no shell-profile edits. Every runtime and weight file lives cleanly inside `~/.ligandry`.
 - **Zero Silent Rigid-Body Docking** — Broken ligand prep quietly docks flexible molecules as rigid bricks in many workflows. Ligandry audits rotatable bonds across **RDKit**, **Meeko**, and the **engine's own post-run output receipt**, letting you inspect and freeze/release individual torsions in 2D before a single GPU cycle is spent.
 - **Five Complementary Paradigms Under One Roof** — Compare classical Lamarckian genetic algorithms (**AutoDock-GPU**), empirical OpenCL docking (**AutoDock-Vina-GPU 2.1**), 3D convolutional neural rescoring (**GNINA**), biomolecular co-folding + affinity (**Boltz-2**), and flexible-protein diffusion docking (**DynamicBind**) on the exact same prepared pocket and ligand set.
-- **Every Number Carries Provenance** — Scores are never bare floats: Ligandry tracks whether each figure is directly measured, derived (`Ki` from $\Delta G$), pending, unreported, or invalidated by an engine receipt mismatch — and warns before combining incompatible physical units in consensus rankings.
+- **Publication-Grade Metrics & Provenance** — Every number is a typed `Figure` carrying its physical unit, optimization direction, uncertainty bounds, and provenance basis:
+  - **Symmetry-Corrected Heavy-Atom RMSD**: Weisfeiler–Leman (1-WL) core graph isomorphism + optimal terminal group matching ($-\text{COO}^-$, $-\text{NO}_2$, $-\text{CF}_3$, $180^\circ$ phenyl ring flips) both within engine clusters and **across engines** (`cross_engine_rmsd_A`).
+  - **Early-Recognition Screening Metrics**: Automatic **$\text{ROC-AUC}$**, **$\text{BEDROC}_{20}$** ($\alpha = 20.0$), and **Enrichment Factors ($\text{EF}_{1\%}$, $\text{EF}_{5\%}$, $\text{EF}_{10\%}$)** when active controls are present, plus direction-aware cross-engine Spearman $\rho$ and permutation-invariant midrank consensus scoring.
 - **Hardware-Aware GPU Runtimes (Including NVIDIA Blackwell)** — Official AutoDock-GPU release binaries stop at compute capability `sm_90`. When Ligandry detects an **RTX 50-series / B200 (Blackwell)** GPU, it automatically compiles AutoDock-GPU from source with CUDA 12.9 for your exact silicon, verifies shared libraries via `ligandry doctor`, and rolls back cleanly on any interrupted step.
 - **Cluster-Ready Standalone Export** — Designed a campaign on your workstation and ready to scale to 100,000+ ligands? Export the exact pipeline as a **self-contained Bash or SLURM script** (embedding the Meeko torsion worker and DLG parser) that runs on HPC clusters **without Ligandry installed**.
 
@@ -76,14 +80,14 @@ As you configure your target, binding box, library, and engines, Ligandry mainta
   <img src="docs/screenshots/engines-config.png" alt="Engine Selection, Effort Presets, and Live Scientific Sentence" width="100%" />
 </p>
 
-### 3. 3D Target Inspection & Binding-Box Geometry
-Inspect multi-chain crystal structures interactively with depth-cued Cα ribbons, heteroatom-colored poses, and live binding-box wireframes — verify chain residue counts and cofactors, reuse saved active-site pockets, or define search boxes around co-crystallized ligands, chosen catalytic residues, or reference coordinates.
+### 3. Interactive 3D Target, Pocket Contact Network & Binding-Box Geometry
+Inspect multi-chain crystal structures interactively with depth-cued Cα ribbons, heteroatom-colored poses, 3D dashed pocket-to-ligand contact networks, clickable 3D box face handles with translucent face shading, and a live coordinate/distance hover HUD — reuse saved active-site pockets, or define search boxes around co-crystallized ligands, catalytic residues, or reference coordinates.
 
 <p align="center">
   <img src="docs/screenshots/target-3d-pocket.png" alt="3D Protein Target Structure and Saved Binding Pocket" width="100%" />
 </p>
 
-### 4. Isolated Engine Hub & Self-Tests
+### 4. Isolated Engine Hub & Live GPU Self-Tests
 Install only the engines you want. Every engine and CUDA runtime (`cuda-core`, `cuda-dnn`) lives in its own isolated subdirectory under `~/.ligandry`, with real 1-ligand docking self-tests, disk accounting, and one-click repair or removal.
 
 <p align="center">
@@ -122,10 +126,10 @@ Start from raw structures and chemical tables — Ligandry orchestrates every pr
 | **1. Library Intake** | `ligandry.library` | Ingests `.smi`, `.sdf`, `.mol2`, `.csv.gz`, FASTA peptides, `.pdb`/`.pdbqt`, and `.zip`/`.tar` archives (path-traversal guarded, deduplicated, hashed) |
 | **2. Peptide Scanning** | `ligandry.peptides` | Generates sliding $k$-mer peptide windows (e.g., 3–9-mers) across source proteomes |
 | **3. Receptor Prep** | `PDB2PQR` + `PROPKA` + `Meeko` | Protonates unprotonated PDBs at target pH (default `7.4`) and writes AutoDock-typed `.pdbqt` |
-| **4. Grid Generation** | `AutoGrid4` | Computes & caches affinity/electrostatic/desolvation maps keyed by receptor, box, and **actual library atom types** (halogens, P, S never break a run) |
+| **4. Grid Generation** | `AutoGrid4` | Computes & caches affinity/electrostatic/desolvation maps keyed by receptor, box, and **actual library atom types** (macrocycle glue pseudoatoms filtered, completion verified) |
 | **5. Ligand & Torsion Prep** | `RDKit` (`ETKDG` + `MMFF94`) + `Meeko` | Generates 3D conformers, builds explicit **torsion trees**, and records bond-by-bond flexibility audits |
 | **6. Multi-Engine Execution** | `ligandry.runner` | Runs selected engines in batch mode with resumable checkpoints; a malformed ligand fails only where required, never aborting the campaign |
-| **7. Consensus & Export** | `ligandry.consensus`, `ligandry.export` | Per-engine normalization, weighted rank aggregation, CSV/pose bundles, `record.json`, and standalone **Bash / SLURM** cluster scripts |
+| **7. Consensus, Enrichment & Export** | `ligandry.consensus`, `ligandry.poses`, `ligandry.export` | Midrank/minmax consensus normalization, symmetry-corrected RMSD, $\text{ROC-AUC}$ / $\text{BEDROC}_{20}$ / $\text{EF}$ enrichment, `record.json`, and standalone **Bash / SLURM** cluster scripts |
 
 ---
 
