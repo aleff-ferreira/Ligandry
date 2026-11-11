@@ -20,7 +20,7 @@ set -eu
 UV_VERSION="${LIGANDRY_UV_VERSION:-0.13.1}"
 UV_BASE_URL="${LIGANDRY_UV_BASE_URL:-https://github.com/astral-sh/uv/releases/download/$UV_VERSION}"
 UV_SHA256="${LIGANDRY_UV_SHA256:-}"          # optional extra pin; the published .sha256 file is always checked
-LIGANDRY_VERSION="0.2.1"
+LIGANDRY_VERSION="0.2.2"
 LIGANDRY_REPO="${LIGANDRY_REPO:-aleff-ferreira/Ligandry}"
 WHEEL_FILE="ligandry-$LIGANDRY_VERSION-py3-none-any.whl"
 WHEEL_URL_EXPLICIT="${LIGANDRY_WHEEL_URL:-}"
@@ -137,17 +137,28 @@ if [ "$FREE_MB" -lt "$MIN_FREE_MB" ]; then
 fi
 ok "Disk space" "$(human "$FREE_MB") free"
 
-# ---- 2. Existing installation (S01): read it, change nothing ------------------------------------------------------------------
+# ---- 2. Existing installation (S01): read it, change nothing unless upgrading an older launcher ------------------------------
 LAUNCHER="$PREFIX/envs/launcher"
+EXISTING_UPGRADE=""
 if [ -f "$PREFIX/state.json" ]; then
   PARTS="$(grep -o '"name"' "$PREFIX/state.json" | wc -l | tr -d ' ')"
   ok "Existing install" "Found an existing Ligandry in $(pretty "$PREFIX"): $PARTS parts. We will only read it unless you ask for changes."
   if [ -x "$LAUNCHER/bin/ligandry" ]; then
-    line "Opening it. To add or repair parts, use the Engines page in the browser."
-    # shellcheck disable=SC2086
-    LIGANDRY_HOME="$PREFIX" exec "$LAUNCHER/bin/ligandry" open $SETUP_ARGS
+    EXISTING_VER=""
+    if [ -x "$LAUNCHER/bin/python" ]; then
+      EXISTING_VER="$("$LAUNCHER/bin/python" -c 'import ligandry; print(ligandry.__version__)' 2>/dev/null || true)"
+    fi
+    if [ -z "$EXISTING_VER" ] || [ "$EXISTING_VER" = "$LIGANDRY_VERSION" ]; then
+      line "Opening it. To add or repair parts, use the Engines page in the browser."
+      # shellcheck disable=SC2086
+      LIGANDRY_HOME="$PREFIX" exec "$LAUNCHER/bin/ligandry" open $SETUP_ARGS
+    fi
+    EXISTING_UPGRADE="$EXISTING_VER"
+    line "Updating launcher from $EXISTING_VER to $LIGANDRY_VERSION; installed parts are untouched."
+    LIGANDRY_HOME="$PREFIX" "$LAUNCHER/bin/ligandry" stop >/dev/null 2>&1 || true
+  else
+    line "Its launcher is missing, so only the launcher is added now; no installed part is changed."
   fi
-  line "Its launcher is missing, so only the launcher is added now; no installed part is changed."
 fi
 
 # ---- a way to download (S03) ---------------------------------------------------------------------------------------------------
@@ -469,5 +480,7 @@ fi
 rm -rf "$PREFIX/tmp/wheel" "$PREFIX/tmp/$WHEEL_FILE" "$PREFIX/tmp/$WHEEL_FILE.sha256" "$PYCHECK" "$PYFETCH"
 
 # ---- 6. Hand over --------------------------------------------------------------------------------------------------------------
+HANDOFF_CMD="setup"
+[ -n "$EXISTING_UPGRADE" ] && HANDOFF_CMD="open"
 # shellcheck disable=SC2086
-LIGANDRY_HOME="$PREFIX" LIGANDRY_BOOTSTRAP=1 exec "$LAUNCHER/bin/ligandry" setup $SETUP_ARGS
+LIGANDRY_HOME="$PREFIX" LIGANDRY_BOOTSTRAP=1 exec "$LAUNCHER/bin/ligandry" "$HANDOFF_CMD" $SETUP_ARGS

@@ -374,22 +374,49 @@ def _headless() -> bool:
     return not _is_wsl() and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
 
+def _win_exe(name: str, system32_rel: str) -> str:
+    found = shutil.which(name)
+    if found:
+        return found
+    fallback = Path("/mnt/c/Windows/System32") / system32_rel
+    if fallback.is_file() and os.access(fallback, os.X_OK):
+        return str(fallback)
+    return name
+
+
+def _wsl_browser_candidates(url: str) -> List[List[str]]:
+    """WSL2 browser launchers in priority order. Never invoke explorer.exe on HTTP URLs with '#t=...' fragments:
+    Windows 10/11 File Explorer fails to parse URL fragments (especially from \\\\wsl.localhost UNC working dirs),
+    opens a 'Documents' folder window instead of the browser, and exits 1."""
+    safe_url = url.replace("'", "''")
+    ps_exe = _win_exe("powershell.exe", "WindowsPowerShell/v1.0/powershell.exe")
+    cmd_exe = _win_exe("cmd.exe", "cmd.exe")
+    return [
+        ["wslview", url],
+        [ps_exe, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", f"Start-Process '{safe_url}'"],
+        [cmd_exe, "/c", "start", "", url],
+    ]
+
+
 def _open_browser(url: str) -> bool:
-    """WSL2 tries wslview, explorer.exe, cmd.exe /c start; elsewhere xdg-open. True when a launcher took the URL."""
+    """WSL2 tries wslview, powershell.exe Start-Process, cmd.exe /c start; elsewhere xdg-open. True when launched."""
     if _headless():
         return False
-    candidates = ([["wslview", url], ["explorer.exe", url], ["cmd.exe", "/c", "start", "", url]] if _is_wsl()
-                  else [["xdg-open", url]])
+    wsl = _is_wsl()
+    win_cwd = "/mnt/c" if wsl and Path("/mnt/c").is_dir() else None
+    candidates = _wsl_browser_candidates(url) if wsl else [["xdg-open", url]]
     for cmd in candidates:
+        cwd = win_cwd if wsl and cmd[0].lower().endswith(".exe") else None
         try:
-            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    cwd=cwd)
         except OSError:
             continue
         try:
-            code = proc.wait(timeout=5)
+            code = proc.wait(timeout=8)
         except subprocess.TimeoutExpired:
             return True                                  # xdg-open can block until the browser exits: it was launched
-        if code == 0 or cmd[0] == "explorer.exe":        # explorer.exe reports 1 even when it opened the page
+        if code == 0:
             return True
     return False
 
@@ -406,6 +433,7 @@ def _print_link(port: int, url: str, opened: bool, *, setup: bool, can_wait: boo
     print()
     if opened:
         print(f"  {lead}   {bare}     (opened for you)")
+        print(f"  Direct sign-in link (paste if another browser opened):   {url}")
     elif _headless():
         print(f"  {lead.rstrip(':')}, on any computer with a browser:   {url}")
     elif no_browser:                                                   # asked not to open one: nothing failed
@@ -442,8 +470,7 @@ def _wait_for_enter(stream: TextIO, info: dict, opener=_open_browser) -> None:
             if not url:
                 print(f"  {NOT_RUNNING}")
                 return
-            bare = f"http://127.0.0.1:{info['port']}"
-            print(f"  New link:   {bare}     (opened for you)" if opener(url) else f"  New link, open it yourself:   {url}")
+            print(f"  New link:   {url}     (opened for you)" if opener(url) else f"  New link, open it yourself:   {url}")
     except KeyboardInterrupt:
         print()
 
@@ -518,6 +545,10 @@ def _bring_up(args, *, setup: bool) -> int:
         major, minor = platform.python_version_tuple()[:2]
         say("ok", f"Ligandry {__version__}", f"ready (Python {major}.{minor})")
     info = _read_registration()
+    if info and _alive(info) and info.get("version") and info.get("version") != __version__:
+        say("busy", "Restarting", f"replacing running Ligandry {info['version']} with {__version__}")
+        cmd_stop(args)
+        info = None
     if info and _alive(info):
         url = _fresh_link(info)
         if not url:

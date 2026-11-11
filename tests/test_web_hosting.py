@@ -296,20 +296,39 @@ def test_headless_and_ssh_print_what_to_do(launcher, monkeypatch, capsys):
     assert cli.main(["stop"]) == 0
 
 
-def test_browser_launch_order_on_wsl_and_headless(monkeypatch):
+def test_browser_launch_order_on_wsl_and_headless(monkeypatch, tmp_path):
     calls = []
+    cwds = []
 
     class Launched:
         def __init__(self, cmd, **kw):
-            calls.append(cmd[0])
+            calls.append(list(cmd))
+            cwds.append(kw.get("cwd"))
             self.cmd = cmd
 
         def wait(self, timeout=None):
-            return {"wslview": 127, "explorer.exe": 1}.get(self.cmd[0], 0)
+            exe = Path(self.cmd[0]).name.lower()
+            return {"wslview": 127}.get(exe, 0)
 
     monkeypatch.setattr(cli, "_is_wsl", lambda: True)
     monkeypatch.setattr(cli.subprocess, "Popen", Launched)
-    assert cli._open_browser("http://127.0.0.1:8000/#t=x") is True and calls == ["wslview", "explorer.exe"]
+    assert cli._open_browser("http://127.0.0.1:8000/#t=x") is True
+    assert len(calls) == 2
+    assert calls[0] == ["wslview", "http://127.0.0.1:8000/#t=x"]
+    assert Path(calls[1][0]).name.lower() == "powershell.exe"
+    assert "Start-Process 'http://127.0.0.1:8000/#t=x'" in calls[1]
+    assert not any(Path(c[0]).name.lower() == "explorer.exe" for c in calls)
+
+    # If both wslview and powershell.exe fail, cmd.exe /c start is tried as final WSL fallback; non-zero never counts as True.
+    calls.clear()
+
+    class AllFail(Launched):
+        def wait(self, timeout=None):
+            return 1
+
+    monkeypatch.setattr(cli.subprocess, "Popen", AllFail)
+    assert cli._open_browser("http://127.0.0.1:8000/#t=x") is False
+    assert [Path(c[0]).name.lower() for c in calls] == ["wslview", "powershell.exe", "cmd.exe"]
 
     class Missing:
         def __init__(self, cmd, **kw):
@@ -322,8 +341,9 @@ def test_browser_launch_order_on_wsl_and_headless(monkeypatch):
     assert cli._open_browser("http://127.0.0.1:8000/#t=x") is False       # xdg-open missing
     monkeypatch.delenv("DISPLAY")
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    calls.clear()
     monkeypatch.setattr(cli.subprocess, "Popen", Launched)
-    assert cli._open_browser("http://127.0.0.1:8000/#t=x") is False and calls == ["wslview", "explorer.exe"]  # headless
+    assert cli._open_browser("http://127.0.0.1:8000/#t=x") is False and calls == []  # headless
 
 
 def test_enter_mints_a_fresh_link_each_time(launcher, capsys):
@@ -334,6 +354,7 @@ def test_enter_mints_a_fresh_link_each_time(launcher, capsys):
     cli._wait_for_enter(io.StringIO("\n\n"), cli._read_registration(), opener=lambda url: opened.append(url) or True)
     out = capsys.readouterr().out
     assert len(opened) == 2 and len({u.split("#t=")[1] for u in opened}) == 2 and out.count("New link:") == 2
+    assert all(u in out for u in opened)
     assert cli.main(["stop"]) == 0
 
 
@@ -356,4 +377,5 @@ def test_bare_ligandry_command_opens_the_workbench(launcher, monkeypatch, capsys
     assert cli.main([]) == 0
     out = capsys.readouterr().out
     assert "[ok] Started" in out and "Ligandry is in your browser:" in out
+    assert "Direct sign-in link (paste if another browser opened):" in out and "/#t=" in out
     assert cli.main(["stop"]) == 0
