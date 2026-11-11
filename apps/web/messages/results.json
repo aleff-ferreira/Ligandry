@@ -255,6 +255,9 @@
   "results.molecule.interaction.halogen_bond": "Halogen bond",
   "results.molecule.interaction.hydrophobic": "Hydrophobic",
   "results.molecule.interaction.steric_clash": "Steric clash",
-  "results.molecule.interaction.proximity": "Proximity"
+  "results.molecule.interaction.proximity": "Proximity",
+  "results.molecule.geometry_checks": "Geometry checks {passed}/{total}",
+  "results.molecule.cutoff_label": "Distance cutoff"
 }
+
 

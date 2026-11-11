@@ -505,4 +505,44 @@ def test_geometry_aware_typed_interactions_opt_in(client):
     opt_in = c.get(f"/api/runs/{rid}/results/benznidazole/contacts?typed=1").json()
     assert opt_in["method"] == "distance_and_geometry"
     assert isinstance(opt_in["typed"], list)
+    assert isinstance(opt_in["checks"], dict)
+    assert "bond_lengths_ok" in opt_in["checks"]
+
+
+def test_pose_plausibility_checks_non_blocking_telemetry(client):
+    """PoseBusters-inspired geometric checks evaluate bond lengths, intramolecular 1,4+ clashes, and intermolecular
+    clashes without blocking or rejecting poses."""
+    from ligandry.poses import pose_plausibility_checks
+
+    # Clean 4-atom chain: C1-C2-C3-C4 with normal 1.5 A bonds and 1,4 distance > 2.5 A
+    clean_lig = [
+        {"element": "C", "x": 0.0, "y": 0.0, "z": 0.0},
+        {"element": "C", "x": 1.5, "y": 0.0, "z": 0.0},
+        {"element": "C", "x": 2.25, "y": 1.3, "z": 0.0},
+        {"element": "C", "x": 3.75, "y": 1.3, "z": 0.0},
+    ]
+    clean_rec = [{"element": "C", "x": 0.0, "y": 4.0, "z": 0.0}]
+    res_ok = pose_plausibility_checks(clean_lig, clean_rec, in_box_val=True)
+    assert res_ok["passed"] is True
+    assert res_ok["passed_count"] == 4 and res_ok["total_checks"] == 4
+    assert res_ok["bond_lengths_ok"] is True
+    assert res_ok["intramolecular_clash_free"] is True and res_ok["intramolecular_clashes"] == 0
+    assert res_ok["intermolecular_clash_free"] is True and res_ok["intermolecular_clashes"] == 0
+
+    # Clashingreceptor atom at 1.6 A from C1
+    clash_rec = [{"element": "O", "x": 0.0, "y": 1.6, "z": 0.0}]
+    res_clash = pose_plausibility_checks(clean_lig, clash_rec, in_box_val=True)
+    assert res_clash["passed"] is False
+    assert res_clash["intermolecular_clash_free"] is False and res_clash["intermolecular_clashes"] == 1
+    assert res_clash["passed_count"] == 3 and res_clash["total_checks"] == 4
+
+    c, home = client
+    rid = seeded_run(home)
+    poses_doc = c.get(f"/api/runs/{rid}/results/benznidazole/poses").json()
+    assert "autodock-gpu:gnina" in poses_doc["cross_engine_rmsd_A"]
+    first_pose_checks = poses_doc["engines"]["autodock-gpu"]["poses"][0]["checks"]
+    assert isinstance(first_pose_checks, dict)
+    assert first_pose_checks["bond_lengths_ok"] is True
+    assert first_pose_checks["intramolecular_clash_free"] is True
+
 

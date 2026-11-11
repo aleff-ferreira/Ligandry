@@ -1250,6 +1250,8 @@ def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[
     engines: Dict[str, Any] = {}
     best_atoms_by_engine: Dict[str, List[Dict[str, Any]]] = {}
     ligand = results[0]["ligand"] if results else ""
+    ref_rec_for_checks = _discover_receptor_text(results[0], receptor_text) if results else receptor_text
+    rec_atoms_for_checks = parse_atoms(ref_rec_for_checks) if ref_rec_for_checks else []
     for result in results:
         eid = result["engine"]
         if engine and eid != engine:
@@ -1315,14 +1317,16 @@ def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[
                 cluster, ref = None, None
             rmsd_best = p.get("rmsd_to_best_angstrom")
             rmsd_sym = p.get("rmsd_symmetry_angstrom")
+            in_box_val = in_box(centroid, box) if frame == "receptor" else None
             pose_entry: Dict[str, Any] = {
                 "pose_id": pose_id(key, n), "index": n, "run": n if eid == "autodock-gpu" else None, "cluster": cluster,
                 "scores": scores, "rmsd_to_best_A": _rmsd_figure(rmsd_best, basis),
                 "rmsd_symmetry_to_best_A": _rmsd_figure(rmsd_sym, f"derived:symmetry_rmsd:{basis}"),
                 "rmsd_to_reference_A": figure(ref, basis, unit="Å", direction="lower_better") if ref is not None else None,
                 "rmsd_to_control_A": None, "is_best": n == best, "is_engine_top": n == engine_top,
-                "in_box": in_box(centroid, box) if frame == "receptor" else None, "centroid": centroid,
+                "in_box": in_box_val, "centroid": centroid,
                 "atoms": len(atoms) or None, "url": f"/api/runs/{run_id}/poses/{pose_id(key, n)}",
+                "checks": pose_plausibility_checks(atoms, rec_atoms_for_checks if frame == "receptor" else None, in_box_val) if atoms else None,
             }
             if p.get("backbone_rmsd_angstrom") is not None:
                 pose_entry["backbone_rmsd_A"] = _rmsd_figure(p["backbone_rmsd_angstrom"], f"derived:kabsch_ca_rmsd:{basis}")
@@ -1348,7 +1352,15 @@ def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[
                 for other_eid, other_atoms in best_atoms_by_engine.items()
                 if other_eid != eid
             }
-    return {"ligand": ligand, "engines": engines}
+    top_cross_rmsd: Dict[str, Any] = {}
+    sorted_eids = sorted(best_atoms_by_engine)
+    for idx_a, eid_a in enumerate(sorted_eids):
+        for eid_b in sorted_eids[idx_a + 1:]:
+            top_cross_rmsd[f"{eid_a}:{eid_b}"] = _rmsd_figure(
+                symmetry_rmsd(best_atoms_by_engine[eid_a], best_atoms_by_engine[eid_b]),
+                f"derived:symmetry_rmsd:{eid_a}_vs_{eid_b}",
+            )
+    return {"ligand": ligand, "engines": engines, "cross_engine_rmsd_A": top_cross_rmsd}
 
 
 # ---- serving one pose (API_CONTRACT 9.2) ------------------------------------------------------------------
@@ -1611,6 +1623,112 @@ def typed_interactions(receptor_atoms: Sequence[Dict[str, Any]], ligand_atoms: S
     return interactions
 
 
+def pose_plausibility_checks(
+    ligand_atoms: Sequence[Dict[str, Any]],
+    receptor_atoms: Optional[Sequence[Dict[str, Any]]] = None,
+    in_box_val: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Non-blocking PoseBusters-inspired geometric plausibility telemetry for a 3D ligand pose.
+
+    Evaluates:
+    1. `bond_lengths_ok`: Covalent heavy-atom bond lengths are within [0.95 A, cutoff] and no heavy atom is isolated when N >= 2.
+    2. `intramolecular_clash_free`: Non-1,2 and non-1,3 heavy-atom pairs maintain >= 1.85 A separation.
+    3. `intermolecular_clash_free`: Receptor-ligand heavy-atom pairs maintain >= 2.10 A separation (when receptor is present).
+    4. `in_box`: Centroid sits inside the docking search box (when applicable).
+    """
+    lig_heavy = [a for a in ligand_atoms if a.get("element") != "H"]
+    n = len(lig_heavy)
+    if n == 0:
+        return {
+            "passed": False,
+            "passed_count": 0,
+            "total_checks": 1,
+            "bond_lengths_ok": False,
+            "intramolecular_clash_free": True,
+            "intramolecular_clashes": 0,
+            "min_intra_distance_A": None,
+            "intermolecular_clash_free": None,
+            "intermolecular_clashes": 0,
+            "min_inter_distance_A": None,
+            "in_box": in_box_val,
+        }
+
+    adj: Dict[int, set[int]] = {i: set() for i in range(n)}
+    compressed_bond = False
+    for i in range(n):
+        ei = lig_heavy[i].get("element", "C")
+        for j in range(i + 1, n):
+            ej = lig_heavy[j].get("element", "C")
+            cutoff = 2.25 if (ei in _LONG_BOND_ELEMENTS or ej in _LONG_BOND_ELEMENTS) else 1.90
+            d = math.sqrt(_dist_sq(lig_heavy[i], lig_heavy[j]))
+            if d <= cutoff:
+                adj[i].add(j)
+                adj[j].add(i)
+                if d < 0.95:
+                    compressed_bond = True
+
+    bond_lengths_ok = (not compressed_bond) and (n == 1 or all(len(adj[i]) >= 1 for i in range(n)))
+
+    # Exclude 1,2 (bonded) and 1,3 (geminal) heavy-atom pairs from intramolecular clash checks
+    excl: set[Tuple[int, int]] = set()
+    for i in range(n):
+        for nb in adj[i]:
+            excl.add((min(i, nb), max(i, nb)))
+            for nb2 in adj[nb]:
+                if nb2 != i:
+                    excl.add((min(i, nb2), max(i, nb2)))
+
+    intra_clashes = 0
+    min_intra: Optional[float] = None
+    for i in range(n):
+        for j in range(i + 1, n):
+            if (i, j) in excl:
+                continue
+            d = math.sqrt(_dist_sq(lig_heavy[i], lig_heavy[j]))
+            if min_intra is None or d < min_intra:
+                min_intra = d
+            if d < 1.85:
+                intra_clashes += 1
+    intra_ok = intra_clashes == 0
+
+    inter_clashes = 0
+    min_inter: Optional[float] = None
+    inter_ok: Optional[bool] = None
+    if receptor_atoms:
+        rec_heavy = [a for a in receptor_atoms if a.get("element") != "H"]
+        if rec_heavy:
+            for r in rec_heavy:
+                for l in lig_heavy:
+                    d2 = _dist_sq(r, l)
+                    if min_inter is None or d2 < min_inter * min_inter:
+                        min_inter = math.sqrt(d2)
+                    if d2 < 4.41:  # 2.10^2
+                        inter_clashes += 1
+            inter_ok = inter_clashes == 0
+
+    check_booleans = [bond_lengths_ok, intra_ok]
+    if inter_ok is not None:
+        check_booleans.append(inter_ok)
+    if in_box_val is not None:
+        check_booleans.append(bool(in_box_val))
+
+    passed_count = sum(1 for c in check_booleans if c)
+    total_checks = len(check_booleans)
+    return {
+        "passed": passed_count == total_checks,
+        "passed_count": passed_count,
+        "total_checks": total_checks,
+        "bond_lengths_ok": bond_lengths_ok,
+        "intramolecular_clash_free": intra_ok,
+        "intramolecular_clashes": intra_clashes,
+        "min_intra_distance_A": round(min_intra, 2) if min_intra is not None else None,
+        "intermolecular_clash_free": inter_ok,
+        "intermolecular_clashes": inter_clashes,
+        "min_inter_distance_A": round(min_inter, 2) if min_inter is not None else None,
+        "in_box": in_box_val,
+    }
+
+
 def contacts_doc(
     result: Dict[str, Any],
     n: int,
@@ -1643,12 +1761,14 @@ def contacts_doc(
                          "ligand_atoms": sorted(i for i in entry["ligand"] if i >= 0)})
     residues.sort(key=lambda r: r["min_distance_A"])
     typed_list = typed_interactions(rec_atoms, ligand_atoms) if include_typed else None
+    checks = pose_plausibility_checks(ligand_atoms, rec_atoms) if include_typed else None
     return {
         "method": "distance_and_geometry" if include_typed else "distance_only",
         "cutoff_A": cutoff,
         "pose_id": pose_id(result.get("key") or "", n),
         "residues": residues,
         "typed": typed_list,
+        "checks": checks,
         "note": (
             "geometric heuristic interactions (H-bond, salt bridge, pi-stacking, halogen bond, hydrophobic, clash)"
             if include_typed
@@ -1656,3 +1776,4 @@ def contacts_doc(
         ),
         "pairs": found["pairs"][:500],
     }
+
