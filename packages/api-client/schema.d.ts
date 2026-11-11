@@ -1443,6 +1443,23 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/runs/{id}/exports/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** read-only archive manifest preview before building an export zip (8.15) */
+        post: operations["previewExport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/runs/{id}/followup": {
         parameters: {
             query?: never;
@@ -3214,7 +3231,7 @@ export type components = {
             caps: {
                 cap: number;
                 item: string;
-                of: number;
+                of: number | null;
                 text: string;
             }[];
             files: {
@@ -3222,6 +3239,7 @@ export type components = {
                 count: number | null;
                 path: string;
             }[];
+            molecules: number;
             total_bytes_estimate: number;
         };
         /** @description capability flags of UX_SPEC 11.5 (contract 13) */
@@ -16272,6 +16290,59 @@ export interface operations {
             };
             /** @description E_WORKER_UNAVAILABLE */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    previewExport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ExportIn"];
+            };
+        };
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportPreview"];
+                };
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unknown id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description validation (fields) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -683,4 +683,45 @@ def test_compare_kendall_tau_selectivity_and_per_engine_ranks(client):
     assert eng_cmp["rows"]["rows"][0]["rank_b"] is None
 
 
+def test_export_preview_endpoint_pymol_chimerax_and_slurm_script(client):
+    c, tmp = client
+    rid = start(c, tmp, box={"center": [1, 2, 3], "size": [20, 20, 20]}, engines=[{"engine_id": "apifake", "params": {"nrun": 5}}])["id"]
+    doc = wait_done(c, rid)
+
+    prev = c.post(
+        f"/api/runs/{rid}/exports/preview",
+        json={
+            "what": {"kind": "all"},
+            "include": {
+                "table_csv": True,
+                "record_json": True,
+                "best_pose_sdf": True,
+                "complexes_pdb": True,
+                "viewer_script": "pymol",
+                "script": {"format": "slurm", "flavor": "ligandry"},
+                "citations_bibtex": True,
+                "report_html": False,
+                "flex_audit_json": True,
+            },
+            "csv": {"header_comments": True},
+        },
+    )
+    assert prev.status_code == 200, prev.text
+    pdoc = prev.json()
+    paths = [f["path"] for f in pdoc["files"]]
+    assert "ligandry_t/complexes/" in paths
+    assert "ligandry_t/run.sbatch" in paths
+    assert "ligandry_t/citations.bib" in paths
+    assert pdoc["molecules"] == 2
+    assert pdoc["total_bytes_estimate"] > 0
+    # Read-only preview never creates an export directory on disk
+    assert not (tmp / "runs" / rid / "exports").exists()
+
+    slurm = c.post("/api/export/script", json={"run_id": rid, "format": "slurm", "flavor": "ligandry"})
+    assert slurm.status_code == 200
+    assert "#SBATCH" in slurm.text
+    assert f"# plan_hash {doc['plan_hash']}" in slurm.text
+
+
+
 

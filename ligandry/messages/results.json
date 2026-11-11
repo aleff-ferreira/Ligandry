@@ -343,5 +343,21 @@
   "results.compare.badge_shared_top": "Dual top lead",
   "results.compare.col_selectivity": "Selectivity",
   "results.compare.col_delta_score": "Delta score (B - A)",
-  "results.compare.movers_title": "Largest rank shifts"
+  "results.compare.movers_title": "Largest rank shifts",
+  "results.export.file.complexes_pdb": "Aligned receptor-ligand complexes (complexes/*.pdb)",
+  "results.export.file.citations_bib": "Software and method citations (citations.bib)",
+  "results.export.viewer_label": "Desktop structure session",
+  "results.export.viewer_none": "None",
+  "results.export.viewer_pymol": "PyMOL (load.pml)",
+  "results.export.viewer_chimerax": "ChimeraX (load.cxc)",
+  "results.export.script_format_label": "Pipeline script target",
+  "results.export.script_bash": "Local Bash (run.sh)",
+  "results.export.script_slurm": "HPC SLURM job (run.sbatch)",
+  "results.export.script_generate_slurm": "Preview SLURM script",
+  "results.export.preview_btn": "Preview archive manifest",
+  "results.export.preview_title": "Archive manifest preview ({molecules} molecules, ~{size})",
+  "results.export.preview_col_file": "Archive path",
+  "results.export.preview_col_items": "Items",
+  "results.export.preview_col_size": "Est. size",
+  "results.export.preview_always": "Every bundle also seals ro-crate-metadata.json (W3C RO-Crate 1.1) and MANIFEST.json (SHA-256 checksums)."
 }

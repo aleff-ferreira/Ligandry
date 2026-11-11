@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { runQuery } from '../../shared/api';
+import { api, runQuery } from '../../shared/api';
 import { unexplainedDisabledControls } from '../../shared/plan';
 import type * as ShellModule from '../../shared/shell';
 import { ToastProvider, TooltipProvider } from '../../shared/ui';
@@ -84,4 +84,58 @@ describe('ExportPage', () => {
     expect(container.querySelector('[data-stamp="rigid_body"]')).toBeTruthy();
     expect(screen.getByText(/This screen used Rigid body \(your choice\)/)).toBeTruthy();
   });
+
+  it('auto-enables aligned PDB complexes for PyMOL/ChimeraX, switches SLURM preview target, and renders archive manifest preview', async () => {
+    const postSpy = vi.spyOn(api, 'POST').mockResolvedValue({
+      data: {
+        files: [
+          { path: 'ligandry_screen/table.csv', bytes_estimate: 2400, count: 6 },
+          { path: 'ligandry_screen/complexes/', bytes_estimate: 360000, count: 6 },
+          { path: 'ligandry_screen/complexes/load.pml', bytes_estimate: 2000, count: 6 },
+          { path: 'ligandry_screen/run.sbatch', bytes_estimate: 60000, count: null },
+        ],
+        total_bytes_estimate: 424400,
+        caps: [],
+        molecules: 6,
+      },
+      response: new Response(null, { status: 200 }),
+    } as never);
+
+    try {
+      const { container } = await mountExport(null);
+
+      const complexesBox = screen.getByRole('checkbox', {
+        name: 'Aligned receptor-ligand complexes (complexes/*.pdb)',
+      });
+      expect(complexesBox.getAttribute('aria-checked')).toBe('false');
+
+      fireEvent.click(screen.getByRole('radio', { name: 'PyMOL (load.pml)' }));
+      expect(complexesBox.getAttribute('aria-checked')).toBe('true');
+
+      fireEvent.click(screen.getByRole('radio', { name: 'HPC SLURM job (run.sbatch)' }));
+      expect(screen.getByRole('button', { name: 'Preview SLURM script' })).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Preview archive manifest' }));
+      await screen.findByText('ligandry_screen/complexes/load.pml');
+      expect(postSpy).toHaveBeenCalledWith(
+        '/api/runs/{id}/exports/preview',
+        expect.objectContaining({
+          body: expect.objectContaining({
+            include: expect.objectContaining({
+              complexes_pdb: true,
+              viewer_script: 'pymol',
+              script: { format: 'slurm', flavor: 'ligandry' },
+            }),
+          }),
+        }),
+      );
+      expect(container.querySelector('[data-export-manifest]')).toBeTruthy();
+      expect(screen.getByText('ligandry_screen/run.sbatch')).toBeTruthy();
+      expect(container.textContent).not.toMatch(/\/home\/|C:\\/);
+    } finally {
+      postSpy.mockRestore();
+    }
+  });
 });
+
+
