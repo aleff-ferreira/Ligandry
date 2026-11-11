@@ -5,12 +5,39 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ligandry"
 version = "0.1.0"
-description = "Unified multi-engine virtual screening platform"
+description = "Local-first multi-engine molecular docking and virtual screening workbench for AutoDock-GPU, GNINA, Vina-GPU, Boltz-2, and DynamicBind."
 readme = "README.md"
 requires-python = ">=3.10"
+keywords = [
+    "molecular-docking",
+    "virtual-screening",
+    "autodock-gpu",
+    "gnina",
+    "vina-gpu",
+    "boltz-2",
+    "dynamicbind",
+    "cheminformatics",
+    "structural-bioinformatics",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "Topic :: Scientific/Engineering :: Chemistry",
+]
 dependencies = [
     "tomli>=2.0; python_version < '3.11'",
 ]
+
+[project.urls]
+Homepage = "https://github.com/aleff-ferreira/Ligandry"
+Repository = "https://github.com/aleff-ferreira/Ligandry"
+Issues = "https://github.com/aleff-ferreira/Ligandry/issues"
 
 [project.optional-dependencies]
 # The launcher environment is installed with the 'server' extra (install.sh); the bare package stays dependency-free

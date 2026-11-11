@@ -4,13 +4,11 @@
 
 ## Unified Screening Platform
 
-New repo combining VS_UI (AutoDock-GPU pipeline, FastAPI + vanilla JS) and DBSA (DynamicBind script), extended
-with AutoDock-Vina-GPU, GNINA and Boltz-2, behind a brand-new front end.
+Unified multi-engine virtual screening workbench combining AutoDock-GPU, AutoDock-Vina-GPU 2.1, GNINA, Boltz-2,
+and DynamicBind behind a local-first scientific interface.
 
 **Design principle:** the platform is built for the full capability of every engine. Hardware is a deployment
 detail, never a feature limit. This machine is one possible execution target among many.
-
-I read "GMINA" as GNINA and "autodockvinaGPU" as Vina-GPU 2.1.
 
 ## 1. Engines (full feature coverage)
 
@@ -20,7 +18,7 @@ I read "GMINA" as GNINA and "autodockvinaGPU" as Vina-GPU 2.1.
 | Vina-GPU 2.1 (AutoDock-Vina-GPU, QuickVina2-GPU, QuickVina-W-GPU variants) | PDBQT, box | ΔG, poses | thread, search_depth (auto heuristic or manual), exhaustiveness, ligand-directory batching, OpenCL binary cache |
 | GNINA | Receptor PDB, ligand SDF, box, `--autobox_ligand` or `--autobox_add` | Vina score, CNNscore, CNNaffinity, CNNvariance | CNN ensembles, `--cnn_scoring` modes (rescore, refinement, all), exhaustiveness, flexible residues, minimize and score-only, covalent docking |
 | Boltz-2 | YAML (protein, ligands, DNA/RNA, ions) | Co-folded complexes (mmCIF/PDB), confidence (pLDDT, pTM, ipTM, PAE), affinity_pred_value, affinity_probability_binary | MSA server or local MSA, templates, pocket and contact constraints, diffusion samples, recycling steps, affinity mode, steering potentials, multi-GPU data-parallel predict |
-| DynamicBind (from DBSA) | Protein PDB, SMILES library | Affinity, LDDT, relaxed complexes | Full DBSA workflow plus configurable inference steps, poses per complex, relaxation, combined-score weights |
+| DynamicBind | Protein PDB, SMILES library | Affinity, LDDT, relaxed complexes | Batch `--hts` screening plus configurable inference steps, poses per complex, relaxation, combined-score weights |
 
 ### Engine plugin interface
 
@@ -44,7 +42,7 @@ Engines declare what they need. A backend decides where the job runs:
 |---|---|
 | Local | Workstation or laptop, with any number of GPUs |
 | SSH remote | A GPU server or a native-Linux box |
-| SLURM / PBS | HPC clusters (extends VS_UI's SLURM export into real submission and monitoring) |
+| SLURM / PBS | HPC clusters (standalone script export and cluster execution) |
 | Docker / Apptainer | Per-engine images, so each engine keeps its own CUDA, OpenCL and torch stack |
 | Cloud | AWS, GCP, Azure or any GPU VM, as a worker pool |
 
@@ -53,8 +51,8 @@ and checkpoints so runs resume on any backend. Different engines in one project 
 For example, Boltz-2 on a remote A100 node and Vina-GPU on a native OpenCL host.
 
 Consensus screening runs several engines on the same library, rank-normalises the scores and combines them with
-user-set weights. DBSA's `0.5·(1−norm_affinity) + 0.5·norm_lddt` becomes one preset. Others include Vina plus
-CNNaffinity, and Boltz-2 affinity plus docking.
+user-set weights. Presets include AutoDock-GPU plus GNINA CNNaffinity, Vina plus CNNaffinity, Boltz-2 affinity
+plus docking, and DynamicBind affinity plus pose confidence (`0.5·norm_affinity + 0.5·norm_lddt`).
 
 ## 3. Portable, modular installation (core requirement)
 
@@ -94,67 +92,58 @@ estimate, dependencies, supported OS and arch, install steps, health check, unin
 - The UI only shows features whose components are installed. Missing ones appear as "Install this engine" cards,
   so nothing breaks when a feature is absent.
 
-## 4. Repo layout (new repo)
+## 4. Repo layout
 
 ```
 apps/web/            React + Vite + TypeScript front end
-apps/api/            FastAPI back end
+ligandry/            FastAPI back end, CLI, installer, prep & execution pipeline
   engines/           autodock_gpu.py vina_gpu.py gnina.py boltz2.py dynamicbind.py
-  backends/          local.py ssh.py slurm.py container.py cloud.py
-  core/              scheduler.py jobs.py checkpoints.py consensus.py library.py receptor.py
-  routers/           REST + SSE
+  prep/              receptor_analysis.py grid.py ligands.py meeko_worker.py stage.py
+  plan/              models.py planner.py store.py
+  api/               REST + resumable SSE routers
 packages/            OpenAPI-generated TypeScript client
-infra/               per-engine Dockerfiles, Apptainer defs, compose, installers
 docs/  tests/
 ```
 
-VS_UI's parsers (`library_parser`, `dlg_parser`, `kmer_generator`, `script_generator`) are ported with tests.
-Large binaries and weights are fetched by installers or pulled in container images rather than committed.
+Library intake, DLG parsing, k-mer peptide generation, and standalone cluster script export are pure Python with
+dedicated unit test suites. Large binaries and weights are fetched into `~/.ligandry` on demand rather than committed.
 
-## 4b. Front end (award-level design)
+## 4b. Front end (design system & workbench)
 
-Stack: React 18, Vite, TypeScript, Tailwind with a custom design-token layer, Radix primitives, Framer Motion,
-Mol* for the 3D viewer, Apache ECharts or visx for charts, TanStack Table with virtualisation for 100k+ rows,
+Stack: React, Vite, TypeScript, Tailwind with a custom design-token layer, Radix primitives, Motion,
+interactive 3D receptor/pose viewer, accessible SVG scientific charts, virtualised data grid for 100k+ rows,
 and OpenAPI-generated types.
 
 Look and feel:
 
 - Dark-first "lab instrument" aesthetic with a refined light theme. Graphite surfaces, one precise accent colour
-  per engine, and subtle gradient and glass layers.
+  per engine, and high-contrast accessible tokens.
 - Variable-font fluid typography, with monospace tabular numerals for data.
-- Purposeful motion: animated pipeline graph, live device and throughput gauges, shared-element transitions from
-  table row to 3D pose.
-- Command palette (⌘K), keyboard-first navigation, responsive from tablet to ultrawide.
-- WCAG AA, reduced-motion support, Lighthouse targets of 95 or above.
-- A distinct brand identity: logo, icon set, illustrated empty states and a landing page.
+- Purposeful motion: live 5-stage pipeline telemetry, molecule accounting funnel, live leading-hits stream, and
+  keyboard-first transitions from table row to 3D pose.
+- Command palette (`Ctrl+K`), keyboard-first navigation (`j`/`k`/`Enter`), responsive down to `360 px`.
+- WCAG AA contrast gates, colour-blind safe five-engine palette, and reduced-motion support.
 
 Screens:
 
-- **Command Center.** Engine and backend health, device map, queue, recent runs.
-- **Project Setup.** A stepper that takes receptor, then pocket (draw the box in 3D, pick a reference ligand, or
-  auto-detect), then ligand library, then engines and backends.
-- **Engine Config.** Schema-driven forms with presets ("Fast triage", "Balanced", "Max accuracy") and cost and
-  time estimates.
-- **Live Run.** Pipeline graph, SSE log terminal, per-engine and per-device progress, ETA.
-- **Results Explorer.** Virtualised table linked to histogram and scatter, 3D pose viewer with interaction
-  contacts, pose compare, and a consensus view (UpSet, rank-correlation matrix, per-engine score radar).
-- **Reports and Export.** CSV, PDBQT and SDF export, PDF or HTML report, and SLURM or bash export.
+- **Home & Engine Hub.** Engine and runtime health, self-tests, disk accounting, and recent screens.
+- **Screen Planning Wizard.** Stepper covering Target, Molecules (with physicochemical filter presets and k-mer generator), Flexibility (2D RDKit/Meeko torsion audit), Pocket (3D box geometry & padding), Engines, and Review.
+- **Live Run Telemetry.** 5-stage pipeline strip, molecule funnel bar, live leading-molecules stream, per-engine progress, and searchable SSE logs.
+- **Results, Compare & Consensus.** Virtualised ranking table with empirical enrichment recall curves (`ROC-AUC`, `BEDROC₂₀`, `EF`), 3D pose viewer with pocket contacts and ranked hit stepper, rank-concordance scatter comparison, and weighted consensus recipes.
+- **Sealed Record & Archival Export.** Cryptographically sealed `record.json`, W3C RO-Crate 1.1 (`ro-crate-metadata.json`), SHA-256 `MANIFEST.json`, `REFERENCES.bib`, and standalone Bash or SLURM scripts.
 
 ## 5. Milestones
 
-1. **Foundation.** Create the repo, scaffold API and web, define the engine and backend interfaces and
-   scheduler, port the VS_UI core, and wire AutoDock-GPU through the local backend end to end.
-2. **Engines.** GNINA, then Boltz-2, then Vina-GPU, then DynamicBind. Each gets an adapter, a container recipe,
-   tests, and a mock mode for CI.
-3. **Backends and consensus.** SSH, SLURM and container backends, and the combined scoring layer.
-4. **UI build-out.** Design system first, then the screens above.
-5. **Polish.** Performance, accessibility, docs, packaging and release.
+1. **Foundation.** Core CLI, modular `~/.ligandry` installer, engine and runstore interfaces, library intake, and AutoDock-GPU batch execution.
+2. **Engines.** GNINA, Boltz-2, AutoDock-Vina-GPU 2.1, and DynamicBind adapters with health probes and deterministic seeding.
+3. **Scientific Rigor & Provenance.** 2D/3D conformer validation, Meeko torsion auditing, chirality-preserving symmetry RMSD, tie-exact enrichment metrics, and W3C RO-Crate 1.1 archival.
+4. **UI Workbench.** Token-driven React workbench, 3D pocket/pose viewer, live telemetry, consensus & run comparison.
+5. **Verification.** End-to-end Playwright smoke/honesty gates, WCAG contrast/palette checks, and packaging verification.
 
-Each milestone ends with a runnable build and tests.
+Each milestone ends with a runnable build and automated tests.
 
 ## 6. Decisions
 
-1. Repo and platform name: **Ligandry** (decided by the owner). Visibility: private by default.
-2. Local installs (conda envs and model weights needed to develop and test the engines on this machine): installed
-   under the default prefix `~/.ligandry`.
-3. Test data: VS_UI's `sample_data` (trypanothione reductase and peptides) is the reference case.
+1. Repo and platform name: **Ligandry**. Loopback-only (`127.0.0.1`) by default.
+2. Local installs (conda envs, CUDA runtimes, and model weights): isolated under `~/.ligandry` with zero root access.
+3. Reference benchmark dataset: *Trypanosoma cruzi* trypanothione reductase (`tr.pdb`) with trypanocidal small molecules and peptide fragments.

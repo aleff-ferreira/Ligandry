@@ -1,9 +1,9 @@
 """Ligand library intake: detect formats, split multi-compound files and archives, give every compound a name.
 
-Ported from VS_UI's `library_parser`. Splitting is pure Python (VS_UI started an Open Babel process per compound just
-to read its metadata) and archives are extracted with path-traversal and size guards. The result is a list of
-`Ligand` objects: SMILES and peptide sequences carry no file, structure files are written one per compound into the
-staging directory. Preparation (3D, PDBQT, ...) is the engines' business and happens later, in `ligandry.prep`.
+Splitting is pure Python (no subprocess per compound just to read metadata) and archives are extracted with
+path-traversal and size guards. The result is a list of `Ligand` objects: SMILES and peptide sequences carry no file,
+structure files are written one per compound into the staging directory. Preparation (3D, PDBQT, ...) is the engines'
+business and happens later, in `ligandry.prep`.
 
 What this module records besides the ligands (API_CONTRACT 6.1, UX_SPEC 4.3): where every molecule came from
 (`meta[name]["source_file"]`, `line`, `record`), every entry that was skipped as a *problem* with its line number
@@ -134,7 +134,7 @@ def _looks_like_csv(sample: str) -> bool:
 
 
 def _short_name(raw: str, fallback: str) -> str:
-    """A filesystem-safe name from a header or title: its first word, up to any ';' (so VS_UI's
+    """A filesystem-safe name from a header or title: its first word, up to any ';' (so
     `fragment_1;4E0V_1|Chains A, B|...` headers become `fragment_1` and `sp|P12345|X_HUMAN` stays unique)."""
     head = re.split(r"\s", raw.strip(), maxsplit=1)[0].split(";")[0]
     return _UNSAFE.sub("_", head).strip("._") or fallback

@@ -9,7 +9,7 @@ Physics-based GPU docking, 3D CNN rescoring, biomolecular co-folding, and flexib
 [![Platform](https://img.shields.io/badge/platform-Ubuntu%2020.04--24.04%20%7C%20WSL2-0f172a?style=flat-square)](#1-command-quickstart)
 [![Python](https://img.shields.io/badge/python-3.10%2B%20(3.12%20managed)-1e293b?style=flat-square)](#development)
 [![Engines](https://img.shields.io/badge/engines-AutoDock--GPU%20%7C%20GNINA%20%7C%20Vina--GPU%20%7C%20Boltz--2%20%7C%20DynamicBind-2563eb?style=flat-square)](#five-engines-one-workbench)
-[![Zero Root](https://img.shields.io/badge/install-isolated%20%7E%2F.ligandry%20%C2%B7%20no%20sudo-059669?style=flat-square)](#1-command-quickstart)
+[![Provenance](https://img.shields.io/badge/archival-W3C%20RO--Crate%201.1%20%C2%B7%20SHA--256-059669?style=flat-square)](#6-cryptographically-sealed-scientific-record--ro-crate-archival)
 
 </div>
 
@@ -26,13 +26,14 @@ Physics-based GPU docking, 3D CNN rescoring, biomolecular co-folding, and flexib
 Virtual screening workflows often require stitching together fragile shell scripts, conflicting Conda/CUDA environments, silent receptor/ligand conversion steps, and disconnected CSV spreadsheets. **Ligandry** brings receptor preparation, torsion auditing, multi-engine GPU execution, 3D pose inspection, and consensus ranking into a single local workbench:
 
 - **One Command from Zero to Browser** — Clone and run `./install.sh`. No `sudo`, no global Python or Conda conflicts, no manual frontend builds, and no shell-profile edits. Every runtime and weight file lives cleanly inside `~/.ligandry`.
-- **Zero Silent Rigid-Body Docking** — Broken ligand preparation can quietly dock flexible molecules as rigid bodies. Ligandry audits rotatable bonds across **RDKit**, **Meeko**, and the **engine's own post-run output receipt**, letting you inspect and freeze or release individual torsions in 2D before spending GPU cycles.
+- **Zero Silent Rigid-Body or 2D Docking** — Broken ligand preparation can quietly dock flexible molecules as rigid bodies or pass flat 2D depictions straight into an engine. Ligandry detects 2D SDF inputs automatically for 3D embedding, resolves receptor `altLoc` conformers coherently per residue, and cross-checks rotatable bonds across **RDKit**, **Meeko**, and the **engine's post-run output receipt**, letting you freeze or release individual torsions in 2D before spending GPU cycles.
 - **Five Complementary Paradigms Under One Roof** — Run classical Lamarckian genetic algorithms (**AutoDock-GPU**), empirical OpenCL docking (**AutoDock-Vina-GPU 2.1**), 3D convolutional neural rescoring (**GNINA**), biomolecular co-folding + affinity (**Boltz-2**), and flexible-protein diffusion docking (**DynamicBind**) on the same prepared pocket and ligand set.
-- **Provenance-Backed Metrics & Pose Analytics** — Every score carries its unit, optimization direction, uncertainty bounds, and provenance basis:
-  - **Symmetry-Corrected Heavy-Atom RMSD**: Graph-isomorphism and terminal-group matching (`-COO⁻`, `-NO₂`, `-CF₃`, 180° phenyl flips) both across poses of an engine and across different engines (`cross_engine_rmsd_A`).
-  - **Screening Enrichment & Consensus**: Automatic **ROC-AUC**, **BEDROC₂₀**, and **Enrichment Factors (EF 1%, 5%, 10%)** when active controls are present, alongside direction-aware Spearman rank correlation and tie-safe midrank consensus scoring.
+- **Provenance-Backed Metrics & Pose Analytics** — Every score carries its unit, optimization direction, uncertainty bounds, and provenance basis, with non-finite (`NaN`/`±inf`) engine outputs explicitly quarantined:
+  - **Chirality- & Salt-Aware Symmetry-Corrected RMSD**: Graph-automorphism heavy-atom matching (`-COO⁻`, `-NO₂`, `-CF₃`, 180° phenyl flips) enforcing signed tetrahedral chiral volume parity (so *R*/*S* enantiomers never collapse) and largest-fragment counterion isolation for multi-component salts, both within an engine and across engines (`cross_engine_rmsd_A`).
+  - **Tie-Exact Screening Enrichment & Consensus**: Mann–Whitney midrank **ROC-AUC**, tie-averaged Boltzmann **BEDROC₂₀**, tie-interpolated **Enrichment Factors (EF 1%, 5%, 10%)**, and empirical recall curves when active controls are present, alongside Spearman rank-concordance scatter plots and tie-safe midrank consensus scoring.
+- **Deterministic Reproducibility & W3C RO-Crate Archival** — Seeds propagate end-to-end across RDKit `ETKDGv3` conformer generation, GPU docking runs, and exported cluster scripts. Completed screens seal SHA-256 digests of raw inputs and engine binaries, component lockfiles, full BibTeX citations (`REFERENCES.bib`), and **W3C RO-Crate 1.1** (`ro-crate-metadata.json`) archival bundles.
 - **Hardware-Aware GPU Runtimes (Including NVIDIA Blackwell)** — Official AutoDock-GPU release binaries stop at compute capability `sm_90`. When Ligandry detects an **RTX 50-series / B200 (Blackwell)** GPU, it automatically compiles AutoDock-GPU from source with CUDA 12.9 for your silicon, verifies shared libraries via `ligandry doctor`, and rolls back cleanly on any interrupted step.
-- **Cluster-Ready Standalone Export** — Export any configured screen as a **self-contained Bash or SLURM script** (including the Meeko torsion worker and DLG parser) that runs on HPC clusters without requiring Ligandry on the cluster nodes.
+- **Cluster-Ready Standalone Export** — Export any configured screen as a **self-contained Bash or SLURM script** (with pinned RNG seeds, embedded Meeko torsion worker, and DLG parser) that runs on HPC clusters without requiring Ligandry on the cluster nodes.
 
 ---
 
@@ -71,15 +72,15 @@ Every ligand's torsion tree is cross-checked between **RDKit**, **Meeko**, and t
   <img src="docs/screenshots/flexibility-audit.png" alt="2D Molecular Flexibility and Torsion Audit Drawer" width="100%" />
 </p>
 
-### 2. Plain-Language Campaign Planning & Measured GPU Presets
-As you configure your target, binding box, library, and engines, Ligandry maintains a live **Scientific Sentence** summarizing the exact protocol: protein chains, box dimensions and center in Å, torsion policy, engine effort presets, measured per-molecule throughput on your GPU, and deterministic RNG seed.
+### 2. Plain-Language Campaign Planning, Filter Presets & Measured GPU Presets
+Apply one-click physicochemical library filters (**Lipinski drug-like**, **Congreve fragment**, **Teague lead-like**), generate k-mer peptide scans, and re-fit pocket padding inline. Ligandry maintains a live **Scientific Sentence** summarizing the exact protocol: protein chains, box dimensions and center in Å, torsion policy, engine effort presets, measured per-molecule GPU throughput, and deterministic RNG seeds.
 
 <p align="center">
   <img src="docs/screenshots/engines-config.png" alt="Engine Selection, Effort Presets, and Live Scientific Sentence" width="100%" />
 </p>
 
-### 3. Interactive 3D Target, Pocket Contacts & Binding-Box Geometry
-Inspect multi-chain crystal structures interactively with depth-cued Cα ribbons, heteroatom-colored poses, 3D dashed pocket-to-ligand contact lines, clickable box face handles, and a coordinate/distance hover HUD. Reuse saved active-site pockets, or define search boxes around co-crystallized ligands, catalytic residues, or reference coordinates.
+### 3. Interactive 3D Target, Pocket Contacts & Hit Navigation
+Inspect multi-chain crystal structures interactively with depth-cued Cα ribbons, heteroatom-colored poses, 3D dashed pocket-to-ligand contact lines, clickable box face handles, and keyboard-first (`j` / `k` / `Enter`) ranked hit stepping from the results table directly through 3D poses.
 
 <p align="center">
   <img src="docs/screenshots/target-3d-pocket.png" alt="3D Protein Target Structure and Saved Binding Pocket" width="100%" />
@@ -92,8 +93,15 @@ Install only the engines you need. Every engine and CUDA runtime (`cuda-core`, `
   <img src="docs/screenshots/engines-hub.png" alt="Isolated GPU Engines and Runtime Self-Test Hub" width="100%" />
 </p>
 
-### 5. Cryptographically Sealed Scientific Record (`record.json`)
-Every completed screen seals an immutable audit trail: SHA-256 digests of input structures and libraries, exact tool and engine versions, recorded RNG seeds, engine torsion receipts, and protocol decisions — ready to archive alongside a manuscript or re-open as a new draft.
+### 5. Live Pipeline Telemetry & Fault-Tolerant Checkpointing
+Track campaigns in real time across a 5-stage pipeline strip (`Queued` → `Preparation` → `Docking` → `Ranking` → `Sealed record`), segmented molecule accounting funnel, live leading-molecules stream, per-engine batch throughput, and searchable SSE logs. SQLite WAL checkpoints and `parse_partial` batch salvage recover completed molecules cleanly even after a power loss or process interruption.
+
+<p align="center">
+  <img src="docs/screenshots/live-telemetry.png" alt="Live 5-Stage Pipeline Telemetry and Per-Engine Batch Progress" width="100%" />
+</p>
+
+### 6. Cryptographically Sealed Scientific Record & RO-Crate Archival
+Every completed screen seals an immutable audit trail (`record.json`) with SHA-256 digests of raw input structures, libraries, and engine executables, installed component lockfiles, recorded RNG seeds, engine torsion receipts, and protocol decisions — exportable as a self-contained **W3C RO-Crate 1.1** bundle (`ro-crate-metadata.json`, SHA-256 `MANIFEST.json`, and `REFERENCES.bib`) ready to deposit alongside a manuscript.
 
 <p align="center">
   <img src="docs/screenshots/record-provenance.png" alt="Sealed Scientific Record and Input Hash Verification" width="100%" />
@@ -107,7 +115,7 @@ Every completed screen seals an immutable audit trail: SHA-256 digests of input 
 |---|---|---|---|
 | **AutoDock-GPU** | `autodock-gpu`, `autogrid4` | Physics-based Lamarckian GA + ADADELTA local search (ΔG, kcal/mol) | Batch mode (maps loaded once per batch); prebuilt CUDA 12 / OpenCL binaries up to `sm_90`, **auto-compiled from source with CUDA 12.9 on NVIDIA Blackwell (`sm_120`)** |
 | **GNINA** | `gnina` | 3D Convolutional Neural Network pose scoring & rescoring (`CNNscore`, `CNNaffinity`) | Official CUDA 12.8 binary wired to isolated `cuda-core` + `cuda-dnn` (cuDNN 9) runtimes |
-| **AutoDock-Vina-GPU 2.1** | `vina-gpu` | OpenCL-accelerated empirical Vina / QuickVina2-GPU / QuickVina-W-GPU | Built from source in an isolated Conda C++/OpenCL toolchain |
+| **AutoDock-Vina-GPU 2.1** | `vina-gpu` | OpenCL-accelerated empirical Vina / QuickVina2-GPU / QuickVina-W-GPU | Built from source in an isolated Conda C++/OpenCL toolchain with deterministic `--seed` support |
 | **Boltz-2** | `boltz2` | Biomolecular structure co-folding + binding affinity prediction | Isolated Python 3.12 + PyTorch CUDA environment |
 | **DynamicBind** | `dynamicbind` | Equivariant-diffusion **flexible-protein** induced-fit docking | Pinned inference + Amber relaxation environments with Zenodo v2 checkpoints |
 
@@ -123,11 +131,11 @@ Start from raw structures and chemical tables — Ligandry orchestrates every pr
 |---|---|---|
 | **1. Library Intake** | `ligandry.library` | Ingests `.smi`, `.sdf`, `.mol2`, `.csv.gz`, FASTA peptides, `.pdb`/`.pdbqt`, and `.zip`/`.tar` archives (path-traversal guarded, deduplicated, hashed) |
 | **2. Peptide Scanning** | `ligandry.peptides` | Generates sliding k-mer peptide windows (e.g., 3–9-mers) across source proteomes |
-| **3. Receptor Prep** | `PDB2PQR` + `PROPKA` + `Meeko` | Protonates unprotonated PDBs at target pH (default `7.4`) and writes AutoDock-typed `.pdbqt` |
+| **3. Receptor Prep** | `PDB2PQR` + `PROPKA` + `Meeko` | Resolves `altLoc` conformers coherently by residue occupancy, protonates at target pH (default `7.4`), and writes AutoDock-typed `.pdbqt` |
 | **4. Grid Generation** | `AutoGrid4` | Computes & caches affinity/electrostatic/desolvation maps keyed by receptor, box, and **actual library atom types** (macrocycle glue pseudoatoms filtered, completion verified) |
-| **5. Ligand & Torsion Prep** | `RDKit` (`ETKDG` + `MMFF94`) + `Meeko` | Generates 3D conformers, builds explicit **torsion trees**, and records bond-by-bond flexibility audits |
-| **6. Multi-Engine Execution** | `ligandry.runner` | Runs selected engines in batch mode with resumable checkpoints; a malformed ligand fails only where required, never aborting the campaign |
-| **7. Consensus, Enrichment & Export** | `ligandry.consensus`, `ligandry.poses`, `ligandry.export` | Midrank/minmax consensus normalization, symmetry-corrected RMSD, ROC-AUC / BEDROC₂₀ / EF enrichment, `record.json`, and standalone **Bash / SLURM** cluster scripts |
+| **5. Ligand & Torsion Prep** | `RDKit` (`ETKDGv3` + `MMFF94`) + `Meeko` | Detects 2D SDFs automatically, embeds seeded 3D conformers, builds explicit **torsion trees**, and records bond-by-bond flexibility audits |
+| **6. Multi-Engine Execution** | `ligandry.runner`, `ligandry.runstore` | Runs selected engines in batch mode with SQLite WAL checkpoints, non-finite score rejection, and crash-interrupted batch salvage |
+| **7. Consensus, Enrichment & Archival** | `ligandry.consensus`, `ligandry.poses`, `ligandry.exports` | Midrank/minmax consensus, chirality/salt-safe symmetry RMSD, tie-exact ROC-AUC / BEDROC₂₀ / EF + recall curves, W3C RO-Crate 1.1 bundles, and standalone **Bash / SLURM** scripts |
 
 ---
 
@@ -167,6 +175,7 @@ Campaign(
     prefix="~/.ligandry",
     work_dir="work",
     box=Box(center=(58.99, 58.47, 49.19), size=(30.0, 26.25, 26.25)),
+    conformer_seed=8415,
 ).run()
 ```
 
@@ -178,10 +187,10 @@ Campaign(
 | `POST /api/receptors`, `POST /api/libraries`, `POST /api/libraries/kmers` | Upload/index protein structures, chemical libraries, and sliding-window peptide libraries |
 | `POST /api/drafts`, `POST /api/plan/audit` | Interactive screen planning, torsion-tree auditing, and pre-flight decision validation |
 | `POST /api/runs`, `GET /api/runs/{id}/events`, `GET /api/runs/{id}/results` | Launch campaigns, stream real-time SSE progress (`Last-Event-ID` resumable), and query ranked hits |
-| `POST /api/runs/{id}/pause`, `/resume`, `/stop`, `/restart` | Campaign lifecycle control (`restart` resumes cleanly from completed checkpoints) |
-| `POST /api/export/script` | Generate standalone, shell-quoted **Bash** or **SLURM** scripts for HPC clusters (`standard` or `thesis` peptide flavor) |
+| `POST /api/runs/{id}/pause`, `/resume`, `/stop`, `/restart` | Campaign lifecycle control (`restart` salvages partial batches and resumes cleanly from settled checkpoints) |
+| `POST /api/runs/{id}/exports`, `POST /api/export/script` | Build archival **W3C RO-Crate 1.1** bundles (`MANIFEST.json`, `REFERENCES.bib`) or standalone **Bash / SLURM** cluster scripts |
 
-> **Scientific note on stochasticity:** Molecular docking uses stochastic search. Ligands with high torsional freedom docked at low run counts can fluctuate by ~1 kcal/mol across seeds; always compare candidates against known controls and verify top hits across multiple seeds or higher exhaustiveness/run presets.
+> **Scientific note on stochasticity:** Molecular docking uses stochastic search. Ligands with high torsional freedom docked at low run counts can fluctuate by ~1 kcal/mol across seeds; always compare candidates against known controls (`/compare`) and verify top hits across multiple seeds or higher exhaustiveness/run presets.
 
 ---
 
@@ -199,5 +208,4 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev,server]"
 cd apps/web && npm ci && npm run check
 ```
 
-Component manifests live in [`ligandry/components/*.toml`](ligandry/components) with conditional host capability tokens (such as `gpu:blackwell`), and docking adapters implement [`ligandry.engines.base.Engine`](ligandry/engines/base.py). Architectural milestones are documented in [`docs/PLAN.md`](docs/PLAN.md).
-
+Component manifests live in [`ligandry/components/*.toml`](ligandry/components) with conditional host capability tokens (such as `gpu:blackwell`), and docking adapters implement [`ligandry.engines.base.Engine`](ligandry/engines/base.py). Architectural specifications are documented in [`docs/PLAN.md`](docs/PLAN.md), [`docs/API_CONTRACT.md`](docs/API_CONTRACT.md), and [`docs/UX_SPEC.md`](docs/UX_SPEC.md).
