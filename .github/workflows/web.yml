@@ -79,7 +79,7 @@ jobs:
           cache: npm
           cache-dependency-path: apps/web/package-lock.json
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install chromium
       - name: build the page the specs drive
         run: npm run build
       # The config starts the fake API (and, for the gallery project, the dev server) and stops them again.
