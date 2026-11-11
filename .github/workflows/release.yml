@@ -32,6 +32,7 @@ jobs:
       - uses: astral-sh/setup-uv@v4
         with:
           enable-cache: true
+          cache-dependency-glob: "pyproject.toml"
 
       - name: Verify release tag and canonical version parity
         env:
@@ -99,9 +100,10 @@ jobs:
           retention-days: 30
 
       - name: Publish assets to GitHub Release
-        if: github.ref_type == 'tag'
+        if: github.ref_type == 'tag' || github.event.inputs.tag != ''
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag }}
           append_body: true
           generate_release_notes: true
           files: |

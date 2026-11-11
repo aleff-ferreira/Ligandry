@@ -117,7 +117,13 @@ def _headers(*, accept_json: bool = False) -> Dict[str, str]:
     }
     if accept_json:
         headers["Accept"] = "application/vnd.github+json"
-    token = _settings.secret("github_token") or os.environ.get("LIGANDRY_GITHUB_TOKEN") or ""
+    token = (
+        _settings.secret("github_token")
+        or os.environ.get("LIGANDRY_GITHUB_TOKEN")
+        or os.environ.get("GITHUB_TOKEN")
+        or os.environ.get("GH_TOKEN")
+        or ""
+    )
     if token.strip():
         headers["Authorization"] = f"Bearer {token.strip()}"
     return headers
