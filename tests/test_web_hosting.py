@@ -221,7 +221,7 @@ def test_setup_starts_a_detached_server_prints_the_link_and_stop_ends_it(launche
     assert cli.main(["setup", "--no-browser", "--no-wait", "--port", str(port)]) == 0
     out = capsys.readouterr().out
     assert "Ligandry setup  -  everything goes into" in out and "no sudo needed" in out
-    assert "[ok] Ligandry 0.1.0  ready (Python" in out
+    assert f"[ok] Ligandry {__version__}  ready (Python" in out
     assert "[ok] Started         Ligandry is running on this computer only" in out
     assert "stop it with: ligandry stop" in out and "Press Enter" not in out and "\033[" not in out
     url, token = link_in(out, port)

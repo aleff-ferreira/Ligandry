@@ -52,28 +52,28 @@ def test_update_check_parses_github_release_and_handles_404(monkeypatch, tmp_pat
     settings.apply({"network": {"work_offline": False}})
 
     payload = {
-        "tag_name": "v0.2.0",
+        "tag_name": "v99.0.0",
         "published_at": "2026-11-11T12:00:00Z",
-        "html_url": "https://github.com/aleff-ferreira/Ligandry/releases/tag/v0.2.0",
+        "html_url": "https://github.com/aleff-ferreira/Ligandry/releases/tag/v99.0.0",
         "assets": [
             {
-                "name": "ligandry-0.2.0-py3-none-any.whl",
-                "browser_download_url": "https://example.test/ligandry-0.2.0-py3-none-any.whl",
+                "name": "ligandry-99.0.0-py3-none-any.whl",
+                "browser_download_url": "https://example.test/ligandry-99.0.0-py3-none-any.whl",
             },
             {
-                "name": "ligandry-0.2.0-py3-none-any.whl.sha256",
-                "browser_download_url": "https://example.test/ligandry-0.2.0-py3-none-any.whl.sha256",
+                "name": "ligandry-99.0.0-py3-none-any.whl.sha256",
+                "browser_download_url": "https://example.test/ligandry-99.0.0-py3-none-any.whl.sha256",
             },
         ],
     }
     monkeypatch.setattr(updater, "_fetch_bytes", lambda *a, **kw: json.dumps(payload).encode("utf-8"))
     res = updater.check_latest_release()
     assert res["current_version"] == __version__
-    assert res["latest_version"] == "0.2.0"
-    assert res["tag_name"] == "v0.2.0"
+    assert res["latest_version"] == "99.0.0"
+    assert res["tag_name"] == "v99.0.0"
     assert res["update_available"] is True
-    assert res["wheel_url"] == "https://example.test/ligandry-0.2.0-py3-none-any.whl"
-    assert res["sha256_url"] == "https://example.test/ligandry-0.2.0-py3-none-any.whl.sha256"
+    assert res["wheel_url"] == "https://example.test/ligandry-99.0.0-py3-none-any.whl"
+    assert res["sha256_url"] == "https://example.test/ligandry-99.0.0-py3-none-any.whl.sha256"
 
     def raise_404(*a, **kw):
         raise urllib.error.HTTPError("https://api.github.com/...", 404, "Not Found", hdrs=None, fp=io.BytesIO(b"{}"))

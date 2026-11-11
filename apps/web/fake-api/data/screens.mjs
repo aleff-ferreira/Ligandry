@@ -735,7 +735,7 @@ export function settingsDoc(sc, patch, session = 'default') {
       ],
     },
     advanced: { expert_controls: false, lan_access: false, port: 8000, background_at_login: false, log_level: 'info', allow_server_paths: false },
-    about: { version: '0.1.0', licences_url: '/api/settings/licences', citations: [{ id: 'autodock-gpu', text: 'Santos-Martins et al. (2021) J. Chem. Theory Comput. 17:1060.' }, { id: 'gnina', text: 'McNutt et al. (2021) J. Cheminform. 13:43.' }] },
+    about: { version: '0.2.0', licences_url: '/api/settings/licences', citations: [{ id: 'autodock-gpu', text: 'Santos-Martins et al. (2021) J. Chem. Theory Comput. 17:1060.' }, { id: 'gnina', text: 'McNutt et al. (2021) J. Cheminform. 13:43.' }] },
     updated_at: iso(),
     etag: '"settings-1"',
   };
