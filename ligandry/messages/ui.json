@@ -624,6 +624,13 @@
   "ui.settings.about.citations": "Engine citations",
   "ui.settings.about.citations_help": "Shown in exports so the tools get cited.",
   "ui.settings.about.packages": { "one": "{count} package", "other": "{count} packages" },
+  "ui.settings.about.updates": "Release updates",
+  "ui.settings.about.updates_help": "Checks GitHub Releases only when you ask.",
+  "ui.settings.about.check_updates": "Check for updates",
+  "ui.settings.about.up_to_date": "Up to date (Ligandry {version}).",
+  "ui.settings.about.update_available": "Ligandry {latest} is available (installed: {current}).",
+  "ui.settings.about.no_releases": "No published GitHub releases yet (installed: {current}).",
+  "ui.settings.about.upgrade_command": "Terminal upgrade command",
 
   "ui.glossary.free_bond.name": "free bond",
   "ui.glossary.free_bond.definition": "A bond the docking engine is allowed to twist.",

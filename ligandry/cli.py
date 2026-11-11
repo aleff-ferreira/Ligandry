@@ -652,7 +652,93 @@ def build_parser() -> argparse.ArgumentParser:
         q.add_argument("--allow-root", action="store_true", help="run as the administrator anyway")
         q.set_defaults(fn=fn)
     sub.add_parser("stop", parents=[common], help="stop the running Ligandry").set_defaults(fn=cmd_stop)
+    up = sub.add_parser("update", parents=[common], help="check GitHub Releases for a newer Ligandry or install it")
+    up.add_argument("--check", action="store_true", help="only check for a newer release without installing (default)")
+    up.add_argument("-y", "--yes", action="store_true", help="download, verify SHA-256, and install the latest release wheel")
+    up.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    up.add_argument("--allow-root", action="store_true", help="run as the administrator anyway")
+    up.set_defaults(fn=cmd_update)
     return p
+
+
+def cmd_update(args) -> int:
+    """`ligandry update` (manual update control): checks GitHub Releases on request; installs only with `--yes`."""
+    from . import updater
+
+    if _as_root(args):
+        return 2
+    if args.prefix:
+        os.environ["LIGANDRY_HOME"] = str(Path(args.prefix).expanduser())
+    try:
+        report = updater.check_latest_release()
+    except updater.UpdateError as exc:
+        if getattr(args, "json", False):
+            print(json.dumps({"ok": False, "code": exc.code, "title": exc.title, "cause": exc.cause}))
+        else:
+            say("bad", "Update check", exc.title)
+            if exc.cause:
+                note(exc.cause)
+        return 1
+
+    if not getattr(args, "yes", False):
+        if getattr(args, "json", False):
+            print(json.dumps(report, indent=2))
+            return 0
+        if report["latest_version"] is None:
+            say("ok", f"Ligandry {__version__}", report.get("note") or "no published releases found")
+            return 0
+        if report["update_available"]:
+            say("busy", "Update available", f"Ligandry {report['latest_version']} is available (installed: {report['current_version']})")
+            note(f"Release page: {report['html_url']}")
+            note("Install it with:  ligandry update --yes")
+        else:
+            say("ok", f"Ligandry {__version__}", f"up to date (latest release: {report['latest_version']})")
+        return 0
+
+    if not report["update_available"]:
+        if getattr(args, "json", False):
+            print(json.dumps({**report, "updated": False}, indent=2))
+        else:
+            say("ok", f"Ligandry {__version__}", "already on the latest release")
+        return 0
+
+    if not report.get("wheel_url") or not report.get("sha256_url"):
+        msg = f"Release {report.get('tag_name')} does not publish both a wheel and .sha256 checksum asset."
+        if getattr(args, "json", False):
+            print(json.dumps({"ok": False, "code": "E_ASSETS_MISSING", "title": msg}))
+        else:
+            say("bad", "Update", msg)
+            note(f"See {report['html_url']}")
+        return 1
+
+    info = _read_registration()
+    was_running = bool(info and _pid_alive(int(info.get("pid", 0))))
+    if was_running:
+        cmd_stop(args)
+
+    try:
+        installed = updater.perform_self_update(
+            _prefix(args).root,
+            wheel_url=report["wheel_url"],
+            sha256_url=report["sha256_url"],
+            target_version=report["latest_version"],
+        )
+    except updater.UpdateError as exc:
+        if getattr(args, "json", False):
+            print(json.dumps({"ok": False, "code": exc.code, "title": exc.title, "cause": exc.cause}))
+        else:
+            say("bad", "Update", exc.title)
+            if exc.cause:
+                note(exc.cause)
+        return 1
+
+    if getattr(args, "json", False):
+        print(json.dumps({**report, "updated": True, **installed}, indent=2))
+    else:
+        say("ok", f"Ligandry {installed['installed_version']}", f"updated from {installed['previous_version']} (SHA-256 verified)")
+        if was_running:
+            note("Start Ligandry again with:  ligandry open")
+    return 0
 
 
 def main(argv: Optional[List[str]] = None) -> int:

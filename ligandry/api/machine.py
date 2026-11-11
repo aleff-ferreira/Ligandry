@@ -36,6 +36,7 @@ from ..messages import load as _catalogue
 from ..paths import get_cache, get_data, get_home, prefix_holds_data
 from ..system import SystemInfo, detect, localhost_proxied, mount_info
 from . import capabilities
+from .errors import ErrorBody
 
 router = APIRouter(prefix="/api", tags=["machine"])
 
@@ -753,3 +754,34 @@ def status_document() -> Dict[str, Any]:
 def status() -> Dict[str, Any]:
     """The polled strip (contract 4.4): GPU samples, open Decisions, install state, disk, engine states, screens."""
     return status_document()
+
+
+class UpdateCheckDoc(BaseModel):
+    """Manual GitHub Releases check (UX_SPEC 7.4: update_checks == 'manual', never polled automatically)."""
+    current_version: str
+    latest_version: Optional[str] = None
+    tag_name: Optional[str] = None
+    update_available: bool
+    published_at: Optional[str] = None
+    html_url: str
+    wheel_url: Optional[str] = None
+    sha256_url: Optional[str] = None
+    checked_at: str
+    note: Optional[str] = None
+
+
+@router.post(
+    "/system/update-check",
+    response_model=UpdateCheckDoc,
+    responses={409: {"model": ErrorBody}, 503: {"model": ErrorBody}},
+)
+def check_updates() -> Dict[str, Any]:
+    """Query GitHub Releases once when explicitly asked by the user."""
+    from .. import updater
+    from .problem import api_error
+
+    try:
+        return updater.check_latest_release()
+    except updater.UpdateError as exc:
+        raise api_error(exc.status, exc.code, exc.title, cause=exc.cause, effect="Nothing was downloaded or changed.")
+

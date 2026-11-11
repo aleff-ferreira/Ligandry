@@ -71,7 +71,7 @@ export function TopBar({ onPalette, onWhy, signedIn }: { onPalette: () => void; 
   const needs = status?.needs_you ?? 0;
   return (
     <header className="app-top flex items-center gap-1.5 border-b border-line bg-surface-1 px-[var(--gutter)] sm:gap-3">
-      <Link to="/" className="flex shrink-0 items-center gap-2 no-underline" aria-label={copy('ui.app.name')}>
+      <Link to="/" className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-2 no-underline sm:justify-start" aria-label={copy('ui.app.name')}>
         <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" className="text-ink">
           <path d="M8 3H4v18h4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
           <circle cx="14" cy="12" r="4.5" fill="none" stroke="currentColor" strokeWidth="2" />

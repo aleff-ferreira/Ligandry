@@ -1,0 +1,109 @@
+# Automated Release & Wheel Integrity Pipeline.
+# Triggered when a semantic version tag (`v*.*.*`) is pushed (or manually via workflow_dispatch).
+# Builds the production web interface into `ligandry/web`, builds the pure-Python wheel + `.sha256` sidecar,
+# verifies wheel contents & checksum (matching `install.sh` and `ligandry update`), and publishes them to GitHub Releases.
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to verify/build (leave empty for dry-run build without publishing)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: build, verify & publish release wheel
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: apps/web/.nvmrc
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+
+      - name: Verify release tag and canonical version parity
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$REF_TYPE" = "tag" ]; then
+            python3 scripts/check_version.py --tag "$REF_NAME"
+          elif [ -n "$INPUT_TAG" ]; then
+            python3 scripts/check_version.py --tag "$INPUT_TAG"
+          else
+            python3 scripts/check_version.py
+          fi
+
+      - name: Build production web interface into ligandry/web
+        working-directory: apps/web
+        run: |
+          npm ci
+          npm run check
+          test -f ../../ligandry/web/index.html
+          ! grep -q 'name="ligandry-placeholder"' ../../ligandry/web/index.html
+
+      - name: Build release wheel and SHA-256 sidecar
+        run: |
+          rm -rf dist
+          uv build --wheel --out-dir dist
+          cd dist
+          WHEEL="$(ls -1 ligandry-*-py3-none-any.whl)"
+          sha256sum "$WHEEL" > "$WHEEL.sha256"
+          sha256sum -c "$WHEEL.sha256"
+
+      - name: Verify release wheel contents (embedded web UI, manifests, no _testing)
+        run: |
+          python3 - <<'PY'
+          import glob, hashlib, zipfile
+          from pathlib import Path
+
+          wheels = sorted(glob.glob("dist/ligandry-*-py3-none-any.whl"))
+          assert len(wheels) == 1, f"expected 1 wheel, found {wheels}"
+          wheel = Path(wheels[0])
+          sha_file = Path(f"{wheel}.sha256")
+          expected = sha_file.read_text().split()[0]
+          actual = hashlib.sha256(wheel.read_bytes()).hexdigest()
+          assert expected == actual, f"sha256 mismatch: {expected} != {actual}"
+
+          with zipfile.ZipFile(wheel, "r") as zf:
+              names = set(zf.namelist())
+              assert "ligandry/web/index.html" in names, "missing ligandry/web/index.html"
+              html = zf.read("ligandry/web/index.html").decode("utf-8", errors="replace")
+              assert 'name="ligandry-placeholder"' not in html, "wheel contains unbuilt web placeholder"
+              assert any(n.startswith("ligandry/web/assets/") for n in names), "missing built web assets"
+              assert any(n.startswith("ligandry/components/") and n.endswith(".toml") for n in names), "missing component manifests"
+              assert any(n.startswith("ligandry/messages/") and n.endswith(".json") for n in names), "missing message catalogues"
+              assert not any("_testing" in n for n in names), "wheel must never ship ligandry._testing"
+          print(f"Verified {wheel.name} ({wheel.stat().st_size} bytes, sha256={actual})")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-dist
+          path: |
+            dist/ligandry-*-py3-none-any.whl
+            dist/ligandry-*-py3-none-any.whl.sha256
+          retention-days: 30
+
+      - name: Publish assets to GitHub Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          append_body: true
+          generate_release_notes: true
+          files: |
+            dist/ligandry-*-py3-none-any.whl
+            dist/ligandry-*-py3-none-any.whl.sha256

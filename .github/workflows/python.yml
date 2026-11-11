@@ -1,0 +1,45 @@
+# Backend & packaging CI: version parity across manifests + Python unit/API/contract test suite.
+name: python
+
+on:
+  push:
+    paths:
+      - 'ligandry/**'
+      - 'tests/**'
+      - 'scripts/**'
+      - 'pyproject.toml'
+      - 'install.sh'
+      - 'CITATION.cff'
+      - '.github/workflows/python.yml'
+  pull_request:
+    paths:
+      - 'ligandry/**'
+      - 'tests/**'
+      - 'scripts/**'
+      - 'pyproject.toml'
+      - 'install.sh'
+      - 'CITATION.cff'
+      - '.github/workflows/python.yml'
+  workflow_dispatch:
+
+jobs:
+  pytest:
+    name: pytest & version parity (Python 3.12)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+      - name: Set up Python 3.12 and install dependencies
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv/bin/python -e ".[server,dev]"
+      - name: Verify single-source version parity
+        run: .venv/bin/python scripts/check_version.py
+      - name: Verify git tree carries placeholder web index (never dirty build artifacts)
+        run: |
+          test -f ligandry/web/index.html
+          grep -q 'name="ligandry-placeholder"' ligandry/web/index.html
+      - name: Run backend test suite
+        run: .venv/bin/python -m pytest -q
