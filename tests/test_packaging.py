@@ -367,6 +367,29 @@ def test_an_existing_installation_without_a_launcher_gets_only_the_launcher(tmp_
         kill_leftover(tmp_path)
 
 
+def test_existing_installation_with_older_launcher_is_upgraded_in_place(tmp_path, release):
+    prefix = tmp_path / "prefix"
+    (prefix / "envs" / "launcher" / "bin").mkdir(parents=True)
+    state = json.dumps({"core": {"name": "Core"}, "gnina": {"name": "GNINA"}})
+    (prefix / "state.json").write_text(state)
+    old_launcher = prefix / "envs" / "launcher" / "bin" / "ligandry"
+    old_launcher.write_text("#!/bin/sh\nexit 0\n")
+    old_launcher.chmod(0o755)
+    old_py = prefix / "envs" / "launcher" / "bin" / "python"
+    old_py.write_text("#!/bin/sh\necho 0.0.1\n")
+    old_py.chmod(0o755)
+    port = free_port()
+    try:
+        proc = bootstrap(tmp_path, environment(tmp_path, release), "--no-browser", "--no-wait", "--port", str(port))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert f"Updating launcher from 0.0.1 to {__version__}; installed parts are untouched." in proc.stdout
+        assert (prefix / "state.json").read_text() == state
+        health = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5).read())
+        assert health["version"] == __version__
+    finally:
+        kill_leftover(tmp_path)
+
+
 def test_not_enough_disk_names_the_numbers_and_the_way_out(tmp_path, release):
     proc = bootstrap(tmp_path, environment(tmp_path, release, LIGANDRY_MIN_FREE_MB="999999999"))
     assert proc.returncode == 6 and "[!!] Disk space" in proc.stdout and "are needed in" in proc.stdout
