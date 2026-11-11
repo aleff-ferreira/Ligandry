@@ -1,6 +1,6 @@
 """Standalone bash and SLURM scripts that reproduce a screening without Ligandry (the plan's "SLURM or bash export").
 
-Two flavours, ported and extended from VS_UI's `script_generator`:
+Two standalone pipeline flavours:
 
   "ligandry"  receptor -> AutoGrid4 maps -> ligands (RDKit + Meeko) -> AutoDock-GPU in batch mode -> results.csv.
               The Meeko ligand worker and the DLG parser are embedded in the script, so the cluster only needs the
@@ -196,7 +196,7 @@ echo "[4/5] AutoDock-GPU" | tee -a summary.txt
     echo "$name"
   done
 } > docking/filelist.txt
-(cd docking && "$AUTODOCK_GPU" --filelist filelist.txt --nrun "$NRUN" --devnum "$DEVICE" --gbest 1 --xmloutput 0 @@AD_EXTRA@@)
+(cd docking && "$AUTODOCK_GPU" --filelist filelist.txt --nrun "$NRUN" --devnum "$DEVICE" --seed "$SEED" --gbest 1 --xmloutput 0 @@AD_EXTRA@@)
 
 # ---- 5. results ---------------------------------------------------------------------------------------------
 echo "[5/5] Results" | tee -a summary.txt

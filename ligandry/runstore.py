@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
 import threading
 import time
@@ -58,10 +59,13 @@ class RunStore:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = Path(path)
-        self._db = sqlite3.connect(path, check_same_thread=False)
+        self._db = sqlite3.connect(path, check_same_thread=False, timeout=5.0)
         self._db.row_factory = sqlite3.Row
         self._lock = threading.RLock()
         with self._lock:
+            self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.execute("PRAGMA synchronous=NORMAL")
+            self._db.execute("PRAGMA busy_timeout=5000")
             self._db.executescript(SCHEMA)
             self._ensure_columns("runs", _RUN_COLUMNS)
             self._ensure_columns("results", _RESULT_COLUMNS)
@@ -70,6 +74,10 @@ class RunStore:
             self._db.commit()
             newest = self._db.execute("SELECT MAX(created) AS t FROM runs").fetchone()
             self._last_created = float(newest["t"] or 0.0)
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
 
     def _ensure_columns(self, table: str, columns: Dict[str, str]) -> None:
         present = {r["name"] for r in self._db.execute(f"PRAGMA table_info({table})")}
@@ -156,6 +164,14 @@ class RunStore:
         record["record_hash"] = digest
         self._exec("UPDATE runs SET record=?, record_hash=?, updated=? WHERE id=?",
                    (json.dumps(record, default=str), digest, time.time(), run_id))
+        if record_module is not None and hasattr(record_module, "write_record_file"):
+            try:
+                local_dir = self.path.parent / "runs" / run_id
+                rpath = local_dir / "record.json" if local_dir.is_dir() else record_module.record_path(run_id)
+                if rpath.parent.is_dir():
+                    record_module.write_record_file(rpath, record)
+            except OSError:
+                pass
         return digest
 
     def update_meta(self, run_id: str, **patch: Any) -> Dict[str, Any]:
@@ -245,6 +261,10 @@ class RunStore:
                 self.update_meta(row["id"], reconciled={"at": now, "from": row["status"], "to": "interrupted",
                                                         "reason": RECONCILE_REASON}, stopping=False)
                 changed.append(row["id"])
+        for exp in self._rows("SELECT id FROM exports WHERE status='building'"):
+            now = time.time()
+            self._exec("UPDATE exports SET status='failed', result=?, finished=COALESCE(finished, ?) WHERE id=?",
+                       (json.dumps({"error": RECONCILE_REASON}), now, exp["id"]))
         return changed
 
     # ---- results -------------------------------------------------------------------------------
@@ -253,22 +273,32 @@ class RunStore:
         """Persist one (ligand, engine) result. Non-numeric extras (the engine's `_details`) go to `meta`."""
         extras = dict(res.extras or {})
         details = extras.pop("_details", None) or {}
-        numeric = {k: v for k, v in extras.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
-        details.update({k: v for k, v in extras.items() if k not in numeric})
-        if status is None:
-            status = "failed" if res.error or res.score is None else "done"
+        numeric = {k: float(v) for k, v in extras.items()
+                   if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))}
+        details.update({k: (str(v) if isinstance(v, float) and not math.isfinite(v) else v)
+                        for k, v in extras.items() if k not in numeric})
+        score = res.score
+        error = res.error
         code = details.get("code")
+        if score is not None and (not isinstance(score, (int, float)) or isinstance(score, bool) or not math.isfinite(float(score))):
+            details["nonfinite_score"] = str(score)
+            score = None
+            error = error or "non-finite score reported by engine"
+            if not code:
+                code = "NONFINITE_SCORE"
+        if status is None:
+            status = "failed" if error or score is None else "done"
         raw = details.get("raw")
         if raw is None and status == "failed" and code in ("ADG-REFUSED", "ENGINE_EXIT"):
-            raw = res.error                                            # the engine's own lines, verbatim
-        row = {"run_id": run_id, "ligand": res.ligand, "engine": res.engine, "status": status, "score": res.score,
+            raw = error                                                # the engine's own lines, verbatim
+        row = {"run_id": run_id, "ligand": res.ligand, "engine": res.engine, "status": status, "score": score,
                "direction": res.score_direction, "extras": numeric, "pose_path": str(res.pose_path) if res.pose_path else None,
-               "error": res.error, "updated": time.time(), "meta": details,
+               "error": error, "updated": time.time(), "meta": details,
                "key": result_key(run_id, res.engine, res.ligand), "code": code, "batch": batch, "flex": flex or {}, "raw": raw}
         self._exec("INSERT OR REPLACE INTO results (run_id, ligand, engine, status, score, direction, extras, pose_path, "
                    "error, updated, meta, key, code, batch, flex, raw) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                   (run_id, res.ligand, res.engine, status, res.score, res.score_direction, json.dumps(numeric),
-                    row["pose_path"], res.error, row["updated"], json.dumps(details, default=str), row["key"], code,
+                   (run_id, res.ligand, res.engine, status, score, res.score_direction, json.dumps(numeric, allow_nan=False),
+                    row["pose_path"], error, row["updated"], json.dumps(details, default=str), row["key"], code,
                     batch, json.dumps(flex or {}, default=str), raw))
         return row
 

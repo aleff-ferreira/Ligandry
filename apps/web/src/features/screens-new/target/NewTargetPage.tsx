@@ -2,7 +2,7 @@
 // Report, and resolve any cofactor/hetero Decisions. Renders inside StepFrame over the shared wizard draft & Plan.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Globe } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   API_ORIGIN,
   UPLOAD_HEADERS,
@@ -65,9 +65,16 @@ export function NewTargetPage() {
   });
 
   const [source, setSource] = useState<SourceKind>('saved');
+  const userPickedSource = useRef(false);
   const [chosenFiles, setChosenFiles] = useState<File[]>([]);
   const [pdbCode, setPdbCode] = useState('');
   const [pickerRoot, setPickerRoot] = useState('');
+
+  useEffect(() => {
+    if (!userPickedSource.current && receptors.data && receptors.data.length === 0 && !activeReceptorId) {
+      setSource('upload');
+    }
+  }, [receptors.data, activeReceptorId]);
 
   const uploadRoots = settings.data?.storage.upload_roots ?? [];
   const effectiveRoot = pickerRoot || uploadRoots[0]?.id || '';
@@ -228,7 +235,10 @@ export function NewTargetPage() {
           <ChoiceCardGroup
             legend={copy('plan.target.source_legend')}
             value={source}
-            onChange={(v) => setSource(v as SourceKind)}
+            onChange={(v) => {
+              userPickedSource.current = true;
+              setSource(v as SourceKind);
+            }}
             options={sourceOptions}
           />
         </div>

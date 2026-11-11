@@ -234,6 +234,8 @@
   "engines.vg.param.num_modes.unit": "poses",
   "engines.vg.param.opencl_binary_path.label": "Kernel folder",
   "engines.vg.param.opencl_binary_path.help": "The folder holding the compiled GPU kernels; the first run on a card compiles them.",
+  "engines.vg.param.seed.label": "Random seed",
+  "engines.vg.param.seed.help": "Makes a run repeatable; chosen for you and recorded unless you type one.",
   "engines.b2.param.protein_chain.label": "Protein chain",
   "engines.b2.param.protein_chain.help": "The one chain of your structure that is folded; blank takes the first chain.",
   "engines.b2.param.protein_sequence.label": "Sequence override",
@@ -506,7 +508,7 @@
   "engines.DB-NO-RELAX.effect": "The relaxation settings do nothing here and are hidden.",
   "engines.DB-SCORE-DIR.title": "Higher affinity is better here (the opposite of docking energies)",
   "engines.DB-SCORE-DIR.cause": "DynamicBind predicts a pKd-like value.",
-  "engines.DB-SCORE-DIR.effect": "The legacy DBSA recipe inverts it on purpose and ranks the weakest binders first.",
+  "engines.DB-SCORE-DIR.effect": "The legacy compatibility recipe inverts it on purpose and ranks the weakest binders first.",
   "engines.E_SELFTEST_FAILED.title": "{engine} failed its self-test",
   "engines.E_SELFTEST_FAILED.cause": "It stopped while {step}.",
   "engines.E_SELFTEST_FAILED.effect": "{engine} is not ready: screens cannot use it until a self-test passes.",
@@ -713,6 +715,9 @@
   "engines.ENGINE_FAILED.title": "The engine failed",
   "engines.ENGINE_FAILED.cause": "{raw}",
   "engines.ENGINE_FAILED.effect": "This molecule has no result from {engine}.",
+  "engines.NONFINITE_SCORE.title": "{engine} reported a non-finite score",
+  "engines.NONFINITE_SCORE.cause": "The engine output held NaN or infinity instead of a finite number.",
+  "engines.NONFINITE_SCORE.effect": "This molecule is marked failed rather than corrupting rankings.",
   "engines.ENGINE_FAILED.fixes": [
     {
       "id": "retry",

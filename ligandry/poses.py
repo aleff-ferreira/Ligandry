@@ -13,8 +13,10 @@ import gzip
 import itertools
 import json
 import math
+import os
 import re
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -117,8 +119,85 @@ def _leaf_match_cost(atoms_a: Sequence[Dict[str, Any]], leaves_u: Dict[str, List
     return total
 
 
+def _largest_component(atoms: Sequence[Dict[str, Any]]) -> Tuple[List[int], int]:
+    """Indices of the largest connected heavy-atom component and total component count."""
+    m = len(atoms)
+    adj: List[List[int]] = [[] for _ in range(m)]
+    for i in range(m):
+        ei = atoms[i]["element"]
+        for j in range(i + 1, m):
+            cutoff = 2.25 if (ei in _LONG_BOND_ELEMENTS or atoms[j]["element"] in _LONG_BOND_ELEMENTS) else 1.95
+            d2 = _dist_sq(atoms[i], atoms[j])
+            if 0.16 <= d2 <= cutoff * cutoff:
+                adj[i].append(j)
+                adj[j].append(i)
+    seen = [False] * m
+    comps: List[List[int]] = []
+    for start in range(m):
+        if seen[start]:
+            continue
+        comp: List[int] = []
+        stack = [start]
+        seen[start] = True
+        while stack:
+            u = stack.pop()
+            comp.append(u)
+            for nb in adj[u]:
+                if not seen[nb]:
+                    seen[nb] = True
+                    stack.append(nb)
+        comp.sort()
+        comps.append(comp)
+    best = max(comps, key=lambda c: (len(c), -c[0])) if comps else []
+    return best, len(comps)
+
+
+def _chiral_signatures(
+    atoms: Sequence[Dict[str, Any]],
+    core: Sequence[int],
+    core_adj: Dict[int, List[int]],
+    leaves: Dict[int, Dict[str, List[int]]],
+    color: Dict[int, Any],
+) -> Dict[int, Optional[float]]:
+    """Signed normalized triple-product volume for tetrahedral stereocenters with distinct neighbor colors."""
+    sigs: Dict[int, Optional[float]] = {}
+    for u in core:
+        if any(len(ix) >= 2 for ix in leaves[u].values()):
+            sigs[u] = None
+            continue
+        deg = len(core_adj[u]) + len(leaves[u])
+        el = atoms[u]["element"]
+        if not ((deg == 3 and el == "C") or (deg == 4 and el in {"C", "Si", "P", "S"})):
+            sigs[u] = None
+            continue
+        keyed: List[Tuple[Any, int]] = [((0, color[nb]), nb) for nb in core_adj[u]]
+        keyed.extend(((1, kel), ix[0]) for kel, ix in leaves[u].items())
+        if len({k for k, _ in keyed}) != deg:
+            sigs[u] = None
+            continue
+        keyed.sort(key=lambda pair: pair[0])
+        p = atoms[u]
+        vecs: List[Tuple[float, float, float]] = []
+        valid = True
+        for _, nb in keyed[:3]:
+            dx = atoms[nb]["x"] - p["x"]
+            dy = atoms[nb]["y"] - p["y"]
+            dz = atoms[nb]["z"] - p["z"]
+            norm = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if norm < 1e-6:
+                valid = False
+                break
+            vecs.append((dx / norm, dy / norm, dz / norm))
+        if not valid:
+            sigs[u] = None
+            continue
+        (x0, y0, z0), (x1, y1, z1), (x2, y2, z2) = vecs
+        sigs[u] = x0 * (y1 * z2 - z1 * y2) - y0 * (x1 * z2 - z1 * x2) + z0 * (x1 * y2 - y1 * x2)
+    return sigs
+
+
 def symmetry_rmsd(a: Sequence[Dict[str, Any]], b: Sequence[Dict[str, Any]]) -> Optional[float]:
-    """Symmetry-corrected heavy-atom RMSD via WL-colored core graph isomorphism + optimal leaf matching."""
+    """Symmetry-corrected heavy-atom RMSD via WL-colored core graph isomorphism + chiral parity + leaf matching."""
     ha = [x for x in a if x["element"] != "H"]
     hb = [x for x in b if x["element"] != "H"]
     m = len(ha)
@@ -126,11 +205,30 @@ def symmetry_rmsd(a: Sequence[Dict[str, Any]], b: Sequence[Dict[str, Any]]) -> O
         return None
     if sorted(x["element"] for x in ha) != sorted(x["element"] for x in hb):
         return None
-    best_sq = sum(_dist_sq(ha[i], hb[i]) for i in range(m)) if [x["element"] for x in ha] == [x["element"] for x in hb] else float("inf")
+    comp_a, ncomp_a = _largest_component(ha)
+    comp_b, ncomp_b = _largest_component(hb)
+    if (
+        ncomp_a > 1
+        and ncomp_b > 1
+        and 1 < len(comp_a) < m
+        and len(comp_a) == len(comp_b)
+        and sorted(ha[i]["element"] for i in comp_a) == sorted(hb[j]["element"] for j in comp_b)
+    ):
+        ha = [ha[i] for i in comp_a]
+        hb = [hb[j] for j in comp_b]
+        m = len(ha)
+    file_order_sq = sum(_dist_sq(ha[i], hb[i]) for i in range(m)) if [x["element"] for x in ha] == [x["element"] for x in hb] else float("inf")
     core_a, cadj_a, leaves_a, col_a = _build_heavy_graph(ha)
     core_b, cadj_b, leaves_b, col_b = _build_heavy_graph(hb)
     if len(core_a) != len(core_b) or sorted(col_a.values()) != sorted(col_b.values()):
-        return round(math.sqrt(best_sq / m), 3) if math.isfinite(best_sq) else None
+        return round(math.sqrt(file_order_sq / m), 3) if math.isfinite(file_order_sq) else None
+    chiral_a = _chiral_signatures(ha, core_a, cadj_a, leaves_a, col_a)
+    chiral_b = _chiral_signatures(hb, core_b, cadj_b, leaves_b, col_b)
+
+    def chiral_ok(u: int, v: int) -> bool:
+        sa, sb = chiral_a.get(u), chiral_b.get(v)
+        return not (sa is not None and sb is not None and abs(sa) > 0.35 and abs(sb) > 0.35 and sa * sb < 0.0)
+
     cset_b = {v: set(cadj_b[v]) for v in core_b}
     by_col_b: Dict[Any, List[int]] = {}
     for v in core_b:
@@ -159,6 +257,13 @@ def symmetry_rmsd(a: Sequence[Dict[str, Any]], b: Sequence[Dict[str, Any]]) -> O
             cost_cache[(u, v)] = res
         return res
 
+    best_sq = float("inf")
+    if core_a == core_b and all(
+        col_a[u] == col_b[u] and set(cadj_a[u]) == cset_b[u] and chiral_ok(u, u)
+        for u in core_a
+    ):
+        best_sq = sum(node_cost(u, u) for u in core_a)
+
     mapping: Dict[int, int] = {}
     used_b: set[int] = set()
     states = 0
@@ -173,7 +278,7 @@ def symmetry_rmsd(a: Sequence[Dict[str, Any]], b: Sequence[Dict[str, Any]]) -> O
         states += 1
         u = order_a[idx]
         req_b = [mapping[nb] for nb in placed_nbs[u]]
-        cands = [v for v in by_col_b[col_a[u]] if v not in used_b and all(rb in cset_b[v] for rb in req_b)]
+        cands = [v for v in by_col_b[col_a[u]] if v not in used_b and chiral_ok(u, v) and all(rb in cset_b[v] for rb in req_b)]
         cands.sort(key=lambda v: node_cost(u, v))
         for v in cands:
             nc = acc_sq + node_cost(u, v)
@@ -431,6 +536,8 @@ def sdf_for(result: Dict[str, Any], n: int, prefix: Optional[Path]) -> str:
 
 
 def convert_poses(source: Path, out: Path, name: str, prefix: Optional[Path], is_dlg: bool) -> None:
+    if out.is_file() and out.stat().st_size > 0:
+        return
     try:
         python = find_tool(prefix or Path.home() / ".ligandry", "meeko-python")
     except PrepError as exc:
@@ -441,18 +548,24 @@ def convert_poses(source: Path, out: Path, name: str, prefix: Optional[Path], is
         parsed = parse_dlg(source)
         if parsed:
             properties = adg_pose_properties(parsed)
-    job = out.with_suffix(".job.json")
-    job.write_text(json.dumps({"source": str(source), "is_dlg": is_dlg, "out": str(out), "name": name, "properties": properties}))
-    proc = subprocess.run([str(python), str(WORKER), str(job)], capture_output=True, text=True, timeout=300,
-                          stdin=subprocess.DEVNULL)
-    job.unlink(missing_ok=True)
+    tag = f"{os.getpid()}.{threading.get_ident()}"
+    job = out.with_name(f".{out.name}.{tag}.job.json")
+    tmp_out = out.with_name(f".{out.name}.{tag}.tmp.sdf")
     try:
-        answer = json.loads(proc.stdout.strip().splitlines()[-1]) if proc.stdout.strip() else {}
-    except ValueError:
-        answer = {}
-    if proc.returncode != 0 or not answer.get("ok"):
-        raise PoseError("E_POSE_CONVERSION_FAILED", "The pose could not be converted to SDF.",
-                        cause=answer.get("error") or proc.stderr.strip()[-500:] or "the converter printed nothing", status=500)
+        job.write_text(json.dumps({"source": str(source), "is_dlg": is_dlg, "out": str(tmp_out), "name": name, "properties": properties}))
+        proc = subprocess.run([str(python), str(WORKER), str(job)], capture_output=True, text=True, timeout=300,
+                              stdin=subprocess.DEVNULL)
+        try:
+            answer = json.loads(proc.stdout.strip().splitlines()[-1]) if proc.stdout.strip() else {}
+        except ValueError:
+            answer = {}
+        if proc.returncode != 0 or not answer.get("ok") or not tmp_out.is_file():
+            tmp_out.unlink(missing_ok=True)
+            raise PoseError("E_POSE_CONVERSION_FAILED", "The pose could not be converted to SDF.",
+                            cause=answer.get("error") or proc.stderr.strip()[-500:] or "the converter printed nothing", status=500)
+        os.replace(tmp_out, out)
+    finally:
+        job.unlink(missing_ok=True)
 
 
 # ---- format conversion without a toolkit --------------------------------------------------------

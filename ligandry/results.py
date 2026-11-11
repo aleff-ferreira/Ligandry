@@ -411,24 +411,67 @@ def decode_cursor(text: str) -> Dict[str, Any]:
         raise ValueError("the cursor is not one this server produced")
 
 
-def enrichment_metrics(ranked_flags: Sequence[bool], alpha: float = 20.0) -> Optional[Dict[str, Any]]:
-    """Virtual screening enrichment metrics (ROC-AUC, BEDROC_alpha, EF_1%, EF_5%, EF_10%) when both actives and decoys exist."""
+def enrichment_metrics(ranked_flags: Sequence[bool], alpha: float = 20.0,
+                       scores: Optional[Sequence[Optional[float]]] = None,
+                       direction: str = "lower_better") -> Optional[Dict[str, Any]]:
+    """Virtual screening enrichment metrics (ROC-AUC, BEDROC_alpha, EF_1%, EF_5%, EF_10%, recall curve) with exact tie handling."""
     total = len(ranked_flags)
-    active_ranks = [i for i, is_act in enumerate(ranked_flags, 1) if is_act]
-    n_act = len(active_ranks)
+    n_act = sum(1 for is_act in ranked_flags if is_act)
     if n_act == 0 or n_act == total:
         return None
     n_inact = total - n_act
-    auc = (n_act * n_inact + n_act * (n_act + 1) / 2.0 - sum(active_ranks)) / (n_act * n_inact)
-    s_obs = sum(math.exp(-alpha * r / total) for r in active_ranks) / n_act
+    groups: List[Tuple[int, int, int]] = []
+    if scores is not None and len(scores) == total:
+        i = 0
+        while i < total:
+            j = i
+            while j + 1 < total and scores[j + 1] == scores[i]:
+                j += 1
+            k_act = sum(1 for r in range(i, j + 1) if ranked_flags[r])
+            groups.append((i, j, k_act))
+            i = j + 1
+    else:
+        groups = [(i, i, 1 if is_act else 0) for i, is_act in enumerate(ranked_flags)]
+
+    midrank_sum = sum(k_act * ((start + end) / 2.0 + 1.0) for start, end, k_act in groups)
+    auc = (n_act * n_inact + n_act * (n_act + 1) / 2.0 - midrank_sum) / (n_act * n_inact)
+
+    boltz_sum = 0.0
+    for start, end, k_act in groups:
+        if k_act:
+            g_size = end - start + 1
+            boltz_sum += k_act * sum(math.exp(-alpha * r / total) for r in range(start + 1, end + 2)) / g_size
+    s_obs = boltz_sum / n_act
     s_max = sum(math.exp(-alpha * k / total) for k in range(1, n_act + 1)) / n_act
     s_min = sum(math.exp(-alpha * (total - n_act + k) / total) for k in range(1, n_act + 1)) / n_act
     bedroc = (s_obs - s_min) / (s_max - s_min) if s_max > s_min else 0.5
 
     def ef_at(frac: float) -> float:
         cutoff = max(1, math.ceil(total * frac))
-        hits_top = sum(1 for flag in ranked_flags[:cutoff] if flag)
+        hits_top = 0.0
+        for start, end, k_act in groups:
+            if start >= cutoff:
+                break
+            if end < cutoff:
+                hits_top += k_act
+            elif k_act:
+                hits_top += k_act * ((cutoff - start) / (end - start + 1))
         return (hits_top / cutoff) / (n_act / total)
+
+    raw_curve: List[Tuple[float, float]] = [(0.0, 0.0)]
+    found = 0
+    for _, end, k_act in groups:
+        found += k_act
+        raw_curve.append(((end + 1) / total, found / n_act))
+    if len(raw_curve) <= 32:
+        picked = raw_curve
+    else:
+        anchors = (0.0, 0.01, 0.02, 0.03, 0.05, 0.075, 0.10, 0.15, 0.20, 0.25, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80, 0.90, 1.0)
+        idxs = {0, len(raw_curve) - 1}
+        for target_x in anchors:
+            idxs.add(min(range(len(raw_curve)), key=lambda idx: abs(raw_curve[idx][0] - target_x)))
+        picked = [raw_curve[idx] for idx in sorted(idxs)]
+    curve = [{"x": round(x, 4), "y": round(y, 4)} for x, y in picked]
 
     return {
         "n_actives": n_act,
@@ -438,6 +481,7 @@ def enrichment_metrics(ranked_flags: Sequence[bool], alpha: float = 20.0) -> Opt
         "ef_1pct": figure(round(ef_at(0.01), 2), "derived:enrichment:top_1pct", unit="× random", direction="higher_better"),
         "ef_5pct": figure(round(ef_at(0.05), 2), "derived:enrichment:top_5pct", unit="× random", direction="higher_better"),
         "ef_10pct": figure(round(ef_at(0.10), 2), "derived:enrichment:top_10pct", unit="× random", direction="higher_better"),
+        "curve": curve,
     }
 
 
@@ -504,8 +548,13 @@ def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[s
     out["hit_names"] = [r["ligand"] for r in hits[:200]]
     out["seeds"] = (table.run.get("meta") or {}).get("seeds", {})
     ranked_all = sorted((r for r in table.rows if r["rank"] is not None), key=lambda r: r["rank"])
-    active_flags = [bool(r["control"] or "active" in (r.get("tags") or []) or "binder" in (r.get("tags") or [])) for r in ranked_all]
-    enr = enrichment_metrics(active_flags)
+    active_flags = [
+        False if r.get("role") == "control_nonbinder"
+        else bool(r["control"] or r.get("role") == "control_binder"
+                  or "active" in (r.get("tags") or []) or "binder" in (r.get("tags") or []))
+        for r in ranked_all
+    ]
+    enr = enrichment_metrics(active_flags, scores=[r["main_score"] for r in ranked_all], direction=direction)
     if enr is not None:
         out["enrichment"] = enr
     seed_entry = (out["seeds"] or {}).get(engine or "")
@@ -625,6 +674,22 @@ def aggregates(table: ResultsTable, top_n: int = 20, point_limit: int = 20000) -
 
 
 # ---- contacts (distance only) ----------------------------------------------------------------------
+_KNOWN_ELEMENTS = frozenset({
+    "C", "N", "O", "S", "H", "D", "P", "F", "Cl", "Br", "I", "B", "Si", "Se",
+    "Zn", "Mg", "Fe", "Ca", "Na", "K", "Cu", "Mn", "Co", "Ni", "Cd", "Hg",
+})
+_AD_TYPE_ELEMENTS = {
+    "A": "C", "C": "C", "G0": "C", "G1": "C", "CG0": "C", "CG1": "C",
+    "HD": "H", "H": "H", "HS": "H",
+    "N": "N", "NA": "N", "NS": "N",
+    "O": "O", "OA": "O", "OS": "O", "W": "O",
+    "S": "S", "SA": "S",
+    "CL": "Cl", "BR": "Br", "ZN": "Zn", "MG": "Mg", "FE": "Fe",
+    "CA": "Ca", "MN": "Mn", "CU": "Cu", "NI": "Ni", "CO": "Co",
+    "SI": "Si", "SE": "Se",
+}
+
+
 def parse_atoms(text: str) -> List[Dict[str, Any]]:
     """ATOM/HETATM records of a PDB or PDBQT: name, residue, chain, number, element, coordinates."""
     atoms = []
@@ -636,10 +701,24 @@ def parse_atoms(text: str) -> List[Dict[str, Any]]:
         except ValueError:
             continue
         name = line[12:16].strip()
-        element = line[76:78].strip() if len(line) >= 78 else ""
-        if not element or element not in ("C", "N", "O", "S", "H", "P", "F", "Cl", "Br", "I", "Zn", "Mg", "Fe", "Ca", "Na", "K"):
-            element = name[:1] if not name[:1].isdigit() else name[1:2]
-        atoms.append({"name": name, "resname": line[17:20].strip(), "chain": line[21:22].strip(), "resnum": line[22:27].strip(),
+        resname = line[17:20].strip()
+        raw_el = line[76:78].strip() if len(line) >= 78 else ""
+        raw_tail = line[76:].strip() if len(line) > 76 else ""
+        cap_el = raw_el.capitalize()
+        if raw_tail.upper() in _AD_TYPE_ELEMENTS and len(raw_tail) <= 3:
+            element = _AD_TYPE_ELEMENTS[raw_tail.upper()]
+        elif cap_el in _KNOWN_ELEMENTS:
+            element = cap_el
+        else:
+            clean = name.lstrip("0123456789")
+            two = clean[:2].upper()
+            if two in ("CL", "BR", "SI", "SE"):
+                element = two.capitalize()
+            elif line.startswith("HETATM") and two in _AD_TYPE_ELEMENTS and resname.upper() == two:
+                element = two.capitalize()
+            else:
+                element = (clean[:1].upper() if clean else "C")
+        atoms.append({"name": name, "resname": resname, "chain": line[21:22].strip(), "resnum": line[22:27].strip(),
                       "element": element, "x": x, "y": y, "z": z, "line": line})
     return atoms
 

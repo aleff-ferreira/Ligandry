@@ -1,12 +1,13 @@
 // COMPARE (UX_SPEC 6.8, route /compare): side-by-side comparison of two screens with URL-synced run pickers (?a=&b=),
 // comparability gate banner (AC-COMPARE-01), replicate badge (AC-COMPARE-02), plan diff, Spearman Figure, and rows.
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { asAppError, compareQuery, runsQuery } from '../../shared/api';
+import { RankComparisonChart } from '../../shared/charts';
 import { formatCount } from '../../shared/lib';
 import { copy } from '../../shared/messages';
-import { useBreadcrumb } from '../../shared/shell';
-import { Banner, Button, ErrorPanel, Figure, Select, Skeleton, Tag, type FigureProps } from '../../shared/ui';
+import { useBreadcrumb, useSearchFocus } from '../../shared/shell';
+import { Banner, Button, ErrorPanel, Figure, Select, Skeleton, Tag, TextField, type FigureProps } from '../../shared/ui';
 
 type FigureLike = FigureProps['figure'];
 
@@ -34,6 +35,9 @@ export function ComparePage() {
   const initial = useMemo(() => readCompareParams(), []);
   const [runA, setRunA] = useState(initial.a);
   const [runB, setRunB] = useState(initial.b);
+  const [query, setQuery] = useState('');
+  const searchRef = useRef<HTMLInputElement>(null);
+  useSearchFocus(useCallback(() => searchRef.current?.focus(), []));
 
   const runs = useQuery(runsQuery());
 
@@ -101,6 +105,19 @@ export function ComparePage() {
     }));
   const rowList: CompareTableRow[] = Array.isArray(doc?.rows) ? doc.rows : (doc?.rows?.rows ?? []);
 
+  const filteredRows = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return needle ? rowList.filter((r) => r.ligand.toLowerCase().includes(needle)) : rowList;
+  }, [rowList, query]);
+
+  const chartPoints = useMemo(
+    () =>
+      filteredRows
+        .filter((r): r is CompareTableRow & { rank_a: number; rank_b: number } => typeof r.rank_a === 'number' && typeof r.rank_b === 'number')
+        .map((r) => ({ ligand: r.ligand, rankA: r.rank_a, rankB: r.rank_b })),
+    [filteredRows],
+  );
+
   const runOptions = useMemo(() => {
     const map = new Map<string, string>();
     for (const r of runs.data ?? []) map.set(r.id, r.name);
@@ -118,10 +135,28 @@ export function ComparePage() {
           {isReplicate ? <Tag tone="strong">{copy('results.compare.replicate_badge')}</Tag> : null}
         </div>
         <div className="flex flex-wrap items-end gap-3">
-          <div className="w-56">
+          <TextField
+            ref={searchRef}
+            label={copy('ui.list.search')}
+            labelHidden
+            placeholder={copy('ui.list.search')}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            type="search"
+          />
+          <div className="w-52">
             <Select label={copy('results.compare.run_a')} value={runA} onChange={setRunA} options={runOptions} />
           </div>
-          <div className="w-56">
+          <Button
+            size="sm"
+            onClick={() => {
+              setRunA(runB);
+              setRunB(runA);
+            }}
+          >
+            {copy('results.compare.swap')}
+          </Button>
+          <div className="w-52">
             <Select label={copy('results.compare.run_b')} value={runB} onChange={setRunB} options={runOptions} />
           </div>
         </div>
@@ -162,6 +197,10 @@ export function ComparePage() {
             ) : null}
           </div>
 
+          {chartPoints.length > 0 ? (
+            <RankComparisonChart nameA={data.a.name} nameB={data.b.name} points={chartPoints} />
+          ) : null}
+
           {diffs.length > 0 ? (
             <section className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-5">
               <h2 className="text-base font-[600] text-ink">{copy('ui.compare_page.differences')}</h2>
@@ -196,14 +235,17 @@ export function ComparePage() {
                   <th scope="col" className="py-2 pr-3">{copy('ui.compare_page.col.ligand')}</th>
                   <th scope="col" className="py-2 pr-3 text-right">{copy('ui.compare_page.col.rank_a')}</th>
                   <th scope="col" className="py-2 pr-3 text-right">{copy('ui.compare_page.col.rank_b')}</th>
+                  <th scope="col" className="py-2 pr-3 text-right">{copy('results.compare.col_delta_rank')}</th>
                   <th scope="col" className="py-2 pr-3 text-right">{copy('ui.compare_page.col.score_a')}</th>
                   <th scope="col" className="py-2 text-right">{copy('ui.compare_page.col.score_b')}</th>
                 </tr>
               </thead>
               <tbody>
-                {rowList.map((row: CompareTableRow) => {
+                {filteredRows.map((row: CompareTableRow) => {
                   const figA = row.a ?? row.score_a;
                   const figB = row.b ?? row.score_b;
+                  const deltaRank =
+                    typeof row.rank_a === 'number' && typeof row.rank_b === 'number' ? row.rank_b - row.rank_a : null;
                   return (
                     <tr key={row.ligand} className="border-b border-line last:border-0" data-compare-row={row.ligand}>
                       <th scope="row" className="py-2 pr-3 text-left font-[500]">
@@ -211,6 +253,9 @@ export function ComparePage() {
                       </th>
                       <td className="num py-2 pr-3 text-right">{typeof row.rank_a === 'number' ? formatCount(row.rank_a) : null}</td>
                       <td className="num py-2 pr-3 text-right">{typeof row.rank_b === 'number' ? formatCount(row.rank_b) : null}</td>
+                      <td className="num py-2 pr-3 text-right text-ink-2">
+                        {deltaRank !== null ? (deltaRank > 0 ? `+${formatCount(deltaRank)}` : formatCount(deltaRank)) : null}
+                      </td>
                       <td className="py-2 pr-3 text-right">
                         {figA ? <Figure figure={figA} basis={figA.basis ?? `compare:a:${row.ligand}`} kind="energy" /> : null}
                       </td>
