@@ -27,7 +27,7 @@ from .errors import ErrorBody, LigandryError, Subject
 from .runstate import get_run, redact, store
 
 router = APIRouter(tags=["results"])
-METHODS = ("minmax", "rank")
+METHODS = ("minmax", "rank", "rrf")
 MAX_LIMIT = 1000
 DEFAULT_LIMIT = 200
 
@@ -282,7 +282,7 @@ class TermAvailable(BaseModel):
 class SavedRanking(BaseModel):
     model_config = ConfigDict(extra="allow")
     terms: List[Dict[str, Any]]
-    method: Literal["minmax", "rank"]
+    method: Literal["minmax", "rank", "rrf"]
     saved_at: Optional[str] = None
 
 
@@ -290,6 +290,7 @@ class NormalisedColumns(BaseModel):
     model_config = ConfigDict(extra="allow")
     ligands: List[str]
     columns: Dict[str, List[Optional[float]]]
+    pareto: Optional[List[str]] = None
 
 
 class RankingRow(BaseModel):
@@ -298,6 +299,7 @@ class RankingRow(BaseModel):
     combined: Optional[float] = None
     complete: bool
     rank: Optional[int] = None
+    pareto: Optional[bool] = None
 
 
 class Fingerprints(BaseModel):
@@ -333,7 +335,7 @@ class ConsensusPreset(BaseModel):
     title: str
     formula: str
     terms: List[PresetTerm]
-    method: Literal["minmax", "rank"]
+    method: Literal["minmax", "rank", "rrf"]
     compatibility: bool = False
     warning: Optional[str] = None
     engines: List[str] = Field(default_factory=list)
@@ -433,7 +435,7 @@ def _preset_terms(preset: str) -> List[Term]:
 
 def _check_method(method: str) -> None:
     if method not in METHODS:
-        raise _invalid("E_METHOD", "method must be 'minmax' or 'rank'", cause=f"Got '{method}'.")
+        raise _invalid("E_METHOD", "method must be 'minmax', 'rank', or 'rrf'", cause=f"Got '{method}'.")
 
 
 def _parse_weights(text: str) -> List[Term]:
@@ -714,14 +716,14 @@ def _ranking_doc(run_id: str) -> Dict[str, Any]:
                                           else meta.get("direction")})
     terms = _terms_of(saved) if saved else []
     method = (saved or {}).get("method", "minmax")
-    normalised = consensus.normalised_columns(table, terms, method) if terms else {"ligands": [], "columns": {}}
+    normalised = consensus.normalised_columns(table, terms, method) if terms else {"ligands": [], "columns": {}, "pareto": []}
     ranked = consensus.combine(table, terms, method) if terms else []
     rank_of = {r["ligand"]: i for i, r in enumerate((r for r in ranked if r["complete"]), 1)}
     return {"saved": ({"terms": saved["terms"], "method": method, "saved_at": _iso(saved.get("updated"))} if saved else None),
             "terms_available": sorted(available.values(), key=lambda t: t["source"]),
-            "normalised": {"ligands": normalised["ligands"], "columns": normalised["columns"]},
+            "normalised": {"ligands": normalised["ligands"], "columns": normalised["columns"], "pareto": normalised.get("pareto", [])},
             "ranking": [{"ligand": r["ligand"], "combined": r["combined_score"], "complete": r["complete"],
-                         "rank": rank_of.get(r["ligand"])} for r in ranked],
+                         "rank": rank_of.get(r["ligand"]), "pareto": bool(r.get("pareto", False))} for r in ranked],
             "fingerprints": _fingerprints(run_id)}
 
 

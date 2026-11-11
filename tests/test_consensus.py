@@ -136,3 +136,36 @@ def test_enrichment_metrics_roc_auc_bedroc_and_ef_invariants():
     assert s["enrichment"]["roc_auc"]["value"] == 1.0
     assert s["enrichment"]["bedroc_20"]["value"] == 1.0
 
+
+def test_rrf_normalize_and_pareto_optimal_front():
+    from ligandry.consensus import pareto_optimal, rrf_normalize
+    assert rrf_normalize([], higher_better=True) == []
+    assert rrf_normalize([7.0], higher_better=True) == [0.5]
+    assert rrf_normalize([4.0, 4.0, 4.0], higher_better=False) == [0.5, 0.5, 0.5]
+    # RRF rewards top rank nonlinearly (convex in rank: gap from rank 1 to 2 exceeds gap from rank 2 to 3)
+    rrf = rrf_normalize([-10.0, -8.0, -6.0], higher_better=False, k=1)
+    assert rrf[0] == 1.0 and rrf[2] == 0.0 and abs(rrf[1] - 1.0 / 3.0) < 1e-9
+    # Pareto optimal front identifies non-dominated ligands across heterogeneous engines
+    table = {
+        "L_strong_adg": {"autodock-gpu.score": -10.5, "gnina.cnn_affinity": 6.2},
+        "L_strong_cnn": {"autodock-gpu.score": -8.2, "gnina.cnn_affinity": 8.4},
+        "L_dominated": {"autodock-gpu.score": -7.5, "gnina.cnn_affinity": 5.9},
+        "L_incomplete": {"autodock-gpu.score": -11.0, "gnina.cnn_affinity": None},
+    }
+    terms = [
+        Term("autodock-gpu.score", 0.5, higher_better=False),
+        Term("gnina.cnn_affinity", 0.5, higher_better=True),
+    ]
+    front = pareto_optimal(table, terms)
+    assert set(front) == {"L_strong_adg", "L_strong_cnn"}
+    ranked = combine(table, terms, method="rrf")
+    complete_by_lig = {r["ligand"]: r for r in ranked if r["complete"]}
+    assert complete_by_lig["L_strong_adg"]["pareto"] is True
+    assert complete_by_lig["L_strong_cnn"]["pareto"] is True
+    assert complete_by_lig["L_dominated"]["pareto"] is False
+    # Multi-paradigm presets are exposed with URL-safe IDs
+    presets = {p["id"]: p for p in describe_presets()}
+    assert {"cofold_induced_fit", "tri_paradigm", "efficiency_consensus"} <= set(presets)
+    assert presets["cofold_induced_fit"]["method"] == "rrf"
+    assert presets["tri_paradigm"]["method"] == "rrf"
+
