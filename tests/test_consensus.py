@@ -17,7 +17,7 @@ TABLE = {"A": {"dynamicbind.score": 1.0, "dynamicbind.lddt": 0.9},
 
 
 def test_dbsa_legacy_reproduces_original_formula():
-    # Original DBSA: 0.5 * (1 - minmax(affinity)) + 0.5 * minmax(lddt)
+    # Compatibility formula: 0.5 * (1 - minmax(affinity)) + 0.5 * minmax(lddt)
     ranked = combine(TABLE, PRESETS["dbsa-legacy"])
     assert [r["ligand"] for r in ranked] == ["A", "C", "B"]
     assert ranked[0]["combined_score"] == 1.0 and ranked[-1]["combined_score"] == 0.0

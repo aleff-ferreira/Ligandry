@@ -1,6 +1,6 @@
-"""Sliding-window peptide libraries: the thesis' overlapping 3-to-9-mer fragments of source proteins and toxins.
+"""Sliding-window peptide libraries: overlapping k-mer fragments across source proteins and toxins.
 
-Ported from VS_UI's `kmer_generator`. Fragments are ordered by length, then by position; a sequence that occurs more
+Fragments are ordered by length, then by position; a sequence that occurs more
 than once (within a protein or across proteins) is kept once, at its first occurrence.
 """
 
@@ -12,7 +12,7 @@ from typing import Dict, Iterable, List, Sequence, Tuple, Union
 from .engines.base import Ligand
 from .library import _short_name, parse_fasta
 
-# Average residue masses (Da). Anything else is counted at the mean residue mass, as VS_UI did.
+# Average residue masses (Da). Unknown residues are counted at the mean residue mass.
 AA_WEIGHTS = {
     "A": 71.08, "R": 156.20, "N": 114.11, "D": 115.09, "C": 103.14, "E": 129.12, "Q": 128.13, "G": 57.05,
     "H": 137.14, "I": 113.17, "L": 113.17, "K": 128.18, "M": 131.20, "F": 147.18, "P": 97.12, "S": 87.08,

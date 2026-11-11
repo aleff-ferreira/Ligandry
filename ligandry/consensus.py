@@ -25,11 +25,11 @@ class Term:
 
 PRESETS: Dict[str, List[Term]] = {
     # DynamicBind's `affinity` is a predicted pKd (higher = stronger binder) and LDDT is a pose
-    # confidence (higher = better), so both are higher-is-better. Equal weights as in DBSA.
+    # confidence (higher = better), so both are higher-is-better with equal weights.
     "dbsa": [Term("dynamicbind.score", 0.5, higher_better=True),
              Term("dynamicbind.lddt", 0.5, higher_better=True)],
-    # Exact reproduction of the original DBSA script, which computed 1 - minmax(affinity) and
-    # therefore ranked the *weakest* predicted binders first. Kept only to reproduce old results.
+    # Compatibility preset reproducing an inverted-affinity formula (1 - minmax(affinity)), which
+    # ranked the *weakest* predicted binders first. Kept only under Compatibility for archival runs.
     "dbsa_legacy": [Term("dynamicbind.score", 0.5, higher_better=False),
                     Term("dynamicbind.lddt", 0.5, higher_better=True)],
     "vina_cnn": [Term("gnina.score", 0.4, higher_better=False),

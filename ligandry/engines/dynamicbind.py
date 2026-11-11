@@ -1,7 +1,7 @@
-"""DynamicBind adapter (the engine behind DBSA), batch-oriented.
+"""DynamicBind adapter, batch-oriented.
 
-DynamicBind's `--hts` mode screens a whole CSV in one process, loading the ESM model once. DBSA
-ran one process per ligand; this adapter screens the full library in a single call.
+DynamicBind's `--hts` mode screens a whole CSV in one process, loading the ESM model once rather than
+spawning one process per ligand.
 
 Output semantics: `affinity` is a predicted pKd (higher = stronger binder) and `lddt` is a pose
 confidence (higher = better). `affinity_prediction.csv` holds the official per-ligand affinity
