@@ -318,5 +318,11 @@
   "results.molecule.sar_col_score": "Primary score",
   "results.molecule.sar_col_delta": "Delta vs current",
   "results.molecule.sar_col_sali": "SALI",
-  "results.molecule.sar_cliff_badge": "Score cliff"
+  "results.molecule.sar_cliff_badge": "Score cliff",
+  "results.molecule.diagram_title": "2D pocket pharmacophore map",
+  "results.molecule.diagram_subtitle": "Radial active-site interaction layout encoded by line geometry and glyph shape; select a residue to filter the contacts table.",
+  "results.molecule.diagram_summary": "{ligand}: {count} pocket residues within cutoff ({directional} directional contacts)",
+  "results.molecule.diagram_export_svg": "Download 2D diagram (.svg)",
+  "results.molecule.diagram_all_residues": "All residues",
+  "results.molecule.diagram_conserved_legend": "Outer dashed halo marks multi-engine consensus residues"
 }

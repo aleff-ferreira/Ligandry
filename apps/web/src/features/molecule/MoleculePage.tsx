@@ -11,7 +11,11 @@ import {
   resultsQuery,
   runQuery,
 } from "../../shared/api";
-import { FlexAuditPanel, type FlexAudit } from "../../shared/chem";
+import {
+  FlexAuditPanel,
+  PocketDiagram2D,
+  type FlexAudit,
+} from "../../shared/chem";
 import { formatCount, formatDecimal } from "../../shared/lib";
 import { copy, copyCode } from "../../shared/messages";
 import { useBreadcrumb, usePageShortcut } from "../../shared/shell";
@@ -230,6 +234,9 @@ export function MoleculePage() {
   const [comparePoseId, setComparePoseId] = useState<string | null>(null);
   const [showInducedBackbone, setShowInducedBackbone] = useState(true);
   const [contactCutoff, setContactCutoff] = useState<number>(4.0);
+  const [selectedContactResidue, setSelectedContactResidue] = useState<
+    string | null
+  >(null);
   const [receptorText, setReceptorText] = useState<string | null>(null);
   const [rawPoseModel, setRawPoseModel] = useState<string | null>(null);
   const [poseText, setPoseText] = useState<string | null>(null);
@@ -846,6 +853,17 @@ export function MoleculePage() {
   const plifEngines = plif?.engines ?? [];
   const plifResidues = plif?.residues ?? [];
   const plifTanimotoEntries = Object.entries(plif?.ifp_tanimoto ?? {});
+  const conservedResidues = new Set(
+    plifResidues.filter((r) => r.engines_count >= 2).map((r) => r.residue),
+  );
+  const activeContactResidue =
+    selectedContactResidue &&
+    filteredContacts.some((c) => c.residue === selectedContactResidue)
+      ? selectedContactResidue
+      : null;
+  const displayedContacts = activeContactResidue
+    ? filteredContacts.filter((c) => c.residue === activeContactResidue)
+    : filteredContacts;
   const contactsTabContent = (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -871,6 +889,15 @@ export function MoleculePage() {
           </div>
         ) : null}
       </div>
+      {filteredContacts.length > 0 ? (
+        <PocketDiagram2D
+          ligandName={data.ligand}
+          contacts={filteredContacts}
+          conservedResidues={conservedResidues}
+          selectedResidue={activeContactResidue}
+          onSelectResidue={setSelectedContactResidue}
+        />
+      ) : null}
       {plifResidues.length > 0 && plifEngines.length > 1 ? (
         <section
           className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5"
@@ -984,7 +1011,7 @@ export function MoleculePage() {
           </div>
         </section>
       ) : null}
-      {filteredContacts.length > 0 ? (
+      {displayedContacts.length > 0 ? (
         <section className="rounded-3 border border-line-2 bg-surface-1 p-5">
           <table className="w-full border-collapse text-sm">
             <thead>
@@ -1004,7 +1031,7 @@ export function MoleculePage() {
               </tr>
             </thead>
             <tbody>
-              {filteredContacts.map((c, idx) => {
+              {displayedContacts.map((c, idx) => {
                 const inter = describeInteraction(c.interaction);
                 return (
                   <tr

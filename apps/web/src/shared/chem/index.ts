@@ -45,3 +45,10 @@ export type {
 } from './types';
 // Golden fixtures for the gallery, the tests and the mock-tier specs: tree-shaken out of the running interface.
 export { golden, summaries, peptideWhatIf, type Golden } from './fixtures';
+export {
+  PocketDiagram2D,
+  buildPocketNodes,
+  resolveSvgTokens,
+  type PocketContact,
+  type PocketDiagram2DProps,
+} from './PocketDiagram2D';
