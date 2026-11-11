@@ -278,7 +278,12 @@
   "results.molecule.plif_tanimoto": "PLIF Tanimoto ({pair})",
   "results.molecule.plif_col_support": "Engines",
   "results.molecule.plif_none": "—",
-  "results.molecule.plif_conserved": "{count} conserved pocket residues"
+  "results.molecule.plif_conserved": "{count} conserved pocket residues",
+  "results.consensus.method_rrf": "Reciprocal rank (RRF)",
+  "results.consensus.pareto_badge": "Pareto front",
+  "results.consensus.live_preview": "Live consensus preview",
+  "results.consensus.delta_up": "↑{delta}",
+  "results.consensus.delta_down": "↓{delta}"
 }
 
 
