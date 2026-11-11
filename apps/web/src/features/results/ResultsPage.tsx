@@ -38,6 +38,14 @@ interface ResultCol {
   primary?: boolean;
 }
 
+interface ChemotypeInfo {
+  cluster_id: number;
+  cluster_size: number;
+  is_rep: boolean;
+  representative: string;
+  similarity_to_rep?: number;
+}
+
 interface RawRowInput {
   rank?: number | null;
   ligand: string;
@@ -47,6 +55,10 @@ interface RawRowInput {
   control?: 'binder' | 'nonbinder' | 'non_binder' | null;
   stamp?: string | null;
   invalid?: 'ENGINE_DISAGREES' | 'FROZEN_MOVED' | 'POSE_OUTSIDE_BOX' | null;
+  heavy_atoms?: number | null;
+  ligand_efficiency?: FigureDoc | null;
+  lle?: FigureDoc | null;
+  chemotype?: ChemotypeInfo | null;
   flex?: {
     free_bonds?: FigureDoc;
     free?: number | null;
@@ -64,6 +76,8 @@ interface RawRowInput {
     string,
     {
       score: FigureDoc;
+      ligand_efficiency?: FigureDoc | null;
+      lle?: FigureDoc | null;
       invalid?: 'ENGINE_DISAGREES' | 'FROZEN_MOVED' | 'POSE_OUTSIDE_BOX' | null;
       status?: string;
     }
@@ -78,6 +92,10 @@ interface NormalizedResultRow {
   control: string | null;
   stamp: string | null;
   invalid: 'ENGINE_DISAGREES' | 'FROZEN_MOVED' | 'POSE_OUTSIDE_BOX' | null;
+  heavyAtoms: number | null;
+  ligandEfficiency: FigureDoc | null;
+  lle: FigureDoc | null;
+  chemotype: ChemotypeInfo | null;
   flexBadgeSummary: FlexSummary | null;
   freeBondsFig?: FigureDoc;
   flexLabel?: string;
@@ -88,13 +106,22 @@ interface NormalizedResultRow {
 const ResultsUrlSchema = z.object({
   q: z.string().default(''),
   status: z.enum(['all', 'done', 'problems']).default('all'),
-  sort: z.enum(['rank', 'name']).default('rank'),
+  diverse: z.enum(['all', 'reps']).default('all'),
+  sort: z.enum(['rank', 'le', 'name']).default('rank'),
   filter: z.string().default(''),
 });
 
 function readInitialUrlState() {
   if (typeof window === 'undefined') {
-    return { q: '', status: 'all' as const, sort: 'rank' as const, scoreMin: null as number | null, scoreMax: null as number | null, ignoredCount: 0 };
+    return {
+      q: '',
+      status: 'all' as const,
+      diverse: 'all' as const,
+      sort: 'rank' as const,
+      scoreMin: null as number | null,
+      scoreMax: null as number | null,
+      ignoredCount: 0,
+    };
   }
   const sp = new URLSearchParams(window.location.search);
   const raw: Record<string, unknown> = {};
@@ -107,6 +134,7 @@ function readInitialUrlState() {
   return {
     q: decoded.value.q,
     status: decoded.value.status,
+    diverse: decoded.value.diverse,
     sort: decoded.value.sort,
     scoreMin: scoreRange && 'min' in scoreRange ? scoreRange.min : null,
     scoreMax: scoreRange && 'min' in scoreRange ? scoreRange.max : null,
@@ -118,11 +146,15 @@ function normalizeRow(raw: RawRowInput): NormalizedResultRow {
   const scores: Record<string, FigureDoc | undefined> = raw.scores ? { ...raw.scores } : {};
   let derivedInvalid = raw.invalid ?? null;
   let derivedStatus = raw.status ?? 'done';
-  if (!raw.scores && raw.engines) {
+  let firstEngineLe: FigureDoc | null = null;
+  let firstEngineLle: FigureDoc | null = null;
+  if (raw.engines) {
     for (const [engId, cell] of Object.entries(raw.engines)) {
-      scores[engId] = cell.score;
+      if (!raw.scores) scores[engId] = cell.score;
+      if (!firstEngineLe && cell.ligand_efficiency) firstEngineLe = cell.ligand_efficiency;
+      if (!firstEngineLle && cell.lle) firstEngineLle = cell.lle;
       if (!derivedInvalid && cell.invalid) derivedInvalid = cell.invalid;
-      if (cell.status === 'failed') derivedStatus = 'failed';
+      if (cell.status === 'failed' && !raw.scores) derivedStatus = 'failed';
     }
   } else if (!raw.status && typeof raw.problems === 'number' && raw.problems > 0) {
     derivedStatus = 'failed';
@@ -157,6 +189,10 @@ function normalizeRow(raw: RawRowInput): NormalizedResultRow {
     control: raw.control ?? null,
     stamp: raw.stamp ?? null,
     invalid: derivedInvalid,
+    heavyAtoms: typeof raw.heavy_atoms === 'number' ? raw.heavy_atoms : null,
+    ligandEfficiency: raw.ligand_efficiency ?? firstEngineLe,
+    lle: raw.lle ?? firstEngineLle,
+    chemotype: raw.chemotype ?? null,
     flexBadgeSummary,
     freeBondsFig: raw.flex?.free_bonds,
     flexLabel: raw.flex?.label,
@@ -171,7 +207,8 @@ export function ResultsPage() {
   const initial = useMemo(() => readInitialUrlState(), []);
   const [q, setQ] = useState(initial.q);
   const [statusFilter, setStatusFilter] = useState<'all' | 'done' | 'problems'>(initial.status);
-  const [sortBy, setSortBy] = useState<'rank' | 'name'>(initial.sort);
+  const [diverseMode, setDiverseMode] = useState<'all' | 'reps'>(initial.diverse);
+  const [sortBy, setSortBy] = useState<'rank' | 'le' | 'name'>(initial.sort);
   const [scoreRange, setScoreRange] = useState<{ min: number | null; max: number | null }>({
     min: initial.scoreMin,
     max: initial.scoreMax,
@@ -190,6 +227,7 @@ export function ResultsPage() {
     const encoded = encodeSearch(ResultsUrlSchema, {
       q: q.trim(),
       status: statusFilter,
+      diverse: diverseMode,
       sort: sortBy,
       filter: filterStr,
     });
@@ -198,7 +236,7 @@ export function ResultsPage() {
     if (window.location.search !== nextSearch) {
       window.history.replaceState(window.history.state, '', `${window.location.pathname}${nextSearch}`);
     }
-  }, [q, statusFilter, sortBy, scoreRange]);
+  }, [q, statusFilter, diverseMode, sortBy, scoreRange]);
 
   const run = useQuery(runQuery(id));
   const summary = useQuery(resultSummaryQuery(id));
@@ -255,6 +293,11 @@ export function ResultsPage() {
   }, [rawData?.columns, normalizedRows]);
 
   const primaryCol = useMemo(() => columns.find((c) => c.primary) ?? columns[0] ?? null, [columns]);
+  const hasChemotypes = useMemo(() => normalizedRows.some((r) => r.chemotype !== null), [normalizedRows]);
+  const hasLigandEfficiency = useMemo(
+    () => normalizedRows.some((r) => typeof r.ligandEfficiency?.value === 'number'),
+    [normalizedRows],
+  );
 
   const visibleRows = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -262,6 +305,7 @@ export function ResultsPage() {
       if (needle && !row.ligand.toLowerCase().includes(needle)) return false;
       if (statusFilter === 'done' && (row.status !== 'done' || row.invalid !== null)) return false;
       if (statusFilter === 'problems' && row.status === 'done' && row.flags.length === 0 && row.invalid === null) return false;
+      if (diverseMode === 'reps' && hasChemotypes && row.chemotype?.is_rep === false) return false;
       if ((scoreRange.min !== null || scoreRange.max !== null) && primaryCol) {
         const val = row.scores[primaryCol.id]?.value;
         if (typeof val !== 'number' || !Number.isFinite(val)) return false;
@@ -273,12 +317,23 @@ export function ResultsPage() {
     if (sortBy === 'name') {
       return [...filtered].sort((a, b) => a.ligand.localeCompare(b.ligand));
     }
+    if (sortBy === 'le') {
+      return [...filtered].sort((a, b) => {
+        const av = a.invalid === null && typeof a.ligandEfficiency?.value === 'number' ? a.ligandEfficiency.value : null;
+        const bv = b.invalid === null && typeof b.ligandEfficiency?.value === 'number' ? b.ligandEfficiency.value : null;
+        if (av === null && bv === null) return a.ligand.localeCompare(b.ligand);
+        if (av === null) return 1;
+        if (bv === null) return -1;
+        if (bv !== av) return bv - av;
+        return a.ligand.localeCompare(b.ligand);
+      });
+    }
     return filtered;
-  }, [normalizedRows, q, statusFilter, scoreRange, primaryCol, sortBy]);
+  }, [normalizedRows, q, statusFilter, diverseMode, hasChemotypes, scoreRange, primaryCol, sortBy]);
 
   useEffect(() => {
     setSelectedIdx(0);
-  }, [q, statusFilter, sortBy, scoreRange.min, scoreRange.max]);
+  }, [q, statusFilter, diverseMode, sortBy, scoreRange.min, scoreRange.max]);
 
   const totalCount = rawData?.total ?? normalizedRows.length;
 
@@ -290,6 +345,7 @@ export function ResultsPage() {
         not_comparable?: string[];
         histogram?: { bins: number[]; counts: number[] };
         enrichment?: EnrichmentData | null;
+        diversity?: { clusters?: number; clustered?: number } | null;
       }
     | undefined;
   const summaryText = summaryDoc?.text ?? summaryDoc?.found?.text;
@@ -326,10 +382,17 @@ export function ResultsPage() {
     return typeof v === 'number' && Number.isFinite(v) ? v : null;
   }, [normalizedRows, primaryCol]);
 
-  const hasActiveFilter = Boolean(q.trim() || statusFilter !== 'all' || scoreRange.min !== null || scoreRange.max !== null);
+  const hasActiveFilter = Boolean(
+    q.trim() ||
+      statusFilter !== 'all' ||
+      (diverseMode !== 'all' && hasChemotypes) ||
+      scoreRange.min !== null ||
+      scoreRange.max !== null,
+  );
   const clearAllFilters = useCallback(() => {
     setQ('');
     setStatusFilter('all');
+    setDiverseMode('all');
     setScoreRange({ min: null, max: null });
   }, []);
 
@@ -409,11 +472,18 @@ export function ResultsPage() {
   const filterSummaryParts: string[] = [];
   if (q.trim()) filterSummaryParts.push(`"${q.trim()}"`);
   if (statusFilter !== 'all') filterSummaryParts.push(statusFilter);
+  if (diverseMode !== 'all' && hasChemotypes) filterSummaryParts.push(copy('results.grid.diversity_reps'));
   if (scoreRange.min !== null || scoreRange.max !== null) {
     const lo = scoreRange.min !== null ? formatDecimal(scoreRange.min, 1) : '...';
     const hi = scoreRange.max !== null ? formatDecimal(scoreRange.max, 1) : '...';
     filterSummaryParts.push(`${lo}..${hi}`);
   }
+
+  const sortOptions = [
+    { value: 'rank', label: copy('results.grid.sort_rank') },
+    ...(hasLigandEfficiency ? [{ value: 'le', label: copy('results.grid.sort_le') }] : []),
+    { value: 'name', label: copy('results.grid.sort_name') },
+  ];
 
   return (
     <div className="content-gutter mx-auto w-full max-w-[var(--layout-content-max)] space-y-5 py-6" data-results-page={id}>
@@ -444,16 +514,24 @@ export function ResultsPage() {
               { value: 'problems', label: copy('results.grid.status_problems') },
             ]}
           />
-          <div className="w-36">
+          {hasChemotypes ? (
+            <SegmentedControl
+              label={copy('results.grid.diversity_label')}
+              value={diverseMode}
+              onChange={(v) => setDiverseMode(v as 'all' | 'reps')}
+              options={[
+                { value: 'all', label: copy('results.grid.diversity_all') },
+                { value: 'reps', label: copy('results.grid.diversity_reps') },
+              ]}
+            />
+          ) : null}
+          <div className="w-44">
             <Select
               label={copy('results.grid.sort_label')}
               labelHidden
               value={sortBy}
-              onChange={(v) => setSortBy(v as 'rank' | 'name')}
-              options={[
-                { value: 'rank', label: copy('results.grid.sort_rank') },
-                { value: 'name', label: copy('results.grid.sort_name') },
-              ]}
+              onChange={(v) => setSortBy(v as 'rank' | 'le' | 'name')}
+              options={sortOptions}
             />
           </div>
           <Link to="/screens/$id/problems" params={{ id }} className="no-underline">
@@ -483,6 +561,14 @@ export function ResultsPage() {
               {nc}
             </Tag>
           ))}
+          {typeof summaryDoc.diversity?.clusters === 'number' && typeof summaryDoc.diversity?.clustered === 'number' ? (
+            <Tag>
+              {copy('results.grid.diversity_summary', {
+                clusters: formatCount(summaryDoc.diversity.clusters),
+                clustered: formatCount(summaryDoc.diversity.clustered),
+              })}
+            </Tag>
+          ) : null}
         </div>
       ) : null}
 
@@ -612,6 +698,19 @@ export function ResultsPage() {
                         </Link>
                         {row.control ? <Tag tone="strong">{copy('ui.results_page.control', { kind: row.control })}</Tag> : null}
                         {row.stamp === 'rigid_body' ? <RigidStamp /> : null}
+                        {row.chemotype && (row.chemotype.cluster_size > 1 || diverseMode === 'reps') ? (
+                          <Tag tone={row.chemotype.is_rep && row.chemotype.cluster_size > 1 ? 'strong' : 'neutral'}>
+                            {row.chemotype.is_rep && row.chemotype.cluster_size > 1
+                              ? copy('results.grid.chemotype_rep', {
+                                  id: formatCount(row.chemotype.cluster_id),
+                                  size: formatCount(row.chemotype.cluster_size),
+                                })
+                              : copy('results.grid.chemotype_badge', { id: formatCount(row.chemotype.cluster_id) })}
+                          </Tag>
+                        ) : null}
+                        {row.invalid === null && typeof row.ligandEfficiency?.value === 'number' ? (
+                          <Tag>{`${copy('results.grid.le_inline')} ${formatDecimal(row.ligandEfficiency.value, 2)}`}</Tag>
+                        ) : null}
                       </div>
                     </th>
                     <td className="py-2 pr-3">

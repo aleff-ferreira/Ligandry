@@ -139,11 +139,30 @@ def _extra_figures(row: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     return out
 
 
-def _cell(row: Dict[str, Any], engine: str, notice_ids: List[str]) -> Dict[str, Any]:
+from .chem import cluster_chemotypes, compute_efficiencies, parse_smiles_graph
+
+
+def _cell(row: Dict[str, Any], engine: str, notice_ids: List[str],
+          heavy_atoms: Optional[int] = None, logp: Optional[float] = None) -> Dict[str, Any]:
     meta = row.get("meta") or {}
-    return {"status": row["status"], "score": _score_figure(row, engine), "score_value": row.get("score") if row["status"] == "done" else None,
-            "direction": row.get("direction") or SCORE_META.get(engine, {}).get("direction"),
-            "unit": SCORE_META.get(engine, {}).get("unit"), "extras": _extra_figures(row), "error": row.get("error"),
+    unit = SCORE_META.get(engine, {}).get("unit")
+    direction = row.get("direction") or SCORE_META.get(engine, {}).get("direction")
+    score_val = row.get("score") if row["status"] == "done" else None
+    valid = (row.get("flex") or {}).get("valid") is not False
+    le_fig: Optional[Dict[str, Any]] = None
+    lle_fig: Optional[Dict[str, Any]] = None
+    if score_val is not None and valid:
+        eff_unit = unit or ("kcal/mol" if (direction or "lower_better") == "lower_better" and score_val < 0 else None)
+        le_pair, lle_pair = compute_efficiencies(score_val, eff_unit, heavy_atoms, logp)
+        if le_pair is not None:
+            le_fig = figure(le_pair[0], le_pair[1], unit="kcal/(mol·atom)", direction="higher_better", evidence="estimate")
+        if lle_pair is not None:
+            lle_fig = figure(lle_pair[0], lle_pair[1], unit="pKd − logP", direction="higher_better", evidence="estimate")
+    return {"status": row["status"], "score": _score_figure(row, engine), "score_value": score_val,
+            "direction": direction,
+            "unit": unit, "extras": _extra_figures(row),
+            "ligand_efficiency": le_fig, "lle": lle_fig,
+            "error": row.get("error"),
             "code": row.get("code"), "notices": notice_ids, "flex": row.get("flex") or {},
             "stop": meta.get("stop"), "engine_version": meta.get("engine_version"), "seeds": meta.get("seeds"),
             "key": row.get("key"), "batch": row.get("batch"), "has_pose": bool(row.get("pose_path")) and row["status"] == "done",
@@ -175,6 +194,20 @@ class ResultsTable:
         terminal = run.get("status") in ("done", "failed", "stopped")
         self.rows: List[Dict[str, Any]] = []
         for ligand, by_engine in by_ligand.items():
+            lig_meta = info.get(ligand, {})
+            smiles = lig_meta.get("smiles")
+            heavy_atoms = lig_meta.get("heavy_atoms")
+            logp = lig_meta.get("logp")
+            mw = lig_meta.get("mw")
+            if smiles and (heavy_atoms is None or logp is None or mw is None):
+                parsed = parse_smiles_graph(smiles)
+                if parsed is not None:
+                    if heavy_atoms is None:
+                        heavy_atoms = parsed.heavy_atoms
+                    if logp is None:
+                        logp = parsed.logp
+                    if mw is None:
+                        mw = parsed.mw
             cells: Dict[str, Dict[str, Any]] = {}
             flags: List[str] = []
             problems = 0
@@ -184,11 +217,13 @@ class ResultsTable:
                     reason = f"{engine} did not run this molecule" if terminal else f"waiting for {engine}"
                     cells[engine] = {"status": "pending" if not terminal else "missing", "score": pending(reason) if not terminal else missing(reason),
                                      "score_value": None, "direction": SCORE_META.get(engine, {}).get("direction"),
-                                     "unit": SCORE_META.get(engine, {}).get("unit"), "extras": {}, "error": None, "code": None,
+                                     "unit": SCORE_META.get(engine, {}).get("unit"), "extras": {},
+                                     "ligand_efficiency": None, "lle": None,
+                                     "error": None, "code": None,
                                      "notices": [], "flex": {}, "stop": None, "engine_version": None, "seeds": None,
                                      "key": None, "batch": None, "has_pose": False, "pose_id": None}
                     continue
-                cells[engine] = _cell(r, engine, notice_ids.get((ligand, engine), []))
+                cells[engine] = _cell(r, engine, notice_ids.get((ligand, engine), []), heavy_atoms=heavy_atoms, logp=logp)
                 for flag in (r.get("flex") or {}).get("flags", []):
                     if flag not in flags:
                         flags.append(flag)
@@ -207,13 +242,17 @@ class ResultsTable:
             else:
                 status = "failed"
             main = cells.get(self.main_engine or "") or {}
-            self.rows.append({"ligand": ligand, "smiles": info.get(ligand, {}).get("smiles"),
-                              "control": ligand in self.controls or bool(info.get(ligand, {}).get("control")),
-                              "tags": info.get(ligand, {}).get("tags", []), "status": status, "engines": cells,
+            self.rows.append({"ligand": ligand, "smiles": smiles, "role": lig_meta.get("role"),
+                              "heavy_atoms": heavy_atoms, "mw": mw, "logp": logp,
+                              "ligand_efficiency": main.get("ligand_efficiency"),
+                              "lle": main.get("lle"),
+                              "control": ligand in self.controls or bool(lig_meta.get("control")),
+                              "tags": lig_meta.get("tags", []), "status": status, "engines": cells,
                               "flex": flex, "flags": flags, "problems": problems, "expected": expected,
                               "has_pose": any(c["has_pose"] for c in cells.values()),
                               "main_score": main.get("score_value") if not (main.get("flex") or {}).get("valid") is False else None})
         self._assign_ranks()
+        self._assign_chemotypes()
 
     @staticmethod
     def _merge_flex(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -240,6 +279,12 @@ class ResultsTable:
             row.setdefault("rank", None)
         self.ranked_names = [r["ligand"] for r in ranked]
 
+    def _assign_chemotypes(self) -> None:
+        ordered = sorted(self.rows, key=lambda r: (0 if r.get("rank") is not None else 1, r.get("rank") or 0, r["ligand"]))
+        clusters = cluster_chemotypes([(r["ligand"], r.get("smiles")) for r in ordered])
+        for row in self.rows:
+            row["chemotype"] = clusters.get(row["ligand"])
+
     # ---- field access, sorting, filtering ----------------------------------------------------
     def field(self, row: Dict[str, Any], name: str) -> Tuple[Any, Optional[str]]:
         """(value, direction) of a sortable or filterable field."""
@@ -247,8 +292,14 @@ class ResultsTable:
             return row["ligand"], None
         if name == "rank":
             return row["rank"], "lower_better"
-        if name in ("status", "problems", "control", "has_pose", "smiles"):
-            return row[name], None
+        if name in ("status", "problems", "control", "has_pose", "smiles", "heavy_atoms", "mw", "logp"):
+            return row.get(name), None
+        if name in ("ligand_efficiency", "lle"):
+            fig = row.get(name)
+            return (fig.get("value") if isinstance(fig, dict) else None), "higher_better"
+        if name.startswith("chemotype."):
+            chem = row.get("chemotype") or {}
+            return chem.get(name[10:]), None
         if name == "flags":
             return row["flags"], None
         if name.startswith("flex."):
@@ -263,6 +314,9 @@ class ResultsTable:
             return cell["status"], None
         if extra == "notices":
             return cell["notices"], None
+        if extra in ("ligand_efficiency", "lle"):
+            dfig = cell.get(extra)
+            return (dfig.get("value") if isinstance(dfig, dict) else None), "higher_better"
         fig = cell["extras"].get(extra)
         return (fig.get("value") if fig else None), (EXTRA_META.get(extra, {}).get("direction") if fig else None)
 
@@ -557,6 +611,18 @@ def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[s
     enr = enrichment_metrics(active_flags, scores=[r["main_score"] for r in ranked_all], direction=direction)
     if enr is not None:
         out["enrichment"] = enr
+    clustered_rows = [r for r in table.rows if isinstance(r.get("chemotype"), dict)]
+    all_cids = {r["chemotype"]["cluster_id"] for r in clustered_rows}
+    if all_cids:
+        hit_cids = {r["chemotype"]["cluster_id"] for r in hits if isinstance(r.get("chemotype"), dict)}
+        out["diversity"] = {
+            "clusters": len(all_cids),
+            "clustered": len(clustered_rows),
+            "clusters_total": len(all_cids),
+            "clusters_in_hits": len(hit_cids),
+            "cutoff_tanimoto": 0.65,
+            "method": "sphere_exclusion_circular_fp",
+        }
     seed_entry = (out["seeds"] or {}).get(engine or "")
     seed_val = seed_entry.get("value") if isinstance(seed_entry, dict) else seed_entry
     replicates = len(seed_val) if isinstance(seed_val, (list, tuple)) and len(seed_val) > 1 else 1
@@ -808,6 +874,19 @@ def explain(field: str, cell: Dict[str, Any], engine: str, row: Dict[str, Any], 
                 "how": f"{free} free bonds × 0.2983 kcal/mol, as printed in the DLG." if free is not None else "Read from the DLG breakdown.",
                 "how_sure": "Exact: it is a bookkeeping term, not a measurement. Rankings across different free-bond counts are biased unless it is shown.",
                 "compare_with": compare, "source": source}
+    if field == "ligand_efficiency":
+        heavy = row.get("heavy_atoms")
+        return {"field": field, "what": "Ligand Efficiency (LE): predicted binding free energy per non-hydrogen heavy atom (higher is better).",
+                "how": f"LE = −ΔG / {heavy or 'N_heavy'} heavy atoms (or 1.364 × pKd / N_heavy at 298.15 K).",
+                "how_sure": "Propagates the uncertainty of the underlying docking score divided by heavy-atom count; corrects for raw molecular-size inflation.",
+                "compare_with": f"Other ligands scored by {engine} on this target; compact lead-like binders typically exceed 0.30 kcal/(mol·atom).",
+                "source": source}
+    if field == "lle":
+        return {"field": field, "what": "Lipophilic Ligand Efficiency (LLE / LipE): predicted potency minus lipophilicity (pKd − logP, higher is better).",
+                "how": f"LLE = pKd_equiv − logP (with logP = {row.get('logp') if row.get('logp') is not None else 'estimated'}).",
+                "how_sure": "Derived from the engine's score and calculated logP; highlights potency gained via specific polar interactions rather than lipophilic bulk.",
+                "compare_with": f"Other ligands scored by {engine} on this target.",
+                "source": source}
     fig = (cell.get("extras") or {}).get(field)
     meta_e = EXTRA_META.get(field, {})
     return {"field": field, "what": f"{field} as reported by {engine}" + (f" ({meta_e.get('unit')})" if meta_e.get("unit") else "") + ".",

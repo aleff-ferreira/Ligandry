@@ -257,7 +257,22 @@
   "results.molecule.interaction.steric_clash": "Steric clash",
   "results.molecule.interaction.proximity": "Proximity",
   "results.molecule.geometry_checks": "Geometry checks {passed}/{total}",
-  "results.molecule.cutoff_label": "Distance cutoff"
+  "results.molecule.cutoff_label": "Distance cutoff",
+  "results.grid.diversity_label": "Scaffolds",
+  "results.grid.diversity_all": "All scaffolds",
+  "results.grid.diversity_reps": "Diverse leads",
+  "results.grid.sort_le": "Ligand efficiency (LE)",
+  "results.grid.chemotype_badge": "Cluster #{id}",
+  "results.grid.chemotype_rep": "Cluster #{id} ({size})",
+  "results.grid.le_inline": "LE",
+  "results.grid.diversity_summary": "{clusters} chemotype clusters across {clustered} structures",
+  "results.molecule.le_label": "Ligand efficiency (LE)",
+  "results.molecule.le_hint": "Predicted potency normalized per heavy atom · higher is more atom-efficient",
+  "results.molecule.lle_label": "Lipophilic efficiency (LLE)",
+  "results.molecule.lle_hint": "Equivalent pKd minus logP · higher favors potency without lipophilic bloat",
+  "results.molecule.heavy_atoms_badge": "{count} heavy atoms",
+  "results.molecule.chemotype_rep_badge": "Cluster #{id} lead ({size} structures)",
+  "results.molecule.chemotype_member_badge": "Cluster #{id} (rep: {rep})"
 }
 
 
