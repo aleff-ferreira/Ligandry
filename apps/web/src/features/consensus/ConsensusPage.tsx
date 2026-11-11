@@ -1,11 +1,12 @@
 // CONSENSUS (UX_SPEC 6.6, route /screens/$id/consensus): consensus ranking recipes with visible formulas, compatibility
 // disclosure (AC-CONSENSUS-03), custom term weights and normalisation method, and Ctrl+Enter save. Owner: W7, M4.
+// @copy-domains: engines
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, asAppError, consensusPresetsQuery, keys, rankingQuery, runQuery, unwrap, type RankingIn } from '../../shared/api';
 import { formatCount, formatDecimal } from '../../shared/lib';
-import { copy } from '../../shared/messages';
+import { copy, copyCode } from '../../shared/messages';
 import { useBreadcrumb, usePageShortcut } from '../../shared/shell';
 import { Banner, Button, ErrorPanel, SegmentedControl, Skeleton, Slider, Tag, useToast } from '../../shared/ui';
 
@@ -166,7 +167,11 @@ export function ConsensusPage() {
                 <Tag>{copy('ui.consensus_page.method', { method })}</Tag>
               </div>
               <p className="text-sm text-ink-2">{copy('ui.consensus_page.formula', { formula: active.formula })}</p>
-              {active.warning ? <Banner kind="heads_up" title={active.warning} /> : null}
+              {active.warning ? (
+                <Banner kind="heads_up" title={copyCode('engines', active.warning, 'title', undefined, active.warning)}>
+                  {copyCode('engines', active.warning, 'effect', undefined, '')}
+                </Banner>
+              ) : null}
 
               <SegmentedControl
                 label={copy('results.consensus.method_label')}

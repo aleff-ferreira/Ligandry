@@ -307,6 +307,17 @@ export function NewPocketPage() {
     retry: false,
   });
 
+  const [lastSuggest, setLastSuggest] = useState<{
+    input: {
+      mode: 'ligand' | 'residues' | 'pocket' | 'reference_file' | 'blind';
+      hetero_key?: string;
+      residues?: string[];
+      pocket_id?: string;
+      reference_file_id?: string;
+    };
+    padding: number;
+  } | null>(null);
+
   // Mutations for suggest, scan, reference upload, and save pocket:
   const suggestMutation = useMutation({
     mutationFn: async (input: {
@@ -329,7 +340,8 @@ export function NewPocketPage() {
         }),
       );
     },
-    onSuccess: (res) => {
+    onSuccess: (res, input) => {
+      setLastSuggest({ input, padding });
       const center = [res.box.center[0] ?? 0, res.box.center[1] ?? 0, res.box.center[2] ?? 0] as [number, number, number];
       const size = [res.box.size[0] ?? 10, res.box.size[1] ?? 10, res.box.size[2] ?? 10] as [number, number, number];
       commitBox({ center, size }, res.box.source);
@@ -789,20 +801,32 @@ export function NewPocketPage() {
                 )}
 
                 {way === 'ligand' || way === 'residues' || way === 'reference_file' || way === 'pocket' ? (
-                  <NumberField
-                    label={copy('plan.pocket.padding')}
-                    help={copy('plan.pocket.padding_help')}
-                    value={padding}
-                    min={0}
-                    max={20}
-                    step={0.5}
-                    decimals={1}
-                    unit="Å"
-                    onChange={(v) => {
-                      if (v === null) return;
-                      patch({ pocket: { ...(draft?.pocket ?? { box: null, spacing: 0.375, source: null, pocket_id: null, reference_file_id: null }), padding: v } });
-                    }}
-                  />
+                  <div className="space-y-2">
+                    <NumberField
+                      label={copy('plan.pocket.padding')}
+                      help={copy('plan.pocket.padding_help')}
+                      value={padding}
+                      min={0}
+                      max={20}
+                      step={0.5}
+                      decimals={1}
+                      unit="Å"
+                      onChange={(v) => {
+                        if (v === null) return;
+                        patch({ pocket: { ...(draft?.pocket ?? { box: null, spacing: 0.375, source: null, pocket_id: null, reference_file_id: null }), padding: v } });
+                      }}
+                    />
+                    {lastSuggest && lastSuggest.padding !== padding ? (
+                      <Button
+                        size="sm"
+                        loading={suggestMutation.isPending}
+                        disabledReason={suggestMutation.isPending ? copy('ui.state.loading') : undefined}
+                        onClick={() => suggestMutation.mutate(lastSuggest.input)}
+                      >
+                        {copy('plan.pocket.refit', { padding: formatDecimal(padding, 1) })}
+                      </Button>
+                    ) : null}
+                  </div>
                 ) : null}
 
                 <Disclosure summary={copy('plan.pocket.fine_print')}>

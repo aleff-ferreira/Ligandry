@@ -1,13 +1,13 @@
 // MOLECULE (UX_SPEC 6.4, route /screens/$id/results/$ligand): per-molecule scores, tabbed Pose & 3D ViewerShell,
 // honest Energy breakdown (AC-MOLECULE-02), distance-only Contacts (AC-MOLECULE-04), and read-only FlexAuditPanel (FX-11).
 import { useQuery } from '@tanstack/react-query';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useEffect, useMemo, useState } from 'react';
-import { asAppError, fetchText, posesQuery, resultQuery, runQuery } from '../../shared/api';
+import { asAppError, fetchText, posesQuery, resultQuery, resultsQuery, runQuery } from '../../shared/api';
 import { FlexAuditPanel, type FlexAudit } from '../../shared/chem';
 import { formatCount, formatDecimal } from '../../shared/lib';
 import { copy, copyCode } from '../../shared/messages';
-import { useBreadcrumb } from '../../shared/shell';
+import { useBreadcrumb, usePageShortcut } from '../../shared/shell';
 import { Banner, Button, EngineChip, ErrorPanel, Figure, RigidStamp, Skeleton, Tabs, Tag, type FigureProps } from '../../shared/ui';
 import { ViewerShell } from '../../shared/viewer';
 
@@ -104,6 +104,7 @@ function describeScoreColumn(colId: string, fig: FigureLike): { label: string; h
 
 export function MoleculePage() {
   const { id = 'run-finished', ligand = 'benznidazole' } = useParams({ strict: false }) as { id?: string; ligand?: string };
+  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('pose');
   const [selectedPoseId, setSelectedPoseId] = useState<string | null>(null);
   const [receptorText, setReceptorText] = useState<string | null>(null);
@@ -114,6 +115,7 @@ export function MoleculePage() {
   const run = useQuery(runQuery(id));
   const mol = useQuery(resultQuery(id, ligand));
   const poses = useQuery(posesQuery(id, ligand));
+  const resultsList = useQuery({ ...resultsQuery(id, {}), retry: false });
 
   useBreadcrumb([
     { label: copy('ui.screens.title'), href: '/screens' },
@@ -121,6 +123,46 @@ export function MoleculePage() {
     { label: copy('ui.results_page.title'), href: `/screens/${id}/results` },
     { label: ligand },
   ]);
+
+  const rankedLigands = useMemo(() => {
+    const rows = (resultsList.data as { rows?: Array<{ ligand?: string }> } | undefined)?.rows ?? [];
+    return rows.map((r) => r.ligand).filter((name): name is string => typeof name === 'string' && name.length > 0);
+  }, [resultsList.data]);
+
+  const currentRankIdx = useMemo(() => rankedLigands.indexOf(ligand), [rankedLigands, ligand]);
+  const prevLigand = currentRankIdx > 0 ? (rankedLigands[currentRankIdx - 1] ?? null) : null;
+  const nextLigand = currentRankIdx >= 0 && currentRankIdx < rankedLigands.length - 1 ? (rankedLigands[currentRankIdx + 1] ?? null) : null;
+
+  const prevMolShortcut = useMemo(
+    () =>
+      prevLigand
+        ? {
+            id: 'molecule.prev',
+            keys: 'k',
+            description: 'ui.keys.molecule_prev',
+            scope: 'ui.keys.scope.outside_text',
+            handler: () => void navigate({ to: '/screens/$id/results/$ligand', params: { id, ligand: prevLigand } }),
+          }
+        : null,
+    [prevLigand, navigate, id],
+  );
+
+  const nextMolShortcut = useMemo(
+    () =>
+      nextLigand
+        ? {
+            id: 'molecule.next',
+            keys: 'j',
+            description: 'ui.keys.molecule_next',
+            scope: 'ui.keys.scope.outside_text',
+            handler: () => void navigate({ to: '/screens/$id/results/$ligand', params: { id, ligand: nextLigand } }),
+          }
+        : null,
+    [nextLigand, navigate, id],
+  );
+
+  usePageShortcut(prevMolShortcut);
+  usePageShortcut(nextMolShortcut);
 
   const rawPoses = poses.data as (typeof poses.data & {
     poses?: NormalizedPose[];
@@ -428,12 +470,39 @@ export function MoleculePage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-xl font-[600] text-ink">{data.ligand}</h1>
+          {currentRankIdx >= 0 ? (
+            <Tag>{copy('results.molecule.rank_of', { rank: formatCount(currentRankIdx + 1), total: formatCount(rankedLigands.length) })}</Tag>
+          ) : null}
           {data.control ? <Tag tone="strong">{copy('ui.results_page.control', { kind: data.control })}</Tag> : null}
           {data.stamp === 'rigid_body' || data.flex?.mode === 'rigid' ? <RigidStamp /> : null}
         </div>
-        <Link to="/screens/$id/results" params={{ id }} className="no-underline">
-          <Button size="sm">{copy('ui.molecule_page.back')}</Button>
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          {currentRankIdx >= 0 ? (
+            <>
+              <Button
+                size="sm"
+                disabledReason={prevLigand ? undefined : copy('results.molecule.at_first')}
+                onClick={() => {
+                  if (prevLigand) void navigate({ to: '/screens/$id/results/$ligand', params: { id, ligand: prevLigand } });
+                }}
+              >
+                {copy('results.molecule.prev')}
+              </Button>
+              <Button
+                size="sm"
+                disabledReason={nextLigand ? undefined : copy('results.molecule.at_last')}
+                onClick={() => {
+                  if (nextLigand) void navigate({ to: '/screens/$id/results/$ligand', params: { id, ligand: nextLigand } });
+                }}
+              >
+                {copy('results.molecule.next')}
+              </Button>
+            </>
+          ) : null}
+          <Link to="/screens/$id/results" params={{ id }} className="no-underline">
+            <Button size="sm">{copy('ui.molecule_page.back')}</Button>
+          </Link>
+        </div>
       </div>
 
       <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5">

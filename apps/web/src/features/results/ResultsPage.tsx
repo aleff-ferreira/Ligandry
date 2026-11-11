@@ -2,16 +2,16 @@
 // with active filter chip (AC-RESULTS-04), ScoreHistogram with table twin (AC-RESULTS-06), all eight Figure states (HT01),
 // FlexBadge, RigidStamp, and struck-through invalid scores (AC-RESULTS-05). Owner: W8, milestone M1.
 import { useQuery } from '@tanstack/react-query';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
 import { asAppError, resultSummaryQuery, resultsQuery, runQuery, type Figure as FigureDoc } from '../../shared/api';
-import { ScoreHistogram } from '../../shared/charts';
+import { EnrichmentCurve, ScoreHistogram, type EnrichmentData } from '../../shared/charts';
 import { FlexBadge, type FlexSummary } from '../../shared/chem';
 import { decodeFilters, decodeSearch, encodeFilters, encodeSearch, formatCount, formatDecimal } from '../../shared/lib';
 import { copy } from '../../shared/messages';
-import { useBreadcrumb, useRunBanner, useSearchFocus } from '../../shared/shell';
+import { useBreadcrumb, usePageShortcut, useRunBanner, useSearchFocus } from '../../shared/shell';
 import {
   Banner,
   Button,
@@ -167,6 +167,7 @@ function normalizeRow(raw: RawRowInput): NormalizedResultRow {
 
 export function ResultsPage() {
   const { id = 'run-finished' } = useParams({ strict: false }) as { id?: string };
+  const navigate = useNavigate();
   const initial = useMemo(() => readInitialUrlState(), []);
   const [q, setQ] = useState(initial.q);
   const [statusFilter, setStatusFilter] = useState<'all' | 'done' | 'problems'>(initial.status);
@@ -175,6 +176,7 @@ export function ResultsPage() {
     min: initial.scoreMin,
     max: initial.scoreMax,
   });
+  const [selectedIdx, setSelectedIdx] = useState<number>(0);
   const searchRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   useSearchFocus(useCallback(() => searchRef.current?.focus(), []));
@@ -274,6 +276,10 @@ export function ResultsPage() {
     return filtered;
   }, [normalizedRows, q, statusFilter, scoreRange, primaryCol, sortBy]);
 
+  useEffect(() => {
+    setSelectedIdx(0);
+  }, [q, statusFilter, sortBy, scoreRange.min, scoreRange.max]);
+
   const totalCount = rawData?.total ?? normalizedRows.length;
 
   const summaryDoc = summary.data as
@@ -283,6 +289,7 @@ export function ResultsPage() {
         comparable?: string[];
         not_comparable?: string[];
         histogram?: { bins: number[]; counts: number[] };
+        enrichment?: EnrichmentData | null;
       }
     | undefined;
   const summaryText = summaryDoc?.text ?? summaryDoc?.found?.text;
@@ -332,6 +339,62 @@ export function ResultsPage() {
     estimateSize: () => 44,
     overscan: 10,
   });
+
+  const nextRowShortcut = useMemo(
+    () => ({
+      id: 'results.next',
+      keys: 'j',
+      description: 'ui.keys.results_next',
+      scope: 'ui.keys.scope.lists',
+      handler: () => {
+        if (visibleRows.length === 0) return;
+        setSelectedIdx((prev) => {
+          const next = Math.min(visibleRows.length - 1, prev + 1);
+          rowVirtualizer.scrollToIndex(next);
+          return next;
+        });
+      },
+    }),
+    [visibleRows.length, rowVirtualizer],
+  );
+
+  const prevRowShortcut = useMemo(
+    () => ({
+      id: 'results.prev',
+      keys: 'k',
+      description: 'ui.keys.results_prev',
+      scope: 'ui.keys.scope.lists',
+      handler: () => {
+        if (visibleRows.length === 0) return;
+        setSelectedIdx((prev) => {
+          const next = Math.max(0, prev - 1);
+          rowVirtualizer.scrollToIndex(next);
+          return next;
+        });
+      },
+    }),
+    [visibleRows.length, rowVirtualizer],
+  );
+
+  const openRowShortcut = useMemo(
+    () => ({
+      id: 'results.open',
+      keys: 'enter',
+      description: 'ui.keys.results_open',
+      scope: 'ui.keys.scope.lists',
+      handler: () => {
+        const target = visibleRows[selectedIdx];
+        if (target) {
+          void navigate({ to: '/screens/$id/results/$ligand', params: { id, ligand: target.ligand } });
+        }
+      },
+    }),
+    [visibleRows, selectedIdx, navigate, id],
+  );
+
+  usePageShortcut(nextRowShortcut);
+  usePageShortcut(prevRowShortcut);
+  usePageShortcut(openRowShortcut);
 
   const vItems = rowVirtualizer.getVirtualItems();
   const renderedRows =
@@ -435,6 +498,8 @@ export function ResultsPage() {
         />
       ) : null}
 
+      {summaryDoc?.enrichment ? <EnrichmentCurve enrichment={summaryDoc.enrichment} /> : null}
+
       <section aria-label={copy('results.guide.title')} className="rounded-2 border border-line bg-surface-1 px-4 py-3 text-xs">
         <p className="mb-1.5 font-[600] uppercase tracking-[0.02em] text-ink-3">{copy('results.guide.title')}</p>
         <div className="grid gap-3 text-ink-2 md:grid-cols-3">
@@ -519,8 +584,19 @@ export function ResultsPage() {
                     <td colSpan={totalCols} style={{ height: `${paddingTop}px`, padding: 0, border: 0 }} />
                   </tr>
                 ) : null}
-                {renderedRows.map((row: NormalizedResultRow) => (
-                  <tr key={row.ligand} className="border-b border-line last:border-0 hover:bg-hover" data-result-row={row.ligand}>
+                {renderedRows.map((row: NormalizedResultRow) => {
+                  const isSelected = visibleRows[selectedIdx]?.ligand === row.ligand;
+                  return (
+                  <tr
+                    key={row.ligand}
+                    onClick={() => {
+                      const idx = visibleRows.findIndex((r) => r.ligand === row.ligand);
+                      if (idx >= 0) setSelectedIdx(idx);
+                    }}
+                    className={`border-b border-line last:border-0 hover:bg-hover ${isSelected ? 'bg-surface-2' : ''}`}
+                    data-result-row={row.ligand}
+                    data-selected={isSelected ? 'true' : undefined}
+                  >
                     <td className="num py-2 pl-3 pr-2 text-right text-ink-3">
                       {typeof row.rank === 'number' ? formatCount(row.rank) : null}
                     </td>
@@ -578,7 +654,8 @@ export function ResultsPage() {
                       </span>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
                 {paddingBottom > 0 ? (
                   <tr aria-hidden="true">
                     <td colSpan={totalCols} style={{ height: `${paddingBottom}px`, padding: 0, border: 0 }} />

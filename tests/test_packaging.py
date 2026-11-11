@@ -54,7 +54,7 @@ case "$1" in
   build) SRC_DIR="$(last "$@")"; OUT=""
        while [ $# -gt 0 ]; do [ "$1" = "--out-dir" ] && OUT="$2"; shift; done
        mkdir -p "$OUT"
-       "$REAL_UV_BUILDER" build --quiet --wheel --out-dir "$OUT" "$SRC_DIR" ;;
+       UV_CACHE_DIR="$REAL_UV_CACHE" "$REAL_UV_BUILDER" build --quiet --wheel --out-dir "$OUT" "$SRC_DIR" ;;
   *) echo "stub uv: unsupported: $*" >&2; exit 1 ;;
 esac
 """
@@ -189,11 +189,16 @@ def free_port() -> int:
 
 
 def environment(tmp_path, release, wheel="built", path=None, **extra):
+    default_os_release = tmp_path / "default-os-release"
+    if not default_os_release.exists():
+        default_os_release.write_text('ID=ubuntu\nVERSION_ID="24.04"\nPRETTY_NAME="Ubuntu 24.04 LTS"\n')
     env = {"HOME": str(tmp_path / "home"), "PATH": path or os.environ["PATH"], "TERM": "dumb", "NO_COLOR": "1",
            "LIGANDRY_HOME": str(tmp_path / "prefix"), "LIGANDRY_DATA": str(tmp_path / "data"),
+           "LIGANDRY_OS_RELEASE": str(default_os_release),
            "LIGANDRY_UV_BASE_URL": f"{release.url}/uv", "LIGANDRY_WHEEL_URL": f"{release.url}/wheel/{wheel}/{WHEEL_NAME}",
-           "UV_STUB_LOG": str(tmp_path / "uv.log"), "REAL_PYTHON": sys.executable, "NO_PROXY": "127.0.0.1,localhost",
-           "no_proxy": "127.0.0.1,localhost"}
+           "UV_STUB_LOG": str(tmp_path / "uv.log"), "REAL_PYTHON": sys.executable,
+           "REAL_UV_CACHE": os.environ.get("UV_CACHE_DIR", str(Path.home() / ".cache" / "uv")),
+           "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
     env.update(extra)
     return env
 

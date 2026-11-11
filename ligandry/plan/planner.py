@@ -94,10 +94,11 @@ def run_config(plan: Dict[str, Any], private: Dict[str, Any], draft: Optional[Di
     ligands = [] if library_id else [{k: l.get(k) for k in ("name", "smiles", "sequence", "path")} for l in private.get("ligands") or []]
     answers = {did: {"option": a.get("option"), **({"reason": a["reason"]} if a.get("reason") else {})}
                for did, a in (draft.get("decisions") or {}).items() if isinstance(a, dict) and a.get("option")}
+    conformer_seed = int(private.get("seed") or ((plan.get("molecules") or {}).get("shape_seed")) or 42)
     return {"name": name or plan.get("name") or draft.get("name") or "screen", "receptor": receptor, "target_id": private.get("receptor_id"),
             "ligands": ligands, "library_id": library_id, "engines": engines, "box": private.get("box"),
             "ph": private.get("ph", 7.4), "grid_spacing": private.get("spacing", 0.375), "controls": list(private.get("controls") or []),
             "decisions": answers, "tags": [], "notes": None,
             "flexibility": private.get("flexibility"), "overrides": private.get("overrides") or {}, "reads_file": private.get("reads_file") or {},
             "ligand_dir": private.get("ligand_dir"), "plan_id": plan.get("plan_id"), "plan_hash": plan.get("plan_hash"),
-            "draft_id": plan.get("draft_id"), "seeds": plan.get("seeds") or {}}
+            "draft_id": plan.get("draft_id"), "seeds": plan.get("seeds") or {}, "conformer_seed": conformer_seed}

@@ -13,6 +13,7 @@ server restart (API_CONTRACT 8.9).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import shutil
 import threading
@@ -596,13 +597,14 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
     if not receptor or not Path(receptor).is_file():
         raise _refused("PLAN_STALE", "The protein file this plan was computed from is gone.",
                        "Changed since you looked: protein file.", current={"plan": plan, "diff": _diff_doc(["protein file"])}, plan_id=plan_id)
+    conformer_seed = int(private.get("seed") or ((plan.get("molecules") or {}).get("shape_seed")) or 42)
     config: Dict[str, Any] = {"plan_id": plan_id, "plan_hash": plan.get("plan_hash"), "name": body.name or plan.get("name"),
                               "receptor": receptor, "target_id": target_id, "engines": engines_cfg,
                               "controls": list((plan.get("molecules") or {}).get("controls") or []),
                               "ph": (plan.get("target") or {}).get("ph") or 7.4, "grid_spacing": 0.375, "decisions": body.decisions,
                               "flexibility": private.get("flexibility"), "overrides": private.get("overrides") or {},
                               "reads_file": private.get("reads_file") or {}, "ligand_dir": private.get("ligand_dir"),
-                              "tags": body.tags}
+                              "conformer_seed": conformer_seed, "tags": body.tags}
     box = plan.get("box")
     if box and box.get("center") and box.get("size"):
         config["box"] = {"center": list(box["center"]), "size": list(box["size"])}
@@ -738,7 +740,7 @@ def _seal(plan: Optional[Dict[str, Any]], run_id: str, config: Dict[str, Any]) -
     inputs: Dict[str, Any] = {"receptor": None, "library": None}
     if receptor and Path(receptor).is_file():
         data = Path(receptor).read_bytes()
-        inputs["receptor"] = {"filename": Path(receptor).name, "sha256": sha256_of(data.hex()), "bytes": len(data)}
+        inputs["receptor"] = {"filename": Path(receptor).name, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
     if config.get("library_id"):
         inputs["library"] = {"id": config["library_id"]}
     public = redact({k: v for k, v in config.items() if k not in ("notes", "overrides", "ligand_dir")})
@@ -853,6 +855,7 @@ def _launch(run_id: str, config: Dict[str, Any], audits: Optional[Dict[str, Any]
                         flexibility=config.get("flexibility"), overrides=config.get("overrides"), reads_file=config.get("reads_file"),
                         ligand_dir=ligand_dir, controls=config.get("controls"), epoch_reason=epoch_reason, plan=plan)
         camp.ph, camp.grid_spacing = config.get("ph", 7.4), config.get("grid_spacing", 0.375)
+        camp.conformer_seed = int(config.get("conformer_seed") or ((plan or {}).get("molecules") or {}).get("shape_seed") or 42)
         active()[run_id] = camp
 
         def work() -> None:

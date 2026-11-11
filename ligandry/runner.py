@@ -221,7 +221,8 @@ class Campaign:
                  plan_id: Optional[str] = None, audits: Optional[Dict[str, Dict[str, Any]]] = None,
                  flexibility: Optional[Dict[str, Any]] = None, overrides: Optional[Dict[str, Dict[str, Any]]] = None,
                  reads_file: Optional[Dict[str, str]] = None, ligand_dir: Optional[Path] = None,
-                 controls: Optional[Sequence[str]] = None, epoch_reason: str = "start", plan: Optional[Dict[str, Any]] = None):
+                 controls: Optional[Sequence[str]] = None, epoch_reason: str = "start", plan: Optional[Dict[str, Any]] = None,
+                 conformer_seed: int = 42):
         self.store, self.run_id, self.receptor = store, run_id, Path(receptor)
         self.ligands, self.back = sanitize_ligand_names(ligands)
         self.engines, self.prefix, self.workdir, self.box = engines, Path(prefix), Path(workdir), box
@@ -230,6 +231,7 @@ class Campaign:
         self.plan_id = plan_id
         self.plan = plan
         self.epoch_reason = epoch_reason
+        self.conformer_seed = int(conformer_seed)
         self.audits: Dict[str, Dict[str, Any]] = dict(audits or {})      # original name -> flexibility audit (plan)
         self.flexibility, self.overrides = flexibility, dict(overrides or {})
         self.reads_file, self.ligand_dir = dict(reads_file or {}), (Path(ligand_dir) if ligand_dir else None)
@@ -415,10 +417,12 @@ class Campaign:
         with self._ctl:
             # A pause or stop asked for while the run was being set up is in force: keep it in the document, announce
             # `run.started` first and then the control events that were held for it (API_CONTRACT 11.2).
+            prior = self.store.counts_by_engine(self.run_id)
             self.store.update_meta(self.run_id, names=self.back, plan_id=self.plan_id, started=time.time(),
                                    host=host, expected=expected, total=len(self.ligands), stopping=self._cancel.is_set(),
                                    pausing=self._pausing_meta(), epoch_reason=self.epoch_reason, controls=sorted(self.controls),
-                                   engines={e.engine_id: {"state": "waiting", "done": 0, "failed": 0, "skipped": 0,
+                                   engines={e.engine_id: {"state": "waiting", "done": prior.get(e.engine_id, {}).get("done", 0),
+                                                          "failed": 0, "skipped": prior.get(e.engine_id, {}).get("skipped", 0),
                                                           "expected": expected[e.engine_id], "seeds": list(e.seeds)} for e in self.engines},
                                    funnel={"input": len(self.ligands)})
             self._emit("run.started", plan_id=self.plan_id, engines=[e.engine_id for e in self.engines],
@@ -570,7 +574,7 @@ class Campaign:
                                   log=lambda m: self._emit("log", engine="prep", ligand="", line=m),
                                   spacing=self.grid_spacing, ph=self.ph, flexibility=self.flexibility,
                                   overrides=self.overrides, reads_file=self.reads_file, ligand_dir=self.ligand_dir,
-                                  on_ligand=on_ligand)
+                                  on_ligand=on_ligand, seed=self.conformer_seed)
         self.ligands = prepared.ligands
         self.ligand_errors, self.engine_errors = prepared.ligand_errors, prepared.engine_errors
         self.ligand_error_codes = dict(getattr(prepared, "ligand_error_codes", {}) or {})
@@ -799,7 +803,9 @@ class Campaign:
         engine = REGISTRY.get(er.engine_id)
         if engine is None:
             raise ValueError(f"Unknown engine '{er.engine_id}'")
-        self._counts.setdefault(er.engine_id, {"done": 0, "failed": 0, "skipped": 0})
+        prior_counts = self.store.counts_by_engine(self.run_id).get(er.engine_id) or {}
+        self._counts[er.engine_id] = {"done": int(prior_counts.get("done", 0)), "failed": 0,
+                                      "skipped": int(prior_counts.get("skipped", 0))}
         self._engine_started[er.engine_id] = time.monotonic()
         self._set_stage("engine", er.engine_id)
         self._seed(engine, er)
@@ -877,7 +883,27 @@ class Campaign:
         self.store.update_meta(self.run_id, devices={er.engine_id: device}, engines={er.engine_id: {"device": self._device_label(er)}})
 
         if isinstance(engine, BatchEngine):
-            self._run_batches(engine, er, exe, runnable, env, inputs, meter)
+            run_doc = self.store.get_run(self.run_id) or {}
+            run_meta = run_doc.get("meta") or {}
+            crashed = bool(run_meta.get("reconciled") and not run_meta.get("stopped_batch"))
+            engine_wdir = self.workdir / er.engine_id
+            if crashed and hasattr(engine, "parse_partial") and engine_wdir.is_dir() and runnable:
+                salvaged_names: set = set()
+                for bdir in sorted(engine_wdir.glob("batch_*")):
+                    if not bdir.is_dir():
+                        continue
+                    rem = [l for l in runnable if l.name not in salvaged_names]
+                    if not rem:
+                        break
+                    for res in engine.parse_partial(BatchSpec(inputs.receptor, rem, bdir, self.box, dict(inputs.params)), None):  # type: ignore[attr-defined]
+                        self._save(res)
+                        salvaged_names.add(res.ligand)
+                if salvaged_names:
+                    runnable = [l for l in runnable if l.name not in salvaged_names]
+                    meter.add(len(salvaged_names))
+                    self._progress(er.engine_id, meter, "batch")
+            if runnable:
+                self._run_batches(engine, er, exe, runnable, env, inputs, meter)
         else:
             def job(lig: Ligand) -> None:
                 self._gate()

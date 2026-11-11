@@ -59,11 +59,16 @@ export function TargetsPage() {
         <Skeleton lines={4} label={copy('ui.state.loading')} />
       ) : (data?.length ?? 0) === 0 ? (
         <EmptyState
-          illustration="no-results"
+          illustration="no-target"
           sentence={copy('ui.targets.empty')}
           action={
             <Link to="/screens/new/target" className="no-underline">
               <Button variant="primary">{copy('ui.targets.add')}</Button>
+            </Link>
+          }
+          secondary={
+            <Link to="/examples" className="no-underline">
+              <Button>{copy('ui.empty.try_example')}</Button>
             </Link>
           }
         />

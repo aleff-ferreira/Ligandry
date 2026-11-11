@@ -76,6 +76,7 @@ class VinaGPU(Engine):
                              "title": "Search depth (blank = automatic heuristic)"},
             "num_modes": {"type": "integer", "default": 9},
             "opencl_binary_path": {"type": "string", "title": "Directory with the OpenCL kernel binaries"},
+            "seed": {"type": "integer", "minimum": 0},
         }})
 
     def build_command(self, job: JobSpec, executable: Path) -> List[str]:
@@ -94,6 +95,8 @@ class VinaGPU(Engine):
             cmd += ["--search_depth", str(p["search_depth"])]
         if p.get("opencl_binary_path"):
             cmd += ["--opencl_binary_path", str(p["opencl_binary_path"])]
+        if p.get("seed") is not None:
+            cmd += ["--seed", str(int(p["seed"]))]
         return cmd
 
     def parse(self, job: JobSpec, stdout: str) -> Result:

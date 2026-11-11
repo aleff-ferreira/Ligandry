@@ -760,7 +760,11 @@ def run_configs() -> List[Dict[str, Any]]:
         if not db.is_file() or db.resolve() in seen:
             continue
         seen.add(db.resolve())
-        out.extend(RunStore(db).list_runs())
+        st = RunStore(db)
+        try:
+            out.extend(st.list_runs())
+        finally:
+            st.close()
     return out
 
 

@@ -1181,5 +1181,11 @@
   "ui.viewer.legend_protein": "Protein backbone",
   "ui.viewer.legend_box": "Search box",
   "ui.viewer.legend_pose": "Docked ligand",
-  "ui.viewer.legend_cofactor": "Cofactors"
+  "ui.viewer.legend_cofactor": "Cofactors",
+  "ui.empty.try_example": "Try an example",
+  "ui.keys.results_next": "Next molecule in results",
+  "ui.keys.results_prev": "Previous molecule in results",
+  "ui.keys.results_open": "Open selected molecule",
+  "ui.keys.molecule_prev": "Previous ranked molecule",
+  "ui.keys.molecule_next": "Next ranked molecule"
 }

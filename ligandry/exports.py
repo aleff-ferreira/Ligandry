@@ -31,8 +31,29 @@ CITATIONS = {
               "@article{mcnutt2021gnina, title={GNINA 1.0: molecular docking with deep learning}, author={McNutt, Andrew T and Francoeur, Paul and "
               "Aggarwal, Rishal and Masuda, Tomohide and Meli, Rocco and Ragoza, Matthew and Sunseri, Jocelyn and Koes, David Ryan}, "
               "journal={Journal of Cheminformatics}, volume={13}, number={1}, pages={43}, year={2021}}"),
+    "vina-gpu": ("Ding J, et al. Vina-GPU 2.0: further accelerating AutoDock Vina and its derivatives with graphics processing units. "
+                 "J Chem Inf Model 2023;63:1982-1998.",
+                 "@article{ding2023vinagpu2, title={Vina-GPU 2.0: Further Accelerating AutoDock Vina and Its Derivatives with Graphics Processing Units}, "
+                 "author={Ding, Jiaying and Tang, Shidi and Mei, Zheming and Wang, Lingyue and Huang, Qinqin and Hu, Haifeng and Ling, Ming and Wu, Jiansheng}, "
+                 "journal={Journal of Chemical Information and Modeling}, volume={63}, number={7}, pages={1982--1998}, year={2023}}"),
+    "boltz2": ("Passaro S, et al. Boltz-2: towards accurate and efficient binding affinity prediction. bioRxiv 2025.",
+               "@article{passaro2025boltz2, title={Boltz-2: Towards Accurate and Efficient Binding Affinity Prediction}, "
+               "author={Passaro, Saro and Wohlwend, Jeremy and Corso, Gabriele and others}, journal={bioRxiv}, year={2025}}"),
+    "dynamicbind": ("Lu W, et al. DynamicBind: predicting ligand-specific protein-ligand complex structure with a deep equivariant generative model. "
+                    "Nat Commun 2024;15:1071.",
+                    "@article{lu2024dynamicbind, title={DynamicBind: predicting ligand-specific protein-ligand complex structure with a deep equivariant generative model}, "
+                    "author={Lu, Wei and Zhang, Jixian and Huang, Weifeng and others}, journal={Nature Communications}, volume={15}, pages={1071}, year={2024}}"),
+    "autogrid4": ("Morris GM, et al. AutoDock4 and AutoDockTools4: automated docking with selective receptor flexibility. "
+                  "J Comput Chem 2009;30:2785-2791.",
+                  "@article{morris2009autodock4, title={AutoDock4 and AutoDockTools4: Automated Docking with Selective Receptor Flexibility}, "
+                  "author={Morris, Garrett M and Huey, Ruth and Lindstrom, William and others}, journal={Journal of Computational Chemistry}, volume={30}, pages={2785--2791}, year={2009}}"),
+    "pdb2pqr": ("Jurrus E, et al. Improvements to the APBS biomolecular solvation software suite. Protein Sci 2018;27:112-128.",
+                "@article{jurrus2018pdb2pqr, title={Improvements to the APBS Biomolecular Solvation Software Suite}, "
+                "author={Jurrus, Elizabeth and Engel, Dave and Star, Keith and others}, journal={Protein Science}, volume={27}, pages={112--128}, year={2018}}"),
     "meeko": ("Meeko: preparation of small molecules for AutoDock (Forli Lab). https://github.com/forlilab/Meeko",
               "@misc{meeko, title={Meeko}, author={{Forli Lab}}, howpublished={\\url{https://github.com/forlilab/Meeko}}}"),
+    "rdkit": ("RDKit: Open-source cheminformatics. https://www.rdkit.org",
+              "@misc{rdkit, title={RDKit: Open-source Cheminformatics}, howpublished={\\url{https://www.rdkit.org}}}"),
 }
 VIEWER_CAP = 30                       # complexes a viewer script loads before it is capped (stated, never silent)
 POSE_BYTES, COMPLEX_BYTES, FLEX_BYTES, ROW_BYTES = 6_000, 60_000, 4_000, 400
@@ -186,8 +207,52 @@ def _viewer_script(kind: str, files: Sequence[str]) -> str:
 
 
 def _citations(engines: Sequence[str]) -> str:
-    entries = [CITATIONS[e][1] for e in engines if e in CITATIONS] + [CITATIONS["meeko"][1]]
-    return "\n\n".join(entries) + "\n"
+    keys = [e for e in engines if e in CITATIONS]
+    if "autodock-gpu" in engines and "autogrid4" not in keys:
+        keys.append("autogrid4")
+    for tool in ("meeko", "rdkit"):
+        if tool not in keys:
+            keys.append(tool)
+    return "\n\n".join(CITATIONS[k][1] for k in keys) + "\n"
+
+
+def _ro_crate(run: Dict[str, Any], folder: str, plan_hash: str, files: Sequence[Dict[str, Any]], created_at: str) -> Dict[str, Any]:
+    """W3C Research Object Crate 1.1 metadata descriptor for peer-reviewed archival (Zenodo / Figshare / Dryad)."""
+    run_id = run["id"]
+    record_hash = run.get("record_hash")
+    parts = []
+    file_entities = []
+    for f in files:
+        rel = f["path"][len(folder) + 1:] if f["path"].startswith(f"{folder}/") else f["path"]
+        parts.append({"@id": rel})
+        file_entities.append({
+            "@id": rel,
+            "@type": "File",
+            "contentSize": str(f["bytes"]),
+            "sha256": f.get("sha256"),
+        })
+    return {
+        "@context": "https://w3id.org/ro/crate/1.1/context",
+        "@graph": [
+            {
+                "@id": "ro-crate-metadata.json",
+                "@type": "CreativeWork",
+                "conformsTo": {"@id": "https://w3id.org/ro/crate/1.1"},
+                "about": {"@id": "./"},
+            },
+            {
+                "@id": "./",
+                "@type": "Dataset",
+                "name": run.get("name") or f"Ligandry screen {run_id}",
+                "datePublished": created_at,
+                "identifier": record_hash or plan_hash or run_id,
+                "description": ((run.get("record") or {}).get("sentence_plain") if isinstance(run.get("record"), dict) else None)
+                or f"Molecular docking virtual screen {run_id} exported by Ligandry.",
+                "hasPart": parts,
+            },
+            *file_entities,
+        ],
+    }
 
 
 def build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path, ctx: Any = None) -> Dict[str, Any]:
@@ -212,17 +277,23 @@ def build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path,
 
     def add_text(zf: zipfile.ZipFile, path: str, text: str, count: Optional[int] = None) -> None:
         data = text.encode("utf-8")
+        sha = hashlib.sha256(data).hexdigest()
         zf.writestr(f"{folder}/{path}", data)
-        files.append({"path": f"{folder}/{path}", "bytes": len(data), "count": count})
+        files.append({"path": f"{folder}/{path}", "bytes": len(data), "sha256": sha, "count": count})
         if ctx is not None:
-            ctx.emit("export.file", path=f"{folder}/{path}", bytes=len(data), count=count)
+            ctx.emit("export.file", path=f"{folder}/{path}", bytes=len(data), sha256=sha, count=count)
 
     def add_file(zf: zipfile.ZipFile, path: str, source: Path) -> None:
         zf.write(source, f"{folder}/{path}")
         size = source.stat().st_size
-        files.append({"path": f"{folder}/{path}", "bytes": size, "count": None})
+        h = hashlib.sha256()
+        with source.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                h.update(chunk)
+        sha = h.hexdigest()
+        files.append({"path": f"{folder}/{path}", "bytes": size, "sha256": sha, "count": None})
         if ctx is not None:
-            ctx.emit("export.file", path=f"{folder}/{path}", bytes=size, count=None)
+            ctx.emit("export.file", path=f"{folder}/{path}", bytes=size, sha256=sha, count=None)
 
     if ctx is not None:
         ctx.check_cancel()
@@ -344,8 +415,10 @@ def build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path,
                 add_file(zf, f"maps/{path.name}", path)
         if include.get("figures"):
             add_text(zf, "figures/scores.svg", report_module.distribution_svg(table))
+        created_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        add_text(zf, "ro-crate-metadata.json", json.dumps(_ro_crate(run, folder, plan_hash, list(files), created_at), indent=2))
         add_text(zf, "MANIFEST.json", json.dumps({"plan_hash": plan_hash, "record_hash": run.get("record_hash"), "run_id": run_id,
-                                                  "files": files, "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, indent=1))
+                                                  "files": list(files), "created_at": created_at}, indent=1))
     shutil.move(str(tmp), str(out))
     digest = hashlib.sha256(out.read_bytes()).hexdigest()
     filename = f"{folder}_{(run.get('record_hash') or plan_hash or run_id)[:8]}.zip"

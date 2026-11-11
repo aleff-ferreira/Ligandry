@@ -365,8 +365,29 @@ def _invalid(code: str, title: str, cause: Optional[str] = None) -> LigandryErro
 
 def _ligand_info(run: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     """name -> {smiles, ...} for the molecules the run was started with, when it kept them."""
-    return {l["name"]: {k: v for k, v in l.items() if k != "name"}
-            for l in (run.get("config") or {}).get("ligands", []) if isinstance(l, dict) and l.get("name")}
+    cfg = run.get("config") or {}
+    out: Dict[str, Dict[str, Any]] = {}
+    lib_id = cfg.get("library_id")
+    if isinstance(lib_id, str) and lib_id:
+        try:
+            from . import libraries
+            for name, smiles, raw_tags, role in libraries._store(libraries._dir(lib_id)).iter_columns(("name", "smiles", "tags", "role")):
+                if name:
+                    tags = json.loads(raw_tags) if isinstance(raw_tags, str) else list(raw_tags or [])
+                    out[name] = {
+                        "smiles": smiles,
+                        "tags": tags,
+                        "role": role,
+                        "control": role == "control_binder",
+                    }
+        except Exception:
+            pass
+    for l in cfg.get("ligands", []):
+        if isinstance(l, dict) and l.get("name"):
+            merged = dict(out.get(l["name"], {}))
+            merged.update({k: v for k, v in l.items() if k != "name"})
+            out[l["name"]] = merged
+    return out
 
 
 def table_for(run_id: str) -> shaped.ResultsTable:

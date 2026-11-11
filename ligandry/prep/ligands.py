@@ -76,9 +76,32 @@ def tool_versions(python: Path, worker: Path) -> Dict[str, str]:
         return _VERSIONS[key]
 
 
+def is_2d_sdf(path: Path) -> bool:
+    """True when `path` is a V2000 SDF block (>= 2 atoms) whose atom z-coordinates are all zero."""
+    try:
+        if not path.is_file():
+            return False
+        lines = path.read_text(errors="ignore").splitlines()
+        if len(lines) < 6 or "V3000" in lines[3]:
+            return False
+        natoms = int(lines[3][:3])
+        if natoms < 2 or len(lines) < 4 + natoms:
+            return False
+        return max(abs(float(lines[4 + i][20:30])) for i in range(natoms)) <= 1e-3
+    except (OSError, ValueError, IndexError):
+        return False
+
+
 def _needs(lig: Ligand, formats: Sequence[str]) -> List[str]:
     """Formats this ligand still lacks; "smiles" is a pseudo-format (the attribute, not a file)."""
-    return [f for f in formats if (f == "smiles" and not lig.smiles) or (f != "smiles" and f not in lig.files)]
+    out: List[str] = []
+    for f in formats:
+        if f == "smiles":
+            if not lig.smiles:
+                out.append(f)
+        elif f not in lig.files or (f == "sdf" and is_2d_sdf(lig.files["sdf"])):
+            out.append(f)
+    return out
 
 
 def _source(lig: Ligand) -> Optional[dict]:
@@ -105,6 +128,7 @@ def adopt_prepared(ligands: Sequence[Ligand], directory: Path, expected: Callabl
     out, audits = [], {}
     for lig in ligands:
         files = dict(lig.files)
+        old_sdf = files.get("sdf")
         pdbqt, flex_json = directory / f"{safe_name(lig.name)}.pdbqt", directory / f"{safe_name(lig.name)}.flex.json"
         if "pdbqt" not in files and pdbqt.is_file() and flex_json.is_file():
             try:
@@ -116,10 +140,11 @@ def adopt_prepared(ligands: Sequence[Ligand], directory: Path, expected: Callabl
                     and read_pdbqt(pdbqt.read_text(errors="ignore"))["branches"] == audit.get("counts", {}).get("free")):
                 files["pdbqt"] = pdbqt
                 sdf = pdbqt.with_suffix(".sdf")
-                if "sdf" not in files and sdf.is_file():
+                if ("sdf" not in files or is_2d_sdf(files["sdf"])) and sdf.is_file() and not is_2d_sdf(sdf):
                     files["sdf"] = sdf
                 audits[lig.name] = audit
-        out.append(replace(lig, files=files))
+        new_path = files.get("sdf") if lig.path is not None and old_sdf is not None and lig.path == old_sdf else lig.path
+        out.append(replace(lig, files=files, path=new_path))
     return out, audits
 
 
@@ -297,11 +322,14 @@ def prepare_ligands(ligands: Sequence[Ligand], outdir: Path, prefix: Path, forma
             result.codes[name] = rec.get("code", "PREP_FAILED")
             continue
         lig = by_name[name]
+        old_sdf = lig.files.get("sdf")
         if rec.get("smiles") and not lig.smiles:
             lig.smiles = rec["smiles"]
         for fmt in ("pdbqt", "sdf"):
             if rec.get(fmt):
                 lig.files[fmt] = Path(rec[fmt])
+        if old_sdf is not None and lig.path == old_sdf and "sdf" in lig.files:
+            lig.path = lig.files["sdf"]
         if "torsions" in rec:
             result.torsions[name] = rec["torsions"]
         if rec.get("audit"):
