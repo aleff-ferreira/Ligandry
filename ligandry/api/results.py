@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .. import consensus
 from .. import results as shaped
+from ..chem import medchem_profile, sar_neighbors
 from ..consensus import Term
 from ..poses import pose_id as make_pose_id
 from .errors import ErrorBody, LigandryError, Subject
@@ -247,6 +248,8 @@ class LigandDetail(BaseModel):
     ligand_efficiency: Optional[Figure] = None
     lle: Optional[Figure] = None
     chemotype: Optional[Dict[str, Any]] = None
+    medchem: Optional[Dict[str, Any]] = None
+    sar_neighbors: List[Dict[str, Any]] = Field(default_factory=list)
     rank: Optional[RankPosition] = None
     control: Optional[Control] = None
     flags: List[str] = Field(default_factory=list)
@@ -658,6 +661,60 @@ def result_detail(run_id: str, ligand: str) -> Dict[str, Any]:
     for k in ("heavy_atoms", "ligand_efficiency", "lle", "chemotype"):
         if row.get(k) is not None:
             out[k] = row[k]
+    mc = medchem_profile(row.get("smiles"))
+    if mc is not None:
+        out["medchem"] = {
+            **mc,
+            "qed_figure": shaped.figure(
+                mc["qed_estimate"],
+                "derived:smiles_qed",
+                unit=None,
+                direction="higher_better",
+                evidence="estimate",
+            ),
+        }
+        main_eng = table.main_engine
+        main_meta = shaped.SCORE_META.get(main_eng or "", {})
+        unit = main_meta.get("unit")
+        direction = main_meta.get("direction", "lower_better")
+        target_cell = row["engines"].get(main_eng or "") if main_eng else None
+        target_valid = (target_cell.get("flex") or {}).get("valid", True) if target_cell else False
+        target_score = target_cell.get("score_value") if (target_cell and target_valid) else None
+        candidates = []
+        for cand_row in table.rows:
+            c_cell = cand_row["engines"].get(main_eng or "") if main_eng else None
+            c_valid = (c_cell.get("flex") or {}).get("valid", True) if c_cell else False
+            c_score = c_cell.get("score_value") if (c_cell and c_valid) else None
+            candidates.append({
+                "ligand": cand_row["ligand"],
+                "smiles": cand_row.get("smiles"),
+                "rank": cand_row.get("rank"),
+                "score": c_score,
+            })
+        raw_neighbors = sar_neighbors(
+            ligand,
+            row.get("smiles"),
+            target_score,
+            candidates,
+            unit=unit,
+            direction=direction,
+        )
+        shaped_neighbors = []
+        for nb in raw_neighbors:
+            nb_out = dict(nb)
+            nb_out["engine"] = main_eng
+            nb_out["score_figure"] = (
+                shaped.figure(nb["score"], f"results:{main_eng}", unit=unit, direction=direction)
+                if nb.get("score") is not None
+                else shaped.missing("not scored yet", basis="results")
+            )
+            nb_out["delta_figure"] = (
+                shaped.figure(nb["delta_score"], f"derived:sar_delta:{main_eng}", unit=unit, direction=direction)
+                if nb.get("delta_score") is not None
+                else None
+            )
+            shaped_neighbors.append(nb_out)
+        out["sar_neighbors"] = shaped_neighbors
     return out
 
 

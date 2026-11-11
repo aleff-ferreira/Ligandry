@@ -40,4 +40,17 @@ test.describe('W4 & W8 routes: accessibility and control honesty', () => {
       await expectNoSeriousAxeViolations(page);
     }
   });
+
+  test('MoleculePage MedChem & SAR tab renders descriptors, non-blocking motifs, and SAR analogs cleanly', async ({ page }) => {
+    await signIn(page, '/', { state: 'screens' });
+    await open(page, '/screens/run-finished/results/benznidazole', { state: 'screens' });
+    await page.waitForLoadState('networkidle');
+    await expect(page.locator('[data-metric="qed_estimate"]')).toBeVisible();
+    await page.getByRole('tab', { name: /MedChem & SAR/i }).click();
+    await expect(page.locator('[data-medchem-panel]')).toBeVisible();
+    await expect(page.locator('[data-medchem-motifs]')).toBeVisible();
+    await expect(page.locator('[data-sar-neighbors]')).toBeVisible();
+    expect(await unexplainedDisabled(page)).toEqual([]);
+    await expectNoSeriousAxeViolations(page);
+  });
 });

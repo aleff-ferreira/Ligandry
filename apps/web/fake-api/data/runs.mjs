@@ -1038,6 +1038,70 @@ export function moleculeDoc(sc, id, ligand) {
     audit,
     energy_terms,
     contacts,
+    medchem: {
+      heavy_atoms: row.heavy_atoms ?? 19,
+      mw: ligand === "benznidazole" ? 260.25 : 287.3,
+      logp: ligand === "benznidazole" ? 0.91 : 1.84,
+      tpsa: ligand === "benznidazole" ? 92.74 : 78.4,
+      hbd: 1,
+      hba: 5,
+      rotatable_bonds: row.free ?? 5,
+      aromatic_rings: 2,
+      fsp3: 0.17,
+      lipinski_passes: 4,
+      veber_ok: true,
+      qed_estimate: ligand === "benznidazole" ? 0.642 : 0.781,
+      qed_figure: figure("value", {
+        value: ligand === "benznidazole" ? 0.642 : 0.781,
+        unit: null,
+        direction: "higher_better",
+        evidence: "estimate",
+        basis: "derived:smiles_qed",
+      }),
+      alerts:
+        ligand === "benznidazole" || ligand === "nifurtimox"
+          ? [{ id: "nitro_aromatic", category: "warhead_or_redox" }]
+          : [],
+    },
+    sar_neighbors: RESULTS.filter(
+      (cand) => cand.ligand !== ligand && typeof cand.adg === "number",
+    )
+      .slice(0, 3)
+      .map((cand, idx) => {
+        const sim = Number((0.68 - idx * 0.14).toFixed(2));
+        const delta =
+          dg !== null ? Math.round((cand.adg - dg) * 100) / 100 : null;
+        const sali =
+          delta !== null
+            ? Math.round((Math.abs(delta) / (1 - sim)) * 100) / 100
+            : null;
+        return {
+          ligand: cand.ligand,
+          rank: cand.rank ?? idx + 1,
+          tanimoto: sim,
+          score: cand.adg,
+          delta_score: delta,
+          sali,
+          favorable_vs_current: delta !== null ? delta < 0 : null,
+          is_cliff: Boolean(sim >= 0.5 && sali !== null && sali >= 2.5),
+          engine: "autodock-gpu",
+          score_figure: figure("value", {
+            value: cand.adg,
+            unit: "kcal/mol",
+            direction: "lower_better",
+            basis: "results:autodock-gpu",
+          }),
+          delta_figure:
+            delta !== null
+              ? figure("value", {
+                  value: delta,
+                  unit: "kcal/mol",
+                  direction: "lower_better",
+                  basis: "derived:sar_delta:autodock-gpu",
+                })
+              : null,
+        };
+      }),
     poses_url: `/api/runs/${id}/results/${ligand}/poses`,
     energy_url: `/api/runs/${id}/results/${ligand}/energy`,
     contacts_url: `/api/runs/${id}/results/${ligand}/contacts`,

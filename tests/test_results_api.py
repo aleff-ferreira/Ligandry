@@ -574,3 +574,79 @@ def test_medicinal_chemistry_efficiencies_and_chemotype_clustering(client):
     exp = c.get(f"/api/runs/{rid}/results/aa/explain?field=apifake.ligand_efficiency")
     assert exp.status_code == 200 and exp.json()["figure"]["state"] == "value"
 
+
+def test_medchem_profile_motifs_and_sar_neighbors(client):
+    from ligandry.chem import medchem_profile, sar_neighbors
+
+    assert medchem_profile(None) is None
+    assert medchem_profile("   ") is None
+
+    # Benznidazole: nitroheterocycle antiparasitic, Lipinski 4/4, Veber compliant, non-blocking nitro_aromatic motif
+    bz = medchem_profile("O=C(Cc1ncc([N+](=O)[O-])n1)NCc2ccccc2")
+    assert bz is not None
+    assert bz["heavy_atoms"] == 19
+    assert bz["aromatic_rings"] == 2
+    assert bz["lipinski_passes"] == 4
+    assert bz["veber_ok"] is True
+    assert 0.3 < bz["qed_estimate"] < 0.9
+    assert any(a["id"] == "nitro_aromatic" for a in bz["alerts"])
+
+    # Biphenyl: inter-ring C-C single bond is non-ring and rotatable; zero TPSA; zero sp3 carbons
+    biph = medchem_profile("c1ccccc1c2ccccc2")
+    assert biph is not None
+    assert biph["aromatic_rings"] == 2
+    assert biph["rotatable_bonds"] == 1
+    assert biph["tpsa"] == 0.0
+    assert biph["fsp3"] == 0.0
+    assert biph["alerts"] == []
+
+    # N-phenylacrylamide: covalent Michael acceptor motif; secondary amide C(=O)-N excluded from rotatable count
+    warhead = medchem_profile("C=CC(=O)Nc1ccccc1")
+    assert warhead is not None
+    assert any(a["id"] == "michael_acceptor" for a in warhead["alerts"])
+
+    # Styrene oxide: 3-membered epoxide ring motif
+    epox = medchem_profile("C1OC1c2ccccc2")
+    assert epox is not None
+    assert any(a["id"] == "epoxide_or_aziridine" for a in epox["alerts"])
+
+    # Local SAR neighborhood & SALI score-cliff detection
+    nbs = sar_neighbors(
+        "lead",
+        "c1ccc(cc1)C(=O)NCC(=O)Nc2ccccc2",
+        -9.2,
+        [
+            {"ligand": "lead", "smiles": "c1ccc(cc1)C(=O)NCC(=O)Nc2ccccc2", "rank": 1, "score": -9.2},
+            {"ligand": "fluoro_cliff", "smiles": "c1ccc(cc1)C(=O)NCC(=O)Nc2ccc(F)cc2", "rank": 3, "score": -6.1},
+            {"ligand": "methyl_close", "smiles": "c1ccc(cc1)C(=O)NCC(=O)Nc2ccc(C)cc2", "rank": 2, "score": -8.9},
+            {"ligand": "unrelated", "smiles": "CCCCCCCCCCO", "rank": 4, "score": -4.0},
+        ],
+        unit="kcal/mol",
+        direction="lower_better",
+    )
+    names = [n["ligand"] for n in nbs]
+    assert "unrelated" not in names and "lead" not in names
+    by_lig = {n["ligand"]: n for n in nbs}
+    assert by_lig["fluoro_cliff"]["tanimoto"] >= 0.5
+    assert by_lig["fluoro_cliff"]["delta_score"] == pytest.approx(3.1)
+    assert by_lig["fluoro_cliff"]["is_cliff"] is True
+    assert by_lig["fluoro_cliff"]["favorable_vs_current"] is False
+
+    # End-to-end API verification on GET /api/runs/{rid}/results/{ligand}
+    c, tmp = client
+    rid = start(c, tmp, ligands=[
+        {"name": "lead", "smiles": "c1ccc(cc1)C(=O)NCC(=O)Nc2ccccc2"},
+        {"name": "analogf", "smiles": "c1ccc(cc1)C(=O)NCC(=O)Nc2ccc(F)cc2"},
+        {"name": "aliph", "smiles": "CCCCCCCCCCO"},
+    ])["id"]
+    wait_done(c, rid)
+    detail = c.get(f"/api/runs/{rid}/results/lead").json()
+    assert detail["medchem"]["qed_figure"]["state"] == "value"
+    assert detail["medchem"]["lipinski_passes"] == 4
+    assert len(detail["sar_neighbors"]) >= 1
+    first_nb = detail["sar_neighbors"][0]
+    assert first_nb["ligand"] == "analogf"
+    assert first_nb["score_figure"]["state"] == "value"
+    assert first_nb["delta_figure"]["state"] == "value"
+
+
