@@ -30,6 +30,41 @@ interface NormalizedPose {
   rmsd_to_best: FigureLike;
   cluster_size?: number | null;
   url?: string;
+  backbone_rmsd_A?: FigureLike | null;
+  pocket_backbone_rmsd_A?: FigureLike | null;
+  plddt_mean?: number | null;
+  protein_url?: string | null;
+}
+
+interface RawBackendPose {
+  pose_id: string;
+  index: number;
+  scores?: Record<string, FigureLike>;
+  rmsd_to_best_A: FigureLike;
+  cluster?: { size?: number | null } | null;
+  backbone_rmsd_A?: FigureLike | null;
+  pocket_backbone_rmsd_A?: FigureLike | null;
+  plddt_mean?: number | null;
+  protein_url?: string | null;
+}
+
+function describeInteraction(kind?: string | null): { label: string; tone: 'strong' | 'neutral' } {
+  switch (kind) {
+    case 'hbond':
+      return { label: copy('results.molecule.interaction.hbond'), tone: 'strong' };
+    case 'salt_bridge':
+      return { label: copy('results.molecule.interaction.salt_bridge'), tone: 'strong' };
+    case 'pi_stacking':
+      return { label: copy('results.molecule.interaction.pi_stacking'), tone: 'strong' };
+    case 'halogen_bond':
+      return { label: copy('results.molecule.interaction.halogen_bond'), tone: 'strong' };
+    case 'steric_clash':
+      return { label: copy('results.molecule.interaction.steric_clash'), tone: 'strong' };
+    case 'hydrophobic':
+      return { label: copy('results.molecule.interaction.hydrophobic'), tone: 'neutral' };
+    default:
+      return { label: copy('results.molecule.interaction.proximity'), tone: 'neutral' };
+  }
 }
 
 /** Converts SDF V2000 atom lines to minimal HETATM records when an engine serves SDF so ViewerShell plots the pose. */
@@ -107,9 +142,13 @@ export function MoleculePage() {
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('pose');
   const [selectedPoseId, setSelectedPoseId] = useState<string | null>(null);
+  const [comparePoseId, setComparePoseId] = useState<string | null>(null);
+  const [showInducedBackbone, setShowInducedBackbone] = useState(true);
   const [receptorText, setReceptorText] = useState<string | null>(null);
   const [rawPoseModel, setRawPoseModel] = useState<string | null>(null);
   const [poseText, setPoseText] = useState<string | null>(null);
+  const [comparePoseModel, setComparePoseModel] = useState<string | null>(null);
+  const [inducedProteinText, setInducedProteinText] = useState<string | null>(null);
   const [structureLoading, setStructureLoading] = useState(false);
 
   const run = useQuery(runQuery(id));
@@ -168,12 +207,13 @@ export function MoleculePage() {
     poses?: NormalizedPose[];
     receptor_url?: string;
     box?: { center: [number, number, number]; size: [number, number, number] } | null;
+    cross_engine_rmsd_A?: Record<string, FigureLike>;
   }) | undefined;
   const poseList: NormalizedPose[] = useMemo(
     () =>
       rawPoses?.poses ??
       Object.entries(rawPoses?.engines ?? {}).flatMap(([engId, grp]) =>
-        (grp.poses ?? []).map((p) => ({
+        ((grp.poses ?? []) as RawBackendPose[]).map((p) => ({
           pose_id: p.pose_id,
           rank: p.index,
           engine: engId,
@@ -181,6 +221,10 @@ export function MoleculePage() {
           rmsd_to_best: p.rmsd_to_best_A,
           cluster_size: p.cluster?.size ?? null,
           url: `/api/runs/${encodeURIComponent(id)}/poses/${encodeURIComponent(p.pose_id)}`,
+          backbone_rmsd_A: p.backbone_rmsd_A ?? null,
+          pocket_backbone_rmsd_A: p.pocket_backbone_rmsd_A ?? null,
+          plddt_mean: p.plddt_mean ?? null,
+          protein_url: p.protein_url ?? null,
         })),
       ),
     [rawPoses, id],
@@ -191,21 +235,32 @@ export function MoleculePage() {
     [poseList, selectedPoseId],
   );
 
+  const comparePose = useMemo(
+    () => (comparePoseId && comparePoseId !== effectivePose?.pose_id ? (poseList.find((p) => p.pose_id === comparePoseId) ?? null) : null),
+    [poseList, comparePoseId, effectivePose?.pose_id],
+  );
+
   useEffect(() => {
     const recUrl = rawPoses?.receptor_url ?? `/api/runs/${encodeURIComponent(id)}/receptor`;
     const poseUrl = effectivePose?.url ?? (effectivePose ? `/api/runs/${encodeURIComponent(id)}/poses/${encodeURIComponent(effectivePose.pose_id)}` : null);
+    const cmpUrl = comparePose?.url ?? (comparePose ? `/api/runs/${encodeURIComponent(id)}/poses/${encodeURIComponent(comparePose.pose_id)}` : null);
+    const protUrl = effectivePose?.protein_url && showInducedBackbone ? effectivePose.protein_url : null;
     let active = true;
     setStructureLoading(true);
     void Promise.all([
       fetchText(recUrl).catch(() => null),
       poseUrl ? fetchText(poseUrl).catch(() => null) : Promise.resolve(null),
+      cmpUrl ? fetchText(cmpUrl).catch(() => null) : Promise.resolve(null),
+      protUrl ? fetchText(protUrl).catch(() => null) : Promise.resolve(null),
     ])
-      .then(([rec, pose]) => {
+      .then(([rec, pose, cmp, prot]) => {
         if (!active) return;
         setReceptorText(rec);
         const firstModel = pose ? (pose.split('$$$$')[0] ?? pose) : null;
         setRawPoseModel(firstModel);
         setPoseText(pose ? sdfFirstModelToHetatm(pose) : null);
+        setComparePoseModel(cmp ? (cmp.split('$$$$')[0] ?? cmp) : null);
+        setInducedProteinText(prot);
       })
       .finally(() => {
         if (active) setStructureLoading(false);
@@ -213,7 +268,7 @@ export function MoleculePage() {
     return () => {
       active = false;
     };
-  }, [id, rawPoses?.receptor_url, effectivePose]);
+  }, [id, rawPoses?.receptor_url, effectivePose, comparePose, showInducedBackbone]);
 
   const combinedPdbText = useMemo(() => {
     if (!receptorText && !poseText) return null;
@@ -251,7 +306,7 @@ export function MoleculePage() {
     scores?: Record<string, FigureLike>;
     explain?: Record<string, FigureProps['provenance']>;
     energy_terms?: Array<{ term: string; value: FigureLike }>;
-    contacts?: Array<{ residue: string; atoms: string; distance_A: number }>;
+    contacts?: Array<{ residue: string; atoms: string; distance_A: number; interaction?: string | null }>;
     audit?: FlexAudit & {
       bonds?: AuditBondRow[];
       flags?: Array<{ code: string; text: string }>;
@@ -265,24 +320,60 @@ export function MoleculePage() {
     Object.fromEntries(Object.entries(data.engines ?? {}).map(([engId, cell]) => [engId, cell.score]));
 
   const overlayStructure = rawPoseModel ?? poseText;
+  const viewerPoses = [
+    ...(receptorText && overlayStructure && effectivePose
+      ? [{ id: effectivePose.pose_id, label: effectivePose.pose_id, structureText: inducedProteinText ? `${inducedProteinText}\n${overlayStructure}` : overlayStructure }]
+      : []),
+    ...(receptorText && comparePose && comparePoseModel
+      ? [{ id: comparePose.pose_id, label: comparePose.pose_id, structureText: comparePoseModel }]
+      : []),
+  ];
+  const crossRmsdEntries = Object.entries(rawPoses?.cross_engine_rmsd_A ?? {});
+
   const poseTabContent = (
     <div className="space-y-4">
       {effectivePose || combinedPdbText ? (
         <ViewerShell
           structureText={receptorText ?? rawPoseModel ?? combinedPdbText}
           box={rawPoses?.box ?? null}
-          poses={
-            receptorText && overlayStructure && effectivePose
-              ? [{ id: effectivePose.pose_id, label: effectivePose.pose_id, structureText: overlayStructure }]
-              : undefined
-          }
+          poses={viewerPoses.length > 0 ? viewerPoses : undefined}
           loading={structureLoading}
         />
       ) : (
         <Banner kind="info" title={copy('results.molecule.pose_unavailable')} />
       )}
       <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5">
-        <h2 className="text-base font-[600] text-ink">{copy('ui.molecule_page.poses')}</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-[600] text-ink">{copy('ui.molecule_page.poses')}</h2>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-ink-2">
+            {crossRmsdEntries.map(([pair, fig]) => (
+              <span key={pair} className="inline-flex items-center gap-1.5 rounded-2 border border-line bg-surface-2 px-2.5 py-1">
+                <span>{copy('results.molecule.cross_engine_rmsd', { pair: pair.replace(':', ' · ') })}</span>
+                <Figure figure={fig} basis={fig.basis ?? `cross_rmsd:${pair}`} kind="distance" />
+              </span>
+            ))}
+            {effectivePose?.backbone_rmsd_A ? (
+              <span className="inline-flex items-center gap-1.5 rounded-2 border border-line bg-surface-2 px-2.5 py-1">
+                <span>{copy('results.molecule.backbone_rmsd')}</span>
+                <Figure figure={effectivePose.backbone_rmsd_A} basis={effectivePose.backbone_rmsd_A.basis ?? `bb_rmsd:${effectivePose.pose_id}`} kind="distance" />
+              </span>
+            ) : null}
+            {effectivePose?.pocket_backbone_rmsd_A ? (
+              <span className="inline-flex items-center gap-1.5 rounded-2 border border-line bg-surface-2 px-2.5 py-1">
+                <span>{copy('results.molecule.pocket_rmsd')}</span>
+                <Figure figure={effectivePose.pocket_backbone_rmsd_A} basis={effectivePose.pocket_backbone_rmsd_A.basis ?? `pocket_rmsd:${effectivePose.pose_id}`} kind="distance" />
+              </span>
+            ) : null}
+            {typeof effectivePose?.plddt_mean === 'number' ? (
+              <Tag tone="strong">{copy('results.molecule.plddt_mean', { value: formatDecimal(effectivePose.plddt_mean, 1) })}</Tag>
+            ) : null}
+            {effectivePose?.protein_url ? (
+              <Button size="sm" variant={showInducedBackbone ? 'primary' : 'secondary'} onClick={() => setShowInducedBackbone((prev) => !prev)}>
+                {copy('results.molecule.induced_backbone')}
+              </Button>
+            ) : null}
+          </div>
+        </div>
         {poseList.length === 0 ? (
           <p className="text-sm text-ink-2">{copy('results.molecule.pose_unavailable')}</p>
         ) : (
@@ -302,6 +393,7 @@ export function MoleculePage() {
               <tbody>
                 {poseList.map((p: NormalizedPose) => {
                   const isCurrent = effectivePose?.pose_id === p.pose_id;
+                  const isComparing = comparePose?.pose_id === p.pose_id;
                   return (
                     <tr key={p.pose_id} className="border-b border-line last:border-0" data-pose={p.pose_id}>
                       <th scope="row" className="num py-2 pr-3 text-left font-[500]">
@@ -320,9 +412,20 @@ export function MoleculePage() {
                         {typeof p.cluster_size === 'number' ? formatCount(p.cluster_size) : null}
                       </td>
                       <td className="py-2 text-right">
-                        <Button size="sm" variant={isCurrent ? 'primary' : 'secondary'} onClick={() => setSelectedPoseId(p.pose_id)}>
-                          {copy('results.molecule.pose_select')}
-                        </Button>
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                          <Button size="sm" variant={isCurrent ? 'primary' : 'secondary'} onClick={() => setSelectedPoseId(p.pose_id)}>
+                            {copy('results.molecule.pose_select')}
+                          </Button>
+                          {!isCurrent && poseList.length > 1 ? (
+                            <Button
+                              size="sm"
+                              variant={isComparing ? 'primary' : 'ghost'}
+                              onClick={() => setComparePoseId(isComparing ? null : p.pose_id)}
+                            >
+                              {isComparing ? copy('results.molecule.pose_comparing') : copy('results.molecule.pose_compare')}
+                            </Button>
+                          ) : null}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -391,17 +494,24 @@ export function MoleculePage() {
               <tr className="border-b border-line-2 text-left text-xs uppercase tracking-[0.02em] text-ink-3">
                 <th scope="col" className="py-2 pr-3">{copy('results.molecule.col_residue')}</th>
                 <th scope="col" className="py-2 pr-3">{copy('results.molecule.col_atom')}</th>
+                <th scope="col" className="py-2 pr-3">{copy('results.molecule.col_interaction')}</th>
                 <th scope="col" className="py-2 text-right">{copy('results.molecule.col_distance')}</th>
               </tr>
             </thead>
             <tbody>
-              {data.contacts.map((c, idx) => (
-                <tr key={`${c.residue}-${idx}`} className="border-b border-line last:border-0">
-                  <th scope="row" className="mono py-2 pr-3 text-left font-[500] text-ink">{c.residue}</th>
-                  <td className="mono py-2 pr-3 text-ink-2">{c.atoms}</td>
-                  <td className="num py-2 text-right text-ink-2">{formatDecimal(c.distance_A, 2)} Å</td>
-                </tr>
-              ))}
+              {data.contacts.map((c, idx) => {
+                const inter = describeInteraction(c.interaction);
+                return (
+                  <tr key={`${c.residue}-${idx}`} className="border-b border-line last:border-0">
+                    <th scope="row" className="mono py-2 pr-3 text-left font-[500] text-ink">{c.residue}</th>
+                    <td className="mono py-2 pr-3 text-ink-2">{c.atoms}</td>
+                    <td className="py-2 pr-3">
+                      <Tag tone={inter.tone}>{inter.label}</Tag>
+                    </td>
+                    <td className="num py-2 text-right text-ink-2">{formatDecimal(c.distance_A, 2)} Å</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </section>
@@ -547,3 +657,4 @@ export function MoleculePage() {
     </div>
   );
 }
+

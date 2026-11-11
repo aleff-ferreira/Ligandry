@@ -361,9 +361,9 @@ export function ViewerShell({
   const scale = ((Math.min(width, height) * fillFactor) / Math.max(8, baseRadius)) * zoom;
 
   const ribbonChunks = useMemo(() => {
-    const chunks: { key: string; d: string; avgZ: number; chainIdx: number }[] = [];
+    const chunks: { key: string; d: string; avgZ: number; chainIdx: number; induced?: boolean }[] = [];
     let chainIdx = 0;
-    for (const [chainId, trace] of parsed.backbone.entries()) {
+    const appendTrace = (prefix: string, trace: Atom3D[], cIdx: number, induced: boolean) => {
       if (trace.length > 1) {
         const pts = trace.map((a) => projectPoint([a.x, a.y, a.z], origin, yaw, pitch, scale, width, height));
         for (let start = 0; start < pts.length - 1; start += CHUNK_STRIDE) {
@@ -377,18 +377,28 @@ export function ViewerShell({
             parts.push(`${k === 0 ? 'M' : 'L'}${formatDecimal(p[0], 1)},${formatDecimal(p[1], 1)}`);
           }
           chunks.push({
-            key: `${chainId}-${start}`,
+            key: `${prefix}-${start}`,
             d: parts.join(' '),
             avgZ: zSum / slice.length,
-            chainIdx,
+            chainIdx: cIdx,
+            induced,
           });
         }
       }
+    };
+    for (const [chainId, trace] of parsed.backbone.entries()) {
+      appendTrace(chainId, trace, chainIdx, false);
       chainIdx += 1;
+    }
+    for (const pose of parsedPoses) {
+      for (const [chainId, trace] of pose.parsed.backbone.entries()) {
+        appendTrace(`pose-${pose.id}-${chainId}`, trace, chainIdx, true);
+        chainIdx += 1;
+      }
     }
     chunks.sort((a, b) => a.avgZ - b.avgZ);
     return chunks;
-  }, [origin, parsed.backbone, pitch, scale, yaw]);
+  }, [origin, parsed.backbone, parsedPoses, pitch, scale, yaw]);
 
   const boxGeometry = useMemo(() => {
     if (!box) return null;
@@ -508,11 +518,13 @@ export function ViewerShell({
                       key={chunk.key}
                       d={chunk.d}
                       fill="none"
-                      className={chunk.chainIdx % 2 === 0 ? 'stroke-ink-2' : 'stroke-ink-3'}
+                      className={chunk.induced ? 'stroke-ink-3' : chunk.chainIdx % 2 === 0 ? 'stroke-ink-2' : 'stroke-ink-3'}
                       strokeWidth={strokeW}
+                      strokeDasharray={chunk.induced ? '3.5 2.5' : undefined}
                       strokeLinecap="round"
                       strokeLinejoin="round"
                       opacity={strokeOpacity}
+                      data-induced-backbone={chunk.induced ? '' : undefined}
                     />
                   );
                 })}

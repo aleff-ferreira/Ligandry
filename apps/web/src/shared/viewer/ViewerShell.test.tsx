@@ -12,11 +12,12 @@ const SAMPLE_PDB = [
 ].join('\n');
 
 describe('parseStructureText', () => {
-  it('extracts protein C-alpha chains and non-water hetero atoms', () => {
+  it('extracts protein C-alpha chains, B-factors, and non-water hetero atoms', () => {
     const parsed = parseStructureText(SAMPLE_PDB);
     expect(parsed.chainCount).toBe(1);
     expect(parsed.atomCount).toBe(3);
     expect(parsed.hetero).toHaveLength(1);
+    expect(parsed.backbone.get('A')?.[0]?.bFactor).toBe(20);
   });
 });
 
@@ -63,23 +64,33 @@ describe('ViewerShell', () => {
       '  1  2  1  0',
       'M  END',
     ].join('\n');
+    const inducedPosePdb = [
+      'ATOM      1  CA  ALA A   1      10.500  12.200  14.100  1.00 88.50           C',
+      'ATOM      2  CA  GLY A   2      14.100  12.400  14.300  1.00 89.20           C',
+      'HETATM    3  C1  LIG L   1      12.500  12.500  14.200  1.00 85.00           C',
+    ].join('\n');
     const parsedPose = parseStructureText(sdfPose);
     expect(parsedPose.ligandAtoms).toHaveLength(2);
     expect(parsedPose.ligandBonds).toHaveLength(1);
     expect(parsedPose.ligandAtoms[1]?.element).toBe('N');
 
-    render(
+    const { container } = render(
       <ViewerShell
         webgl2Available
         structureText={SAMPLE_PDB}
         box={{ center: [12, 12, 14], size: [20, 20, 20] }}
-        poses={[{ id: 'pose-1', label: 'Pose 1', structureText: sdfPose }]}
+        poses={[
+          { id: 'pose-1', label: 'Pose 1', structureText: sdfPose },
+          { id: 'pose-2', label: 'Induced Pose', structureText: inducedPosePdb },
+        ]}
       />,
     );
     expect(screen.getByRole('img', { name: '3D structure view' })).toBeTruthy();
     expect(screen.getByText('Docked ligand')).toBeTruthy();
+    expect(container.querySelector('[data-induced-backbone]')).toBeTruthy();
     const proteinRadio = screen.getByRole('radio', { name: 'Whole protein' });
     await user.click(proteinRadio);
     expect(proteinRadio.getAttribute('aria-checked')).toBe('true');
   });
 });
+

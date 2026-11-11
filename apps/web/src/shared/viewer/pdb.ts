@@ -11,6 +11,7 @@ export interface Atom3D {
   name: string;
   element: string;
   isHetero: boolean;
+  bFactor?: number;
 }
 
 export interface Bond3D {
@@ -111,16 +112,19 @@ export function parseStructureText(raw: string | null | undefined): ParsedStruct
       const chain = line.slice(21, 22).trim() || 'A';
       const resseq = Number(line.slice(22, 26).trim()) || 0;
       const element = inferElement(atomName, line.slice(76, 78));
+      const bRaw = line.slice(60, 66).trim();
+      const bVal = bRaw ? Number(bRaw) : NaN;
+      const bFactor = Number.isFinite(bVal) ? bVal : undefined;
       if (isHet) {
         if (resname !== 'HOH' && resname !== 'WAT' && hetero.length < MAX_HETERO) {
-          hetero.push({ x, y, z, chain, resname, resseq, name: atomName, element, isHetero: true });
+          hetero.push({ x, y, z, chain, resname, resseq, name: atomName, element, isHetero: true, bFactor });
         }
       } else if (atomName === 'CA' || atomName === "C4'") {
         const list = backbone.get(chain) ?? [];
-        list.push({ x, y, z, chain, resname, resseq, name: atomName, element, isHetero: false });
+        list.push({ x, y, z, chain, resname, resseq, name: atomName, element, isHetero: false, bFactor });
         backbone.set(chain, list);
       } else if (nonBackboneAtoms.length < MAX_LIGAND) {
-        nonBackboneAtoms.push({ x, y, z, chain, resname, resseq, name: atomName, element, isHetero: false });
+        nonBackboneAtoms.push({ x, y, z, chain, resname, resseq, name: atomName, element, isHetero: false, bFactor });
       }
     }
   }
