@@ -467,8 +467,8 @@ def test_kabsch_superposition_and_unified_boltz2_dynamicbind_receptor_frame(clie
     b_contacts = c.get(f"/api/runs/{rid}/results/benznidazole/contacts?pose_id={bkey}-1").json()
     assert len(b_contacts["residues"]) == 7 and b_contacts["residues"][0]["resname"] == "LEU"
 
-    # Export bundle writes Kabsch-aligned SDF poses and induced-fit PDB complexes for Boltz-2 and DynamicBind
-    ex = c.post(f"/api/runs/{rid}/exports", json={"include": {"best_pose_sdf": True, "complexes_pdb": True, "report_html": False}}).json()
+    # Export bundle writes Kabsch-aligned SDF poses, induced-fit PDB complexes, and report Methods for Boltz-2 and DynamicBind
+    ex = c.post(f"/api/runs/{rid}/exports", json={"include": {"best_pose_sdf": True, "complexes_pdb": True, "report_html": True}}).json()
     for _ in range(600):
         state = c.get(f"/api/exports/{ex['export_id']}").json()
         if state["status"] in ("ready", "failed"):
@@ -484,6 +484,8 @@ def test_kabsch_superposition_and_unified_boltz2_dynamicbind_receptor_frame(clie
     boltz_exported_sdf = z.read("ligandry_poses/poses/benznidazole_boltz2.sdf").decode()
     assert ">  <coordinate_frame>\nreceptor" in boltz_exported_sdf
     assert ">  <plddt_mean>\n88.5" in boltz_exported_sdf
+    report_html = z.read("ligandry_poses/report.html").decode()
+    assert "Kabsch-superposed onto the reference receptor" in report_html
 
 
 
