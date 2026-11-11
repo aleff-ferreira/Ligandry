@@ -20,18 +20,22 @@ set -eu
 UV_VERSION="${LIGANDRY_UV_VERSION:-0.13.1}"
 UV_BASE_URL="${LIGANDRY_UV_BASE_URL:-https://github.com/astral-sh/uv/releases/download/$UV_VERSION}"
 UV_SHA256="${LIGANDRY_UV_SHA256:-}"          # optional extra pin; the published .sha256 file is always checked
-LIGANDRY_VERSION="0.2.0"
+LIGANDRY_VERSION="0.2.1"
+LIGANDRY_REPO="${LIGANDRY_REPO:-aleff-ferreira/Ligandry}"
 WHEEL_FILE="ligandry-$LIGANDRY_VERSION-py3-none-any.whl"
-WHEEL_URL="${LIGANDRY_WHEEL_URL:-https://github.com/aleff-ferreira/Ligandry/releases/download/v$LIGANDRY_VERSION/$WHEEL_FILE}"
+WHEEL_URL_EXPLICIT="${LIGANDRY_WHEEL_URL:-}"
+WHEEL_URL="${LIGANDRY_WHEEL_URL:-https://github.com/$LIGANDRY_REPO/releases/download/v$LIGANDRY_VERSION/$WHEEL_FILE}"
 NODE_VERSION="${LIGANDRY_NODE_VERSION:-22.22.3}"
 NODE_BASE_URL="${LIGANDRY_NODE_BASE_URL:-https://nodejs.org/dist/v$NODE_VERSION}"
 NODE_SHA256="${LIGANDRY_NODE_SHA256:-}"      # optional extra pin; SHASUMS256.txt is always checked
 PYTHON_VERSION="3.12"
 MIN_FREE_MB="${LIGANDRY_MIN_FREE_MB:-600}"   # uv, a managed Python and the launcher environment
+EMBEDDED_WHEEL_SHA256=""
+# __LIGANDRY_EMBEDDED_WHEEL_HOOK__
 
 PREFIX="${LIGANDRY_HOME:-$HOME/.ligandry}"
 SRC="$(cd "$(dirname "$0")" 2>/dev/null && pwd || pwd)"
-ALLOW_ROOT=""; ALLOW_UNSUPPORTED=""; SETUP_ARGS=""
+ALLOW_ROOT=""; ALLOW_UNSUPPORTED="${LIGANDRY_ALLOW_UNSUPPORTED:-}"; SETUP_ARGS=""
 
 usage() {
   echo "usage: install.sh [--no-browser] [--no-wait] [--port N] [--prefix DIR] [--allow-root] [--allow-unsupported]"
@@ -82,10 +86,11 @@ OS_RELEASE="${LIGANDRY_OS_RELEASE:-/etc/os-release}"
 osval() { sed -n "s/^$1=//p" "$OS_RELEASE" 2>/dev/null | head -n 1 | tr -d '"'; }
 DISTRO="$(osval ID)"; LIKE="$(osval ID_LIKE)"; PRETTY="$(osval PRETTY_NAME)"
 ARCH="$(uname -m)"
-case " $DISTRO $LIKE " in *" ubuntu "*) SUPPORTED=1 ;; *) SUPPORTED="" ;; esac
+case " $DISTRO $LIKE " in *" ubuntu "*|*" debian "*) SUPPORTED=1 ;; *) SUPPORTED="" ;; esac
 if [ -z "$SUPPORTED" ] && [ -z "$ALLOW_UNSUPPORTED" ]; then
   bad "This computer" "${PRETTY:-unknown system}, $ARCH"
   line "Ligandry supports Ubuntu 20.04, 22.04 and 24.04 for now (also Ubuntu on WSL2)."
+  line "To try anyway: add --allow-unsupported (or set LIGANDRY_ALLOW_UNSUPPORTED=1)"
   line "Nothing was installed."
   die 4
 fi
@@ -102,7 +107,10 @@ THREADS="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
 MEM_KB="$(sed -n 's/^MemTotal: *\([0-9]*\).*/\1/p' /proc/meminfo 2>/dev/null || echo 0)"
 ok "This computer" "${PRETTY:-Linux}$WSLKIND, $ARCH, $THREADS threads, $(( ${MEM_KB:-0} / 1048576 )) GB memory"
 if [ "$DISTRO" != "ubuntu" ] && [ -n "$SUPPORTED" ]; then
-  line "This is based on Ubuntu, so Ligandry will try. It has not been tested on $DISTRO."
+  case " $LIKE " in
+    *" ubuntu "*) line "This is based on Ubuntu, so Ligandry will try. It has not been tested on $DISTRO." ;;
+    *) line "This is based on Debian, so Ligandry will try. It has not been tested on $DISTRO." ;;
+  esac
 fi
 
 case "$PREFIX" in
@@ -160,11 +168,19 @@ if [ -z "$FETCHER" ]; then
 fi
 
 mkdir -p "$PREFIX/bin" "$PREFIX/tmp" "$PREFIX/logs" "$PREFIX/cache" 2>/dev/null || { bad "Install folder" "Ligandry cannot write to $(pretty "$PREFIX")"; die 1; }
+GH_AUTH_TOKEN="${LIGANDRY_GITHUB_TOKEN:-${GITHUB_TOKEN:-${GH_TOKEN:-}}}"
 PYFETCH="$PREFIX/tmp/fetch.py"
 cat > "$PYFETCH" <<'EOF'
-import sys, urllib.error, urllib.request
+import os, sys, urllib.error, urllib.request
+url, dest = sys.argv[1], sys.argv[2]
+headers = {"User-Agent": "Ligandry-Bootstrap"}
+tok = os.environ.get("LIGANDRY_GH_AUTH_INTERNAL", "")
+if tok and url.startswith(("https://github.com/", "https://api.github.com/", "https://raw.githubusercontent.com/")):
+    headers["Authorization"] = "Bearer " + tok
 try:
-    urllib.request.urlretrieve(sys.argv[1], sys.argv[2])
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as f:
+        f.write(r.read())
 except urllib.error.HTTPError:
     sys.exit(22)
 except Exception:
@@ -176,12 +192,29 @@ if [ -n "${SSL_CERT_FILE:-}" ] && [ -f "$SSL_CERT_FILE" ]; then   # a company ce
   CURL_CA="--cacert $SSL_CERT_FILE"; WGET_CA="--ca-certificate=$SSL_CERT_FILE"
 fi
 fetch_once() {   # URL DEST -> 0 ok, 22 the host answered but has no such file, 7 unreachable
+  GH_HDR=""
+  case "$1" in
+    https://github.com/*|https://api.github.com/*|https://raw.githubusercontent.com/*)
+      [ -n "$GH_AUTH_TOKEN" ] && GH_HDR="Authorization: Bearer $GH_AUTH_TOKEN" ;;
+  esac
   case "$FETCHER" in
-    # shellcheck disable=SC2086
-    curl) curl -fsSL $CURL_CA --connect-timeout 15 --max-time 900 -o "$2" "$1" && return 0; rc=$? ;;
-    # shellcheck disable=SC2086
-    wget) wget -q $WGET_CA -T 15 -O "$2" "$1" && return 0; rc=$? ;;
-    *) python3 "$PYFETCH" "$1" "$2" && return 0; rc=$? ;;
+    curl)
+      if [ -n "$GH_HDR" ]; then
+        # shellcheck disable=SC2086
+        curl -fsSL $CURL_CA -H "$GH_HDR" --connect-timeout 15 --max-time 900 -o "$2" "$1" && return 0; rc=$?
+      else
+        # shellcheck disable=SC2086
+        curl -fsSL $CURL_CA --connect-timeout 15 --max-time 900 -o "$2" "$1" && return 0; rc=$?
+      fi ;;
+    wget)
+      if [ -n "$GH_HDR" ]; then
+        # shellcheck disable=SC2086
+        wget -q $WGET_CA --header="$GH_HDR" -T 15 -O "$2" "$1" && return 0; rc=$?
+      else
+        # shellcheck disable=SC2086
+        wget -q $WGET_CA -T 15 -O "$2" "$1" && return 0; rc=$?
+      fi ;;
+    *) LIGANDRY_GH_AUTH_INTERNAL="$GH_AUTH_TOKEN" python3 "$PYFETCH" "$1" "$2" && return 0; rc=$? ;;
   esac
   rm -f "$2"
   case "$FETCHER:$rc" in curl:22|wget:8|python3:22) return 22 ;; *) return 7 ;; esac
@@ -203,6 +236,12 @@ download() {     # URL DEST: exits 5 with the copy of 3.4.2 when it fails
   rc=$?
   if [ "$rc" = 22 ]; then
     bad "Internet" "$LAST_HOST answered, but the file is not there: $1"
+    case "$1" in
+      https://github.com/*|https://raw.githubusercontent.com/*)
+        line "If this GitHub repository is private, download ligandry-installer.sh in your browser from Releases and run:"
+        line "  sh ligandry-installer.sh"
+        line "Or authenticate GitHub CLI first:  gh auth login" ;;
+    esac
   else
     bad "Internet" "could not reach $LAST_HOST (no answer after 3 tries)"
     line "Check the connection, or set a proxy:  export HTTPS_PROXY=http://host:port"
@@ -269,6 +308,14 @@ rm -rf "$LAUNCHER"
 if [ -n "${LIGANDRY_WHEEL:-}" ]; then
   WHEEL="$LIGANDRY_WHEEL"
   [ -f "$WHEEL" ] || { bad "Ligandry $LIGANDRY_VERSION" "LIGANDRY_WHEEL points to a file that does not exist: $WHEEL"; die 2; }
+elif [ -n "$EMBEDDED_WHEEL_SHA256" ]; then
+  WHEEL="$PREFIX/tmp/$WHEEL_FILE"
+  write_embedded_wheel "$LAUNCHER/bin/python" "$WHEEL" >>"$LOG" 2>&1 || fail_with_log "could not unpack the embedded Ligandry wheel"
+  printf '%s  %s\n' "$EMBEDDED_WHEEL_SHA256" "$WHEEL_FILE" > "$WHEEL.sha256"
+  checksum_ok "$WHEEL" "$WHEEL.sha256" || {
+    rm -f "$WHEEL" "$WHEEL.sha256"
+    bad "Ligandry $LIGANDRY_VERSION" "the embedded Ligandry archive did not match its SHA-256 checksum"
+    line "Download ligandry-installer.sh again from GitHub Releases. Nothing was installed."; die 1; }
 elif [ -f "$SRC/pyproject.toml" ] && grep -q '^name = "ligandry"' "$SRC/pyproject.toml"; then
   rm -rf "$PREFIX/tmp/src" "$PREFIX/tmp/wheel"
   mkdir -p "$PREFIX/tmp/src"
@@ -322,13 +369,54 @@ elif [ -f "$SRC/pyproject.toml" ] && grep -q '^name = "ligandry"' "$SRC/pyprojec
   rm -rf "$PREFIX/tmp/src"
   WHEEL="$(find "$PREFIX/tmp/wheel" -name 'ligandry-*.whl' | head -n 1)"
 else
-  WHEEL="$PREFIX/tmp/$WHEEL_FILE"
-  download "$WHEEL_URL" "$WHEEL"
-  download "$WHEEL_URL.sha256" "$WHEEL.sha256"
-  checksum_ok "$WHEEL" "$WHEEL.sha256" || {
-    rm -f "$WHEEL" "$WHEEL.sha256"
-    bad "Ligandry $LIGANDRY_VERSION" "the downloaded Ligandry does not match its published checksum (from $LAST_HOST)"
-    line "The file was deleted. Ligandry was not installed."; die 1; }
+  WHEEL=""
+  if [ -z "$WHEEL_URL_EXPLICIT" ]; then
+    for cand in "$SRC/$WHEEL_FILE" "./$WHEEL_FILE" "$HOME/Downloads/$WHEEL_FILE"; do
+      if [ -f "$cand" ]; then
+        if [ -f "$cand.sha256" ]; then
+          checksum_ok "$cand" "$cand.sha256" || continue
+        fi
+        cp "$cand" "$PREFIX/tmp/$WHEEL_FILE"
+        WHEEL="$PREFIX/tmp/$WHEEL_FILE"
+        ok "Local package" "using $(pretty "$cand")"
+        break
+      fi
+    done
+    if [ -z "$WHEEL" ] && [ -n "$WSL" ]; then
+      for cand in /mnt/c/Users/*/Downloads/"$WHEEL_FILE"; do
+        if [ -f "$cand" ]; then
+          if [ -f "$cand.sha256" ]; then
+            checksum_ok "$cand" "$cand.sha256" || continue
+          fi
+          cp "$cand" "$PREFIX/tmp/$WHEEL_FILE"
+          WHEEL="$PREFIX/tmp/$WHEEL_FILE"
+          ok "Local package" "using $cand"
+          break
+        fi
+      done
+    fi
+  fi
+  if [ -z "$WHEEL" ]; then
+    WHEEL="$PREFIX/tmp/$WHEEL_FILE"
+    if [ -z "$WHEEL_URL_EXPLICIT" ]; then
+      if ! fetch "$WHEEL_URL" "$WHEEL"; then
+        if command -v gh >/dev/null 2>&1 && gh release download "v$LIGANDRY_VERSION" -R "$LIGANDRY_REPO" -p "$WHEEL_FILE" -p "$WHEEL_FILE.sha256" -D "$PREFIX/tmp" --clobber >/dev/null 2>&1; then
+          ok "Release asset" "downloaded via authenticated gh CLI"
+        else
+          download "$WHEEL_URL" "$WHEEL"
+        fi
+      fi
+    else
+      download "$WHEEL_URL" "$WHEEL"
+    fi
+    if [ ! -f "$WHEEL.sha256" ]; then
+      download "$WHEEL_URL.sha256" "$WHEEL.sha256"
+    fi
+    checksum_ok "$WHEEL" "$WHEEL.sha256" || {
+      rm -f "$WHEEL" "$WHEEL.sha256"
+      bad "Ligandry $LIGANDRY_VERSION" "the downloaded Ligandry does not match its published checksum (from $LAST_HOST)"
+      line "The file was deleted. Ligandry was not installed."; die 1; }
+  fi
 fi
 "$UV" pip install --quiet --python "$LAUNCHER/bin/python" "ligandry[server] @ file://$WHEEL" >>"$LOG" 2>&1 || fail_with_log "could not install Ligandry into the launcher environment"
 
@@ -357,14 +445,26 @@ case "$rc" in
 esac
 ok "Ligandry $LIGANDRY_VERSION" "ready (Python $PYV)"
 
-# ---- 5. Link: ~/.local/bin/ligandry, no shell-profile edits -----------------------------------------------------------------------
+# ---- 5. Link: ~/.local/bin/ligandry + desktop/Start-Menu launcher, no shell-profile edits ----------------------------------------
 if mkdir -p "$HOME/.local/bin" 2>/dev/null && ln -sfn "$LAUNCHER/bin/ligandry" "$HOME/.local/bin/ligandry" 2>/dev/null; then
   case ":$PATH:" in
     *":$HOME/.local/bin:"*) ;;
-    *) line "ligandry is at $HOME/.local/bin/ligandry; the next login will find it on PATH." ;;
+    *) line "ligandry is at $HOME/.local/bin/ligandry; the next login will find it on PATH (until then: ~/.local/bin/ligandry)." ;;
   esac
 else
   line "Could not link $HOME/.local/bin/ligandry; use $LAUNCHER/bin/ligandry"
+fi
+if mkdir -p "$HOME/.local/share/applications" 2>/dev/null; then
+  cat > "$HOME/.local/share/applications/ligandry.desktop" 2>/dev/null <<EOF || true
+[Desktop Entry]
+Type=Application
+Name=Ligandry
+Comment=Local-first multi-engine molecular docking and virtual screening workbench
+Exec=$LAUNCHER/bin/ligandry open
+Terminal=false
+Categories=Science;Chemistry;Biology;Education;
+StartupNotify=false
+EOF
 fi
 rm -rf "$PREFIX/tmp/wheel" "$PREFIX/tmp/$WHEEL_FILE" "$PREFIX/tmp/$WHEEL_FILE.sha256" "$PYCHECK" "$PYFETCH"
 

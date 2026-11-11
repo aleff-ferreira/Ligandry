@@ -439,3 +439,62 @@ def test_source_checkout_builds_placeholder_web_automatically(tmp_path, release)
         assert health["web"] == "built"
     finally:
         kill_leftover(tmp_path)
+
+
+@pytest.mark.parametrize("mode", ["file", "pipe"])
+def test_self_contained_installer_unpacks_embedded_wheel_without_release_url(tmp_path, release, mode):
+    spec = importlib.util.spec_from_file_location("build_installer", ROOT / "scripts" / "build_installer.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    installer_sh = tmp_path / "ligandry-installer.sh"
+    built_wheel = release.root / "wheel" / "built" / WHEEL_NAME
+    digest = mod.build_self_contained_installer(INSTALL_SH, built_wheel, installer_sh)
+    assert (tmp_path / "ligandry-installer.sh.sha256").read_text().split()[0] == digest
+
+    port = free_port()
+    # Point LIGANDRY_WHEEL_URL at a non-existent path to prove zero network wheel download occurs.
+    env = environment(tmp_path, release, LIGANDRY_WHEEL_URL=f"{release.url}/wheel/missing/{WHEEL_NAME}")
+    (tmp_path / "home").mkdir(exist_ok=True)
+    sh = shutil.which("sh") or "/bin/sh"
+    try:
+        if mode == "file":
+            proc = subprocess.run(
+                [sh, str(installer_sh), "--no-browser", "--no-wait", "--port", str(port)],
+                cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=180,
+            )
+        else:
+            proc = subprocess.run(
+                [sh, "-s", "--", "--no-browser", "--no-wait", "--port", str(port)],
+                input=installer_sh.read_text(encoding="utf-8"),
+                cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=180,
+            )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert f"[ok] Ligandry {__version__}  ready" in proc.stdout
+        assert not any("/wheel/" in s for s in release.seen)
+        desktop = tmp_path / "home" / ".local" / "share" / "applications" / "ligandry.desktop"
+        assert desktop.is_file() and "Name=Ligandry" in desktop.read_text()
+        assert sorted(p.name for p in (tmp_path / "home").iterdir()) == [".local"]
+    finally:
+        kill_leftover(tmp_path)
+
+
+def test_local_downloads_wheel_and_debian_distro_are_supported(tmp_path, release):
+    debian_os = tmp_path / "debian-os-release"
+    debian_os.write_text('ID=debian\nVERSION_ID="12"\nPRETTY_NAME="Debian GNU/Linux 12 (bookworm)"\n')
+    home_dl = tmp_path / "home" / "Downloads"
+    home_dl.mkdir(parents=True)
+    shutil.copy(release.root / "wheel" / "built" / WHEEL_NAME, home_dl / WHEEL_NAME)
+    shutil.copy(release.root / "wheel" / "built" / f"{WHEEL_NAME}.sha256", home_dl / f"{WHEEL_NAME}.sha256")
+
+    port = free_port()
+    env = environment(tmp_path, release, LIGANDRY_OS_RELEASE=str(debian_os))
+    env.pop("LIGANDRY_WHEEL_URL", None)
+    try:
+        proc = bootstrap(tmp_path, env, "--no-browser", "--no-wait", "--port", str(port))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert "This is based on Debian, so Ligandry will try." in proc.stdout
+        assert "[ok] Local package   using ~/Downloads/" in proc.stdout
+    finally:
+        kill_leftover(tmp_path)

@@ -387,6 +387,10 @@ def supported(info: SystemInfo) -> Dict[str, Any]:
             return {"status": "untested_derivative",
                     "reason": f"This is based on Ubuntu, so Ligandry will try. It has not been tested on {info.distro}.",
                     "state_id": "S04"}
+        if info.distro == "debian" or "debian" in like:
+            return {"status": "untested_derivative",
+                    "reason": f"This is based on Debian, so Ligandry will try. It has not been tested on {info.distro}.",
+                    "state_id": "S04"}
         return {"status": "unsupported", "reason": title("S04"), "state_id": "S04"}
     if info.wsl and info.wsl_kind == "1":
         return {"status": "supported_with_limits", "reason": title("S06") or "WSL version 1 cannot use the graphics card",

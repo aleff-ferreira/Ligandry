@@ -42,25 +42,41 @@ Virtual screening workflows often require stitching together fragile shell scrip
 
 ## 1-Command Quickstart
 
-On **Ubuntu 20.04 / 22.04 / 24.04** (native Linux or **WSL2** on Windows):
+Runs on **Ubuntu 20.04 / 22.04 / 24.04**, **Debian 12**, and **Windows 10/11 via WSL2** — zero `sudo`, zero global Python/Conda conflicts, and zero shell-profile edits:
 
+### Option A — Download & Run (Works on Both Private & Public Repos)
+1. Download **[`ligandry-installer.sh`](https://github.com/aleff-ferreira/Ligandry/releases/latest)** from the latest GitHub Release (a single self-contained file with the compiled web UI and SHA-256-verified wheel embedded inside).
+2. Run one command:
+   ```bash
+   # Native Linux:
+   sh ~/Downloads/ligandry-installer.sh
+
+   # Windows 10/11 (inside WSL2 terminal, after downloading in Chrome/Edge):
+   sh /mnt/c/Users/*/Downloads/ligandry-installer.sh
+   ```
+   > **Prefer double-clicking on Windows?** Download **`Install-Ligandry-WSL.cmd`** alongside `ligandry-installer.sh` into your Windows `Downloads` folder and double-click `Install-Ligandry-WSL.cmd` in File Explorer.
+
+### Option B — Terminal One-Liner
 ```bash
-curl -fsSL https://raw.githubusercontent.com/aleff-ferreira/Ligandry/main/install.sh | sh
+# Public repository (unauthenticated curl):
+curl -fsSL https://github.com/aleff-ferreira/Ligandry/releases/latest/download/ligandry-installer.sh | sh
+
+# Private OR Public repository (with GitHub CLI `gh` signed in):
+gh release download -R aleff-ferreira/Ligandry -p ligandry-installer.sh -O - | sh
 ```
 
-Or from a local clone:
-
+### Option C — From a Local Git Checkout
 ```bash
 git clone https://github.com/aleff-ferreira/Ligandry.git
 cd Ligandry
 ./install.sh
 ```
 
-`install.sh` inspects your hardware, bootstraps a SHA-256-verified [`uv`](https://github.com/astral-sh/uv) and isolated Python 3.12 launcher into `~/.ligandry`, installs the SHA-256-verified release wheel (or builds from source inside a git checkout), links `~/.local/bin/ligandry`, starts the local loopback server, and opens Ligandry in your browser.
+Every install path verifies SHA-256 digests, sets up an isolated [`uv`](https://github.com/astral-sh/uv) + Python 3.12 launcher inside `~/.ligandry`, links `~/.local/bin/ligandry`, adds a clickable **Ligandry** shortcut to the **Ubuntu App Grid** / **Windows 11 Start Menu (WSLg)**, starts the loopback server, and opens Ligandry in your browser.
 
 ### Everyday Usage
 
-Once installed, four commands cover day-to-day operation:
+Once installed, four commands (or the Start Menu / App Grid **Ligandry** icon) cover day-to-day operation:
 
 ```bash
 ligandry          # Opens Ligandry in your browser (starts the background server if stopped)

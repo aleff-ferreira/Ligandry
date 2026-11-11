@@ -487,8 +487,13 @@ def _auto_web_from_checkout(prefix_root: Path) -> Optional[Path]:
 
 
 def _bring_up(args, *, setup: bool) -> int:
-    from .api.app import NO_INTERFACE, web_dir, web_state
-    from .api.session import link_for
+    try:
+        from .api.app import NO_INTERFACE, web_dir, web_state
+        from .api.session import link_for
+    except ModuleNotFoundError as exc:
+        say("bad", f"Ligandry {__version__}", f"server package '{exc.name}' is not installed in this Python environment")
+        note('Install the server dependencies with:  pip install "ligandry[server]"  (or run ligandry-installer.sh)')
+        return 1
 
     if _as_root(args):
         return 2

@@ -111,28 +111,47 @@ def _opener() -> Tuple[urllib.request.OpenerDirector, Optional[ssl.SSLContext]]:
     return urllib.request.build_opener(*handlers), ctx
 
 
-def _headers(*, accept_json: bool = False) -> Dict[str, str]:
-    headers = {
-        "User-Agent": f"Ligandry/{__version__}",
-    }
-    if accept_json:
-        headers["Accept"] = "application/vnd.github+json"
+def _github_token() -> str:
     token = (
         _settings.secret("github_token")
         or os.environ.get("LIGANDRY_GITHUB_TOKEN")
         or os.environ.get("GITHUB_TOKEN")
         or os.environ.get("GH_TOKEN")
         or ""
-    )
-    if token.strip():
-        headers["Authorization"] = f"Bearer {token.strip()}"
+    ).strip()
+    if token:
+        return token
+    gh_bin = shutil.which("gh")
+    if gh_bin:
+        try:
+            proc = subprocess.run([gh_bin, "auth", "token"], capture_output=True, text=True, timeout=3)
+            if proc.returncode == 0 and proc.stdout.strip():
+                return proc.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return ""
+
+
+def _headers(url: str, *, accept_json: bool = False) -> Dict[str, str]:
+    headers = {
+        "User-Agent": f"Ligandry/{__version__}",
+    }
+    is_github = url.startswith(("https://api.github.com/", "https://github.com/"))
+    if accept_json:
+        headers["Accept"] = "application/vnd.github+json"
+    elif url.startswith("https://api.github.com/repos/") and "/releases/assets/" in url:
+        headers["Accept"] = "application/octet-stream"
+    if is_github:
+        token = _github_token()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
     return headers
 
 
 def _fetch_bytes(url: str, *, accept_json: bool = False, timeout: float = 20.0) -> bytes:
     _ensure_online()
     opener, _ = _opener()
-    req = urllib.request.Request(url, headers=_headers(accept_json=accept_json), method="GET")
+    req = urllib.request.Request(url, headers=_headers(url, accept_json=accept_json), method="GET")
     with opener.open(req, timeout=timeout) as resp:  # noqa: S310  controlled release URL
         return resp.read()
 
@@ -156,7 +175,7 @@ def check_latest_release(api_url: Optional[str] = None, *, timeout: float = 15.0
                 "wheel_url": None,
                 "sha256_url": None,
                 "checked_at": checked_at,
-                "note": "No published GitHub releases were found yet.",
+                "note": "No accessible GitHub releases were found (if the repository is private, run `gh auth login` or set GH_TOKEN).",
             }
         raise UpdateError(
             "E_UNAVAILABLE",
@@ -185,6 +204,7 @@ def check_latest_release(api_url: Optional[str] = None, *, timeout: float = 15.0
     tag_name = str(payload.get("tag_name") or "").strip() or None
     latest_version = normalize_version(tag_name) if tag_name else None
     assets = payload.get("assets") if isinstance(payload.get("assets"), list) else []
+    has_token = bool(_github_token()) if target_url.startswith("https://api.github.com/") else False
     wheel_url: Optional[str] = None
     sha256_url: Optional[str] = None
     wheel_name: Optional[str] = None
@@ -192,7 +212,8 @@ def check_latest_release(api_url: Optional[str] = None, *, timeout: float = 15.0
         if not isinstance(asset, dict):
             continue
         name = str(asset.get("name") or "")
-        dl_url = str(asset.get("browser_download_url") or "")
+        api_asset_url = str(asset.get("url") or "")
+        dl_url = api_asset_url if (has_token and api_asset_url) else str(asset.get("browser_download_url") or api_asset_url)
         if not name or not dl_url:
             continue
         if name.startswith("ligandry-") and name.endswith("-py3-none-any.whl"):
@@ -201,7 +222,8 @@ def check_latest_release(api_url: Optional[str] = None, *, timeout: float = 15.0
     if wheel_name:
         for asset in assets:
             if isinstance(asset, dict) and str(asset.get("name") or "") == f"{wheel_name}.sha256":
-                sha256_url = str(asset.get("browser_download_url") or "") or None
+                api_asset_url = str(asset.get("url") or "")
+                sha256_url = (api_asset_url if (has_token and api_asset_url) else str(asset.get("browser_download_url") or api_asset_url)) or None
                 break
 
     newer = bool(latest_version and is_newer(latest_version, __version__))

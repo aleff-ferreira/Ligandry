@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ligandry"
-version = "0.2.0"
+version = "0.2.1"
 description = "Local-first multi-engine molecular docking and virtual screening workbench for AutoDock-GPU, GNINA, Vina-GPU, Boltz-2, and DynamicBind."
 readme = "README.md"
 requires-python = ">=3.10"

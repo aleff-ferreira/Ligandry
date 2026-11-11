@@ -160,3 +160,38 @@ def test_cli_update_check_json(monkeypatch, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["update_available"] is True
     assert out["latest_version"] == "0.2.0"
+
+
+def test_private_repo_asset_api_url_and_headers(monkeypatch, tmp_path):
+    monkeypatch.setenv("LIGANDRY_HOME", str(tmp_path / "prefix"))
+    monkeypatch.setenv("LIGANDRY_GITHUB_TOKEN", "ghs_test_private_token")
+    settings.apply({"network": {"work_offline": False}})
+
+    api_hdrs = updater._headers("https://api.github.com/repos/aleff-ferreira/Ligandry/releases/assets/123")
+    assert api_hdrs["Accept"] == "application/octet-stream"
+    assert api_hdrs["Authorization"] == "Bearer ghs_test_private_token"
+
+    ext_hdrs = updater._headers("https://example.test/file.whl")
+    assert "Authorization" not in ext_hdrs
+
+    payload = {
+        "tag_name": "v99.0.0",
+        "published_at": "2026-11-11T12:00:00Z",
+        "html_url": "https://github.com/aleff-ferreira/Ligandry/releases/tag/v99.0.0",
+        "assets": [
+            {
+                "name": "ligandry-99.0.0-py3-none-any.whl",
+                "url": "https://api.github.com/repos/aleff-ferreira/Ligandry/releases/assets/101",
+                "browser_download_url": "https://github.com/aleff-ferreira/Ligandry/releases/download/v99.0.0/ligandry-99.0.0-py3-none-any.whl",
+            },
+            {
+                "name": "ligandry-99.0.0-py3-none-any.whl.sha256",
+                "url": "https://api.github.com/repos/aleff-ferreira/Ligandry/releases/assets/102",
+                "browser_download_url": "https://github.com/aleff-ferreira/Ligandry/releases/download/v99.0.0/ligandry-99.0.0-py3-none-any.whl.sha256",
+            },
+        ],
+    }
+    monkeypatch.setattr(updater, "_fetch_bytes", lambda *a, **kw: json.dumps(payload).encode("utf-8"))
+    res = updater.check_latest_release("https://api.github.com/repos/aleff-ferreira/Ligandry/releases/latest")
+    assert res["wheel_url"] == "https://api.github.com/repos/aleff-ferreira/Ligandry/releases/assets/101"
+    assert res["sha256_url"] == "https://api.github.com/repos/aleff-ferreira/Ligandry/releases/assets/102"

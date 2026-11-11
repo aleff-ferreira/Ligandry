@@ -56,19 +56,21 @@ jobs:
           test -f ../../ligandry/web/index.html
           ! grep -q 'name="ligandry-placeholder"' ../../ligandry/web/index.html
 
-      - name: Build release wheel and SHA-256 sidecar
+      - name: Build release wheel, single-file installer, and SHA-256 sidecars
         run: |
           rm -rf dist
           uv build --wheel --out-dir dist
-          cd dist
-          WHEEL="$(ls -1 ligandry-*-py3-none-any.whl)"
-          sha256sum "$WHEEL" > "$WHEEL.sha256"
-          sha256sum -c "$WHEEL.sha256"
+          WHEEL="$(ls -1 dist/ligandry-*-py3-none-any.whl)"
+          (cd dist && W="$(basename "$WHEEL")" && sha256sum "$W" > "$W.sha256" && sha256sum -c "$W.sha256")
+          python3 scripts/build_installer.py --install-sh install.sh --wheel "$WHEEL" --output dist/ligandry-installer.sh
+          (cd dist && sha256sum -c ligandry-installer.sh.sha256)
+          cp install.sh dist/install.sh
+          cp scripts/Install-Ligandry-WSL.cmd dist/Install-Ligandry-WSL.cmd
 
-      - name: Verify release wheel contents (embedded web UI, manifests, no _testing)
+      - name: Verify release wheel & installer contents (embedded web UI, manifests, no _testing)
         run: |
           python3 - <<'PY'
-          import glob, hashlib, zipfile
+          import glob, hashlib, subprocess, zipfile
           from pathlib import Path
 
           wheels = sorted(glob.glob("dist/ligandry-*-py3-none-any.whl"))
@@ -79,6 +81,11 @@ jobs:
           actual = hashlib.sha256(wheel.read_bytes()).hexdigest()
           assert expected == actual, f"sha256 mismatch: {expected} != {actual}"
 
+          installer = Path("dist/ligandry-installer.sh")
+          assert installer.is_file(), "missing dist/ligandry-installer.sh"
+          subprocess.run(["sh", "-n", str(installer)], check=True)
+          assert f'EMBEDDED_WHEEL_SHA256="{actual}"' in installer.read_text(encoding="utf-8")
+
           with zipfile.ZipFile(wheel, "r") as zf:
               names = set(zf.namelist())
               assert "ligandry/web/index.html" in names, "missing ligandry/web/index.html"
@@ -88,13 +95,17 @@ jobs:
               assert any(n.startswith("ligandry/components/") and n.endswith(".toml") for n in names), "missing component manifests"
               assert any(n.startswith("ligandry/messages/") and n.endswith(".json") for n in names), "missing message catalogues"
               assert not any("_testing" in n for n in names), "wheel must never ship ligandry._testing"
-          print(f"Verified {wheel.name} ({wheel.stat().st_size} bytes, sha256={actual})")
+          print(f"Verified {wheel.name} ({wheel.stat().st_size} bytes) and {installer.name} ({installer.stat().st_size} bytes)")
           PY
 
       - uses: actions/upload-artifact@v4
         with:
           name: release-dist
           path: |
+            dist/ligandry-installer.sh
+            dist/ligandry-installer.sh.sha256
+            dist/Install-Ligandry-WSL.cmd
+            dist/install.sh
             dist/ligandry-*-py3-none-any.whl
             dist/ligandry-*-py3-none-any.whl.sha256
           retention-days: 30
@@ -107,5 +118,9 @@ jobs:
           append_body: true
           generate_release_notes: true
           files: |
+            dist/ligandry-installer.sh
+            dist/ligandry-installer.sh.sha256
+            dist/Install-Ligandry-WSL.cmd
+            dist/install.sh
             dist/ligandry-*-py3-none-any.whl
             dist/ligandry-*-py3-none-any.whl.sha256

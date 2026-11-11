@@ -88,6 +88,8 @@ def test_supported_follows_the_states_of_ux_spec_3_7():
     assert s04["status"] == "unsupported" and s04["state_id"] == "S04" and s04["reason"]
     mint = machine.supported(info(distro="linuxmint", distro_like="ubuntu debian", distro_version="22"))
     assert mint["status"] == "untested_derivative" and "linuxmint" in mint["reason"]
+    deb = machine.supported(info(distro="debian", distro_like="", distro_version="12"))
+    assert deb["status"] == "untested_derivative" and "Debian" in deb["reason"]
     assert machine.supported(info(os="macos", distro="macos"))["status"] == "unsupported"
     assert machine.supported(info(jetson=True))["state_id"] == "S41"
 
