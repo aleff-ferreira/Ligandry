@@ -2513,7 +2513,7 @@ export type components = {
             id: string;
             legacy_id: string | null;
             /** @enum {string} */
-            method: "minmax" | "rank" | "rrf";
+            method: "minmax" | "rank";
             terms: {
                 direction: components["schemas"]["Direction"];
                 label: string;
@@ -5029,18 +5029,16 @@ export type components = {
                     [key: string]: (number | null)[];
                 };
                 ligands: string[];
-                pareto?: string[];
             };
             ranking: {
                 combined: number | null;
                 complete: boolean;
                 ligand: string;
-                pareto?: boolean;
                 rank: number | null;
             }[];
             saved: {
                 /** @enum {string} */
-                method: "minmax" | "rank" | "rrf";
+                method: "minmax" | "rank";
                 /**
                  * Format: date-time
                  * @description ISO-8601 UTC, millisecond precision, Z suffix
@@ -5058,7 +5056,7 @@ export type components = {
         };
         RankingIn: {
             /** @enum {string} */
-            method: "minmax" | "rank" | "rrf";
+            method: "minmax" | "rank";
             terms: components["schemas"]["ConsensusTerm"][];
         };
         Readiness: {

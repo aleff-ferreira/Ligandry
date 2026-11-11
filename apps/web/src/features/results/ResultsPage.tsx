@@ -1,17 +1,39 @@
 // RESULTS (UX_SPEC 6.3, route /screens/$id/results): virtualised result grid (AC-RESULTS-02), URL-synced search/filter/sort
 // with active filter chip (AC-RESULTS-04), ScoreHistogram with table twin (AC-RESULTS-06), all eight Figure states (HT01),
 // FlexBadge, RigidStamp, and struck-through invalid scores (AC-RESULTS-05). Owner: W8, milestone M1.
-import { useQuery } from '@tanstack/react-query';
-import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { useVirtualizer } from '@tanstack/react-virtual';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { z } from 'zod';
-import { asAppError, resultSummaryQuery, resultsQuery, runQuery, type Figure as FigureDoc } from '../../shared/api';
-import { EnrichmentCurve, ScoreHistogram, type EnrichmentData } from '../../shared/charts';
-import { FlexBadge, type FlexSummary } from '../../shared/chem';
-import { decodeFilters, decodeSearch, encodeFilters, encodeSearch, formatCount, formatDecimal } from '../../shared/lib';
-import { copy } from '../../shared/messages';
-import { useBreadcrumb, usePageShortcut, useRunBanner, useSearchFocus } from '../../shared/shell';
+import { useQuery } from "@tanstack/react-query";
+import { Link, useNavigate, useParams } from "@tanstack/react-router";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { z } from "zod";
+import {
+  asAppError,
+  resultSummaryQuery,
+  resultsQuery,
+  runQuery,
+  type Figure as FigureDoc,
+} from "../../shared/api";
+import {
+  EnrichmentCurve,
+  ScoreHistogram,
+  type EnrichmentData,
+} from "../../shared/charts";
+import { FlexBadge, type FlexSummary } from "../../shared/chem";
+import {
+  decodeFilters,
+  decodeSearch,
+  encodeFilters,
+  encodeSearch,
+  formatCount,
+  formatDecimal,
+} from "../../shared/lib";
+import { copy } from "../../shared/messages";
+import {
+  useBreadcrumb,
+  usePageShortcut,
+  useRunBanner,
+  useSearchFocus,
+} from "../../shared/shell";
 import {
   Banner,
   Button,
@@ -26,14 +48,14 @@ import {
   Tag,
   TextField,
   type FigureKind,
-} from '../../shared/ui';
+} from "../../shared/ui";
 
 interface ResultCol {
   id: string;
   label: string;
   engine: string;
   unit?: string | null;
-  direction?: 'lower_better' | 'higher_better' | null;
+  direction?: "lower_better" | "higher_better" | null;
   kind?: string;
   primary?: boolean;
 }
@@ -52,9 +74,9 @@ interface RawRowInput {
   status?: string;
   complete?: boolean | null;
   problems?: number;
-  control?: 'binder' | 'nonbinder' | 'non_binder' | null;
+  control?: "binder" | "nonbinder" | "non_binder" | null;
   stamp?: string | null;
-  invalid?: 'ENGINE_DISAGREES' | 'FROZEN_MOVED' | 'POSE_OUTSIDE_BOX' | null;
+  invalid?: "ENGINE_DISAGREES" | "FROZEN_MOVED" | "POSE_OUTSIDE_BOX" | null;
   heavy_atoms?: number | null;
   ligand_efficiency?: FigureDoc | null;
   lle?: FigureDoc | null;
@@ -65,11 +87,11 @@ interface RawRowInput {
     rdkit_strict?: number | null;
     frozen_by_user?: number;
     engine_confirmed?: unknown;
-    basis?: 'engine' | 'estimated' | 'n/a';
+    basis?: "engine" | "estimated" | "n/a";
     flags?: string[];
     options_hash?: string | null;
     label?: string;
-    mode?: FlexSummary['mode'];
+    mode?: FlexSummary["mode"];
   } | null;
   scores?: Record<string, FigureDoc | undefined>;
   engines?: Record<
@@ -78,7 +100,7 @@ interface RawRowInput {
       score: FigureDoc;
       ligand_efficiency?: FigureDoc | null;
       lle?: FigureDoc | null;
-      invalid?: 'ENGINE_DISAGREES' | 'FROZEN_MOVED' | 'POSE_OUTSIDE_BOX' | null;
+      invalid?: "ENGINE_DISAGREES" | "FROZEN_MOVED" | "POSE_OUTSIDE_BOX" | null;
       status?: string;
     }
   >;
@@ -91,7 +113,7 @@ interface NormalizedResultRow {
   status: string;
   control: string | null;
   stamp: string | null;
-  invalid: 'ENGINE_DISAGREES' | 'FROZEN_MOVED' | 'POSE_OUTSIDE_BOX' | null;
+  invalid: "ENGINE_DISAGREES" | "FROZEN_MOVED" | "POSE_OUTSIDE_BOX" | null;
   heavyAtoms: number | null;
   ligandEfficiency: FigureDoc | null;
   lle: FigureDoc | null;
@@ -104,20 +126,20 @@ interface NormalizedResultRow {
 }
 
 const ResultsUrlSchema = z.object({
-  q: z.string().default(''),
-  status: z.enum(['all', 'done', 'problems']).default('all'),
-  diverse: z.enum(['all', 'reps']).default('all'),
-  sort: z.enum(['rank', 'le', 'name']).default('rank'),
-  filter: z.string().default(''),
+  q: z.string().default(""),
+  status: z.enum(["all", "done", "problems"]).default("all"),
+  diverse: z.enum(["all", "reps"]).default("all"),
+  sort: z.enum(["rank", "le", "name"]).default("rank"),
+  filter: z.string().default(""),
 });
 
 function readInitialUrlState() {
-  if (typeof window === 'undefined') {
+  if (typeof window === "undefined") {
     return {
-      q: '',
-      status: 'all' as const,
-      diverse: 'all' as const,
-      sort: 'rank' as const,
+      q: "",
+      status: "all" as const,
+      diverse: "all" as const,
+      sort: "rank" as const,
       scoreMin: null as number | null,
       scoreMax: null as number | null,
       ignoredCount: 0,
@@ -130,55 +152,68 @@ function readInitialUrlState() {
   });
   const decoded = decodeSearch(ResultsUrlSchema, raw);
   const parsedFilters = decodeFilters(decoded.value.filter);
-  const scoreRange = parsedFilters.filters.find((f) => 'min' in f && f.field === 'score');
+  const scoreRange = parsedFilters.filters.find(
+    (f) => "min" in f && f.field === "score",
+  );
   return {
     q: decoded.value.q,
     status: decoded.value.status,
     diverse: decoded.value.diverse,
     sort: decoded.value.sort,
-    scoreMin: scoreRange && 'min' in scoreRange ? scoreRange.min : null,
-    scoreMax: scoreRange && 'min' in scoreRange ? scoreRange.max : null,
+    scoreMin: scoreRange && "min" in scoreRange ? scoreRange.min : null,
+    scoreMax: scoreRange && "min" in scoreRange ? scoreRange.max : null,
     ignoredCount: decoded.ignored.length + parsedFilters.ignored,
   };
 }
 
 function normalizeRow(raw: RawRowInput): NormalizedResultRow {
-  const scores: Record<string, FigureDoc | undefined> = raw.scores ? { ...raw.scores } : {};
+  const scores: Record<string, FigureDoc | undefined> = raw.scores
+    ? { ...raw.scores }
+    : {};
   let derivedInvalid = raw.invalid ?? null;
-  let derivedStatus = raw.status ?? 'done';
+  let derivedStatus = raw.status ?? "done";
   let firstEngineLe: FigureDoc | null = null;
   let firstEngineLle: FigureDoc | null = null;
   if (raw.engines) {
     for (const [engId, cell] of Object.entries(raw.engines)) {
       if (!raw.scores) scores[engId] = cell.score;
-      if (!firstEngineLe && cell.ligand_efficiency) firstEngineLe = cell.ligand_efficiency;
+      if (!firstEngineLe && cell.ligand_efficiency)
+        firstEngineLe = cell.ligand_efficiency;
       if (!firstEngineLle && cell.lle) firstEngineLle = cell.lle;
       if (!derivedInvalid && cell.invalid) derivedInvalid = cell.invalid;
-      if (cell.status === 'failed' && !raw.scores) derivedStatus = 'failed';
+      if (cell.status === "failed" && !raw.scores) derivedStatus = "failed";
     }
-  } else if (!raw.status && typeof raw.problems === 'number' && raw.problems > 0) {
-    derivedStatus = 'failed';
+  } else if (
+    !raw.status &&
+    typeof raw.problems === "number" &&
+    raw.problems > 0
+  ) {
+    derivedStatus = "failed";
   }
 
   let flexBadgeSummary: FlexSummary | null = null;
   if (raw.flex?.mode) {
     const rawConf = raw.flex.engine_confirmed;
     const confirmedNum =
-      typeof rawConf === 'number'
+      typeof rawConf === "number"
         ? rawConf
-        : rawConf && typeof rawConf === 'object'
-          ? (Object.values(rawConf as Record<string, { value?: number }>)[0]?.value ?? null)
+        : rawConf && typeof rawConf === "object"
+          ? (Object.values(rawConf as Record<string, { value?: number }>)[0]
+              ?.value ?? null)
           : null;
     flexBadgeSummary = {
       mode: raw.flex.mode,
-      free: typeof raw.flex.free === 'number' ? raw.flex.free : (raw.flex.free_bonds?.value ?? null),
+      free:
+        typeof raw.flex.free === "number"
+          ? raw.flex.free
+          : (raw.flex.free_bonds?.value ?? null),
       rdkit_strict: raw.flex.rdkit_strict ?? null,
       frozen_by_user: raw.flex.frozen_by_user ?? 0,
       engine_confirmed: confirmedNum,
-      basis: raw.flex.basis ?? 'engine',
-      flags: (raw.flex.flags ?? raw.flags ?? []) as FlexSummary['flags'],
+      basis: raw.flex.basis ?? "engine",
+      flags: (raw.flex.flags ?? raw.flags ?? []) as FlexSummary["flags"],
       options_hash: raw.flex.options_hash ?? null,
-      label: raw.flex.label ?? '',
+      label: raw.flex.label ?? "",
     };
   }
 
@@ -189,7 +224,7 @@ function normalizeRow(raw: RawRowInput): NormalizedResultRow {
     control: raw.control ?? null,
     stamp: raw.stamp ?? null,
     invalid: derivedInvalid,
-    heavyAtoms: typeof raw.heavy_atoms === 'number' ? raw.heavy_atoms : null,
+    heavyAtoms: typeof raw.heavy_atoms === "number" ? raw.heavy_atoms : null,
     ligandEfficiency: raw.ligand_efficiency ?? firstEngineLe,
     lle: raw.lle ?? firstEngineLle,
     chemotype: raw.chemotype ?? null,
@@ -202,14 +237,23 @@ function normalizeRow(raw: RawRowInput): NormalizedResultRow {
 }
 
 export function ResultsPage() {
-  const { id = 'run-finished' } = useParams({ strict: false }) as { id?: string };
+  const { id = "run-finished" } = useParams({ strict: false }) as {
+    id?: string;
+  };
   const navigate = useNavigate();
   const initial = useMemo(() => readInitialUrlState(), []);
   const [q, setQ] = useState(initial.q);
-  const [statusFilter, setStatusFilter] = useState<'all' | 'done' | 'problems'>(initial.status);
-  const [diverseMode, setDiverseMode] = useState<'all' | 'reps'>(initial.diverse);
-  const [sortBy, setSortBy] = useState<'rank' | 'le' | 'name'>(initial.sort);
-  const [scoreRange, setScoreRange] = useState<{ min: number | null; max: number | null }>({
+  const [statusFilter, setStatusFilter] = useState<"all" | "done" | "problems">(
+    initial.status,
+  );
+  const [diverseMode, setDiverseMode] = useState<"all" | "reps">(
+    initial.diverse,
+  );
+  const [sortBy, setSortBy] = useState<"rank" | "le" | "name">(initial.sort);
+  const [scoreRange, setScoreRange] = useState<{
+    min: number | null;
+    max: number | null;
+  }>({
     min: initial.scoreMin,
     max: initial.scoreMax,
   });
@@ -219,11 +263,13 @@ export function ResultsPage() {
   useSearchFocus(useCallback(() => searchRef.current?.focus(), []));
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === "undefined") return;
     const filterStr =
       scoreRange.min !== null || scoreRange.max !== null
-        ? encodeFilters([{ field: 'score', min: scoreRange.min, max: scoreRange.max }])
-        : '';
+        ? encodeFilters([
+            { field: "score", min: scoreRange.min, max: scoreRange.max },
+          ])
+        : "";
     const encoded = encodeSearch(ResultsUrlSchema, {
       q: q.trim(),
       status: statusFilter,
@@ -231,10 +277,17 @@ export function ResultsPage() {
       sort: sortBy,
       filter: filterStr,
     });
-    const keysWithoutV = Object.keys(encoded).filter((k) => k !== 'v');
-    const nextSearch = keysWithoutV.length > 0 ? `?${new URLSearchParams(encoded).toString()}` : '';
+    const keysWithoutV = Object.keys(encoded).filter((k) => k !== "v");
+    const nextSearch =
+      keysWithoutV.length > 0
+        ? `?${new URLSearchParams(encoded).toString()}`
+        : "";
     if (window.location.search !== nextSearch) {
-      window.history.replaceState(window.history.state, '', `${window.location.pathname}${nextSearch}`);
+      window.history.replaceState(
+        window.history.state,
+        "",
+        `${window.location.pathname}${nextSearch}`,
+      );
     }
   }, [q, statusFilter, diverseMode, sortBy, scoreRange]);
 
@@ -243,9 +296,9 @@ export function ResultsPage() {
   const results = useQuery(resultsQuery(id, { q: q.trim() || undefined }));
 
   useBreadcrumb([
-    { label: copy('ui.screens.title'), href: '/screens' },
+    { label: copy("ui.screens.title"), href: "/screens" },
     { label: run.data?.name ?? id, href: `/screens/${id}` },
-    { label: copy('ui.results_page.title') },
+    { label: copy("ui.results_page.title") },
   ]);
 
   useRunBanner(
@@ -257,7 +310,7 @@ export function ResultsPage() {
           skipped: run.data.banner.skipped ?? null,
           policies: run.data.banner.policies ?? [],
           plan_short: run.data.banner.plan_short,
-          stamp: run.data.banner.stamp === 'rigid_body' ? 'rigid_body' : null,
+          stamp: run.data.banner.stamp === "rigid_body" ? "rigid_body" : null,
           engine_changes: run.data.banner.engine_changes ?? [],
           ledgerHref: `/screens/${id}/problems`,
         }
@@ -272,11 +325,14 @@ export function ResultsPage() {
       }
     | undefined;
 
-  const normalizedRows = useMemo(() => (rawData?.rows ?? []).map(normalizeRow), [rawData?.rows]);
+  const normalizedRows = useMemo(
+    () => (rawData?.rows ?? []).map(normalizeRow),
+    [rawData?.rows],
+  );
 
   const columns: ResultCol[] = useMemo(() => {
     if (rawData?.columns && rawData.columns.length > 0) {
-      return rawData.columns.filter((c) => c.id !== 'rank');
+      return rawData.columns.filter((c) => c.id !== "rank");
     }
     const engineIds = new Set<string>();
     for (const r of normalizedRows) {
@@ -287,15 +343,22 @@ export function ResultsPage() {
       label: engId,
       engine: engId,
       unit: null,
-      kind: 'energy',
+      kind: "energy",
       primary: idx === 0,
     }));
   }, [rawData?.columns, normalizedRows]);
 
-  const primaryCol = useMemo(() => columns.find((c) => c.primary) ?? columns[0] ?? null, [columns]);
-  const hasChemotypes = useMemo(() => normalizedRows.some((r) => r.chemotype !== null), [normalizedRows]);
+  const primaryCol = useMemo(
+    () => columns.find((c) => c.primary) ?? columns[0] ?? null,
+    [columns],
+  );
+  const hasChemotypes = useMemo(
+    () => normalizedRows.some((r) => r.chemotype !== null),
+    [normalizedRows],
+  );
   const hasLigandEfficiency = useMemo(
-    () => normalizedRows.some((r) => typeof r.ligandEfficiency?.value === 'number'),
+    () =>
+      normalizedRows.some((r) => typeof r.ligandEfficiency?.value === "number"),
     [normalizedRows],
   );
 
@@ -303,24 +366,45 @@ export function ResultsPage() {
     const needle = q.trim().toLowerCase();
     const filtered = normalizedRows.filter((row) => {
       if (needle && !row.ligand.toLowerCase().includes(needle)) return false;
-      if (statusFilter === 'done' && (row.status !== 'done' || row.invalid !== null)) return false;
-      if (statusFilter === 'problems' && row.status === 'done' && row.flags.length === 0 && row.invalid === null) return false;
-      if (diverseMode === 'reps' && hasChemotypes && row.chemotype?.is_rep === false) return false;
+      if (
+        statusFilter === "done" &&
+        (row.status !== "done" || row.invalid !== null)
+      )
+        return false;
+      if (
+        statusFilter === "problems" &&
+        row.status === "done" &&
+        row.flags.length === 0 &&
+        row.invalid === null
+      )
+        return false;
+      if (
+        diverseMode === "reps" &&
+        hasChemotypes &&
+        row.chemotype?.is_rep === false
+      )
+        return false;
       if ((scoreRange.min !== null || scoreRange.max !== null) && primaryCol) {
         const val = row.scores[primaryCol.id]?.value;
-        if (typeof val !== 'number' || !Number.isFinite(val)) return false;
+        if (typeof val !== "number" || !Number.isFinite(val)) return false;
         if (scoreRange.min !== null && val < scoreRange.min) return false;
         if (scoreRange.max !== null && val > scoreRange.max) return false;
       }
       return true;
     });
-    if (sortBy === 'name') {
+    if (sortBy === "name") {
       return [...filtered].sort((a, b) => a.ligand.localeCompare(b.ligand));
     }
-    if (sortBy === 'le') {
+    if (sortBy === "le") {
       return [...filtered].sort((a, b) => {
-        const av = a.invalid === null && typeof a.ligandEfficiency?.value === 'number' ? a.ligandEfficiency.value : null;
-        const bv = b.invalid === null && typeof b.ligandEfficiency?.value === 'number' ? b.ligandEfficiency.value : null;
+        const av =
+          a.invalid === null && typeof a.ligandEfficiency?.value === "number"
+            ? a.ligandEfficiency.value
+            : null;
+        const bv =
+          b.invalid === null && typeof b.ligandEfficiency?.value === "number"
+            ? b.ligandEfficiency.value
+            : null;
         if (av === null && bv === null) return a.ligand.localeCompare(b.ligand);
         if (av === null) return 1;
         if (bv === null) return -1;
@@ -329,7 +413,16 @@ export function ResultsPage() {
       });
     }
     return filtered;
-  }, [normalizedRows, q, statusFilter, diverseMode, hasChemotypes, scoreRange, primaryCol, sortBy]);
+  }, [
+    normalizedRows,
+    q,
+    statusFilter,
+    diverseMode,
+    hasChemotypes,
+    scoreRange,
+    primaryCol,
+    sortBy,
+  ]);
 
   useEffect(() => {
     setSelectedIdx(0);
@@ -349,7 +442,8 @@ export function ResultsPage() {
       }
     | undefined;
   const summaryText = summaryDoc?.text ?? summaryDoc?.found?.text;
-  const comparableList: string[] = summaryDoc?.comparable ?? summaryDoc?.found?.comparable?.text ?? [];
+  const comparableList: string[] =
+    summaryDoc?.comparable ?? summaryDoc?.found?.comparable?.text ?? [];
   const notComparableList: string[] = summaryDoc?.not_comparable ?? [];
 
   const histogramData = useMemo(() => {
@@ -360,7 +454,7 @@ export function ResultsPage() {
     const numericScores = normalizedRows
       .filter((r) => r.invalid === null)
       .map((r) => r.scores[primaryCol.id]?.value)
-      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
     if (numericScores.length === 0) return null;
     const lo = Math.min(...numericScores);
     const hi = Math.max(...numericScores);
@@ -369,7 +463,10 @@ export function ResultsPage() {
     const bins = Array.from({ length: binTotal }, (_, i) => lo + i * width);
     const counts = Array.from({ length: binTotal }, () => 0);
     for (const s of numericScores) {
-      const idx = Math.min(binTotal - 1, Math.max(0, Math.floor((s - lo) / width)));
+      const idx = Math.min(
+        binTotal - 1,
+        Math.max(0, Math.floor((s - lo) / width)),
+      );
       counts[idx] = (counts[idx] ?? 0) + 1;
     }
     return { bins, counts };
@@ -377,22 +474,22 @@ export function ResultsPage() {
 
   const controlScore = useMemo(() => {
     if (!primaryCol) return null;
-    const ctrlRow = normalizedRows.find((r) => r.control === 'binder');
+    const ctrlRow = normalizedRows.find((r) => r.control === "binder");
     const v = ctrlRow?.scores[primaryCol.id]?.value;
-    return typeof v === 'number' && Number.isFinite(v) ? v : null;
+    return typeof v === "number" && Number.isFinite(v) ? v : null;
   }, [normalizedRows, primaryCol]);
 
   const hasActiveFilter = Boolean(
     q.trim() ||
-      statusFilter !== 'all' ||
-      (diverseMode !== 'all' && hasChemotypes) ||
-      scoreRange.min !== null ||
-      scoreRange.max !== null,
+    statusFilter !== "all" ||
+    (diverseMode !== "all" && hasChemotypes) ||
+    scoreRange.min !== null ||
+    scoreRange.max !== null,
   );
   const clearAllFilters = useCallback(() => {
-    setQ('');
-    setStatusFilter('all');
-    setDiverseMode('all');
+    setQ("");
+    setStatusFilter("all");
+    setDiverseMode("all");
     setScoreRange({ min: null, max: null });
   }, []);
 
@@ -405,10 +502,10 @@ export function ResultsPage() {
 
   const nextRowShortcut = useMemo(
     () => ({
-      id: 'results.next',
-      keys: 'j',
-      description: 'ui.keys.results_next',
-      scope: 'ui.keys.scope.lists',
+      id: "results.next",
+      keys: "j",
+      description: "ui.keys.results_next",
+      scope: "ui.keys.scope.lists",
       handler: () => {
         if (visibleRows.length === 0) return;
         setSelectedIdx((prev) => {
@@ -423,10 +520,10 @@ export function ResultsPage() {
 
   const prevRowShortcut = useMemo(
     () => ({
-      id: 'results.prev',
-      keys: 'k',
-      description: 'ui.keys.results_prev',
-      scope: 'ui.keys.scope.lists',
+      id: "results.prev",
+      keys: "k",
+      description: "ui.keys.results_prev",
+      scope: "ui.keys.scope.lists",
       handler: () => {
         if (visibleRows.length === 0) return;
         setSelectedIdx((prev) => {
@@ -441,14 +538,17 @@ export function ResultsPage() {
 
   const openRowShortcut = useMemo(
     () => ({
-      id: 'results.open',
-      keys: 'enter',
-      description: 'ui.keys.results_open',
-      scope: 'ui.keys.scope.lists',
+      id: "results.open",
+      keys: "enter",
+      description: "ui.keys.results_open",
+      scope: "ui.keys.scope.lists",
       handler: () => {
         const target = visibleRows[selectedIdx];
         if (target) {
-          void navigate({ to: '/screens/$id/results/$ligand', params: { id, ligand: target.ligand } });
+          void navigate({
+            to: "/screens/$id/results/$ligand",
+            params: { id, ligand: target.ligand },
+          });
         }
       },
     }),
@@ -466,93 +566,130 @@ export function ResultsPage() {
       : visibleRows.slice(0, 60);
   const paddingTop = vItems.length > 0 ? (vItems[0]?.start ?? 0) : 0;
   const lastVirtual = vItems[vItems.length - 1];
-  const paddingBottom = vItems.length > 0 && lastVirtual ? rowVirtualizer.getTotalSize() - lastVirtual.end : 0;
+  const paddingBottom =
+    vItems.length > 0 && lastVirtual
+      ? rowVirtualizer.getTotalSize() - lastVirtual.end
+      : 0;
   const totalCols = 4 + columns.length;
 
   const filterSummaryParts: string[] = [];
   if (q.trim()) filterSummaryParts.push(`"${q.trim()}"`);
-  if (statusFilter !== 'all') filterSummaryParts.push(statusFilter);
-  if (diverseMode !== 'all' && hasChemotypes) filterSummaryParts.push(copy('results.grid.diversity_reps'));
+  if (statusFilter !== "all") filterSummaryParts.push(statusFilter);
+  if (diverseMode !== "all" && hasChemotypes)
+    filterSummaryParts.push(copy("results.grid.diversity_reps"));
   if (scoreRange.min !== null || scoreRange.max !== null) {
-    const lo = scoreRange.min !== null ? formatDecimal(scoreRange.min, 1) : '...';
-    const hi = scoreRange.max !== null ? formatDecimal(scoreRange.max, 1) : '...';
+    const lo =
+      scoreRange.min !== null ? formatDecimal(scoreRange.min, 1) : "...";
+    const hi =
+      scoreRange.max !== null ? formatDecimal(scoreRange.max, 1) : "...";
     filterSummaryParts.push(`${lo}..${hi}`);
   }
 
   const sortOptions = [
-    { value: 'rank', label: copy('results.grid.sort_rank') },
-    ...(hasLigandEfficiency ? [{ value: 'le', label: copy('results.grid.sort_le') }] : []),
-    { value: 'name', label: copy('results.grid.sort_name') },
+    { value: "rank", label: copy("results.grid.sort_rank") },
+    ...(hasLigandEfficiency
+      ? [{ value: "le", label: copy("results.grid.sort_le") }]
+      : []),
+    { value: "name", label: copy("results.grid.sort_name") },
   ];
 
   return (
-    <div className="content-gutter mx-auto w-full max-w-[var(--layout-content-max)] space-y-5 py-6" data-results-page={id}>
+    <div
+      className="content-gutter mx-auto w-full max-w-[var(--layout-content-max)] space-y-5 py-6"
+      data-results-page={id}
+    >
       <span className="sr-only">RESULTS</span>
 
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-xl font-[600] text-ink">{copy('ui.results_page.title')}</h1>
-          {summaryText ? <p className="mt-1 text-sm text-ink-2">{summaryText}</p> : null}
+          <h1 className="text-xl font-[600] text-ink">
+            {copy("ui.results_page.title")}
+          </h1>
+          {summaryText ? (
+            <p className="mt-1 text-sm text-ink-2">{summaryText}</p>
+          ) : null}
         </div>
         <div className="flex flex-wrap items-end gap-2">
           <TextField
             ref={searchRef}
-            label={copy('ui.list.search')}
+            label={copy("ui.list.search")}
             labelHidden
-            placeholder={copy('ui.list.search')}
+            placeholder={copy("ui.list.search")}
             value={q}
             onChange={(e) => setQ(e.target.value)}
             type="search"
           />
           <SegmentedControl
-            label={copy('results.grid.filter_status')}
+            label={copy("results.grid.filter_status")}
             value={statusFilter}
-            onChange={(v) => setStatusFilter(v as 'all' | 'done' | 'problems')}
+            onChange={(v) => setStatusFilter(v as "all" | "done" | "problems")}
             options={[
-              { value: 'all', label: copy('results.grid.status_all') },
-              { value: 'done', label: copy('results.grid.status_done') },
-              { value: 'problems', label: copy('results.grid.status_problems') },
+              { value: "all", label: copy("results.grid.status_all") },
+              { value: "done", label: copy("results.grid.status_done") },
+              {
+                value: "problems",
+                label: copy("results.grid.status_problems"),
+              },
             ]}
           />
           {hasChemotypes ? (
             <SegmentedControl
-              label={copy('results.grid.diversity_label')}
+              label={copy("results.grid.diversity_label")}
               value={diverseMode}
-              onChange={(v) => setDiverseMode(v as 'all' | 'reps')}
+              onChange={(v) => setDiverseMode(v as "all" | "reps")}
               options={[
-                { value: 'all', label: copy('results.grid.diversity_all') },
-                { value: 'reps', label: copy('results.grid.diversity_reps') },
+                { value: "all", label: copy("results.grid.diversity_all") },
+                { value: "reps", label: copy("results.grid.diversity_reps") },
               ]}
             />
           ) : null}
           <div className="w-44">
             <Select
-              label={copy('results.grid.sort_label')}
+              label={copy("results.grid.sort_label")}
               labelHidden
               value={sortBy}
-              onChange={(v) => setSortBy(v as 'rank' | 'le' | 'name')}
+              onChange={(v) => setSortBy(v as "rank" | "le" | "name")}
               options={sortOptions}
             />
           </div>
-          <Link to="/screens/$id/problems" params={{ id }} className="no-underline">
-            <Button size="sm">{copy('results.summary.open_problems')}</Button>
+          <Link
+            to="/screens/$id/problems"
+            params={{ id }}
+            className="no-underline"
+          >
+            <Button size="sm">{copy("results.summary.open_problems")}</Button>
           </Link>
-          <Link to="/screens/$id/consensus" params={{ id }} className="no-underline">
-            <Button size="sm">{copy('ui.run.live.open_consensus')}</Button>
+          <Link
+            to="/screens/$id/consensus"
+            params={{ id }}
+            className="no-underline"
+          >
+            <Button size="sm">{copy("ui.run.live.open_consensus")}</Button>
           </Link>
-          <Link to="/screens/$id/export" params={{ id }} className="no-underline">
-            <Button size="sm">{copy('ui.run.live.open_export')}</Button>
+          <Link
+            to="/screens/$id/export"
+            params={{ id }}
+            className="no-underline"
+          >
+            <Button size="sm">{copy("ui.run.live.open_export")}</Button>
           </Link>
         </div>
       </div>
 
       {initial.ignoredCount > 0 ? (
-        <Banner kind="info" title={copy('results.grid.ignored_url', { count: formatCount(initial.ignoredCount) })} />
+        <Banner
+          kind="info"
+          title={copy("results.grid.ignored_url", {
+            count: formatCount(initial.ignoredCount),
+          })}
+        />
       ) : null}
 
       {summaryDoc ? (
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="font-[500] uppercase tracking-[0.02em] text-ink-3">{copy('ui.results_page.comparable')}:</span>
+          <span className="font-[500] uppercase tracking-[0.02em] text-ink-3">
+            {copy("ui.results_page.comparable")}:
+          </span>
           {comparableList.map((c: string) => (
             <Tag key={c}>{c}</Tag>
           ))}
@@ -561,9 +698,10 @@ export function ResultsPage() {
               {nc}
             </Tag>
           ))}
-          {typeof summaryDoc.diversity?.clusters === 'number' && typeof summaryDoc.diversity?.clustered === 'number' ? (
+          {typeof summaryDoc.diversity?.clusters === "number" &&
+          typeof summaryDoc.diversity?.clustered === "number" ? (
             <Tag>
-              {copy('results.grid.diversity_summary', {
+              {copy("results.grid.diversity_summary", {
                 clusters: formatCount(summaryDoc.diversity.clusters),
                 clustered: formatCount(summaryDoc.diversity.clustered),
               })}
@@ -576,188 +714,317 @@ export function ResultsPage() {
         <ScoreHistogram
           bins={histogramData.bins}
           counts={histogramData.counts}
-          unit={primaryCol?.unit || 'kcal/mol'}
-          direction={primaryCol?.direction ?? (primaryCol?.kind === 'affinity' ? 'higher_better' : 'lower_better')}
-          engineTone={primaryCol?.engine === 'gn' || primaryCol?.engine === 'gnina' ? 'gn' : 'ad'}
+          unit={primaryCol?.unit || "kcal/mol"}
+          direction={
+            primaryCol?.direction ??
+            (primaryCol?.kind === "affinity" ? "higher_better" : "lower_better")
+          }
+          engineTone={
+            primaryCol?.engine === "gn" || primaryCol?.engine === "gnina"
+              ? "gn"
+              : "ad"
+          }
           controlScore={controlScore}
           onApplyRange={(min, max) => setScoreRange({ min, max })}
         />
       ) : null}
 
-      {summaryDoc?.enrichment ? <EnrichmentCurve enrichment={summaryDoc.enrichment} /> : null}
+      {summaryDoc?.enrichment ? (
+        <EnrichmentCurve enrichment={summaryDoc.enrichment} />
+      ) : null}
 
-      <section aria-label={copy('results.guide.title')} className="rounded-2 border border-line bg-surface-1 px-4 py-3 text-xs">
-        <p className="mb-1.5 font-[600] uppercase tracking-[0.02em] text-ink-3">{copy('results.guide.title')}</p>
+      <section
+        aria-label={copy("results.guide.title")}
+        className="rounded-2 border border-line bg-surface-1 px-4 py-3 text-xs"
+      >
+        <p className="mb-1.5 font-[600] uppercase tracking-[0.02em] text-ink-3">
+          {copy("results.guide.title")}
+        </p>
         <div className="grid gap-3 text-ink-2 md:grid-cols-3">
-          <p>{copy('results.guide.energy')}</p>
-          <p>{copy('results.guide.cnn')}</p>
-          <p>{copy('results.guide.ki')}</p>
+          <p>{copy("results.guide.energy")}</p>
+          <p>{copy("results.guide.cnn")}</p>
+          <p>{copy("results.guide.ki")}</p>
         </div>
       </section>
 
       {hasActiveFilter ? (
-        <div className="flex flex-wrap items-center gap-2 text-xs" data-active-filter="">
-          <Tag tone="strong">{copy('results.grid.active_filters', { summary: filterSummaryParts.join(', ') })}</Tag>
+        <div
+          className="flex flex-wrap items-center gap-2 text-xs"
+          data-active-filter=""
+        >
+          <Tag tone="strong">
+            {copy("results.grid.active_filters", {
+              summary: filterSummaryParts.join(", "),
+            })}
+          </Tag>
           <Button size="sm" onClick={clearAllFilters}>
-            {copy('ui.list.clear_filters')}
+            {copy("ui.list.clear_filters")}
           </Button>
         </div>
       ) : null}
 
       {results.isPending ? (
-        <Skeleton lines={6} label={copy('ui.state.loading')} />
+        <Skeleton lines={6} label={copy("ui.state.loading")} />
       ) : results.error || !results.data ? (
         <ErrorPanel
           error={asAppError(results.error)}
           actions={
-            <Button variant="primary" size="sm" onClick={() => void results.refetch()}>
-              {copy('ui.action.try_again')}
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => void results.refetch()}
+            >
+              {copy("ui.action.try_again")}
             </Button>
           }
         />
       ) : visibleRows.length === 0 ? (
         <EmptyState
           illustration="no-results"
-          sentence={copy('ui.list.no_matches')}
+          sentence={copy("ui.list.no_matches")}
           action={
             <Button variant="primary" onClick={clearAllFilters}>
-              {copy('ui.list.clear_filters')}
+              {copy("ui.list.clear_filters")}
             </Button>
           }
         />
       ) : (
         <>
           <p className="text-sm text-ink-3">
-            {copy('ui.list.showing', { shown: formatCount(visibleRows.length), total: formatCount(totalCount) })}
+            {copy("ui.list.showing", {
+              shown: formatCount(visibleRows.length),
+              total: formatCount(totalCount),
+            })}
           </p>
           <div
             ref={scrollRef}
             tabIndex={0}
             role="region"
-            aria-label={copy('ui.results_page.title')}
+            aria-label={copy("ui.results_page.title")}
             className="max-h-[68vh] overflow-auto rounded-2 border border-line"
           >
             <table className="w-full border-collapse text-sm">
-              <caption className="sr-only">{copy('ui.results_page.title')}</caption>
+              <caption className="sr-only">
+                {copy("ui.results_page.title")}
+              </caption>
               <thead className="sticky top-0 z-10 bg-surface-1">
                 <tr className="border-b border-line-2 text-left text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">
-                  <th scope="col" className="py-2.5 pl-3 pr-2 text-right align-top">{copy('results.grid.col_rank')}</th>
-                  <th scope="col" className="py-2.5 pr-3 align-top">{copy('ui.results_page.col.ligand')}</th>
-                  <th scope="col" className="py-2.5 pr-3 align-top">{copy('ui.results_page.col.flex')}</th>
+                  <th
+                    scope="col"
+                    className="py-2.5 pl-3 pr-2 text-right align-top"
+                  >
+                    {copy("results.grid.col_rank")}
+                  </th>
+                  <th scope="col" className="py-2.5 pr-3 align-top">
+                    {copy("ui.results_page.col.ligand")}
+                  </th>
+                  <th scope="col" className="py-2.5 pr-3 align-top">
+                    {copy("ui.results_page.col.flex")}
+                  </th>
                   {columns.map((col: ResultCol) => {
-                    const colDir = col.direction ?? (col.kind === 'affinity' ? 'higher_better' : 'lower_better');
+                    const colDir =
+                      col.direction ??
+                      (col.kind === "affinity"
+                        ? "higher_better"
+                        : "lower_better");
                     return (
-                      <th key={col.id} scope="col" className="py-2.5 pr-3 text-right align-top">
+                      <th
+                        key={col.id}
+                        scope="col"
+                        className="py-2.5 pr-3 text-right align-top"
+                      >
                         <div className="inline-flex flex-col items-end gap-0.5 text-right">
                           <span className="inline-flex items-center justify-end gap-1.5">
-                            {col.engine !== 'consensus' ? <EngineChip engine={col.engine} className="shrink-0" /> : null}
+                            {col.engine !== "consensus" ? (
+                              <EngineChip
+                                engine={col.engine}
+                                className="shrink-0"
+                              />
+                            ) : null}
                             <span>{col.label}</span>
-                            {col.unit ? <span className="unit normal-case">({col.unit})</span> : null}
+                            {col.unit ? (
+                              <span className="unit normal-case">
+                                ({col.unit})
+                              </span>
+                            ) : null}
                           </span>
                           <span className="text-xs font-[400] normal-case tracking-normal text-ink-3">
-                            {colDir === 'higher_better' ? `↑ ${copy('results.grid.dir_higher')}` : `↓ ${copy('results.grid.dir_lower')}`}
+                            {colDir === "higher_better"
+                              ? `↑ ${copy("results.grid.dir_higher")}`
+                              : `↓ ${copy("results.grid.dir_lower")}`}
                           </span>
                         </div>
                       </th>
                     );
                   })}
-                  <th scope="col" className="py-2.5 pr-3 align-top">{copy('ui.results_page.col.flags')}</th>
+                  <th scope="col" className="py-2.5 pr-3 align-top">
+                    {copy("ui.results_page.col.flags")}
+                  </th>
                 </tr>
               </thead>
               <tbody>
                 {paddingTop > 0 ? (
                   <tr aria-hidden="true">
-                    <td colSpan={totalCols} style={{ height: `${paddingTop}px`, padding: 0, border: 0 }} />
+                    <td
+                      colSpan={totalCols}
+                      style={{
+                        height: `${paddingTop}px`,
+                        padding: 0,
+                        border: 0,
+                      }}
+                    />
                   </tr>
                 ) : null}
                 {renderedRows.map((row: NormalizedResultRow) => {
-                  const isSelected = visibleRows[selectedIdx]?.ligand === row.ligand;
+                  const isSelected =
+                    visibleRows[selectedIdx]?.ligand === row.ligand;
                   return (
-                  <tr
-                    key={row.ligand}
-                    onClick={() => {
-                      const idx = visibleRows.findIndex((r) => r.ligand === row.ligand);
-                      if (idx >= 0) setSelectedIdx(idx);
-                    }}
-                    className={`border-b border-line last:border-0 hover:bg-hover ${isSelected ? 'bg-surface-2' : ''}`}
-                    data-result-row={row.ligand}
-                    data-selected={isSelected ? 'true' : undefined}
-                  >
-                    <td className="num py-2 pl-3 pr-2 text-right text-ink-3">
-                      {typeof row.rank === 'number' ? formatCount(row.rank) : null}
-                    </td>
-                    <th scope="row" className="py-2 pr-3 text-left font-[500]">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Link to="/screens/$id/results/$ligand" params={{ id, ligand: row.ligand }} className="group inline-flex items-center gap-2 no-underline hover:underline">
-                          <span>{row.ligand}</span>
-                          {row.status === 'done' ? (
-                            <span aria-hidden="true" className="rounded-1 border border-line bg-surface-2 px-1.5 py-0.5 text-xs font-[400] text-ink-3 group-hover:border-line-2 group-hover:text-ink">
-                              {copy('results.grid.open_pose')} →
-                            </span>
-                          ) : null}
-                        </Link>
-                        {row.control ? <Tag tone="strong">{copy('ui.results_page.control', { kind: row.control })}</Tag> : null}
-                        {row.stamp === 'rigid_body' ? <RigidStamp /> : null}
-                        {row.chemotype && (row.chemotype.cluster_size > 1 || diverseMode === 'reps') ? (
-                          <Tag tone={row.chemotype.is_rep && row.chemotype.cluster_size > 1 ? 'strong' : 'neutral'}>
-                            {row.chemotype.is_rep && row.chemotype.cluster_size > 1
-                              ? copy('results.grid.chemotype_rep', {
-                                  id: formatCount(row.chemotype.cluster_id),
-                                  size: formatCount(row.chemotype.cluster_size),
-                                })
-                              : copy('results.grid.chemotype_badge', { id: formatCount(row.chemotype.cluster_id) })}
-                          </Tag>
-                        ) : null}
-                        {row.invalid === null && typeof row.ligandEfficiency?.value === 'number' ? (
-                          <Tag>{`${copy('results.grid.le_inline')} ${formatDecimal(row.ligandEfficiency.value, 2)}`}</Tag>
-                        ) : null}
-                      </div>
-                    </th>
-                    <td className="py-2 pr-3">
-                      <div className="flex flex-wrap items-center gap-2">
-                        {row.flexBadgeSummary ? (
-                          <FlexBadge summary={row.flexBadgeSummary} showFlags={false} />
-                        ) : (
-                          <>
-                            {row.freeBondsFig ? (
-                              <Figure figure={row.freeBondsFig} basis={row.freeBondsFig.basis ?? `flex:${row.ligand}`} kind="count" />
+                    <tr
+                      key={row.ligand}
+                      onClick={() => {
+                        const idx = visibleRows.findIndex(
+                          (r) => r.ligand === row.ligand,
+                        );
+                        if (idx >= 0) setSelectedIdx(idx);
+                      }}
+                      className={`border-b border-line last:border-0 hover:bg-hover ${isSelected ? "bg-surface-2" : ""}`}
+                      data-result-row={row.ligand}
+                      data-selected={isSelected ? "true" : undefined}
+                    >
+                      <td className="num py-2 pl-3 pr-2 text-right text-ink-3">
+                        {typeof row.rank === "number"
+                          ? formatCount(row.rank)
+                          : null}
+                      </td>
+                      <th
+                        scope="row"
+                        className="py-2 pr-3 text-left font-[500]"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Link
+                            to="/screens/$id/results/$ligand"
+                            params={{ id, ligand: row.ligand }}
+                            className="group inline-flex items-center gap-2 no-underline hover:underline"
+                          >
+                            <span>{row.ligand}</span>
+                            {row.status === "done" ? (
+                              <span
+                                aria-hidden="true"
+                                className="rounded-1 border border-line bg-surface-2 px-1.5 py-0.5 text-xs font-[400] text-ink-3 group-hover:border-line-2 group-hover:text-ink"
+                              >
+                                {copy("results.grid.open_pose")} →
+                              </span>
                             ) : null}
-                            {row.flexLabel ? <span className="text-xs text-ink-3">{row.flexLabel}</span> : null}
-                          </>
-                        )}
-                      </div>
-                    </td>
-                    {columns.map((col: ResultCol) => {
-                      const cell = row.scores[col.id];
-                      const figKind: FigureKind = col.kind === 'ki' ? 'decimal' : ((col.kind ?? 'score') as FigureKind);
-                      return (
-                        <td key={col.id} className="py-2 pr-3 text-right">
-                          {cell ? (
-                            <Figure
-                              figure={cell}
-                              basis={cell.basis ?? `score:${col.id}:${row.ligand}`}
-                              kind={figKind}
-                              invalid={row.invalid}
-                            />
+                          </Link>
+                          {row.control ? (
+                            <Tag tone="strong">
+                              {copy("ui.results_page.control", {
+                                kind: row.control,
+                              })}
+                            </Tag>
                           ) : null}
-                        </td>
-                      );
-                    })}
-                    <td className="py-2 pr-3">
-                      <span className="inline-flex flex-wrap gap-1">
-                        {row.flags.map((f: string) => (
-                          <Tag key={f}>
-                            <span className="mono">{f}</span>
-                          </Tag>
-                        ))}
-                      </span>
-                    </td>
-                  </tr>
+                          {row.stamp === "rigid_body" ? <RigidStamp /> : null}
+                          {row.chemotype &&
+                          (row.chemotype.cluster_size > 1 ||
+                            diverseMode === "reps") ? (
+                            <Tag
+                              tone={
+                                row.chemotype.is_rep &&
+                                row.chemotype.cluster_size > 1
+                                  ? "strong"
+                                  : "neutral"
+                              }
+                            >
+                              {row.chemotype.is_rep &&
+                              row.chemotype.cluster_size > 1
+                                ? copy("results.grid.chemotype_rep", {
+                                    id: formatCount(row.chemotype.cluster_id),
+                                    size: formatCount(
+                                      row.chemotype.cluster_size,
+                                    ),
+                                  })
+                                : copy("results.grid.chemotype_badge", {
+                                    id: formatCount(row.chemotype.cluster_id),
+                                  })}
+                            </Tag>
+                          ) : null}
+                          {row.invalid === null &&
+                          typeof row.ligandEfficiency?.value === "number" ? (
+                            <Tag>{`${copy("results.grid.le_inline")} ${formatDecimal(row.ligandEfficiency.value, 2)}`}</Tag>
+                          ) : null}
+                        </div>
+                      </th>
+                      <td className="py-2 pr-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {row.flexBadgeSummary ? (
+                            <FlexBadge
+                              summary={row.flexBadgeSummary}
+                              showFlags={false}
+                            />
+                          ) : (
+                            <>
+                              {row.freeBondsFig ? (
+                                <Figure
+                                  figure={row.freeBondsFig}
+                                  basis={
+                                    row.freeBondsFig.basis ??
+                                    `flex:${row.ligand}`
+                                  }
+                                  kind="count"
+                                />
+                              ) : null}
+                              {row.flexLabel ? (
+                                <span className="text-xs text-ink-3">
+                                  {row.flexLabel}
+                                </span>
+                              ) : null}
+                            </>
+                          )}
+                        </div>
+                      </td>
+                      {columns.map((col: ResultCol) => {
+                        const cell = row.scores[col.id];
+                        const figKind: FigureKind =
+                          col.kind === "ki"
+                            ? "decimal"
+                            : ((col.kind ?? "score") as FigureKind);
+                        return (
+                          <td key={col.id} className="py-2 pr-3 text-right">
+                            {cell ? (
+                              <Figure
+                                figure={cell}
+                                basis={
+                                  cell.basis ?? `score:${col.id}:${row.ligand}`
+                                }
+                                kind={figKind}
+                                invalid={row.invalid}
+                              />
+                            ) : null}
+                          </td>
+                        );
+                      })}
+                      <td className="py-2 pr-3">
+                        <span className="inline-flex flex-wrap gap-1">
+                          {row.flags.map((f: string) => (
+                            <Tag key={f}>
+                              <span className="mono">{f}</span>
+                            </Tag>
+                          ))}
+                        </span>
+                      </td>
+                    </tr>
                   );
                 })}
                 {paddingBottom > 0 ? (
                   <tr aria-hidden="true">
-                    <td colSpan={totalCols} style={{ height: `${paddingBottom}px`, padding: 0, border: 0 }} />
+                    <td
+                      colSpan={totalCols}
+                      style={{
+                        height: `${paddingBottom}px`,
+                        padding: 0,
+                        border: 0,
+                      }}
+                    />
                   </tr>
                 ) : null}
               </tbody>
