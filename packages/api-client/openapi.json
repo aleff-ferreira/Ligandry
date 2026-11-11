@@ -16367,6 +16367,78 @@
         }
       }
     },
+    "/api/runs/{id}/exports/preview": {
+      "post": {
+        "operationId": "previewExport",
+        "summary": "read-only archive manifest preview before building an export zip (8.15)",
+        "tags": [
+          "export"
+        ],
+        "x-owner": "ligandry/api/runs.py",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportPreview"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "unknown id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "validation (fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/runs/{id}/exports": {
       "post": {
         "operationId": "createExport",
@@ -37436,7 +37508,10 @@
                   "type": "integer"
                 },
                 "of": {
-                  "type": "integer"
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
                 },
                 "text": {
                   "type": "string"
@@ -37449,12 +37524,16 @@
                 "text"
               ]
             }
+          },
+          "molecules": {
+            "type": "integer"
           }
         },
         "required": [
           "files",
           "total_bytes_estimate",
-          "caps"
+          "caps",
+          "molecules"
         ]
       },
       "ExportCreated": {

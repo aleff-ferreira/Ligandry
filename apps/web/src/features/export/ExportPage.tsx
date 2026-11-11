@@ -1,9 +1,11 @@
 // EXPORT (UX_SPEC 6.9, 6.10, route /screens/$id/export): export bundle builder with What/Include options (record.json
-// default on, AC-EXPORT-01), RigidStamp notice (AC-EXPORT-02), bundle polling, bash script preview, and zero host paths.
+// default on, AC-EXPORT-01), RigidStamp notice (AC-EXPORT-02), desktop structure sessions (PyMOL/ChimeraX), SLURM/Bash
+// pipeline scripts, pre-build archive manifest preview, bundle polling, and zero host paths.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useState } from 'react';
-import { api, asAppError, exportJobQuery, runQuery, unwrap, type ExportIn } from '../../shared/api';
+import { api, asAppError, exportJobQuery, fetchText, runQuery, unwrap, type ExportIn } from '../../shared/api';
+import { formatBytes, formatCount } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { useBreadcrumb } from '../../shared/shell';
 import {
@@ -19,6 +21,8 @@ import {
 } from '../../shared/ui';
 
 type ExportWhatMode = 'all' | 'filter' | 'top';
+type ViewerScriptMode = 'none' | 'pymol' | 'chimerax';
+type ScriptFormatMode = 'bash' | 'slurm';
 
 export function ExportPage() {
   const { id = 'run-finished' } = useParams({ strict: false }) as { id?: string };
@@ -32,6 +36,10 @@ export function ExportPage() {
   const [incAudit, setIncAudit] = useState(true);
   const [incReport, setIncReport] = useState(false);
   const [incScript, setIncScript] = useState(true);
+  const [incComplexes, setIncComplexes] = useState(false);
+  const [incBibtex, setIncBibtex] = useState(false);
+  const [viewerScript, setViewerScript] = useState<ViewerScriptMode>('none');
+  const [scriptFormat, setScriptFormat] = useState<ScriptFormatMode>('bash');
 
   useBreadcrumb([
     { label: copy('ui.screens.title'), href: '/screens' },
@@ -39,38 +47,44 @@ export function ExportPage() {
     { label: copy('ui.export_page.title') },
   ]);
 
-  const anySelected = incCsv || incPoses || incRecord || incAudit || incReport || incScript;
+  const anySelected =
+    incCsv || incPoses || incRecord || incAudit || incReport || incScript || incComplexes || incBibtex;
+
+  const buildExportBody = (): ExportIn => ({
+    what:
+      whatMode === 'top'
+        ? { kind: 'top', n: Math.max(1, topN ?? 50) }
+        : whatMode === 'filter'
+          ? { kind: 'filter', filter: '' }
+          : { kind: 'all' },
+    include: {
+      table_csv: incCsv,
+      table_parquet: false,
+      best_pose_sdf: incPoses,
+      all_poses: null,
+      pdbqt_poses: false,
+      complexes_pdb: incComplexes,
+      record_json: incRecord,
+      flex_audit_json: incAudit,
+      report_html: incReport,
+      citations_bibtex: incBibtex,
+      figures: false,
+      maps: false,
+      engine_outputs: false,
+      script: incScript ? { format: scriptFormat, flavor: 'ligandry' } : null,
+      viewer_script: incComplexes && viewerScript !== 'none' ? viewerScript : null,
+    },
+    csv: { header_comments: true },
+  });
+
+  const manifestPreview = useMutation({
+    mutationFn: async () =>
+      unwrap(await api.POST('/api/runs/{id}/exports/preview', { params: { path: { id } }, body: buildExportBody() })),
+  });
 
   const createExport = useMutation({
-    mutationFn: async () => {
-      const body: ExportIn = {
-        what:
-          whatMode === 'top'
-            ? { kind: 'top', n: Math.max(1, topN ?? 50) }
-            : whatMode === 'filter'
-              ? { kind: 'filter', filter: '' }
-              : { kind: 'all' },
-        include: {
-          table_csv: incCsv,
-          table_parquet: false,
-          best_pose_sdf: incPoses,
-          all_poses: null,
-          pdbqt_poses: false,
-          complexes_pdb: false,
-          record_json: incRecord,
-          flex_audit_json: incAudit,
-          report_html: incReport,
-          citations_bibtex: true,
-          figures: false,
-          maps: false,
-          engine_outputs: false,
-          script: incScript ? { format: 'bash', flavor: 'ligandry' } : null,
-          viewer_script: null,
-        },
-        csv: { header_comments: true },
-      };
-      return unwrap(await api.POST('/api/runs/{id}/exports', { params: { path: { id } }, body }));
-    },
+    mutationFn: async () =>
+      unwrap(await api.POST('/api/runs/{id}/exports', { params: { path: { id } }, body: buildExportBody() })),
   });
 
   const exportRes = createExport.data as
@@ -83,28 +97,29 @@ export function ExportPage() {
     enabled: Boolean(exportId),
     refetchInterval: (q) => {
       const st = (q.state.data as { status?: string } | undefined)?.status;
-      return st === 'finished' || st === 'done' || st === 'failed' ? false : 1500;
+      return st === 'finished' || st === 'done' || st === 'ready' || st === 'failed' ? false : 1500;
     },
   });
 
   const scriptPreview = useMutation({
     mutationFn: async () =>
-      unwrap(
-        await api.POST('/api/export/script', {
-          body: { run_id: id, format: 'bash', flavor: 'ligandry' },
-        }),
-      ),
+      fetchText('/api/export/script', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ run_id: id, format: scriptFormat, flavor: 'ligandry' }),
+      }),
   });
 
   const isRigid = run.data?.banner?.stamp === 'rigid_body' || run.data?.flexibility?.mode === 'rigid';
   const polledDoc = polledExport.data as { status?: string; download_url?: string } | undefined;
   const bundleStatus = polledDoc?.status ?? (exportRes as { status?: string } | undefined)?.status ?? 'running';
-  const bundleReady = bundleStatus === 'finished' || bundleStatus === 'done';
+  const bundleReady = bundleStatus === 'finished' || bundleStatus === 'done' || bundleStatus === 'ready';
   const downloadHref =
-    polledDoc?.download_url ?? exportRes?.download_url ?? (exportId ? `/api/exports/${encodeURIComponent(exportId)}/download` : null);
-  const scriptText = (scriptPreview.data as { script?: string; content?: string } | undefined)?.script ??
-    (scriptPreview.data as { content?: string } | undefined)?.content ??
-    null;
+    polledDoc?.download_url ??
+    exportRes?.download_url ??
+    (exportId ? `/api/exports/${encodeURIComponent(exportId)}/download` : null);
+  const scriptText = scriptPreview.data ?? null;
+  const manifestDoc = manifestPreview.data ?? exportRes?.preview ?? null;
 
   return (
     <div className="content-gutter mx-auto w-full max-w-[var(--layout-wizard-column)] space-y-6 py-6" data-export-page={id}>
@@ -155,7 +170,42 @@ export function ExportPage() {
             <Checkbox label={copy('results.export.file.flex_audit_json')} checked={incAudit} onChange={setIncAudit} />
             <Checkbox label={copy('results.export.file.report_html')} checked={incReport} onChange={setIncReport} />
             <Checkbox label={copy('results.export.file.script')} checked={incScript} onChange={setIncScript} />
+            <Checkbox
+              label={copy('results.export.file.complexes_pdb')}
+              checked={incComplexes}
+              onChange={(next) => {
+                setIncComplexes(next);
+                if (!next) setViewerScript('none');
+              }}
+            />
+            <Checkbox label={copy('results.export.file.citations_bib')} checked={incBibtex} onChange={setIncBibtex} />
           </div>
+        </div>
+
+        <div className="grid gap-4 pt-2 sm:grid-cols-2">
+          <SegmentedControl
+            label={copy('results.export.viewer_label')}
+            value={viewerScript}
+            onChange={(v) => {
+              const next = v as ViewerScriptMode;
+              setViewerScript(next);
+              if (next !== 'none') setIncComplexes(true);
+            }}
+            options={[
+              { value: 'none', label: copy('results.export.viewer_none') },
+              { value: 'pymol', label: copy('results.export.viewer_pymol') },
+              { value: 'chimerax', label: copy('results.export.viewer_chimerax') },
+            ]}
+          />
+          <SegmentedControl
+            label={copy('results.export.script_format_label')}
+            value={scriptFormat}
+            onChange={(v) => setScriptFormat(v as ScriptFormatMode)}
+            options={[
+              { value: 'bash', label: copy('results.export.script_bash') },
+              { value: 'slurm', label: copy('results.export.script_slurm') },
+            ]}
+          />
         </div>
 
         <p className="text-xs text-ink-3">{copy('results.export.no_paths_note')}</p>
@@ -169,13 +219,57 @@ export function ExportPage() {
           >
             {copy('ui.export_page.create')}
           </Button>
+          <Button
+            onClick={() => manifestPreview.mutate()}
+            loading={manifestPreview.isPending}
+            disabledReason={!anySelected ? copy('results.export.none_selected') : undefined}
+          >
+            {copy('results.export.preview_btn')}
+          </Button>
           <a href={`/api/runs/${encodeURIComponent(id)}/results.csv`} download className="no-underline">
             <Button>{copy('ui.export_page.download')}</Button>
           </a>
           <Button onClick={() => scriptPreview.mutate()} loading={scriptPreview.isPending}>
-            {copy('results.export.script_generate')}
+            {scriptFormat === 'slurm' ? copy('results.export.script_generate_slurm') : copy('results.export.script_generate')}
           </Button>
         </div>
+
+        {manifestDoc ? (
+          <div className="space-y-3 rounded-2 border border-line bg-surface-2 p-4" data-export-manifest="">
+            <div className="text-sm font-[600] text-ink">
+              {copy('results.export.preview_title', {
+                molecules: formatCount(manifestDoc.molecules ?? 0),
+                size: formatBytes(manifestDoc.total_bytes_estimate),
+              })}
+            </div>
+            {manifestDoc.caps.map((cap) => (
+              <Banner key={cap.item} kind="heads_up" title={cap.text} />
+            ))}
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-line text-ink-3">
+                    <th className="py-1.5 pr-3 font-[600]">{copy('results.export.preview_col_file')}</th>
+                    <th className="py-1.5 pr-3 text-right font-[600]">{copy('results.export.preview_col_items')}</th>
+                    <th className="py-1.5 text-right font-[600]">{copy('results.export.preview_col_size')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {manifestDoc.files.map((f) => (
+                    <tr key={f.path}>
+                      <td className="py-1.5 pr-3 font-mono text-ink">{f.path}</td>
+                      <td className="py-1.5 pr-3 text-right tabular-nums text-ink-2">
+                        {f.count !== null ? formatCount(f.count) : '—'}
+                      </td>
+                      <td className="py-1.5 text-right tabular-nums text-ink-2">{formatBytes(f.bytes_estimate)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="text-xs text-ink-3">{copy('results.export.preview_always')}</p>
+          </div>
+        ) : null}
 
         {exportId ? (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2 border border-line p-3 text-sm text-ink-2">
@@ -194,6 +288,7 @@ export function ExportPage() {
         ) : null}
 
         {createExport.error ? <ErrorPanel error={asAppError(createExport.error)} /> : null}
+        {manifestPreview.error ? <ErrorPanel error={asAppError(manifestPreview.error)} /> : null}
         {scriptPreview.error ? <ErrorPanel error={asAppError(scriptPreview.error)} /> : null}
 
         {scriptText ? <CodeBlock lines={scriptText.split('\n')} prompt={false} /> : null}
@@ -201,3 +296,4 @@ export function ExportPage() {
     </div>
   );
 }
+

@@ -71,6 +71,23 @@ test.describe('W4 & W8 routes: accessibility and control honesty', () => {
     expect(await unexplainedDisabled(page)).toEqual([]);
     await expectNoSeriousAxeViolations(page);
   });
+
+  test('ExportPage supports PyMOL session, SLURM script preview, and pre-build archive manifest preview cleanly', async ({ page }) => {
+    await signIn(page, '/', { state: 'screens' });
+    await open(page, '/screens/run-finished/export', { state: 'screens' });
+    await page.waitForLoadState('networkidle');
+    await page.getByRole('radio', { name: /PyMOL \(load\.pml\)/i }).click();
+    await page.getByRole('radio', { name: /HPC SLURM job \(run\.sbatch\)/i }).click();
+    await page.getByRole('button', { name: /Preview archive manifest/i }).click();
+    await expect(page.locator('[data-export-manifest]')).toBeVisible();
+    await expect(page.locator('[data-export-manifest]')).toContainText('load.pml');
+    await expect(page.locator('[data-export-manifest]')).toContainText('run.sbatch');
+    await page.getByRole('button', { name: /Preview SLURM script/i }).click();
+    await expect(page.locator('main#main')).toContainText('#SBATCH');
+    expect(await unexplainedDisabled(page)).toEqual([]);
+    await expectNoSeriousAxeViolations(page);
+  });
 });
+
 
 

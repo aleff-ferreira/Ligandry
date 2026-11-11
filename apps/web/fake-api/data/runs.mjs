@@ -1580,3 +1580,86 @@ export function exportJob(sc, id) {
     includes: ["results.csv", "poses.sdf", "record.json", "methods.txt"],
   };
 }
+
+export function exportPreviewDoc(_sc, id, body = {}) {
+  const include = body.include ?? {};
+  const what = body.what ?? { kind: "all" };
+  const folder = `ligandry_${String(id || "run_finished").replace(/[^A-Za-z0-9_.-]/g, "_")}`;
+  const mols = what.kind === "top" ? Math.max(1, Number(what.n ?? 6)) : 6;
+  const cells = mols * 2;
+  const files = [];
+  const caps = [];
+  if (include.table_csv !== false) {
+    files.push({ path: `${folder}/table.csv`, bytes_estimate: 400 * mols, count: mols });
+  }
+  if (include.record_json !== false) {
+    files.push({ path: `${folder}/record.json`, bytes_estimate: 20_000, count: null });
+  }
+  if (include.best_pose_sdf !== false) {
+    files.push({ path: `${folder}/poses/`, bytes_estimate: 6_000 * cells, count: cells });
+  }
+  if (include.complexes_pdb) {
+    files.push({ path: `${folder}/complexes/`, bytes_estimate: 60_000 * cells, count: cells });
+  }
+  if (include.viewer_script) {
+    const ext = include.viewer_script === "pymol" ? "pml" : "cxc";
+    const loaded = Math.min(30, cells);
+    files.push({ path: `${folder}/complexes/load.${ext}`, bytes_estimate: 2_000, count: loaded });
+    if (cells > 30) {
+      caps.push({
+        item: "viewer_script",
+        cap: 30,
+        of: cells,
+        text: `The ${include.viewer_script === "pymol" ? "PyMOL" : "ChimeraX"} script loads 30 of ${cells} complexes; every complex is still in complexes/.`,
+      });
+    }
+  }
+  if (include.report_html) {
+    files.push({ path: `${folder}/report.html`, bytes_estimate: 60_000, count: null });
+  }
+  if (include.script) {
+    const fmt = include.script.format === "slurm" ? "sbatch" : "sh";
+    files.push({ path: `${folder}/run.${fmt}`, bytes_estimate: 60_000, count: null });
+  }
+  if (include.flex_audit_json !== false) {
+    files.push({ path: `${folder}/flexibility/`, bytes_estimate: 4_000 * mols, count: mols });
+  }
+  if (include.citations_bibtex) {
+    files.push({ path: `${folder}/citations.bib`, bytes_estimate: 2_000, count: null });
+  }
+  return {
+    files,
+    total_bytes_estimate: files.reduce((acc, f) => acc + f.bytes_estimate, 0),
+    caps,
+    molecules: mols,
+  };
+}
+
+export function exportScriptText(body = {}) {
+  const fmt = body.format === "slurm" ? "slurm" : "bash";
+  const target = body.run_id ?? body.plan_id ?? "ligandry-screen";
+  if (fmt === "slurm") {
+    return [
+      "#!/usr/bin/env bash",
+      `#SBATCH --job-name="ligandry-${target}"`,
+      "#SBATCH --nodes=1",
+      "#SBATCH --gres=gpu:1",
+      "#SBATCH --cpus-per-task=8",
+      "#SBATCH --time=04:00:00",
+      "# Ligandry reproducible HPC SLURM docking pipeline",
+      "set -euo pipefail",
+      'WORKDIR="./ligandry_run"',
+      'AUTODOCK_GPU="${AUTODOCK_GPU:-autodock_gpu}"',
+      'echo "Running Ligandry SLURM pipeline in $WORKDIR"',
+    ].join("\n");
+  }
+  return [
+    "#!/usr/bin/env bash",
+    `# Ligandry reproducible local Bash pipeline (${target})`,
+    "set -euo pipefail",
+    'WORKDIR="./ligandry_run"',
+    'AUTODOCK_GPU="${AUTODOCK_GPU:-autodock_gpu}"',
+    'echo "Running Ligandry Bash pipeline in $WORKDIR"',
+  ].join("\n");
+}
+

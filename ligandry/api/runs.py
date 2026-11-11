@@ -1964,10 +1964,7 @@ def _export_dir(run_id: str) -> Path:
     return run_dir(run_id) / "exports"
 
 
-@router.post("/runs/{run_id}/exports", status_code=202, response_model=ExportCreated)
-def create_export(run_id: str, body: Optional[ExportIn] = None) -> Dict[str, Any]:
-    """Build a zip of what you chose (UX_SPEC 6.10): the preview says exactly what will be produced, including every cap,
-    before anything is written; the work is a job (`export`) and the zip is downloaded when it is ready."""
+def _preview_for_run(run_id: str, body: Optional[ExportIn]) -> Tuple[Dict[str, Any], Dict[str, Any], List[str], Dict[str, Any]]:
     from .. import exports as zipper
     run = get_run(run_id)
     body = body or ExportIn()
@@ -1978,6 +1975,22 @@ def create_export(run_id: str, body: Optional[ExportIn] = None) -> Dict[str, Any
     table = results_api.table_for(run_id)
     names = zipper.selected_names(table, request["what"])
     preview = zipper.preview(run, table, names, request)
+    return run, request, names, preview
+
+
+@router.post("/runs/{run_id}/exports/preview", response_model=ExportPreview)
+def preview_export(run_id: str, body: Optional[ExportIn] = None) -> Dict[str, Any]:
+    """Read-only archive manifest preview: exact relative paths, byte estimates, molecule count, and stated caps."""
+    _run, _request, _names, preview = _preview_for_run(run_id, body)
+    return preview
+
+
+@router.post("/runs/{run_id}/exports", status_code=202, response_model=ExportCreated)
+def create_export(run_id: str, body: Optional[ExportIn] = None) -> Dict[str, Any]:
+    """Build a zip of what you chose (UX_SPEC 6.10): the preview says exactly what will be produced, including every cap,
+    before anything is written; the work is a job (`export`) and the zip is downloaded when it is ready."""
+    from .. import exports as zipper
+    run, request, names, preview = _preview_for_run(run_id, body)
     export_id = store().create_export(run_id, request)
     out = _export_dir(run_id) / f"{export_id}.zip"
 

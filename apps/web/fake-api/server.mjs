@@ -23,7 +23,7 @@ import { hostFixture, hostIds, systemDoc, statusDoc, devicesDoc, networkDoc, sto
 import { enginesList, engineDoc, engineSchema, engineHealth, consensusPresets, messagesDoc } from './data/engines.mjs';
 import { installPlan, installState, installTimeline } from './data/install.mjs';
 import { samplesDoc, receptorsPage, receptorDoc, librariesPage, libraryDoc, libraryLigands, draftDoc, planDoc, planLigands, planLigandAudit, settingsDoc, policiesDoc, homeDoc } from './data/screens.mjs';
-import { runsPage, runDoc, runTimeline, resultsPage, resultSummary, moleculeDoc, posesDoc, poseFile, receptorFile, recordDoc, receiptsDoc, ledgerPage, compareDoc, exportJob, runLog } from './data/runs.mjs';
+import { runsPage, runDoc, runTimeline, resultsPage, resultSummary, moleculeDoc, posesDoc, poseFile, receptorFile, recordDoc, receiptsDoc, ledgerPage, compareDoc, exportJob, exportPreviewDoc, exportScriptText, runLog } from './data/runs.mjs';
 
 const here = resolve(fileURLToPath(import.meta.url), '..');
 const repoRoot = resolve(here, '../../..');
@@ -547,8 +547,22 @@ async function api(req, res, url, sel) {
   }
   if (is('GET', '/api/compare')) return send(res, 200, compareDoc(sc, q.get('a'), q.get('b'), q.get('mode') ?? 'screens', q.get('x'), q.get('y')));
   {
+    const m = is('POST', '/api/runs/{id}/exports/preview');
+    if (m) {
+      const body = await readJson(req);
+      return send(res, 200, exportPreviewDoc(sc, m.id, body));
+    }
+  }
+  {
     const m = is('POST', '/api/runs/{id}/exports');
-    if (m) return send(res, 202, exportJob(sc, m.id));
+    if (m) {
+      const body = await readJson(req);
+      return send(res, 202, { ...exportJob(sc, m.id), preview: exportPreviewDoc(sc, m.id, body) });
+    }
+  }
+  if (is('POST', '/api/export/script')) {
+    const body = await readJson(req);
+    return send(res, 200, exportScriptText(body), { 'content-type': MIME['.txt'] });
   }
   {
     const m = is('GET', '/api/exports/{id}');
