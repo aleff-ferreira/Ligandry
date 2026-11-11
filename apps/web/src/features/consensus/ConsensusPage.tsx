@@ -1,21 +1,39 @@
 // CONSENSUS (UX_SPEC 6.6, route /screens/$id/consensus): consensus ranking recipes with visible formulas, compatibility
 // disclosure (AC-CONSENSUS-03), custom term weights and normalisation method, and Ctrl+Enter save. Owner: W7, M4.
 // @copy-domains: engines
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useParams } from '@tanstack/react-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api, asAppError, consensusPresetsQuery, keys, rankingQuery, runQuery, unwrap, type RankingIn } from '../../shared/api';
-import { formatCount, formatDecimal } from '../../shared/lib';
-import { copy, copyCode } from '../../shared/messages';
-import { useBreadcrumb, usePageShortcut } from '../../shared/shell';
-import { Banner, Button, ErrorPanel, SegmentedControl, Skeleton, Slider, Tag, useToast } from '../../shared/ui';
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useParams } from "@tanstack/react-router";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  api,
+  asAppError,
+  consensusPresetsQuery,
+  keys,
+  rankingQuery,
+  runQuery,
+  unwrap,
+  type RankingIn,
+} from "../../shared/api";
+import { formatCount, formatDecimal } from "../../shared/lib";
+import { copy, copyCode } from "../../shared/messages";
+import { useBreadcrumb, usePageShortcut } from "../../shared/shell";
+import {
+  Banner,
+  Button,
+  ErrorPanel,
+  SegmentedControl,
+  Skeleton,
+  Slider,
+  Tag,
+  useToast,
+} from "../../shared/ui";
 
-type NormMethod = 'minmax' | 'rank' | 'rrf';
+type NormMethod = "minmax" | "rank" | "rrf";
 
 interface TermItem {
   id: string;
   label: string;
-  direction: 'lower_better' | 'higher_better';
+  direction: "lower_better" | "higher_better";
   weight: number;
 }
 
@@ -28,27 +46,36 @@ interface PreviewRow {
 }
 
 export function ConsensusPage() {
-  const { id = 'run-finished' } = useParams({ strict: false }) as { id?: string };
+  const { id = "run-finished" } = useParams({ strict: false }) as {
+    id?: string;
+  };
   const queryClient = useQueryClient();
   const toast = useToast();
   const run = useQuery(runQuery(id));
   const presets = useQuery(consensusPresetsQuery());
   const ranking = useQuery({ ...rankingQuery(id), retry: false });
 
-  const [selectedId, setSelectedId] = useState('rank-mean');
-  const [method, setMethod] = useState<NormMethod>('rank');
+  const [selectedId, setSelectedId] = useState("rank-mean");
+  const [method, setMethod] = useState<NormMethod>("rank");
   const [weights, setWeights] = useState<Record<string, number>>({});
 
   useBreadcrumb([
-    { label: copy('ui.screens.title'), href: '/screens' },
+    { label: copy("ui.screens.title"), href: "/screens" },
     { label: run.data?.name ?? id, href: `/screens/${id}` },
-    { label: copy('ui.consensus_page.title') },
+    { label: copy("ui.consensus_page.title") },
   ]);
 
   const list = presets.data?.presets ?? [];
-  const normalPresets = useMemo(() => list.filter((p) => !p.compatibility), [list]);
-  const compatPresets = useMemo(() => list.filter((p) => p.compatibility), [list]);
-  const active = list.find((p) => p.id === selectedId) ?? normalPresets[0] ?? list[0];
+  const normalPresets = useMemo(
+    () => list.filter((p) => !p.compatibility),
+    [list],
+  );
+  const compatPresets = useMemo(
+    () => list.filter((p) => p.compatibility),
+    [list],
+  );
+  const active =
+    list.find((p) => p.id === selectedId) ?? normalPresets[0] ?? list[0];
 
   const activeTerms: TermItem[] = useMemo(
     () =>
@@ -66,7 +93,10 @@ export function ConsensusPage() {
     setMethod(active.method);
     setWeights(
       Object.fromEntries(
-        active.terms.map((t) => [((t as { id?: string }).id ?? t.source), Math.round(t.weight * 50) || 50]),
+        active.terms.map((t) => [
+          (t as { id?: string }).id ?? t.source,
+          Math.round(t.weight * 50) || 50,
+        ]),
       ),
     );
   }, [active]);
@@ -81,15 +111,23 @@ export function ConsensusPage() {
           weight: (weights[t.id] ?? 50) / 50,
         })),
       };
-      return unwrap(await api.POST('/api/runs/{id}/ranking', { params: { path: { id } }, body }));
+      return unwrap(
+        await api.POST("/api/runs/{id}/ranking", {
+          params: { path: { id } },
+          body,
+        }),
+      );
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: keys.ranking(id) });
-      toast(copy('results.consensus.saved'));
+      toast(copy("results.consensus.saved"));
     },
   });
 
-  const totalWeight = activeTerms.reduce((acc, t) => acc + (weights[t.id] ?? 0), 0);
+  const totalWeight = activeTerms.reduce(
+    (acc, t) => acc + (weights[t.id] ?? 0),
+    0,
+  );
   const onSave = useCallback(() => {
     if (totalWeight > 0 && !saveRanking.isPending) saveRanking.mutate();
   }, [totalWeight, saveRanking]);
@@ -98,22 +136,29 @@ export function ConsensusPage() {
     const savedRows = ranking.data?.ranking ?? [];
     const savedRankMap = new Map<string, number>();
     for (const r of savedRows) {
-      if (typeof r.rank === 'number') savedRankMap.set(r.ligand, r.rank);
+      if (typeof r.rank === "number") savedRankMap.set(r.ligand, r.rank);
     }
     const norm = ranking.data?.normalised;
     const normLigands = norm?.ligands ?? [];
     const normCols = norm?.columns ?? {};
-    const positiveTerms = activeTerms.filter((t) => (weights[t.id] ?? 0) > 0 && Array.isArray(normCols[t.id]));
+    const positiveTerms = activeTerms.filter(
+      (t) => (weights[t.id] ?? 0) > 0 && Array.isArray(normCols[t.id]),
+    );
     if (normLigands.length > 0 && positiveTerms.length > 0) {
-      const weightSum = positiveTerms.reduce((acc, t) => acc + (weights[t.id] ?? 0), 0) || 1;
+      const weightSum =
+        positiveTerms.reduce((acc, t) => acc + (weights[t.id] ?? 0), 0) || 1;
       const paretoFront = new Set<string>(norm?.pareto ?? []);
       if (paretoFront.size === 0) {
         for (let i = 0; i < normLigands.length; i++) {
           let dominated = false;
           for (let j = 0; j < normLigands.length; j++) {
             if (i === j) continue;
-            const allAtLeast = positiveTerms.every((t) => (normCols[t.id]?.[j] ?? 0) >= (normCols[t.id]?.[i] ?? 0));
-            const anyStrictlyBetter = positiveTerms.some((t) => (normCols[t.id]?.[j] ?? 0) > (normCols[t.id]?.[i] ?? 0));
+            const allAtLeast = positiveTerms.every(
+              (t) => (normCols[t.id]?.[j] ?? 0) >= (normCols[t.id]?.[i] ?? 0),
+            );
+            const anyStrictlyBetter = positiveTerms.some(
+              (t) => (normCols[t.id]?.[j] ?? 0) > (normCols[t.id]?.[i] ?? 0),
+            );
             if (allAtLeast && anyStrictlyBetter) {
               dominated = true;
               break;
@@ -124,10 +169,20 @@ export function ConsensusPage() {
       }
       const computed = normLigands.map((ligand, idx) => {
         const combinedVal =
-          positiveTerms.reduce((acc, t) => acc + (weights[t.id] ?? 0) * (normCols[t.id]?.[idx] ?? 0), 0) / weightSum;
-        return { ligand, combined: combinedVal, pareto: paretoFront.has(ligand) };
+          positiveTerms.reduce(
+            (acc, t) =>
+              acc + (weights[t.id] ?? 0) * (normCols[t.id]?.[idx] ?? 0),
+            0,
+          ) / weightSum;
+        return {
+          ligand,
+          combined: combinedVal,
+          pareto: paretoFront.has(ligand),
+        };
       });
-      computed.sort((a, b) => b.combined - a.combined || a.ligand.localeCompare(b.ligand));
+      computed.sort(
+        (a, b) => b.combined - a.combined || a.ligand.localeCompare(b.ligand),
+      );
       return computed.map((item, idx) => {
         const liveRank = idx + 1;
         const prevRank = savedRankMap.get(item.ligand);
@@ -136,14 +191,14 @@ export function ConsensusPage() {
           rank: liveRank,
           combined: item.combined,
           pareto: item.pareto,
-          rankDiff: typeof prevRank === 'number' ? prevRank - liveRank : 0,
+          rankDiff: typeof prevRank === "number" ? prevRank - liveRank : 0,
         };
       });
     }
     return savedRows.map((r) => ({
       ligand: r.ligand,
-      rank: typeof r.rank === 'number' ? r.rank : null,
-      combined: typeof r.combined === 'number' ? r.combined : null,
+      rank: typeof r.rank === "number" ? r.rank : null,
+      combined: typeof r.combined === "number" ? r.combined : null,
       pareto: Boolean(r.pareto),
       rankDiff: 0,
     }));
@@ -151,10 +206,10 @@ export function ConsensusPage() {
 
   const saveShortcut = useMemo(
     () => ({
-      id: 'consensus.save',
-      keys: 'ctrl+enter',
-      description: 'ui.keys.consensus_save',
-      scope: 'ui.keys.scope.everywhere',
+      id: "consensus.save",
+      keys: "ctrl+enter",
+      description: "ui.keys.consensus_save",
+      scope: "ui.keys.scope.everywhere",
       allowInTextField: true,
       handler: () => onSave(),
     }),
@@ -171,7 +226,7 @@ export function ConsensusPage() {
         type="button"
         onClick={() => setSelectedId(p.id)}
         aria-pressed={isSelected}
-        className={`rounded-3 border p-4 text-left ${isSelected ? 'border-ink bg-surface-2' : 'border-line-2 bg-surface-1 hover:bg-hover'}`}
+        className={`rounded-3 border p-4 text-left ${isSelected ? "border-ink bg-surface-2" : "border-line-2 bg-surface-1 hover:bg-hover"}`}
         data-preset={p.id}
       >
         <p className="font-[600] text-ink">{title}</p>
@@ -181,26 +236,39 @@ export function ConsensusPage() {
   };
 
   return (
-    <div className="content-gutter mx-auto w-full max-w-[var(--layout-wizard-column)] space-y-6 py-6" data-consensus-page={id}>
+    <div
+      className="content-gutter mx-auto w-full max-w-[var(--layout-wizard-column)] space-y-6 py-6"
+      data-consensus-page={id}
+    >
       <span className="sr-only">CONSENSUS</span>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-xl font-[600] text-ink">{copy('ui.consensus_page.title')}</h1>
-        <Link to="/screens/$id/results" params={{ id }} className="no-underline">
-          <Button size="sm">{copy('ui.run.live.open_results')}</Button>
+        <h1 className="text-xl font-[600] text-ink">
+          {copy("ui.consensus_page.title")}
+        </h1>
+        <Link
+          to="/screens/$id/results"
+          params={{ id }}
+          className="no-underline"
+        >
+          <Button size="sm">{copy("ui.run.live.open_results")}</Button>
         </Link>
       </div>
 
-      <p className="text-sm text-ink-2">{copy('results.consensus.honesty')}</p>
+      <p className="text-sm text-ink-2">{copy("results.consensus.honesty")}</p>
 
       {presets.isPending ? (
-        <Skeleton lines={4} label={copy('ui.state.loading')} />
+        <Skeleton lines={4} label={copy("ui.state.loading")} />
       ) : presets.error || !presets.data ? (
         <ErrorPanel
           error={asAppError(presets.error)}
           actions={
-            <Button variant="primary" size="sm" onClick={() => void presets.refetch()}>
-              {copy('ui.action.try_again')}
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => void presets.refetch()}
+            >
+              {copy("ui.action.try_again")}
             </Button>
           }
         />
@@ -208,56 +276,94 @@ export function ConsensusPage() {
         <>
           {normalPresets.length > 0 ? (
             <section className="space-y-3">
-              <h2 className="text-sm font-[600] text-ink">{copy('results.consensus.standard')}</h2>
-              <div className="grid gap-3 sm:grid-cols-2">{normalPresets.map(renderPresetCard)}</div>
+              <h2 className="text-sm font-[600] text-ink">
+                {copy("results.consensus.standard")}
+              </h2>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {normalPresets.map(renderPresetCard)}
+              </div>
             </section>
           ) : null}
 
           {compatPresets.length > 0 ? (
-            <details className="rounded-3 border border-line-2 bg-surface-1 p-4" open={normalPresets.length === 0}>
+            <details
+              className="rounded-3 border border-line-2 bg-surface-1 p-4"
+              open={normalPresets.length === 0}
+            >
               <summary className="cursor-pointer text-sm font-[600] text-ink">
-                {copy('results.consensus.compatibility_title')} <Tag>{formatCount(compatPresets.length)}</Tag>
+                {copy("results.consensus.compatibility_title")}{" "}
+                <Tag>{formatCount(compatPresets.length)}</Tag>
               </summary>
-              <p className="mt-2 text-xs text-ink-3">{copy('results.consensus.compatibility_note')}</p>
-              <div className="mt-3 grid gap-3 sm:grid-cols-2">{compatPresets.map(renderPresetCard)}</div>
+              <p className="mt-2 text-xs text-ink-3">
+                {copy("results.consensus.compatibility_note")}
+              </p>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                {compatPresets.map(renderPresetCard)}
+              </div>
             </details>
           ) : null}
 
           {active ? (
             <section className="space-y-4 rounded-3 border border-line-2 bg-surface-1 p-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-base font-[600] text-ink">{(active as { name?: string }).name ?? active.title}</h2>
-                <Tag>{copy('ui.consensus_page.method', { method })}</Tag>
+                <h2 className="text-base font-[600] text-ink">
+                  {(active as { name?: string }).name ?? active.title}
+                </h2>
+                <Tag>{copy("ui.consensus_page.method", { method })}</Tag>
               </div>
-              <p className="text-sm text-ink-2">{copy('ui.consensus_page.formula', { formula: active.formula })}</p>
+              <p className="text-sm text-ink-2">
+                {copy("ui.consensus_page.formula", { formula: active.formula })}
+              </p>
               {active.warning ? (
-                <Banner kind="heads_up" title={copyCode('engines', active.warning, 'title', undefined, active.warning)}>
-                  {copyCode('engines', active.warning, 'effect', undefined, '')}
+                <Banner
+                  kind="heads_up"
+                  title={copyCode(
+                    "engines",
+                    active.warning,
+                    "title",
+                    undefined,
+                    active.warning,
+                  )}
+                >
+                  {copyCode("engines", active.warning, "effect", undefined, "")}
                 </Banner>
               ) : null}
 
               <SegmentedControl
-                label={copy('results.consensus.method_label')}
+                label={copy("results.consensus.method_label")}
                 value={method}
                 onChange={(v) => setMethod(v as NormMethod)}
                 options={[
-                  { value: 'minmax', label: copy('results.consensus.method_minmax') },
-                  { value: 'rank', label: copy('results.consensus.method_rank') },
-                  { value: 'rrf', label: copy('results.consensus.method_rrf') },
+                  {
+                    value: "minmax",
+                    label: copy("results.consensus.method_minmax"),
+                  },
+                  {
+                    value: "rank",
+                    label: copy("results.consensus.method_rank"),
+                  },
+                  { value: "rrf", label: copy("results.consensus.method_rrf") },
                 ]}
               />
 
               <div className="space-y-3 pt-1">
-                <h3 className="text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">{copy('results.consensus.custom_weights')}</h3>
+                <h3 className="text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">
+                  {copy("results.consensus.custom_weights")}
+                </h3>
                 {activeTerms.map((t) => (
-                  <div key={t.id} className="space-y-1 border-b border-line pb-3 last:border-0 last:pb-0">
+                  <div
+                    key={t.id}
+                    className="space-y-1 border-b border-line pb-3 last:border-0 last:pb-0"
+                  >
                     <Slider
                       label={`${t.label} (${t.id})`}
                       value={weights[t.id] ?? 50}
                       min={0}
                       max={100}
                       step={5}
-                      onChange={(val) => setWeights((prev) => ({ ...prev, [t.id]: val }))}
+                      onChange={(val) =>
+                        setWeights((prev) => ({ ...prev, [t.id]: val }))
+                      }
                     />
                   </div>
                 ))}
@@ -275,37 +381,67 @@ export function ConsensusPage() {
                   variant="primary"
                   onClick={onSave}
                   loading={saveRanking.isPending}
-                  disabledReason={totalWeight === 0 ? copy('results.E_WEIGHTS.cause') : undefined}
+                  disabledReason={
+                    totalWeight === 0
+                      ? copy("results.E_WEIGHTS.cause")
+                      : undefined
+                  }
                 >
-                  {copy('results.consensus.save')}
+                  {copy("results.consensus.save")}
                 </Button>
               </div>
-              {saveRanking.error ? <ErrorPanel error={asAppError(saveRanking.error)} /> : null}
+              {saveRanking.error ? (
+                <ErrorPanel error={asAppError(saveRanking.error)} />
+              ) : null}
             </section>
           ) : null}
 
           {previewRows.length > 0 ? (
-            <section className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-5" data-consensus-preview="">
+            <section
+              className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-5"
+              data-consensus-preview=""
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-[600] text-ink">{copy('ui.results_page.title')}</h2>
-                <Tag>{copy('results.consensus.live_preview')}</Tag>
+                <h2 className="text-sm font-[600] text-ink">
+                  {copy("ui.results_page.title")}
+                </h2>
+                <Tag>{copy("results.consensus.live_preview")}</Tag>
               </div>
               <ul className="space-y-1 text-sm">
                 {previewRows.slice(0, 10).map((r) => (
-                  <li key={r.ligand} className="flex items-center justify-between border-b border-line py-1 last:border-0">
+                  <li
+                    key={r.ligand}
+                    className="flex items-center justify-between border-b border-line py-1 last:border-0"
+                  >
                     <span className="flex items-center gap-2">
                       <span className="mono text-ink">{r.ligand}</span>
-                      {r.pareto ? <Tag tone="strong">{copy('results.consensus.pareto_badge')}</Tag> : null}
+                      {r.pareto ? (
+                        <Tag tone="strong">
+                          {copy("results.consensus.pareto_badge")}
+                        </Tag>
+                      ) : null}
                     </span>
                     <span className="num flex items-center gap-2 text-ink-2">
                       {r.rankDiff > 0 ? (
-                        <Tag tone="strong">{copy('results.consensus.delta_up', { delta: formatCount(r.rankDiff) })}</Tag>
+                        <Tag tone="strong">
+                          {copy("results.consensus.delta_up", {
+                            delta: formatCount(r.rankDiff),
+                          })}
+                        </Tag>
                       ) : r.rankDiff < 0 ? (
-                        <Tag tone="neutral">{copy('results.consensus.delta_down', { delta: formatCount(Math.abs(r.rankDiff)) })}</Tag>
+                        <Tag tone="neutral">
+                          {copy("results.consensus.delta_down", {
+                            delta: formatCount(Math.abs(r.rankDiff)),
+                          })}
+                        </Tag>
                       ) : null}
                       <span>
-                        {typeof r.rank === 'number' ? `#${formatCount(r.rank)}` : null}{' '}
-                        {typeof r.combined === 'number' ? `(${formatDecimal(r.combined, 2)})` : null}
+                        {typeof r.rank === "number"
+                          ? `#${formatCount(r.rank)}`
+                          : null}{" "}
+                        {typeof r.combined === "number"
+                          ? `(${formatDecimal(r.combined, 2)})`
+                          : null}
                       </span>
                     </span>
                   </li>
