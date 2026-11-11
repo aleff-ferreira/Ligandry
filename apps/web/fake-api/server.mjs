@@ -545,7 +545,7 @@ async function api(req, res, url, sel) {
     const m = is('GET', '/api/runs/{id}/log');
     if (m) return send(res, 200, runLog(sc, m.id));
   }
-  if (is('GET', '/api/compare')) return send(res, 200, compareDoc(sc, q.get('a'), q.get('b')));
+  if (is('GET', '/api/compare')) return send(res, 200, compareDoc(sc, q.get('a'), q.get('b'), q.get('mode') ?? 'screens', q.get('x'), q.get('y')));
   {
     const m = is('POST', '/api/runs/{id}/exports');
     if (m) return send(res, 202, exportJob(sc, m.id));

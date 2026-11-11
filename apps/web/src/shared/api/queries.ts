@@ -402,12 +402,25 @@ export const receiptsQuery = (id: string) =>
     staleTime: STALE.live,
   });
 
-export const compareQuery = (a: string, b: string) =>
-  queryOptions({
-    queryKey: keys.compare(a, b),
-    queryFn: async () => unwrap(await api.GET('/api/compare', { params: { query: { a, b } } })),
+export const compareQuery = (
+  a: string,
+  b: string,
+  opts?: { mode?: 'screens' | 'engines'; x?: string; y?: string },
+) => {
+  const mode = opts?.mode ?? 'screens';
+  const x = opts?.x || undefined;
+  const y = opts?.y || undefined;
+  return queryOptions({
+    queryKey: keys.compare(a, b, mode, x ?? '', y ?? ''),
+    queryFn: async () =>
+      unwrap(
+        await api.GET('/api/compare', {
+          params: { query: { a, b, mode, ...(x ? { x } : {}), ...(y ? { y } : {}) } },
+        }),
+      ),
     staleTime: STALE.live,
   });
+};
 
 export const exportJobQuery = (id: string) =>
   queryOptions({

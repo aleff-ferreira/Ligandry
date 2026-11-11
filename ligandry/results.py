@@ -695,6 +695,37 @@ def spearman(xs: Sequence[float], ys: Sequence[float],
     return cov / math.sqrt(vx * vy)
 
 
+def kendall_tau(xs: Sequence[float], ys: Sequence[float],
+                dir_x: str = "lower_better", dir_y: str = "lower_better") -> Optional[float]:
+    """Tie-corrected Kendall's tau-b over oriented ranks (`dir_x` / `dir_y`)."""
+    n = len(xs)
+    if n < 3 or n != len(ys):
+        return None
+    rx, ry = ranks(xs, dir_x), ranks(ys, dir_y)
+    concordant = 0
+    discordant = 0
+    ties_x = 0
+    ties_y = 0
+    for i in range(n):
+        for j in range(i + 1, n):
+            dx = rx[i] - rx[j]
+            dy = ry[i] - ry[j]
+            if dx == 0 and dy == 0:
+                continue
+            elif dx == 0:
+                ties_x += 1
+            elif dy == 0:
+                ties_y += 1
+            elif (dx > 0 and dy > 0) or (dx < 0 and dy < 0):
+                concordant += 1
+            else:
+                discordant += 1
+    denom = math.sqrt((concordant + discordant + ties_x) * (concordant + discordant + ties_y))
+    if denom == 0:
+        return None
+    return round((concordant - discordant) / denom, 4)
+
+
 def aggregates(table: ResultsTable, top_n: int = 20, point_limit: int = 20000) -> Dict[str, Any]:
     """Server-computed bins, agreement and overlap for the charts of UX_SPEC 6.3."""
     engines = table.engines

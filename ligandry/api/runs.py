@@ -15,12 +15,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import shutil
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
 from fastapi import APIRouter, Header, Query
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
@@ -1739,14 +1740,63 @@ def _plan_diff(fa: Dict[str, Any], fb: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _scores_of(table: results_api.shaped.ResultsTable, engine: Optional[str]) -> Dict[str, Dict[str, Any]]:
-    out = {}
+    eng = engine or table.main_engine or ""
+    direction = results_api.shaped.SCORE_META.get(eng, {}).get("direction", "lower_better")
     for row in table.rows:
-        cell = row["engines"].get(engine or table.main_engine or "")
+        cell = row["engines"].get(eng)
+        if cell and cell.get("direction"):
+            direction = cell["direction"]
+            break
+    scored: List[Tuple[str, float]] = []
+    raw_cells: Dict[str, Tuple[Dict[str, Any], Optional[float]]] = {}
+    for row in table.rows:
+        cell = row["engines"].get(eng)
         if cell is None:
             continue
-        out[row["ligand"]] = {"figure": cell["score"], "value": cell["score_value"] if (cell.get("flex") or {}).get("valid", True) else None,
-                              "rank": row["rank"], "pose_id": cell.get("pose_id")}
-    return out
+        val = cell["score_value"] if (cell.get("flex") or {}).get("valid", True) else None
+        if val is not None and isinstance(val, (int, float)) and math.isfinite(val):
+            scored.append((row["ligand"], float(val)))
+            raw_cells[row["ligand"]] = (cell, float(val))
+        else:
+            raw_cells[row["ligand"]] = (cell, None)
+    scored.sort(key=lambda item: (item[1] if direction == "lower_better" else -item[1], item[0]))
+    rank_by_name = {name: idx for idx, (name, _) in enumerate(scored, 1)}
+    return {
+        name: {
+            "figure": cell["score"],
+            "value": val,
+            "rank": rank_by_name.get(name),
+            "pose_id": cell.get("pose_id"),
+        }
+        for name, (cell, val) in raw_cells.items()
+    }
+
+
+def _classify_selectivity(
+    rank_a: Optional[int],
+    rank_b: Optional[int],
+    n_a: int,
+    n_b: int,
+) -> Tuple[Optional[float], Optional[float], str]:
+    pct_a = round(100.0 * (1.0 - (rank_a - 1) / max(1, n_a - 1)), 1) if (rank_a is not None and n_a >= 1) else None
+    pct_b = round(100.0 * (1.0 - (rank_b - 1) / max(1, n_b - 1)), 1) if (rank_b is not None and n_b >= 1) else None
+    if rank_a is None and rank_b is not None:
+        return pct_a, pct_b, "selective_b"
+    if rank_b is None and rank_a is not None:
+        return pct_a, pct_b, "selective_a"
+    if pct_a is None or pct_b is None or rank_a is None or rank_b is None:
+        return pct_a, pct_b, "neutral"
+    min_n = max(1, min(n_a, n_b))
+    shift_cutoff = max(2, int(math.ceil(0.20 * min_n)))
+    top_cutoff_a = min(20, max(1, int(math.ceil(0.25 * n_a))))
+    top_cutoff_b = min(20, max(1, int(math.ceil(0.25 * n_b))))
+    if (pct_a - pct_b >= 25.0) and (rank_b - rank_a >= shift_cutoff):
+        return pct_a, pct_b, "selective_a"
+    if (pct_b - pct_a >= 25.0) and (rank_a - rank_b >= shift_cutoff):
+        return pct_a, pct_b, "selective_b"
+    if rank_a <= top_cutoff_a and rank_b <= top_cutoff_b:
+        return pct_a, pct_b, "shared_top"
+    return pct_a, pct_b, "neutral"
 
 
 @router.get("/compare", response_model=CompareOut)
@@ -1755,7 +1805,7 @@ def compare(a: str = Query(..., description="run id"), b: str = Query(..., descr
             x: Optional[str] = None, y: Optional[str] = None, ligands: Optional[str] = None,
             cursor: Optional[str] = None, limit: int = Query(200, ge=1, le=1000)) -> Dict[str, Any]:
     """Two screens (or two engines of one screen): the Plan diff in words, the comparability gate, the per-molecule
-    table, a summary (Spearman, top-20 overlap, only-in-one) and the biggest movers (UX_SPEC 6.7)."""
+    table, a summary (Spearman, Kendall tau, top-20 overlap/Jaccard, selectivity counts) and the biggest movers (UX_SPEC 6.7)."""
     if a == b and mode not in ("engines", "poses", "molecules"):
         raise LigandryError(422, "E_VALIDATION", "Compare needs two different screens.", cause="`a` and `b` are the same id.")
     run_a, run_b = get_run(a), get_run(b)
@@ -1783,6 +1833,8 @@ def compare(a: str = Query(..., description="run id"), b: str = Query(..., descr
     same_plan = not [c for c in diff["changes"] if not c["path"].endswith("/seed")] and fa["library"] == fb["library"]
     replicates = bool(same_plan and a != b and fa["seeds"] != fb["seeds"])
     sa, sb = _scores_of(table_a, engine_x), _scores_of(table_b, engine_y)
+    n_ranked_a = sum(1 for v in sa.values() if v["rank"] is not None)
+    n_ranked_b = sum(1 for v in sb.values() if v["rank"] is not None)
     wanted = {n.strip() for n in ligands.split(",") if n.strip()} if ligands else None
     names = sorted((set(sa) | set(sb)) if wanted is None else ((set(sa) | set(sb)) & wanted))
     rows = []
@@ -1791,6 +1843,7 @@ def compare(a: str = Query(..., description="run id"), b: str = Query(..., descr
         va, vb = (ra or {}).get("value"), (rb or {}).get("value")
         unit = results_api.shaped.SCORE_META.get(engine_x or "", {}).get("unit")
         rank_a, rank_b = (ra or {}).get("rank"), (rb or {}).get("rank")
+        pct_a, pct_b, sel_class = _classify_selectivity(rank_a, rank_b, n_ranked_a, n_ranked_b)
         rows.append({"ligand": name,
                      "score_a": ra["figure"] if ra else results_api.shaped.missing("not in screen A", basis="compare"),
                      "score_b": rb["figure"] if rb else results_api.shaped.missing("not in screen B", basis="compare"),
@@ -1798,6 +1851,8 @@ def compare(a: str = Query(..., description="run id"), b: str = Query(..., descr
                                else None),
                      "rank_a": rank_a, "rank_b": rank_b,
                      "rank_change": (rank_a - rank_b) if rank_a is not None and rank_b is not None else None,
+                     "percentile_a": pct_a, "percentile_b": pct_b,
+                     "selectivity_class": sel_class,
                      "pose_a": (ra or {}).get("pose_id"), "pose_b": (rb or {}).get("pose_id")})
     rows.sort(key=lambda r: (r["rank_a"] is None, r["rank_a"] or 0))
     view = f"a={a};b={b};mode={mode};x={engine_x};y={engine_y};ligands={ligands or ''}"
@@ -1806,9 +1861,14 @@ def compare(a: str = Query(..., description="run id"), b: str = Query(..., descr
     common = [n for n in names if sa.get(n, {}).get("value") is not None and sb.get(n, {}).get("value") is not None]
     dir_x = results_api.shaped.SCORE_META.get(engine_x or "", {}).get("direction", "lower_better")
     dir_y = results_api.shaped.SCORE_META.get(engine_y or "", {}).get("direction", "lower_better")
-    rho = results_api.shaped.spearman([sa[n]["value"] for n in common], [sb[n]["value"] for n in common], dir_x, dir_y) if len(common) >= 3 else None
+    xs_common = [sa[n]["value"] for n in common]
+    ys_common = [sb[n]["value"] for n in common]
+    rho = results_api.shaped.spearman(xs_common, ys_common, dir_x, dir_y) if len(common) >= 3 else None
+    tau = results_api.shaped.kendall_tau(xs_common, ys_common, dir_x, dir_y) if len(common) >= 3 else None
     top_a = {n for n, s in sa.items() if s["rank"] is not None and s["rank"] <= 20}
     top_b = {n for n, s in sb.items() if s["rank"] is not None and s["rank"] <= 20}
+    top_union = top_a | top_b
+    top_jaccard = round(len(top_a & top_b) / len(top_union), 3) if top_union else None
     control = None
     for row in table_a.rows:
         if row["control"] and row["ligand"] in sa and row["ligand"] in sb:
@@ -1816,12 +1876,19 @@ def compare(a: str = Query(..., description="run id"), b: str = Query(..., descr
             break
     movers = sorted((r for r in rows if r["rank_change"] is not None), key=lambda r: -abs(r["rank_change"]))[:10]
     return {"a": {"id": a, "name": run_a["name"], "engine": engine_x}, "b": {"id": b, "name": run_b["name"], "engine": engine_y}, "mode": mode,
+            "available_engines": {"a": list(table_a.engines), "b": list(table_b.engines)},
             "plan_diff": diff, "comparable": comparable, "replicates": replicates,
             "rows": {"rows": page, "next_cursor": jobs_api.encode_cursor(offset + limit, view) if offset + limit < len(rows) else None,
                      "total": len(rows), "total_is_estimate": False, "applied": {"sort": "rank_a", "filter": "", "q": ""}},
-            "summary": {"spearman": rho, "n": len(common), "top20_overlap": len(top_a & top_b), "only_a": len(set(sa) - set(sb)),
+            "summary": {"spearman": rho, "kendall_tau": tau, "n": len(common), "top20_overlap": len(top_a & top_b),
+                        "top20_jaccard": top_jaccard,
+                        "selective_a_count": sum(1 for r in rows if r["selectivity_class"] == "selective_a"),
+                        "selective_b_count": sum(1 for r in rows if r["selectivity_class"] == "selective_b"),
+                        "shared_top_count": sum(1 for r in rows if r["selectivity_class"] == "shared_top"),
+                        "only_a": len(set(sa) - set(sb)),
                         "only_b": len(set(sb) - set(sa)), "control": control},
             "movers": [{"ligand": r["ligand"], "rank_change": r["rank_change"]} for r in movers]}
+
 
 
 # ---- exports (API_CONTRACT 8.15) -------------------------------------------------------------------

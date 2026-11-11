@@ -58,5 +58,19 @@ test.describe('W4 & W8 routes: accessibility and control honesty', () => {
     expect(await unexplainedDisabled(page)).toEqual([]);
     await expectNoSeriousAxeViolations(page);
   });
+
+  test('ComparePage supports intra-screen engine mode, selectivity filters, and rank movers cleanly', async ({ page }) => {
+    await signIn(page, '/', { state: 'screens' });
+    await open(page, '/compare', { state: 'screens' });
+    await page.waitForLoadState('networkidle');
+    await expect(page.locator('[data-compare-summary]')).toBeVisible();
+    await expect(page.locator('[data-compare-selectivity-filter]')).toBeVisible();
+    await page.getByRole('button', { name: /Two engines in one screen/i }).click();
+    await page.waitForLoadState('networkidle');
+    await expect(page.locator('[data-compare-summary]')).toBeVisible();
+    expect(await unexplainedDisabled(page)).toEqual([]);
+    await expectNoSeriousAxeViolations(page);
+  });
 });
+
 
