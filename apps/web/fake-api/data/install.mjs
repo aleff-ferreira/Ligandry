@@ -77,7 +77,7 @@ export function installPlan(sc, body = {}) {
     blockers,
     notices: [],
     equivalent_command: `ligandry install --profile ${body.profile ?? 'starter'}`,
-    lock: { version: 1, created_at: iso(), host: { arch: 'x86_64', gpus: ['RTX 5070'], prefix: '~/.ligandry' }, components: [], ligandry: '0.1.0' },
+    lock: { version: 1, created_at: iso(), host: { arch: 'x86_64', gpus: ['RTX 5070'], prefix: '~/.ligandry' }, components: [], ligandry: '0.2.0' },
   };
 }
 

@@ -75,7 +75,7 @@ export function statusDoc(sc) {
   const host = hostFixture(sc.host).system;
   const data = host.disks.find((d) => d.role === 'data') ?? host.disks[0];
   return {
-    api: { version: '0.1.0', uptime_s: 42, pid: 4242 },
+    api: { version: '0.2.0', uptime_s: 42, pid: 4242 },
     gpus: host.gpus.map((g) => ({
       id: g.id,
       name: g.name,
@@ -415,7 +415,7 @@ export function doctorReport(sc) {
       { id: 'record', group: 'record', status: 'ok', title: 'Install record', detail: 'consistent', fixes: [] },
     ],
     support_report: [
-      'Ligandry 0.1.0 support report (fake API)',
+      'Ligandry 0.2.0 support report (fake API)',
       `host fixture: ${sc.host}`,
       `prefix: ${host.prefix.path}`,
       'nothing is ever sent anywhere',

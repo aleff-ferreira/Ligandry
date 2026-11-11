@@ -44,7 +44,7 @@ def test_the_document_has_every_section_of_4_23_with_defaults_and_derived_facts(
                                                                "connectivity_check"}
     assert all(s["what"] for s in doc["privacy"]["sends"])
     assert doc["advanced"]["lan_access"] is False and doc["advanced"]["port"] == 8000 and doc["advanced"]["expert_controls"] is False
-    assert doc["about"]["version"] == "0.1.0" and doc["about"]["licences_url"] == "/licenses.json"
+    assert doc["about"]["version"] == __import__("ligandry").__version__ and doc["about"]["licences_url"] == "/licenses.json"
     assert isinstance(doc["about"]["citations"], list) and doc["updated_at"].endswith("Z")
     assert not (tmp_path / "data" / "settings.json").exists()        # reading never writes
 

@@ -27,7 +27,7 @@ import { runsPage, runDoc, runTimeline, resultsPage, resultSummary, moleculeDoc,
 
 const here = resolve(fileURLToPath(import.meta.url), '..');
 const repoRoot = resolve(here, '../../..');
-const VERSION = '0.1.0';
+const VERSION = JSON.parse(readFileSync(resolve(here, '../package.json'), 'utf8')).version;
 
 // ---- arguments ---------------------------------------------------------------------------------------------------
 const argv = process.argv.slice(2);

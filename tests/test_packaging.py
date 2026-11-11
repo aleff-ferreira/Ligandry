@@ -28,10 +28,12 @@ from pathlib import Path
 
 import pytest
 
+from ligandry import __version__
+
 ROOT = Path(__file__).resolve().parent.parent
 INSTALL_SH = ROOT / "install.sh"
 TRIPLE = f"{platform.machine()}-unknown-linux-gnu"
-WHEEL_NAME = "ligandry-0.1.0-py3-none-any.whl"
+WHEEL_NAME = f"ligandry-{__version__}-py3-none-any.whl"
 BUILT_PAGE = "<!doctype html><html><head><title>Ligandry</title></head><body>built</body></html>\n"
 PLACEHOLDER_PAGE = (ROOT / "apps" / "web" / "placeholder" / "index.html").read_text()     # the committed placeholder (W9)
 STUB_UV = """#!/bin/sh
@@ -116,10 +118,10 @@ def wheels(tmp_path_factory):
 def test_the_wheel_carries_the_interface_the_manifests_and_no_test_hooks(wheels):
     with zipfile.ZipFile(wheels["placeholder"]) as whl:
         names = whl.namelist()
-        meta = whl.read("ligandry-0.1.0.dist-info/METADATA").decode()
-        entry_points = whl.read("ligandry-0.1.0.dist-info/entry_points.txt").decode()
+        meta = whl.read(f"ligandry-{__version__}.dist-info/METADATA").decode()
+        entry_points = whl.read(f"ligandry-{__version__}.dist-info/entry_points.txt").decode()
         index = whl.read("ligandry/web/index.html").decode()
-    assert wheels["placeholder"].name == WHEEL_NAME and "Version: 0.1.0" in meta
+    assert wheels["placeholder"].name == WHEEL_NAME and f"Version: {__version__}" in meta
     assert "ligandry/web/assets/app-abc123.js" in names and 'name="ligandry-placeholder"' in index
     manifests = {n for n in names if n.startswith("ligandry/components/") and n.endswith(".toml")}
     assert manifests == {f"ligandry/components/{p.name}" for p in (ROOT / "ligandry" / "components").glob("*.toml")}
@@ -248,7 +250,7 @@ def test_the_bootstrap_installs_links_and_hands_over_to_setup(tmp_path, release,
         assert proc.returncode == 0, proc.stdout + proc.stderr
         out = proc.stdout
         for line in ("[ok] This computer", "[ok] Disk space", "[ok] Internet        127.0.0.1 reachable",
-                     "[ok] Package tool    uv 0.13.1 downloaded and checked", "[ok] Ligandry 0.1.0  ready (Python",
+                     "[ok] Package tool    uv 0.13.1 downloaded and checked", f"[ok] Ligandry {__version__}  ready (Python",
                      "[ok] Started         Ligandry is running on this computer only", "Finish setup in your browser",
                      "stop it with: ligandry stop"):
             assert line in out, (line, out)
@@ -264,7 +266,7 @@ def test_the_bootstrap_installs_links_and_hands_over_to_setup(tmp_path, release,
         assert "venv --quiet --python 3.12" in calls and "ligandry[server] @ file://" in calls
         assert ("/wheel/built/" in "".join(release.seen)) == (via == "url")
         health = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5).read())
-        assert {k: health[k] for k in ("status", "version", "web")} == {"status": "ok", "version": "0.1.0", "web": "built"}
+        assert {k: health[k] for k in ("status", "version", "web")} == {"status": "ok", "version": __version__, "web": "built"}
         stop = subprocess.run([str(link), "stop"], env=env, capture_output=True, text=True, timeout=60)
         assert stop.returncode == 0 and "no longer running" in stop.stdout, stop.stdout + stop.stderr
         assert not (tmp_path / "data" / "server.json").exists()
