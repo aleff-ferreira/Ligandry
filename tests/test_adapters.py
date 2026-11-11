@@ -187,9 +187,15 @@ def test_dynamicbind_batch_end_to_end(tmp_path, receptor):
     (out / "complete_affinity_prediction.csv").write_text(
         "name,lddt,affinity\nindex0_idx_0,0.6,5.0\nindex0_idx_0,0.8,6.0\nindex1_idx_1,0.5,8.0\n")
     a, b = eng.parse_batch(batch, "")
-    assert a.score == 5.5 and a.score_direction == "higher_better"
+    assert a.score == 5.5 and a.score_direction == "higher_better" and a.pose_path is None
     assert a.extras["lddt"] == 0.8 and a.extras["affinity_best_pose"] == 6.0 and a.extras["n_poses"] == 2
     assert b.score == 8.0
+    lig0_dir = out / "index0_idx_0"
+    lig0_dir.mkdir()
+    sdf_pose = lig0_dir / "rank1_ligand_lddt0.8_affinity6.0.sdf"
+    sdf_pose.write_text("$$$$\n")
+    a_with_pose, _ = eng.parse_batch(batch, "")
+    assert a_with_pose.pose_path == sdf_pose
 
 
 def test_dynamicbind_requires_smiles_and_reports_missing_output(tmp_path, receptor):

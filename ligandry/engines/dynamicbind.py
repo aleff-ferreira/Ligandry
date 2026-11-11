@@ -141,8 +141,14 @@ class DynamicBind(BatchEngine):
                 results.append(Result(lig.name, self.id, error="no prediction for this ligand"))
                 continue
             best = c.loc[c["lddt"].idxmax()]
+            lig_dir = out_dir / f"index{i}_idx_{i}"
+            sdfs = sorted(lig_dir.glob("rank*_ligand*.sdf")) if lig_dir.is_dir() else []
+            if not sdfs and lig_dir.is_dir():
+                sdfs = sorted(lig_dir.glob("*.sdf"))
+            pose_path = sdfs[0] if sdfs else None
             results.append(Result(
                 lig.name, self.id, score=float(o["affinity"].iloc[0]), score_direction="higher_better",
+                pose_path=pose_path,
                 extras={"lddt": float(c["lddt"].max()), "lddt_mean": float(c["lddt"].mean()),
                         "affinity_best_pose": float(best["affinity"]), "n_poses": float(len(c))}))
         return results

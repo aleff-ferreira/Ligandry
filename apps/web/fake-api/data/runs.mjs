@@ -292,11 +292,11 @@ export function moleculeDoc(sc, id, ligand) {
   const contacts =
     row.status === 'done'
       ? [
-          { residue: 'A:LEU399', atoms: 'CD1 — C8', distance_A: 3.31 },
-          { residue: 'A:TRP21', atoms: 'NE1 — O3', distance_A: 3.44 },
-          { residue: 'A:MET113', atoms: 'SD — C10', distance_A: 3.62 },
-          { residue: 'B:HIS461', atoms: 'ND1 — N14', distance_A: 3.74 },
-          { residue: 'B:GLU466', atoms: 'OE1 — N1', distance_A: 3.89 },
+          { residue: 'A:LEU399', atoms: 'CD1 — C8', distance_A: 3.31, interaction: 'hydrophobic' },
+          { residue: 'A:TRP21', atoms: 'NE1 — O3', distance_A: 3.44, interaction: 'hbond' },
+          { residue: 'A:MET113', atoms: 'SD — C10', distance_A: 3.62, interaction: 'hydrophobic' },
+          { residue: 'B:HIS461', atoms: 'ND1 — N14', distance_A: 3.74, interaction: 'hbond' },
+          { residue: 'B:GLU466', atoms: 'OE1 — N1', distance_A: 3.89, interaction: 'salt_bridge' },
         ]
       : [];
   return {
@@ -322,6 +322,9 @@ export function posesDoc(sc, id, ligand) {
       { pose_id: `${ligand}-1`, engine: 'autodock-gpu', rank: 1, score: scoreCell(row), rmsd_to_best: figure('zero', { value: 0, unit: 'A', basis: 'dlg:cluster' }), cluster_size: 7, url: `/api/runs/${id}/poses/${ligand}-1`, format: 'sdf' },
       { pose_id: `${ligand}-2`, engine: 'gnina', rank: 2, score: gninaCell(row), rmsd_to_best: figure('value', { value: 1.4, unit: 'A', basis: 'computed:rmsd' }), cluster_size: 2, url: `/api/runs/${id}/poses/${ligand}-2`, format: 'sdf' },
     ],
+    cross_engine_rmsd_A: {
+      'autodock-gpu:gnina': figure('value', { value: 1.42, unit: 'Å', direction: 'lower_better', basis: `poses:cross_rmsd:${ligand}:autodock-gpu:gnina` }),
+    },
   };
 }
 

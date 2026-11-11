@@ -240,5 +240,21 @@
   "results.molecule.next": "Next →",
   "results.molecule.at_first": "Already at the first ranked molecule.",
   "results.molecule.at_last": "Already at the last ranked molecule.",
-  "results.molecule.rank_of": "Rank {rank} of {total}"
+  "results.molecule.rank_of": "Rank {rank} of {total}",
+  "results.molecule.pose_compare": "Overlay",
+  "results.molecule.pose_comparing": "Overlaying",
+  "results.molecule.cross_engine_rmsd": "Cross-engine RMSD ({pair})",
+  "results.molecule.backbone_rmsd": "Backbone RMSD",
+  "results.molecule.pocket_rmsd": "Pocket RMSD",
+  "results.molecule.plddt_mean": "Mean pLDDT {value}",
+  "results.molecule.induced_backbone": "Show predicted protein trace",
+  "results.molecule.col_interaction": "Heuristic type",
+  "results.molecule.interaction.hbond": "H-bond candidate",
+  "results.molecule.interaction.salt_bridge": "Salt bridge",
+  "results.molecule.interaction.pi_stacking": "Aromatic stacking",
+  "results.molecule.interaction.halogen_bond": "Halogen bond",
+  "results.molecule.interaction.hydrophobic": "Hydrophobic",
+  "results.molecule.interaction.steric_clash": "Steric clash",
+  "results.molecule.interaction.proximity": "Proximity"
 }
+

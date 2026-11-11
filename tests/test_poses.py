@@ -363,3 +363,146 @@ def test_symmetry_rmsd_handles_flipped_phenyl_and_carboxylate_and_cross_engine_r
     assert "gnina" in adg["cross_engine_rmsd_A"]
     assert adg["cross_engine_rmsd_A"]["gnina"]["unit"] == "Å"
 
+
+def test_kabsch_superposition_and_unified_boltz2_dynamicbind_receptor_frame(client, tmp_path):
+    """Boltz-2 co-folded PDBs and DynamicBind induced-fit SDF+PDB pairs in arbitrary prediction frames are Kabsch-aligned
+    onto the reference receptor C-alpha trace so in_box, contacts, and cross_engine_rmsd_A work in a unified 3D frame."""
+    import numpy as np
+    from ligandry.poses import _apply_transform_pdb, _apply_transform_sdf, kabsch_transform
+
+    # 1. Verify kabsch_transform recovers exact rigid-body rotation + translation with det(R) = +1
+    ref_pts = [(0.0, 0.0, 0.0), (5.0, 0.0, 0.0), (0.0, 6.0, 0.0), (0.0, 0.0, 7.0), (3.0, 4.0, 5.0)]
+    # 90 deg rotation around Z: (x, y, z) -> (-y, x, z), plus translation (+50, -30, +20)
+    mob_pts = [(-y + 50.0, x - 30.0, z + 20.0) for (x, y, z) in ref_pts]
+    kabsch = kabsch_transform(mob_pts, ref_pts)
+    assert kabsch is not None
+    rot, trans, rmsd = kabsch
+    assert rmsd == 0.0
+    assert np.linalg.det(np.asarray(rot)) == pytest.approx(1.0, abs=1e-6)
+
+    # 2. Seed a run with AutoDock-GPU, GNINA, Boltz-2 (rotated/translated frame), and DynamicBind (rotated/translated frame)
+    c, home = client
+    rid = seeded_run(home)
+    st = store()
+    adg_key = result_key(rid, "autodock-gpu", "benznidazole")
+    adg_lig_pdb = c.get(f"/api/runs/{rid}/poses/{adg_key}-1?format=pdb").text
+    rec_pdb = c.get(f"/api/runs/{rid}/receptor?format=pdb").text
+
+    # Forward transform from receptor frame into an arbitrary prediction frame: 90 deg Z-rotation + (+50, -30, +20) shift
+    fwd_rot = [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+    fwd_trans = [50.0, -30.0, 20.0]
+
+    # Build Boltz-2 complex PDB in the arbitrary prediction frame (with pLDDT 88.5 in B-factor column)
+    pred_rec_lines = []
+    for line in _apply_transform_pdb(rec_pdb, fwd_rot, fwd_trans).splitlines():
+        if line.startswith("ATOM") and len(line) >= 66:
+            line = f"{line[:60]} 88.50{line[66:]}"
+            pred_rec_lines.append(line)
+    pred_lig_lines = [
+        l for l in _apply_transform_pdb(adg_lig_pdb, fwd_rot, fwd_trans).splitlines()
+        if l.startswith("HETATM")
+    ]
+    boltz_dir = run_dir(rid) / "boltz2" / "benznidazole"
+    boltz_dir.mkdir(parents=True)
+    boltz_pdb_0 = boltz_dir / "benznidazole_model_0.pdb"
+    boltz_pdb_0.write_text("\n".join([*pred_rec_lines, *pred_lig_lines, "END"]) + "\n")
+    (boltz_dir / "confidence_benznidazole_model_0.json").write_text(json.dumps({"confidence_score": 0.86, "iptm": 0.81}))
+    st.save_result(
+        rid,
+        Result("benznidazole", "boltz2", score=0.93, score_direction="higher_better", pose_path=boltz_pdb_0,
+               extras={"binder_probability": 0.93, "confidence_score": 0.86, "iptm": 0.81}),
+    )
+
+    # Build DynamicBind output folder in the arbitrary prediction frame
+    from ligandry.poses import pdb_to_sdf
+    db_dir = run_dir(rid) / "dynamicbind" / "results" / "screen" / "index0_idx_0"
+    db_dir.mkdir(parents=True)
+    db_sdf_1 = db_dir / "rank1_ligand_lddt0.84_affinity6.70.sdf"
+    db_rec_1 = db_dir / "rank1_receptor_lddt0.84_affinity6.70.pdb"
+    db_sdf_1.write_text(_apply_transform_sdf(pdb_to_sdf(adg_lig_pdb, "benznidazole"), fwd_rot, fwd_trans))
+    db_rec_1.write_text("\n".join([*pred_rec_lines, "END"]) + "\n")
+    st.save_result(
+        rid,
+        Result("benznidazole", "dynamicbind", score=6.70, score_direction="higher_better", pose_path=db_sdf_1,
+               extras={"lddt": 0.84, "affinity_best_pose": 6.70, "n_poses": 1.0}),
+    )
+
+    poses_doc = c.get(f"/api/runs/{rid}/results/benznidazole/poses").json()
+    b2 = poses_doc["engines"]["boltz2"]
+    db = poses_doc["engines"]["dynamicbind"]
+
+    # Both Boltz-2 and DynamicBind are now Kabsch-aligned into the receptor frame!
+    assert b2["available"] is True and b2["frame"] == "receptor"
+    assert b2["poses"][0]["in_box"] is True
+    assert b2["poses"][0]["backbone_rmsd_A"]["value"] == pytest.approx(0.0, abs=0.02)
+    assert b2["poses"][0]["plddt_mean"] == pytest.approx(88.5, abs=0.1)
+    assert b2["poses"][0]["protein_url"].endswith("?format=pdb&part=protein")
+    assert b2["cross_engine_rmsd_A"]["autodock-gpu"]["value"] == pytest.approx(0.0, abs=0.05)
+
+    assert db["available"] is True and db["frame"] == "receptor" and db["native_format"] == "sdf"
+    assert db["poses"][0]["in_box"] is True
+    assert db["poses"][0]["scores"]["lddt"]["value"] == pytest.approx(0.84)
+    assert db["poses"][0]["scores"]["affinity"]["value"] == pytest.approx(6.70)
+    assert db["poses"][0]["backbone_rmsd_A"]["value"] == pytest.approx(0.0, abs=0.02)
+    assert db["cross_engine_rmsd_A"]["autodock-gpu"]["value"] == pytest.approx(0.0, abs=0.05)
+    assert db["cross_engine_rmsd_A"]["boltz2"]["value"] == pytest.approx(0.0, abs=0.05)
+
+    # Verify serving ligand SDF/PDB, aligned protein PDB, and full complex PDB
+    bkey = result_key(rid, "boltz2", "benznidazole")
+    b_sdf = c.get(f"/api/runs/{rid}/poses/{bkey}-1?format=sdf")
+    assert b_sdf.status_code == 200 and b_sdf.headers["x-ligandry-frame"] == "receptor"
+    assert "x-ligandry-backbone-rmsd" in b_sdf.headers
+    b_prot = c.get(f"/api/runs/{rid}/poses/{bkey}-1?format=pdb&part=protein")
+    assert b_prot.status_code == 200 and "ATOM" in b_prot.text and "HETATM" not in b_prot.text
+    b_comp = c.get(f"/api/runs/{rid}/poses/{bkey}-1?format=pdb&part=complex")
+    assert b_comp.status_code == 200 and "ATOM" in b_comp.text and "HETATM" in b_comp.text
+
+    dkey = result_key(rid, "dynamicbind", "benznidazole")
+    d_sdf = c.get(f"/api/runs/{rid}/poses/{dkey}-1?format=sdf")
+    assert d_sdf.status_code == 200 and d_sdf.headers["x-ligandry-frame"] == "receptor"
+    d_prot = c.get(f"/api/runs/{rid}/poses/{dkey}-1?format=pdb&part=protein")
+    assert d_prot.status_code == 200 and "ATOM" in d_prot.text
+
+    # Contacts on the Kabsch-aligned Boltz-2 pose match the AutoDock-GPU pocket residues
+    b_contacts = c.get(f"/api/runs/{rid}/results/benznidazole/contacts?pose_id={bkey}-1").json()
+    assert len(b_contacts["residues"]) == 7 and b_contacts["residues"][0]["resname"] == "LEU"
+
+
+def test_geometry_aware_typed_interactions_opt_in(client):
+    """`?typed=1` classifies geometry-aware non-covalent interactions (H-bond, salt bridge, halogen bond, pi-stacking,
+    hydrophobic, steric clash) while `?typed=0` (default) remains strictly distance-only."""
+    from ligandry.poses import typed_interactions
+
+    rec_atoms = [
+        {"chain": "A", "resnum": "10", "resname": "ASP", "name": "OD1", "element": "O", "x": 0.0, "y": 0.0, "z": 0.0},
+        {"chain": "A", "resnum": "20", "resname": "SER", "name": "OG", "element": "O", "x": 10.0, "y": 0.0, "z": 0.0},
+        {"chain": "A", "resnum": "30", "resname": "PHE", "name": "CZ", "element": "C", "x": 20.0, "y": 0.0, "z": 0.0},
+        {"chain": "A", "resnum": "40", "resname": "LEU", "name": "CD1", "element": "C", "x": 30.0, "y": 0.0, "z": 0.0},
+        {"chain": "A", "resnum": "50", "resname": "ALA", "name": "CB", "element": "C", "x": 40.0, "y": 0.0, "z": 0.0},
+    ]
+    lig_atoms = [
+        # Salt bridge N at 2.9 A from ASP10 OD1
+        {"name": "N1", "element": "N", "x": 2.9, "y": 0.0, "z": 0.0, "index": 0},
+        # H-bond O at 2.8 A from SER20 OG, bonded to C at (12.8, 1.0, 0.0) so angle > 100 deg
+        {"name": "O1", "element": "O", "x": 12.8, "y": 0.0, "z": 0.0, "index": 1},
+        {"name": "C1", "element": "C", "x": 14.0, "y": 0.8, "z": 0.0, "index": 2},
+        # Aromatic ring atom C at 3.6 A from PHE30 CZ with two bonded neighbors
+        {"name": "C2", "element": "C", "x": 23.6, "y": 0.0, "z": 0.0, "index": 3},
+        {"name": "C3", "element": "C", "x": 24.5, "y": 1.0, "z": 0.0, "index": 4},
+        {"name": "C4", "element": "C", "x": 24.5, "y": -1.0, "z": 0.0, "index": 5},
+        # Nonpolar C at 3.6 A from LEU40 CD1
+        {"name": "C5", "element": "C", "x": 33.6, "y": 0.0, "z": 0.0, "index": 6},
+        {"name": "C6", "element": "C", "x": 35.0, "y": 0.0, "z": 0.0, "index": 7},
+        # Steric clash at 1.7 A from ALA50 CB
+        {"name": "C7", "element": "C", "x": 41.7, "y": 0.0, "z": 0.0, "index": 8},
+    ]
+    found = typed_interactions(rec_atoms, lig_atoms)
+    kinds = {item["kind"] for item in found}
+    assert {"salt_bridge", "hbond", "pi_stacking", "hydrophobic", "steric_clash"} <= kinds
+
+    c, home = client
+    rid = seeded_run(home)
+    opt_in = c.get(f"/api/runs/{rid}/results/benznidazole/contacts?typed=1").json()
+    assert opt_in["method"] == "distance_and_geometry"
+    assert isinstance(opt_in["typed"], list)
+
