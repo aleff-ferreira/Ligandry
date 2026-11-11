@@ -360,6 +360,78 @@ export function posesDoc(sc, id, ligand) {
     cross_engine_rmsd_A: {
       'autodock-gpu:gnina': figure('value', { value: 1.42, unit: 'Å', direction: 'lower_better', basis: `poses:cross_rmsd:${ligand}:autodock-gpu:gnina` }),
     },
+    interaction_consensus: {
+      engines: ['autodock-gpu', 'gnina'],
+      cutoff_A: 4.0,
+      conserved_residues: 4,
+      residues: [
+        {
+          residue: 'B:GLU466',
+          chain: 'B',
+          resnum: '466',
+          resname: 'GLU',
+          engines_count: 2,
+          total_engines: 2,
+          primary_interaction: 'salt_bridge',
+          min_distance_A: 3.12,
+          by_engine: {
+            'autodock-gpu': { primary: 'salt_bridge', kinds: ['salt_bridge', 'hbond'], min_distance_A: 3.12 },
+            gnina: { primary: 'salt_bridge', kinds: ['salt_bridge'], min_distance_A: 3.24 },
+          },
+        },
+        {
+          residue: 'B:HIS461',
+          chain: 'B',
+          resnum: '461',
+          resname: 'HIS',
+          engines_count: 2,
+          total_engines: 2,
+          primary_interaction: 'hbond',
+          min_distance_A: 3.38,
+          by_engine: {
+            'autodock-gpu': { primary: 'hbond', kinds: ['hbond'], min_distance_A: 3.38 },
+            gnina: { primary: 'hbond', kinds: ['hbond', 'pi_stacking'], min_distance_A: 3.45 },
+          },
+        },
+        {
+          residue: 'A:TRP21',
+          chain: 'A',
+          resnum: '21',
+          resname: 'TRP',
+          engines_count: 2,
+          total_engines: 2,
+          primary_interaction: 'hbond',
+          min_distance_A: 3.44,
+          by_engine: {
+            'autodock-gpu': { primary: 'hbond', kinds: ['hbond'], min_distance_A: 3.44 },
+            gnina: { primary: 'pi_stacking', kinds: ['pi_stacking'], min_distance_A: 3.61 },
+          },
+        },
+        {
+          residue: 'A:LEU399',
+          chain: 'A',
+          resnum: '399',
+          resname: 'LEU',
+          engines_count: 2,
+          total_engines: 2,
+          primary_interaction: 'hydrophobic',
+          min_distance_A: 3.31,
+          by_engine: {
+            'autodock-gpu': { primary: 'hydrophobic', kinds: ['hydrophobic'], min_distance_A: 3.31 },
+            gnina: { primary: 'hydrophobic', kinds: ['hydrophobic'], min_distance_A: 3.52 },
+          },
+        },
+      ],
+      ifp_tanimoto: {
+        'autodock-gpu:gnina': figure('value', {
+          value: 0.778,
+          unit: '0 to 1',
+          direction: 'higher_better',
+          evidence: 'estimate',
+          basis: `derived:plif_tanimoto:${ligand}:autodock-gpu_vs_gnina`,
+        }),
+      },
+    },
   };
 }
 

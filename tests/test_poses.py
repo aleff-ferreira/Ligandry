@@ -447,6 +447,13 @@ def test_kabsch_superposition_and_unified_boltz2_dynamicbind_receptor_frame(clie
     assert db["cross_engine_rmsd_A"]["autodock-gpu"]["value"] == pytest.approx(0.0, abs=0.05)
     assert db["cross_engine_rmsd_A"]["boltz2"]["value"] == pytest.approx(0.0, abs=0.05)
 
+    # Cross-engine Protein-Ligand Interaction Fingerprint (PLIF / IFP) consensus across all 4 receptor-frame engines
+    plif = poses_doc["interaction_consensus"]
+    assert plif["conserved_residues"] >= 1
+    assert set(plif["engines"]) >= {"autodock-gpu", "gnina", "boltz2", "dynamicbind"}
+    assert plif["ifp_tanimoto"]["autodock-gpu:boltz2"]["value"] == pytest.approx(1.0, abs=0.05)
+    assert plif["ifp_tanimoto"]["autodock-gpu:dynamicbind"]["value"] == pytest.approx(1.0, abs=0.05)
+
     # Verify serving ligand SDF/PDB, aligned protein PDB, and full complex PDB
     bkey = result_key(rid, "boltz2", "benznidazole")
     b_sdf = c.get(f"/api/runs/{rid}/poses/{bkey}-1?format=sdf")
