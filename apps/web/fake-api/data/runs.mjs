@@ -315,12 +315,23 @@ export function moleculeDoc(sc, id, ligand) {
 export function posesDoc(sc, id, ligand) {
   const row = RESULTS.find((r) => r.ligand === ligand);
   if (!row) return { poses: [], receptor_url: `/api/runs/${id}/receptor`, box: null };
+  const checks = {
+    passed: true,
+    passed_count: 4,
+    total_checks: 4,
+    bond_lengths_ok: true,
+    intramolecular_clash_free: true,
+    intramolecular_clashes: 0,
+    intermolecular_clash_free: true,
+    intermolecular_clashes: 0,
+    in_box: true,
+  };
   return {
     receptor_url: `/api/runs/${id}/receptor`,
     box: { center: [58.99, 58.47, 49.19], size: [30.0, 26.25, 26.25] },
     poses: [
-      { pose_id: `${ligand}-1`, engine: 'autodock-gpu', rank: 1, score: scoreCell(row), rmsd_to_best: figure('zero', { value: 0, unit: 'A', basis: 'dlg:cluster' }), cluster_size: 7, url: `/api/runs/${id}/poses/${ligand}-1`, format: 'sdf' },
-      { pose_id: `${ligand}-2`, engine: 'gnina', rank: 2, score: gninaCell(row), rmsd_to_best: figure('value', { value: 1.4, unit: 'A', basis: 'computed:rmsd' }), cluster_size: 2, url: `/api/runs/${id}/poses/${ligand}-2`, format: 'sdf' },
+      { pose_id: `${ligand}-1`, engine: 'autodock-gpu', rank: 1, score: scoreCell(row), rmsd_to_best: figure('zero', { value: 0, unit: 'A', basis: 'dlg:cluster' }), cluster_size: 7, url: `/api/runs/${id}/poses/${ligand}-1`, format: 'sdf', checks },
+      { pose_id: `${ligand}-2`, engine: 'gnina', rank: 2, score: gninaCell(row), rmsd_to_best: figure('value', { value: 1.4, unit: 'A', basis: 'computed:rmsd' }), cluster_size: 2, url: `/api/runs/${id}/poses/${ligand}-2`, format: 'sdf', checks },
     ],
     cross_engine_rmsd_A: {
       'autodock-gpu:gnina': figure('value', { value: 1.42, unit: 'Å', direction: 'lower_better', basis: `poses:cross_rmsd:${ligand}:autodock-gpu:gnina` }),

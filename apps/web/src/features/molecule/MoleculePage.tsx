@@ -22,6 +22,12 @@ interface AuditBondRow {
   moves_heavy_atoms?: number | null;
 }
 
+interface PoseChecksSummary {
+  passed?: boolean;
+  passed_count?: number;
+  total_checks?: number;
+}
+
 interface NormalizedPose {
   pose_id: string;
   rank: number;
@@ -34,6 +40,7 @@ interface NormalizedPose {
   pocket_backbone_rmsd_A?: FigureLike | null;
   plddt_mean?: number | null;
   protein_url?: string | null;
+  checks?: PoseChecksSummary | null;
 }
 
 interface RawBackendPose {
@@ -46,7 +53,10 @@ interface RawBackendPose {
   pocket_backbone_rmsd_A?: FigureLike | null;
   plddt_mean?: number | null;
   protein_url?: string | null;
+  checks?: PoseChecksSummary | null;
 }
+
+const CONTACT_CUTOFFS = [3.5, 4.0, 4.5] as const;
 
 function describeInteraction(kind?: string | null): { label: string; tone: 'strong' | 'neutral' } {
   switch (kind) {
@@ -144,6 +154,7 @@ export function MoleculePage() {
   const [selectedPoseId, setSelectedPoseId] = useState<string | null>(null);
   const [comparePoseId, setComparePoseId] = useState<string | null>(null);
   const [showInducedBackbone, setShowInducedBackbone] = useState(true);
+  const [contactCutoff, setContactCutoff] = useState<number>(4.0);
   const [receptorText, setReceptorText] = useState<string | null>(null);
   const [rawPoseModel, setRawPoseModel] = useState<string | null>(null);
   const [poseText, setPoseText] = useState<string | null>(null);
@@ -225,6 +236,7 @@ export function MoleculePage() {
           pocket_backbone_rmsd_A: p.pocket_backbone_rmsd_A ?? null,
           plddt_mean: p.plddt_mean ?? null,
           protein_url: p.protein_url ?? null,
+          checks: p.checks ?? null,
         })),
       ),
     [rawPoses, id],
@@ -367,6 +379,14 @@ export function MoleculePage() {
             {typeof effectivePose?.plddt_mean === 'number' ? (
               <Tag tone="strong">{copy('results.molecule.plddt_mean', { value: formatDecimal(effectivePose.plddt_mean, 1) })}</Tag>
             ) : null}
+            {typeof effectivePose?.checks?.passed_count === 'number' && typeof effectivePose?.checks?.total_checks === 'number' ? (
+              <Tag tone={effectivePose.checks.passed ? 'strong' : 'neutral'}>
+                {copy('results.molecule.geometry_checks', {
+                  passed: formatCount(effectivePose.checks.passed_count),
+                  total: formatCount(effectivePose.checks.total_checks),
+                })}
+              </Tag>
+            ) : null}
             {effectivePose?.protein_url ? (
               <Button size="sm" variant={showInducedBackbone ? 'primary' : 'secondary'} onClick={() => setShowInducedBackbone((prev) => !prev)}>
                 {copy('results.molecule.induced_backbone')}
@@ -484,10 +504,30 @@ export function MoleculePage() {
       <Banner kind="info" title={copy('results.molecule.energy_unavailable', { reason: copy('results.reason.no_breakdown') })} />
     );
 
+  const filteredContacts = (data.contacts ?? []).filter((c) => c.distance_A <= contactCutoff);
   const contactsTabContent = (
     <div className="space-y-3">
-      <Banner kind="info" title={copy('results.molecule.contacts_honesty')} />
-      {data.contacts && data.contacts.length > 0 ? (
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex-1">
+          <Banner kind="info" title={copy('results.molecule.contacts_honesty')} />
+        </div>
+        {data.contacts && data.contacts.length > 0 ? (
+          <div className="flex items-center gap-1.5 text-xs text-ink-2">
+            <span>{copy('results.molecule.cutoff_label')}</span>
+            {CONTACT_CUTOFFS.map((opt) => (
+              <Button
+                key={opt}
+                size="sm"
+                variant={contactCutoff === opt ? 'primary' : 'secondary'}
+                onClick={() => setContactCutoff(opt)}
+              >
+                {`${formatDecimal(opt, 1)} Å`}
+              </Button>
+            ))}
+          </div>
+        ) : null}
+      </div>
+      {filteredContacts.length > 0 ? (
         <section className="rounded-3 border border-line-2 bg-surface-1 p-5">
           <table className="w-full border-collapse text-sm">
             <thead>
@@ -499,7 +539,7 @@ export function MoleculePage() {
               </tr>
             </thead>
             <tbody>
-              {data.contacts.map((c, idx) => {
+              {filteredContacts.map((c, idx) => {
                 const inter = describeInteraction(c.interaction);
                 return (
                   <tr key={`${c.residue}-${idx}`} className="border-b border-line last:border-0">

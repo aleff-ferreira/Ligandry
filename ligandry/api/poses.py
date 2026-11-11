@@ -66,11 +66,13 @@ class EnergyDoc(BaseModel):
 
 
 class ContactsDoc(BaseModel):
+    model_config = ConfigDict(extra="allow")
     method: str
     cutoff_A: float
     pose_id: str
     residues: List[Dict[str, Any]]
     typed: Optional[List[Dict[str, Any]]] = None
+    checks: Optional[Dict[str, Any]] = None
     note: str
     pairs: List[Dict[str, Any]] = Field(default_factory=list, description="atom pairs within the cut-off, nearest first (capped)")
 
