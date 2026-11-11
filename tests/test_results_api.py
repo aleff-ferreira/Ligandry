@@ -650,3 +650,37 @@ def test_medchem_profile_motifs_and_sar_neighbors(client):
     assert first_nb["delta_figure"]["state"] == "value"
 
 
+def test_compare_kendall_tau_selectivity_and_per_engine_ranks(client):
+    from ligandry.api.runs import _classify_selectivity
+    from ligandry.results import kendall_tau
+
+    # Identical rank order -> tau = +1.0; exact inverse -> tau = -1.0
+    assert kendall_tau([-9.0, -8.0, -7.0, -6.0], [-9.0, -8.0, -7.0, -6.0]) == 1.0
+    assert kendall_tau([-9.0, -8.0, -7.0, -6.0], [-6.0, -7.0, -8.0, -9.0]) == -1.0
+    # Opposite score directions (kcal/mol lower_better vs pKd higher_better) align to +1.0
+    assert kendall_tau([-9.0, -8.0, -7.0], [9.0, 8.0, 7.0], "lower_better", "higher_better") == 1.0
+
+    # Selectivity classification distinguishes selective_a, selective_b, and shared_top
+    assert _classify_selectivity(1, 9, 10, 10)[2] == "selective_a"
+    assert _classify_selectivity(9, 1, 10, 10)[2] == "selective_b"
+    assert _classify_selectivity(1, 2, 10, 10)[2] == "shared_top"
+
+    c, tmp = client
+    ligs = [{"name": "aa"}, {"name": "bbbb"}, {"name": "cccccc"}, {"name": "dddddddd"}]
+    a = start(c, tmp, name="wt", ligands=ligs)["id"]
+    b = start(c, tmp, name="mut", ligands=ligs, engines=[{"engine_id": "apifake"}, {"engine_id": "apibroken"}])["id"]
+    wait_done(c, a)
+    wait_done(c, b)
+
+    doc = c.get(f"/api/compare?a={a}&b={b}").json()
+    assert doc["summary"]["kendall_tau"] == 1.0
+    assert doc["summary"]["top20_jaccard"] == 1.0
+    assert doc["available_engines"] == {"a": ["apifake"], "b": ["apifake", "apibroken"]}
+
+    # Failed engine in mode=engines must get rank_b = None rather than copying main_engine's rank
+    eng_cmp = c.get(f"/api/compare?a={b}&b={b}&mode=engines&x=apifake&y=apibroken").json()
+    assert eng_cmp["rows"]["rows"][0]["rank_a"] == 1
+    assert eng_cmp["rows"]["rows"][0]["rank_b"] is None
+
+
+

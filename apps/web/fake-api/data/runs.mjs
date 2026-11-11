@@ -1452,41 +1452,101 @@ export function runLog() {
   };
 }
 
-export function compareDoc(sc, a, b) {
-  const permutedRanks = [1, 3, 2, 5, 4, 6];
-  const rows = RESULTS.slice(0, 6).map((row, idx) => ({
-    ligand: row.ligand,
-    a: scoreCell(row),
-    b: scoreCell({
-      ...row,
-      adg:
-        row.adg === null
-          ? null
-          : Number((row.adg + (idx % 2 === 0 ? 0.35 : -0.25)).toFixed(2)),
-    }),
-    rank_a: row.rank,
-    rank_b: row.rank === null ? null : (permutedRanks[idx] ?? row.rank),
-    changed: (permutedRanks[idx] ?? row.rank) !== row.rank,
-  }));
+export function compareDoc(sc, a, b, mode = "screens", x = null, y = null) {
+  const isEngines = mode === "engines";
+  const engX = x || "autodock-gpu";
+  const engY = y || (isEngines ? "gnina" : "autodock-gpu");
+  const permutedRanks = [1, 4, 2, 5, 3, 6];
+  const selectivities = [
+    "shared_top",
+    "selective_a",
+    "shared_top",
+    "neutral",
+    "selective_b",
+    "neutral",
+  ];
+  const rows = RESULTS.slice(0, 6).map((row, idx) => {
+    const rA = row.rank;
+    const rB = row.rank === null ? null : (permutedRanks[idx] ?? row.rank);
+    return {
+      ligand: row.ligand,
+      a: scoreCell(row),
+      b: isEngines
+        ? figure("value", {
+            value: row.cnn_aff ?? 6.2,
+            unit: "pK",
+            direction: "higher_better",
+            basis: "results:gnina",
+          })
+        : scoreCell({
+            ...row,
+            adg:
+              row.adg === null
+                ? null
+                : Number((row.adg + (idx % 2 === 0 ? 0.35 : -0.25)).toFixed(2)),
+          }),
+      rank_a: rA,
+      rank_b: rB,
+      rank_change: rA !== null && rB !== null ? rA - rB : null,
+      selectivity_class: selectivities[idx] ?? "neutral",
+      changed: rB !== rA,
+    };
+  });
   return {
-    a: {
-      run_id: a ?? "run-finished",
-      name: "Example: TR vs 6 molecules (Seed 8415)",
+    mode,
+    available_engines: {
+      a: ["autodock-gpu", "gnina"],
+      b: ["autodock-gpu", "gnina"],
     },
-    b: { run_id: b ?? "run-paused", name: "Replicate screen (Seed 9021)" },
+    a: {
+      id: a ?? "run-finished",
+      run_id: a ?? "run-finished",
+      name: isEngines
+        ? `Example: TR vs 6 molecules (${engX})`
+        : "Example: TR vs 6 molecules (Seed 8415)",
+      engine: engX,
+    },
+    b: {
+      id: (isEngines ? a : b) ?? "run-paused",
+      run_id: (isEngines ? a : b) ?? "run-paused",
+      name: isEngines
+        ? `Example: TR vs 6 molecules (${engY})`
+        : "Replicate screen (Seed 9021)",
+      engine: engY,
+    },
     comparable: false,
     why_not: [
-      "The two screens used different seeds and molecule options, so only the shared molecules are compared.",
+      isEngines
+        ? "Two engines score on different scales: showing ranks only."
+        : "The two screens used different seeds and molecule options, so only the shared molecules are compared.",
     ],
-    differences: [
-      { field: "seed", a: "8415", b: "9021" },
-      {
-        field: "flexibility",
-        a: "all free to bend",
-        b: "1 rigid body (your choice)",
-      },
-    ],
+    differences: isEngines
+      ? [{ field: "engine", a: engX, b: engY }]
+      : [
+          { field: "seed", a: "8415", b: "9021" },
+          {
+            field: "flexibility",
+            a: "all free to bend",
+            b: "1 rigid body (your choice)",
+          },
+        ],
     rows,
+    summary: {
+      spearman: 0.886,
+      kendall_tau: 0.733,
+      n: 6,
+      top20_overlap: 6,
+      top20_jaccard: 1.0,
+      selective_a_count: 1,
+      selective_b_count: 1,
+      shared_top_count: 2,
+      only_a: 0,
+      only_b: 0,
+    },
+    movers: [
+      { ligand: "nifurtimox", rank_change: -2 },
+      { ligand: "fexinidazole", rank_change: 2 },
+    ],
     spearman: figure("value", {
       value: 0.886,
       unit: "",
