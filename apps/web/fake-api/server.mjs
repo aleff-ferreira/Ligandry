@@ -263,6 +263,21 @@ async function api(req, res, url, sel) {
     return fail(res, 401, 'E_NOT_SIGNED_IN', { title: 'This window is not signed in.' });
   }
   if (is('GET', '/api/system')) return send(res, 200, systemDoc(sc, VERSION));
+  if (is('POST', '/api/system/update-check')) {
+    if (sc.faults.includes('net_down')) return fail(res, 409, 'E_OFFLINE', { title: 'GitHub Releases could not be reached to check for updates.' });
+    return send(res, 200, {
+      current_version: VERSION,
+      latest_version: VERSION,
+      tag_name: `v${VERSION}`,
+      update_available: false,
+      published_at: '2026-11-11T00:00:00Z',
+      html_url: 'https://github.com/aleff-ferreira/Ligandry/releases',
+      wheel_url: null,
+      sha256_url: null,
+      checked_at: new Date().toISOString(),
+      note: null,
+    });
+  }
   if (is('GET', '/api/status')) return send(res, 200, statusDoc(sc));
   if (is('GET', '/api/devices')) return send(res, 200, devicesDoc(sc));
   if (is('GET', '/api/network')) return send(res, 200, networkDoc(sc));

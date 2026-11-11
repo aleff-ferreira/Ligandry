@@ -320,6 +320,7 @@ export async function installFlexMock(page: Page, options: MockOptions = {}): Pr
       draft_id: 'drf-flex',
       draft_hash: draftHash,
       can_start: open.length === 0,
+      start_label: '',
       decisions: decs,
       notices: [],
       blockers: [],

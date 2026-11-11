@@ -506,6 +506,58 @@
         }
       }
     },
+    "/api/system/update-check": {
+      "post": {
+        "operationId": "checkUpdates",
+        "summary": "manual GitHub Releases update check (7.4)",
+        "tags": [
+          "system"
+        ],
+        "x-owner": "ligandry/api/machine.py",
+        "responses": {
+          "200": {
+            "description": "ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateCheckDoc"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "offline mode or network unreachable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "upstream release service unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/status": {
       "get": {
         "operationId": "getStatus",
@@ -27495,15 +27547,24 @@
         "type": "object",
         "properties": {
           "pdb_id": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "alphafold_id": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "name": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           }
-        },
-        "required": [
-          "pdb_id"
-        ]
+        }
       },
       "ReceptorChoices": {
         "type": "object",
@@ -27971,6 +28032,48 @@
                 },
                 "note": {
                   "type": "string"
+                },
+                "profile": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "residue_count": {
+                          "type": "integer"
+                        },
+                        "hydrophobic_count": {
+                          "type": "integer"
+                        },
+                        "polar_count": {
+                          "type": "integer"
+                        },
+                        "charged_count": {
+                          "type": "integer"
+                        },
+                        "aromatic_count": {
+                          "type": "integer"
+                        },
+                        "hydrophobic_fraction": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "druggability_index": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "druggability_class": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -36492,7 +36595,8 @@
             "type": "string",
             "enum": [
               "minmax",
-              "rank"
+              "rank",
+              "rrf"
             ]
           },
           "compatibility": {
@@ -36550,7 +36654,8 @@
             "type": "string",
             "enum": [
               "minmax",
-              "rank"
+              "rank",
+              "rrf"
             ]
           }
         },
@@ -36577,7 +36682,8 @@
                     "type": "string",
                     "enum": [
                       "minmax",
-                      "rank"
+                      "rank",
+                      "rrf"
                     ]
                   },
                   "saved_at": {
@@ -36647,6 +36753,12 @@
                     ]
                   }
                 }
+              },
+              "pareto": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
               }
             },
             "required": [
@@ -36676,6 +36788,9 @@
                     "integer",
                     "null"
                   ]
+                },
+                "pareto": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -38333,6 +38448,72 @@
           }
         ],
         "description": "the typed unions live in packages/api-client/events.d.ts and apps/web/src/shared/api/events.ts (contract 11)"
+      },
+      "UpdateCheckDoc": {
+        "type": "object",
+        "properties": {
+          "current_version": {
+            "type": "string"
+          },
+          "latest_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tag_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "update_available": {
+            "type": "boolean"
+          },
+          "published_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "html_url": {
+            "type": "string"
+          },
+          "wheel_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sha256_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "checked_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "current_version",
+          "latest_version",
+          "tag_name",
+          "update_available",
+          "published_at",
+          "html_url",
+          "wheel_url",
+          "sha256_url",
+          "checked_at",
+          "note"
+        ]
       }
     },
     "securitySchemes": {

@@ -45,20 +45,27 @@ Virtual screening workflows often require stitching together fragile shell scrip
 On **Ubuntu 20.04 / 22.04 / 24.04** (native Linux or **WSL2** on Windows):
 
 ```bash
+curl -fsSL https://raw.githubusercontent.com/aleff-ferreira/Ligandry/main/install.sh | sh
+```
+
+Or from a local clone:
+
+```bash
 git clone https://github.com/aleff-ferreira/Ligandry.git
 cd Ligandry
 ./install.sh
 ```
 
-`./install.sh` inspects your hardware, bootstraps a SHA-256-verified [`uv`](https://github.com/astral-sh/uv) and isolated Python 3.12 launcher into `~/.ligandry`, builds the web interface automatically if needed, links `~/.local/bin/ligandry`, starts the local loopback server, and opens Ligandry in your browser.
+`install.sh` inspects your hardware, bootstraps a SHA-256-verified [`uv`](https://github.com/astral-sh/uv) and isolated Python 3.12 launcher into `~/.ligandry`, installs the SHA-256-verified release wheel (or builds from source inside a git checkout), links `~/.local/bin/ligandry`, starts the local loopback server, and opens Ligandry in your browser.
 
 ### Everyday Usage
 
-Once installed, three commands cover day-to-day operation:
+Once installed, four commands cover day-to-day operation:
 
 ```bash
 ligandry          # Opens Ligandry in your browser (starts the background server if stopped)
 ligandry doctor   # Live-probes every installed GPU engine, binary, and CUDA/cuDNN library
+ligandry update   # Checks GitHub Releases manually (add --yes to verify SHA-256 & upgrade)
 ligandry stop     # Stops the local background server
 ```
 

@@ -434,7 +434,7 @@ function build2DDrawing(name, a) {
     const bonds = skeletonPairs.map(([u, v, ord]) => {
       const hit = auditedMap.get(`${Math.min(u, v)}-${Math.max(u, v)}`);
       if (hit) return { a: hit.a, b: hit.b, order: hit.order === 'aromatic' ? 2 : hit.order, state: hit.state, reason: hit.reason };
-      return { a: u, b: v, order: ord, state: 'plain', reason: null };
+      return { a: u, b: v, order: ord, state: 'frozen', reason: ord > 1 ? 'order' : 'ring' };
     });
     return { atoms, bonds, viewBox: '0 0 126 64' };
   }

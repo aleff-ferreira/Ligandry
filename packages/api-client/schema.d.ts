@@ -2078,6 +2078,23 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/system/update-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** manual GitHub Releases update check (7.4) */
+        post: operations["checkUpdates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 };
 export type webhooks = Record<string, never>;
 export type components = {
@@ -2513,7 +2530,7 @@ export type components = {
             id: string;
             legacy_id: string | null;
             /** @enum {string} */
-            method: "minmax" | "rank";
+            method: "minmax" | "rank" | "rrf";
             terms: {
                 direction: components["schemas"]["Direction"];
                 label: string;
@@ -4764,6 +4781,16 @@ export type components = {
                 id: string;
                 method: string;
                 note: string;
+                profile?: {
+                    aromatic_count?: number;
+                    charged_count?: number;
+                    druggability_class?: string;
+                    druggability_index?: number | null;
+                    hydrophobic_count?: number;
+                    hydrophobic_fraction?: number | null;
+                    polar_count?: number;
+                    residue_count?: number;
+                } | null;
                 rank: number;
                 residues: string[];
                 score: number;
@@ -5029,16 +5056,18 @@ export type components = {
                     [key: string]: (number | null)[];
                 };
                 ligands: string[];
+                pareto?: string[];
             };
             ranking: {
                 combined: number | null;
                 complete: boolean;
                 ligand: string;
+                pareto?: boolean;
                 rank: number | null;
             }[];
             saved: {
                 /** @enum {string} */
-                method: "minmax" | "rank";
+                method: "minmax" | "rank" | "rrf";
                 /**
                  * Format: date-time
                  * @description ISO-8601 UTC, millisecond precision, Z suffix
@@ -5056,7 +5085,7 @@ export type components = {
         };
         RankingIn: {
             /** @enum {string} */
-            method: "minmax" | "rank";
+            method: "minmax" | "rank" | "rrf";
             terms: components["schemas"]["ConsensusTerm"][];
         };
         Readiness: {
@@ -5239,8 +5268,9 @@ export type components = {
             };
         };
         ReceptorFetchIn: {
-            name?: string;
-            pdb_id: string;
+            alphafold_id?: string | null;
+            name?: string | null;
+            pdb_id?: string | null;
         };
         ReceptorSummary: {
             altlocs: {
@@ -6500,6 +6530,19 @@ export type components = {
             message_for_admin: string;
             title: string;
             wsl: boolean;
+        };
+        UpdateCheckDoc: {
+            /** Format: date-time */
+            checked_at: string;
+            current_version: string;
+            html_url: string;
+            latest_version: string | null;
+            note: string | null;
+            published_at: string | null;
+            sha256_url: string | null;
+            tag_name: string | null;
+            update_available: boolean;
+            wheel_url: string | null;
         };
         ValidationItem: {
             input?: unknown;
@@ -20390,6 +20433,53 @@ export interface operations {
                 };
             };
             /** @description E_WORKER_UNAVAILABLE */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    checkUpdates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateCheckDoc"];
+                };
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description offline mode or network unreachable */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description upstream release service unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;
