@@ -272,7 +272,13 @@
   "results.molecule.lle_hint": "Equivalent pKd minus logP · higher favors potency without lipophilic bloat",
   "results.molecule.heavy_atoms_badge": "{count} heavy atoms",
   "results.molecule.chemotype_rep_badge": "Cluster #{id} lead ({size} structures)",
-  "results.molecule.chemotype_member_badge": "Cluster #{id} (rep: {rep})"
+  "results.molecule.chemotype_member_badge": "Cluster #{id} (rep: {rep})",
+  "results.molecule.plif_title": "Cross-engine pocket interaction matrix (PLIF)",
+  "results.molecule.plif_subtitle": "Active-site residues ranked by multi-engine interaction consensus across receptor-frame poses.",
+  "results.molecule.plif_tanimoto": "PLIF Tanimoto ({pair})",
+  "results.molecule.plif_col_support": "Engines",
+  "results.molecule.plif_none": "—",
+  "results.molecule.plif_conserved": "{count} conserved pocket residues"
 }
 
 

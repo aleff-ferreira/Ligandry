@@ -219,6 +219,20 @@ export function MoleculePage() {
     receptor_url?: string;
     box?: { center: [number, number, number]; size: [number, number, number] } | null;
     cross_engine_rmsd_A?: Record<string, FigureLike>;
+    interaction_consensus?: {
+      engines?: string[];
+      cutoff_A?: number;
+      conserved_residues?: number;
+      residues?: Array<{
+        residue: string;
+        engines_count: number;
+        total_engines: number;
+        primary_interaction?: string;
+        min_distance_A: number;
+        by_engine: Record<string, { primary: string; kinds?: string[]; min_distance_A: number }>;
+      }>;
+      ifp_tanimoto?: Record<string, FigureLike>;
+    } | null;
   }) | undefined;
   const poseList: NormalizedPose[] = useMemo(
     () =>
@@ -515,8 +529,12 @@ export function MoleculePage() {
     );
 
   const filteredContacts = (data.contacts ?? []).filter((c) => c.distance_A <= contactCutoff);
+  const plif = rawPoses?.interaction_consensus ?? null;
+  const plifEngines = plif?.engines ?? [];
+  const plifResidues = plif?.residues ?? [];
+  const plifTanimotoEntries = Object.entries(plif?.ifp_tanimoto ?? {});
   const contactsTabContent = (
-    <div className="space-y-3">
+    <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex-1">
           <Banner kind="info" title={copy('results.molecule.contacts_honesty')} />
@@ -537,6 +555,80 @@ export function MoleculePage() {
           </div>
         ) : null}
       </div>
+      {plifResidues.length > 0 && plifEngines.length > 1 ? (
+        <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5" data-plif-matrix="">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-[600] text-ink">{copy('results.molecule.plif_title')}</h2>
+              <p className="text-xs text-ink-3">{copy('results.molecule.plif_subtitle')}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-ink-2">
+              {typeof plif?.conserved_residues === 'number' ? (
+                <Tag tone="strong">
+                  {copy('results.molecule.plif_conserved', { count: formatCount(plif.conserved_residues) })}
+                </Tag>
+              ) : null}
+              {plifTanimotoEntries.map(([pair, fig]) => (
+                <span key={pair} className="inline-flex items-center gap-1.5 rounded-2 border border-line bg-surface-2 px-2.5 py-1">
+                  <span>{copy('results.molecule.plif_tanimoto', { pair: pair.replace(':', ' · ') })}</span>
+                  <Figure figure={fig} basis={fig.basis ?? `plif_tanimoto:${pair}`} kind="decimal" />
+                </span>
+              ))}
+            </div>
+          </div>
+          <div className="panel-scroll">
+            <table className="w-full border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-line-2 text-left text-xs uppercase tracking-[0.02em] text-ink-3">
+                  <th scope="col" className="py-2 pr-3">{copy('results.molecule.col_residue')}</th>
+                  <th scope="col" className="py-2 pr-3">{copy('results.molecule.plif_col_support')}</th>
+                  {plifEngines.map((engId) => (
+                    <th key={engId} scope="col" className="py-2 pr-3">
+                      <EngineChip engine={engId} />
+                    </th>
+                  ))}
+                  <th scope="col" className="py-2 text-right">{copy('results.molecule.col_distance')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {plifResidues.map((resRow) => {
+                  const isFullConsensus = resRow.engines_count === resRow.total_engines;
+                  return (
+                    <tr key={resRow.residue} className="border-b border-line last:border-0" data-plif-residue={resRow.residue}>
+                      <th scope="row" className="mono py-2 pr-3 text-left font-[500] text-ink">{resRow.residue}</th>
+                      <td className="py-2 pr-3">
+                        <Tag tone={isFullConsensus ? 'strong' : 'neutral'}>
+                          {`${formatCount(resRow.engines_count)}/${formatCount(resRow.total_engines)}`}
+                        </Tag>
+                      </td>
+                      {plifEngines.map((engId) => {
+                        const cell = resRow.by_engine[engId];
+                        if (!cell) {
+                          return (
+                            <td key={engId} className="py-2 pr-3 text-xs text-ink-3">
+                              {copy('results.molecule.plif_none')}
+                            </td>
+                          );
+                        }
+                        const inter = describeInteraction(cell.primary);
+                        return (
+                          <td key={engId} className="py-2 pr-3">
+                            <span className="inline-flex items-center gap-1.5">
+                              <Tag tone={inter.tone}>{inter.label}</Tag>
+                              <span className="num text-xs text-ink-3">{`${formatDecimal(cell.min_distance_A, 2)} Å`}</span>
+                            </span>
+                          </td>
+                        );
+                      })}
+                      <td className="num py-2 text-right text-ink-2">{`${formatDecimal(resRow.min_distance_A, 2)} Å`}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
       {filteredContacts.length > 0 ? (
         <section className="rounded-3 border border-line-2 bg-surface-1 p-5">
           <table className="w-full border-collapse text-sm">

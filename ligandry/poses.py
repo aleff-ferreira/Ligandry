@@ -1360,7 +1360,15 @@ def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[
                 symmetry_rmsd(best_atoms_by_engine[eid_a], best_atoms_by_engine[eid_b]),
                 f"derived:symmetry_rmsd:{eid_a}_vs_{eid_b}",
             )
-    return {"ligand": ligand, "engines": engines, "cross_engine_rmsd_A": top_cross_rmsd}
+    interaction_consensus = (
+        pocket_interaction_consensus(best_atoms_by_engine, rec_atoms_for_checks)
+        if best_atoms_by_engine and rec_atoms_for_checks
+        else None
+    )
+    out_doc: Dict[str, Any] = {"ligand": ligand, "engines": engines, "cross_engine_rmsd_A": top_cross_rmsd}
+    if interaction_consensus is not None:
+        out_doc["interaction_consensus"] = interaction_consensus
+    return out_doc
 
 
 # ---- serving one pose (API_CONTRACT 9.2) ------------------------------------------------------------------
@@ -1776,4 +1784,146 @@ def contacts_doc(
         ),
         "pairs": found["pairs"][:500],
     }
+
+
+_INTERACTION_PRIORITY = {
+    "salt_bridge": 1,
+    "hbond": 2,
+    "halogen_bond": 3,
+    "pi_stacking": 4,
+    "hydrophobic": 5,
+    "proximity": 6,
+    "steric_clash": 7,
+}
+
+
+def pocket_interaction_consensus(
+    best_atoms_by_engine: Dict[str, List[Dict[str, Any]]],
+    receptor_atoms: Sequence[Dict[str, Any]],
+    cutoff: float = 4.0,
+) -> Optional[Dict[str, Any]]:
+    """Cross-Engine Protein-Ligand Interaction Fingerprint (PLIF / IFP) & Binding-Mode Consensus Matrix.
+
+    Computes residue-level interaction profiles across all engines with receptor-frame poses, ranks active-site
+    residues by engine consensus count, and computes pairwise PLIF Tanimoto agreement (`ifp_tanimoto`).
+    """
+    if not best_atoms_by_engine or not receptor_atoms:
+        return None
+    sorted_eids = sorted(best_atoms_by_engine)
+    by_residue: Dict[str, Dict[str, Any]] = {}
+    ifp_bits: Dict[str, set[str]] = {eid: set() for eid in sorted_eids}
+
+    for eid in sorted_eids:
+        lig_atoms = [dict(a, index=i) for i, a in enumerate(best_atoms_by_engine[eid])]
+        if not lig_atoms:
+            continue
+        typed = typed_interactions(receptor_atoms, lig_atoms)
+        prox = distance_contacts(receptor_atoms, lig_atoms, cutoff=cutoff)
+
+        per_res_kinds: Dict[str, List[str]] = {}
+        per_res_min_d: Dict[str, float] = {}
+        per_res_meta: Dict[str, Tuple[str, str, str]] = {}
+
+        for item in typed:
+            chain = str(item.get("chain") or "A")
+            resnum = str(item.get("resnum") or "")
+            resname = str(item.get("resname") or "")
+            label = f"{chain}:{resname}{resnum}"
+            kind = str(item.get("kind") or "proximity")
+            d = float(item.get("distance_A") or cutoff)
+            per_res_meta[label] = (chain, resnum, resname)
+            if kind not in per_res_kinds.setdefault(label, []):
+                per_res_kinds[label].append(kind)
+            if label not in per_res_min_d or d < per_res_min_d[label]:
+                per_res_min_d[label] = d
+            if kind != "steric_clash":
+                ifp_bits[eid].add(f"{label}:{kind}")
+                ifp_bits[eid].add(f"{label}:any")
+
+        for pair in prox.get("pairs", []):
+            chain = str(pair.get("chain") or "A")
+            resnum = str(pair.get("resnum") or "")
+            resname = str(pair.get("resname") or "")
+            label = f"{chain}:{resname}{resnum}"
+            d = float(pair.get("distance_angstrom") or cutoff)
+            per_res_meta[label] = (chain, resnum, resname)
+            if label not in per_res_kinds:
+                per_res_kinds[label] = ["proximity"]
+            if label not in per_res_min_d or d < per_res_min_d[label]:
+                per_res_min_d[label] = d
+            ifp_bits[eid].add(f"{label}:any")
+
+        for label, kinds in per_res_kinds.items():
+            kinds_sorted = sorted(kinds, key=lambda k: _INTERACTION_PRIORITY.get(k, 99))
+            chain, resnum, resname = per_res_meta[label]
+            entry = by_residue.setdefault(
+                label,
+                {
+                    "residue": label,
+                    "chain": chain,
+                    "resnum": resnum,
+                    "resname": resname,
+                    "by_engine": {},
+                    "min_distance_A": per_res_min_d[label],
+                },
+            )
+            entry["min_distance_A"] = round(min(entry["min_distance_A"], per_res_min_d[label]), 2)
+            entry["by_engine"][eid] = {
+                "primary": kinds_sorted[0],
+                "kinds": kinds_sorted,
+                "min_distance_A": round(per_res_min_d[label], 2),
+            }
+
+    residues_list: List[Dict[str, Any]] = []
+    for label, entry in by_residue.items():
+        by_eng = entry["by_engine"]
+        all_kinds = sorted(
+            {k for cell in by_eng.values() for k in cell["kinds"]},
+            key=lambda k: _INTERACTION_PRIORITY.get(k, 99),
+        )
+        residues_list.append({
+            "residue": label,
+            "chain": entry["chain"],
+            "resnum": entry["resnum"],
+            "resname": entry["resname"],
+            "engines_count": len(by_eng),
+            "total_engines": len(sorted_eids),
+            "primary_interaction": all_kinds[0] if all_kinds else "proximity",
+            "min_distance_A": entry["min_distance_A"],
+            "by_engine": by_eng,
+        })
+
+    residues_list.sort(
+        key=lambda r: (
+            -r["engines_count"],
+            _INTERACTION_PRIORITY.get(r["primary_interaction"], 99),
+            r["min_distance_A"],
+            r["residue"],
+        )
+    )
+
+    ifp_tanimoto: Dict[str, Any] = {}
+    for idx_a, eid_a in enumerate(sorted_eids):
+        for eid_b in sorted_eids[idx_a + 1:]:
+            bits_a = ifp_bits[eid_a]
+            bits_b = ifp_bits[eid_b]
+            union = len(bits_a | bits_b)
+            sim = round(len(bits_a & bits_b) / union, 3) if union > 0 else 0.0
+            ifp_tanimoto[f"{eid_a}:{eid_b}"] = figure(
+                sim,
+                f"derived:plif_tanimoto:{eid_a}_vs_{eid_b}",
+                unit="0 to 1",
+                direction="higher_better",
+                evidence="estimate",
+            )
+
+    conserved = sum(1 for r in residues_list if r["engines_count"] >= 2) if len(sorted_eids) >= 2 else len(residues_list)
+    return {
+        "engines": sorted_eids,
+        "cutoff_A": cutoff,
+        "conserved_residues": conserved,
+        "residues": residues_list[:30],
+        "ifp_tanimoto": ifp_tanimoto,
+    }
+
 
