@@ -326,21 +326,32 @@ def build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path,
             row = _result_row(run_id, ligand, engine)
             if row is None:
                 continue
-            listing = pose_layer.list_poses(row)
+            listing = pose_layer.list_poses(row, receptor_text=receptor_text)
             if not listing.get("available"):
                 continue
             best = int(listing.get("best") or 1)
-            props = {"ligandry_engine": engine, "ligandry_ligand": ligand, "score": row.get("score"),
-                     "flex_free_bonds": (row.get("flex") or {}).get("free_bonds"), "flex_options_hash": (row.get("flex") or {}).get("options_hash"),
-                     "seed": ",".join(str(s) for s in ((row.get("meta") or {}).get("seeds") or [])) or None, "plan_hash": plan_hash}
+            best_pose_dict = next((p for p in listing.get("poses", []) if int(p["n"]) == best), {})
+            props = {
+                "ligandry_engine": engine,
+                "ligandry_ligand": ligand,
+                "score": row.get("score"),
+                "coordinate_frame": listing.get("frame", "receptor"),
+                "backbone_rmsd_A": best_pose_dict.get("backbone_rmsd_angstrom"),
+                "pocket_backbone_rmsd_A": best_pose_dict.get("pocket_backbone_rmsd_angstrom"),
+                "plddt_mean": best_pose_dict.get("plddt_mean"),
+                "flex_free_bonds": (row.get("flex") or {}).get("free_bonds"),
+                "flex_options_hash": (row.get("flex") or {}).get("options_hash"),
+                "seed": ",".join(str(s) for s in ((row.get("meta") or {}).get("seeds") or [])) or None,
+                "plan_hash": plan_hash,
+            }
             stem = f"{_safe(ligand)}_{engine}"
             if want_best:
                 try:
-                    text, _ = pose_layer.pose_file(row, best, "sdf", prefix_dir(), properties=props)
+                    text, _ = pose_layer.pose_file(row, best, "sdf", prefix_dir(), properties=props, receptor_text=receptor_text)
                     add_text(zf, f"poses/{stem}.sdf", text, count=1)
                 except PoseError as exc:                              # no converter: the PDBQT form, said plainly in its name
                     try:
-                        text, _ = pose_layer.pose_file(row, best, "pdbqt", prefix_dir())
+                        text, _ = pose_layer.pose_file(row, best, "pdbqt", prefix_dir(), receptor_text=receptor_text)
                         add_text(zf, f"poses/{stem}.pdbqt", f"REMARK  plan_hash {plan_hash}\nREMARK  SDF not available: {exc.cause or exc.title}\n" + text, count=1)
                     except PoseError:
                         pass
@@ -349,26 +360,34 @@ def build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path,
                 kept = [p for p in listing["poses"]][:cap]
                 for p in kept:
                     try:
-                        text, _ = pose_layer.pose_file(row, int(p["n"]), "sdf", prefix_dir(), properties={**props, "pose_index": p["n"]})
+                        text, _ = pose_layer.pose_file(row, int(p["n"]), "sdf", prefix_dir(), properties={**props, "pose_index": p["n"]}, receptor_text=receptor_text)
                         add_text(zf, f"poses_all/{stem}_pose{int(p['n']):03d}.sdf", text, count=1)
                     except PoseError as exc:
                         try:
-                            text, _ = pose_layer.pose_file(row, int(p["n"]), "pdbqt", prefix_dir())
+                            text, _ = pose_layer.pose_file(row, int(p["n"]), "pdbqt", prefix_dir(), receptor_text=receptor_text)
                             add_text(zf, f"poses_all/{stem}_pose{int(p['n']):03d}.pdbqt",
                                      f"REMARK  plan_hash {plan_hash}\nREMARK  SDF not available: {exc.cause or exc.title}\n" + text, count=1)
                         except PoseError:
                             break
             if want_pdbqt:
                 try:
-                    text, _ = pose_layer.pose_file(row, best, "pdbqt", prefix_dir())
+                    text, _ = pose_layer.pose_file(row, best, "pdbqt", prefix_dir(), receptor_text=receptor_text)
                     add_text(zf, f"poses_pdbqt/{stem}.pdbqt", f"REMARK  plan_hash {plan_hash}\n" + text, count=1)
                 except PoseError:
                     pass
             if want_complex and receptor_text:
                 try:
-                    pose_pdb, _ = pose_layer.pose_file(row, best, "pdb", prefix_dir())
+                    pose_pdb, _ = pose_layer.pose_file(row, best, "pdb", prefix_dir(), receptor_text=receptor_text)
+                    comp_rec = receptor_text
+                    if best_pose_dict.get("has_induced_receptor"):
+                        try:
+                            induced_rec, _ = pose_layer.pose_file(row, best, "pdb", prefix_dir(), receptor_text=receptor_text, part="protein")
+                            if induced_rec.strip():
+                                comp_rec = induced_rec
+                        except PoseError:
+                            pass
                     path = f"complexes/{stem}.pdb"
-                    add_text(zf, path, _complex_pdb(receptor_text, pose_pdb, ligand, engine, plan_hash), count=1)
+                    add_text(zf, path, _complex_pdb(comp_rec, pose_pdb, ligand, engine, plan_hash), count=1)
                     complex_files.append(f"{stem}.pdb")
                 except PoseError:
                     pass

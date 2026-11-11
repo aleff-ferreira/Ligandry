@@ -467,6 +467,25 @@ def test_kabsch_superposition_and_unified_boltz2_dynamicbind_receptor_frame(clie
     b_contacts = c.get(f"/api/runs/{rid}/results/benznidazole/contacts?pose_id={bkey}-1").json()
     assert len(b_contacts["residues"]) == 7 and b_contacts["residues"][0]["resname"] == "LEU"
 
+    # Export bundle writes Kabsch-aligned SDF poses and induced-fit PDB complexes for Boltz-2 and DynamicBind
+    ex = c.post(f"/api/runs/{rid}/exports", json={"include": {"best_pose_sdf": True, "complexes_pdb": True, "report_html": False}}).json()
+    for _ in range(600):
+        state = c.get(f"/api/exports/{ex['export_id']}").json()
+        if state["status"] in ("ready", "failed"):
+            break
+        time.sleep(0.05)
+    assert state["status"] == "ready", state
+    z = zipfile.ZipFile(io.BytesIO(c.get(f"/api/exports/{ex['export_id']}/download").content))
+    znames = z.namelist()
+    assert "ligandry_poses/poses/benznidazole_boltz2.sdf" in znames
+    assert "ligandry_poses/poses/benznidazole_dynamicbind.sdf" in znames
+    assert "ligandry_poses/complexes/benznidazole_boltz2.pdb" in znames
+    assert "ligandry_poses/complexes/benznidazole_dynamicbind.pdb" in znames
+    boltz_exported_sdf = z.read("ligandry_poses/poses/benznidazole_boltz2.sdf").decode()
+    assert ">  <coordinate_frame>\nreceptor" in boltz_exported_sdf
+    assert ">  <plddt_mean>\n88.5" in boltz_exported_sdf
+
+
 
 def test_geometry_aware_typed_interactions_opt_in(client):
     """`?typed=1` classifies geometry-aware non-covalent interactions (H-bond, salt bridge, halogen bond, pi-stacking,

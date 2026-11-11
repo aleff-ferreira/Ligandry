@@ -460,7 +460,7 @@ def _decorate(row: Dict[str, Any]) -> Dict[str, Any]:
                 "seeds": meta.get("seeds"), "flex": row.get("flex") or None, "notices": [],
                 "invalid": "ENGINE_DISAGREES" if (row.get("flex") or {}).get("valid") is False else None,
                 "pose": ({"best_pose_id": best, "n_poses": int(n_poses) if n_poses else None, "engine_top_pose_id": best, "in_box": None,
-                          "format": {"autodock-gpu": "pdbqt", "gnina": "sdf", "vina-gpu": "pdbqt", "boltz2": "pdb"}.get(row["engine"])}
+                          "format": {"autodock-gpu": "pdbqt", "gnina": "sdf", "vina-gpu": "pdbqt", "boltz2": "pdb", "dynamicbind": "sdf"}.get(row["engine"])}
                          if cell["has_pose"] else None),
                 "poses_url": f"/api/runs/{run_id}/results/{ligand}/poses" if cell["has_pose"] else None,
                 "replicate": None, "control": None})
