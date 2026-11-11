@@ -4075,6 +4075,25 @@ export type components = {
             flags: components["schemas"]["AuditFlagCode"][];
             flex: components["schemas"]["FlexSummary"] | null;
             ligand: string;
+            medchem?: {
+                alerts: {
+                    category: string;
+                    id: string;
+                }[];
+                aromatic_rings: number;
+                fsp3: number;
+                hba: number;
+                hbd: number;
+                heavy_atoms: number;
+                lipinski_passes: number;
+                logp: number;
+                mw: number;
+                qed_estimate: number;
+                qed_figure?: components["schemas"]["Figure"];
+                rotatable_bonds: number;
+                tpsa: number;
+                veber_ok: boolean;
+            } | null;
             prep: {
                 error: string | null;
                 files: {
@@ -4113,6 +4132,19 @@ export type components = {
                 top_pct: number;
             } | null;
             safe_name: string;
+            sar_neighbors?: {
+                delta_figure?: components["schemas"]["Figure"] | null;
+                delta_score?: number | null;
+                engine?: string | null;
+                favorable_vs_current?: boolean | null;
+                is_cliff: boolean;
+                ligand: string;
+                rank?: number | null;
+                sali?: number | null;
+                score?: number | null;
+                score_figure?: components["schemas"]["Figure"];
+                tanimoto: number;
+            }[];
             sequence: string | null;
             smiles: string | null;
             urls: {

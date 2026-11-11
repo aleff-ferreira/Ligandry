@@ -36424,6 +36424,80 @@
               "contacts",
               "log"
             ]
+          },
+          "medchem": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "heavy_atoms": { "type": "integer" },
+                  "mw": { "type": "number" },
+                  "logp": { "type": "number" },
+                  "tpsa": { "type": "number" },
+                  "hbd": { "type": "integer" },
+                  "hba": { "type": "integer" },
+                  "rotatable_bonds": { "type": "integer" },
+                  "aromatic_rings": { "type": "integer" },
+                  "fsp3": { "type": "number" },
+                  "lipinski_passes": { "type": "integer" },
+                  "veber_ok": { "type": "boolean" },
+                  "qed_estimate": { "type": "number" },
+                  "qed_figure": { "$ref": "#/components/schemas/Figure" },
+                  "alerts": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": { "type": "string" },
+                        "category": { "type": "string" }
+                      },
+                      "required": ["id", "category"]
+                    }
+                  }
+                },
+                "required": [
+                  "heavy_atoms",
+                  "mw",
+                  "logp",
+                  "tpsa",
+                  "hbd",
+                  "hba",
+                  "rotatable_bonds",
+                  "aromatic_rings",
+                  "fsp3",
+                  "lipinski_passes",
+                  "veber_ok",
+                  "qed_estimate",
+                  "alerts"
+                ]
+              },
+              { "type": "null" }
+            ]
+          },
+          "sar_neighbors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ligand": { "type": "string" },
+                "rank": { "type": ["integer", "null"] },
+                "tanimoto": { "type": "number" },
+                "score": { "type": ["number", "null"] },
+                "delta_score": { "type": ["number", "null"] },
+                "sali": { "type": ["number", "null"] },
+                "favorable_vs_current": { "type": ["boolean", "null"] },
+                "is_cliff": { "type": "boolean" },
+                "engine": { "type": ["string", "null"] },
+                "score_figure": { "$ref": "#/components/schemas/Figure" },
+                "delta_figure": {
+                  "oneOf": [
+                    { "$ref": "#/components/schemas/Figure" },
+                    { "type": "null" }
+                  ]
+                }
+              },
+              "required": ["ligand", "tanimoto", "is_cliff"]
+            }
           }
         },
         "required": [

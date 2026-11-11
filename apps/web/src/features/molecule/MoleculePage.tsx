@@ -119,6 +119,27 @@ function describeInteraction(kind?: string | null): {
   }
 }
 
+function describeStructuralMotif(motifId: string): string {
+  switch (motifId) {
+    case "nitro_aromatic":
+      return copy("results.molecule.motif.nitro_aromatic");
+    case "michael_acceptor":
+      return copy("results.molecule.motif.michael_acceptor");
+    case "aldehyde":
+      return copy("results.molecule.motif.aldehyde");
+    case "acyl_or_sulfonyl_halide":
+      return copy("results.molecule.motif.acyl_or_sulfonyl_halide");
+    case "epoxide_or_aziridine":
+      return copy("results.molecule.motif.epoxide_or_aziridine");
+    case "disulfide":
+      return copy("results.molecule.motif.disulfide");
+    case "hydrazine":
+      return copy("results.molecule.motif.hydrazine");
+    default:
+      return motifId;
+  }
+}
+
 /** Converts SDF V2000 atom lines to minimal HETATM records when an engine serves SDF so ViewerShell plots the pose. */
 function sdfFirstModelToHetatm(text: string): string {
   if (text.includes("ATOM  ") || text.includes("HETATM")) return text;
@@ -453,6 +474,35 @@ export function MoleculePage() {
       representative: string;
       similarity_to_rep?: number;
     } | null;
+    medchem?: {
+      heavy_atoms?: number;
+      mw: number;
+      logp: number;
+      tpsa: number;
+      hbd: number;
+      hba: number;
+      rotatable_bonds: number;
+      aromatic_rings: number;
+      fsp3: number;
+      lipinski_passes: number;
+      veber_ok: boolean;
+      qed_estimate: number;
+      qed_figure?: FigureLike | null;
+      alerts?: Array<{ id: string; category: string }>;
+    } | null;
+    sar_neighbors?: Array<{
+      ligand: string;
+      rank?: number | null;
+      tanimoto: number;
+      score?: number | null;
+      delta_score?: number | null;
+      sali?: number | null;
+      favorable_vs_current?: boolean | null;
+      is_cliff?: boolean;
+      engine?: string | null;
+      score_figure?: FigureLike | null;
+      delta_figure?: FigureLike | null;
+    }>;
     scores?: Record<string, FigureLike>;
     explain?: Record<string, FigureProps["provenance"]>;
     energy_terms?: Array<{ term: string; value: FigureLike }>;
@@ -1071,6 +1121,233 @@ export function MoleculePage() {
     <p className="text-sm text-ink-2">{copy("ui.state.no_data")}</p>
   );
 
+  const mc = data.medchem ?? null;
+  const sarRows = data.sar_neighbors ?? [];
+  const motifAlerts = mc?.alerts ?? [];
+  const medchemProps: Array<{ key: string; label: string; value: string }> = mc
+    ? [
+        {
+          key: "mw",
+          label: copy("results.molecule.prop_mw"),
+          value: formatDecimal(mc.mw, 2),
+        },
+        {
+          key: "logp",
+          label: copy("results.molecule.prop_logp"),
+          value: formatDecimal(mc.logp, 2),
+        },
+        {
+          key: "tpsa",
+          label: copy("results.molecule.prop_tpsa"),
+          value: formatDecimal(mc.tpsa, 1),
+        },
+        {
+          key: "hbd",
+          label: copy("results.molecule.prop_hbd"),
+          value: formatCount(mc.hbd),
+        },
+        {
+          key: "hba",
+          label: copy("results.molecule.prop_hba"),
+          value: formatCount(mc.hba),
+        },
+        {
+          key: "rotb",
+          label: copy("results.molecule.prop_rotb"),
+          value: formatCount(mc.rotatable_bonds),
+        },
+        {
+          key: "arom",
+          label: copy("results.molecule.prop_arom"),
+          value: formatCount(mc.aromatic_rings),
+        },
+        {
+          key: "fsp3",
+          label: copy("results.molecule.prop_fsp3"),
+          value: formatDecimal(mc.fsp3, 2),
+        },
+      ]
+    : [];
+
+  const medchemTabContent = mc ? (
+    <div className="space-y-4" data-medchem-panel="">
+      <section
+        className="space-y-4 rounded-3 border border-line-2 bg-surface-1 p-5"
+        data-medchem-props=""
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-[600] text-ink">
+              {copy("results.molecule.medchem_title")}
+            </h2>
+            <p className="text-xs text-ink-3">
+              {copy("results.molecule.medchem_subtitle")}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Tag tone={mc.lipinski_passes >= 3 ? "strong" : "neutral"}>
+              {copy("results.molecule.lipinski_badge", {
+                passed: formatCount(mc.lipinski_passes),
+              })}
+            </Tag>
+            <Tag tone={mc.veber_ok ? "strong" : "neutral"}>
+              {mc.veber_ok
+                ? copy("results.molecule.veber_ok")
+                : copy("results.molecule.veber_outside")}
+            </Tag>
+          </div>
+        </div>
+        <dl className="grid gap-3 sm:grid-cols-4">
+          {medchemProps.map((prop) => (
+            <div
+              key={prop.key}
+              className="rounded-2 border border-line bg-surface-2 p-3"
+              data-medchem-prop={prop.key}
+            >
+              <dt className="text-xs text-ink-3">{prop.label}</dt>
+              <dd className="num mt-1 text-base font-[600] text-ink">
+                {prop.value}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+
+      <section
+        className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5"
+        data-medchem-motifs=""
+      >
+        <h2 className="text-base font-[600] text-ink">
+          {copy("results.molecule.motifs_title")}
+        </h2>
+        <Banner kind="info" title={copy("results.molecule.motifs_honesty")} />
+        {motifAlerts.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {motifAlerts.map((alertItem) => (
+              <Tag key={alertItem.id} tone="neutral">
+                {describeStructuralMotif(alertItem.id)}
+              </Tag>
+            ))}
+          </div>
+        ) : (
+          <p className="text-sm text-ink-2">
+            {copy("results.molecule.motifs_none")}
+          </p>
+        )}
+      </section>
+
+      <section
+        className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5"
+        data-sar-neighbors=""
+      >
+        <div>
+          <h2 className="text-base font-[600] text-ink">
+            {copy("results.molecule.sar_title")}
+          </h2>
+          <p className="text-xs text-ink-3">
+            {copy("results.molecule.sar_subtitle")}
+          </p>
+        </div>
+        {sarRows.length > 0 ? (
+          <div className="panel-scroll">
+            <table className="w-full border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-line-2 text-left text-xs uppercase tracking-[0.02em] text-ink-3">
+                  <th scope="col" className="py-2 pr-3">
+                    {copy("results.molecule.sar_col_analog")}
+                  </th>
+                  <th scope="col" className="py-2 pr-3 text-right">
+                    {copy("results.molecule.sar_col_tanimoto")}
+                  </th>
+                  <th scope="col" className="py-2 pr-3 text-right">
+                    {copy("results.molecule.sar_col_score")}
+                  </th>
+                  <th scope="col" className="py-2 pr-3 text-right">
+                    {copy("results.molecule.sar_col_delta")}
+                  </th>
+                  <th scope="col" className="py-2 text-right">
+                    {copy("results.molecule.sar_col_sali")}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {sarRows.map((nb) => (
+                  <tr
+                    key={nb.ligand}
+                    className="border-b border-line last:border-0"
+                    data-sar-analog={nb.ligand}
+                  >
+                    <th scope="row" className="py-2 pr-3 text-left font-[500]">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Link
+                          to="/screens/$id/results/$ligand"
+                          params={{ id, ligand: nb.ligand }}
+                          className="inline-flex min-h-6 min-w-6 items-center font-[500] text-accent underline-offset-2 hover:underline"
+                        >
+                          {nb.ligand}
+                        </Link>
+                        {typeof nb.rank === "number" ? (
+                          <span className="num text-xs text-ink-3">{`#${formatCount(nb.rank)}`}</span>
+                        ) : null}
+                        {nb.is_cliff ? (
+                          <Tag tone="strong">
+                            {copy("results.molecule.sar_cliff_badge")}
+                          </Tag>
+                        ) : null}
+                      </div>
+                    </th>
+                    <td className="num py-2 pr-3 text-right text-ink-2">
+                      {formatDecimal(nb.tanimoto, 2)}
+                    </td>
+                    <td className="py-2 pr-3 text-right">
+                      {nb.score_figure ? (
+                        <Figure
+                          figure={nb.score_figure}
+                          basis={
+                            nb.score_figure.basis ?? `sar_score:${nb.ligand}`
+                          }
+                        />
+                      ) : (
+                        <span className="text-xs text-ink-3">
+                          {copy("results.molecule.plif_none")}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2 pr-3 text-right">
+                      {nb.delta_figure ? (
+                        <Figure
+                          figure={nb.delta_figure}
+                          basis={
+                            nb.delta_figure.basis ?? `sar_delta:${nb.ligand}`
+                          }
+                        />
+                      ) : (
+                        <span className="text-xs text-ink-3">
+                          {copy("results.molecule.plif_none")}
+                        </span>
+                      )}
+                    </td>
+                    <td className="num py-2 text-right font-[500] text-ink">
+                      {typeof nb.sali === "number"
+                        ? formatDecimal(nb.sali, 2)
+                        : copy("results.molecule.plif_none")}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="text-sm text-ink-2">
+            {copy("results.molecule.sar_empty")}
+          </p>
+        )}
+      </section>
+    </div>
+  ) : (
+    <p className="text-sm text-ink-2">{copy("ui.state.no_data")}</p>
+  );
+
   return (
     <div
       className="content-gutter mx-auto w-full max-w-[var(--layout-content-max)] space-y-6 py-6"
@@ -1245,6 +1522,30 @@ export function MoleculePage() {
               </dd>
             </div>
           ) : null}
+          {mc?.qed_figure ? (
+            <div
+              className="flex flex-col justify-between space-y-2 rounded-2 border border-line bg-surface-2 p-3.5"
+              data-metric="qed_estimate"
+            >
+              <dt className="flex items-center gap-2 text-xs font-[600] text-ink">
+                <span>{copy("results.molecule.qed_label")}</span>
+              </dt>
+              <dd className="space-y-1">
+                <div className="text-base font-[600]">
+                  <Figure
+                    figure={mc.qed_figure}
+                    basis={mc.qed_figure.basis ?? `qed:${data.ligand}`}
+                    kind="decimal"
+                    decimals={2}
+                    invalid={data.invalid ?? null}
+                  />
+                </div>
+                <p className="text-xs text-ink-3">
+                  {copy("results.molecule.qed_hint")}
+                </p>
+              </dd>
+            </div>
+          ) : null}
         </dl>
       </section>
 
@@ -1267,6 +1568,11 @@ export function MoleculePage() {
             value: "contacts",
             label: copy("results.molecule.tab_contacts"),
             content: contactsTabContent,
+          },
+          {
+            value: "medchem",
+            label: copy("results.molecule.tab_medchem"),
+            content: medchemTabContent,
           },
           {
             value: "flex",
