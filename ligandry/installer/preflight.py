@@ -129,6 +129,10 @@ def check_p01(ctx: Context) -> dict:
             return _check("P01", "note", f"{s.distro} {s.distro_version}, {s.arch}, {cores}, {memory}",
                           f"This is based on Ubuntu, so Ligandry will try. It has not been tested on {s.distro}.", measured=measured, how=how,
                           state_id="S04", evidence="unverified")
+        if s.distro == "debian" or "debian" in like:
+            return _check("P01", "note", f"{s.distro} {s.distro_version}, {s.arch}, {cores}, {memory}",
+                          f"This is based on Debian, so Ligandry will try. It has not been tested on {s.distro}.", measured=measured, how=how,
+                          state_id="S04", evidence="unverified")
         text = render("S04", distro=s.distro, version=s.distro_version)
         return _check("P01", "blocked", text["title"], text["cause"], measured=measured, how=how, fixes=[fix("diagnostics", "Copy diagnostics", "apply")],
                       blocks=all_ids, state_id="S04")

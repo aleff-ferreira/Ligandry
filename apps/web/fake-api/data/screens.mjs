@@ -3,7 +3,7 @@
 // Example protein with its thesis box, a cofactor fixture with FAD and NDP, a 100,000-row molecule set, and the
 // rehearsal set whose molecules raise exactly one Decision each (7.6, 5.12).
 import { BASE_FEATURES } from './scenarios.mjs';
-import { hostFixture } from './system.mjs';
+import { PKG_VERSION, hostFixture } from './system.mjs';
 
 const iso = (offsetMs = 0) => new Date(Date.now() + offsetMs).toISOString();
 const GB = 1024 ** 3;
@@ -735,7 +735,7 @@ export function settingsDoc(sc, patch, session = 'default') {
       ],
     },
     advanced: { expert_controls: false, lan_access: false, port: 8000, background_at_login: false, log_level: 'info', allow_server_paths: false },
-    about: { version: '0.2.0', licences_url: '/api/settings/licences', citations: [{ id: 'autodock-gpu', text: 'Santos-Martins et al. (2021) J. Chem. Theory Comput. 17:1060.' }, { id: 'gnina', text: 'McNutt et al. (2021) J. Cheminform. 13:43.' }] },
+    about: { version: PKG_VERSION, licences_url: '/api/settings/licences', citations: [{ id: 'autodock-gpu', text: 'Santos-Martins et al. (2021) J. Chem. Theory Comput. 17:1060.' }, { id: 'gnina', text: 'McNutt et al. (2021) J. Cheminform. 13:43.' }] },
     updated_at: iso(),
     etag: '"settings-1"',
   };
