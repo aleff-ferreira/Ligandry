@@ -173,7 +173,7 @@ export function runDoc(sc, id) {
     notices: r.problems > 0 ? plan.notices : [],
     decisions_open: r.paused ? planDoc(sc, 'drf-rehearsal').decisions.slice(0, 1) : [],
     problems: r.problems,
-    last_event_seq: 24,
+    last_event_seq: r.status === 'running' ? 6 : 24,
     epoch: 1,
     events_persisted: true,
     urls: { events: `/api/runs/${id}/events`, results: `/api/runs/${id}/results`, ledger: `/api/runs/${id}/ledger`, log: `/api/runs/${id}/log`, record: `/api/runs/${id}/record`, receipts: `/api/runs/${id}/receipts`, report: `/api/runs/${id}/report` },
@@ -252,6 +252,23 @@ export function resultSummary(sc, id) {
     not_comparable: ['2 engines on different torsion models (info)'],
     top: RESULTS.slice(0, 3).map((r) => ({ ligand: r.ligand, score: scoreCell(r) })),
     histogram: { bins: [-9, -8, -7, -6, -5, -4], counts: [1, 2, 2, 2, 2, 1] },
+    enrichment: {
+      n_actives: 3,
+      n_total: 10,
+      roc_auc: figure('value', { value: 0.905, unit: '0 to 1', direction: 'higher_better', basis: 'derived:enrichment' }),
+      bedroc_20: figure('value', { value: 0.831, unit: '0 to 1', direction: 'higher_better', basis: 'derived:enrichment:alpha=20' }),
+      ef_1pct: figure('value', { value: 3.33, unit: '× random', direction: 'higher_better', basis: 'derived:enrichment:top_1pct' }),
+      ef_5pct: figure('value', { value: 3.33, unit: '× random', direction: 'higher_better', basis: 'derived:enrichment:top_5pct' }),
+      ef_10pct: figure('value', { value: 3.33, unit: '× random', direction: 'higher_better', basis: 'derived:enrichment:top_10pct' }),
+      curve: [
+        { x: 0.0, y: 0.0 },
+        { x: 0.1, y: 0.3333 },
+        { x: 0.2, y: 0.6667 },
+        { x: 0.3, y: 0.6667 },
+        { x: 0.4, y: 1.0 },
+        { x: 1.0, y: 1.0 },
+      ],
+    },
   };
 }
 
@@ -373,25 +390,26 @@ export function runLog() {
 }
 
 export function compareDoc(sc, a, b) {
-  const rows = RESULTS.slice(0, 6).map((row) => ({
+  const permutedRanks = [1, 3, 2, 5, 4, 6];
+  const rows = RESULTS.slice(0, 6).map((row, idx) => ({
     ligand: row.ligand,
     a: scoreCell(row),
-    b: scoreCell({ ...row, adg: row.adg === null ? null : row.adg + 0.3 }),
+    b: scoreCell({ ...row, adg: row.adg === null ? null : Number((row.adg + (idx % 2 === 0 ? 0.35 : -0.25)).toFixed(2)) }),
     rank_a: row.rank,
-    rank_b: row.rank === null ? null : Math.max(1, row.rank - 1),
-    changed: true,
+    rank_b: row.rank === null ? null : permutedRanks[idx] ?? row.rank,
+    changed: (permutedRanks[idx] ?? row.rank) !== row.rank,
   }));
   return {
-    a: { run_id: a ?? 'run-finished', name: 'Example: TR vs 6 molecules' },
-    b: { run_id: b ?? 'run-paused', name: 'When something is off' },
+    a: { run_id: a ?? 'run-finished', name: 'Example: TR vs 6 molecules (Seed 8415)' },
+    b: { run_id: b ?? 'run-paused', name: 'Replicate screen (Seed 9021)' },
     comparable: false,
-    why_not: ['The two screens used different molecule sets, so only the molecules in both are compared.'],
+    why_not: ['The two screens used different seeds and molecule options, so only the shared molecules are compared.'],
     differences: [
-      { field: 'molecules', a: '6', b: '5' },
+      { field: 'seed', a: '8415', b: '9021' },
       { field: 'flexibility', a: 'all free to bend', b: '1 rigid body (your choice)' },
     ],
     rows,
-    spearman: figure('value', { value: 0.82, unit: '', basis: 'computed:spearman' }),
+    spearman: figure('value', { value: 0.886, unit: '', basis: 'computed:spearman' }),
   };
 }
 

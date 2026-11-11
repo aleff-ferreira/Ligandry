@@ -192,7 +192,7 @@ export function ComparePage() {
             {spearmanFig ? (
               <div className="text-right">
                 <p className="text-xs text-ink-3">{copy('ui.compare_page.spearman')}</p>
-                <Figure figure={spearmanFig} basis={spearmanFig.basis ?? 'computed:spearman'} kind="decimal" />
+                <Figure figure={spearmanFig} basis={spearmanFig.basis ?? 'computed:spearman'} kind="decimal" decimals={3} />
               </div>
             ) : null}
           </div>

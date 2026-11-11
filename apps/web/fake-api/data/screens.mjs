@@ -40,7 +40,7 @@ const TARGETS = {
     pockets: [
       {
         pocket_id: 'pk-thesis',
-        name: 'Thesis pocket (chains A and B)',
+        name: 'Active-site pocket (chains A and B)',
         center: [58.99, 58.47, 49.19],
         size: [30.0, 26.25, 26.25],
         source: { way: 'sample', detail: 'the named pocket that travels with the Example' },
@@ -348,7 +348,9 @@ export function planDoc(sc, draftId = 'drf-example', planId = null) {
           center: [58.99, 58.47, 49.19],
           size: [30.0, 26.25, 26.25],
           spacing: 0.375,
-          source: { way: 'sample', detail: 'Thesis pocket (chains A and B)' },
+          intervals: [80, 70, 70],
+          points: [81, 71, 71],
+          source: { way: 'sample', detail: 'Active-site pocket (chains A and B)' },
         },
     molecules: {
       library_id: rehearsal ? 'lib-rehearsal' : 'lib-example',
@@ -664,7 +666,7 @@ export function samplesDoc(sc) {
         installed,
         component: 'sample-data',
         install_fix: installed ? null : { id: 'install-sample', label: 'Install the Example data', kind: 'install', component: 'sample-data' },
-        target: { name: 'tr.pdb', atoms: 14938, chains: ['A', 'B'], hetero: [], pocket: { name: 'Thesis pocket (chains A and B)', center: [58.99, 58.47, 49.19], size: [30.0, 26.25, 26.25], source: 'the named pocket that travels with the Example' } },
+        target: { name: 'tr.pdb', atoms: 14938, chains: ['A', 'B'], hetero: [], pocket: { name: 'Active-site pocket (chains A and B)', center: [58.99, 58.47, 49.19], size: [30.0, 26.25, 26.25], source: 'the named pocket that travels with the Example' } },
         molecules: { count: 6, kinds: ['drug_like'], controls: 1, triggers: [] },
         engines_required: ['autodock-gpu'],
         engines_optional: ['gnina'],
