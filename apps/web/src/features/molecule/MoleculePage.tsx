@@ -315,6 +315,16 @@ export function MoleculePage() {
   const data = mol.data as typeof mol.data & {
     stamp?: string | null;
     invalid?: 'ENGINE_DISAGREES' | 'FROZEN_MOVED' | 'POSE_OUTSIDE_BOX' | null;
+    heavy_atoms?: number | null;
+    ligand_efficiency?: FigureLike | null;
+    lle?: FigureLike | null;
+    chemotype?: {
+      cluster_id: number;
+      cluster_size: number;
+      is_rep: boolean;
+      representative: string;
+      similarity_to_rep?: number;
+    } | null;
     scores?: Record<string, FigureLike>;
     explain?: Record<string, FigureProps['provenance']>;
     energy_terms?: Array<{ term: string; value: FigureLike }>;
@@ -625,6 +635,22 @@ export function MoleculePage() {
           ) : null}
           {data.control ? <Tag tone="strong">{copy('ui.results_page.control', { kind: data.control })}</Tag> : null}
           {data.stamp === 'rigid_body' || data.flex?.mode === 'rigid' ? <RigidStamp /> : null}
+          {typeof data.heavy_atoms === 'number' ? (
+            <Tag>{copy('results.molecule.heavy_atoms_badge', { count: formatCount(data.heavy_atoms) })}</Tag>
+          ) : null}
+          {data.chemotype ? (
+            <Tag tone={data.chemotype.is_rep && data.chemotype.cluster_size > 1 ? 'strong' : 'neutral'}>
+              {data.chemotype.is_rep
+                ? copy('results.molecule.chemotype_rep_badge', {
+                    id: formatCount(data.chemotype.cluster_id),
+                    size: formatCount(data.chemotype.cluster_size),
+                  })
+                : copy('results.molecule.chemotype_member_badge', {
+                    id: formatCount(data.chemotype.cluster_id),
+                    rep: data.chemotype.representative,
+                  })}
+            </Tag>
+          ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {currentRankIdx >= 0 ? (
@@ -680,6 +706,42 @@ export function MoleculePage() {
               </div>
             );
           })}
+          {data.ligand_efficiency ? (
+            <div className="flex flex-col justify-between space-y-2 rounded-2 border border-line bg-surface-2 p-3.5" data-metric="ligand_efficiency">
+              <dt className="flex items-center gap-2 text-xs font-[600] text-ink">
+                <span>{copy('results.molecule.le_label')}</span>
+              </dt>
+              <dd className="space-y-1">
+                <div className="text-base font-[600]">
+                  <Figure
+                    figure={data.ligand_efficiency}
+                    basis={data.ligand_efficiency.basis ?? `le:${data.ligand}`}
+                    kind="decimal"
+                    invalid={data.invalid ?? null}
+                  />
+                </div>
+                <p className="text-xs text-ink-3">{copy('results.molecule.le_hint')}</p>
+              </dd>
+            </div>
+          ) : null}
+          {data.lle ? (
+            <div className="flex flex-col justify-between space-y-2 rounded-2 border border-line bg-surface-2 p-3.5" data-metric="lle">
+              <dt className="flex items-center gap-2 text-xs font-[600] text-ink">
+                <span>{copy('results.molecule.lle_label')}</span>
+              </dt>
+              <dd className="space-y-1">
+                <div className="text-base font-[600]">
+                  <Figure
+                    figure={data.lle}
+                    basis={data.lle.basis ?? `lle:${data.ligand}`}
+                    kind="decimal"
+                    invalid={data.invalid ?? null}
+                  />
+                </div>
+                <p className="text-xs text-ink-3">{copy('results.molecule.lle_hint')}</p>
+              </dd>
+            </div>
+          ) : null}
         </dl>
       </section>
 

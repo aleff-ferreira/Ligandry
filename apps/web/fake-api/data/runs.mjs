@@ -17,14 +17,14 @@ const RUNS = {
 
 /** The six Example molecules plus the rows that show the remaining Figure states and an invalid score. */
 const RESULTS = [
-  { ligand: 'benznidazole', status: 'done', rank: 1, free: 5, adg: -8.4, gn: 6.21, flags: [] },
-  { ligand: 'nifurtimox', status: 'done', rank: 2, free: 4, adg: -7.9, gn: 5.87, flags: [] },
-  { ligand: 'fexinidazole', status: 'done', rank: 3, free: 5, adg: -7.1, gn: 5.4, flags: [] },
-  { ligand: 'clomipramine', status: 'done', rank: 4, free: 3, adg: -6.8, gn: null, flags: [], gnState: 'pending' },
-  { ligand: 'quinacrine', status: 'done', rank: 5, free: 5, adg: -6.2, gn: null, flags: [], gnState: 'missing' },
-  { ligand: 'trypanothione-fragment', status: 'done', rank: 6, free: 6, adg: 0, gn: 4.9, flags: [], adgZero: true, control: 'binder' },
-  { ligand: 'adamantane', status: 'done', rank: 7, free: 0, adg: -4.1, gn: null, flags: ['FREEZE_NOOP'], gnState: 'not_applicable' },
-  { ligand: 'muscone', status: 'done', rank: 8, free: 14, adg: -5.6, gn: 4.2, flags: ['MACRO_KEPT_RIGID', 'TORSDOF_MISMATCH'] },
+  { ligand: 'benznidazole', status: 'done', rank: 1, free: 5, adg: -8.4, gn: 6.21, flags: [], heavy: 19, logp: 1.25, chemotype: { cluster_id: 1, cluster_size: 2, is_rep: true, representative: 'benznidazole', similarity_to_rep: 1.0 } },
+  { ligand: 'nifurtimox', status: 'done', rank: 2, free: 4, adg: -7.9, gn: 5.87, flags: [], heavy: 19, logp: 0.44, chemotype: { cluster_id: 2, cluster_size: 1, is_rep: true, representative: 'nifurtimox', similarity_to_rep: 1.0 } },
+  { ligand: 'fexinidazole', status: 'done', rank: 3, free: 5, adg: -7.1, gn: 5.4, flags: [], heavy: 19, logp: 2.28, chemotype: { cluster_id: 1, cluster_size: 2, is_rep: false, representative: 'benznidazole', similarity_to_rep: 0.68 } },
+  { ligand: 'clomipramine', status: 'done', rank: 4, free: 3, adg: -6.8, gn: null, flags: [], gnState: 'pending', heavy: 22, logp: 4.88, chemotype: { cluster_id: 3, cluster_size: 2, is_rep: true, representative: 'clomipramine', similarity_to_rep: 1.0 } },
+  { ligand: 'quinacrine', status: 'done', rank: 5, free: 5, adg: -6.2, gn: null, flags: [], gnState: 'missing', heavy: 29, logp: 5.15, chemotype: { cluster_id: 3, cluster_size: 2, is_rep: false, representative: 'clomipramine', similarity_to_rep: 0.66 } },
+  { ligand: 'trypanothione-fragment', status: 'done', rank: 6, free: 6, adg: 0, gn: 4.9, flags: [], adgZero: true, control: 'binder', heavy: 26, logp: -1.4, chemotype: { cluster_id: 4, cluster_size: 1, is_rep: true, representative: 'trypanothione-fragment', similarity_to_rep: 1.0 } },
+  { ligand: 'adamantane', status: 'done', rank: 7, free: 0, adg: -4.1, gn: null, flags: ['FREEZE_NOOP'], gnState: 'not_applicable', heavy: 10, logp: 2.69, chemotype: { cluster_id: 5, cluster_size: 1, is_rep: true, representative: 'adamantane', similarity_to_rep: 1.0 } },
+  { ligand: 'muscone', status: 'done', rank: 8, free: 14, adg: -5.6, gn: 4.2, flags: ['MACRO_KEPT_RIGID', 'TORSDOF_MISMATCH'], heavy: 17, logp: 5.02, chemotype: { cluster_id: 6, cluster_size: 1, is_rep: true, representative: 'muscone', similarity_to_rep: 1.0 } },
   { ligand: 'peptide-15mer', status: 'failed', rank: null, free: 62, adg: null, gn: 3.1, flags: ['OVER_LIMIT'], adgState: 'failed' },
   { ligand: 'halogenated', status: 'done', rank: 9, free: 1, adg: null, gn: 4.4, flags: [], adgState: 'nonfinite' },
   { ligand: 'supplied-rigid', status: 'done', rank: 10, free: 0, adg: -5.2, gn: 4.0, flags: ['SUPPLIED_FILE_UNAUDITED', 'RIGID_BODY'], invalid: null, stamp: 'rigid_body' },
@@ -62,10 +62,33 @@ function gninaCell(row) {
 
 function resultRow(row) {
   const audit = planLigandAudit({ engines: [] }, row.ligand);
+  const validNeg = typeof row.adg === 'number' && row.adg < 0 && !row.adgState && !row.invalid && typeof row.heavy === 'number';
+  const leFig = validNeg
+    ? figure('value', {
+        value: Number((-row.adg / row.heavy).toFixed(3)),
+        unit: 'kcal/(mol·atom)',
+        direction: 'higher_better',
+        evidence: 'estimate',
+        basis: `derived:le:${row.ligand}`,
+      })
+    : null;
+  const lleFig = validNeg && typeof row.logp === 'number'
+    ? figure('value', {
+        value: Number(((-row.adg / 1.36429) - row.logp).toFixed(2)),
+        unit: 'pKd − logP',
+        direction: 'higher_better',
+        evidence: 'estimate',
+        basis: `derived:lle:${row.ligand}`,
+      })
+    : null;
   return {
     rank: row.rank,
     ligand: row.ligand,
     smiles: null,
+    heavy_atoms: row.heavy ?? null,
+    ligand_efficiency: leFig,
+    lle: lleFig,
+    chemotype: row.chemotype ?? null,
     status: row.status,
     control: row.control ?? null,
     flags: row.flags,
@@ -269,6 +292,7 @@ export function resultSummary(sc, id) {
         { x: 1.0, y: 1.0 },
       ],
     },
+    diversity: { clusters: 6, clustered: 8, cutoff_tanimoto: 0.65 },
   };
 }
 
