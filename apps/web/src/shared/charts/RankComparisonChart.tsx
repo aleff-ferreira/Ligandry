@@ -113,12 +113,20 @@ export function RankComparisonChart({ nameA, nameB, points }: RankComparisonChar
             );
           })}
           <text x={padX} y={height - 6} fill="var(--ink-3)" fontSize={10}>
-            {nameA} (#1 → #{formatCount(maxRank)})
+            #1
           </text>
-          <text x={width - padX} y={height - 6} textAnchor="end" fill="var(--ink-3)" fontSize={10}>
-            {nameB} (y = x)
+          <text x={padX + plotW} y={height - 6} textAnchor="end" fill="var(--ink-3)" fontSize={10}>
+            #{formatCount(maxRank)}
           </text>
         </svg>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-3">
+          <span>
+            {nameA} (#1 → #{formatCount(maxRank)})
+          </span>
+          <span>
+            {nameB} (y = x)
+          </span>
+        </div>
         {hovered ? (
           <p className="num text-xs text-ink-2">
             <span className="font-[600] text-ink">{hovered.ligand}</span> · {nameA}: #{formatCount(hovered.rankA)} · {nameB}: #{formatCount(hovered.rankB)}

@@ -9,14 +9,14 @@ Physics-based GPU docking, 3D CNN rescoring, biomolecular co-folding, and flexib
 [![Platform](https://img.shields.io/badge/platform-Ubuntu%2020.04--24.04%20%7C%20WSL2-0f172a?style=flat-square)](#1-command-quickstart)
 [![Python](https://img.shields.io/badge/python-3.10%2B%20(3.12%20managed)-1e293b?style=flat-square)](#development)
 [![Engines](https://img.shields.io/badge/engines-AutoDock--GPU%20%7C%20GNINA%20%7C%20Vina--GPU%20%7C%20Boltz--2%20%7C%20DynamicBind-2563eb?style=flat-square)](#five-engines-one-workbench)
-[![Provenance](https://img.shields.io/badge/archival-W3C%20RO--Crate%201.1%20%C2%B7%20SHA--256-059669?style=flat-square)](#6-cryptographically-sealed-scientific-record--ro-crate-archival)
+[![Provenance](https://img.shields.io/badge/archival-W3C%20RO--Crate%201.1%20%C2%B7%20SHA--256-059669?style=flat-square)](#7-cryptographically-sealed-scientific-record--ro-crate-archival)
 
 </div>
 
 <br />
 
 <p align="center">
-  <img src="docs/screenshots/results-workbench.png" alt="Ligandry Multi-Engine Screening Results Workbench" width="100%" />
+  <img src="docs/screenshots/results-workbench.png" alt="Ligandry Multi-Engine Screening Results and ROC Enrichment Workbench" width="100%" />
 </p>
 
 ---
@@ -79,11 +79,15 @@ Apply one-click physicochemical library filters (**Lipinski drug-like**, **Congr
   <img src="docs/screenshots/engines-config.png" alt="Engine Selection, Effort Presets, and Live Scientific Sentence" width="100%" />
 </p>
 
-### 3. Interactive 3D Target, Pocket Contacts & Hit Navigation
-Inspect multi-chain crystal structures interactively with depth-cued Cα ribbons, heteroatom-colored poses, 3D dashed pocket-to-ligand contact lines, clickable box face handles, and keyboard-first (`j` / `k` / `Enter`) ranked hit stepping from the results table directly through 3D poses.
+### 3. Interactive 3D Docked Poses, Pocket Contacts & Ranked Hit Navigation
+Step directly through ranked candidates (`j` / `k` or `← Previous` / `Next →`) while inspecting heteroatom-colored docked poses, 3D dashed receptor-to-ligand contact lines, symmetry-corrected RMSD across clusters and engines, and saved active-site search boxes.
 
 <p align="center">
-  <img src="docs/screenshots/target-3d-pocket.png" alt="3D Protein Target Structure and Saved Binding Pocket" width="100%" />
+  <img src="docs/screenshots/pose-3d-contacts.png" alt="3D Docked Ligand Pose, Pocket Contacts, and Ranked Hit Stepper" width="100%" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/target-3d-pocket.png" alt="3D Protein Target Structure and Saved Active-Site Pocket" width="100%" />
 </p>
 
 ### 4. Isolated Engine Hub & Live GPU Self-Tests
@@ -100,7 +104,14 @@ Track campaigns in real time across a 5-stage pipeline strip (`Queued` → `Prep
   <img src="docs/screenshots/live-telemetry.png" alt="Live 5-Stage Pipeline Telemetry and Per-Engine Batch Progress" width="100%" />
 </p>
 
-### 6. Cryptographically Sealed Scientific Record & RO-Crate Archival
+### 6. Replicate & Protocol Rank Concordance
+Audit stochastic sensitivity across seeds, flexibility rules, or engines with interactive rank-concordance scatter plots, Spearman rank correlation, `Swap A ↔ B`, protocol diff tables, and `Δ Rank (B − A)` shifts.
+
+<p align="center">
+  <img src="docs/screenshots/compare-concordance.png" alt="Cross-Screen Rank Concordance Scatter Plot and Spearman Correlation" width="100%" />
+</p>
+
+### 7. Cryptographically Sealed Scientific Record & RO-Crate Archival
 Every completed screen seals an immutable audit trail (`record.json`) with SHA-256 digests of raw input structures, libraries, and engine executables, installed component lockfiles, recorded RNG seeds, engine torsion receipts, and protocol decisions — exportable as a self-contained **W3C RO-Crate 1.1** bundle (`ro-crate-metadata.json`, SHA-256 `MANIFEST.json`, and `REFERENCES.bib`) ready to deposit alongside a manuscript.
 
 <p align="center">

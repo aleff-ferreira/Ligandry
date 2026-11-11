@@ -93,7 +93,7 @@ export function EnrichmentCurve({ enrichment }: EnrichmentCurveProps) {
         <div className="rounded-2 border border-line bg-surface-2 px-3 py-2 text-xs">
           <p className="text-ink-3">ROC-AUC</p>
           <div className="mt-0.5 text-sm font-[600]">
-            <Figure figure={enrichment.roc_auc} basis={enrichment.roc_auc.basis ?? 'enrichment:roc_auc'} kind="decimal" />
+            <Figure figure={enrichment.roc_auc} basis={enrichment.roc_auc.basis ?? 'enrichment:roc_auc'} kind="decimal" decimals={3} />
           </div>
         </div>
       ) : null}
@@ -101,7 +101,7 @@ export function EnrichmentCurve({ enrichment }: EnrichmentCurveProps) {
         <div className="rounded-2 border border-line bg-surface-2 px-3 py-2 text-xs">
           <p className="text-ink-3">BEDROC (α=20)</p>
           <div className="mt-0.5 text-sm font-[600]">
-            <Figure figure={enrichment.bedroc_20} basis={enrichment.bedroc_20.basis ?? 'enrichment:bedroc_20'} kind="decimal" />
+            <Figure figure={enrichment.bedroc_20} basis={enrichment.bedroc_20.basis ?? 'enrichment:bedroc_20'} kind="decimal" decimals={3} />
           </div>
         </div>
       ) : null}
@@ -109,7 +109,7 @@ export function EnrichmentCurve({ enrichment }: EnrichmentCurveProps) {
         <div className="rounded-2 border border-line bg-surface-2 px-3 py-2 text-xs">
           <p className="text-ink-3">EF 1%</p>
           <div className="mt-0.5 text-sm font-[600]">
-            <Figure figure={enrichment.ef_1pct} basis={enrichment.ef_1pct.basis ?? 'enrichment:ef_1pct'} kind="decimal" />
+            <Figure figure={enrichment.ef_1pct} basis={enrichment.ef_1pct.basis ?? 'enrichment:ef_1pct'} kind="decimal" decimals={2} />
           </div>
         </div>
       ) : null}
@@ -117,7 +117,7 @@ export function EnrichmentCurve({ enrichment }: EnrichmentCurveProps) {
         <div className="rounded-2 border border-line bg-surface-2 px-3 py-2 text-xs">
           <p className="text-ink-3">EF 5%</p>
           <div className="mt-0.5 text-sm font-[600]">
-            <Figure figure={enrichment.ef_5pct} basis={enrichment.ef_5pct.basis ?? 'enrichment:ef_5pct'} kind="decimal" />
+            <Figure figure={enrichment.ef_5pct} basis={enrichment.ef_5pct.basis ?? 'enrichment:ef_5pct'} kind="decimal" decimals={2} />
           </div>
         </div>
       ) : null}
@@ -159,12 +159,16 @@ export function EnrichmentCurve({ enrichment }: EnrichmentCurveProps) {
             />
           ))}
           <text x={padX} y={height - 6} fill="var(--ink-3)" fontSize={10}>
-            0% {copy('results.chart.col_screened_pct')}
+            0%
           </text>
           <text x={width - padX} y={height - 6} textAnchor="end" fill="var(--ink-3)" fontSize={10}>
-            100% ({copy('results.chart.random_baseline')})
+            100%
           </text>
         </svg>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-3">
+          <span>{copy('results.chart.col_screened_pct')}</span>
+          <span>{copy('results.chart.random_baseline')}</span>
+        </div>
         {activePoint ? (
           <p className="num text-xs text-ink-2">
             {copy('results.chart.col_screened_pct')}: {formatDecimal(activePoint.x * 100, 1)}% · {copy('results.chart.col_recall_pct')}:{' '}
