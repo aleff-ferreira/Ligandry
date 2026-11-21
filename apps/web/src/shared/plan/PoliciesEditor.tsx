@@ -85,7 +85,7 @@ export function PoliciesEditor() {
 
       {form ? (
         <form
-          className="space-y-4 rounded-3 border border-line-2 bg-surface-1 p-5"
+          className="space-y-4 panel p-5"
           aria-label={form.id ? copy('plan.policy.edit_title') : copy('plan.policy.new_title')}
           onSubmit={(event) => {
             event.preventDefault();

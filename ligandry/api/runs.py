@@ -909,7 +909,7 @@ def _flex_facts(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         return {"text": "no flexibility facts yet", "median": None, "max": None, "rigid": 0}
     median = frees[len(frees) // 2]
     rigid = sum(1 for f in frees if f == 0)
-    text = f"molecules free to bend (median {median} free bonds, longest {frees[-1]})"
+    text = f"all free to bend (median {median} free bonds, longest {frees[-1]})" if not rigid else f"free to bend (median {median} free bonds, longest {frees[-1]})"
     if rigid:
         text += f"; {rigid} with no bond that can rotate"
     return {"text": text, "median": median, "max": frees[-1], "rigid": rigid}

@@ -51,6 +51,9 @@ runtime, `GET /__fake/state` reports them and `GET /__fake/host` returns the raw
   Decision), and result rows that carry **all eight `Figure` states** plus one `ENGINE_DISAGREES` row (HT01, L6).
 - **Poses** (9): the repository's own fixtures. `tests/data/gnina_benznidazole_out.sdf.gz` is decompressed on the way
   out and `tests/data/receptor_fragment.pdb` is the receptor, so the viewer loads real files.
+  `?meta=1` answers with `bond_roles` (contract 9.2) from `data/bond-roles.json`: the answers the server's own code gives
+  (the audit's bonds placed on this pose, and the three reasons it cannot be), held to it by `tests/test_poses.py`. Only
+  benznidazole's pose has a drawing that fits the one pose file the fake serves; any other molecule has no audit here.
 - **Record, Receipts, Export, Compare, Consensus presets, Doctor, Jobs, Settings, Policies, Home, Network, Storage.**
 
 ## Layout

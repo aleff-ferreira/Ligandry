@@ -7,14 +7,16 @@ import { useState } from 'react';
 import { API_ORIGIN, fetchText, type ReceptorChoices } from '../../../shared/api';
 import { formatCount, formatDecimal, formatHash } from '../../../shared/lib';
 import { copy } from '../../../shared/messages';
-import { planField } from '../../../shared/plan';
-import { Button, Checkbox, EvidenceChip, Select, Slider, StatusPill, Switch, Tag } from '../../../shared/ui';
+import { planField, restoreLabel, useReceptorEdits } from '../../../shared/plan';
+import { Button, Checkbox, EvidenceChip, Select, SettingMeta, StatusPill, Tag, TermHelp } from '../../../shared/ui';
 import { ViewerShell } from '../../../shared/viewer';
 import type { NormalizedReceptor } from './model';
+import { AdditivesSetting, HydrogensDefault, PhSetting, WatersSetting } from './TargetSettings';
 
 export interface TargetReportProps {
   receptor: NormalizedReceptor;
-  onPatchChoices: (choices: ReceptorChoices) => void;
+  /** `afterRestore` runs after a Restore of this change has put the previous receptor choice back (a cofactor's answer is a Decision of the draft too). */
+  onPatchChoices: (choices: ReceptorChoices, options?: { afterRestore?: () => void }) => void;
   onHeteroDecision?: (heteroKey: string, choice: 'keep' | 'remove', decisionId: string | null) => void;
   onPrepare: () => void;
   preparing: boolean;
@@ -22,6 +24,7 @@ export interface TargetReportProps {
 
 export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPrepare, preparing }: TargetReportProps) {
   const [viewMode, setViewMode] = useState<'original' | 'prepared'>('original');
+  const edits = useReceptorEdits(receptor.id);
   const proteinChains = receptor.chains.filter((c) => c.kind === 'protein');
   const otherChains = receptor.chains.filter((c) => c.kind !== 'protein');
   const keptProteinCount = proteinChains.filter((c) => c.keep).length;
@@ -43,7 +46,7 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
   };
 
   return (
-    <section aria-label={copy('plan.target.report.title')} className="space-y-5 rounded-3 border border-line-2 bg-surface-1 p-5" data-target-report={receptor.id}>
+    <section aria-label={copy('plan.target.report.title')} className="space-y-5 panel p-5" data-target-report={receptor.id}>
       <header className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line pb-3">
         <div>
           <h2 className="text-lg font-[600] text-ink">{receptor.name}</h2>
@@ -137,52 +140,29 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
       {/* Hydrogens and Protonation pH */}
       <div className="space-y-3 border-b border-line pb-4" {...planField('target', 'ph')}>
         <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-          <span className="font-[600] text-ink">{copy('plan.target.report.hydrogens')}</span>
+          <span className="inline-flex items-center gap-2 font-[600] text-ink">
+            {copy('plan.target.report.hydrogens')}
+            <TermHelp term="hydrogens" />
+          </span>
           <span className="text-ink-2">
             {receptor.hydrogensState === 'present'
               ? copy('plan.target.report.h_present', { count: formatCount(receptor.hydrogens) })
               : receptor.hydrogensState === 'partial'
-                ? copy('plan.target.report.h_partial', { count: formatCount(receptor.hydrogens), ph: formatDecimal(receptor.ph, 1) })
-                : copy('plan.target.report.h_absent', { ph: formatDecimal(receptor.ph, 1) })}
+                ? copy('plan.target.report.h_partial', { count: formatCount(receptor.hydrogens), ph: receptor.ph === null ? '' : formatDecimal(receptor.ph, 1) })
+                : copy('plan.target.report.h_absent', { ph: receptor.ph === null ? '' : formatDecimal(receptor.ph, 1) })}
           </span>
         </div>
-        {receptor.phUsed ? (
-          <Slider
-            label={copy('plan.target.report.ph')}
-            help={copy('plan.target.report.ph_used', { ph: formatDecimal(receptor.ph, 1) })}
-            value={receptor.ph}
-            onChange={(v) => onPatchChoices({ ph: v })}
-            min={0}
-            max={14}
-            step={0.1}
-            decimals={1}
-            recommended={{ min: 6.0, max: 8.0 }}
-          />
-        ) : (
-          <p className="text-sm text-ink-2">{copy('plan.target.report.ph_unused')}</p>
-        )}
+        <HydrogensDefault />
+        {receptor.phUsed ? <PhSetting receptor={receptor} onPatchChoices={onPatchChoices} /> : <p className="text-sm text-ink-2">{copy('plan.target.report.ph_unused')}</p>}
       </div>
 
-      {/* Waters (default Remove, AC-NEW.TARGET-02) */}
+      {/* Waters (the server's default, AC-NEW.TARGET-02) */}
       <div className="space-y-2 border-b border-line pb-4" {...planField('target', 'waters')} data-target-waters="">
         <h3 className="text-sm font-[600] text-ink">{copy('plan.target.report.waters')}</h3>
-        {receptor.waterCount === 0 ? (
-          <p className="text-sm text-ink-2">{copy('plan.target.report.waters_none')}</p>
-        ) : (
-          <Switch
-            label={copy('plan.target.report.keep_waters_switch')}
-            help={
-              receptor.waterChoice === 'keep'
-                ? copy('plan.target.report.waters_keep', { count: formatCount(receptor.waterCount) })
-                : copy('plan.target.report.waters_remove', { count: formatCount(receptor.waterCount) })
-            }
-            checked={receptor.waterChoice === 'keep'}
-            onChange={(keep) => onPatchChoices({ waters: keep ? 'keep' : 'remove' })}
-          />
-        )}
+        {receptor.waterCount === 0 ? <p className="text-sm text-ink-2">{copy('plan.target.report.waters_none')}</p> : <WatersSetting receptor={receptor} onPatchChoices={onPatchChoices} />}
       </div>
 
-      {/* Crystallisation additives (default Remove, names listed, AC-NEW.TARGET-02) */}
+      {/* Crystallisation additives (the server's default, names listed, AC-NEW.TARGET-02) */}
       <div className="space-y-2 border-b border-line pb-4" {...planField('target', 'additives')} data-target-additives="">
         <h3 className="text-sm font-[600] text-ink">{copy('plan.target.report.additives')}</h3>
         {receptor.additives.length === 0 ? (
@@ -196,16 +176,7 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
                   .join(', '),
               })}
             </p>
-            <div className="space-y-2">
-              {receptor.additives.map((a) => (
-                <Switch
-                  key={a.key}
-                  label={copy('plan.target.report.additive_keep', { name: `${a.resname} (×${formatCount(a.count)})` })}
-                  checked={a.choice === 'keep'}
-                  onChange={(keep) => onPatchChoices({ hetero: { [a.key]: keep ? 'keep' : 'remove' } })}
-                />
-              ))}
-            </div>
+            <AdditivesSetting receptor={receptor} onPatchChoices={onPatchChoices} />
           </>
         )}
       </div>
@@ -218,8 +189,9 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
         ) : (
           <ul className="space-y-3">
             {receptor.otherHetero.map((h) => {
+              const previous = h.choice;
               const choose = (choice: 'keep' | 'remove') => {
-                onPatchChoices({ hetero: { [h.key]: choice } });
+                onPatchChoices({ hetero: { [h.key]: choice } }, { afterRestore: () => (previous ? onHeteroDecision?.(h.key, previous, h.decisionId) : undefined) });
                 onHeteroDecision?.(h.key, choice, h.decisionId);
               };
               return (
@@ -263,6 +235,10 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
                       {copy('plan.target.report.hetero_remove')}
                     </Button>
                   </div>
+                  {(() => {
+                    const last = edits.find((e) => e.key === `hetero:${h.key}`);
+                    return last ? <SettingMeta changed={false} restore={{ label: restoreLabel(last.from), onClick: last.restore }} /> : null;
+                  })()}
                 </li>
               );
             })}

@@ -1,0 +1,132 @@
+// Unit tests for the PHYSICAL CHECKS tab (API_CONTRACT 9.6): a diagnostic, never a filter; every state printed; no raw placeholder on screen.
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, within } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+import { validityQuery, validityReferenceQuery } from '../../shared/api';
+import { CapabilitiesProvider } from '../../shared/shell';
+import { ToastProvider, TooltipProvider } from '../../shared/ui';
+import { ValidityPanel } from './ValidityPanel';
+
+const IDS: Array<[string, string]> = [
+  ['loaded', 'chemistry'], ['sanitization', 'chemistry'], ['molecular_formula', 'chemistry'], ['molecular_bonds', 'chemistry'],
+  ['tetrahedral_chirality', 'chemistry'], ['double_bond_stereochemistry', 'chemistry'], ['bond_lengths', 'intramolecular'], ['bond_angles', 'intramolecular'],
+  ['aromatic_ring_flatness', 'intramolecular'], ['double_bond_flatness', 'intramolecular'], ['internal_steric_clash', 'intramolecular'],
+  ['internal_energy', 'intramolecular'], ['minimum_distance_to_protein', 'intermolecular'], ['minimum_distance_to_organic_cofactors', 'intermolecular'],
+  ['minimum_distance_to_inorganic_cofactors', 'intermolecular'], ['volume_overlap_with_protein', 'intermolecular'],
+  ['volume_overlap_with_organic_cofactors', 'intermolecular'], ['volume_overlap_with_inorganic_cofactors', 'intermolecular'],
+];
+
+function checks(over: Record<string, unknown> = {}) {
+  return IDS.map(([id, group]) => {
+    const notApplicable = id.endsWith('cofactors');
+    return { id, group, state: notApplicable ? 'not_applicable' : 'pass', ...(notApplicable ? { reason: 'no such atoms in the receptor the engines read' } : {}), ...(over[id] as object) };
+  });
+}
+
+function pose(id: string, outcome: string, list: ReturnType<typeof checks>, extra: Record<string, unknown> = {}) {
+  const failed = list.filter((c) => c.state === 'fail').map((c) => c.id);
+  return {
+    state: 'value', pose_id: id, index: 1, is_best: true, is_engine_top: true, outcome, in_contact: true, of: 18, passed: list.filter((c) => c.state === 'pass').length,
+    failed: failed.length, not_applicable: list.filter((c) => c.state === 'not_applicable').length, not_evaluated: 0, failed_checks: failed, checks: list, added_checks: [],
+    ...extra,
+  };
+}
+
+const DOC = {
+  ligand: 'benznidazole', diagnostic: true,
+  paper: { authors: 'Buttenschoen M, Morris GM, Deane CM', journal: 'Chem Sci 2024;15(9):3130-3139', doi: '10.1039/d3sc04185a' },
+  tool: { name: 'PoseBusters', version: '0.6.5', rdkit: '2026.09.2', preset: 'redock without the RMSD module' },
+  planned: { source: 'input_smiles' }, receptor: { source: 'prepared PDBQT', frame: 'docking', sha256: 'ab', cofactor_atoms: 0 },
+  engines: {
+    'autodock-gpu': { state: 'value', frame: 'receptor', scope: 'top', computed: 1, total_poses: 20, poses: [pose('a-1', 'passes', checks())] },
+    gnina: {
+      state: 'value', frame: 'receptor', scope: 'top', computed: 1, total_poses: 9,
+      poses: [pose('g-1', 'fails', checks({ bond_angles: { state: 'fail', detail: { outliers: 1, of: 28, most_extreme_relative: 1.31 }, threshold: { lower_factor: 0.75, upper_factor: 1.25 } } }))],
+    },
+    boltz2: { state: 'not_applicable', frame: 'prediction', code: 'VAL-BOLTZ2-FRAME', reason: 'server sentence', poses: [] },
+  },
+};
+const REFERENCE = {
+  available: true, set_descriptions: { posebusters308: 'PoseBusters Benchmark, 308 complexes' },
+  source: { zenodo_record: '8278563', license: 'CC-BY-4.0' },
+  sets: { posebusters308: {
+    vina: { n: 308, correct: 184, valid: 300, both: 179, valid_given_correct: [179, 184], valid_given_incorrect: [121, 124] },
+    diffdock: { n: 308, correct: 117, valid: 67, both: 39, valid_given_correct: [39, 117], valid_given_incorrect: [28, 191] },
+    crystal_structures: { n: 308, correct: 308, valid: 307, both: 307, valid_given_correct: [307, 308], valid_given_incorrect: [0, 0] },
+  } },
+};
+
+function mount(doc: unknown, flags: Record<string, boolean> = { pose_validity: true }) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchOnMount: false, refetchOnWindowFocus: false } } });
+  qc.setQueryData(validityQuery('run-1', 'benznidazole', 'top').queryKey, doc as never);
+  qc.setQueryData(validityReferenceQuery().queryKey, REFERENCE as never);
+  return render(
+    <QueryClientProvider client={qc}>
+      <CapabilitiesProvider flags={flags} loaded>
+        <TooltipProvider>
+          <ToastProvider>
+            <ValidityPanel id="run-1" ligand="benznidazole" selectedPoseId="g-1" />
+          </ToastProvider>
+        </TooltipProvider>
+      </CapabilitiesProvider>
+    </QueryClientProvider>,
+  );
+}
+
+describe('ValidityPanel', () => {
+  it('says it is a diagnostic and prints every pose, check and state without a raw placeholder', () => {
+    const { container } = mount(DOC);
+    expect(screen.getByText(/A diagnostic, not a filter\. It never changes a ranking/)).toBeTruthy();
+    expect(screen.getByText('Passes the published checks')).toBeTruthy();
+    expect(screen.getByText('Fails 1 of 18 published checks')).toBeTruthy();
+    const failing = container.querySelector('[data-pose-validity="g-1"]') as HTMLElement;
+    const row = failing.querySelector('[data-check="bond_angles"]') as HTMLElement;
+    expect(row.getAttribute('data-state')).toBe('fail');
+    expect(within(row).getByText('Fail')).toBeTruthy();
+    expect(within(row).getByText('1 of 28 angles outside the range')).toBeTruthy();
+    expect(within(row).getByText('Every angle is within 0.75 to 1.25 times its expected range.')).toBeTruthy();
+    const cofactor = failing.querySelector('[data-check="minimum_distance_to_organic_cofactors"]') as HTMLElement;
+    expect(within(cofactor).getByText('Not applicable')).toBeTruthy();
+    expect(within(cofactor).getByText('no such atoms in the receptor the engines read')).toBeTruthy();
+    expect(failing.querySelectorAll('tbody tr[data-check]').length).toBe(18);
+    expect(container.textContent).not.toMatch(/\{\w+\}/);
+    expect(container.textContent).not.toMatch(/valid pose|wrong pose/i);
+  });
+
+  it('gives an engine that cannot be checked its reason from the catalogue, not a verdict', () => {
+    const { container } = mount(DOC);
+    const boltz = container.querySelector('[data-validity-engine="boltz2"]') as HTMLElement;
+    expect(boltz.getAttribute('data-state')).toBe('not_applicable');
+    expect(within(boltz).getByText('Boltz-2 poses are not checked')).toBeTruthy();
+    expect(boltz.querySelector('[data-pose-validity]')).toBeNull();
+  });
+
+  it('withholds a verdict from a pose that never touches the receptor and says why', () => {
+    const lone = pose('g-1', 'incomplete', checks({ minimum_distance_to_protein: { state: 'not_applicable', reason: 'nothing to measure' }, volume_overlap_with_protein: { state: 'not_applicable', reason: 'nothing to measure' } }), { in_contact: false });
+    const doc = { ...DOC, engines: { gnina: { ...DOC.engines.gnina, poses: [lone] } } };
+    mount(doc);
+    expect(screen.getByText('No verdict: some checks could not be measured')).toBeTruthy();
+    expect(screen.getByText(/farther than 5 Å from every atom of the receptor/)).toBeTruthy();
+    expect(screen.queryByText('Passes the published checks')).toBeNull();
+  });
+
+  it('quotes the published numbers from the reference, so the limits travel with the flag', () => {
+    const { container } = mount(DOC);
+    const reading = container.querySelector('[data-validity-reading]') as HTMLElement;
+    expect(within(reading).getByText(/179 of 184 correct AutoDock Vina poses passed all the checks, and so did 121 of 124 incorrect ones/)).toBeTruthy();
+    expect(within(reading).getByText(/39 of 117 correct DiffDock poses passed, against 28 of 191 incorrect ones/)).toBeTruthy();
+    expect(within(reading).getByText(/of the 8 AutoDock Vina poses that failed a check, 5 were within 2 Å/)).toBeTruthy();
+    expect(within(reading).getByText(/1 of 308 crystal ligands/)).toBeTruthy();
+    expect(within(reading).getByText(/no study shows that these checks improve a virtual screen/)).toBeTruthy();
+    expect(within(reading).getByText(/Zenodo record 8278563, licence CC-BY-4.0/)).toBeTruthy();
+  });
+
+  it('shows how to install the optional component, and still the reading guide, when the capability is off', () => {
+    const { container } = mount(undefined, { pose_validity: false });
+    expect(container.querySelector('[data-validity-unavailable]')).toBeTruthy();
+    expect(screen.getByText(/optional part of Ligandry and are not installed/)).toBeTruthy();
+    expect(container.textContent).toContain('ligandry install --with pose-validity');
+    expect(container.querySelector('[data-validity-reading]')).toBeTruthy();
+    expect(container.querySelector('[data-pose-validity]')).toBeNull();
+  });
+});

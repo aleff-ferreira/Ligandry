@@ -16,30 +16,14 @@ import {
   unwrap,
   type ReceptorChoices,
   type ReceptorDoc,
-} from "../../../shared/api";
-import { formatCount, formatHash } from "../../../shared/lib";
-import { copy } from "../../../shared/messages";
-import {
-  DecisionInbox,
-  StepFrame,
-  planField,
-  useDecisionActions,
-  useEngineNames,
-  useWizard,
-} from "../../../shared/plan";
-import type { MarginNotes } from "../../../shared/shell";
-import {
-  Button,
-  ChoiceCardGroup,
-  ErrorPanel,
-  FileDrop,
-  Select,
-  Skeleton,
-  Tag,
-  TextField,
-} from "../../../shared/ui";
-import { TargetReport } from "./TargetReport";
-import { normalizeReceptor, targetDecisionsOf } from "./model";
+} from '../../../shared/api';
+import { formatCount, formatHash } from '../../../shared/lib';
+import { copy } from '../../../shared/messages';
+import { DecisionInbox, StepFrame, planField, useDecisionActions, useEngineNames, useWizard, applyReceptorChoices } from '../../../shared/plan';
+import type { MarginNotes } from '../../../shared/shell';
+import { Button, ChoiceCardGroup, ErrorPanel, FileDrop, Select, Skeleton, Tag, TextField } from '../../../shared/ui';
+import { TargetReport } from './TargetReport';
+import { normalizeReceptor, targetDecisionsOf } from './model';
 
 type SourceKind = "upload" | "pdb" | "example" | "saved" | "picker";
 
@@ -167,23 +151,11 @@ export function NewTargetPage() {
     },
   });
 
+  // A receptor choice is one request, and a recorded edit: the same path serves the controls here, the Reset of the settings tray and every Restore.
   const patchChoicesMutation = useMutation({
-    mutationFn: async (choices: ReceptorChoices) => {
-      if (!activeReceptorId) throw new Error("No active target");
-      const etag = activeReceptorQuery.data?.etag;
-      const header = (etag ? { "If-Match": etag } : {}) as {
-        "If-Match": string;
-      };
-      return unwrap(
-        await api.PATCH("/api/receptors/{id}", {
-          params: { path: { id: activeReceptorId }, header },
-          body: choices,
-        }),
-      );
-    },
-    onSuccess: (doc) => {
-      queryClient.setQueryData(keys.receptor(doc.id), doc);
-      planApi.refresh();
+    mutationFn: async ({ choices, afterRestore }: { choices: ReceptorChoices; afterRestore?: () => void }) => {
+      if (!activeReceptorId || !activeReceptorQuery.data) throw new Error('No active target');
+      return applyReceptorChoices(queryClient, normalizeReceptor(activeReceptorQuery.data), choices, { afterRestore });
     },
   });
 
@@ -352,7 +324,7 @@ export function NewTargetPage() {
 
         {source === "pdb" ? (
           <form
-            className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-4"
+            className="space-y-3 panel p-4"
             onSubmit={(e) => {
               e.preventDefault();
               if (pdbValid && !pdbDisabledReason)
@@ -394,8 +366,8 @@ export function NewTargetPage() {
           </form>
         ) : null}
 
-        {source === "example" ? (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-3 border border-line-2 bg-surface-1 p-4">
+        {source === 'example' ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 panel p-4">
             <div className="space-y-0.5">
               <p className="font-[600] text-ink">
                 {exampleTarget?.name ?? "tr.pdb"}
@@ -471,11 +443,8 @@ export function NewTargetPage() {
           )
         ) : null}
 
-        {source === "picker" && uploadRoots.length > 0 ? (
-          <div
-            className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-4"
-            data-storage-picker="receptor"
-          >
+        {source === 'picker' && uploadRoots.length > 0 ? (
+          <div className="space-y-3 panel p-4" data-storage-picker="receptor">
             <Select
               label={copy("plan.target.picker_root")}
               value={effectiveRoot}
@@ -559,7 +528,7 @@ export function NewTargetPage() {
           ) : normalized ? (
             <TargetReport
               receptor={normalized}
-              onPatchChoices={(c) => patchChoicesMutation.mutate(c)}
+              onPatchChoices={(choices, options) => patchChoicesMutation.mutate({ choices, afterRestore: options?.afterRestore })}
               onHeteroDecision={onHeteroDecision}
               onPrepare={() => prepareMutation.mutate()}
               preparing={prepareMutation.isPending}

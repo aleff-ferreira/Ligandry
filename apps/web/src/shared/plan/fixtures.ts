@@ -2,7 +2,7 @@
 // Contract-shaped documents for tests, the gallery and the Playwright double (API_CONTRACT 2.3, 4.16, 4.17, 7.1, 7.2). Every
 // builder returns the type the generated client declares, so these fixtures fail to compile when the contract moves. The
 // numbers are illustrative test data (the specification's own examples); no page reads them as rules (L2).
-import type { ConsensusPresetsDoc, Decision, Draft, EngineDoc, Notice, Plan } from '../api';
+import type { ConsensusPresetsDoc, Decision, DefaultsDoc, Draft, EngineDoc, Notice, Plan, SettingDefault } from '../api';
 
 type Preset = NonNullable<EngineDoc['presets']>[number];
 export type PlanEngineDoc = Plan['engines'][number];
@@ -463,5 +463,73 @@ export function consensusPresets(): ConsensusPresetsDoc {
       { id: 'dbsa', title: 'AutoDock-GPU with GNINA', formula: 'mean of the min-max scaled scores', method: 'minmax', engines: ['autodock-gpu', 'gnina'], legacy_id: null, compatibility: false, warning: null, terms: [] },
       { id: 'dbsa-legacy', title: 'The old pipeline', formula: 'reproduces the old pipeline, which ranks the weakest predicted binders first', method: 'rank', engines: ['autodock-gpu', 'gnina'], legacy_id: 'dbsa', compatibility: true, warning: null, terms: [] },
     ],
+  };
+}
+
+// ---- the server's defaults (GET /api/defaults, contract 4.25) -----------------------------------------------------------------------------------
+
+type DefaultsDocFixture = DefaultsDoc;
+const sd = (id: string, over: Partial<SettingDefault> = {}): SettingDefault => ({
+  id,
+  value: null,
+  unit: null,
+  minimum: null,
+  exclusive_minimum: false,
+  maximum: null,
+  step: null,
+  recommended: null,
+  options: null,
+  reason: null,
+  basis: null,
+  ...over,
+});
+
+/** The document the server sends, as far as the tests need it: the nine ids of the draft and every leaf of the settings record. */
+export function defaultsDoc(overrides: Partial<DefaultsDocFixture> = {}): DefaultsDocFixture {
+  return {
+    version: 1,
+    draft: {
+      'pocket.spacing': sd('pocket.spacing', { value: 0.375, unit: 'Å', minimum: 0.05, exclusive_minimum: true, maximum: 2, step: 0.025, recommended: { min: 0.25, max: 0.5 }, reason: 'AutoDock 4 maps are built at this spacing unless you choose another.', basis: 'ligandry/pocket.py DEFAULT_SPACING' }),
+      'pocket.padding': sd('pocket.padding', { value: 4, unit: 'Å', minimum: 0, maximum: 20, step: 0.5, reason: "GNINA's own autobox_add default.", basis: null }),
+      'molecules.shape': sd('molecules.shape', { value: 'keep_file_3d', options: ['keep_file_3d', 'rebuild_all'], reason: 'Your 3D shapes are kept when the file has them.', basis: null }),
+      'target.ph': sd('target.ph', { value: 7.4, minimum: 0, maximum: 14, step: 0.1, recommended: { min: 6, max: 8 }, reason: 'Physiological pH.', basis: null }),
+      'target.waters': sd('target.waters', { value: 'remove', options: ['remove', 'keep'], reason: 'Crystallographic waters are removed unless you keep them.' }),
+      'target.additives': sd('target.additives', { value: 'remove', options: ['remove', 'keep'], reason: 'Listed crystallisation additives are removed.' }),
+      'target.hydrogens': sd('target.hydrogens', { value: 'auto', options: ['auto', 'keep', 'add'], reason: 'Kept when the file already has them; added at the chosen pH when it has none.' }),
+      'trust_checks.redock': sd('trust_checks.redock', { value: false, reason: 'No trust check runs unless you ask for it.' }),
+      'trust_checks.controls_first': sd('trust_checks.controls_first', { value: false, reason: 'No trust check runs unless you ask for it.' }),
+    },
+    // Every leaf of the settings record, with the values the server sends (the ones the Settings pages read).
+    settings: {
+      'appearance.theme': sd('appearance.theme', { value: 'auto', options: ['auto', 'dark', 'light'] }),
+      'appearance.layout': sd('appearance.layout', { value: 'guided', options: ['guided', 'workbench'] }),
+      'appearance.home': sd('appearance.home', { value: 'next_step', options: ['next_step', 'bridge'] }),
+      'appearance.density': sd('appearance.density', { value: 'comfortable', options: ['comfortable', 'compact'] }),
+      'appearance.motion': sd('appearance.motion', { value: 'auto', options: ['auto', 'reduce'] }),
+      'appearance.text_size_pct': sd('appearance.text_size_pct', { value: 100, unit: '%', minimum: 85, maximum: 150, step: 5 }),
+      'appearance.patterns': sd('appearance.patterns', { value: false }),
+      'appearance.more_contrast': sd('appearance.more_contrast', { value: false }),
+      'appearance.single_key_shortcuts': sd('appearance.single_key_shortcuts', { value: true }),
+      'computer.gpus_allowed': sd('computer.gpus_allowed', { value: [], reason: 'Empty means every GPU Ligandry detects.' }),
+      'computer.cpu_thread_limit': sd('computer.cpu_thread_limit', { value: 23, unit: 'threads', minimum: 1, maximum: null, step: 1, reason: "All of this computer's threads but one, so the interface stays responsive." }),
+      'storage.upload_roots': sd('storage.upload_roots', { value: [] }),
+      'network.proxy_url': sd('network.proxy_url', { value: null }),
+      'network.no_proxy': sd('network.no_proxy', { value: null }),
+      'network.ca_file': sd('network.ca_file', { value: null }),
+      'network.mirrors.github': sd('network.mirrors.github', { value: null }),
+      'network.mirrors.pypi': sd('network.mirrors.pypi', { value: null }),
+      'network.mirrors.conda': sd('network.mirrors.conda', { value: null }),
+      'network.work_offline': sd('network.work_offline', { value: false }),
+      'privacy.pdb_fetch': sd('privacy.pdb_fetch', { value: true, reason: 'On: typing a 4-character PDB id sends that id to the PDB, and nothing else.' }),
+      'privacy.msa_server': sd('privacy.msa_server', { value: false, reason: 'Off until you choose it for a screen: it sends your protein sequence.' }),
+      'privacy.update_checks': sd('privacy.update_checks', { value: 'manual', options: ['manual'] }),
+      'privacy.model_downloads': sd('privacy.model_downloads', { value: true }),
+      'advanced.expert_controls': sd('advanced.expert_controls', { value: false }),
+      'advanced.lan_access': sd('advanced.lan_access', { value: false, reason: 'Off: Ligandry listens on this computer only.' }),
+      'advanced.port': sd('advanced.port', { value: 8000, minimum: 1024, maximum: 65535, step: 1 }),
+      'advanced.background_at_login': sd('advanced.background_at_login', { value: false }),
+      'advanced.log_level': sd('advanced.log_level', { value: 'info', options: ['info', 'debug'] }),
+    },
+    ...overrides,
   };
 }

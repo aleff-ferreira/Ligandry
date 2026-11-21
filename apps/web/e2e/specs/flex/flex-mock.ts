@@ -477,6 +477,17 @@ export async function installFlexMock(page: Page, options: MockOptions = {}): Pr
         planFailures -= 1;
         return error(route, 500, 'E_INTERNAL', 'The plan could not be computed.');
       }
+      // An inline draft is the what-if of Compare: the Plan this draft would have, with nothing stored (the draft the server holds is untouched).
+      const inline = J(body).draft as Json | undefined;
+      if (inline) {
+        const held = state;
+        state = { ...state, flexibility: J(inline.flexibility ?? {}) };
+        try {
+          return json(route, 200, await planDoc());
+        } finally {
+          state = held;
+        }
+      }
       return json(route, 200, await planDoc());
     }
     const ligands = m(/^\/api\/plan\/([^/]+)\/ligands$/);

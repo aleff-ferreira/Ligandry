@@ -1,7 +1,9 @@
-// ChartFrame (UX_SPEC 6.3, AC-RESULTS-06): every chart carries a one-sentence summary and a toggleable table twin.
+// ChartFrame (UX_SPEC 6.3, 8.10, AC-RESULTS-06): every chart carries a title, a one-sentence summary, a legend when it
+// has two or more series, and a toggleable table twin. The stage is an inset well with reticle corners; units and
+// direction live in the chart, the words live here.
 import { type ReactNode, useState } from 'react';
 import { copy } from '../messages';
-import { SegmentedControl } from '../ui';
+import { SegmentedControl, cn } from '../ui';
 
 export interface ChartFrameProps {
   title: string;
@@ -10,17 +12,27 @@ export interface ChartFrameProps {
   table: ReactNode;
   controls?: ReactNode;
   defaultView?: 'chart' | 'table';
+  /** Engine marks with their names (8.10: a legend is always present for two or more series). */
+  legend?: ReactNode;
+  /** A short mono readout beside the title (`128 molecules`). */
+  meta?: ReactNode;
+  /** A live line under the stage (the brush's count); the chart owns its politeness. */
+  status?: ReactNode;
+  className?: string;
 }
 
-export function ChartFrame({ title, summary, children, table, controls, defaultView = 'chart' }: ChartFrameProps) {
+export function ChartFrame({ title, summary, children, table, controls, defaultView = 'chart', legend, meta, status, className }: ChartFrameProps) {
   const [view, setView] = useState<'chart' | 'table'>(defaultView);
 
   return (
-    <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-4" data-chart-frame="">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-0.5">
-          <h2 className="text-sm font-[600] text-ink">{title}</h2>
-          <p className="text-xs text-ink-2">{summary}</p>
+    <section className={cn('panel space-y-4 p-4 sm:p-5', className)} data-chart-frame="">
+      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <h2 className="font-display text-lg font-medium tracking-[-0.01em] text-ink">{title}</h2>
+            {meta ? <span className="legend num">{meta}</span> : null}
+          </div>
+          <p className="max-w-[72ch] text-sm text-ink-2">{summary}</p>
         </div>
         <SegmentedControl
           label={copy('results.chart.view_label')}
@@ -33,8 +45,12 @@ export function ChartFrame({ title, summary, children, table, controls, defaultV
         />
       </div>
 
-      {view === 'chart' ? children : table}
-      {controls ? <div className="border-t border-line pt-3">{controls}</div> : null}
+      {view === 'chart' && legend ? <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-ink-2">{legend}</div> : null}
+
+      {view === 'chart' ? <div className="panel-well reticle px-3 pb-6 pt-8 sm:px-5">{children}</div> : <div className="panel-well p-3">{table}</div>}
+
+      {view === 'chart' && status ? <div className="min-h-5 text-sm text-ink-2">{status}</div> : null}
+      {controls ? <div className="border-t border-line pt-4">{controls}</div> : null}
     </section>
   );
 }

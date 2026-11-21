@@ -73,7 +73,7 @@ export function Term({ term, children, onYourData, className }: TermProps) {
       <p className="mt-1 text-ink-2">{definition}</p>
       {onYourData ? (
         <p className="mt-2 border-t border-line pt-2">
-          <span className="text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">{copy('ui.term.on_your_data')}</span>
+          <span className="legend">{copy('ui.term.on_your_data')}</span>
           <span className="block">{onYourData}</span>
         </p>
       ) : null}
@@ -170,9 +170,9 @@ export function Breadcrumb({ crumbs, className }: { crumbs: Crumb[]; className?:
         {crumbs.map((c, i) => {
           const last = i === crumbs.length - 1;
           return (
-            <li key={`${c.label}-${i}`} className="flex min-w-0 items-center gap-1">
+            <li key={`${c.label}-${i}`} className={cn('flex min-w-0 items-center gap-1', !last && 'max-sm:hidden')}>
               {i > 0 ? (
-                <span className="text-ink-3" aria-hidden="true">
+                <span className="text-ink-3 max-sm:hidden" aria-hidden="true">
                   /
                 </span>
               ) : null}
@@ -221,6 +221,22 @@ export function Stepper({ label, steps, current, className }: StepperProps) {
           );
         })}
       </ol>
+      {/* The spectrum band as a progress line: one slice per step, bright when done, dim when still to do. Decorative:
+          the numbered marks and aria-current carry the same facts. Opacity is the only thing that changes (8.8). */}
+      <div className="mt-2 flex gap-0.5" aria-hidden="true">
+        {steps.map((s, i) => (
+          <span
+            key={s.id}
+            className="spectrum-seg h-0.5 flex-1 rounded-pill transition-opacity duration-[var(--dur-3)]"
+            style={{
+              backgroundImage: 'var(--spectrum)',
+              backgroundSize: `${steps.length * 100}% 100%`,
+              backgroundPosition: `${steps.length > 1 ? (i / (steps.length - 1)) * 100 : 0}% 0`,
+              opacity: s.id === current ? 0.85 : s.status === 'done' ? 1 : s.status === 'needs_you' ? 0.5 : 0.18,
+            }}
+          />
+        ))}
+      </div>
     </nav>
   );
 }
@@ -269,7 +285,7 @@ export function ScreenPlaceholder({ screen, route, milestone, owner }: ScreenPla
   const id = useId();
   return (
     <section aria-labelledby={id} className="mx-auto max-w-[var(--layout-wizard-column)] space-y-3 py-8" data-placeholder={screen}>
-      <h1 id={id} className="text-xl font-[600] text-ink">
+      <h1 id={id} className="page-title">
         {copy('ui.placeholder.title', { screen })}
       </h1>
       <p className="text-ink-2">{copy('ui.placeholder.body', { milestone, owner })}</p>

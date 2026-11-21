@@ -3,12 +3,14 @@
 // the Setup check. A failing row carries its fix. The support report is shown as the exact text before it can be copied,
 // and nothing is ever sent anywhere.
 import { useNavigate } from '@tanstack/react-router';
-import { useMemo, useState } from 'react';
+import { useCallback, useId, useMemo, useState } from 'react';
 import { formatAbsolute, formatRelative } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { useBreadcrumb, useFixRunner, usePrimaryAction } from '../../shared/shell';
 import { PreflightRow, SupportReportPreview, ToolOutput, WRAP_LABELS, redactLine, useDoctorRun, type DoctorRow, type PreflightRowData } from '../../shared/system';
 import { Button, Dialog, EmptyState, ErrorPanel, Skeleton, useToast } from '../../shared/ui';
+import { measureViewerInBrowser, type ViewerBrowserReport } from '../../shared/viewer';
+import { browserRow } from './browserRow';
 
 function toRow(row: DoctorRow): PreflightRowData {
   return {
@@ -25,6 +27,8 @@ function toRow(row: DoctorRow): PreflightRowData {
   };
 }
 
+type BrowserCheck = { state: 'idle' } | { state: 'running' } | { state: 'done'; report: ViewerBrowserReport };
+
 export function DoctorPage() {
   useBreadcrumb([{ label: copy('ui.doctor.title') }]);
   const toast = useToast();
@@ -34,8 +38,22 @@ export function DoctorPage() {
   const [reportOpen, setReportOpen] = useState(false);
   const [raw, setRaw] = useState(false);
 
+  // What only this browser can say: how it draws the 3D view. It is measured here, from a test drawing, and never sent.
+  const [browser, setBrowser] = useState<BrowserCheck>({ state: 'idle' });
+  const browserHeading = useId();
+  const runBrowserCheck = useCallback(() => {
+    setBrowser({ state: 'running' });
+    measureViewerInBrowser().then(
+      (result) => setBrowser({ state: 'done', report: result }),
+      (error: unknown) => setBrowser({ state: 'done', report: { webgl2: true, renderer: '', software: false, atoms: 0, frames: 0, medianMs: null, reason: error instanceof Error ? error.message : String(error) } }),
+    );
+  }, []);
+
   const report = doctor.report;
-  const checkAll = () => doctor.run();
+  const checkAll = () => {
+    doctor.run();
+    runBrowserCheck();
+  };
   usePrimaryAction(doctor.running ? null : checkAll);
 
   // A repair of a part goes to that part's page, where the preview of what runs again is shown before anything does (3.10.3).
@@ -55,7 +73,7 @@ export function DoctorPage() {
     <div className={`content-gutter mx-auto w-full max-w-[var(--layout-wizard-column)] space-y-6 py-6 ${WRAP_LABELS}`}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-[600] text-ink">
+          <h1 className="page-title">
             {copy('ui.doctor.title')}
             <span className="sr-only">DOCTOR</span>
           </h1>
@@ -126,6 +144,25 @@ export function DoctorPage() {
           ) : null}
         </>
       )}
+
+      <section className="space-y-2" aria-labelledby={browserHeading} data-doctor-group="browser">
+        <h2 id={browserHeading} className="legend">
+          {copy('ui.doctor.group_browser')}
+        </h2>
+        <p className="text-sm text-ink-3">{copy('ui.doctor.group_browser_note')}</p>
+        {browser.state === 'idle' ? (
+          <Button size="sm" onClick={runBrowserCheck} data-browser-check="">
+            {copy('ui.doctor.browser_3d_run')}
+          </Button>
+        ) : (
+          <ul className="space-y-2" aria-label={copy('ui.doctor.group_browser')}>
+            <PreflightRow
+              check={browser.state === 'running' ? { id: 'browser-3d', group: 'browser', status: 'pending', title: copy('ui.doctor.browser_3d_title'), detail: copy('ui.doctor.browser_3d_running') } : browserRow(browser.report)}
+              showDetails={raw}
+            />
+          </ul>
+        )}
+      </section>
 
       {report ? (
         <Dialog open={reportOpen} onOpenChange={setReportOpen} title={copy('ui.doctor.support_report')} actions={<Button onClick={() => setReportOpen(false)}>{copy('ui.action.close')}</Button>} className="w-[min(44rem,calc(100vw-2*var(--gutter)))]">

@@ -1,0 +1,551 @@
+{
+  "version": 1,
+  "draft": {
+    "pocket.spacing": {
+      "id": "pocket.spacing",
+      "value": 0.375,
+      "unit": "Å",
+      "minimum": 0.05,
+      "exclusive_minimum": true,
+      "maximum": 2.0,
+      "step": 0.025,
+      "recommended": {
+        "min": 0.25,
+        "max": 0.5
+      },
+      "options": null,
+      "reason": "AutoDock's own grid spacing. A finer grid costs more time and memory.",
+      "basis": "AutoDock 4 default"
+    },
+    "pocket.padding": {
+      "id": "pocket.padding",
+      "value": 4.0,
+      "unit": "Å",
+      "minimum": 0.0,
+      "exclusive_minimum": false,
+      "maximum": 20.0,
+      "step": 0.5,
+      "recommended": null,
+      "options": null,
+      "reason": "Room around the pocket residues or the reference molecule, so a molecule can turn at the wall of the box.",
+      "basis": "Ligandry default"
+    },
+    "molecules.shape": {
+      "id": "molecules.shape",
+      "value": "keep_file_3d",
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": [
+        "keep_file_3d",
+        "rebuild_all"
+      ],
+      "reason": "Keeps the 3D shape each file came with and builds one only for a molecule that has none.",
+      "basis": "Ligandry default"
+    },
+    "target.ph": {
+      "id": "target.ph",
+      "value": 7.4,
+      "unit": null,
+      "minimum": 0.0,
+      "exclusive_minimum": false,
+      "maximum": 14.0,
+      "step": 0.1,
+      "recommended": null,
+      "options": null,
+      "reason": "Physiological pH: the usual protonation state of a protein in a cell.",
+      "basis": "common practice for docking preparation"
+    },
+    "target.waters": {
+      "id": "target.waters",
+      "value": "remove",
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": [
+        "remove",
+        "keep"
+      ],
+      "reason": "Crystal waters are removed because the docking engines would treat them as part of the pocket. Keep them only when you know one matters.",
+      "basis": "common practice for docking preparation"
+    },
+    "target.additives": {
+      "id": "target.additives",
+      "value": "remove",
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": [
+        "remove",
+        "keep"
+      ],
+      "reason": "Crystallisation additives (glycerol, sulphate and similar) are not part of the biology, so they are removed unless you keep them.",
+      "basis": "common practice for docking preparation"
+    },
+    "target.hydrogens": {
+      "id": "target.hydrogens",
+      "value": "auto",
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": [
+        "auto",
+        "keep",
+        "add"
+      ],
+      "reason": "Kept when the file already has them; added at the chosen pH when it has none.",
+      "basis": "Ligandry default"
+    },
+    "trust_checks.redock": {
+      "id": "trust_checks.redock",
+      "value": false,
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": null,
+      "reason": "Off unless you ask: it re-docks the molecule already in your file first (about 20 s) and tells you whether the box and effort were enough.",
+      "basis": "Ligandry default"
+    },
+    "trust_checks.controls_first": {
+      "id": "trust_checks.controls_first",
+      "value": false,
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": null,
+      "reason": "Off unless you ask: it docks your controls before the rest, so you can look at them first.",
+      "basis": "Ligandry default"
+    }
+  },
+  "settings": {
+    "appearance.theme": {
+      "id": "appearance.theme",
+      "value": "auto",
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": [
+        "auto",
+        "dark",
+        "light"
+      ],
+      "reason": null,
+      "basis": null
+    },
+    "appearance.layout": {
+      "id": "appearance.layout",
+      "value": "guided",
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": [
+        "guided",
+        "workbench"
+      ],
+      "reason": null,
+      "basis": null
+    },
+    "appearance.home": {
+      "id": "appearance.home",
+      "value": "next_step",
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": [
+        "next_step",
+        "bridge"
+      ],
+      "reason": null,
+      "basis": null
+    },
+    "appearance.density": {
+      "id": "appearance.density",
+      "value": "comfortable",
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": [
+        "comfortable",
+        "compact"
+      ],
+      "reason": null,
+      "basis": null
+    },
+    "appearance.motion": {
+      "id": "appearance.motion",
+      "value": "auto",
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": [
+        "auto",
+        "reduce"
+      ],
+      "reason": null,
+      "basis": null
+    },
+    "appearance.text_size_pct": {
+      "id": "appearance.text_size_pct",
+      "value": 100,
+      "unit": "%",
+      "minimum": 85.0,
+      "exclusive_minimum": false,
+      "maximum": 150.0,
+      "step": 5,
+      "recommended": null,
+      "options": null,
+      "reason": null,
+      "basis": null
+    },
+    "appearance.patterns": {
+      "id": "appearance.patterns",
+      "value": false,
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": null,
+      "reason": null,
+      "basis": null
+    },
+    "appearance.more_contrast": {
+      "id": "appearance.more_contrast",
+      "value": false,
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": null,
+      "reason": null,
+      "basis": null
+    },
+    "appearance.single_key_shortcuts": {
+      "id": "appearance.single_key_shortcuts",
+      "value": true,
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": null,
+      "reason": null,
+      "basis": null
+    },
+    "computer.gpus_allowed": {
+      "id": "computer.gpus_allowed",
+      "value": [],
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": null,
+      "reason": "Empty means every GPU Ligandry detects.",
+      "basis": null
+    },
+    "computer.cpu_thread_limit": {
+      "id": "computer.cpu_thread_limit",
+      "value": 23,
+      "unit": "threads",
+      "minimum": 1.0,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": 1,
+      "recommended": null,
+      "options": null,
+      "reason": "All of this computer's threads but one, so the interface stays responsive.",
+      "basis": null
+    },
+    "storage.upload_roots": {
+      "id": "storage.upload_roots",
+      "value": [],
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": null,
+      "reason": null,
+      "basis": null
+    },
+    "network.proxy_url": {
+      "id": "network.proxy_url",
+      "value": null,
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": null,
+      "reason": null,
+      "basis": null
+    },
+    "network.no_proxy": {
+      "id": "network.no_proxy",
+      "value": null,
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": null,
+      "reason": null,
+      "basis": null
+    },
+    "network.ca_file": {
+      "id": "network.ca_file",
+      "value": null,
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": null,
+      "reason": null,
+      "basis": null
+    },
+    "network.mirrors.github": {
+      "id": "network.mirrors.github",
+      "value": null,
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": null,
+      "reason": null,
+      "basis": null
+    },
+    "network.mirrors.pypi": {
+      "id": "network.mirrors.pypi",
+      "value": null,
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": null,
+      "reason": null,
+      "basis": null
+    },
+    "network.mirrors.conda": {
+      "id": "network.mirrors.conda",
+      "value": null,
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": null,
+      "reason": null,
+      "basis": null
+    },
+    "network.mirrors.python": {
+      "id": "network.mirrors.python",
+      "value": null,
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": null,
+      "reason": null,
+      "basis": null
+    },
+    "network.work_offline": {
+      "id": "network.work_offline",
+      "value": false,
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": null,
+      "reason": null,
+      "basis": null
+    },
+    "privacy.pdb_fetch": {
+      "id": "privacy.pdb_fetch",
+      "value": true,
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": null,
+      "reason": "On: typing a 4-character PDB id sends that id to the PDB, and nothing else.",
+      "basis": null
+    },
+    "privacy.msa_server": {
+      "id": "privacy.msa_server",
+      "value": false,
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": null,
+      "reason": "Off until you choose it for a screen: it sends your protein's sequence to the Boltz-2 alignment server.",
+      "basis": null
+    },
+    "privacy.update_checks": {
+      "id": "privacy.update_checks",
+      "value": "manual",
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": [
+        "manual"
+      ],
+      "reason": "Manual: version numbers are sent only when you ask.",
+      "basis": null
+    },
+    "privacy.model_downloads": {
+      "id": "privacy.model_downloads",
+      "value": true,
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": null,
+      "reason": "On: a download contacts only the hosts named in the component manifests and sends nothing that identifies you.",
+      "basis": null
+    },
+    "advanced.expert_controls": {
+      "id": "advanced.expert_controls",
+      "value": false,
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": null,
+      "reason": null,
+      "basis": null
+    },
+    "advanced.lan_access": {
+      "id": "advanced.lan_access",
+      "value": false,
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": null,
+      "reason": "Off: Ligandry listens on this computer only.",
+      "basis": null
+    },
+    "advanced.port": {
+      "id": "advanced.port",
+      "value": 8000,
+      "unit": null,
+      "minimum": 1024.0,
+      "exclusive_minimum": false,
+      "maximum": 65535.0,
+      "step": null,
+      "recommended": null,
+      "options": null,
+      "reason": null,
+      "basis": null
+    },
+    "advanced.background_at_login": {
+      "id": "advanced.background_at_login",
+      "value": false,
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": null,
+      "reason": null,
+      "basis": null
+    },
+    "advanced.log_level": {
+      "id": "advanced.log_level",
+      "value": "info",
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": [
+        "info",
+        "debug"
+      ],
+      "reason": null,
+      "basis": null
+    },
+    "advanced.allow_server_paths": {
+      "id": "advanced.allow_server_paths",
+      "value": true,
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": null,
+      "reason": null,
+      "basis": null
+    }
+  }
+}

@@ -121,6 +121,23 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/defaults": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** every default the server applies, with unit, limits and reason (4.25) */
+        get: operations["getDefaults"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/devices": {
         parameters: {
             query?: never;
@@ -1545,6 +1562,23 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/runs/{id}/poses/{pose_id}/validity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** the same report for one pose (9.6) */
+        get: operations["getPoseValidity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/runs/{id}/ranking": {
         parameters: {
             query?: never;
@@ -1802,6 +1836,23 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/runs/{id}/results/{ligand}/validity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** published physical-plausibility checks on a molecule's poses; a diagnostic, never a filter (9.6) */
+        get: operations["getLigandValidity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/runs/{id}/results/aggregates": {
         parameters: {
             query?: never;
@@ -1809,7 +1860,7 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** bins, matrix, overlap (8.10) */
+        /** bins, agreement, matrix and overlap computed on the server, section by section (8.10) */
         get: operations["getResultsAggregates"];
         put?: never;
         post?: never;
@@ -2112,6 +2163,23 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/validity/reference": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** the published numbers behind the checks, recomputed from the authors' public data (9.6) */
+        get: operations["getValidityReference"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 };
 export type webhooks = Record<string, never>;
 export type components = {
@@ -2128,48 +2196,97 @@ export type components = {
             reason: string | null;
             text_version: string;
         };
+        /**
+         * Aggregates
+         * @description `GET /api/runs/{id}/results/aggregates`: bins, agreement and overlap computed on the server (UX_SPEC 6.3, API_CONTRACT 8.10).
+         *     A section that `charts=` did not name is absent; `profile` and `stability` are reserved (`{}`, `null`).
+         */
         Aggregates: {
-            agreement: {
-                bins2d: Record<string, never> | null;
-                rank_points: number[][] | null;
-                x: components["schemas"]["EngineId"];
-                y: components["schemas"]["EngineId"];
-            }[];
+            /**
+             * Agreement
+             * @default null
+             */
+            agreement: components["schemas"]["AgreementPair"][] | null;
+            /**
+             * Distribution
+             * @default null
+             */
             distribution: {
-                [key: string]: {
-                    control: number | null;
-                    control_band: components["schemas"]["Range"] | null;
-                    counts: number[];
-                    edges: number[];
-                };
-            };
-            matrix: {
-                engines: components["schemas"]["EngineId"][];
-                n: number[][];
-                spearman: (number | null)[][];
-            };
-            overlap: {
-                n: number;
-                sets: {
-                    [key: string]: number;
-                };
-            };
+                [key: string]: components["schemas"]["Lane"];
+            } | null;
+            /** Engines */
+            engines: string[];
+            /** @default null */
+            matrix: components["schemas"]["RankMatrix"] | null;
+            /** N */
+            n: number;
+            /** @default null */
+            overlap: components["schemas"]["Overlap"] | null;
+            /**
+             * Profile
+             * @default null
+             */
             profile: {
                 [key: string]: {
                     [key: string]: number | null;
                 };
-            };
-            /** @enum {integer} */
-            row_cap: 20000;
+            } | null;
+            /** Row Cap */
+            row_cap: number;
+            /**
+             * Size
+             * @default null
+             */
             size: {
-                bins2d: Record<string, never> | null;
-                points: number[][] | null;
-                slope_per_bond: number | null;
-            };
+                [key: string]: components["schemas"]["SizeLane"];
+            } | null;
+            /**
+             * Stability
+             * @default null
+             */
             stability: {
-                ligand: string;
-                rank_range: components["schemas"]["Range"];
+                [key: string]: unknown;
             }[] | null;
+            /** Top N */
+            top_n: number;
+        };
+        /**
+         * AgreementPair
+         * @description Two engines' ranks of the molecules both scored.
+         */
+        AgreementPair: {
+            /**
+             * Bins2D
+             * @default null
+             */
+            bins2d: {
+                [key: string]: unknown;
+            } | null;
+            /** N */
+            n: number;
+            /**
+             * Names
+             * @description the molecule of each point, in the same order
+             * @default null
+             */
+            names: string[] | null;
+            /**
+             * Rank Points
+             * @default null
+             */
+            rank_points: [
+                number,
+                number
+            ][] | null;
+            /**
+             * Spearman
+             * @default null
+             */
+            spearman: number | null;
+            /** X */
+            x: string;
+            /** Y */
+            y: string;
         };
         AppearanceSettings: {
             /** @enum {string} */
@@ -2241,6 +2358,35 @@ export type components = {
         AuditSourceKind: "smiles" | "sequence" | "structure_2d" | "structure_3d" | "supplied_pdbqt";
         /** @enum {string} */
         BondReason: "skeleton" | "polar_h" | "symmetric_top" | "ester" | "released_amide" | "ring_opened" | "cut" | "order" | "ring" | "macro_rigid" | "amide" | "linear" | "terminal" | "user";
+        /** @description One bond of the pose with the role the audit gave it: `a` and `b` count the atoms of the SDF as served (from 0, hydrogens included), `a` < `b`; `reason` is the audit's reason code (`user` for a bond you froze). */
+        BondRole: {
+            a: number;
+            b: number;
+            reason: components["schemas"]["BondReason"] | null;
+            /** @enum {string} */
+            state: "free" | "frozen" | "cut";
+        };
+        /** @description The audit's plan for the bonds of this pose, placed on the pose's own atoms (API_CONTRACT 9.2): what the preparation allowed, never a measurement of what the engine did on this pose (`measured` is always false). No index of the audit is copied across: the molecule's graph is matched to the pose's. */
+        BondRoles: {
+            /** @description Bonds left out because an identical bond has another role, so which is which is unknowable. */
+            ambiguous: number;
+            /** @description Atoms of the SDF the indices count (`format=sdf&hydrogens=1`, the default). */
+            atoms: number | null;
+            available: boolean;
+            /** @enum {string} */
+            basis: "audit";
+            bonds: components["schemas"]["BondRole"][];
+            /** @enum {string|null} */
+            code: "NO_AUDIT" | "NO_DRAWING" | "ENGINE_DECIDES" | "ENGINE_CHOSE" | "NO_SDF" | "NO_POSE_GRAPH" | "NO_MATCH" | "TOO_SYMMETRIC" | null;
+            /** @description Whether the polar hydrogens took part in the match (false: only heavy atoms matched). */
+            hydrogens: boolean | null;
+            /** @enum {boolean} */
+            measured: false;
+            /** @description Why not, in words, when `available` is false. */
+            reason: string | null;
+            /** @description Bonds that cannot twist (double, aromatic, ring, one atom hanging off): not marked. */
+            unmarked: number;
+        };
         BoxCheckDoc: {
             box: components["schemas"]["BoxDoc"];
             buried_fraction: number | null;
@@ -2625,6 +2771,29 @@ export type components = {
             patch: components["schemas"]["JsonPatch"][];
             policy_answerable: boolean;
             recommended: boolean;
+        };
+        /** DefaultsDoc */
+        DefaultsDoc: {
+            /**
+             * Draft
+             * @description the settings of a Draft that the Plan does not describe: pocket, molecules, target and trust checks
+             */
+            draft: {
+                [key: string]: components["schemas"]["SettingDefault"];
+            };
+            /**
+             * Settings
+             * @description every leaf of the settings document
+             */
+            settings: {
+                [key: string]: components["schemas"]["SettingDefault"];
+            };
+            /**
+             * Version
+             * @description the shape of this document
+             * @default 1
+             */
+            version: number;
         };
         DeletedOut: {
             freed_bytes: number;
@@ -3916,6 +4085,42 @@ export type components = {
             total_generated: number;
             unique: number;
         };
+        /**
+         * Lane
+         * @description One engine's distribution of scores: `counts[i]` molecules between `edges[i]` and `edges[i + 1]`.
+         */
+        Lane: {
+            /**
+             * Control
+             * @description the control compound's score on this engine, when the screen has one
+             * @default null
+             */
+            control: number | null;
+            /**
+             * Control Band
+             * @description `{low, high}` of the control's spread; null until replicates exist
+             * @default null
+             */
+            control_band: {
+                [key: string]: number;
+            } | null;
+            /** Counts */
+            counts: number[];
+            /**
+             * Direction
+             * @default null
+             */
+            direction: ("lower_better" | "higher_better") | null;
+            /** Edges */
+            edges: number[];
+            /** N */
+            n: number;
+            /**
+             * Unit
+             * @default null
+             */
+            unit: string | null;
+        };
         LedgerDoc: {
             counts: components["schemas"]["Funnel6"] & {
                 by_engine: {
@@ -4373,6 +4578,25 @@ export type components = {
         OkOut: {
             ok: boolean;
         };
+        /**
+         * Overlap
+         * @description The top-N lists of the engines: molecules in EXACTLY one combination of them (`a&b`: engine ids sorted, joined with `&`).
+         */
+        Overlap: {
+            /** Members */
+            members: {
+                [key: string]: string[];
+            };
+            /**
+             * N
+             * @description the N of the top-N lists
+             */
+            n: number;
+            /** Sets */
+            sets: {
+                [key: string]: number;
+            };
+        };
         PageOfCompareRow: {
             applied: {
                 filter: string;
@@ -4810,8 +5034,12 @@ export type components = {
             draft_hash?: string;
             /** @description 12 lowercase hex characters */
             draft_id: string;
+            /** @description compute only (what a Compare in the settings asks): nothing is stored, no job starts, no draft is linked; the answer's plan_id names nothing and it can never be started */
+            preview?: boolean;
         } | {
             draft: components["schemas"]["DraftPatch"];
+            /** @description compute only (what a Compare in the settings asks): nothing is stored, no job starts, no draft is linked; the answer's plan_id names nothing and it can never be started */
+            preview?: boolean;
         };
         PocketSaveIn: {
             box: components["schemas"]["BoxIn"];
@@ -4901,12 +5129,14 @@ export type components = {
         };
         PoseMeta: {
             atoms: number;
+            bond_roles: components["schemas"]["BondRoles"];
             engine: components["schemas"]["EngineId"];
             format_native: string;
             /** @enum {string} */
             frame: "receptor" | "prediction";
             index: number;
             ligand: string;
+            /** @description Reserved for the measured frozen-bond check (I11, not built): always null in this version. `bond_roles` carries the audit's plan. */
             moved_bonds: {
                 a: number;
                 b: number;
@@ -4945,6 +5175,44 @@ export type components = {
                 [key: string]: components["schemas"]["Figure"];
             };
             url: string;
+        };
+        PoseValidity: {
+            added_checks?: components["schemas"]["ValidityCheck"][];
+            cached?: boolean;
+            cause?: string;
+            checks?: components["schemas"]["ValidityCheck"][];
+            code?: string;
+            computed_at?: string;
+            failed?: number;
+            failed_checks?: string[];
+            failed_count?: components["schemas"]["Figure"];
+            in_contact?: boolean | null;
+            index: number;
+            inputs?: {
+                [key: string]: unknown;
+            };
+            is_best?: boolean;
+            is_engine_top?: boolean;
+            not_applicable?: number;
+            not_evaluated?: number;
+            of?: number;
+            /** @enum {string} */
+            outcome?: "passes" | "fails" | "incomplete";
+            passed?: number;
+            planned?: {
+                [key: string]: unknown;
+            } | null;
+            pose_id: string;
+            reason?: string;
+            /** @enum {string} */
+            state: "value" | "failed";
+            tool?: {
+                name?: string;
+                preset?: string;
+                rdkit?: string;
+                version?: string;
+            };
+            url?: string;
         };
         PreflightCheck: {
             blocks: string[];
@@ -5137,6 +5405,18 @@ export type components = {
             /** @enum {string} */
             method: "minmax" | "rank" | "rrf";
             terms: components["schemas"]["ConsensusTerm"][];
+        };
+        /**
+         * RankMatrix
+         * @description Full symmetric matrices in the order of `engines`: the diagonal is 1 and the engine's own count.
+         */
+        RankMatrix: {
+            /** Engines */
+            engines: string[];
+            /** N */
+            n: number[][];
+            /** Spearman */
+            spearman: (number | null)[][];
         };
         Readiness: {
             /** @enum {string} */
@@ -5415,6 +5695,13 @@ export type components = {
                 choice: "remove" | "keep";
                 count: number;
             };
+        };
+        /** Recommended */
+        Recommended: {
+            /** Max */
+            max: number;
+            /** Min */
+            min: number;
         };
         RecordDoc: {
             acks: components["schemas"]["Ack"][];
@@ -6134,6 +6421,74 @@ export type components = {
             stopping?: boolean;
             version?: string;
         };
+        /**
+         * SettingDefault
+         * @description One setting: its default and what a control needs to show it honestly.
+         */
+        SettingDefault: {
+            /**
+             * Basis
+             * @description where the number comes from, shown on request
+             * @default null
+             */
+            basis: string | null;
+            /**
+             * Exclusive Minimum
+             * @description the minimum itself is refused (`spacing` must be above 0.05)
+             * @default false
+             */
+            exclusive_minimum: boolean;
+            /**
+             * Id
+             * @description the dotted path of the setting in the Draft (`pocket.spacing`) or in the settings document (`network.work_offline`)
+             */
+            id: string;
+            /**
+             * Maximum
+             * @default null
+             */
+            maximum: number | null;
+            /**
+             * Minimum
+             * @default null
+             */
+            minimum: number | null;
+            /**
+             * Options
+             * @description the values of an enumeration, in the order a control lists them
+             * @default null
+             */
+            options: string[] | null;
+            /**
+             * Reason
+             * @description one sentence of why this is the default
+             * @default null
+             */
+            reason: string | null;
+            /**
+             * @description the band Ligandry recommends inside the limits
+             * @default null
+             */
+            recommended: components["schemas"]["Recommended"] | null;
+            /**
+             * Step
+             * @description the step a control offers
+             * @default null
+             */
+            step: number | null;
+            /**
+             * Unit
+             * @description the unit symbol a control prints beside the number (`Å`, `%`)
+             * @default null
+             */
+            unit: string | null;
+            /**
+             * Value
+             * @description the default; `null` means the setting is unset by default (a proxy, a folder)
+             * @default null
+             */
+            value: unknown;
+        };
         SettingsDoc: {
             about: {
                 citations: Record<string, never>[];
@@ -6251,12 +6606,57 @@ export type components = {
         };
         /** @enum {string} */
         Severity: "info" | "heads_up" | "decision" | "blocker" | "failure" | "invalid";
+        /**
+         * SizeLane
+         * @description Score against free bonds for one engine; above `row_cap` points the scatter is `bins2d` and `points` is null.
+         */
+        SizeLane: {
+            /**
+             * Bins2D
+             * @default null
+             */
+            bins2d: {
+                [key: string]: unknown;
+            } | null;
+            /** N */
+            n: number;
+            /**
+             * Names
+             * @description the molecule of each point, in the same order
+             * @default null
+             */
+            names: string[] | null;
+            /**
+             * Points
+             * @description [free bonds, score] per molecule
+             * @default null
+             */
+            points: [
+                number,
+                number
+            ][] | null;
+            /**
+             * @description AutoDock's torsional coefficient, drawn only for its own score
+             * @default null
+             */
+            slope_per_bond: components["schemas"]["Slope"] | null;
+        };
         SkipIn: {
             component: string;
         };
         SkipOut: {
             not_attempted: string[];
             ok: boolean;
+        };
+        /** Slope */
+        Slope: {
+            /**
+             * Basis
+             * @description where the number comes from (L3)
+             */
+            basis: string;
+            /** Value */
+            value: number;
         };
         SmokeTest: {
             /** Format: date-time */
@@ -6599,6 +6999,108 @@ export type components = {
             loc: (string | number)[];
             msg: string;
             type: string;
+        };
+        ValidityCheck: {
+            detail?: {
+                [key: string]: number | string;
+            };
+            /** @enum {string} */
+            group: "chemistry" | "intramolecular" | "intermolecular";
+            id: string;
+            reason?: string;
+            /** @enum {string} */
+            state: "pass" | "fail" | "not_applicable" | "not_evaluated";
+            threshold?: {
+                [key: string]: number | string;
+            };
+        };
+        ValidityDoc: {
+            diagnostic: boolean;
+            engines: {
+                [key: string]: {
+                    best_pose_id?: string | null;
+                    code?: string;
+                    computed?: number;
+                    frame?: string;
+                    poses: components["schemas"]["PoseValidity"][];
+                    reason?: string;
+                    /** @enum {string} */
+                    scope?: "top" | "all";
+                    /** @enum {string} */
+                    state: "value" | "not_applicable";
+                    total_poses?: number;
+                };
+            };
+            ligand: string;
+            paper?: {
+                authors?: string;
+                doi?: string;
+                journal?: string;
+                title?: string;
+            };
+            planned?: {
+                [key: string]: unknown;
+            } | null;
+            receptor?: {
+                cofactor_atoms?: number;
+                frame?: string;
+                sha256?: string;
+                source?: string;
+            } | null;
+            reference_url?: string;
+            thresholds?: {
+                [key: string]: {
+                    [key: string]: number | string;
+                };
+            } | null;
+            tool?: {
+                name?: string;
+                preset?: string;
+                rdkit?: string;
+                version?: string;
+            } | null;
+        };
+        ValidityReference: {
+            available?: boolean;
+            classical?: string[];
+            deep_learning?: string[];
+            definitions?: {
+                [key: string]: string;
+            };
+            paper?: {
+                [key: string]: string;
+            };
+            reason?: string;
+            set_descriptions?: {
+                [key: string]: string;
+            };
+            sets?: {
+                [key: string]: {
+                    [key: string]: {
+                        both?: number;
+                        correct?: number;
+                        failing_checks?: {
+                            [key: string]: number;
+                        };
+                        n?: number;
+                        valid?: number;
+                        valid_given_correct?: number[];
+                        valid_given_incorrect?: number[];
+                    };
+                };
+            };
+            source?: {
+                generated_by?: string;
+                ids308?: string;
+                license?: string;
+                md5?: {
+                    [key: string]: string;
+                };
+                post_processing?: string;
+                url?: string;
+                zenodo_record?: string;
+            };
+            title?: string;
         };
         Vec3: number[];
         WhatIf: {
@@ -7424,6 +7926,98 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConsensusPresetsDoc"];
+                };
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description host, origin or upload header refused */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unknown id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description state conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description If-Match mismatch; `current` holds the document */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description validation (fields) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description E_INTERNAL */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description E_WORKER_UNAVAILABLE */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getDefaults: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DefaultsDoc"];
                 };
             };
             /** @description not signed in */
@@ -16762,6 +17356,8 @@ export interface operations {
                 format?: "sdf" | "pdb" | "pdbqt" | "cif";
                 hydrogens?: number;
                 meta?: number;
+                /** @description 1 adds the stored physical-check result to the SDF properties (only what was already computed) */
+                validity?: number;
             };
             header?: never;
             path: {
@@ -16847,6 +17443,113 @@ export interface operations {
             };
             /** @description E_WORKER_UNAVAILABLE */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getPoseValidity: {
+        parameters: {
+            query?: {
+                /** @description 1 ignores the stored answers and runs the checks again */
+                refresh?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+                pose_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidityDoc"];
+                };
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description host, origin or upload header refused */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unknown id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description state conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description If-Match mismatch; `current` holds the document */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description validation (fields) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description E_INTERNAL */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `E_VALIDITY_TOOL_MISSING` (the optional pose-validity component is not installed; fixes install it) or `E_WORKER_UNAVAILABLE` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `E_VALIDITY_TIMEOUT`: the checks took too long and were stopped */
+            504: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18525,10 +19228,121 @@ export interface operations {
             };
         };
     };
+    getLigandValidity: {
+        parameters: {
+            query?: {
+                engine?: string;
+                /** @description 1 ignores the stored answers and runs the checks again */
+                refresh?: number;
+                /** @description top: the engine's top pose and Ligandry's best; all: every pose */
+                scope?: "top" | "all";
+            };
+            header?: never;
+            path: {
+                id: string;
+                ligand: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidityDoc"];
+                };
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description host, origin or upload header refused */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unknown id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description state conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description If-Match mismatch; `current` holds the document */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description validation (fields) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description E_INTERNAL */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `E_VALIDITY_TOOL_MISSING` (the optional pose-validity component is not installed; fixes install it) or `E_WORKER_UNAVAILABLE` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `E_VALIDITY_TIMEOUT`: the checks took too long and were stopped */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     getResultsAggregates: {
         parameters: {
             query?: {
                 bins?: number;
+                /** @description comma-separated sections to compute: distribution, size, agreement, matrix, overlap, profile, stability; omitted means all; an unknown name is 422 E_CHARTS */
                 charts?: string;
                 filter?: string;
                 q?: string;
@@ -20584,6 +21398,44 @@ export interface operations {
             };
             /** @description upstream release service unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getValidityReference: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidityReference"];
+                };
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description host, origin or upload header refused */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -116,7 +116,7 @@ export function RecordPage() {
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <h1 className="text-xl font-[600] text-ink">{copy('ui.record_page.title')}</h1>
+          <h1 className="page-title">{copy('ui.record_page.title')}</h1>
           {data.label ? <Tag>{data.label}</Tag> : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -148,20 +148,20 @@ export function RecordPage() {
       ) : null}
       {verifyHashes.error ? <ErrorPanel error={asAppError(verifyHashes.error)} /> : null}
 
-      <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5">
+      <section className="space-y-3 panel p-5">
         {data.sealed_at ? <p className="text-xs text-ink-3">{copy('ui.record_page.sealed_at', { when: formatRelative(data.sealed_at) })}</p> : null}
         <p className="text-ink">{data.sentence_past ?? data.sentence_plain}</p>
         <div className="space-y-2 pt-2">
-          <h2 className="text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">{copy('ui.record_page.hash')}</h2>
+          <h2 className="legend">{copy('ui.record_page.hash')}</h2>
           <CopyField what={copy('ui.record_page.hash')} value={data.record_hash ?? ''} />
         </div>
         <div className="space-y-2 pt-1">
-          <h2 className="text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">{copy('ui.record_page.plan_hash')}</h2>
+          <h2 className="legend">{copy('ui.record_page.plan_hash')}</h2>
           <CopyField what={copy('ui.record_page.plan_hash')} value={data.plan?.plan_hash ?? data.plan_hash ?? ''} />
         </div>
       </section>
 
-      <section className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-5 text-sm">
+      <section className="space-y-2 panel p-5 text-sm">
         <h2 className="text-base font-[600] text-ink">{copy('ui.record_page.inputs')}</h2>
         <dl className="grid gap-2 sm:grid-cols-2">
           <div>
@@ -180,13 +180,13 @@ export function RecordPage() {
       </section>
 
       {commandLines.length > 0 ? (
-        <section className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-5 text-sm">
+        <section className="space-y-2 panel p-5 text-sm">
           <h2 className="text-base font-[600] text-ink">{copy('results.record.commands')}</h2>
           <CodeBlock lines={commandLines} prompt={false} />
         </section>
       ) : null}
 
-      <section className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-5 text-sm">
+      <section className="space-y-2 panel p-5 text-sm">
         <h2 className="text-base font-[600] text-ink">{copy('results.record.decisions')}</h2>
         {decisions.length === 0 && acks.length === 0 ? (
           <p className="text-ink-2">{copy('results.record.no_decisions')}</p>
@@ -214,7 +214,7 @@ export function RecordPage() {
       </section>
 
       {(data.policies ?? []).length > 0 ? (
-        <section className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-5 text-sm">
+        <section className="space-y-2 panel p-5 text-sm">
           <h2 className="text-base font-[600] text-ink">{copy('results.record.policies')}</h2>
           <ul className="space-y-1 text-ink-2">
             {(data.policies ?? []).map((p) => (
@@ -226,7 +226,7 @@ export function RecordPage() {
         </section>
       ) : null}
 
-      <section className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-5 text-sm">
+      <section className="space-y-2 panel p-5 text-sm">
         <h2 className="text-base font-[600] text-ink">{copy('ui.record_page.seeds')}</h2>
         <ul className="space-y-1">
           {seedRows.map((s) => (
@@ -240,7 +240,7 @@ export function RecordPage() {
         </ul>
       </section>
 
-      <section className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-5 text-sm">
+      <section className="space-y-2 panel p-5 text-sm">
         <h2 className="text-base font-[600] text-ink">{copy('ui.record_page.versions')}</h2>
         <dl className="grid grid-cols-2 gap-2">
           {Object.entries(versionMap).map(([k, v]) => (
@@ -253,7 +253,7 @@ export function RecordPage() {
       </section>
 
       {hostInfo ? (
-        <section className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-5 text-sm">
+        <section className="space-y-2 panel p-5 text-sm">
           <h2 className="text-base font-[600] text-ink">{copy('ui.record_page.host')}</h2>
           <p className="mono text-xs text-ink-2">
             {[hostInfo.arch, hostInfo.distro_version, ...(hostInfo.gpus ?? []), hostInfo.driver ? `driver ${hostInfo.driver}` : null]
@@ -263,7 +263,7 @@ export function RecordPage() {
         </section>
       ) : null}
 
-      <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5 text-sm">
+      <section className="space-y-3 panel p-5 text-sm">
         <TextArea
           label={copy('results.record.notes')}
           placeholder={copy('results.record.notes_placeholder')}

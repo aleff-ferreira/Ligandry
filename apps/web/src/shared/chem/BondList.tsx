@@ -263,7 +263,7 @@ export function BondList({ name, bonds, counts, perBond, highlighted = null, onH
           <div className="panel-scroll max-h-[28rem]">
             <div role="table" aria-label={copy('flex.bonds.caption', { name })} className="text-base">
               <div role="rowgroup">
-                <div role="row" className={cn('sr-only @xl:not-sr-only items-end gap-x-3 border-b border-line-2 py-2 text-xs uppercase tracking-[0.02em] text-ink-3 @xl:grid', ROW_GRID)}>
+                <div role="row" className={cn('sr-only @xl:not-sr-only items-end gap-x-3 border-b border-line-2 py-2 legend @xl:grid', ROW_GRID)}>
                   <div role="columnheader" className="font-[500]">{copy('flex.bonds.col.bond')}</div>
                   <div role="columnheader" className="font-[500]">{copy('flex.bonds.col.state')}</div>
                   <div role="columnheader" className="font-[500]">{copy('flex.bonds.col.why')}</div>

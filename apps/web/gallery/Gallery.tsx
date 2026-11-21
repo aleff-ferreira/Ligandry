@@ -5,18 +5,21 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ToastProvider, TooltipProvider, cn } from '../src/shared/ui';
 import { actions } from './entries/actions';
+import { charts } from './entries/charts';
 import { chem } from './entries/chem';
 import { data } from './entries/data';
 import { feedback } from './entries/feedback';
+import { identity } from './entries/identity';
 import { inputs } from './entries/inputs';
 import { overlays } from './entries/overlays';
 import { plan } from './entries/plan';
 import { system } from './entries/system';
+import { viewer } from './entries/viewer';
 import { DENSITIES, THEMES, type Density, type GalleryEntry, type Theme } from './registry';
 
-export const ENTRIES: GalleryEntry[] = [...actions, ...inputs, ...feedback, ...overlays, ...data, ...system, ...chem, ...plan];
+export const ENTRIES: GalleryEntry[] = [...actions, ...inputs, ...feedback, ...overlays, ...data, ...system, ...chem, ...plan, ...identity, ...charts, ...viewer];
 
-const GROUPS: GalleryEntry['group'][] = ['Actions', 'Inputs', 'Guidance', 'Feedback', 'Overlays', 'Navigation', 'Data', 'Setup and system'];
+const GROUPS: GalleryEntry['group'][] = ['Actions', 'Inputs', 'Guidance', 'Feedback', 'Overlays', 'Navigation', 'Data', 'Setup and system', 'Identity'];
 
 interface View {
   theme: Theme;

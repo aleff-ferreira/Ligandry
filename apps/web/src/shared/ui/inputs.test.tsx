@@ -1,0 +1,157 @@
+import { act, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { StrictMode, useState } from 'react';
+import { describe, expect, it, vi } from 'vitest';
+import { NumberField, SeedInput, TermHelp } from './inputs';
+
+// A field that shows a number follows the value when it changes from outside (a Reset, an Undo, a fix), and leaves the typed text alone while the value does not.
+// A development build renders every component twice (StrictMode): the field must not depend on anything written while rendering.
+
+const field = (value: number | null, onChange = vi.fn()) => (
+  <StrictMode>
+    <NumberField label="Runs" value={value} onChange={onChange} decimals={0} />
+  </StrictMode>
+);
+const input = () => screen.getByRole('textbox', { name: 'Runs' }) as HTMLInputElement;
+
+describe('NumberField follows an outside change', () => {
+  it('shows each new value the parent gives it, including a change back to a value it had before, when React renders twice', () => {
+    const { rerender } = render(field(5));
+    expect(input().value).toBe('5');
+    rerender(field(9));
+    expect(input().value).toBe('9');
+    rerender(field(5));
+    expect(input().value).toBe('5');
+    rerender(field(null));
+    expect(input().value).toBe('');
+    rerender(field(1000));
+    expect(input().value).toBe('1000');
+  });
+
+  it('keeps what is typed while the value does not change, and shows the value again when it does', async () => {
+    const onChange = vi.fn();
+    const { rerender } = render(field(5, onChange));
+    await userEvent.clear(input());
+    await userEvent.type(input(), '12');
+    expect(onChange).toHaveBeenLastCalledWith(12);
+    // The parent refused the value and kept 5 (an invalid value waits in the field): the typed text stays.
+    rerender(field(5, onChange));
+    expect(input().value).toBe('12');
+    // An outside change (Reset to 50) is shown, replacing what was typed.
+    rerender(field(50, onChange));
+    expect(input().value).toBe('50');
+  });
+
+  it('clears its message about text that is not a number when the value changes from outside', async () => {
+    const { rerender } = render(field(5));
+    await userEvent.clear(input());
+    await userEvent.type(input(), 'x');
+    expect(screen.getByText('Enter a number')).not.toBeNull();
+    rerender(field(7));
+    expect(screen.queryByText('Enter a number')).toBeNull();
+    expect(input().value).toBe('7');
+  });
+});
+
+describe('SeedInput follows an outside change', () => {
+  it('shows the seed the parent re-rolls to, when React renders twice', () => {
+    const { rerender } = render(
+      <StrictMode>
+        <SeedInput value={8415} typed={false} onChange={vi.fn()} />
+      </StrictMode>,
+    );
+    expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('8415');
+    rerender(
+      <StrictMode>
+        <SeedInput value={123} typed onChange={vi.fn()} />
+      </StrictMode>,
+    );
+    expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('123');
+  });
+});
+
+describe('a glossary term beside a label', () => {
+  it('adds a help button that explains the term in one plain sentence, only for a term the catalogue has', async () => {
+    const { rerender } = render(<NumberField label="Padding" term="padding" value={4} onChange={vi.fn()} />);
+    // The help card opens on hover and on focus (9.1), after a short delay.
+    screen.getByRole('button', { name: 'Explain Padding' }).focus();
+    expect(await screen.findByText(/Space added around the picked molecule or residues/)).not.toBeNull();
+    rerender(<NumberField label="Padding" term="no_such_term" value={4} onChange={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: /^Explain/ })).toBeNull();
+  });
+});
+
+// A parent that keeps the value the field hands it (what every page does), and can change it from outside (a Reset, an Undo, a fix).
+function Echo({ initial, decimals, expose }: { initial: number | null; decimals: number; expose?: (set: (v: number | null) => void) => void }) {
+  const [value, setValue] = useState<number | null>(initial);
+  expose?.(setValue);
+  return (
+    <StrictMode>
+      <NumberField label="Runs" value={value} onChange={setValue} decimals={decimals} />
+    </StrictMode>
+  );
+}
+
+describe('NumberField never rewrites what the person is typing', () => {
+  it('keeps the digits typed beyond the decimals it shows, until the value changes from outside', async () => {
+    let set: (v: number | null) => void = () => undefined;
+    render(<Echo initial={4} decimals={1} expose={(f) => (set = f)} />);
+    await userEvent.clear(input());
+    await userEvent.type(input(), '12.25');
+    // The field shows one decimal, the person typed two: their text stays under their fingers (the range check speaks to the value, not to a rewritten text).
+    expect(input().value).toBe('12.25');
+    // An outside change (a Reset) is shown at once, in the decimals the field shows.
+    act(() => set(4));
+    expect(input().value).toBe('4.0');
+    // And the same value reached again from outside, after the person typed something else, is shown too (an Undo).
+    await userEvent.clear(input());
+    await userEvent.type(input(), '7');
+    expect(input().value).toBe('7');
+    act(() => set(4));
+    expect(input().value).toBe('4.0');
+    act(() => set(7));
+    expect(input().value).toBe('7.0');
+  });
+
+  it('takes the text from the value when the person is not editing: a first render, a Reset, an Undo, with React rendering twice', () => {
+    let set: (v: number | null) => void = () => undefined;
+    render(<Echo initial={50} decimals={0} expose={(f) => (set = f)} />);
+    expect(input().value).toBe('50');
+    for (const v of [80, 50, 80, null, 80]) {
+      act(() => set(v));
+      expect(input().value).toBe(v === null ? '' : String(v));
+    }
+  });
+});
+
+describe('TermHelp', () => {
+  it('draws nothing for a term the glossary does not hold, or for none', () => {
+    const { container, rerender } = render(<TermHelp term="no_such_term" />);
+    expect(container.innerHTML).toBe('');
+    rerender(<TermHelp term={undefined} />);
+    expect(container.innerHTML).toBe('');
+  });
+
+  it('is a button beside a label, never inside it, that opens the glossary\'s sentence on focus', async () => {
+    render(
+      <div>
+        <h3>Amide bonds</h3>
+        <TermHelp term="amide" />
+      </div>,
+    );
+    const help = screen.getByRole('button', { name: /^Explain/ });
+    expect(help.closest('h3')).toBeNull();
+    help.focus();
+    expect(await screen.findByText(/planar|peptide|amide/i)).not.toBeNull();
+  });
+
+  it('is not repeated by a control whose label is hidden (the slider under its number field)', () => {
+    render(
+      <div>
+        <NumberField label="Padding" term="padding" value={4} onChange={vi.fn()} />
+        <NumberField label="Padding" term="padding" labelHidden value={4} onChange={vi.fn()} />
+      </div>,
+    );
+    expect(screen.getAllByRole('button', { name: 'Explain Padding' })).toHaveLength(1);
+  });
+});

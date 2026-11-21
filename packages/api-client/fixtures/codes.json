@@ -39,5 +39,5 @@
   },
   "figure_states": ["value", "zero", "estimated", "missing", "not_applicable", "nonfinite", "pending", "failed"],
   "evidence": ["measured_here", "your_history", "engine_docs", "estimate", "unverified"],
-  "capabilities": ["session_token", "plan_api", "install_api", "samples", "receptor_upload", "receptor_keep_hetero", "receptor_flex", "box_suggest", "box_drag", "pocket_scan", "redock_check", "depictions", "csv_gz_intake", "flex_audit", "streaming_audit", "bond_freeze", "fixed_shape_mode", "limits_probe", "engine_progress_per_ligand", "stop_keeps_partial", "replicate_runs", "typed_contacts", "pose_serving", "receipts", "consensus_custom", "export_jobs", "offline_bundle", "remote_backends"]
+  "capabilities": ["session_token", "plan_api", "install_api", "samples", "receptor_upload", "receptor_keep_hetero", "receptor_flex", "box_suggest", "box_drag", "pocket_scan", "redock_check", "depictions", "csv_gz_intake", "flex_audit", "streaming_audit", "bond_freeze", "fixed_shape_mode", "limits_probe", "engine_progress_per_ligand", "stop_keeps_partial", "replicate_runs", "typed_contacts", "pose_serving", "pose_validity", "receipts", "consensus_custom", "export_jobs", "offline_bundle", "remote_backends"]
 }

@@ -17,7 +17,8 @@ test.describe('NEW.FLEX flows', () => {
     expect(patches(mock)[0]).toMatchObject({ flexibility: { amides: 'flexible', mode: 'custom' } });
     // The plan recomputed: the header counts the rule, the molecule has one more free bond and the flag of 5.7 appears.
     await expect(page.locator('[data-rules-panel]')).toContainText('Rules: 1 changed');
-    await expect(row.getByText('changed by you')).toBeVisible();
+    await expect(row.locator('[data-changed-chip]')).toBeVisible();
+    await expect(row.locator('[data-setting-default]')).toContainText('Frozen');
     await expect(ledgerRow(page, 'benznidazole').locator('[data-col="free"]')).toContainText('6');
     await expect(ledgerRow(page, 'benznidazole').locator('[data-flag="AMIDES_FLEXIBLE"]')).toBeVisible();
     await expect(page.getByRole('radio', { name: /Keep some bonds fixed/ })).toBeChecked();
@@ -332,7 +333,9 @@ test.describe('NEW.FLEX flows', () => {
     expect(await width(free)).toBeGreaterThan(await width(frozen));
     await expect(drawer.locator('[data-bond][data-state="free"] [data-glyph="free"]').first()).toBeVisible();
     await expect(drawer.locator('[data-bond][data-state="frozen"] [data-glyph="frozen"]').first()).toBeVisible();
-    await expect(drawer.locator('[data-drawing-legend] [data-legend]')).toHaveCount(4);
+    // One entry per encoding the drawing wears: the four roles, and the plain bond when the molecule has bonds that carry no role (5.6).
+    const wearsPlain = (await drawer.locator('[data-bond][data-state="plain"]').count()) > 0;
+    await expect(drawer.locator('[data-drawing-legend] [data-legend]')).toHaveCount(wearsPlain ? 5 : 4);
     await expectNoSeriousAxeViolations(page);
   });
 

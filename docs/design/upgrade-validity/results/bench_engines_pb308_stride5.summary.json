@@ -1,0 +1,53 @@
+{
+ "complexes": 62,
+ "engines": {
+  "autodock-gpu": {
+   "attempted": 62,
+   "both": 19,
+   "bound": 0.8520249065940633,
+   "correct": 20,
+   "failing_checks": {
+    "internal_energy": 2,
+    "volume_overlap_with_protein": 1
+   },
+   "no_pose_reasons": {
+    "receptor preparation failed: mk_prepare_receptor.py failed (1):": 23,
+    "the DLG is incomplete: the engine did not finish this molecule": 1
+   },
+   "poses": 38,
+   "valid": 36,
+   "valid_given_correct": [
+    19,
+    20
+   ],
+   "valid_given_incorrect": [
+    17,
+    18
+   ],
+   "verdict": "PASS"
+  },
+  "gnina": {
+   "attempted": 62,
+   "both": 39,
+   "bound": 0.8678375443164998,
+   "correct": 40,
+   "failing_checks": {
+    "minimum_distance_to_protein": 1
+   },
+   "no_pose_reasons": {},
+   "poses": 62,
+   "valid": 61,
+   "valid_given_correct": [
+    39,
+    40
+   ],
+   "valid_given_incorrect": [
+    22,
+    22
+   ],
+   "verdict": "PASS"
+  }
+ },
+ "records_with_error": 0,
+ "set": "posebusters308"
+}

@@ -1,0 +1,24 @@
+id = "pose-validity"
+name = "PoseBusters checks"
+title = "Pose validity checks"
+group = "prep"
+description = "The published physical-plausibility checks for docked poses (PoseBusters on RDKit): bond lengths and angles, planarity, clashes, strain, and whether the pose is still the molecule that was docked."
+why = "Shows, check by check, whether a docked pose is physically plausible. It never changes a ranking or removes a molecule."
+version = "0.6.5"
+size_mb = 257
+download_mb = 66       # [V PyPI wheel sizes 2026-11-20: rdkit 29.6, numpy 15.7, pandas 12.0, pyyaml 0.8, posebusters 0.6, plus Pillow and small pure-Python wheels]
+disk_mb = 257          # [V the folder of a --target install, 2026-11-20]
+relocatable = true
+hosts = ["pypi.org", "files.pythonhosted.org"]
+needs_libs = ["libX11.so.6", "libXext.so.6", "libXrender.so.1"]       # RDKit's extension modules load them
+apt = { "libX11.so.6" = "libx11-6", "libXext.so.6" = "libxext6", "libXrender.so.1" = "libxrender1" }
+check = ["{env_dir}/bin/python", "-c", "import rdkit, posebusters; print('posebusters', posebusters.__version__, 'rdkit', rdkit.__version__)"]
+requires = ["core"]
+
+[[install]]
+type = "venv"
+title = "Install PoseBusters and RDKit"
+why = "PoseBusters runs the published checks; RDKit is the chemistry toolkit it is built on. Both are pinned so the same pose gets the same answer."
+python = "3.12"
+packages = ["rdkit==2026.9.2", "posebusters==0.6.5"]
+est_seconds = [30, 240]

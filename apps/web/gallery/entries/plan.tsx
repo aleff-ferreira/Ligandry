@@ -4,7 +4,7 @@
 import { SchemaForm, ManagedList, normalizeSchema } from '../../src/shared/form';
 import { copy } from '../../src/shared/messages';
 import { DecisionCard, DecisionInbox, Disclosure, NoticeRow, Policy, PriceTag, QuantityFigure, Sentence, WhyNot, planFixtures as f } from '../../src/shared/plan';
-import { Button } from '../../src/shared/ui';
+import { AdvancedPanel, Button, ErrorSummary, NumberField, PreviewStrip, SegmentedControl, SettingMeta, SettingRow } from '../../src/shared/ui';
 import type { GalleryEntry } from '../registry';
 
 const noop = () => undefined;
@@ -162,6 +162,67 @@ export const plan: GalleryEntry[] = [
     states: [
       { name: 'with-reasons', node: <ManagedList entries={[{ key: 'seed', label: 'Random seed', value: 8415 }, { key: 'batch', label: 'Molecules per batch', value: 50, why: 'a batch lasts about 2 to 5 minutes' }]} /> },
       { name: 'none', node: <ManagedList entries={[]} /> },
+    ],
+  },
+  {
+    id: 'SettingMeta',
+    group: 'Guidance',
+    owner: 'W6',
+    notes: 'The line under a control: the default with its unit and where it comes from, a Changed marker when the value differs, Reset (Alt+Backspace) and Compare. It states only what the server sent.',
+    states: [
+      { name: 'at-default', node: <SettingMeta defaultText="50 runs" defaultWhy="Balanced preset" changed={false} /> },
+      { name: 'changed', node: <SettingMeta defaultText="50 runs" defaultWhy="Balanced preset" changed valueKey={80} onReset={noop} resetLabel="Reset Search repetitions (runs) to the Balanced preset" resetTo="Reset to 50 runs" compare={<p>Your value and the default.</p>} compareLabel="Search repetitions (runs)" /> },
+      { name: 'changed-no-compare', node: <SettingMeta defaultText="4.0 Å" changed valueKey={12} onReset={noop} resetLabel="Reset Padding to its default" /> },
+      { name: 'with-source', node: <SettingMeta defaultText="0.375 Å" defaultWhy="AutoDock's own grid spacing. A finer grid costs more time and memory." defaultBasis="AutoDock 4 default" changed={false} /> },
+      { name: 'with-restore', node: <SettingMeta defaultText="7.4" changed={false} restore={{ label: 'Restore 8.0', onClick: noop }} /> },
+      { name: 'marker-shown-elsewhere', node: <SettingMeta defaultText="Frozen" changed showChanged={false} onReset={noop} resetLabel="Reset" compare={<p>Your value and the default.</p>} /> },
+      { name: 'defaults-loading', node: <SettingMeta changed={false} unavailableReason={copy('plan.settings.defaults_loading')} resetLabel="Reset Padding to its default" /> },
+      { name: 'defaults-failed', node: <SettingMeta changed={false} unavailableReason={copy('plan.settings.defaults_failed')} resetLabel="Reset Padding to its default" /> },
+    ],
+  },
+  {
+    id: 'SettingRow',
+    group: 'Inputs',
+    owner: 'W6',
+    notes: 'Any control with the meta line under it: the control keeps its own label, help and unit; Alt+Backspace in the row resets a changed setting.',
+    states: [
+      { name: 'at-default', node: <div className="w-full max-w-md"><SettingRow id="g-padding" defaultText="4.0 Å" changed={false}><NumberField label="Padding" help="Space added around the picked molecule or residues." value={4} unit="Å" decimals={1} min={0} max={20} step={0.5} onChange={noop} /></SettingRow></div> },
+      { name: 'changed', node: <div className="w-full max-w-md"><SettingRow id="g-padding-c" defaultText="4.0 Å" changed valueKey={12} onReset={noop} resetLabel="Reset Padding to its default" compare={<p>Your value and the default.</p>}><NumberField label="Padding" help="Space added around the picked molecule or residues." value={12} unit="Å" decimals={1} min={0} max={20} step={0.5} onChange={noop} /></SettingRow></div> },
+      { name: 'with-term-help', node: <div className="w-full max-w-md"><SettingRow id="g-ph" defaultText="7.4" changed={false}><NumberField label="Protonation pH" term="ph" help="Hydrogens are added at this pH." value={7.4} decimals={1} min={0} max={14} step={0.1} onChange={noop} /></SettingRow></div> },
+      { name: 'rule-with-segments', node: <div className="w-full max-w-md"><SettingRow id="g-amides" defaultText="Frozen" changed valueKey="flexible" onReset={noop} resetLabel="Reset" compare={<p>Your value and the default.</p>}><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-[600] text-ink">Amide bonds</h3><SegmentedControl label="Amide bonds" size="sm" value="flexible" onChange={noop} options={[{ value: 'frozen', label: 'Frozen' }, { value: 'flexible', label: 'Rotate' }]} /></div></SettingRow></div> },
+      { name: 'invalid', node: <div className="w-full max-w-md"><SettingRow id="g-padding-i" defaultText="4.0 Å" changed={false}><NumberField label="Padding" help="Space added around the picked molecule or residues." value={25} unit="Å" decimals={1} min={0} max={20} step={0.5} error="Padding must be at most 20.0 Å." onChange={noop} /></SettingRow></div> },
+    ],
+  },
+  {
+    id: 'AdvancedPanel',
+    group: 'Guidance',
+    owner: 'W6',
+    notes: 'The always-findable fold of advanced settings: the title counts what changed, a change is listed while the fold is shut, a search appears above six rows, and the open state is remembered per step.',
+    states: [
+      { name: 'shut', node: <AdvancedPanel persistKey="gallery:shut" title="Fine-tuning" className="w-full"><p>Settings go here.</p></AdvancedPanel> },
+      { name: 'shut-with-changes', node: <AdvancedPanel persistKey="gallery:changed" title="Fine-tuning" className="w-full" changed={[{ id: 'nrun', label: 'Search repetitions (runs)', from: '50 runs', to: '80 runs', onReset: noop }, { id: 'lsmet', label: 'Local-search method', from: 'ADADELTA', to: 'Solis-Wets', onReset: noop }]}><p>Settings go here.</p></AdvancedPanel> },
+      { name: 'searchable', node: <AdvancedPanel persistKey="gallery:search" title="Fine-tuning" className="w-full" rowCount={9} query="" onQuery={noop}><p>Settings go here.</p></AdvancedPanel> },
+    ],
+  },
+  {
+    id: 'ErrorSummary',
+    group: 'Feedback',
+    owner: 'W6',
+    notes: 'At the top of a step: how many settings need a fix, and a link to each. Continue is blocked with its reason while one is listed.',
+    states: [
+      { name: 'one', node: <ErrorSummary className="w-full" errors={[{ id: 'a', label: 'Search repetitions (runs)', message: 'must be at most 1000 runs.', fieldId: 'a' }]} /> },
+      { name: 'several', node: <ErrorSummary className="w-full" errors={[{ id: 'a', label: 'Search repetitions (runs)', message: 'must be at most 1000 runs.', fieldId: 'a' }, { id: 'b', label: 'Padding', message: 'must be at most 20.0 Å.', fieldId: 'b' }]} /> },
+    ],
+  },
+  {
+    id: 'PreviewStrip',
+    group: 'Feedback',
+    owner: 'W6',
+    notes: 'The live cost line of the step: time, GPU memory and disk from the Plan, an evidence chip, dimmed while the server recomputes; never a number from before the edit presented as the one after it.',
+    states: [
+      { name: 'estimate', node: <PreviewStrip label="What these settings cost" evidence="estimate" items={[{ key: 'time', legend: 'Time', value: 'about 3 h 20 min to 3 h 53 min' }, { key: 'vram', legend: 'GPU memory', value: '2.0 GB' }, { key: 'disk', legend: 'Disk', value: '1.2 GB' }, { key: 'molecules', legend: 'Molecules', value: '1,198' }]} /> },
+      { name: 'updating', node: <PreviewStrip label="What these settings cost" evidence="estimate" updating updatingText="Updating the estimate..." items={[{ key: 'time', legend: 'Time', value: 'about 3 h 20 min to 3 h 53 min' }, { key: 'vram', legend: 'GPU memory', value: '2.0 GB' }]} /> },
+      { name: 'nothing-yet', node: <PreviewStrip label="What these settings cost" items={[]} message="Choose molecules and an engine to see what this will cost." /> },
     ],
   },
 ];

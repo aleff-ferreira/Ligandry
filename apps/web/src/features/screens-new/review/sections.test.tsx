@@ -1,13 +1,21 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
+import { defaultsQuery } from '../../../shared/api';
 import { planFixtures as f, unexplainedDisabledControls } from '../../../shared/plan';
 import { TooltipProvider } from '../../../shared/ui';
 import { CostTable, EffectiveParameters, ExactCommands, HeadsUps, MethodsParagraph, Problems, ReadinessList, RemainderRadio, Reproducibility, TrustChecks, WhatStaysFixed, WhatWillHappen } from './sections';
 
 // The sections of NEW.REVIEW (UX_SPEC 4.6). Test titles name the acceptance criteria they prove.
 
-const wrap = (ui: React.ReactElement) => render(<TooltipProvider>{ui}</TooltipProvider>);
+// The server's defaults (`GET /api/defaults`) are in the cache, as they are once the page has read them.
+const client = () => {
+  const c = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  c.setQueryData(defaultsQuery().queryKey, f.defaultsDoc());
+  return c;
+};
+const wrap = (ui: React.ReactElement) => render(<QueryClientProvider client={client()}><TooltipProvider>{ui}</TooltipProvider></QueryClientProvider>);
 const heads = (n: number) => Array.from({ length: n }, (_, i) => f.notice(`CAUSE-${i}`, 'heads_up', `Heads-up number ${i}`, { id: `h${i}`, group: `cause-${i}` }));
 
 describe('AC-NEW.REVIEW-07: Heads-ups are grouped by cause; at most five show, with a count of the rest, and a blocker is never hidden', () => {
@@ -169,7 +177,8 @@ describe('the other sections render what the Plan holds', () => {
     expect(screen.getByText('The target has no reference molecule.')).not.toBeNull();
     expect(screen.getByText('No controls were added in the Molecules step.')).not.toBeNull();
     await userEvent.click(screen.getByRole('checkbox', { name: 'Random pilot of 50 (seed 7)' }));
-    expect(patch).toHaveBeenCalledWith({ trust_checks: { pilot: { n: 50, seed: 7 } } });
+    // The edit is a recorded settings edit (Undo takes it back): the second argument names the setting and what Undo says.
+    expect(patch).toHaveBeenCalledWith({ trust_checks: { pilot: { n: 50, seed: 7 } } }, expect.objectContaining({ setting: 'review:pilot', step: 'review' }));
   });
 
   it('AC-NEW-04: each trust check that cannot run is disabled with its reason next to it, and the ones that can run are not', () => {

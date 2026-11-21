@@ -55,7 +55,7 @@ export function MoleculeTable({
   const visibleItems = fallbackSlice ?? virtualItems;
 
   return (
-    <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5" data-molecule-table="">
+    <section className="space-y-3 panel p-5" data-molecule-table="">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-base font-[600] text-ink">

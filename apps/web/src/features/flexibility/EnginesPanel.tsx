@@ -50,7 +50,7 @@ function readsSentence(file: string, name: string): string {
 
 export function EnginesPanel({ engines, perEngine, gnina, onGninaPdbqt, disabledReason, updating = false }: EnginesPanelProps) {
   return (
-    <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5" data-engines-panel="" aria-busy={updating || undefined} {...planField('flexibility', 'engines')}>
+    <section className="space-y-3 panel p-5" data-engines-panel="" aria-busy={updating || undefined} {...planField('flexibility', 'engines')}>
       <h2 className="text-md font-[600] text-ink">{copy('flex.engines.title')}</h2>
       <ul className="m-0 grid list-none gap-3 p-0">
         {engines.map((e) => {

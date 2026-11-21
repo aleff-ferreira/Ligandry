@@ -155,9 +155,14 @@ export function networkError(origin: string, cause?: unknown): AppError {
   return err;
 }
 
+/** What a browser's `fetch` rejects with when it never got an answer (Chrome, Firefox, Safari): the only exceptions that mean "the server did not respond". */
+const FETCH_FAILED = /failed to fetch|networkerror|network request failed|load failed|fetch failed|err_connection|err_network/i;
+
 export function asAppError(error: unknown, origin = ''): AppError {
   if (error instanceof AppError) return error;
-  if (error instanceof TypeError || (error instanceof Error && /fetch|network/i.test(error.message))) return networkError(origin, error);
+  // A TypeError is not by itself a network failure: a bug in a page throws one too ("Cannot read properties of undefined"), and calling
+  // that "Ligandry is not responding" would send the person looking for a server problem that is not there.
+  if (error instanceof Error && FETCH_FAILED.test(error.message)) return networkError(origin, error);
   const message = error instanceof Error ? error.message : String(error);
   return fromCatalogue('UNKNOWN', 0, { detail: message, origin });
 }

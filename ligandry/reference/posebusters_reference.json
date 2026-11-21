@@ -1,0 +1,464 @@
+{
+ "available": true,
+ "classical": [
+  "vina",
+  "gold"
+ ],
+ "deep_learning": [
+  "deepdock",
+  "diffdock",
+  "equibind",
+  "tankbind",
+  "unimol"
+ ],
+ "definitions": {
+  "correct": "heavy-atom RMSD to the crystal pose of 2 A or less (the paper's threshold, which the authors call arbitrary but common)",
+  "valid": "all 18 published checks pass",
+  "valid_given_correct": "[poses that are correct and pass, poses that are correct]",
+  "valid_given_incorrect": "[poses that are not correct and pass, poses that are not correct]"
+ },
+ "paper": {
+  "authors": "Buttenschoen M, Morris GM, Deane CM",
+  "doi": "10.1039/d3sc04185a",
+  "journal": "Chem Sci 2024;15(9):3130-3139"
+ },
+ "set_descriptions": {
+  "astex85": "Astex Diverse set, 85 complexes (re-docking of the crystal ligand)",
+  "posebusters308": "PoseBusters Benchmark, the 308 complexes the journal paper reports on"
+ },
+ "sets": {
+  "astex85": {
+   "crystal_structures": {
+    "both": 83,
+    "correct": 85,
+    "failing_checks": {
+     "energy_ratio_within_threshold": 1,
+     "no_internal_clashes": 1
+    },
+    "n": 85,
+    "valid": 83,
+    "valid_given_correct": [
+     83,
+     85
+    ],
+    "valid_given_incorrect": [
+     0,
+     0
+    ]
+   },
+   "deepdock": {
+    "both": 9,
+    "correct": 29,
+    "failing_checks": {
+     "aromatic_ring_flatness_passes": 1,
+     "bond_angles_within_bounds": 1,
+     "bond_lengths_within_bounds": 1,
+     "docked_ligand_successfully_loaded": 1,
+     "double_bond_flatness_passes": 1,
+     "double_bond_stereochemistry_preserved": 1,
+     "energy_ratio_within_threshold": 35,
+     "molecular_bonds_preserved": 1,
+     "molecular_formula_preserved": 1,
+     "molecule_passes_rdkit_sanity_check": 1,
+     "no_clashes_with_inorganic_cofactors": 2,
+     "no_clashes_with_organic_cofactors": 2,
+     "no_clashes_with_protein": 70,
+     "no_internal_clashes": 36,
+     "no_volume_clash_with_inorganic_cofactors": 1,
+     "no_volume_clash_with_organic_cofactors": 1,
+     "no_volume_clash_with_protein": 44,
+     "sp3_stereochemistry_preserved": 24
+    },
+    "n": 85,
+    "valid": 12,
+    "valid_given_correct": [
+     9,
+     29
+    ],
+    "valid_given_incorrect": [
+     3,
+     56
+    ]
+   },
+   "diffdock": {
+    "both": 40,
+    "correct": 61,
+    "failing_checks": {
+     "energy_ratio_within_threshold": 1,
+     "no_clashes_with_inorganic_cofactors": 2,
+     "no_clashes_with_organic_cofactors": 9,
+     "no_clashes_with_protein": 35,
+     "no_volume_clash_with_inorganic_cofactors": 1,
+     "no_volume_clash_with_organic_cofactors": 6,
+     "no_volume_clash_with_protein": 4
+    },
+    "n": 85,
+    "valid": 47,
+    "valid_given_correct": [
+     40,
+     61
+    ],
+    "valid_given_incorrect": [
+     7,
+     24
+    ]
+   },
+   "equibind": {
+    "both": 1,
+    "correct": 6,
+    "failing_checks": {
+     "energy_ratio_within_threshold": 15,
+     "no_clashes_with_inorganic_cofactors": 2,
+     "no_clashes_with_organic_cofactors": 7,
+     "no_clashes_with_protein": 81,
+     "no_internal_clashes": 11,
+     "no_volume_clash_with_organic_cofactors": 6,
+     "no_volume_clash_with_protein": 70
+    },
+    "n": 85,
+    "valid": 4,
+    "valid_given_correct": [
+     1,
+     6
+    ],
+    "valid_given_incorrect": [
+     3,
+     79
+    ]
+   },
+   "gold": {
+    "both": 54,
+    "correct": 57,
+    "failing_checks": {
+     "no_clashes_with_protein": 3
+    },
+    "n": 85,
+    "valid": 82,
+    "valid_given_correct": [
+     54,
+     57
+    ],
+    "valid_given_incorrect": [
+     28,
+     28
+    ]
+   },
+   "tankbind": {
+    "both": 5,
+    "correct": 50,
+    "failing_checks": {
+     "aromatic_ring_flatness_passes": 9,
+     "bond_angles_within_bounds": 3,
+     "bond_lengths_within_bounds": 4,
+     "double_bond_flatness_passes": 3,
+     "double_bond_stereochemistry_preserved": 5,
+     "energy_ratio_within_threshold": 27,
+     "no_clashes_with_inorganic_cofactors": 1,
+     "no_clashes_with_organic_cofactors": 11,
+     "no_clashes_with_protein": 64,
+     "no_internal_clashes": 27,
+     "no_volume_clash_with_organic_cofactors": 7,
+     "no_volume_clash_with_protein": 13,
+     "sp3_stereochemistry_preserved": 31
+    },
+    "n": 85,
+    "valid": 5,
+    "valid_given_correct": [
+     5,
+     50
+    ],
+    "valid_given_incorrect": [
+     0,
+     35
+    ]
+   },
+   "unimol": {
+    "both": 10,
+    "correct": 38,
+    "failing_checks": {
+     "aromatic_ring_flatness_passes": 19,
+     "bond_angles_within_bounds": 47,
+     "bond_lengths_within_bounds": 51,
+     "double_bond_flatness_passes": 2,
+     "double_bond_stereochemistry_preserved": 4,
+     "energy_ratio_within_threshold": 26,
+     "no_clashes_with_inorganic_cofactors": 3,
+     "no_clashes_with_organic_cofactors": 4,
+     "no_clashes_with_protein": 62,
+     "no_internal_clashes": 10,
+     "no_volume_clash_with_protein": 36,
+     "sp3_stereochemistry_preserved": 22
+    },
+    "n": 85,
+    "valid": 10,
+    "valid_given_correct": [
+     10,
+     38
+    ],
+    "valid_given_incorrect": [
+     0,
+     47
+    ]
+   },
+   "vina": {
+    "both": 48,
+    "correct": 49,
+    "failing_checks": {
+     "energy_ratio_within_threshold": 1
+    },
+    "n": 85,
+    "valid": 84,
+    "valid_given_correct": [
+     48,
+     49
+    ],
+    "valid_given_incorrect": [
+     36,
+     36
+    ]
+   }
+  },
+  "posebusters308": {
+   "crystal_structures": {
+    "both": 307,
+    "correct": 308,
+    "failing_checks": {
+     "no_clashes_with_organic_cofactors": 1
+    },
+    "n": 308,
+    "valid": 307,
+    "valid_given_correct": [
+     307,
+     308
+    ],
+    "valid_given_incorrect": [
+     0,
+     0
+    ]
+   },
+   "deepdock": {
+    "both": 16,
+    "correct": 60,
+    "failing_checks": {
+     "double_bond_stereochemistry_preserved": 1,
+     "energy_ratio_within_threshold": 140,
+     "no_clashes_with_inorganic_cofactors": 10,
+     "no_clashes_with_organic_cofactors": 28,
+     "no_clashes_with_protein": 260,
+     "no_internal_clashes": 139,
+     "no_volume_clash_with_inorganic_cofactors": 1,
+     "no_volume_clash_with_organic_cofactors": 15,
+     "no_volume_clash_with_protein": 191,
+     "sp3_stereochemistry_preserved": 77
+    },
+    "n": 308,
+    "valid": 30,
+    "valid_given_correct": [
+     16,
+     60
+    ],
+    "valid_given_incorrect": [
+     14,
+     248
+    ]
+   },
+   "diffdock": {
+    "both": 39,
+    "correct": 117,
+    "failing_checks": {
+     "aromatic_ring_flatness_passes": 1,
+     "bond_angles_within_bounds": 1,
+     "bond_lengths_within_bounds": 1,
+     "docked_ligand_successfully_loaded": 1,
+     "double_bond_flatness_passes": 3,
+     "double_bond_stereochemistry_preserved": 6,
+     "energy_ratio_within_threshold": 14,
+     "molecular_bonds_preserved": 1,
+     "molecular_formula_preserved": 1,
+     "molecule_passes_rdkit_sanity_check": 1,
+     "no_clashes_with_inorganic_cofactors": 12,
+     "no_clashes_with_organic_cofactors": 73,
+     "no_clashes_with_protein": 216,
+     "no_internal_clashes": 15,
+     "no_volume_clash_with_inorganic_cofactors": 4,
+     "no_volume_clash_with_organic_cofactors": 54,
+     "no_volume_clash_with_protein": 67,
+     "sp3_stereochemistry_preserved": 1
+    },
+    "n": 308,
+    "valid": 67,
+    "valid_given_correct": [
+     39,
+     117
+    ],
+    "valid_given_incorrect": [
+     28,
+     191
+    ]
+   },
+   "equibind": {
+    "both": 0,
+    "correct": 6,
+    "failing_checks": {
+     "aromatic_ring_flatness_passes": 1,
+     "bond_angles_within_bounds": 1,
+     "bond_lengths_within_bounds": 1,
+     "docked_ligand_successfully_loaded": 1,
+     "double_bond_flatness_passes": 1,
+     "double_bond_stereochemistry_preserved": 1,
+     "energy_ratio_within_threshold": 65,
+     "molecular_bonds_preserved": 1,
+     "molecular_formula_preserved": 1,
+     "molecule_passes_rdkit_sanity_check": 1,
+     "no_clashes_with_inorganic_cofactors": 13,
+     "no_clashes_with_organic_cofactors": 62,
+     "no_clashes_with_protein": 303,
+     "no_internal_clashes": 64,
+     "no_volume_clash_with_inorganic_cofactors": 4,
+     "no_volume_clash_with_organic_cofactors": 35,
+     "no_volume_clash_with_protein": 279,
+     "sp3_stereochemistry_preserved": 1
+    },
+    "n": 308,
+    "valid": 1,
+    "valid_given_correct": [
+     0,
+     6
+    ],
+    "valid_given_incorrect": [
+     1,
+     302
+    ]
+   },
+   "gold": {
+    "both": 168,
+    "correct": 179,
+    "failing_checks": {
+     "aromatic_ring_flatness_passes": 2,
+     "bond_angles_within_bounds": 2,
+     "bond_lengths_within_bounds": 2,
+     "docked_ligand_successfully_loaded": 2,
+     "double_bond_flatness_passes": 2,
+     "double_bond_stereochemistry_preserved": 2,
+     "energy_ratio_within_threshold": 4,
+     "molecular_bonds_preserved": 2,
+     "molecular_formula_preserved": 2,
+     "molecule_passes_rdkit_sanity_check": 2,
+     "no_clashes_with_inorganic_cofactors": 2,
+     "no_clashes_with_organic_cofactors": 2,
+     "no_clashes_with_protein": 18,
+     "no_internal_clashes": 2,
+     "no_volume_clash_with_inorganic_cofactors": 2,
+     "no_volume_clash_with_organic_cofactors": 2,
+     "no_volume_clash_with_protein": 2,
+     "sp3_stereochemistry_preserved": 2
+    },
+    "n": 308,
+    "valid": 288,
+    "valid_given_correct": [
+     168,
+     179
+    ],
+    "valid_given_incorrect": [
+     120,
+     129
+    ]
+   },
+   "tankbind": {
+    "both": 10,
+    "correct": 49,
+    "failing_checks": {
+     "aromatic_ring_flatness_passes": 50,
+     "bond_angles_within_bounds": 13,
+     "bond_lengths_within_bounds": 27,
+     "double_bond_flatness_passes": 7,
+     "double_bond_stereochemistry_preserved": 13,
+     "energy_ratio_within_threshold": 160,
+     "no_clashes_with_inorganic_cofactors": 21,
+     "no_clashes_with_organic_cofactors": 82,
+     "no_clashes_with_protein": 260,
+     "no_internal_clashes": 163,
+     "no_volume_clash_with_inorganic_cofactors": 4,
+     "no_volume_clash_with_organic_cofactors": 58,
+     "no_volume_clash_with_protein": 154,
+     "sp3_stereochemistry_preserved": 129
+    },
+    "n": 308,
+    "valid": 16,
+    "valid_given_correct": [
+     10,
+     49
+    ],
+    "valid_given_incorrect": [
+     6,
+     259
+    ]
+   },
+   "unimol": {
+    "both": 6,
+    "correct": 67,
+    "failing_checks": {
+     "aromatic_ring_flatness_passes": 67,
+     "bond_angles_within_bounds": 193,
+     "bond_lengths_within_bounds": 184,
+     "double_bond_flatness_passes": 6,
+     "double_bond_stereochemistry_preserved": 5,
+     "energy_ratio_within_threshold": 118,
+     "no_clashes_with_inorganic_cofactors": 7,
+     "no_clashes_with_organic_cofactors": 42,
+     "no_clashes_with_protein": 268,
+     "no_internal_clashes": 44,
+     "no_volume_clash_with_inorganic_cofactors": 2,
+     "no_volume_clash_with_organic_cofactors": 16,
+     "no_volume_clash_with_protein": 174,
+     "sp3_stereochemistry_preserved": 122
+    },
+    "n": 308,
+    "valid": 17,
+    "valid_given_correct": [
+     6,
+     67
+    ],
+    "valid_given_incorrect": [
+     11,
+     241
+    ]
+   },
+   "vina": {
+    "both": 179,
+    "correct": 184,
+    "failing_checks": {
+     "energy_ratio_within_threshold": 4,
+     "no_clashes_with_inorganic_cofactors": 1,
+     "no_clashes_with_organic_cofactors": 1,
+     "no_clashes_with_protein": 2,
+     "no_volume_clash_with_inorganic_cofactors": 1,
+     "no_volume_clash_with_organic_cofactors": 1
+    },
+    "n": 308,
+    "valid": 300,
+    "valid_given_correct": [
+     179,
+     184
+    ],
+    "valid_given_incorrect": [
+     121,
+     124
+    ]
+   }
+  }
+ },
+ "source": {
+  "generated_by": "docs/design/upgrade-validity/make_reference.py",
+  "ids308": "https://github.com/maabuu/posebusters/files/14516485/posebusters_pdb_ccd_ids.txt",
+  "license": "CC-BY-4.0",
+  "md5": {
+   "posebusters_paper_data.zip": "f004ac7c4e68317b5348497d2bb6bee6",
+   "posebusters_paper_results.csv": "a7cbe725e86e412fdfeb3c3e35c566dd"
+  },
+  "post_processing": "none",
+  "url": "https://zenodo.org/records/8278563",
+  "zenodo_record": "8278563"
+ },
+ "title": "PoseBusters results recomputed from the authors' public data"
+}

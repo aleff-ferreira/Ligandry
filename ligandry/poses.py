@@ -23,7 +23,9 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import base64
 import hashlib
 
+from . import atom_map
 from .dlg import DlgResult, extract_pose, parse_dlg
+from .messages import load as _catalogue
 from .prep.tools import PrepError, find_tool
 from .results import EXTRA_META, SCORE_META, contacts as distance_contacts, figure, missing, not_applicable, parse_atoms
 
@@ -1152,6 +1154,14 @@ def convert_poses(source: Path, out: Path, name: str, prefix: Optional[Path], is
 
 
 # ---- format conversion without a toolkit --------------------------------------------------------
+# AutoDock atom type -> element where the first letter is not the element: aromatic carbon, polar hydrogens, acceptor types,
+# glue pseudo-atoms and the two-letter types (halogens and the metals AutoDock knows). Any other type keeps its first letter.
+_AD_ELEMENT = {"A": "C", "HD": "H", "HS": "H", "NA": "N", "NS": "N", "OA": "O", "OS": "O", "SA": "S",
+               "CG0": "C", "G0": "C", "CG1": "C", "G1": "C", "Cl": "Cl", "CL": "Cl", "Br": "Br", "BR": "Br",
+               "Mg": "Mg", "MG": "Mg", "Mn": "Mn", "MN": "Mn", "Fe": "Fe", "FE": "Fe", "Zn": "Zn", "ZN": "Zn",
+               "Ca": "Ca", "CA": "Ca"}
+
+
 def pdbqt_to_pdb(text: str, name: str = "LIG", hetatm: bool = False) -> str:
     """PDB records from PDBQT atom lines: the charge and type columns are dropped, the element comes from the type."""
     out = [f"COMPND    {name}"]
@@ -1161,8 +1171,7 @@ def pdbqt_to_pdb(text: str, name: str = "LIG", hetatm: bool = False) -> str:
                 out.append(line)
             continue
         atype = line[77:].strip() if len(line) > 77 else ""
-        element = {"A": "C", "HD": "H", "NA": "N", "OA": "O", "SA": "S", "CG0": "C", "G0": "C", "CG1": "C", "G1": "C",
-                   "Cl": "Cl", "CL": "Cl", "Br": "Br", "BR": "Br"}.get(atype, atype[:1] if atype else line[12:16].strip()[:1])
+        element = _AD_ELEMENT.get(atype, atype[:1] if atype else line[12:16].strip()[:1])
         record = "HETATM" if hetatm else line[:6]
         body = line[6:54].ljust(48)
         out.append(f"{record}{body}  1.00  0.00          {element:>2}")
@@ -1417,6 +1426,50 @@ def pose_file(
     return text, media
 
 
+# The engines whose pose carries the audit's torsion tree: the PDBQT they read lists the free bonds as BRANCH lines (AutoDock-GPU
+# confirms the count from its DLG; Vina-GPU and GNINA, when given the PDBQT, are handed the same file). Boltz-2 and DynamicBind
+# generate the molecule and decide its motion, so no audit applies to their poses.
+AUDIT_ENGINES = {"autodock-gpu": "AutoDock-GPU", "vina-gpu": "Vina-GPU", "gnina": "GNINA"}
+ENGINE_NAMES = {**AUDIT_ENGINES, "boltz2": "Boltz-2", "dynamicbind": "DynamicBind"}
+
+
+def bond_roles(result: Dict[str, Any], n: int, prefix: Optional[Path], audit: Optional[Dict[str, Any]],
+               config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The audit's bond roles on pose `n` (API_CONTRACT 9.2 `bond_roles`): which bonds the preparation left free, held or cut,
+    placed on the pose's own atoms, or the reason in words why they cannot be. These are the plan of the molecule, never a
+    measurement of this pose (the measured check, I11, is not built): the answer says so (`measured: False`).
+
+    The audit's atom numbers are the prepared molecule's and the pose SDF follows another order, so no index is copied across:
+    `atom_map.match_roles` matches the two molecular graphs and marks a bond only when every match agrees. `atoms` is the number
+    of atoms of the SDF the indices count (`format=sdf&hydrogens=1`, the default), so a client can refuse a file that differs."""
+    catalogue = _catalogue()
+    eid = result["engine"]
+    name = ENGINE_NAMES.get(eid, eid)
+
+    def say(code: str, **facts: Any) -> Dict[str, Any]:
+        return {"available": False, "measured": False, "basis": "audit", "code": code, "atoms": None, "bonds": [], "ambiguous": 0,
+                "unmarked": 0, "hydrogens": None, **facts,
+                "reason": catalogue.text(f"results.pose_roles.{code.lower()}.text", engine=name, **facts).strip()}
+
+    if eid not in AUDIT_ENGINES:
+        return say("ENGINE_DECIDES")
+    if audit is None:
+        return say("NO_AUDIT")
+    if eid == "gnina":
+        from .engines import REGISTRY
+        chosen = ((config or {}).get("reads_file") or {}).get("gnina")
+        if REGISTRY["gnina"].input_file_for(audit, {"reads_file": chosen}).get("format") != "pdbqt":
+            return say("ENGINE_CHOSE")
+    try:
+        text, _ = pose_text(result, n, "sdf", prefix)
+    except PoseError as exc:
+        return say("NO_SDF", cause=(exc.cause or exc.title or "").strip())
+    found = atom_map.match_roles(audit.get("drawing"), text)
+    if not found["available"]:
+        return say(found["code"], **{k: v for k, v in found.items() if k not in ("available", "code")})
+    return {**found, "measured": False, "basis": "audit", "code": None, "reason": None}
+
+
 def pose_meta(
     run_id: str,
     result: Dict[str, Any],
@@ -1425,6 +1478,8 @@ def pose_meta(
     prefix: Optional[Path],
     box: Optional[Dict[str, Any]],
     receptor_text: Optional[str] = None,
+    audit: Optional[Dict[str, Any]] = None,
+    config: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     text, _ = pose_text(result, n, fmt if fmt in ("sdf", "pdbqt", "pdb") else "pdb", prefix, receptor_text=receptor_text)
     atoms = _pose_atoms(result, n, receptor_text=receptor_text)
@@ -1441,6 +1496,7 @@ def pose_meta(
             "source": {"file": source, "model": n if eid in ("autodock-gpu", "vina-gpu") else None},
             "centroid": _centroid(atoms), "in_box": in_box(_centroid(atoms), box) if frame == "receptor" else None,
             "moved_bonds": None,
+            "bond_roles": bond_roles(result, n, prefix, audit, config),
             "backbone_rmsd_A": pose.get("backbone_rmsd_angstrom"),
             "pocket_backbone_rmsd_A": pose.get("pocket_backbone_rmsd_angstrom"),
             "plddt_mean": pose.get("plddt_mean"),

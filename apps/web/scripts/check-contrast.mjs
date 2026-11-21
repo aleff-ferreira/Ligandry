@@ -12,18 +12,18 @@ const SURFACES = ['bg-canvas', 'bg-1', 'bg-2', 'bg-3'];
 
 // The table of 8.2: token -> { dark: [canvas, bg-1, bg-2, bg-3], light: [...] }
 const EXPECTED = {
-  'ink-1': { dark: [16.21, 15.32, 14.26, 12.82], light: [16.04, 17.35, 16.6, 15.18] },
-  'ink-2': { dark: [9.94, 9.4, 8.74, 7.86], light: [7.46, 8.07, 7.73, 7.06] },
-  'ink-3': { dark: [6.52, 6.16, 5.73, 5.16], light: [5.47, 5.92, 5.67, 5.18] },
-  'ok-text': { dark: [8.23, 7.78, 7.23, 6.51], light: [6.73, 7.28, 6.97, 6.37] },
-  'warn-text': { dark: [10.46, 9.89, 9.2, 8.28], light: [6.18, 6.68, 6.4, 5.85] },
-  'serious-text': { dark: [7.28, 6.88, 6.4, 5.76], light: [5.35, 5.78, 5.53, 5.06] },
-  'crit-text': { dark: [6.38, 6.04, 5.62, 5.05], light: [5.84, 6.32, 6.04, 5.53] },
-  'line-input': { dark: [null, 3.79, 3.53, 3.17], light: [null, 3.64, 3.48, 3.18] },
+  'ink-1': { dark: [16.86, 16.01, 14.82, 13.34], light: [14.84, 16.66, 15.67, 13.92] },
+  'ink-2': { dark: [10.54, 10, 9.26, 8.33], light: [7.61, 8.54, 8.04, 7.14] },
+  'ink-3': { dark: [7.05, 6.7, 6.2, 5.58], light: [5.5, 6.17, 5.8, 5.16] },
+  'ok-text': { dark: [8.37, 7.94, 7.35, 6.62], light: [6.33, 7.11, 6.69, 5.94] },
+  'warn-text': { dark: [10.64, 10.1, 9.35, 8.42], light: [5.81, 6.52, 6.14, 5.45] },
+  'serious-text': { dark: [7.4, 7.03, 6.5, 5.85], light: [5.58, 6.27, 5.9, 5.24] },
+  'crit-text': { dark: [6.49, 6.17, 5.71, 5.14], light: [5.49, 6.16, 5.8, 5.15] },
+  'line-input': { dark: [null, 4.16, 3.85, 3.47], light: [null, 4.38, 4.12, 3.66] },
 };
 const EXPECTED_MARKS_ON_BG1 = {
-  dark: { ok: 5.41, warn: 9.89, serious: 6.88, crit: 3.78 },
-  light: { ok: 3.24, warn: 1.77, serious: 2.55, crit: 4.64 },
+  dark: { ok: 5.53, warn: 10.1, serious: 7.03, crit: 3.86 },
+  light: { ok: 3.16, warn: 1.73, serious: 2.49, crit: 4.53 },
 };
 const TOLERANCE = 0.02;
 

@@ -75,7 +75,7 @@ export function NotFound() {
 export function NotSignedIn() {
   return (
     <main className="content-gutter mx-auto flex min-h-full max-w-[var(--layout-wizard-column)] flex-col justify-center gap-4 py-16" data-state="not-signed-in">
-      <h1 className="text-xl font-[600] text-ink">{copy('ui.state.not_signed_in')}</h1>
+      <h1 className="page-title">{copy('ui.state.not_signed_in')}</h1>
       <p className="text-ink-2">{copy('ui.state.not_signed_in_body')}</p>
       <CodeBlock lines={[copy('ui.state.server_down_command')]} />
     </main>

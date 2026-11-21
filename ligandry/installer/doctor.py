@@ -23,7 +23,7 @@ from .state import Prefix, host_fingerprint, now_iso, read_journal
 STATUS_RANK = {"ok": 0, "pending": 0, "note": 1, "fix": 2, "blocked": 3}
 PREFLIGHT_GROUP = {"computer": "computer", "gpu": "gpu", "disk": "computer", "network": "computer", "tools": "computer", "permissions": "computer"}
 ENGINE_COMPONENTS = {"autodock-gpu": "autodock-gpu", "gnina": "gnina", "vina-gpu": "vina-gpu", "boltz2": "boltz2", "dynamicbind": "dynamicbind"}
-PREP_COMPONENTS = ("rdkit-meeko", "autogrid4", "openbabel")
+PREP_COMPONENTS = ("rdkit-meeko", "autogrid4", "openbabel", "pose-validity")
 
 
 def _row(rid: str, group: str, status: str, title: str, detail: str, fixes: Optional[List[dict]] = None, smoke_test: Optional[dict] = None,

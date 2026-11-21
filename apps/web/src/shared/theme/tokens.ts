@@ -6,23 +6,27 @@ export type ThemeName = 'dark' | 'light';
 export type EngineId = 'ad' | 'gn' | 'vg' | 'b2' | 'db';
 export const themeColors = {
   "dark": {
-    "bg-canvas": "#0d0f12",
-    "bg-1": "#13161a",
-    "bg-2": "#1a1d23",
-    "bg-3": "#22262d",
-    "bg-inset": "#0a0c0f",
-    "line-1": "#262b33",
-    "line-2": "#3a404a",
-    "line-input": "#6b7380",
-    "ink-1": "#e9ecf1",
-    "ink-2": "#b4bbc7",
-    "ink-3": "#8f97a4",
-    "ink-disabled": "#5e6672",
-    "focus": "#e9ecf1",
-    "hover": "rgba(233,236,241,.06)",
-    "press": "rgba(233,236,241,.10)",
-    "scrim": "rgba(7,8,10,.62)",
-    "glass": "rgba(26,29,35,.92)",
+    "bg-canvas": "#0a0c14",
+    "bg-1": "#10131d",
+    "bg-2": "#171b28",
+    "bg-3": "#1f2434",
+    "bg-inset": "#080a11",
+    "line-1": "#252a3b",
+    "line-2": "#394057",
+    "line-input": "#6e7792",
+    "ink-1": "#eceef7",
+    "ink-2": "#b8bed2",
+    "ink-3": "#939bb4",
+    "ink-disabled": "#5f6680",
+    "focus": "#eceef7",
+    "hover": "rgba(236,238,247,.06)",
+    "press": "rgba(236,238,247,.10)",
+    "scrim": "rgba(5,6,12,.66)",
+    "glass": "rgba(23,27,40,.90)",
+    "sheen": "rgba(236,238,247,.055)",
+    "grid-minor": "rgba(147,155,180,.07)",
+    "grid-major": "rgba(147,155,180,.13)",
+    "glow": "rgba(150,165,255,.20)",
     "ok": "#0ca30c",
     "warn": "#fab219",
     "serious": "#ec835a",
@@ -44,36 +48,42 @@ export const themeColors = {
     "seq-6": "#184f95",
     "seq-7": "#0d366b",
     "div-neg": "#3987e5",
-    "div-mid": "#383835",
+    "div-mid": "#343849",
     "div-pos": "#e66767",
-    "shadow-pop": "0 6px 20px rgba(0,0,0,.45), 0 0 0 1px var(--line-2)",
-    "shadow-modal": "0 16px 48px rgba(0,0,0,.55), 0 0 0 1px var(--line-2)"
+    "spectrum": "linear-gradient(to right in oklab, var(--eng-gn), var(--eng-ad), var(--eng-vg), var(--eng-b2), var(--eng-db))",
+    "shadow-panel": "inset 0 1px 0 var(--sheen), 0 14px 30px -20px rgba(2,3,8,.75)",
+    "shadow-pop": "0 8px 24px rgba(2,3,8,.55), 0 0 0 1px var(--line-2)",
+    "shadow-modal": "0 20px 56px rgba(2,3,8,.62), 0 0 0 1px var(--line-2)"
   },
   "light": {
-    "bg-canvas": "#f1f2f4",
-    "bg-1": "#fbfbfa",
-    "bg-2": "#f5f6f7",
-    "bg-3": "#eaecef",
-    "bg-inset": "#eef0f2",
-    "line-1": "#dcdfe5",
-    "line-2": "#c3c8d0",
-    "line-input": "#7c8492",
-    "ink-1": "#14171c",
-    "ink-2": "#474e5c",
-    "ink-3": "#5b6270",
-    "ink-disabled": "#9aa2ae",
-    "focus": "#14171c",
-    "hover": "rgba(20,23,28,.05)",
-    "press": "rgba(20,23,28,.09)",
-    "scrim": "rgba(20,23,28,.40)",
-    "glass": "rgba(251,251,250,.92)",
+    "bg-canvas": "#eeebe3",
+    "bg-1": "#faf8f3",
+    "bg-2": "#f4f1ea",
+    "bg-3": "#e8e4da",
+    "bg-inset": "#ebe7de",
+    "line-1": "#ddd8cb",
+    "line-2": "#c4beaf",
+    "line-input": "#7a7466",
+    "ink-1": "#15172a",
+    "ink-2": "#434762",
+    "ink-3": "#585c76",
+    "ink-disabled": "#9a9aa8",
+    "focus": "#15172a",
+    "hover": "rgba(21,23,42,.05)",
+    "press": "rgba(21,23,42,.09)",
+    "scrim": "rgba(21,23,42,.42)",
+    "glass": "rgba(250,248,243,.90)",
+    "sheen": "rgba(255,255,255,.75)",
+    "grid-minor": "rgba(21,23,42,.045)",
+    "grid-major": "rgba(21,23,42,.085)",
+    "glow": "rgba(60,70,160,.12)",
     "ok": "#0ca30c",
     "warn": "#fab219",
     "serious": "#ec835a",
     "crit": "#d03b3b",
     "ok-text": "#006300",
     "warn-text": "#7a5200",
-    "serious-text": "#a8441a",
+    "serious-text": "#9d3f17",
     "crit-text": "#b02a2a",
     "eng-ad": "#265c98",
     "eng-gn": "#008c84",
@@ -88,29 +98,31 @@ export const themeColors = {
     "seq-6": "#184f95",
     "seq-7": "#0d366b",
     "div-neg": "#256abf",
-    "div-mid": "#f0efec",
+    "div-mid": "#efebe2",
     "div-pos": "#e34948",
-    "shadow-pop": "0 6px 20px rgba(20,23,28,.14), 0 1px 3px rgba(20,23,28,.10)",
-    "shadow-modal": "0 16px 48px rgba(20,23,28,.22), 0 2px 6px rgba(20,23,28,.12)"
+    "spectrum": "linear-gradient(to right in oklab, var(--eng-gn), var(--eng-ad), var(--eng-vg), var(--eng-b2), var(--eng-db))",
+    "shadow-panel": "inset 0 1px 0 var(--sheen), 0 12px 26px -20px rgba(21,23,42,.30)",
+    "shadow-pop": "0 8px 24px rgba(21,23,42,.14), 0 1px 3px rgba(21,23,42,.10)",
+    "shadow-modal": "0 20px 56px rgba(21,23,42,.22), 0 2px 6px rgba(21,23,42,.12)"
   }
 } as const;
 export const divergingRamp = {
   "dark": [
     "#3987e5",
-    "#3d6da7",
-    "#3d536c",
-    "#383835",
-    "#704a46",
-    "#aa5956",
+    "#3c6cae",
+    "#3a527a",
+    "#343849",
+    "#6e4a55",
+    "#a95a5f",
     "#e66767"
   ],
   "light": [
     "#256abf",
-    "#6c97d1",
-    "#adc3e0",
-    "#f0efec",
-    "#f3bcb5",
-    "#ee877e",
+    "#6b96ce",
+    "#adc1da",
+    "#efebe2",
+    "#f2b9ae",
+    "#ed857b",
     "#e34948"
   ]
 } as const;
@@ -261,15 +273,29 @@ export const type = {
   "gauge": {
     "size": "40px",
     "line": "44px"
+  },
+  "display": {
+    "size": "clamp(30px, 1.5rem + 1.2vw, 44px)",
+    "line": "1.08"
+  },
+  "display-lg": {
+    "size": "clamp(38px, 1.7rem + 2.6vw, 68px)",
+    "line": "1.02"
+  },
+  "kpi": {
+    "size": "clamp(32px, 1.2rem + 1.6vw, 48px)",
+    "line": "1"
   }
 } as const;
-export const font = {"sans":"\"Ligandry Sans\", system-ui, \"Segoe UI\", sans-serif","mono":"\"Ligandry Mono\", ui-monospace, \"SF Mono\", Menlo, monospace"} as const;
+export const font = {"sans":"\"Ligandry Sans\", system-ui, \"Segoe UI\", sans-serif","mono":"\"Ligandry Mono\", ui-monospace, \"SF Mono\", Menlo, monospace","display":"\"Ligandry Display\", \"Ligandry Sans\", Georgia, \"Times New Roman\", serif"} as const;
 export const motion = {
   "dur-1": 90,
   "dur-2": 150,
   "dur-3": 240,
   "dur-4": 400,
   "ease-out": "cubic-bezier(.2,.8,.2,1)",
+  "ease-expo": "cubic-bezier(.16,1,.3,1)",
+  "ease-emph": "cubic-bezier(.3,0,0,1)",
   "ease-in-out": "cubic-bezier(.4,0,.2,1)",
   "ease-in": "cubic-bezier(.4,0,1,1)",
   "spring": {
@@ -320,4 +346,4 @@ export const chart = {
   "marker-min": 8,
   "fill-gap": 2
 } as const;
-export const tokensVersion = 1;
+export const tokensVersion = 2;

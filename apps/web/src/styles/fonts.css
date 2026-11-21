@@ -20,3 +20,11 @@
   font-style: normal;
   font-display: swap;
 }
+/* The display face: page titles, the hero sentence and the big numerals only (8.5). One variable file, 36 KB. */
+@font-face {
+  font-family: "Ligandry Display";
+  src: url("/fonts/display-ligandry.woff2") format("woff2");
+  font-weight: 400 560;
+  font-style: normal;
+  font-display: swap;
+}

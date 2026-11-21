@@ -73,7 +73,7 @@ export function EnginesPage() {
   return (
     <div className={`content-gutter mx-auto w-full max-w-[var(--layout-content-max)] space-y-8 py-6 ${WRAP_LABELS}`}>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-xl font-[600] text-ink">
+        <h1 className="page-title">
           {copy('ui.engines_page.title')}
           <span className="sr-only">ENGINES</span>
         </h1>
@@ -135,7 +135,7 @@ export function EnginesPage() {
         )}
       </section>
 
-      <section aria-labelledby="engines-updates" className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-4" data-updates-card="">
+      <section aria-labelledby="engines-updates" className="space-y-3 panel p-4" data-updates-card="">
         <h2 id="engines-updates" className="text-md font-[600] text-ink">
           {copy('engines.manage.updates.title')}
         </h2>

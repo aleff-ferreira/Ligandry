@@ -183,8 +183,8 @@ class StepContext:
             count["lines"] += 1
             self.line(stream, text)
             parsed = parse(text) if parse else None
-            if parsed:
-                self.progress(phase, **parsed)
+            if parsed:                       # a parser may name the phase it saw ("downloading", "extracting"): that wins over the step's own
+                self.progress(parsed.get("phase", phase), **{k: v for k, v in parsed.items() if k != "phase"})
             elif count["lines"] % 20 == 0:
                 self.progress(phase, indeterminate=True, lines=count["lines"], elapsed_s=round(time.monotonic() - started, 1), last_line=text[-160:])
 

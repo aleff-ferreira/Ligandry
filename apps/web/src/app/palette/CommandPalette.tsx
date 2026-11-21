@@ -122,7 +122,7 @@ export function CommandPalette({ open, onOpenChange, scope }: { open: boolean; o
           const items = entries.filter((e) => e.group === g.key);
           if (!items.length) return null;
           return (
-            <Command.Group key={g.key} heading={g.title} className="[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-[500] [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-[0.02em] [&_[cmdk-group-heading]]:text-ink-3">
+            <Command.Group key={g.key} heading={g.title} className="[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1 [&_[cmdk-group-heading]]:font-mono [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-[var(--tracking-legend)] [&_[cmdk-group-heading]]:text-ink-3">
               {items.map((e) => (
                 <Command.Item
                   key={e.id}

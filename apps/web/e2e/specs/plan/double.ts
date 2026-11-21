@@ -235,15 +235,44 @@ export async function installDouble(page: Page, options: DoubleOptions = {}): Pr
     if (sampled) {
       plan.flexibility = { ...plan.flexibility, audit: { status: 'sampled', method: 'stratified_sample', audited: 500, of: 16212, seed: 7, remaining_policy: remainder, job_id: null, seconds: 31 } };
     }
+    plan.estimates = estimatesFor(draft, used);
     return plan;
+  }
+
+  // A toy cost model, only so that an edit visibly moves the numbers a page prints (the double's, never the product's): the fixture's estimates
+  // stay as they are for the default settings, and the search runs and the replicates scale the time, the grid spacing the disk, the padding the
+  // GPU memory, each relative to its default.
+  function estimatesFor(draft: Draft, used: Draft['engines']): Plan['estimates'] {
+    const base = f.planDoc().estimates;
+    const adEntry = used.find((e) => e.id === AD);
+    const adPreset = (engines().find((e) => e.id === AD)?.presets ?? []).find((p) => p.id === adEntry?.preset);
+    const nrun = Number(((adEntry?.params ?? {}) as Plain).nrun ?? (adPreset?.values as Plain | undefined)?.nrun ?? 50);
+    const replicates = Math.max(1, used[0]?.replicates ?? 1);
+    const kAd = (nrun / 50) * replicates;
+    const perBase = base.per_engine as Record<string, { seconds: { low: number; high: number } | null }>;
+    const mid = (id: string) => (perBase[id]?.seconds ? (perBase[id].seconds.low + perBase[id].seconds.high) / 2 : 0);
+    const share = mid(AD) / Math.max(1, mid(AD) + mid('gnina'));
+    const factor = share * kAd + (1 - share) * replicates;
+    const scale = (r: { low: number; high: number } | null, k: number) => (r ? { low: r.low * k, high: r.high * k } : null);
+    const perEngine = Object.fromEntries(Object.entries(base.per_engine).map(([id, e]) => [id, { ...e, seconds: scale(e.seconds, id === AD ? kAd : replicates) }])) as Plan['estimates']['per_engine'];
+    const spacing = draft.pocket?.spacing ?? 0.375;
+    const padding = draft.pocket?.padding ?? 4;
+    return {
+      ...base,
+      seconds: scale(base.seconds, factor),
+      disk_bytes: Math.round(base.disk_bytes * (0.375 / spacing) ** 3),
+      vram_bytes: base.vram_bytes === null ? null : Math.round(base.vram_bytes * (1 + (padding - 4) / 20)),
+      per_engine: perEngine,
+    };
   }
 
   const plans = new Map<string, Plan>();
   let last: Plan | null = null;
-  const compute = (draft: Draft): Plan => {
+  const compute = (draft: Draft, whatIf = false): Plan => {
     const plan = planFor(draft);
     plans.set(plan.plan_id, plan);
-    last = plan;
+    // A what-if Plan (an inline draft, asked by Compare) is not the Plan of the draft: `lastPlan()` stays the one the page is showing.
+    if (!whatIf) last = plan;
     return plan;
   };
 
@@ -309,7 +338,7 @@ export async function installDouble(page: Page, options: DoubleOptions = {}): Pr
       const draft = payload.draft_id ? drafts.get(payload.draft_id) : payload.draft;
       if (!draft) return json(route, 404, errorBody('E_NOT_FOUND', 'This draft is not here.'));
       if (planDelay > 0) await new Promise((resolve) => setTimeout(resolve, planDelay));
-      return json(route, 200, compute(draft));
+      return json(route, 200, compute(draft, !payload.draft_id));
     }
     const planOne = m(/^\/api\/plan\/([^/]+)$/);
     if (planOne && method === 'GET') {
@@ -364,6 +393,8 @@ export async function installDouble(page: Page, options: DoubleOptions = {}): Pr
       if (id === AD || id === 'gnina') return json(route, 200, f.engineSchema(id));
       return json(route, 200, { type: 'object', properties: {}, 'x-ligandry': { presets: [], groups: [], rules: [], managed: [] } });
     }
+    // The server's own defaults (4.25): the page holds none, so every spec that shows a default needs them.
+    if (path === '/api/defaults' && method === 'GET') return json(route, 200, f.defaultsDoc());
     if (path === '/api/consensus/presets' && method === 'GET') return json(route, 200, f.consensusPresets());
     if (path === '/api/devices' && method === 'GET') {
       return json(route, 200, {

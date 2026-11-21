@@ -36,7 +36,7 @@ const ackSchema = z.record(z.string(), z.array(z.string()));
 
 function Section({ id, title, children, count }: { id: string; title: string; children: ReactNode; count?: number }) {
   return (
-    <section aria-labelledby={`${id}-h`} id={id} className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5" data-review-section={id}>
+    <section aria-labelledby={`${id}-h`} id={id} className="space-y-3 panel p-5" data-review-section={id}>
       <h2 id={`${id}-h`} className="text-md font-[600] text-ink">
         {title}
         {count !== undefined ? <span className="num text-ink-3"> ({formatCount(count)})</span> : null}
@@ -170,7 +170,7 @@ export function NewReviewPage() {
           )
         ) : (
           <>
-            <section aria-labelledby="sentence-h" className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-5" data-review-section="sentence" {...planField('review', 'sentence')}>
+            <section aria-labelledby="sentence-h" className="space-y-2 panel p-5" data-review-section="sentence" {...planField('review', 'sentence')}>
               <h2 id="sentence-h" className="flex flex-wrap items-baseline gap-3 text-sm font-[500] text-ink-3">
                 <span>{copy('plan.review.plan_named', { hash: formatHash(plan.plan_hash) })}</span>
                 <span className="font-[400]">{copy('plan.review.sealed')}</span>

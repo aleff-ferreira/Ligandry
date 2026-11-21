@@ -347,9 +347,13 @@ export function planDoc(sc, draftId = 'drf-example', planId = null) {
       : {
           center: [58.99, 58.47, 49.19],
           size: [30.0, 26.25, 26.25],
+          // What the server derives from the box and the spacing (plan.py: GridSpec): the snapped size, the grid intervals and points.
+          size_snapped: [30.0, 26.25, 26.25],
           spacing: 0.375,
           intervals: [80, 70, 70],
           points: [81, 71, 71],
+          volume_A3: 20671.9,
+          padding: 4,
           source: { way: 'sample', detail: 'Active-site pocket (chains A and B)' },
         },
     molecules: {
@@ -714,13 +718,15 @@ export function samplesDoc(sc) {
 const settingsBySession = new Map();
 export function settingsDoc(sc, patch, session = 'default') {
   const host = hostFixture(sc.host).system;
-  if (patch) settingsBySession.set(session, merge(settingsBySession.get(session) ?? {}, patch));
+  // RFC 7396, as the server does it: `null` removes what the person set, so the default applies again (Reset in Settings).
+  if (patch) settingsBySession.set(session, mergePatch(settingsBySession.get(session) ?? {}, patch));
   const settingsOverride = settingsBySession.get(session) ?? {};
   const base = {
     appearance: { theme: 'auto', layout: 'guided', home: 'next_step', density: 'comfortable', motion: 'auto', text_size_pct: 100, patterns: false, more_contrast: false, single_key_shortcuts: true },
-    computer: { gpus_allowed: host.gpus.map((g) => g.id), cpu_thread_limit: Math.max(1, host.cpu_count - 1), detected: { gpus: host.gpus, threads: host.cpu_count, source: 'nvidia-smi' } },
+    computer: { gpus_allowed: [], cpu_thread_limit: Math.max(1, host.cpu_count - 1), detected: { gpus: host.gpus, threads: host.cpu_count, source: 'nvidia-smi' } },
     storage: { prefix: host.prefix.path, data_dir: '~/.local/share/ligandry', cache_dir: '~/.cache/ligandry', upload_roots: [{ id: 'home', path: '~', label: 'Your home folder' }] },
-    network: { proxy_url: host.proxy.https_proxy, no_proxy: host.proxy.no_proxy, ca_file: host.proxy.ca_file, mirrors: { github: 'https://github.com', pypi: 'https://pypi.org/simple', conda: 'https://conda.anaconda.org', python: 'https://www.python.org' }, github_token_set: false, work_offline: host.network.work_offline },
+    // What the server stores: nothing set by default (a proxy or a mirror the environment offers is not a setting), like settings.DEFAULTS.
+    network: { proxy_url: null, no_proxy: null, ca_file: null, mirrors: { github: null, pypi: null, conda: null, python: null }, github_token_set: false, work_offline: host.network.work_offline },
     privacy: {
       pdb_fetch: true,
       msa_server: false,
@@ -743,6 +749,16 @@ export function settingsDoc(sc, patch, session = 'default') {
   // Enabling LAN access returns the token once (AC-SETTINGS-02).
   if (patch?.advanced?.lan_access === true) return { ...doc, lan_token: '0f3a9c71b24d4ef8a0c5d6e7f8a9b0c1' };
   return doc;
+}
+
+function mergePatch(target, patch) {
+  if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) return patch;
+  const out = target && typeof target === 'object' && !Array.isArray(target) ? { ...target } : {};
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === null) delete out[k];
+    else out[k] = mergePatch(out[k], v);
+  }
+  return out;
 }
 
 function merge(a, b) {

@@ -1,0 +1,87 @@
+{
+ "placed": {
+  "available": true,
+  "atoms": 21,
+  "bonds": [
+   {
+    "a": 0,
+    "b": 1,
+    "state": "frozen",
+    "reason": "amide"
+   },
+   {
+    "a": 0,
+    "b": 4,
+    "state": "free",
+    "reason": "skeleton"
+   },
+   {
+    "a": 1,
+    "b": 12,
+    "state": "free",
+    "reason": "skeleton"
+   },
+   {
+    "a": 4,
+    "b": 10,
+    "state": "free",
+    "reason": "skeleton"
+   },
+   {
+    "a": 12,
+    "b": 13,
+    "state": "free",
+    "reason": "skeleton"
+   },
+   {
+    "a": 16,
+    "b": 18,
+    "state": "free",
+    "reason": "skeleton"
+   }
+  ],
+  "ambiguous": 0,
+  "unmarked": 15,
+  "hydrogens": true,
+  "measured": false,
+  "basis": "audit",
+  "code": null,
+  "reason": null
+ },
+ "NO_AUDIT": {
+  "available": false,
+  "measured": false,
+  "basis": "audit",
+  "code": "NO_AUDIT",
+  "atoms": null,
+  "bonds": [],
+  "ambiguous": 0,
+  "unmarked": 0,
+  "hydrogens": null,
+  "reason": "This molecule came as a PDBQT file from you, so Ligandry has no record of which of its bonds were free. The Flexibility audit tab says what is known."
+ },
+ "ENGINE_CHOSE": {
+  "available": false,
+  "measured": false,
+  "basis": "audit",
+  "code": "ENGINE_CHOSE",
+  "atoms": null,
+  "bonds": [],
+  "ambiguous": 0,
+  "unmarked": 0,
+  "hydrogens": null,
+  "reason": "GNINA read this molecule as an SDF and chose its own turning bonds, so the audit's free and frozen bonds do not describe this pose. Use the prepared PDBQT for GNINA to dock with the audited bonds."
+ },
+ "ENGINE_DECIDES": {
+  "available": false,
+  "measured": false,
+  "basis": "audit",
+  "code": "ENGINE_DECIDES",
+  "atoms": null,
+  "bonds": [],
+  "ambiguous": 0,
+  "unmarked": 0,
+  "hydrogens": null,
+  "reason": "Boltz-2 decides how the molecule moves, so the audit's free and frozen bonds do not describe this pose."
+ }
+}

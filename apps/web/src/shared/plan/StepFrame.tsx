@@ -6,13 +6,15 @@
 // from the shared store, so the page never wires the Sentence, the autosave or the Plan loop itself.
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import type { Decision, Fix } from '../api';
-import { formatAbsolute, formatClock, formatCount, formatList } from '../lib';
+import { formatAbsolute, formatClock, formatCount, formatList, isTextField } from '../lib';
 import { copy, copyCode } from '../messages';
 import { useBreadcrumb, useFixRunner, useMarginNotes, usePageShortcut, usePrimaryAction, type MarginNotes } from '../shell';
-import { Banner, Button, Sheet, StateGlyph, StatusPill, cn, type StateKind } from '../ui';
+import { Banner, Button, ErrorSummary, Sheet, StateGlyph, StatusPill, cn, useFieldErrors, type StateKind } from '../ui';
 import type { DecisionOption } from './decisionTypes';
+import { ChangesTray } from './ChangesTray';
 import { DecisionInbox } from './DecisionInbox';
-import { useActiveDraftLookup, useConflict, useDecisionActions, useWizard } from './hooks';
+import { useActiveDraftLookup, useConflict, useDecisionActions, useHistory, useWizard } from './hooks';
+import { LivePreview } from './LivePreview';
 import { useEngineNames } from './useEngineNames';
 import { useGo } from './useGo';
 import {
@@ -329,6 +331,7 @@ function SentenceBar({ step, go, primary, openInbox }: { step: WizardStepId; go:
       <div className="content-gutter mx-auto flex w-full max-w-[var(--layout-wizard-column)] flex-wrap items-center gap-x-4 gap-y-2 py-3">
         <div className="min-w-0 flex-1 basis-[22rem] space-y-1">
           {body}
+          <LivePreview />
           {audit && phase !== 'idle' ? (
             <p className="num text-xs text-ink-3" role="status" data-audit-progress="">
               {copy('plan.auditing.title', { n: formatCount(audit.done), total: formatCount(audit.total) })}
@@ -340,8 +343,15 @@ function SentenceBar({ step, go, primary, openInbox }: { step: WizardStepId; go:
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <ChangesTray step={step} />
           <Button onClick={openInbox} aria-haspopup="dialog" data-needs-you={count} icon={<StateGlyph kind="decision" />}>
-            {count > 0 ? copy('ui.topbar.needs_you', { count }) : copy('ui.topbar.needs_you_none')}
+            {/* On a phone the words give way to the icon and the count: the bar keeps to two rows. The words stay in the accessible name. */}
+            <span className="max-sm:sr-only">{count > 0 ? copy('ui.topbar.needs_you', { count }) : copy('ui.topbar.needs_you_none')}</span>
+            {count > 0 ? (
+              <span className="num sm:hidden" aria-hidden="true">
+                {count}
+              </span>
+            ) : null}
           </Button>
           {prev ? (
             <Button onClick={() => go(stepHref(prev))}>{copy('ui.action.back')}</Button>
@@ -401,6 +411,9 @@ export function StepFrame({ step, title, children, notes, primary, continueDisab
   const next = neighbour(step, 1);
   const prev = neighbour(step, -1);
   const [inbox, setInbox] = useState(false);
+  // A field that holds a value the browser can already see is invalid blocks Continue with its reason, like any other disabled control (2.8).
+  const fieldErrors = useFieldErrors();
+  const blockedReason = continueDisabledReason ?? (fieldErrors.length > 0 ? copy('plan.settings.fix_first', { count: fieldErrors.length }) : undefined);
 
   useBreadcrumb([
     { label: copy('ui.screens.title'), href: '/screens' },
@@ -424,14 +437,14 @@ export function StepFrame({ step, title, children, notes, primary, continueDisab
   useMarginNotes(stableNotes);
 
   const doContinue = useCallback(() => {
-    if (continueDisabledReason || !next) return;
+    if (blockedReason || !next) return;
     if (onContinue && onContinue() === false) return;
     go(stepHref(next));
-  }, [continueDisabledReason, next, onContinue, go]);
+  }, [blockedReason, next, onContinue, go]);
   const continueRef = useRef(doContinue);
   continueRef.current = doContinue;
   const stableContinue = useCallback(() => continueRef.current(), []);
-  usePrimaryAction(!primary && next && !continueDisabledReason ? stableContinue : null);
+  usePrimaryAction(!primary && next && !blockedReason ? stableContinue : null);
 
   const goPrev = useCallback(() => {
     if (prev) go(stepHref(prev));
@@ -455,6 +468,23 @@ export function StepFrame({ step, title, children, notes, primary, continueDisab
   usePageShortcut(shortcuts.next);
   usePageShortcut(shortcuts.save);
 
+  // Undo and Redo of settings (4.4). Outside text fields only: inside one, Ctrl+Z keeps undoing what was typed. The redo chord is listed
+  // first because the map matches `ctrl+z` for `ctrl+shift+z` too (single keys ignore Shift).
+  const history = useHistory();
+  const historyRef = useRef(history);
+  historyRef.current = history;
+  const historyShortcuts = useMemo(() => {
+    const idle = () => !isTextField(document.activeElement);
+    return {
+      undo: { id: 'wizard-undo', keys: 'ctrl+z', description: 'ui.keys.undo', scope: 'ui.keys.scope.wizard', when: () => idle() && historyRef.current.undoCount > 0, handler: () => historyRef.current.undo() },
+      redo: { id: 'wizard-redo', keys: 'ctrl+shift+z', description: 'ui.keys.redo', scope: 'ui.keys.scope.wizard', priority: 1, when: () => idle() && historyRef.current.redoCount > 0, handler: () => historyRef.current.redo() },
+      redoY: { id: 'wizard-redo-y', keys: 'ctrl+y', description: 'ui.keys.redo', scope: 'ui.keys.scope.wizard', priority: 1, when: () => idle() && historyRef.current.redoCount > 0, handler: () => historyRef.current.redo() },
+    };
+  }, []);
+  usePageShortcut(historyShortcuts.undo);
+  usePageShortcut(historyShortcuts.redo);
+  usePageShortcut(historyShortcuts.redoY);
+
   // A Sentence slot or a notice that points at a control of another step arrives with `#field`: focus it once the page has drawn it.
   useEffect(() => {
     const field = decodeURIComponent(window.location.hash.replace(/^#/, ''));
@@ -475,7 +505,7 @@ export function StepFrame({ step, title, children, notes, primary, continueDisab
   }, [step]);
 
   const defaultPrimary = next ? (
-    <Button variant="primary" onClick={doContinue} disabledReason={continueDisabledReason} data-primary-action="continue">
+    <Button variant="primary" onClick={doContinue} disabledReason={blockedReason} data-primary-action="continue">
       {copy('plan.frame.continue_to', { step: stepLabel(next) })}
     </Button>
   ) : null;
@@ -493,7 +523,8 @@ export function StepFrame({ step, title, children, notes, primary, continueDisab
       </header>
       <div className="content-gutter mx-auto w-full max-w-[var(--layout-wizard-column)] flex-1 space-y-6 pb-8 pt-6">
         <ConflictBanner />
-        <h1 className="text-xl font-[600] text-ink">{title}</h1>
+        <h1 className="page-title">{title}</h1>
+        <ErrorSummary errors={fieldErrors} />
         {children}
       </div>
       <SentenceBar step={step} go={go} primary={primary ?? defaultPrimary} openInbox={() => setInbox(true)} />
