@@ -158,7 +158,7 @@ it.
 
 `Free and frozen bonds` (5.10) draws the audit's plan for the molecule on the pose: which bonds were free (the engine may turn them),
 frozen (could turn, are held still), fixed by the person, or cut. **It is the plan, not a measurement of this pose**: the page, the
-key and the contract (`bond_roles.measured` is always false) say so, and the measured check (I11) is still not built.
+key and the contract (`bond_roles.measured` is always false) say so; the measured check (I11) is a separate chip under the viewer (`frozen_check`, API_CONTRACT 9.2).
 
 **Why it was declined at first, and what changed.** The audit's atom numbers are the prepared molecule's (RDKit's order after Meeko);
 the pose SDF is built from the template SMILES of the PDBQT (AutoDock-GPU, Vina-GPU) or follows the input file (GNINA); no file
@@ -242,9 +242,10 @@ reasons, axe, no third-party request). Gallery cells: `roles-available`, `roles-
 
 ## What is not done
 
-- **The measured frozen-bond check (I11)**: the overlay is the plan, not a measurement. Measuring each frozen bond's dihedral on the pose
-  against the input conformer needs the input coordinates on the same atoms (the prepared PDBQT through `REMARK SMILES IDX`); the
-  placement of the bonds, its prerequisite, now exists.
+- **The measured frozen-bond check (I11) is built, with two limits.** The overlay is the plan; the chip under the viewer is the measurement
+  (the dihedral around each declared bond on the prepared PDBQT against the pose, atoms tied by the engine's own record and refused unless
+  every element agrees; 1 degree of tolerance, real poses are within 0.11). It is measured when a pose or a molecule's audit is asked for,
+  not for every molecule of a screen, and it has run on real AutoDock-GPU and GNINA output only.
 - **The camera is not in the copied link,** by choice (the tooltip says so); the pose is.
 - **Real-GPU numbers.** Everything measured here is software rendering. The Doctor row exists so the owner's browser can say what
   it is, not this host.
@@ -280,8 +281,23 @@ opens the example protein (14,938 atoms) and orbits the camera with the keyboard
 | (for comparison) SwiftShader in headless Chromium 151 on Linux | `ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) ...))` | about 254 ms per frame | | shown |
 
 The view reached `data-gl="ready"` on both cards and rendered correctly (screenshot compared by eye). The viewer asks for `powerPreference: 'high-performance'`; headless Chrome ignored it and took the
-integrated card, which is why the discrete card needs the flag in this check (a headed Chrome honours the preference on a hybrid laptop; that is not measured). Not measured: a headed desktop
-session, Edge, Firefox, Safari, other cards, a scene larger than the example protein.
+integrated card, which is why the discrete card needs the flag in this check.
+
+**Edge, and a headed desktop session (same day, same laptop, same script; `-Chrome <msedge.exe>`, and the new `-Headed` switch, which opens a real browser window for the few seconds the check takes):**
+
+| Browser, mode | Card the page got | Doctor row | Orbit, frames drawn | Software line |
+|---|---|---|---|---|
+| Edge 158, headless | Intel integrated | **3.3 ms per frame** | 995 | not shown |
+| Edge 158, headless, `-Discrete` | NVIDIA GeForce RTX 5070 Laptop GPU | **1.2 ms per frame** | 977 | not shown |
+| Edge 158, headed | Intel integrated | **3.1 ms per frame** | 916 | not shown |
+| Chrome 157, headed | Intel integrated | **4.1 ms per frame** | 977 | not shown |
+
+The view reached `data-gl="ready"` in all four. **What this corrects:** the earlier note expected a headed browser to honour `powerPreference: 'high-performance'` on a hybrid laptop. On this machine it does
+not: headed Edge and headed Chrome both took the Intel integrated card (Windows' per-app graphics setting, or `--force-high-performance-gpu`, decides which card a Windows browser uses, not the page).
+At 3 to 4 ms per frame the integrated card is smooth, and the Doctor row names the card and the time, so the person is told what their browser is doing either way.
+
+Not measured, and why: **Firefox** is not installed on this machine (and the check drives the browser over the Chrome DevTools protocol, which Firefox does not speak), **Safari** exists only on macOS, and there is
+no other graphics card here; nor a scene larger than the example protein.
 
 ## After the merge with main (2026-11-21)
 
