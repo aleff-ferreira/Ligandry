@@ -355,13 +355,21 @@ def adg_pose_properties(parsed: DlgResult) -> Dict[str, Dict[str, Any]]:
 
 
 # ---- GNINA / Vina-GPU / Boltz-2 ------------------------------------------------------------------
+_SDF_TERMINATOR = re.compile(r"^\$\$\$\$[^\n]*\n?", re.MULTILINE)
+
+
 def sdf_records(text: str) -> List[Tuple[str, Dict[str, str]]]:
+    """The records of an SDF, each as it was written plus its `$$$$` line, with its data tags.
+
+    A record starts at its title line, and the title may be empty (OpenBabel writes GNINA's poses with an empty one): the line is
+    part of the record, so only the terminator of the previous record is removed from the front, never every newline, or the
+    counts line would move up by one and the pose could not be read."""
     out = []
-    for record in text.split("$$$$"):
+    for record in _SDF_TERMINATOR.split(text):
         if not record.strip():
             continue
         tags = {k.strip(): v.strip() for k, v in _SDF_TAG.findall(record)}
-        out.append((record.strip("\n") + "\n$$$$\n", tags))
+        out.append((record.rstrip("\n") + "\n$$$$\n", tags))
     return out
 
 

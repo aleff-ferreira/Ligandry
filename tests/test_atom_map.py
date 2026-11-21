@@ -15,6 +15,7 @@ Three kinds of evidence, none of which needs a chemistry toolkit:
 import gzip
 import json
 import random
+import re
 from pathlib import Path
 
 import pytest
@@ -182,3 +183,35 @@ def test_the_first_record_of_a_multi_pose_sdf_is_the_one_read():
     records = sdf_records(gzip.open(DATA / "gnina_benznidazole_out.sdf.gz", "rt").read())
     molecule = atom_map.sdf_molecule(records[0][0])
     assert molecule is not None and len(molecule[0]) == 21 and len(molecule[1]) == 22
+
+
+# ---- real GNINA output from the prepared PDBQT (tests/data/gnina_from_pdbqt_out.README.md) -------------------------------------
+def gnina_pdbqt_poses():
+    return [rec for rec, tags in sdf_records(gzip.open(DATA / "gnina_from_pdbqt_out.sdf.gz", "rt").read()) if "minimizedAffinity" in tags]
+
+
+def test_an_sdf_whose_title_line_is_empty_keeps_it_and_so_keeps_its_counts_line():
+    """OpenBabel writes GNINA's poses with an empty title. Every newline stripped from the front of a record moved the counts line up by
+    one, and the pose could be neither read here nor drawn by the viewer."""
+    records = gnina_pdbqt_poses()
+    assert len(records) == 9
+    for record in records:
+        lines = record.splitlines()
+        assert lines[0] == "" and lines[1].startswith(" OpenBabel") and lines[3].rstrip().endswith("V2000")
+        assert atom_map.sdf_molecule(record) is not None
+    assert sdf_records("TITLE\n prog\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n$$$$\n\n prog\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n$$$$\n")[1][0].startswith("\n prog")
+
+
+def test_gnina_given_the_pdbqt_keeps_the_pdbqts_atom_order_so_the_roles_placed_equal_its_branch_bonds():
+    pdbqt = (DATA / "benznidazole_prepared.pdbqt").read_text()
+    serials = [line for line in pdbqt.splitlines() if line.startswith(("ATOM", "HETATM"))]
+    types = {"A": "C", "NA": "N", "OA": "O", "HD": "H"}                          # AutoDock atom types that are not their element's symbol
+    elements = [types.get(line[77:79].strip(), line[77:79].strip())[0] for line in serials]
+    branch = {tuple(sorted((int(m[0]) - 1, int(m[1]) - 1))) for m in re.findall(r"^BRANCH\s+(\d+)\s+(\d+)", pdbqt, re.MULTILINE)}
+    drawing = REAL["benznidazole_other_order"]["drawing"]
+    for record in gnina_pdbqt_poses():
+        molecule = atom_map.sdf_molecule(record)
+        assert [e if e == "H" else e[0] for e in molecule[0]] == elements             # same atoms, same order, polar hydrogen kept
+        found = atom_map.match_roles(drawing, record)
+        assert found["available"] and found["hydrogens"] is True and found["ambiguous"] == 0
+        assert {(b["a"], b["b"]) for b in found["bonds"] if b["state"] == "free"} == branch
