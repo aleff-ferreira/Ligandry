@@ -3,7 +3,7 @@
 // Example protein with its thesis box, a cofactor fixture with FAD and NDP, a 100,000-row molecule set, and the
 // rehearsal set whose molecules raise exactly one Decision each (7.6, 5.12).
 import { BASE_FEATURES } from './scenarios.mjs';
-import { hostFixture } from './system.mjs';
+import { PKG_VERSION, hostFixture } from './system.mjs';
 
 const iso = (offsetMs = 0) => new Date(Date.now() + offsetMs).toISOString();
 const GB = 1024 ** 3;
@@ -40,7 +40,7 @@ const TARGETS = {
     pockets: [
       {
         pocket_id: 'pk-thesis',
-        name: 'Thesis pocket (chains A and B)',
+        name: 'Active-site pocket (chains A and B)',
         center: [58.99, 58.47, 49.19],
         size: [30.0, 26.25, 26.25],
         source: { way: 'sample', detail: 'the named pocket that travels with the Example' },
@@ -354,7 +354,7 @@ export function planDoc(sc, draftId = 'drf-example', planId = null) {
           points: [81, 71, 71],
           volume_A3: 20671.9,
           padding: 4,
-          source: { way: 'sample', detail: 'Thesis pocket (chains A and B)' },
+          source: { way: 'sample', detail: 'Active-site pocket (chains A and B)' },
         },
     molecules: {
       library_id: rehearsal ? 'lib-rehearsal' : 'lib-example',
@@ -438,7 +438,7 @@ function build2DDrawing(name, a) {
     const bonds = skeletonPairs.map(([u, v, ord]) => {
       const hit = auditedMap.get(`${Math.min(u, v)}-${Math.max(u, v)}`);
       if (hit) return { a: hit.a, b: hit.b, order: hit.order === 'aromatic' ? 2 : hit.order, state: hit.state, reason: hit.reason };
-      return { a: u, b: v, order: ord, state: 'plain', reason: null };
+      return { a: u, b: v, order: ord, state: 'frozen', reason: ord > 1 ? 'order' : 'ring' };
     });
     return { atoms, bonds, viewBox: '0 0 126 64' };
   }
@@ -670,7 +670,7 @@ export function samplesDoc(sc) {
         installed,
         component: 'sample-data',
         install_fix: installed ? null : { id: 'install-sample', label: 'Install the Example data', kind: 'install', component: 'sample-data' },
-        target: { name: 'tr.pdb', atoms: 14938, chains: ['A', 'B'], hetero: [], pocket: { name: 'Thesis pocket (chains A and B)', center: [58.99, 58.47, 49.19], size: [30.0, 26.25, 26.25], source: 'the named pocket that travels with the Example' } },
+        target: { name: 'tr.pdb', atoms: 14938, chains: ['A', 'B'], hetero: [], pocket: { name: 'Active-site pocket (chains A and B)', center: [58.99, 58.47, 49.19], size: [30.0, 26.25, 26.25], source: 'the named pocket that travels with the Example' } },
         molecules: { count: 6, kinds: ['drug_like'], controls: 1, triggers: [] },
         engines_required: ['autodock-gpu'],
         engines_optional: ['gnina'],
@@ -741,7 +741,7 @@ export function settingsDoc(sc, patch, session = 'default') {
       ],
     },
     advanced: { expert_controls: false, lan_access: false, port: 8000, background_at_login: false, log_level: 'info', allow_server_paths: false },
-    about: { version: '0.1.0', licences_url: '/api/settings/licences', citations: [{ id: 'autodock-gpu', text: 'Santos-Martins et al. (2021) J. Chem. Theory Comput. 17:1060.' }, { id: 'gnina', text: 'McNutt et al. (2021) J. Cheminform. 13:43.' }] },
+    about: { version: PKG_VERSION, licences_url: '/api/settings/licences', citations: [{ id: 'autodock-gpu', text: 'Santos-Martins et al. (2021) J. Chem. Theory Comput. 17:1060.' }, { id: 'gnina', text: 'McNutt et al. (2021) J. Cheminform. 13:43.' }] },
     updated_at: iso(),
     etag: '"settings-1"',
   };

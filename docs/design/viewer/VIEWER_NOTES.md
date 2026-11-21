@@ -282,3 +282,13 @@ opens the example protein (14,938 atoms) and orbits the camera with the keyboard
 The view reached `data-gl="ready"` on both cards and rendered correctly (screenshot compared by eye). The viewer asks for `powerPreference: 'high-performance'`; headless Chrome ignored it and took the
 integrated card, which is why the discrete card needs the flag in this check (a headed Chrome honours the preference on a hybrid laptop; that is not measured). Not measured: a headed desktop
 session, Edge, Firefox, Safari, other cards, a scene larger than the example protein.
+
+## After the merge with main (2026-11-21)
+
+- **A protein riding on a pose** (a Boltz-2 or DynamicBind model comes with its own, induced-fit): `buildPose` takes the polymer residues of the pose's file out of the ligand and
+  draws them as a thin dashed trace (`SLOT.INDUCED`, capsules only, so it adds no sphere and never moves the pose's bounds); the ligand's own atoms are what the pocket is chosen
+  around (`PoseBuild.ligandXyz`). The legend gains `Predicted protein trace` (`data-induced-backbone`) and the text twin says the dashed trace is the model's protein, not the receptor
+  file. Dashed because a shape says it without colour; thin because it must never be mistaken for the receptor's solid tube.
+- **The docking box on the pose page** is drawn as an outline. With a molecule on show the pocket sticks are the residues near the molecule only (inside the box would bury it: 107
+  residues in the example), and `Focus pocket` frames the molecule with its margin, not the box. With no molecule (the pocket step) the box is the pocket, as before.
+

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import threading
 import uuid
@@ -14,8 +15,19 @@ from typing import Any, Dict, List, Optional, Tuple
 from ..paths import get_data
 from ..prep.meeko_worker import canonical_json
 
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()
 _DRAFT_ID = r"^[0-9a-f]{12}$"
+
+
+def _write_json_atomic(path: Path, doc: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+    payload = json.dumps(doc, default=str).encode("utf-8")
+    with tmp.open("wb") as fh:
+        fh.write(payload)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
 
 
 def data_dir() -> Path:
@@ -81,7 +93,7 @@ class DraftStore:
         doc = dict(draft)
         doc.update(id=uuid.uuid4().hex[:12], created=now(), updated=now(), version=1)
         with _LOCK:
-            self._path(doc["id"]).write_text(json.dumps(doc))
+            _write_json_atomic(self._path(doc["id"]), doc)
         return doc, etag_of(doc)
 
     def get(self, draft_id: str) -> Tuple[Dict[str, Any], str]:
@@ -98,16 +110,17 @@ class DraftStore:
                 raise Conflict(etag)
             doc = dict(doc)
             doc.update(id=draft_id, created=current.get("created"), updated=now(), version=current.get("version", 0) + 1)
-            self._path(draft_id).write_text(json.dumps(doc))
+            _write_json_atomic(self._path(draft_id), doc)
         return doc, etag_of(doc)
 
     def replace(self, draft_id: str, draft: Dict[str, Any], if_match: Optional[str]) -> Tuple[Dict[str, Any], str]:
         return self._write(draft_id, draft, if_match)
 
     def patch(self, draft_id: str, patch: Dict[str, Any], if_match: Optional[str]) -> Tuple[Dict[str, Any], str]:
-        current, _ = self.get(draft_id)
-        merged = merge_patch(current, {k: v for k, v in patch.items() if k not in ("id", "created", "updated", "version")})
-        return self._write(draft_id, merged, if_match)
+        with _LOCK:
+            current, _ = self.get(draft_id)
+            merged = merge_patch(current, {k: v for k, v in patch.items() if k not in ("id", "created", "updated", "version")})
+            return self._write(draft_id, merged, if_match)
 
     def delete(self, draft_id: str) -> None:
         path = self._path(draft_id)
@@ -131,13 +144,13 @@ class DraftStore:
         with _LOCK:
             current, _ = self.get(draft_id)
             current["plan"] = {"plan_id": plan_id, "plan_hash": plan_hash, "at": now()}
-            self._path(draft_id).write_text(json.dumps(current))
+            _write_json_atomic(self._path(draft_id), current)
 
     def mark_started(self, draft_id: str, run_id: str) -> None:
         with _LOCK:
             current, _ = self.get(draft_id)
             current.update(status="started", run_id=run_id, updated=now(), version=current.get("version", 0) + 1)
-            self._path(draft_id).write_text(json.dumps(current))
+            _write_json_atomic(self._path(draft_id), current)
 
 
 class PlanStore:
@@ -159,12 +172,12 @@ class PlanStore:
         d = self.root / plan["plan_id"]
         d.mkdir(parents=True, exist_ok=True)
         with _LOCK:
-            (d / "plan.json").write_text(json.dumps(plan, default=str))
-            (d / "ledger.json").write_text(json.dumps(ledger, default=str))
+            _write_json_atomic(d / "plan.json", plan)
+            _write_json_atomic(d / "ledger.json", ledger)
             if draft is not None:
-                (d / "draft.json").write_text(json.dumps(draft, default=str))
+                _write_json_atomic(d / "draft.json", draft)
             if private is not None:
-                (d / "private.json").write_text(json.dumps(private, default=str))
+                _write_json_atomic(d / "private.json", private)
 
     def load(self, plan_id: str) -> Dict[str, Any]:
         path = self._dir(plan_id) / "plan.json"

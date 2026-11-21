@@ -28,10 +28,12 @@ from pathlib import Path
 
 import pytest
 
+from ligandry import __version__
+
 ROOT = Path(__file__).resolve().parent.parent
 INSTALL_SH = ROOT / "install.sh"
 TRIPLE = f"{platform.machine()}-unknown-linux-gnu"
-WHEEL_NAME = "ligandry-0.1.0-py3-none-any.whl"
+WHEEL_NAME = f"ligandry-{__version__}-py3-none-any.whl"
 BUILT_PAGE = "<!doctype html><html><head><title>Ligandry</title></head><body>built</body></html>\n"
 PLACEHOLDER_PAGE = (ROOT / "apps" / "web" / "placeholder" / "index.html").read_text()     # the committed placeholder (W9)
 STUB_UV = """#!/bin/sh
@@ -54,7 +56,7 @@ case "$1" in
   build) SRC_DIR="$(last "$@")"; OUT=""
        while [ $# -gt 0 ]; do [ "$1" = "--out-dir" ] && OUT="$2"; shift; done
        mkdir -p "$OUT"
-       "$REAL_UV_BUILDER" build --quiet --wheel --out-dir "$OUT" "$SRC_DIR" ;;
+       UV_CACHE_DIR="$REAL_UV_CACHE" "$REAL_UV_BUILDER" build --quiet --wheel --out-dir "$OUT" "$SRC_DIR" ;;
   *) echo "stub uv: unsupported: $*" >&2; exit 1 ;;
 esac
 """
@@ -116,10 +118,10 @@ def wheels(tmp_path_factory):
 def test_the_wheel_carries_the_interface_the_manifests_and_no_test_hooks(wheels):
     with zipfile.ZipFile(wheels["placeholder"]) as whl:
         names = whl.namelist()
-        meta = whl.read("ligandry-0.1.0.dist-info/METADATA").decode()
-        entry_points = whl.read("ligandry-0.1.0.dist-info/entry_points.txt").decode()
+        meta = whl.read(f"ligandry-{__version__}.dist-info/METADATA").decode()
+        entry_points = whl.read(f"ligandry-{__version__}.dist-info/entry_points.txt").decode()
         index = whl.read("ligandry/web/index.html").decode()
-    assert wheels["placeholder"].name == WHEEL_NAME and "Version: 0.1.0" in meta
+    assert wheels["placeholder"].name == WHEEL_NAME and f"Version: {__version__}" in meta
     assert "ligandry/web/assets/app-abc123.js" in names and 'name="ligandry-placeholder"' in index
     manifests = {n for n in names if n.startswith("ligandry/components/") and n.endswith(".toml")}
     assert manifests == {f"ligandry/components/{p.name}" for p in (ROOT / "ligandry" / "components").glob("*.toml")}
@@ -189,11 +191,16 @@ def free_port() -> int:
 
 
 def environment(tmp_path, release, wheel="built", path=None, **extra):
+    default_os_release = tmp_path / "default-os-release"
+    if not default_os_release.exists():
+        default_os_release.write_text('ID=ubuntu\nVERSION_ID="24.04"\nPRETTY_NAME="Ubuntu 24.04 LTS"\n')
     env = {"HOME": str(tmp_path / "home"), "PATH": path or os.environ["PATH"], "TERM": "dumb", "NO_COLOR": "1",
            "LIGANDRY_HOME": str(tmp_path / "prefix"), "LIGANDRY_DATA": str(tmp_path / "data"),
+           "LIGANDRY_OS_RELEASE": str(default_os_release),
            "LIGANDRY_UV_BASE_URL": f"{release.url}/uv", "LIGANDRY_WHEEL_URL": f"{release.url}/wheel/{wheel}/{WHEEL_NAME}",
-           "UV_STUB_LOG": str(tmp_path / "uv.log"), "REAL_PYTHON": sys.executable, "NO_PROXY": "127.0.0.1,localhost",
-           "no_proxy": "127.0.0.1,localhost"}
+           "UV_STUB_LOG": str(tmp_path / "uv.log"), "REAL_PYTHON": sys.executable,
+           "REAL_UV_CACHE": os.environ.get("UV_CACHE_DIR", str(Path.home() / ".cache" / "uv")),
+           "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
     env.update(extra)
     return env
 
@@ -243,7 +250,7 @@ def test_the_bootstrap_installs_links_and_hands_over_to_setup(tmp_path, release,
         assert proc.returncode == 0, proc.stdout + proc.stderr
         out = proc.stdout
         for line in ("[ok] This computer", "[ok] Disk space", "[ok] Internet        127.0.0.1 reachable",
-                     "[ok] Package tool    uv 0.13.1 downloaded and checked", "[ok] Ligandry 0.1.0  ready (Python",
+                     "[ok] Package tool    uv 0.13.1 downloaded and checked", f"[ok] Ligandry {__version__}  ready (Python",
                      "[ok] Started         Ligandry is running on this computer only", "Finish setup in your browser",
                      "stop it with: ligandry stop"):
             assert line in out, (line, out)
@@ -259,7 +266,7 @@ def test_the_bootstrap_installs_links_and_hands_over_to_setup(tmp_path, release,
         assert "venv --quiet --python 3.12" in calls and "ligandry[server] @ file://" in calls
         assert ("/wheel/built/" in "".join(release.seen)) == (via == "url")
         health = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5).read())
-        assert {k: health[k] for k in ("status", "version", "web")} == {"status": "ok", "version": "0.1.0", "web": "built"}
+        assert {k: health[k] for k in ("status", "version", "web")} == {"status": "ok", "version": __version__, "web": "built"}
         stop = subprocess.run([str(link), "stop"], env=env, capture_output=True, text=True, timeout=60)
         assert stop.returncode == 0 and "no longer running" in stop.stdout, stop.stdout + stop.stderr
         assert not (tmp_path / "data" / "server.json").exists()
@@ -360,6 +367,29 @@ def test_an_existing_installation_without_a_launcher_gets_only_the_launcher(tmp_
         kill_leftover(tmp_path)
 
 
+def test_existing_installation_with_older_launcher_is_upgraded_in_place(tmp_path, release):
+    prefix = tmp_path / "prefix"
+    (prefix / "envs" / "launcher" / "bin").mkdir(parents=True)
+    state = json.dumps({"core": {"name": "Core"}, "gnina": {"name": "GNINA"}})
+    (prefix / "state.json").write_text(state)
+    old_launcher = prefix / "envs" / "launcher" / "bin" / "ligandry"
+    old_launcher.write_text("#!/bin/sh\nexit 0\n")
+    old_launcher.chmod(0o755)
+    old_py = prefix / "envs" / "launcher" / "bin" / "python"
+    old_py.write_text("#!/bin/sh\necho 0.0.1\n")
+    old_py.chmod(0o755)
+    port = free_port()
+    try:
+        proc = bootstrap(tmp_path, environment(tmp_path, release), "--no-browser", "--no-wait", "--port", str(port))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert f"Updating launcher from 0.0.1 to {__version__}; installed parts are untouched." in proc.stdout
+        assert (prefix / "state.json").read_text() == state
+        health = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5).read())
+        assert health["version"] == __version__
+    finally:
+        kill_leftover(tmp_path)
+
+
 def test_not_enough_disk_names_the_numbers_and_the_way_out(tmp_path, release):
     proc = bootstrap(tmp_path, environment(tmp_path, release, LIGANDRY_MIN_FREE_MB="999999999"))
     assert proc.returncode == 6 and "[!!] Disk space" in proc.stdout and "are needed in" in proc.stdout
@@ -430,5 +460,64 @@ def test_source_checkout_builds_placeholder_web_automatically(tmp_path, release)
         assert (checkout / "ligandry" / "web" / "index.html").read_text() == PLACEHOLDER_PAGE
         health = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5).read())
         assert health["web"] == "built"
+    finally:
+        kill_leftover(tmp_path)
+
+
+@pytest.mark.parametrize("mode", ["file", "pipe"])
+def test_self_contained_installer_unpacks_embedded_wheel_without_release_url(tmp_path, release, mode):
+    spec = importlib.util.spec_from_file_location("build_installer", ROOT / "scripts" / "build_installer.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    installer_sh = tmp_path / "ligandry-installer.sh"
+    built_wheel = release.root / "wheel" / "built" / WHEEL_NAME
+    digest = mod.build_self_contained_installer(INSTALL_SH, built_wheel, installer_sh)
+    assert (tmp_path / "ligandry-installer.sh.sha256").read_text().split()[0] == digest
+
+    port = free_port()
+    # Point LIGANDRY_WHEEL_URL at a non-existent path to prove zero network wheel download occurs.
+    env = environment(tmp_path, release, LIGANDRY_WHEEL_URL=f"{release.url}/wheel/missing/{WHEEL_NAME}")
+    (tmp_path / "home").mkdir(exist_ok=True)
+    sh = shutil.which("sh") or "/bin/sh"
+    try:
+        if mode == "file":
+            proc = subprocess.run(
+                [sh, str(installer_sh), "--no-browser", "--no-wait", "--port", str(port)],
+                cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=180,
+            )
+        else:
+            proc = subprocess.run(
+                [sh, "-s", "--", "--no-browser", "--no-wait", "--port", str(port)],
+                input=installer_sh.read_text(encoding="utf-8"),
+                cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=180,
+            )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert f"[ok] Ligandry {__version__}  ready" in proc.stdout
+        assert not any("/wheel/" in s for s in release.seen)
+        desktop = tmp_path / "home" / ".local" / "share" / "applications" / "ligandry.desktop"
+        assert desktop.is_file() and "Name=Ligandry" in desktop.read_text()
+        assert sorted(p.name for p in (tmp_path / "home").iterdir()) == [".local"]
+    finally:
+        kill_leftover(tmp_path)
+
+
+def test_local_downloads_wheel_and_debian_distro_are_supported(tmp_path, release):
+    debian_os = tmp_path / "debian-os-release"
+    debian_os.write_text('ID=debian\nVERSION_ID="12"\nPRETTY_NAME="Debian GNU/Linux 12 (bookworm)"\n')
+    home_dl = tmp_path / "home" / "Downloads"
+    home_dl.mkdir(parents=True)
+    shutil.copy(release.root / "wheel" / "built" / WHEEL_NAME, home_dl / WHEEL_NAME)
+    shutil.copy(release.root / "wheel" / "built" / f"{WHEEL_NAME}.sha256", home_dl / f"{WHEEL_NAME}.sha256")
+
+    port = free_port()
+    env = environment(tmp_path, release, LIGANDRY_OS_RELEASE=str(debian_os))
+    env.pop("LIGANDRY_WHEEL_URL", None)
+    try:
+        proc = bootstrap(tmp_path, env, "--no-browser", "--no-wait", "--port", str(port))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert "This is based on Debian, so Ligandry will try." in proc.stdout
+        assert "[ok] Local package   using ~/Downloads/" in proc.stdout
     finally:
         kill_leftover(tmp_path)

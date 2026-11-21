@@ -53,7 +53,7 @@ export const keys = {
   validityReference: () => [...keys.all, 'validity', 'reference'] as const,
   record: (id: string) => [...keys.all, 'runs', id, 'record'] as const,
   receipts: (id: string) => [...keys.all, 'runs', id, 'receipts'] as const,
-  compare: (a: string, b: string) => [...keys.all, 'compare', a, b] as const,
+  compare: (a: string, b: string, mode = 'screens', x = '', y = '') => [...keys.all, 'compare', a, b, mode, x, y] as const,
   exportJob: (id: string) => [...keys.all, 'exports', id] as const,
   job: (id: string) => [...keys.all, 'jobs', id] as const,
 };

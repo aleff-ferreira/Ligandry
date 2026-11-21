@@ -13,13 +13,13 @@ defaults (UX_SPEC 5.8), so what the audit says and what the engine moves are the
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..engines.base import Box, Engine, Ligand
 from .grid import GridSpec, ensure_grid, pdbqt_atom_types
-from .ligands import PrepResult, adopt_prepared, expected_hash, prepare_ligands, tool_versions, worker_python, worker_script
+from .ligands import PrepResult, adopt_prepared, expected_hash, is_2d_sdf, prepare_ligands, tool_versions, worker_python, worker_script
 from .meeko_worker import effective_flexibility, is_default_flexibility
 from .receptor import prepare_receptor
 from .tools import PrepError, find_tool
@@ -100,6 +100,7 @@ def prepare_inputs(engines: Sequence[Tuple[Engine, Dict[str, Any]]], receptor: P
         flex = effective_flexibility(flexibility)
     except ValueError as exc:
         raise PrepError(f"invalid flexibility settings: {exc}") from None
+    orig_by_name = {l.name: l for l in ligands}
     result = Prepared(list(ligands))
     formats_by_engine = {e.id: engine_file_formats(e, flex, overrides, reads_file) for e, _ in engines}
 
@@ -118,20 +119,30 @@ def prepare_inputs(engines: Sequence[Tuple[Engine, Dict[str, Any]]], receptor: P
         result.reused = sorted(adopted)
 
     # ---- ligand files ---------------------------------------------------------------------------
+    def _has_usable_format(lig: Ligand, fmts: Sequence[str]) -> bool:
+        chosen = lig.file_for(fmts)
+        if chosen is None:
+            return False
+        if lig.files.get("sdf") == chosen and is_2d_sdf(chosen):
+            return any(fmt != "sdf" and fmt in lig.files for fmt in fmts)
+        return True
+
     wanted: Dict[str, List[Ligand]] = {}
     for engine, _ in engines:
         formats = formats_by_engine[engine.id]
         if formats:
-            wanted.setdefault(formats[0], []).extend(l for l in result.ligands if l.file_for(formats) is None)
+            wanted.setdefault(formats[0], []).extend(l for l in result.ligands if not _has_usable_format(l, formats))
             if formats != tuple(engine.ligand_formats):          # switched to the audited PDBQT: keep its own format too,
                 own = engine.ligand_formats[0]                   # an opened ring's glue atoms only AutoDock-GPU can read
-                wanted.setdefault(own, []).extend(l for l in result.ligands if own not in l.files)
+                wanted.setdefault(own, []).extend(
+                    l for l in result.ligands if own not in l.files or (own == "sdf" and is_2d_sdf(l.files["sdf"]))
+                )
         if "needs_smiles" in engine.capabilities:                # e.g. a peptide given as a sequence, or an SDF library
             wanted.setdefault("smiles", []).extend(l for l in result.ligands if not l.smiles)
     unaudited = [l for l in result.ligands if l.name not in result.audits and any(formats_by_engine.values())]
     if wanted or unaudited:
-        by_name = {l.name: l for ls in wanted.values() for l in ls}
-        by_name.update({l.name: l for l in unaudited})               # every molecule an engine docks gets an audit (FX-7)
+        by_name = {l.name: orig_by_name[l.name] for ls in wanted.values() for l in ls}
+        by_name.update({l.name: orig_by_name[l.name] for l in unaudited})  # every molecule an engine docks gets an audit (FX-7)
         formats = tuple(sorted(set(wanted) | ({"pdbqt"} if unaudited else set())))
         say(f"preparing {len(by_name)} ligand(s) as {', '.join(formats)}")
         prepared: PrepResult = prepare_ligands(
@@ -144,7 +155,20 @@ def prepare_inputs(engines: Sequence[Tuple[Engine, Dict[str, Any]]], receptor: P
         result.prep_seconds.update(prepared.seconds)
         result.reused = sorted(set(result.reused) | set(prepared.reused))
         done = {l.name: l for l in prepared.ligands}
-        result.ligands = [done.get(l.name, l) for l in result.ligands]
+        merged_ligands: List[Ligand] = []
+        for l in result.ligands:
+            dl = done.get(l.name)
+            if dl is None:
+                merged_ligands.append(l)
+            else:
+                merged_files = {**l.files, **dl.files}
+                new_path = (
+                    dl.files["sdf"]
+                    if l.path is not None and l.files.get("sdf") == l.path and "sdf" in dl.files
+                    else (dl.path or l.path)
+                )
+                merged_ligands.append(replace(dl, files=merged_files, path=new_path))
+        result.ligands = merged_ligands
 
     # ---- receptor and grids ---------------------------------------------------------------------
     needs_pdbqt = [e for e, params in engines

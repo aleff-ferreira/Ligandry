@@ -1,10 +1,11 @@
 // The sections of NEW.ENGINES that belong to the whole screen rather than to one engine (UX_SPEC 4.4): Repeatability (a concrete
 // seed, recorded, and replicates), Hardware (a device by name with its free memory) and Combine engines (separate, or a recipe the
 // server lists). Each reads and writes the draft; none holds a default of its own.
+// @copy-domains: engines
 import { useId, useState } from 'react';
 import type { ConsensusPresetsDoc, Draft, EngineDoc, Plan } from '../../../shared/api';
 import { formatBytes, formatInteger, formatList } from '../../../shared/lib';
-import { copy } from '../../../shared/messages';
+import { copy, copyCode } from '../../../shared/messages';
 import { WhatIfCompare, WhyNot, planField, settingMeta, type PatchMeta, type Plain } from '../../../shared/plan';
 import { Select, SeedInput, SettingMeta, Tag, TermHelp, cn } from '../../../shared/ui';
 import { editAllEngines, isUsed, seedOf, type Device } from './engineModel';
@@ -182,11 +183,12 @@ export function CombineEngines({ draft, presets, engineNames, patch }: { draft: 
 
   const recipe = (p: ConsensusPresetsDoc['presets'][number]) => {
     const missing = (p.engines ?? []).filter((e) => !used.has(e));
+    const warningText = p.warning ? copyCode('engines', p.warning, 'title', undefined, p.warning) : null;
     return option(
       p.id,
       mode === 'recipe' && recipeId === p.id,
       p.title,
-      [p.formula, p.warning].filter(Boolean).join(' · ') || null,
+      [p.formula, warningText].filter(Boolean).join(' · ') || null,
       missing.length > 0 ? copy('plan.engines.combine_needs', { engines: formatList(missing.map(engineNames)) }) : undefined,
       () => choose(p.id),
     );

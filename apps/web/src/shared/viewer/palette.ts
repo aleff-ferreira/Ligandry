@@ -46,9 +46,11 @@ export const SLOT = {
   ROLE_FROZEN: 36,
   ROLE_CUT: 37,
   ROLE_USER: 38,
+  // A protein that rides on a pose (a model's own, induced-fit): a thin dashed trace in a quiet ink of its own.
+  INDUCED: 39,
 } as const;
 
-export const SLOT_COUNT = 39;
+export const SLOT_COUNT = 40;
 
 
 export const ENGINE_SLOT: Record<string, number> = {
@@ -172,6 +174,7 @@ export function buildPalette(read: CssReader['read'], forced: boolean, readAlpha
   put(SLOT.ROLE_CUT, roleInk('--bond-cut', ink2));
   put(SLOT.ROLE_USER, roleInk('--bond-user', ink3));
 
+  put(SLOT.INDUCED, forced ? ink2 : oklch(dark ? 0.7 : 0.55, 0.05, 330));
   put(SLOT.H, forced ? ink2 : mix(ink2, bg, 0.05));
   for (const [name, hue] of Object.values(HETERO_HUE)) put(SLOT[name], tint(hue));
   put(SLOT.METAL, forced ? ink : oklch(dark ? 0.8 : 0.48, 0.035, 225));

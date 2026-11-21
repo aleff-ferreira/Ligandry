@@ -1,6 +1,6 @@
 """AutoDock-GPU adapter: one process docks a whole batch of PDBQT ligands against AutoGrid4 maps.
 
-Batch mode (`--filelist`) loads the maps once and keeps the GPU busy, which is how VS_UI screened libraries;
+Batch mode (`--filelist`) loads the maps once and keeps the GPU saturated;
 a process per ligand would pay the start-up and map-load cost every time. Each batch gets a self-contained
 work directory (maps, ligands, file list), so it can also be synced to another host unchanged:
 

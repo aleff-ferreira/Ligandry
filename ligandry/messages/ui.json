@@ -1181,7 +1181,7 @@
   "ui.topbar.theme_to_light": "Switch to light theme",
   "ui.topbar.theme_to_dark": "Switch to dark theme",
   "ui.home.workflow_title": "How a screen works",
-  "ui.home.workflow_subtitle": "Every step runs locally on this computer with full chemical and engine provenance.",
+  "ui.home.workflow_subtitle": "Every step runs locally on your workstation with full chemical and engine provenance.",
   "ui.home.workflow.1.title": "Protein and pocket",
   "ui.home.workflow.1.body": "Choose a protein structure and frame the 3D binding cavity where ligands will search.",
   "ui.home.workflow.1.action": "Open Targets",
@@ -1369,5 +1369,20 @@
     "one": "{count} frozen bond",
     "other": "{count} frozen bonds"
   },
-  "ui.viewer.roles_none": "Nothing in this molecule can twist, so there is no bond to mark."
+  "ui.viewer.roles_none": "Nothing in this molecule can twist, so there is no bond to mark.",
+  "ui.settings.about.updates": "Release updates",
+  "ui.settings.about.updates_help": "Checks GitHub Releases only when you ask.",
+  "ui.settings.about.check_updates": "Check for updates",
+  "ui.settings.about.up_to_date": "Up to date (Ligandry {version}).",
+  "ui.settings.about.update_available": "Ligandry {latest} is available (installed: {current}).",
+  "ui.settings.about.no_releases": "No published GitHub releases yet (installed: {current}).",
+  "ui.settings.about.upgrade_command": "Terminal upgrade command",
+  "ui.empty.try_example": "Try an example",
+  "ui.keys.results_next": "Next molecule in results",
+  "ui.keys.results_prev": "Previous molecule in results",
+  "ui.keys.results_open": "Open selected molecule",
+  "ui.keys.molecule_prev": "Previous ranked molecule",
+  "ui.keys.molecule_next": "Next ranked molecule",
+  "ui.viewer.legend_induced": "Predicted protein trace",
+  "ui.viewer.induced_note": "The dashed trace is the protein as the model predicted it together with the molecule. It is not the receptor file."
 }

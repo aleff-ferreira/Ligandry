@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+title: "Ligandry: Local-First Multi-Engine Molecular Docking and Virtual Screening Workbench"
+message: "If you use Ligandry in academic research, please cite this software alongside the underlying docking and scoring engines recorded in your campaign's REFERENCES.bib."
+type: software
+authors:
+  - family-names: Ferreira Francisco
+    given-names: Aleff
+repository-code: "https://github.com/aleff-ferreira/Ligandry"
+url: "https://github.com/aleff-ferreira/Ligandry"
+version: 0.2.2
+keywords:
+  - molecular-docking
+  - virtual-screening
+  - autodock-gpu
+  - gnina
+  - vina-gpu
+  - boltz-2
+  - dynamicbind
+  - cheminformatics
+  - structural-bioinformatics
+  - reproducible-science
+  - ro-crate

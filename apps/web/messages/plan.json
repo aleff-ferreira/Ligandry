@@ -769,8 +769,8 @@
   "plan.target.source_legend": "Where does the protein come from?",
   "plan.target.source.upload": "Drop a file",
   "plan.target.source.upload_consequence": "Upload .pdb, .ent, .cif, .mmcif or .pdbqt (optionally .gz) from your browser.",
-  "plan.target.source.pdb": "Fetch from the PDB by ID",
-  "plan.target.source.pdb_consequence": "Download a 4-character RCSB PDB entry into your targets folder.",
+  "plan.target.source.pdb": "Fetch from the PDB or AlphaFold DB by ID",
+  "plan.target.source.pdb_consequence": "Download a 4-character RCSB PDB entry or AlphaFold DB / UniProt model into your targets folder.",
   "plan.target.source.example": "Use the Example protein",
   "plan.target.source.example_consequence": "Trypanothione reductase (tr.pdb), ready for a real docking run.",
   "plan.target.source.saved": "Use a saved target",
@@ -779,11 +779,11 @@
   "plan.target.source.picker_consequence": "Choose from the upload folders listed in Settings, Storage.",
   "plan.target.offline_reason": "Needs the internet. Work offline is on or RCSB is unreachable.",
   "plan.target.pdb_privacy_off": "Fetching from the PDB is turned off in Settings, Privacy.",
-  "plan.target.pdb_label": "PDB ID (4 characters)",
-  "plan.target.pdb_help": "Four letters and digits, for example 1BZL or 2W0H.",
-  "plan.target.pdb_invalid": "Enter a 4-character PDB code using letters and digits.",
+  "plan.target.pdb_label": "PDB ID or AlphaFold / UniProt ID",
+  "plan.target.pdb_help": "4-character PDB code (1BZL) or AlphaFold / UniProt accession (AF-P28593-F1, P28593).",
+  "plan.target.pdb_invalid": "Enter a 4-character PDB code using letters and digits, or an AlphaFold / UniProt accession (AF-P28593-F1, P28593).",
   "plan.target.pdb_fetch": "Fetch structure",
-  "plan.target.pdb_fetching": "Fetching from RCSB...",
+  "plan.target.pdb_fetching": "Fetching structure...",
   "plan.target.uploading": "Uploading and analysing protein structure...",
   "plan.target.use_example": "Select Example protein",
   "plan.target.no_saved": "No saved targets yet. Upload or fetch a protein above.",
@@ -840,7 +840,10 @@
   "plan.target.report.gaps_none": "None.",
   "plan.target.report.gap_line": "Chain {chain}: {missing} residues missing between {after} and {before}.",
   "plan.target.report.disulfides": "Disulfides",
-  "plan.target.report.disulfides_count": {"one": "{count} disulfide bridge", "other": "{count} disulfide bridges"},
+  "plan.target.report.disulfides_count": {
+    "one": "{count} disulfide bridge",
+    "other": "{count} disulfide bridges"
+  },
   "plan.target.report.flexibility": "Protein flexibility",
   "plan.target.report.flexibility_rigid": "The protein is held still for AutoDock-GPU, Vina-GPU and GNINA. Flexible side chains are not available yet.",
   "plan.target.report.prepare": "Prepare protein now",
@@ -851,7 +854,6 @@
   "plan.target.report.look": "Look at it",
   "plan.target.decisions": "Decisions for this protein",
   "plan.target.missing_continue": "Choose or upload a protein before continuing to the pocket.",
-
   "plan.pocket.title": "Where on the protein should we look?",
   "plan.pocket.about": "Ligandry never guesses a pocket. Pick one of the ways below to place the search box.",
   "plan.pocket.unsure_ligand": "Around {group} in your structure is a direct starting point.",
@@ -905,7 +907,10 @@
   "plan.pocket.readout_grid": "{ix} × {iy} × {iz} intervals = {px} × {py} × {pz} grid points at {spacing} Å ({sx} × {sy} × {sz} Å)",
   "plan.pocket.readout_volume": "Volume {volume} Å³",
   "plan.pocket.readout_buried": "{pct} of the box is near protein",
-  "plan.pocket.readout_residues": {"one": "Contains {count} residue", "other": "Contains {count} residues"},
+  "plan.pocket.readout_residues": {
+    "one": "Contains {count} residue",
+    "other": "Contains {count} residues"
+  },
   "plan.pocket.checks_heading": "Checks",
   "plan.pocket.checks_running": "Checking box against protein and engine limits...",
   "plan.pocket.checks_ok": "All box checks passed for the current coordinates.",
@@ -924,7 +929,6 @@
   "plan.pocket.trust_heading": "Trust check",
   "plan.pocket.trust_redock": "Check my setup by re-docking the molecule already in your file. If the best pose lands within 2 Å of where it sits in the file, the box and effort were enough to reproduce this molecule's pose. That does not show that they suit other molecules.",
   "plan.pocket.trust_no_ref": "No molecule to compare with. Add a known binder as a control in the Molecules step instead.",
-
   "plan.molecules.title": "What do you want to test?",
   "plan.molecules.about": "Add molecules from files, pasted SMILES, peptide windows or a saved set. Every entry is checked at intake.",
   "plan.molecules.unsure": "If you are unsure: start with the Example set or a small random sample with a recorded seed.",
@@ -977,8 +981,14 @@
   "plan.molecules.funnel.valid": "Valid",
   "plan.molecules.funnel.unique": "Unique",
   "plan.molecules.funnel.selected": "Selected",
-  "plan.molecules.funnel.problems": {"one": "{count} problem", "other": "{count} problems"},
-  "plan.molecules.funnel.duplicates": {"one": "{count} duplicate removed", "other": "{count} duplicates removed"},
+  "plan.molecules.funnel.problems": {
+    "one": "{count} problem",
+    "other": "{count} problems"
+  },
+  "plan.molecules.funnel.duplicates": {
+    "one": "{count} duplicate removed",
+    "other": "{count} duplicates removed"
+  },
   "plan.molecules.funnel.show_problems": "See problems",
   "plan.molecules.funnel.hide_problems": "Hide problems",
   "plan.molecules.funnel.download_problems": "Download problems CSV",
@@ -1038,8 +1048,10 @@
   "plan.molecules.detail.in_use_reason": "Used by {count} screens; delete those screens first.",
   "plan.pocket.guide_title": "Box sizing tip",
   "plan.pocket.guide_body": "A typical active-site box is 20 to 30 Å per side (about 4 to 6 Å wider than your ligand so torsions have room to turn). Boxes above 60 Å switch to slow whole-protein blind search.",
-
-  "plan.settings.tray_button": { "one": "{count} setting changed", "other": "{count} settings changed" },
+  "plan.settings.tray_button": {
+    "one": "{count} setting changed",
+    "other": "{count} settings changed"
+  },
   "plan.settings.tray_button_none": "Changes",
   "plan.settings.tray_short": "{count} changed",
   "plan.settings.tray_none_label": "No settings changed",
@@ -1048,7 +1060,10 @@
   "plan.settings.tray_intro": "Each line shows what you changed and what the default was. Reset one, or all of them; Undo takes the last change back.",
   "plan.settings.reset_all": "Reset all to recommended",
   "plan.settings.reset_step": "Reset this step",
-  "plan.settings.reset_done": { "one": "Reset {count} setting to its recommended default.", "other": "Reset {count} settings to their recommended defaults." },
+  "plan.settings.reset_done": {
+    "one": "Reset {count} setting to its recommended default.",
+    "other": "Reset {count} settings to their recommended defaults."
+  },
   "plan.settings.reset_label": "Reset {count} settings",
   "plan.settings.reset_entry": "Reset {label}",
   "plan.settings.undo": "Undo",
@@ -1059,7 +1074,10 @@
   "plan.settings.redone": "Redone: {what}.",
   "plan.settings.change": "{label}: {from} to {to}",
   "plan.settings.open_step": "Open {step}",
-  "plan.settings.flex_changed": { "one": "{count} flexibility option differs from the defaults.", "other": "{count} flexibility options differ from the defaults." },
+  "plan.settings.flex_changed": {
+    "one": "{count} flexibility option differs from the defaults.",
+    "other": "{count} flexibility options differ from the defaults."
+  },
   "plan.settings.seed_chosen": "chosen for you",
   "plan.settings.preview_label": "What these settings cost",
   "plan.settings.preview_time": "Time",
@@ -1071,17 +1089,18 @@
   "plan.settings.preview_failed": "The estimate could not be updated.",
   "plan.settings.preview_no_time": "No time estimate yet for these engines.",
   "plan.settings.preview_announce": "The estimate is now about {time}.",
-  "plan.settings.fix_first": { "one": "Fix {count} setting first.", "other": "Fix {count} settings first." },
+  "plan.settings.fix_first": {
+    "one": "Fix {count} setting first.",
+    "other": "Fix {count} settings first."
+  },
   "plan.settings.compare_asking": "Asking Ligandry what the default would cost...",
   "plan.settings.compare_failed": "Ligandry could not work out what the default would cost.",
   "plan.settings.compare_none": "No estimate for this setting.",
   "plan.settings.compare_same": "Both values give the same estimate.",
   "plan.settings.compare_note": "Both columns come from a Plan computed by Ligandry: once with the default, once with your value.",
-
   "plan.settings.from_preset": "{preset} preset",
   "plan.settings.from_engine": "engine default",
   "plan.settings.reset_preset": "Reset {label} to the {preset} preset",
-
   "plan.default.pocket_spacing.reason": "AutoDock's own grid spacing. A finer grid costs more time and memory.",
   "plan.default.pocket_spacing.basis": "AutoDock 4 default",
   "plan.default.pocket_padding.reason": "Room around the pocket residues or the reference molecule, so a molecule can turn at the wall of the box.",
@@ -1107,14 +1126,23 @@
   "plan.default.privacy_msa_server.reason": "Off until you choose it for a screen: it sends your protein's sequence to the Boltz-2 alignment server.",
   "plan.default.privacy_update_checks.reason": "Manual: version numbers are sent only when you ask.",
   "plan.default.privacy_model_downloads.reason": "On: a download contacts only the hosts named in the component manifests and sends nothing that identifies you.",
-
   "plan.settings.defaults_loading": "Reset waits: Ligandry has not sent its defaults yet.",
   "plan.settings.defaults_failed": "Reset is not available: Ligandry could not read its defaults.",
   "plan.settings.defaults_none": "Reset is not available: Ligandry states no default for this setting.",
   "plan.settings.default_none": "none set",
-
   "plan.target.report.restore": "Restore {value}",
   "plan.settings.compare_reason": "Why this is the default: {reason}",
   "plan.settings.recent_target": "Recent changes to the protein",
-  "plan.settings.recent_target_intro": "These are choices of the protein itself: each can be put back by the same request that made it."
+  "plan.settings.recent_target_intro": "These are choices of the protein itself: each can be put back by the same request that made it.",
+  "plan.engines.none_selected": "Choose at least one engine before continuing.",
+  "plan.molecules.kmers.min_gt_max": "Minimum length cannot exceed maximum length.",
+  "plan.molecules.filters.presets_label": "Quick presets",
+  "plan.molecules.filters.preset_druglike": "Drug-like (MW <= 500, rot <= 10)",
+  "plan.molecules.filters.preset_fragment": "Fragment (MW <= 300, heavy <= 22)",
+  "plan.molecules.filters.preset_leadlike": "Lead-like (MW 250..350, logP <= 3.5)",
+  "plan.pocket.refit": "Re-fit box with {padding} Å padding",
+  "plan.pocket.scan_profile_hydrophobic": "Hydrophobic {pct}",
+  "plan.pocket.scan_profile_aromatic": "Aromatic {n}",
+  "plan.pocket.scan_profile_charged": "Charged {n}",
+  "plan.pocket.scan_profile_druggability": "Druggability {score}"
 }

@@ -7,7 +7,7 @@ import pytest
 
 from ligandry.library import LibraryError, UnsafeArchive, detect_format, ingest, parse_fasta, read_smiles
 
-DATA = Path(__file__).parent / "data" / "library"          # VS_UI's trypanocidal drugs and the b36mers peptide fragments
+DATA = Path(__file__).parent / "data" / "library"          # Trypanocidal reference drugs and b36mers peptide fragments
 DRUGS = ["Benznidazole", "Nifurtimox", "Fexinidazole", "Clomipramine", "TR_Inhibitor_Lead1"]
 
 

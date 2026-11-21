@@ -1,7 +1,7 @@
 // The rail (UX_SPEC 2.2): Home, Screens, Targets, Molecules, Engines, Doctor, Settings (bottom). Icon and label in
 // Guided; icon with the accessible name when collapsed (`[`). The current item carries aria-current and a 2 px bar.
 import { Link, useRouterState } from '@tanstack/react-router';
-import { Activity, Boxes, Cpu, FlaskConical, Home, PanelLeftClose, PanelLeftOpen, Settings, Stethoscope } from 'lucide-react';
+import { Activity, Boxes, Cpu, FlaskConical, Home, PanelLeftClose, PanelLeftOpen, Plus, Settings, Stethoscope } from 'lucide-react';
 import { copy } from '../../shared/messages';
 import { useUiStore } from '../../shared/shell';
 import { IconButton, cn } from '../../shared/ui';
@@ -19,7 +19,13 @@ export function Rail() {
   const collapsed = useUiStore((s) => s.railCollapsed);
   const toggle = useUiStore((s) => s.toggleRail);
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const isCurrent = (to: string, exact: boolean) => (exact ? pathname === to : pathname === to || pathname.startsWith(`${to}/`));
+  const inWizard = pathname === '/screens/new' || pathname.startsWith('/screens/new/');
+  const isCurrent = (to: string, exact: boolean) => {
+    if (exact) return pathname === to;
+    if (to === '/screens') return !inWizard && (pathname === to || pathname.startsWith(`${to}/`));
+    return pathname === to || pathname.startsWith(`${to}/`);
+  };
+  const newLabel = copy('ui.rail.new_screen');
   const item = (to: string, label: string, Icon: typeof Home, current: boolean) => (
     <Link
       key={to}
@@ -40,6 +46,19 @@ export function Rail() {
   );
   return (
     <nav aria-label={copy('ui.rail.label')} className={cn('app-rail flex flex-col gap-1 border-r border-line bg-surface-1 p-2', collapsed ? 'w-[var(--layout-rail-collapsed)]' : 'w-[var(--layout-rail)]', 'max-md:w-full max-md:flex-row max-md:overflow-x-auto max-md:border-r-0 max-md:border-t')}>
+      <Link
+        to="/screens/new"
+        aria-current={inWizard ? 'page' : undefined}
+        aria-label={collapsed ? newLabel : undefined}
+        title={collapsed ? newLabel : undefined}
+        className={cn(
+          'mb-1 flex h-9 shrink-0 items-center gap-2.5 rounded-2 border border-ink bg-ink px-3 text-sm font-[500] text-canvas no-underline hover:opacity-90 active:opacity-80 max-md:mb-0',
+          collapsed && 'justify-center px-0',
+        )}
+      >
+        <Plus size={16} aria-hidden="true" />
+        {!collapsed ? <span>{newLabel}</span> : null}
+      </Link>
       <ul className="flex flex-col gap-1 max-md:flex-row">
         {ITEMS.map((i) => (
           <li key={i.to}>{item(i.to, i.label(), i.icon, isCurrent(i.to, i.exact))}</li>

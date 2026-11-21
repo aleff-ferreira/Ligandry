@@ -3,7 +3,7 @@
 // effective parameter, the Methods paragraph). Each renders what the Plan holds and nothing the page worked out itself.
 import { useId, useState, type ReactNode } from 'react';
 import type { Draft, Fix, Notice, Plan } from '../../../shared/api';
-import { formatBox, formatBytes, formatCoordinates, formatCount, formatDecimal, formatHash, formatList } from '../../../shared/lib';
+import { formatBox, formatBytes, formatCoordinates, formatCount, formatHash, formatList } from '../../../shared/lib';
 import { copy, copyCode } from '../../../shared/messages';
 import {
   Disclosure,
@@ -199,14 +199,18 @@ export function WhatStaysFixed({ plan }: { plan: Plan }) {
     rows.push([copy('plan.review.fixed.shapes'), plan.molecules.shape === 'keep_file_3d' ? copy('plan.review.fixed.shape_keep') : copy('plan.review.fixed.shape_rebuild', { seed: String(plan.molecules.shape_seed) })]);
   }
   if (plan.box) {
-    const triple = (v: readonly number[]): [number, number, number] => [v[0] ?? 0, v[1] ?? 0, v[2] ?? 0];
-    // The grid facts come from the server with the box; when a Plan lacks them the page says the size alone instead of throwing.
-    const grid = Array.isArray(plan.box.points) ? formatBox(triple(plan.box.size), triple(plan.box.points), plan.box.spacing) : `${triple(plan.box.size).map((n) => formatDecimal(n, 2)).join(' × ')} Å`;
+    const triple = (v: readonly number[] | undefined): [number, number, number] => [v?.[0] ?? 0, v?.[1] ?? 0, v?.[2] ?? 0];
+    const size = triple(plan.box.size);
+    const spacing = plan.box.spacing || 0.375;
+    const rawPoints = plan.box.points as readonly number[] | undefined;
+    const points: [number, number, number] = rawPoints
+      ? triple(rawPoints)
+      : [Math.round(size[0] / spacing) + 1, Math.round(size[1] / spacing) + 1, Math.round(size[2] / spacing) + 1];
     rows.push([
       copy('plan.review.fixed.box'),
       <QuantityFigure
         key="box"
-        text={`${grid} ${copy('plan.review.fixed.at')} ${formatCoordinates(triple(plan.box.center))}`}
+        text={`${formatBox(size, points, spacing)} ${copy('plan.review.fixed.at')} ${formatCoordinates(triple(plan.box.center))}`}
         what={copy('plan.review.fixed.box')}
         basis={`${basis}:box`}
         evidence={null}

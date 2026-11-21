@@ -1460,6 +1460,23 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/runs/{id}/exports/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** read-only archive manifest preview before building an export zip (8.15) */
+        post: operations["previewExport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/runs/{id}/followup": {
         parameters: {
             query?: never;
@@ -2129,6 +2146,23 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/system/update-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** manual GitHub Releases update check (7.4) */
+        post: operations["checkUpdates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/validity/reference": {
         parameters: {
             query?: never;
@@ -2659,7 +2693,7 @@ export type components = {
             id: string;
             legacy_id: string | null;
             /** @enum {string} */
-            method: "minmax" | "rank";
+            method: "minmax" | "rank" | "rrf";
             terms: {
                 direction: components["schemas"]["Direction"];
                 label: string;
@@ -3366,7 +3400,7 @@ export type components = {
             caps: {
                 cap: number;
                 item: string;
-                of: number;
+                of: number | null;
                 text: string;
             }[];
             files: {
@@ -3374,6 +3408,7 @@ export type components = {
                 count: number | null;
                 path: string;
             }[];
+            molecules: number;
             total_bytes_estimate: number;
         };
         /** @description capability flags of UX_SPEC 11.5 (contract 13) */
@@ -4263,6 +4298,25 @@ export type components = {
             flags: components["schemas"]["AuditFlagCode"][];
             flex: components["schemas"]["FlexSummary"] | null;
             ligand: string;
+            medchem?: {
+                alerts: {
+                    category: string;
+                    id: string;
+                }[];
+                aromatic_rings: number;
+                fsp3: number;
+                hba: number;
+                hbd: number;
+                heavy_atoms: number;
+                lipinski_passes: number;
+                logp: number;
+                mw: number;
+                qed_estimate: number;
+                qed_figure?: components["schemas"]["Figure"];
+                rotatable_bonds: number;
+                tpsa: number;
+                veber_ok: boolean;
+            } | null;
             prep: {
                 error: string | null;
                 files: {
@@ -4301,6 +4355,19 @@ export type components = {
                 top_pct: number;
             } | null;
             safe_name: string;
+            sar_neighbors?: {
+                delta_figure?: components["schemas"]["Figure"] | null;
+                delta_score?: number | null;
+                engine?: string | null;
+                favorable_vs_current?: boolean | null;
+                is_cliff: boolean;
+                ligand: string;
+                rank?: number | null;
+                sali?: number | null;
+                score?: number | null;
+                score_figure?: components["schemas"]["Figure"];
+                tanimoto: number;
+            }[];
             sequence: string | null;
             smiles: string | null;
             urls: {
@@ -4992,6 +5059,16 @@ export type components = {
                 id: string;
                 method: string;
                 note: string;
+                profile?: {
+                    aromatic_count?: number;
+                    charged_count?: number;
+                    druggability_class?: string;
+                    druggability_index?: number | null;
+                    hydrophobic_count?: number;
+                    hydrophobic_fraction?: number | null;
+                    polar_count?: number;
+                    residue_count?: number;
+                } | null;
                 rank: number;
                 residues: string[];
                 score: number;
@@ -5297,16 +5374,18 @@ export type components = {
                     [key: string]: (number | null)[];
                 };
                 ligands: string[];
+                pareto?: string[];
             };
             ranking: {
                 combined: number | null;
                 complete: boolean;
                 ligand: string;
+                pareto?: boolean;
                 rank: number | null;
             }[];
             saved: {
                 /** @enum {string} */
-                method: "minmax" | "rank";
+                method: "minmax" | "rank" | "rrf";
                 /**
                  * Format: date-time
                  * @description ISO-8601 UTC, millisecond precision, Z suffix
@@ -5324,7 +5403,7 @@ export type components = {
         };
         RankingIn: {
             /** @enum {string} */
-            method: "minmax" | "rank";
+            method: "minmax" | "rank" | "rrf";
             terms: components["schemas"]["ConsensusTerm"][];
         };
         /**
@@ -5519,8 +5598,9 @@ export type components = {
             };
         };
         ReceptorFetchIn: {
-            name?: string;
-            pdb_id: string;
+            alphafold_id?: string | null;
+            name?: string | null;
+            pdb_id?: string | null;
         };
         ReceptorSummary: {
             altlocs: {
@@ -6900,6 +6980,19 @@ export type components = {
             message_for_admin: string;
             title: string;
             wsl: boolean;
+        };
+        UpdateCheckDoc: {
+            /** Format: date-time */
+            checked_at: string;
+            current_version: string;
+            html_url: string;
+            latest_version: string | null;
+            note: string | null;
+            published_at: string | null;
+            sha256_url: string | null;
+            tag_name: string | null;
+            update_available: boolean;
+            wheel_url: string | null;
         };
         ValidationItem: {
             input?: unknown;
@@ -16800,6 +16893,59 @@ export interface operations {
             };
         };
     };
+    previewExport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ExportIn"];
+            };
+        };
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportPreview"];
+                };
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unknown id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description validation (fields) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     followupRun: {
         parameters: {
             query?: never;
@@ -21204,6 +21350,53 @@ export interface operations {
                 };
             };
             /** @description E_WORKER_UNAVAILABLE */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    checkUpdates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateCheckDoc"];
+                };
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description offline mode or network unreachable */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description upstream release service unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;

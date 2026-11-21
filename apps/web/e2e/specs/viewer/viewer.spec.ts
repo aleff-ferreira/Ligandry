@@ -298,11 +298,11 @@ test.describe('the 3D viewer: measuring and the keyboard', () => {
       await page.keyboard.press(']');
       await page.keyboard.press('Enter');
     }
-    await expect(page.locator('[data-viewer-hud]')).toHaveText(/^Angle \d+\.\d°$/, { timeout: 30_000 });
+    await expect(page.locator('[data-viewer-hud]')).toHaveText(/Angle \d+\.\d°$/, { timeout: 30_000 });
     await expect.poll(async () => (await live(page).textContent()) ?? '', { timeout: 30_000 }).toMatch(/^Angle \d+\.\d degrees at [A-Z][a-z]? \S+ benznidazole-1, between [A-Z][a-z]? \S+ benznidazole-1 and [A-Z][a-z]? \S+ benznidazole-1\.$/);
     // Escape clears the picks and leaves the focus where it is; the readout goes.
     await page.keyboard.press('Escape');
-    await expect(page.locator('[data-viewer-hud]')).toBeHidden();
+    await expect(page.locator('[data-viewer-hud]')).not.toContainText('Angle');                 // the box lines stay; the measurement goes
     await expect(stage(page)).toBeFocused();
     await expect.poll(async () => (await live(page).textContent()) ?? '').toBe('Selection cleared.');
   });
@@ -315,7 +315,7 @@ test.describe('the 3D viewer: measuring and the keyboard', () => {
     await page.keyboard.press(']');
     await page.keyboard.press(']');
     await page.keyboard.press('Enter');
-    await expect(page.locator('[data-viewer-hud]')).toHaveText(/^Distance \d+\.\d\d Å$/, { timeout: 30_000 });
+    await expect(page.locator('[data-viewer-hud]')).toHaveText(/Distance \d+\.\d\d Å$/, { timeout: 30_000 });
   });
 
   test('the bracket keys walk the ligand first and then the pocket, say where they are, and wrap', async ({ page }) => {
@@ -587,6 +587,8 @@ test.describe('the 3D viewer: the audit\'s bond roles on the pose', () => {
 
   test('are off until asked for, then drawn on the pose with a key whose entries are shapes and sentences, and hidden again', async ({ page }) => {
     await openMolecule(page);
+    await page.getByRole('button', { name: 'Focus pocket' }).click();                       // the docking box is drawn too: frame the molecule
+    await settle(page);
     const button = page.getByRole('button', { name: 'Free and frozen bonds' });
     await expect(button).toBeEnabled();
     await expect(button).toHaveAttribute('aria-pressed', 'false');

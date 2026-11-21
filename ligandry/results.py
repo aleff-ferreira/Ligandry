@@ -139,11 +139,30 @@ def _extra_figures(row: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     return out
 
 
-def _cell(row: Dict[str, Any], engine: str, notice_ids: List[str]) -> Dict[str, Any]:
+from .chem import cluster_chemotypes, compute_efficiencies, parse_smiles_graph
+
+
+def _cell(row: Dict[str, Any], engine: str, notice_ids: List[str],
+          heavy_atoms: Optional[int] = None, logp: Optional[float] = None) -> Dict[str, Any]:
     meta = row.get("meta") or {}
-    return {"status": row["status"], "score": _score_figure(row, engine), "score_value": row.get("score") if row["status"] == "done" else None,
-            "direction": row.get("direction") or SCORE_META.get(engine, {}).get("direction"),
-            "unit": SCORE_META.get(engine, {}).get("unit"), "extras": _extra_figures(row), "error": row.get("error"),
+    unit = SCORE_META.get(engine, {}).get("unit")
+    direction = row.get("direction") or SCORE_META.get(engine, {}).get("direction")
+    score_val = row.get("score") if row["status"] == "done" else None
+    valid = (row.get("flex") or {}).get("valid") is not False
+    le_fig: Optional[Dict[str, Any]] = None
+    lle_fig: Optional[Dict[str, Any]] = None
+    if score_val is not None and valid:
+        eff_unit = unit or ("kcal/mol" if (direction or "lower_better") == "lower_better" and score_val < 0 else None)
+        le_pair, lle_pair = compute_efficiencies(score_val, eff_unit, heavy_atoms, logp)
+        if le_pair is not None:
+            le_fig = figure(le_pair[0], le_pair[1], unit="kcal/(mol·atom)", direction="higher_better", evidence="estimate")
+        if lle_pair is not None:
+            lle_fig = figure(lle_pair[0], lle_pair[1], unit="pKd − logP", direction="higher_better", evidence="estimate")
+    return {"status": row["status"], "score": _score_figure(row, engine), "score_value": score_val,
+            "direction": direction,
+            "unit": unit, "extras": _extra_figures(row),
+            "ligand_efficiency": le_fig, "lle": lle_fig,
+            "error": row.get("error"),
             "code": row.get("code"), "notices": notice_ids, "flex": row.get("flex") or {},
             "stop": meta.get("stop"), "engine_version": meta.get("engine_version"), "seeds": meta.get("seeds"),
             "key": row.get("key"), "batch": row.get("batch"), "has_pose": bool(row.get("pose_path")) and row["status"] == "done",
@@ -175,6 +194,20 @@ class ResultsTable:
         terminal = run.get("status") in ("done", "failed", "stopped")
         self.rows: List[Dict[str, Any]] = []
         for ligand, by_engine in by_ligand.items():
+            lig_meta = info.get(ligand, {})
+            smiles = lig_meta.get("smiles")
+            heavy_atoms = lig_meta.get("heavy_atoms")
+            logp = lig_meta.get("logp")
+            mw = lig_meta.get("mw")
+            if smiles and (heavy_atoms is None or logp is None or mw is None):
+                parsed = parse_smiles_graph(smiles)
+                if parsed is not None:
+                    if heavy_atoms is None:
+                        heavy_atoms = parsed.heavy_atoms
+                    if logp is None:
+                        logp = parsed.logp
+                    if mw is None:
+                        mw = parsed.mw
             cells: Dict[str, Dict[str, Any]] = {}
             flags: List[str] = []
             problems = 0
@@ -184,11 +217,13 @@ class ResultsTable:
                     reason = f"{engine} did not run this molecule" if terminal else f"waiting for {engine}"
                     cells[engine] = {"status": "pending" if not terminal else "missing", "score": pending(reason) if not terminal else missing(reason),
                                      "score_value": None, "direction": SCORE_META.get(engine, {}).get("direction"),
-                                     "unit": SCORE_META.get(engine, {}).get("unit"), "extras": {}, "error": None, "code": None,
+                                     "unit": SCORE_META.get(engine, {}).get("unit"), "extras": {},
+                                     "ligand_efficiency": None, "lle": None,
+                                     "error": None, "code": None,
                                      "notices": [], "flex": {}, "stop": None, "engine_version": None, "seeds": None,
                                      "key": None, "batch": None, "has_pose": False, "pose_id": None}
                     continue
-                cells[engine] = _cell(r, engine, notice_ids.get((ligand, engine), []))
+                cells[engine] = _cell(r, engine, notice_ids.get((ligand, engine), []), heavy_atoms=heavy_atoms, logp=logp)
                 for flag in (r.get("flex") or {}).get("flags", []):
                     if flag not in flags:
                         flags.append(flag)
@@ -207,13 +242,17 @@ class ResultsTable:
             else:
                 status = "failed"
             main = cells.get(self.main_engine or "") or {}
-            self.rows.append({"ligand": ligand, "smiles": info.get(ligand, {}).get("smiles"),
-                              "control": ligand in self.controls or bool(info.get(ligand, {}).get("control")),
-                              "tags": info.get(ligand, {}).get("tags", []), "status": status, "engines": cells,
+            self.rows.append({"ligand": ligand, "smiles": smiles, "role": lig_meta.get("role"),
+                              "heavy_atoms": heavy_atoms, "mw": mw, "logp": logp,
+                              "ligand_efficiency": main.get("ligand_efficiency"),
+                              "lle": main.get("lle"),
+                              "control": ligand in self.controls or bool(lig_meta.get("control")),
+                              "tags": lig_meta.get("tags", []), "status": status, "engines": cells,
                               "flex": flex, "flags": flags, "problems": problems, "expected": expected,
                               "has_pose": any(c["has_pose"] for c in cells.values()),
                               "main_score": main.get("score_value") if not (main.get("flex") or {}).get("valid") is False else None})
         self._assign_ranks()
+        self._assign_chemotypes()
 
     @staticmethod
     def _merge_flex(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -240,6 +279,12 @@ class ResultsTable:
             row.setdefault("rank", None)
         self.ranked_names = [r["ligand"] for r in ranked]
 
+    def _assign_chemotypes(self) -> None:
+        ordered = sorted(self.rows, key=lambda r: (0 if r.get("rank") is not None else 1, r.get("rank") or 0, r["ligand"]))
+        clusters = cluster_chemotypes([(r["ligand"], r.get("smiles")) for r in ordered])
+        for row in self.rows:
+            row["chemotype"] = clusters.get(row["ligand"])
+
     # ---- field access, sorting, filtering ----------------------------------------------------
     def field(self, row: Dict[str, Any], name: str) -> Tuple[Any, Optional[str]]:
         """(value, direction) of a sortable or filterable field."""
@@ -247,8 +292,14 @@ class ResultsTable:
             return row["ligand"], None
         if name == "rank":
             return row["rank"], "lower_better"
-        if name in ("status", "problems", "control", "has_pose", "smiles"):
-            return row[name], None
+        if name in ("status", "problems", "control", "has_pose", "smiles", "heavy_atoms", "mw", "logp"):
+            return row.get(name), None
+        if name in ("ligand_efficiency", "lle"):
+            fig = row.get(name)
+            return (fig.get("value") if isinstance(fig, dict) else None), "higher_better"
+        if name.startswith("chemotype."):
+            chem = row.get("chemotype") or {}
+            return chem.get(name[10:]), None
         if name == "flags":
             return row["flags"], None
         if name.startswith("flex."):
@@ -263,6 +314,9 @@ class ResultsTable:
             return cell["status"], None
         if extra == "notices":
             return cell["notices"], None
+        if extra in ("ligand_efficiency", "lle"):
+            dfig = cell.get(extra)
+            return (dfig.get("value") if isinstance(dfig, dict) else None), "higher_better"
         fig = cell["extras"].get(extra)
         return (fig.get("value") if fig else None), (EXTRA_META.get(extra, {}).get("direction") if fig else None)
 
@@ -411,6 +465,80 @@ def decode_cursor(text: str) -> Dict[str, Any]:
         raise ValueError("the cursor is not one this server produced")
 
 
+def enrichment_metrics(ranked_flags: Sequence[bool], alpha: float = 20.0,
+                       scores: Optional[Sequence[Optional[float]]] = None,
+                       direction: str = "lower_better") -> Optional[Dict[str, Any]]:
+    """Virtual screening enrichment metrics (ROC-AUC, BEDROC_alpha, EF_1%, EF_5%, EF_10%, recall curve) with exact tie handling."""
+    total = len(ranked_flags)
+    n_act = sum(1 for is_act in ranked_flags if is_act)
+    if n_act == 0 or n_act == total:
+        return None
+    n_inact = total - n_act
+    groups: List[Tuple[int, int, int]] = []
+    if scores is not None and len(scores) == total:
+        i = 0
+        while i < total:
+            j = i
+            while j + 1 < total and scores[j + 1] == scores[i]:
+                j += 1
+            k_act = sum(1 for r in range(i, j + 1) if ranked_flags[r])
+            groups.append((i, j, k_act))
+            i = j + 1
+    else:
+        groups = [(i, i, 1 if is_act else 0) for i, is_act in enumerate(ranked_flags)]
+
+    midrank_sum = sum(k_act * ((start + end) / 2.0 + 1.0) for start, end, k_act in groups)
+    auc = (n_act * n_inact + n_act * (n_act + 1) / 2.0 - midrank_sum) / (n_act * n_inact)
+
+    boltz_sum = 0.0
+    for start, end, k_act in groups:
+        if k_act:
+            g_size = end - start + 1
+            boltz_sum += k_act * sum(math.exp(-alpha * r / total) for r in range(start + 1, end + 2)) / g_size
+    s_obs = boltz_sum / n_act
+    s_max = sum(math.exp(-alpha * k / total) for k in range(1, n_act + 1)) / n_act
+    s_min = sum(math.exp(-alpha * (total - n_act + k) / total) for k in range(1, n_act + 1)) / n_act
+    bedroc = (s_obs - s_min) / (s_max - s_min) if s_max > s_min else 0.5
+
+    def ef_at(frac: float) -> float:
+        cutoff = max(1, math.ceil(total * frac))
+        hits_top = 0.0
+        for start, end, k_act in groups:
+            if start >= cutoff:
+                break
+            if end < cutoff:
+                hits_top += k_act
+            elif k_act:
+                hits_top += k_act * ((cutoff - start) / (end - start + 1))
+        return (hits_top / cutoff) / (n_act / total)
+
+    raw_curve: List[Tuple[float, float]] = [(0.0, 0.0)]
+    found = 0
+    for _, end, k_act in groups:
+        found += k_act
+        raw_curve.append(((end + 1) / total, found / n_act))
+    if len(raw_curve) <= 32:
+        picked = raw_curve
+    else:
+        anchors = (0.0, 0.01, 0.02, 0.03, 0.05, 0.075, 0.10, 0.15, 0.20, 0.25, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80, 0.90, 1.0)
+        idxs = {0, len(raw_curve) - 1}
+        for target_x in anchors:
+            idxs.add(min(range(len(raw_curve)), key=lambda idx: abs(raw_curve[idx][0] - target_x)))
+        picked = [raw_curve[idx] for idx in sorted(idxs)]
+    curve = [{"x": round(x, 4), "y": round(y, 4)} for x, y in picked]
+
+    return {
+        "n_actives": n_act,
+        "n_total": total,
+        "roc_auc": figure(round(auc, 4), "derived:enrichment", unit="0 to 1", direction="higher_better"),
+        "bedroc_20": figure(round(bedroc, 4), "derived:enrichment:alpha=20", unit="0 to 1", direction="higher_better"),
+        "ef_1pct": figure(round(ef_at(0.01), 2), "derived:enrichment:top_1pct", unit="× random", direction="higher_better"),
+        "ef_5pct": figure(round(ef_at(0.05), 2), "derived:enrichment:top_5pct", unit="× random", direction="higher_better"),
+        "ef_10pct": figure(round(ef_at(0.10), 2), "derived:enrichment:top_10pct", unit="× random", direction="higher_better"),
+        "curve": curve,
+    }
+
+
 # ---- summary -------------------------------------------------------------------------------------
 def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[str] = None) -> Dict[str, Any]:
     """The 'what we found' card: counts, the control with its spread, and the hit rule applied, never a bare threshold."""
@@ -473,7 +601,38 @@ def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[s
     out["hits"] = len(hits)
     out["hit_names"] = [r["ligand"] for r in hits[:200]]
     out["seeds"] = (table.run.get("meta") or {}).get("seeds", {})
-    out["how_sure"] = {"replicates": 1, "text": "Docked once. Docking is random: re-run the top molecules with more seeds to measure the spread."}
+    ranked_all = sorted((r for r in table.rows if r["rank"] is not None), key=lambda r: r["rank"])
+    active_flags = [
+        False if r.get("role") == "control_nonbinder"
+        else bool(r["control"] or r.get("role") == "control_binder"
+                  or "active" in (r.get("tags") or []) or "binder" in (r.get("tags") or []))
+        for r in ranked_all
+    ]
+    enr = enrichment_metrics(active_flags, scores=[r["main_score"] for r in ranked_all], direction=direction)
+    if enr is not None:
+        out["enrichment"] = enr
+    clustered_rows = [r for r in table.rows if isinstance(r.get("chemotype"), dict)]
+    all_cids = {r["chemotype"]["cluster_id"] for r in clustered_rows}
+    if all_cids:
+        hit_cids = {r["chemotype"]["cluster_id"] for r in hits if isinstance(r.get("chemotype"), dict)}
+        out["diversity"] = {
+            "clusters": len(all_cids),
+            "clustered": len(clustered_rows),
+            "clusters_total": len(all_cids),
+            "clusters_in_hits": len(hit_cids),
+            "cutoff_tanimoto": 0.65,
+            "method": "sphere_exclusion_circular_fp",
+        }
+    seed_entry = (out["seeds"] or {}).get(engine or "")
+    seed_val = seed_entry.get("value") if isinstance(seed_entry, dict) else seed_entry
+    replicates = len(seed_val) if isinstance(seed_val, (list, tuple)) and len(seed_val) > 1 else 1
+    if out.get("control") and out["control"]["spread"].get("value") is not None:
+        replicates = max(replicates, 2)
+    out["how_sure"] = (
+        {"replicates": replicates, "text": f"Docked across {replicates} seeds to measure stochastic spread."}
+        if replicates > 1
+        else {"replicates": 1, "text": "Docked once. Docking is random: re-run the top molecules with more seeds to measure the spread."}
+    )
     return out
 
 
@@ -506,9 +665,10 @@ def histogram2d(points: Sequence[Tuple[float, float]], bins: int = 40) -> Dict[s
             "counts": counts, "n": len(pts)}
 
 
-def ranks(values: Sequence[float]) -> List[float]:
-    """Average ranks (1-based) with ties sharing the mean rank."""
-    order = sorted(range(len(values)), key=lambda i: values[i])
+def ranks(values: Sequence[float], direction: str = "lower_better") -> List[float]:
+    """Average ranks (1-based, 1 = best) with ties sharing the mean rank."""
+    reverse = direction == "higher_better"
+    order = sorted(range(len(values)), key=lambda i: values[i], reverse=reverse)
     out = [0.0] * len(values)
     i = 0
     while i < len(order):
@@ -522,16 +682,48 @@ def ranks(values: Sequence[float]) -> List[float]:
     return out
 
 
-def spearman(xs: Sequence[float], ys: Sequence[float]) -> Optional[float]:
+def spearman(xs: Sequence[float], ys: Sequence[float],
+             dir_x: str = "lower_better", dir_y: str = "lower_better") -> Optional[float]:
     if len(xs) < 3 or len(xs) != len(ys):
         return None
-    rx, ry = ranks(xs), ranks(ys)
+    rx, ry = ranks(xs, dir_x), ranks(ys, dir_y)
     mx, my = sum(rx) / len(rx), sum(ry) / len(ry)
     cov = sum((a - mx) * (b - my) for a, b in zip(rx, ry))
     vx, vy = sum((a - mx) ** 2 for a in rx), sum((b - my) ** 2 for b in ry)
     if vx == 0 or vy == 0:
         return None
     return cov / math.sqrt(vx * vy)
+
+
+def kendall_tau(xs: Sequence[float], ys: Sequence[float],
+                dir_x: str = "lower_better", dir_y: str = "lower_better") -> Optional[float]:
+    """Tie-corrected Kendall's tau-b over oriented ranks (`dir_x` / `dir_y`)."""
+    n = len(xs)
+    if n < 3 or n != len(ys):
+        return None
+    rx, ry = ranks(xs, dir_x), ranks(ys, dir_y)
+    concordant = 0
+    discordant = 0
+    ties_x = 0
+    ties_y = 0
+    for i in range(n):
+        for j in range(i + 1, n):
+            dx = rx[i] - rx[j]
+            dy = ry[i] - ry[j]
+            if dx == 0 and dy == 0:
+                continue
+            elif dx == 0:
+                ties_x += 1
+            elif dy == 0:
+                ties_y += 1
+            elif (dx > 0 and dy > 0) or (dx < 0 and dy < 0):
+                concordant += 1
+            else:
+                discordant += 1
+    denom = math.sqrt((concordant + discordant + ties_x) * (concordant + discordant + ties_y))
+    if denom == 0:
+        return None
+    return round((concordant - discordant) / denom, 4)
 
 
 AGGREGATE_SECTIONS = ("distribution", "size", "agreement", "matrix", "overlap", "profile", "stability")
@@ -551,7 +743,7 @@ def aggregates(table: ResultsTable, top_n: int = 20, point_limit: int = ROW_CAP,
     for row in table.rows:
         for e in engines:
             cell = row["engines"].get(e)
-            if cell and cell["score_value"] is not None and (cell.get("flex") or {}).get("valid", True):
+            if cell and cell["score_value"] is not None and math.isfinite(cell["score_value"]) and (cell.get("flex") or {}).get("valid", True):
                 scores[e][row["ligand"]] = cell["score_value"]
     control = next((r for r in table.rows if r["control"]), None)
     out: Dict[str, Any] = {"engines": engines, "n": len(table.rows), "top_n": top_n, "row_cap": point_limit}
@@ -576,11 +768,13 @@ def aggregates(table: ResultsTable, top_n: int = 20, point_limit: int = ROW_CAP,
     for i, a in enumerate(engines):
         for b in engines[i + 1:]:
             common = sorted(set(scores[a]) & set(scores[b]))
+            dir_a = SCORE_META.get(a, {}).get("direction", "lower_better")
+            dir_b = SCORE_META.get(b, {}).get("direction", "lower_better")
             xa, xb = [scores[a][l] for l in common], [scores[b][l] for l in common]
-            ra, rb = (ranks(xa), ranks(xb)) if common else ([], [])
+            ra, rb = (ranks(xa, dir_a), ranks(xb, dir_b)) if common else ([], [])
             pts = list(zip(ra, rb))
             exact = len(common) <= point_limit
-            pairs[(a, b)] = {"x": a, "y": b, "n": len(common), "spearman": spearman(xa, xb),
+            pairs[(a, b)] = {"x": a, "y": b, "n": len(common), "spearman": spearman(xa, xb, dir_a, dir_b),
                              "rank_points": [list(p) for p in pts] if exact else None,
                              "names": list(common) if exact else None, "bins2d": None if exact else histogram2d(pts)}
     if "agreement" in wanted:
@@ -618,6 +812,22 @@ def aggregates(table: ResultsTable, top_n: int = 20, point_limit: int = ROW_CAP,
 
 
 # ---- contacts (distance only) ----------------------------------------------------------------------
+_KNOWN_ELEMENTS = frozenset({
+    "C", "N", "O", "S", "H", "D", "P", "F", "Cl", "Br", "I", "B", "Si", "Se",
+    "Zn", "Mg", "Fe", "Ca", "Na", "K", "Cu", "Mn", "Co", "Ni", "Cd", "Hg",
+})
+_AD_TYPE_ELEMENTS = {
+    "A": "C", "C": "C", "G0": "C", "G1": "C", "CG0": "C", "CG1": "C",
+    "HD": "H", "H": "H", "HS": "H",
+    "N": "N", "NA": "N", "NS": "N",
+    "O": "O", "OA": "O", "OS": "O", "W": "O",
+    "S": "S", "SA": "S",
+    "CL": "Cl", "BR": "Br", "ZN": "Zn", "MG": "Mg", "FE": "Fe",
+    "CA": "Ca", "MN": "Mn", "CU": "Cu", "NI": "Ni", "CO": "Co",
+    "SI": "Si", "SE": "Se",
+}
+
+
 def parse_atoms(text: str) -> List[Dict[str, Any]]:
     """ATOM/HETATM records of a PDB or PDBQT: name, residue, chain, number, element, coordinates."""
     atoms = []
@@ -629,10 +839,24 @@ def parse_atoms(text: str) -> List[Dict[str, Any]]:
         except ValueError:
             continue
         name = line[12:16].strip()
-        element = line[76:78].strip() if len(line) >= 78 else ""
-        if not element or element not in ("C", "N", "O", "S", "H", "P", "F", "Cl", "Br", "I", "Zn", "Mg", "Fe", "Ca", "Na", "K"):
-            element = name[:1] if not name[:1].isdigit() else name[1:2]
-        atoms.append({"name": name, "resname": line[17:20].strip(), "chain": line[21:22].strip(), "resnum": line[22:27].strip(),
+        resname = line[17:20].strip()
+        raw_el = line[76:78].strip() if len(line) >= 78 else ""
+        raw_tail = line[76:].strip() if len(line) > 76 else ""
+        cap_el = raw_el.capitalize()
+        if raw_tail.upper() in _AD_TYPE_ELEMENTS and len(raw_tail) <= 3:
+            element = _AD_TYPE_ELEMENTS[raw_tail.upper()]
+        elif cap_el in _KNOWN_ELEMENTS:
+            element = cap_el
+        else:
+            clean = name.lstrip("0123456789")
+            two = clean[:2].upper()
+            if two in ("CL", "BR", "SI", "SE"):
+                element = two.capitalize()
+            elif line.startswith("HETATM") and two in _AD_TYPE_ELEMENTS and resname.upper() == two:
+                element = two.capitalize()
+            else:
+                element = (clean[:1].upper() if clean else "C")
+        atoms.append({"name": name, "resname": resname, "chain": line[21:22].strip(), "resnum": line[22:27].strip(),
                       "element": element, "x": x, "y": y, "z": z, "line": line})
     return atoms
 
@@ -722,6 +946,19 @@ def explain(field: str, cell: Dict[str, Any], engine: str, row: Dict[str, Any], 
                 "how": f"{free} free bonds × 0.2983 kcal/mol, as printed in the DLG." if free is not None else "Read from the DLG breakdown.",
                 "how_sure": "Exact: it is a bookkeeping term, not a measurement. Rankings across different free-bond counts are biased unless it is shown.",
                 "compare_with": compare, "source": source}
+    if field == "ligand_efficiency":
+        heavy = row.get("heavy_atoms")
+        return {"field": field, "what": "Ligand Efficiency (LE): predicted binding free energy per non-hydrogen heavy atom (higher is better).",
+                "how": f"LE = −ΔG / {heavy or 'N_heavy'} heavy atoms (or 1.364 × pKd / N_heavy at 298.15 K).",
+                "how_sure": "Propagates the uncertainty of the underlying docking score divided by heavy-atom count; corrects for raw molecular-size inflation.",
+                "compare_with": f"Other ligands scored by {engine} on this target; compact lead-like binders typically exceed 0.30 kcal/(mol·atom).",
+                "source": source}
+    if field == "lle":
+        return {"field": field, "what": "Lipophilic Ligand Efficiency (LLE / LipE): predicted potency minus lipophilicity (pKd − logP, higher is better).",
+                "how": f"LLE = pKd_equiv − logP (with logP = {row.get('logp') if row.get('logp') is not None else 'estimated'}).",
+                "how_sure": "Derived from the engine's score and calculated logP; highlights potency gained via specific polar interactions rather than lipophilic bulk.",
+                "compare_with": f"Other ligands scored by {engine} on this target.",
+                "source": source}
     fig = (cell.get("extras") or {}).get(field)
     meta_e = EXTRA_META.get(field, {})
     return {"field": field, "what": f"{field} as reported by {engine}" + (f" ({meta_e.get('unit')})" if meta_e.get("unit") else "") + ".",

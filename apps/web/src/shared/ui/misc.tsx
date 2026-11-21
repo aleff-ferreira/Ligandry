@@ -165,7 +165,7 @@ export interface Crumb {
 
 export function Breadcrumb({ crumbs, className }: { crumbs: Crumb[]; className?: string }) {
   return (
-    <nav aria-label={copy('ui.topbar.breadcrumb')} className={cn('min-w-0', className)}>
+    <nav aria-label={copy('ui.topbar.breadcrumb')} className={cn('min-w-0 overflow-hidden', className)}>
       <ol className="flex min-w-0 items-center gap-1 text-sm">
         {crumbs.map((c, i) => {
           const last = i === crumbs.length - 1;
@@ -177,7 +177,7 @@ export function Breadcrumb({ crumbs, className }: { crumbs: Crumb[]; className?:
                 </span>
               ) : null}
               {c.href && !last ? (
-                <a href={c.href} className="truncate text-ink-2 no-underline hover:underline">
+                <a href={c.href} className="inline-flex min-h-6 min-w-6 items-center truncate text-ink-2 no-underline hover:underline">
                   {c.label}
                 </a>
               ) : (
@@ -214,7 +214,7 @@ export function Stepper({ label, steps, current, className }: StepperProps) {
               <span className={cn('num inline-flex h-5 w-5 items-center justify-center rounded-pill border text-xs', isCurrent ? 'border-ink bg-ink text-canvas' : s.status === 'done' ? 'border-ink text-ink' : 'border-line-2 text-ink-3')} aria-hidden="true">
                 {i + 1}
               </span>
-              <a href={s.href} aria-current={isCurrent ? 'step' : undefined} className={cn('no-underline hover:underline', isCurrent ? 'font-[500] text-ink' : 'text-ink-2')}>
+              <a href={s.href} aria-current={isCurrent ? 'step' : undefined} className={cn('inline-flex min-h-6 min-w-6 items-center no-underline hover:underline', isCurrent ? 'font-[500] text-ink' : 'text-ink-2')}>
                 {s.label}
               </a>
             </li>

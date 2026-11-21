@@ -113,6 +113,7 @@ function describeScene(info: SceneInfo | null, fallback: { chains: number; atoms
   }
   if (info.pocketCapped) parts.push(copy('ui.viewer.sticks_capped', { cap: formatCount(info.pocketCap), count: formatCount(info.pocketResidueCount) }));
   if (info.poseCount > 1) parts.push(copy('ui.viewer.pose_count', { count: formatCount(info.poseCount) }));
+  if (info.inducedBackbone) parts.push(copy('ui.viewer.induced_note'));
   const roles = info.roles && info.roles.mismatch === 0 ? describeRoles(info.roles) : '';
   if (roles) parts.push(roles);
   return parts.join(' ');
@@ -212,6 +213,22 @@ function Legend({ info, hasBox, poses }: { info: SceneInfo | null; hasBox: boole
         <>
           <span className="block size-2.5 rounded-pill bg-[var(--viewer-cofactor,var(--ink-2))] forced-color-adjust-none" aria-hidden="true" />
           {copy('ui.viewer.legend_cofactor')}: {formatList(info.cofactors)}
+        </>
+      ),
+    });
+  }
+  if (info?.inducedBackbone) {
+    items.push({
+      key: 'induced',
+      node: (
+        <>
+          <span
+            className="block h-[3px] w-5 forced-color-adjust-none"
+            style={{ background: 'repeating-linear-gradient(to right, var(--viewer-induced, var(--ink-3)) 0 5px, transparent 5px 8px)' }}
+            aria-hidden="true"
+            data-induced-backbone=""
+          />
+          {copy('ui.viewer.legend_induced')}
         </>
       ),
     });

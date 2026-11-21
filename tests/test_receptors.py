@@ -388,6 +388,11 @@ def test_fetch_by_pdb_id_uses_rcsb_or_says_offline(client, monkeypatch):
     assert r.status_code == 201 and calls == ["https://files.rcsb.org/download/1bzl.pdb"]
     assert r.json()["source"] == {"kind": "pdb_fetch", "filename": None, "pdb_id": "1BZL", "sample_id": None} and r.json()["name"] == "1BZL"
 
+    calls.clear()
+    r_af = client.post("/api/receptors", json={"pdb_id": "P28593"})
+    assert r_af.status_code == 201 and calls == ["https://alphafold.ebi.ac.uk/files/AF-P28593-F1-model_v4.pdb"]
+    assert r_af.json()["source"] == {"kind": "pdb_fetch", "filename": None, "pdb_id": "AF-P28593-F1", "sample_id": None}
+
     def offline(url, timeout=0):
         raise urllib.error.URLError("no network")
 
@@ -534,6 +539,7 @@ def test_pocket_scan_is_a_job_labelled_not_verified_and_feeds_a_suggestion(clien
     doc = client.get(f"/api/receptors/{tid}/pockets").json()
     assert doc["scanned"] is True and doc["evidence"] == "unverified" and len(doc["pockets"]) == 3 and doc["pockets"][0]["rank"] == 1
     assert all(p["verified"] is False and p["residues"] and p["id"].startswith("pocket_") and p["method"] == doc["method"] for p in doc["pockets"])
+    assert all(p.get("profile") and p["profile"]["evidence"] == "unverified" and 0.0 <= p["profile"]["druggability_index"] <= 1.0 for p in doc["pockets"])
     assert doc["note"].startswith("Suggestions from a geometric scan. They are starting points") and doc["at"]
     second = doc["pockets"][1]
     s = client.post(f"/api/receptors/{tid}/box/suggest", json={"mode": "pocket", "pocket_id": second["id"]}).json()

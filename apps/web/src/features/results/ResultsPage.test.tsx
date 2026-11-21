@@ -213,4 +213,56 @@ describe('ResultsPage', () => {
     const { container } = await mountResults(rows4, { text: 'Summary.', histogram: { bins: [-10], counts: [4] } }, doc);
     expect(container.querySelector('[data-size-binned]')!.textContent).toMatch(/too many molecules to show score against free bonds as dots/);
   });
+
+  it('supports non-blocking diverse chemotype shortlisting and Ligand Efficiency (LE) sorting', async () => {
+    const rows = [
+      {
+        rank: 1,
+        ligand: 'hit-large-scaffold-a1',
+        status: 'done',
+        heavy_atoms: 30,
+        ligand_efficiency: { state: 'value', value: 0.30, unit: 'kcal/(mol·atom)', direction: 'higher_better', basis: 'derived:le' },
+        chemotype: { cluster_id: 1, cluster_size: 2, is_rep: true, representative: 'hit-large-scaffold-a1' },
+        scores: { autodock_dg: { state: 'value', value: -9.0, unit: 'kcal/mol', basis: 'autodock-gpu' } },
+      },
+      {
+        rank: 2,
+        ligand: 'hit-analog-scaffold-a2',
+        status: 'done',
+        heavy_atoms: 31,
+        ligand_efficiency: { state: 'value', value: 0.28, unit: 'kcal/(mol·atom)', direction: 'higher_better', basis: 'derived:le' },
+        chemotype: { cluster_id: 1, cluster_size: 2, is_rep: false, representative: 'hit-large-scaffold-a1' },
+        scores: { autodock_dg: { state: 'value', value: -8.7, unit: 'kcal/mol', basis: 'autodock-gpu' } },
+      },
+      {
+        rank: 3,
+        ligand: 'fragment-compact-b1',
+        status: 'done',
+        heavy_atoms: 12,
+        ligand_efficiency: { state: 'value', value: 0.55, unit: 'kcal/(mol·atom)', direction: 'higher_better', basis: 'derived:le' },
+        chemotype: { cluster_id: 2, cluster_size: 1, is_rep: true, representative: 'fragment-compact-b1' },
+        scores: { autodock_dg: { state: 'value', value: -6.6, unit: 'kcal/mol', basis: 'autodock-gpu' } },
+      },
+    ];
+
+    const { container } = await mountResults(rows, {
+      text: 'Summary with diversity.',
+      comparable: ['AutoDock-GPU free energy'],
+      diversity: { clusters: 2, clustered: 3 },
+    });
+
+    // All 3 rows are shown by default (non-restrictive).
+    expect(container.querySelectorAll('[data-result-row]').length).toBe(3);
+
+    // Toggling "Diverse leads" keeps only the 2 cluster representatives.
+    fireEvent.click(screen.getByRole('radio', { name: /Diverse leads/i }));
+    const diverseNodes = Array.from(container.querySelectorAll('[data-result-row]')).map((el) => el.getAttribute('data-result-row'));
+    expect(diverseNodes).toEqual(['hit-large-scaffold-a1', 'fragment-compact-b1']);
+
+    // Sorting by Ligand efficiency (LE) places the compact high-LE fragment first.
+    const sortSelect = screen.getByLabelText('Sort');
+    fireEvent.change(sortSelect, { target: { value: 'le' } });
+    const sortedNodes = Array.from(container.querySelectorAll('[data-result-row]')).map((el) => el.getAttribute('data-result-row'));
+    expect(sortedNodes).toEqual(['fragment-compact-b1', 'hit-large-scaffold-a1']);
+  });
 });

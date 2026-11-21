@@ -92,11 +92,13 @@ class EnergyDoc(BaseModel):
 
 
 class ContactsDoc(BaseModel):
+    model_config = ConfigDict(extra="allow")
     method: str
     cutoff_A: float
     pose_id: str
     residues: List[Dict[str, Any]]
     typed: Optional[List[Dict[str, Any]]] = None
+    checks: Optional[Dict[str, Any]] = None
     note: str
     pairs: List[Dict[str, Any]] = Field(default_factory=list, description="atom pairs within the cut-off, nearest first (capped)")
 
@@ -170,6 +172,14 @@ def _sdf_properties(run: Dict[str, Any], row: Dict[str, Any], run_id: Optional[s
     return props
 
 
+def _try_receptor_text(run: Dict[str, Any], run_id: str) -> Optional[str]:
+    try:
+        text, _ = pose_layer.receptor_pdb(run, run_dir(run_id))
+        return text
+    except PoseError:
+        return None
+
+
 # ---- routes -------------------------------------------------------------------------------------------
 @router.get("/runs/{run_id}/results/{ligand}/poses", response_model=PoseListDoc)
 def list_ligand_poses(run_id: str, ligand: str, engine: Optional[str] = None) -> Dict[str, Any]:
@@ -177,7 +187,8 @@ def list_ligand_poses(run_id: str, ligand: str, engine: Optional[str] = None) ->
     box) with the url of each; 404 for a molecule that is not in the screen."""
     run = get_run(run_id)
     rows = _rows_or_404(run_id, ligand)
-    doc = pose_layer.pose_list_doc(run_id, rows, _box(run), engine=engine)
+    rec_text = _try_receptor_text(run, run_id)
+    doc = pose_layer.pose_list_doc(run_id, rows, _box(run), engine=engine, receptor_text=rec_text)
     if engine and engine not in doc["engines"]:
         raise LigandryError(422, "E_VALIDATION", f"'{engine}' did not run this molecule.", cause=f"Engines with a result: {', '.join(r['engine'] for r in rows)}.")
     return doc
@@ -191,6 +202,7 @@ def list_ligand_poses(run_id: str, ligand: str, engine: Optional[str] = None) ->
                                          "chemical/x-pdbqt": {"schema": {"type": "string"}}}},
                        **_errors(404, 409, 422, 503)})
 def get_pose(run_id: str, pose_id: str, format: str = Query("sdf", pattern="^(sdf|pdb|pdbqt|cif)$"),
+             part: str = Query("ligand", pattern="^(ligand|protein|complex)$"),
              hydrogens: int = Query(1, ge=0, le=1), meta: int = Query(0, ge=0, le=1), download: int = 0,
              validity: int = Query(0, ge=0, le=1, description="1 adds the stored physical-check result to the SDF properties (only what was already computed)")):
     """One pose as SDF (default; bond orders and hydrogens from the template molecule), PDB or PDBQT, with the frame
@@ -199,20 +211,31 @@ def get_pose(run_id: str, pose_id: str, format: str = Query("sdf", pattern="^(sd
     run = get_run(run_id)
     row, n = _result_for_pose(run_id, pose_id)
     ident = f"{row['ligand']}:{pose_id}"
+    rec_text = _try_receptor_text(run, run_id)
     try:
         if meta:
             from .plan import audit_of_run
-            return JSONResponse(pose_layer.pose_meta(run_id, row, n, format, prefix_dir(), _box(run),
+            return JSONResponse(pose_layer.pose_meta(run_id, row, n, format, prefix_dir(), _box(run), receptor_text=rec_text,
                                                      audit=audit_of_run(run_id, run, row["ligand"]), config=run.get("config")))
-        text, media = pose_layer.pose_file(row, n, format, prefix_dir(), hydrogens=bool(hydrogens), properties=_sdf_properties(run, row, run_id, n if validity else None))
+        text, media = pose_layer.pose_file(
+            row, n, format, prefix_dir(), hydrogens=bool(hydrogens),
+            properties=_sdf_properties(run, row, run_id, n if validity else None), receptor_text=rec_text, part=part,
+        )
+        listing = pose_layer.list_poses(row, receptor_text=rec_text)
     except PoseError as exc:
         raise _raise(exc, run_id, ident)
     sha = hashlib.sha256(text.encode()).hexdigest()
-    headers = {"X-Ligandry-Frame": pose_layer.FRAME.get(row["engine"], "receptor"), "X-Ligandry-Pose-Id": pose_id,
-               "X-Ligandry-Ligand": row["ligand"], "X-Ligandry-Engine": row["engine"], "ETag": f'"{sha[:16]}"', "X-Ligandry-Sha256": sha}
+    frame = listing.get("frame") or pose_layer.FRAME.get(row["engine"], "receptor")
+    headers = {"X-Ligandry-Frame": frame, "X-Ligandry-Pose-Id": pose_id,
+               "X-Ligandry-Ligand": row["ligand"], "X-Ligandry-Engine": row["engine"],
+               "X-Ligandry-Part": part, "ETag": f'"{sha[:16]}"', "X-Ligandry-Sha256": sha}
+    pose_info = next((p for p in listing.get("poses", []) if int(p["n"]) == n), {})
+    if pose_info.get("backbone_rmsd_angstrom") is not None:
+        headers["X-Ligandry-Backbone-Rmsd"] = str(pose_info["backbone_rmsd_angstrom"])
     if download:
         safe = "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in row["ligand"])
-        headers["Content-Disposition"] = f'attachment; filename="{safe}_{row["engine"]}_pose{n}.{format}"'
+        suffix = f"_{part}" if part != "ligand" else ""
+        headers["Content-Disposition"] = f'attachment; filename="{safe}_{row["engine"]}_pose{n}{suffix}.{format}"'
     return Response(text, media_type=media, headers=headers)
 
 
@@ -278,10 +301,13 @@ def ligand_energy(run_id: str, ligand: str, engine: str = "autodock-gpu", pose_i
 
 @router.get("/runs/{run_id}/results/{ligand}/contacts", response_model=ContactsDoc)
 def ligand_contacts(run_id: str, ligand: str, pose_id: Optional[str] = None, engine: Optional[str] = None,
-                    cutoff_A: float = Query(pose_layer.DEFAULT_CONTACT_CUTOFF_A, gt=0, le=12)) -> Dict[str, Any]:
-    """Residues within `cutoff_A` of the pose (the best pose by default): distance only, not a hydrogen-bond claim."""
+                    cutoff_A: float = Query(pose_layer.DEFAULT_CONTACT_CUTOFF_A, gt=0, le=12),
+                    typed: int = Query(0, ge=0, le=1)) -> Dict[str, Any]:
+    """Residues within `cutoff_A` of the pose (the best pose by default): distance only by default, plus geometric
+    non-covalent interaction candidates when `typed=1`."""
     run = get_run(run_id)
     rows = _rows_or_404(run_id, ligand)
+    rec_text = _try_receptor_text(run, run_id)
     if pose_id:
         row, n = _result_for_pose(run_id, pose_id)
         if row["ligand"] != ligand:
@@ -291,16 +317,16 @@ def ligand_contacts(run_id: str, ligand: str, pose_id: Optional[str] = None, eng
         if row is None:
             raise LigandryError(409, "NOT_COLLECTED", "This molecule has no pose to measure contacts on.",
                                 cause="; ".join(f"{r['engine']}: {r.get('error') or r['status']}" for r in rows), subject=Subject(kind="ligand", id=ligand))
-        listing = pose_layer.list_poses(row)
+        listing = pose_layer.list_poses(row, receptor_text=rec_text)
         if not listing.get("available"):
             raise LigandryError(409, "NOT_COLLECTED", "This engine's poses are not saved yet.", cause=listing.get("reason"),
                                 subject=Subject(kind="ligand", id=ligand))
         n = int(listing.get("best") or 1)
     try:
         receptor_text, _ = pose_layer.receptor_pdb(run, run_dir(run_id))
-        return pose_layer.contacts_doc(row, n, receptor_text, cutoff_A, prefix_dir())
+        return pose_layer.contacts_doc(row, n, receptor_text, cutoff_A, prefix_dir(), include_typed=bool(typed))
     except PoseError as exc:
         raise _raise(exc, run_id, ligand)
 
 
-capabilities.enable("pose_serving")
+capabilities.enable("pose_serving", "typed_contacts")

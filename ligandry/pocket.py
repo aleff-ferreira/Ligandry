@@ -564,6 +564,44 @@ def check_box(table: AtomTable, center: Sequence[float], size: Sequence[float], 
 _DIRECTIONS = np.array([d for d in np.array(np.meshgrid([-1, 0, 1], [-1, 0, 1], [-1, 0, 1], indexing="ij")).reshape(3, -1).T
                         if np.abs(d).sum() in (1, 3)], dtype=int)       # 6 axes + 8 diagonals = 14 rays
 
+_HYDROPHOBIC_RES = {"ALA", "VAL", "LEU", "ILE", "MET", "PHE", "TRP", "PRO", "CYS"}
+_POLAR_RES = {"SER", "THR", "ASN", "GLN", "TYR"}
+_AROMATIC_RES = {"PHE", "TYR", "TRP", "HIS", "HID", "HIE", "HIP"}
+_CHARGED_RES = {"ASP", "GLU", "LYS", "ARG", "HIS", "HID", "HIE", "HIP"}
+
+
+def pocket_profile(table: AtomTable, lining: np.ndarray, buriedness: float, volume_a3: float) -> Dict[str, Any]:
+    """Physicochemical lining-residue composition and heuristic enclosure/druggability profile (unverified)."""
+    seen_res: Dict[Tuple[str, int, str], str] = {}
+    for c, rn, rs, ic in zip(table.chain[lining], table.resname[lining], table.resseq[lining], table.icode[lining]):
+        seen_res.setdefault((str(c), int(rs), str(ic)), str(rn).upper())
+    resnames = list(seen_res.values())
+    total = len(resnames)
+    hydrophobic = sum(1 for r in resnames if r in _HYDROPHOBIC_RES)
+    polar = sum(1 for r in resnames if r in _POLAR_RES)
+    aromatic = sum(1 for r in resnames if r in _AROMATIC_RES)
+    charged = sum(1 for r in resnames if r in _CHARGED_RES)
+    h_frac = round(hydrophobic / total, 3) if total else 0.0
+    p_frac = round(polar / total, 3) if total else 0.0
+    enclosure = round(min(1.0, max(0.0, float(buriedness))), 2)
+    vol_factor = (
+        min(1.0, max(0.0, float(volume_a3) / 500.0))
+        if float(volume_a3) <= 1200.0
+        else max(0.3, 1.0 - (float(volume_a3) - 1200.0) / 3000.0)
+    )
+    druggability = round(min(1.0, max(0.0, 0.45 * enclosure + 0.35 * h_frac + 0.20 * vol_factor)), 2)
+    return {
+        "hydrophobic_count": hydrophobic,
+        "hydrophobic_fraction": h_frac,
+        "polar_count": polar,
+        "polar_fraction": p_frac,
+        "aromatic_count": aromatic,
+        "charged_count": charged,
+        "enclosure_score": enclosure,
+        "druggability_index": druggability,
+        "evidence": "unverified",
+    }
+
 
 def pocket_scan(table: AtomTable, lattice: float = 1.5, probe_angstrom: float = 2.6, shell_angstrom: float = 6.0,
                 ray_length_angstrom: float = 12.0, min_buried_rays: int = 12, min_points: int = 12,
@@ -641,11 +679,15 @@ def pocket_scan(table: AtomTable, lattice: float = 1.5, probe_angstrom: float = 
         lining = np.zeros(len(table), dtype=bool)
         if d2.size:
             lining[np.flatnonzero(near)[(d2 <= 4.0 ** 2).any(axis=1)]] = True
+        vol_a3 = round(len(members) * lattice ** 3, 1)
+        buriedness_val = round(float(buried_hits[members].mean()) / len(_DIRECTIONS), 2)
         pockets.append({"rank": len(pockets) + 1, "center": [round(float(v), 2) for v in centre],
                         "extent": [round(float(v), 2) for v in (pts.max(axis=0) - pts.min(axis=0))],
-                        "points": pts.round(2).tolist(), "volume_angstrom3": round(len(members) * lattice ** 3, 1),
-                        "buriedness": round(float(buried_hits[members].mean()) / len(_DIRECTIONS), 2),
-                        "residues": table.residue_ids(lining), "evidence": "unverified",
+                        "points": pts.round(2).tolist(), "volume_angstrom3": vol_a3,
+                        "buriedness": buriedness_val,
+                        "residues": table.residue_ids(lining),
+                        "profile": pocket_profile(table, lining, buriedness_val, vol_a3),
+                        "evidence": "unverified",
                         "note": "Suggestions from a geometric scan. They are starting points, not predictions of where your molecules bind."})
         if len(pockets) >= max_pockets:
             break
