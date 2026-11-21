@@ -63,7 +63,7 @@ ligandry stop     # Stops the local background server
 ## Workbench Tour
 
 ### 1. Zero-Silent-Rigid Flexibility & 2D Torsion Audit
-Every ligand's torsion tree is cross-checked between **RDKit**, **Meeko**, and the selected engines' hard torsion/atom ceilings. Click any molecule to inspect free, frozen, and macrocycle-cut bonds in 2D, see the exact torsional entropy penalty (`+0.2983 kcal/mol` per free bond in AutoDock 4), and override individual bonds when needed.
+Every ligand's torsion tree is cross-checked between **RDKit**, **Meeko**, and the selected engines' hard torsion/atom ceilings. Click any molecule to inspect free, frozen, and macrocycle-cut bonds in 2D, see the exact torsional entropy penalty (`+0.2983 kcal/mol` per free bond in AutoDock 4), and override individual bonds when needed. On a docked pose the same roles can be switched on in 3D (free, frozen, fixed-by-you and cut bonds, each a shape of its own): they are the audit's plan placed on the pose's atoms, checked against the bonds AutoDock's own output lists as turning, and never a measurement of the pose.
 
 <p align="center">
   <img src="docs/screenshots/flexibility-audit.png" alt="2D Molecular Flexibility and Torsion Audit Drawer" width="100%" />
@@ -96,6 +96,17 @@ Every completed screen seals an immutable audit trail: SHA-256 digests of input 
 <p align="center">
   <img src="docs/screenshots/record-provenance.png" alt="Sealed Scientific Record and Input Hash Verification" width="100%" />
 </p>
+
+### 6. Physical-Plausibility Checks on Every Pose (optional)
+Open a molecule's **Physical checks** tab to run the 18 published [PoseBusters](https://doi.org/10.1039/d3sc04185a) checks on its docked poses: bond lengths and angles, planar rings, internal clashes, strain, clashes and overlap with the protein, and whether the pose is still the molecule you docked. Each check shows its verdict, the limit the tool applied and what was measured; the checks added after the paper are listed apart.
+
+It is a **diagnostic, never a filter**: no ranking, score or export changes, and a pose that passes is not thereby correct (for classical engines the published data show almost every pose passes whether or not it is near-native). The published numbers sit beside the verdict, recomputed from the authors' public data. Boltz-2 poses (their own prediction frame) and DynamicBind poses (not saved) are reported as not applicable, with the reason. Evidence, limits and acceptance checks: [`docs/design/UPGRADE_RECOMMENDATION_2026-11-20.md`](docs/design/UPGRADE_RECOMMENDATION_2026-11-20.md).
+
+The checks live in their own optional component, so nothing else changes if you skip it:
+
+```bash
+ligandry install --with pose-validity     # RDKit + PoseBusters 0.6.5 in an isolated environment under ~/.ligandry
+```
 
 ---
 
@@ -195,6 +206,16 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev,server]"
 
 # Web workbench checks (Vitest, TypeScript, ESLint, Stylelint, bundle size, WCAG contrast & palette gates)
 cd apps/web && npm ci && npm run check
+
+# Screenshots of any route in both colour schemes against the built-in fake API (no GPU, engines or real data needed;
+# needs a Chromium: the Playwright cache, or LIGANDRY_CHROMIUM=/path/to/chrome)
+npm run build && node fake-api/server.mjs --port 8441 --static ../../ligandry/web &
+npm run shoot -- --base http://127.0.0.1:8441 --out /tmp/shots --scheme both --routes / /screens/run-finished/results
+
+# From WSL2: measure the 3D view in the Windows Chrome, on its real graphics card (needs the fake API above; prints one JSON object)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w scripts/gpu-check-windows.ps1)" -Discrete
 ```
+
+The look of the interface (the "Spectral bench" identity, the 3D viewer, the charts and the settings pattern) is specified in [`docs/UX_SPEC.md`](docs/UX_SPEC.md) section 8 and recorded, with before and after screenshots, in [`docs/design/GUI_REDESIGN_2026-11-21.md`](docs/design/GUI_REDESIGN_2026-11-21.md).
 
 Component manifests live in [`ligandry/components/*.toml`](ligandry/components) with conditional host capability tokens (such as `gpu:blackwell`), and docking adapters implement [`ligandry.engines.base.Engine`](ligandry/engines/base.py). Architectural milestones are documented in [`docs/PLAN.md`](docs/PLAN.md).
