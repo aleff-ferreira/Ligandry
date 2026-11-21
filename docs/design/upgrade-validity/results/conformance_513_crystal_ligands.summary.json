@@ -1,0 +1,318 @@
+{
+ "all_513": {
+  "all_18_pass_agree": 512,
+  "all_18_pass_disagree": 1,
+  "complexes": 513,
+  "errors": 0,
+  "examples": {
+   "energy_ratio_within_threshold": [
+    {
+     "id": "7T0U_E3I",
+     "paper": false,
+     "this_run": true
+    }
+   ]
+  },
+  "paper_all_18_pass": 509,
+  "per_check": {
+   "aromatic_ring_flatness_passes": {
+    "agree": 513,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "bond_angles_within_bounds": {
+    "agree": 513,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "bond_lengths_within_bounds": {
+    "agree": 513,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "docked_ligand_successfully_loaded": {
+    "agree": 513,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "double_bond_flatness_passes": {
+    "agree": 513,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "double_bond_stereochemistry_preserved": {
+    "agree": 513,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "energy_ratio_within_threshold": {
+    "agree": 512,
+    "disagree": 1,
+    "not_evaluated": 0
+   },
+   "molecular_bonds_preserved": {
+    "agree": 513,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "molecular_formula_preserved": {
+    "agree": 513,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "molecule_passes_rdkit_sanity_check": {
+    "agree": 513,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "no_clashes_with_inorganic_cofactors": {
+    "agree": 513,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "no_clashes_with_organic_cofactors": {
+    "agree": 513,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "no_clashes_with_protein": {
+    "agree": 513,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "no_internal_clashes": {
+    "agree": 513,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "no_volume_clash_with_inorganic_cofactors": {
+    "agree": 513,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "no_volume_clash_with_organic_cofactors": {
+    "agree": 513,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "no_volume_clash_with_protein": {
+    "agree": 513,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "sp3_stereochemistry_preserved": {
+    "agree": 513,
+    "disagree": 0,
+    "not_evaluated": 0
+   }
+  },
+  "this_run_all_18_pass": 510
+ },
+ "astex_85": {
+  "all_18_pass_agree": 85,
+  "all_18_pass_disagree": 0,
+  "complexes": 85,
+  "errors": 0,
+  "examples": {},
+  "paper_all_18_pass": 83,
+  "per_check": {
+   "aromatic_ring_flatness_passes": {
+    "agree": 85,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "bond_angles_within_bounds": {
+    "agree": 85,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "bond_lengths_within_bounds": {
+    "agree": 85,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "docked_ligand_successfully_loaded": {
+    "agree": 85,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "double_bond_flatness_passes": {
+    "agree": 85,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "double_bond_stereochemistry_preserved": {
+    "agree": 85,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "energy_ratio_within_threshold": {
+    "agree": 85,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "molecular_bonds_preserved": {
+    "agree": 85,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "molecular_formula_preserved": {
+    "agree": 85,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "molecule_passes_rdkit_sanity_check": {
+    "agree": 85,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "no_clashes_with_inorganic_cofactors": {
+    "agree": 85,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "no_clashes_with_organic_cofactors": {
+    "agree": 85,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "no_clashes_with_protein": {
+    "agree": 85,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "no_internal_clashes": {
+    "agree": 85,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "no_volume_clash_with_inorganic_cofactors": {
+    "agree": 85,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "no_volume_clash_with_organic_cofactors": {
+    "agree": 85,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "no_volume_clash_with_protein": {
+    "agree": 85,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "sp3_stereochemistry_preserved": {
+    "agree": 85,
+    "disagree": 0,
+    "not_evaluated": 0
+   }
+  },
+  "this_run_all_18_pass": 83
+ },
+ "paper_subset_308": {
+  "all_18_pass_agree": 308,
+  "all_18_pass_disagree": 0,
+  "complexes": 308,
+  "errors": 0,
+  "examples": {},
+  "paper_all_18_pass": 307,
+  "per_check": {
+   "aromatic_ring_flatness_passes": {
+    "agree": 308,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "bond_angles_within_bounds": {
+    "agree": 308,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "bond_lengths_within_bounds": {
+    "agree": 308,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "docked_ligand_successfully_loaded": {
+    "agree": 308,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "double_bond_flatness_passes": {
+    "agree": 308,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "double_bond_stereochemistry_preserved": {
+    "agree": 308,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "energy_ratio_within_threshold": {
+    "agree": 308,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "molecular_bonds_preserved": {
+    "agree": 308,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "molecular_formula_preserved": {
+    "agree": 308,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "molecule_passes_rdkit_sanity_check": {
+    "agree": 308,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "no_clashes_with_inorganic_cofactors": {
+    "agree": 308,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "no_clashes_with_organic_cofactors": {
+    "agree": 308,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "no_clashes_with_protein": {
+    "agree": 308,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "no_internal_clashes": {
+    "agree": 308,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "no_volume_clash_with_inorganic_cofactors": {
+    "agree": 308,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "no_volume_clash_with_organic_cofactors": {
+    "agree": 308,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "no_volume_clash_with_protein": {
+    "agree": 308,
+    "disagree": 0,
+    "not_evaluated": 0
+   },
+   "sp3_stereochemistry_preserved": {
+    "agree": 308,
+    "disagree": 0,
+    "not_evaluated": 0
+   }
+  },
+  "this_run_all_18_pass": 307
+ },
+ "posebusters_version": "0.6.5",
+ "rdkit_version": "2026.09.2",
+ "repeat": 1,
+ "run_to_run_flips": {},
+ "seconds": 397.5
+}

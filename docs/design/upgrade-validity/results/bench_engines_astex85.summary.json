@@ -1,0 +1,50 @@
+{
+ "complexes": 85,
+ "engines": {
+  "autodock-gpu": {
+   "attempted": 85,
+   "both": 31,
+   "bound": 0.9024599782724192,
+   "correct": 32,
+   "failing_checks": {
+    "internal_energy": 1
+   },
+   "no_pose_reasons": {
+    "receptor preparation failed: mk_prepare_receptor.py failed (1):": 21,
+    "receptor preparation failed: pdb2pqr failed (1):": 8
+   },
+   "poses": 56,
+   "valid": 55,
+   "valid_given_correct": [
+    31,
+    32
+   ],
+   "valid_given_incorrect": [
+    24,
+    24
+   ],
+   "verdict": "PASS"
+  },
+  "gnina": {
+   "attempted": 85,
+   "both": 57,
+   "bound": 0.9092292315634326,
+   "correct": 57,
+   "failing_checks": {},
+   "no_pose_reasons": {},
+   "poses": 85,
+   "valid": 85,
+   "valid_given_correct": [
+    57,
+    57
+   ],
+   "valid_given_incorrect": [
+    28,
+    28
+   ],
+   "verdict": "PASS"
+  }
+ },
+ "records_with_error": 0,
+ "set": "astex85"
+}

@@ -1,0 +1,348 @@
+{
+ "all": {
+  "all_18_changed_outcome": 2,
+  "all_18_pass_direct": 510,
+  "all_18_pass_rebuilt": 508,
+  "all_18_same_outcome": 511,
+  "changed_examples": {
+   "double_bond_flat": [
+    {
+     "direct": true,
+     "id": "7P4J_5JK",
+     "rebuilt": false
+    }
+   ],
+   "energy_ratio": [
+    {
+     "direct": true,
+     "id": "7T0U_E3I",
+     "rebuilt": false
+    }
+   ]
+  },
+  "compared": 513,
+  "complexes": 513,
+  "per_check": {
+   "aromatic_flat": {
+    "changed": 0,
+    "same": 513,
+    "unknown": 0
+   },
+   "bond_angles": {
+    "changed": 0,
+    "same": 513,
+    "unknown": 0
+   },
+   "bond_lengths": {
+    "changed": 0,
+    "same": 513,
+    "unknown": 0
+   },
+   "bonds": {
+    "changed": 0,
+    "same": 513,
+    "unknown": 0
+   },
+   "chirality": {
+    "changed": 0,
+    "same": 513,
+    "unknown": 0
+   },
+   "double_bond_flat": {
+    "changed": 1,
+    "same": 512,
+    "unknown": 0
+   },
+   "double_bond_stereo": {
+    "changed": 0,
+    "same": 513,
+    "unknown": 0
+   },
+   "energy_ratio": {
+    "changed": 1,
+    "same": 512,
+    "unknown": 0
+   },
+   "formula": {
+    "changed": 0,
+    "same": 513,
+    "unknown": 0
+   },
+   "inorganic_cofactor_distance": {
+    "changed": 0,
+    "same": 513,
+    "unknown": 0
+   },
+   "inorganic_cofactor_volume": {
+    "changed": 0,
+    "same": 513,
+    "unknown": 0
+   },
+   "internal_clash": {
+    "changed": 0,
+    "same": 513,
+    "unknown": 0
+   },
+   "load": {
+    "changed": 0,
+    "same": 513,
+    "unknown": 0
+   },
+   "organic_cofactor_distance": {
+    "changed": 0,
+    "same": 513,
+    "unknown": 0
+   },
+   "organic_cofactor_volume": {
+    "changed": 0,
+    "same": 513,
+    "unknown": 0
+   },
+   "protein_distance": {
+    "changed": 0,
+    "same": 513,
+    "unknown": 0
+   },
+   "protein_volume": {
+    "changed": 0,
+    "same": 513,
+    "unknown": 0
+   },
+   "sanitization": {
+    "changed": 0,
+    "same": 513,
+    "unknown": 0
+   }
+  },
+  "rmsd_to_crystal_A": {
+   "max": 0.0,
+   "median": 0.0,
+   "p95": 0.0
+  },
+  "stages": {
+   "ok": 513
+  }
+ },
+ "astex_85": {
+  "all_18_changed_outcome": 0,
+  "all_18_pass_direct": 83,
+  "all_18_pass_rebuilt": 83,
+  "all_18_same_outcome": 85,
+  "changed_examples": {},
+  "compared": 85,
+  "complexes": 85,
+  "per_check": {
+   "aromatic_flat": {
+    "changed": 0,
+    "same": 85,
+    "unknown": 0
+   },
+   "bond_angles": {
+    "changed": 0,
+    "same": 85,
+    "unknown": 0
+   },
+   "bond_lengths": {
+    "changed": 0,
+    "same": 85,
+    "unknown": 0
+   },
+   "bonds": {
+    "changed": 0,
+    "same": 85,
+    "unknown": 0
+   },
+   "chirality": {
+    "changed": 0,
+    "same": 85,
+    "unknown": 0
+   },
+   "double_bond_flat": {
+    "changed": 0,
+    "same": 85,
+    "unknown": 0
+   },
+   "double_bond_stereo": {
+    "changed": 0,
+    "same": 85,
+    "unknown": 0
+   },
+   "energy_ratio": {
+    "changed": 0,
+    "same": 85,
+    "unknown": 0
+   },
+   "formula": {
+    "changed": 0,
+    "same": 85,
+    "unknown": 0
+   },
+   "inorganic_cofactor_distance": {
+    "changed": 0,
+    "same": 85,
+    "unknown": 0
+   },
+   "inorganic_cofactor_volume": {
+    "changed": 0,
+    "same": 85,
+    "unknown": 0
+   },
+   "internal_clash": {
+    "changed": 0,
+    "same": 85,
+    "unknown": 0
+   },
+   "load": {
+    "changed": 0,
+    "same": 85,
+    "unknown": 0
+   },
+   "organic_cofactor_distance": {
+    "changed": 0,
+    "same": 85,
+    "unknown": 0
+   },
+   "organic_cofactor_volume": {
+    "changed": 0,
+    "same": 85,
+    "unknown": 0
+   },
+   "protein_distance": {
+    "changed": 0,
+    "same": 85,
+    "unknown": 0
+   },
+   "protein_volume": {
+    "changed": 0,
+    "same": 85,
+    "unknown": 0
+   },
+   "sanitization": {
+    "changed": 0,
+    "same": 85,
+    "unknown": 0
+   }
+  },
+  "rmsd_to_crystal_A": {
+   "max": 0.0,
+   "median": 0.0,
+   "p95": 0.0
+  },
+  "stages": {
+   "ok": 85
+  }
+ },
+ "meeko": "0.8.0",
+ "paper_subset_308": {
+  "all_18_changed_outcome": 0,
+  "all_18_pass_direct": 307,
+  "all_18_pass_rebuilt": 307,
+  "all_18_same_outcome": 308,
+  "changed_examples": {},
+  "compared": 308,
+  "complexes": 308,
+  "per_check": {
+   "aromatic_flat": {
+    "changed": 0,
+    "same": 308,
+    "unknown": 0
+   },
+   "bond_angles": {
+    "changed": 0,
+    "same": 308,
+    "unknown": 0
+   },
+   "bond_lengths": {
+    "changed": 0,
+    "same": 308,
+    "unknown": 0
+   },
+   "bonds": {
+    "changed": 0,
+    "same": 308,
+    "unknown": 0
+   },
+   "chirality": {
+    "changed": 0,
+    "same": 308,
+    "unknown": 0
+   },
+   "double_bond_flat": {
+    "changed": 0,
+    "same": 308,
+    "unknown": 0
+   },
+   "double_bond_stereo": {
+    "changed": 0,
+    "same": 308,
+    "unknown": 0
+   },
+   "energy_ratio": {
+    "changed": 0,
+    "same": 308,
+    "unknown": 0
+   },
+   "formula": {
+    "changed": 0,
+    "same": 308,
+    "unknown": 0
+   },
+   "inorganic_cofactor_distance": {
+    "changed": 0,
+    "same": 308,
+    "unknown": 0
+   },
+   "inorganic_cofactor_volume": {
+    "changed": 0,
+    "same": 308,
+    "unknown": 0
+   },
+   "internal_clash": {
+    "changed": 0,
+    "same": 308,
+    "unknown": 0
+   },
+   "load": {
+    "changed": 0,
+    "same": 308,
+    "unknown": 0
+   },
+   "organic_cofactor_distance": {
+    "changed": 0,
+    "same": 308,
+    "unknown": 0
+   },
+   "organic_cofactor_volume": {
+    "changed": 0,
+    "same": 308,
+    "unknown": 0
+   },
+   "protein_distance": {
+    "changed": 0,
+    "same": 308,
+    "unknown": 0
+   },
+   "protein_volume": {
+    "changed": 0,
+    "same": 308,
+    "unknown": 0
+   },
+   "sanitization": {
+    "changed": 0,
+    "same": 308,
+    "unknown": 0
+   }
+  },
+  "rmsd_to_crystal_A": {
+   "max": 0.0,
+   "median": 0.0,
+   "p95": 0.0
+  },
+  "stages": {
+   "ok": 308
+  }
+ },
+ "posebusters": "0.6.5",
+ "rdkit": "2026.09.2",
+ "seconds": 199.0
+}
