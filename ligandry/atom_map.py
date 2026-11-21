@@ -18,6 +18,7 @@ measurement of the pose (the measured check is I11, unbuilt). The module needs n
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
@@ -73,20 +74,24 @@ def _subgraph(elements: Sequence[str], pairs: Sequence[Tuple[int, int]], ids: Se
 def sdf_molecule(record: str) -> Optional[Tuple[List[str], List[Tuple[int, int]]]]:
     """The atoms (element symbols, in file order) and bonds (0-based atom pairs) of the first record of an SDF (V2000), or None
     when the record is not one this reader understands."""
-    lines = record.lstrip("\n").splitlines()
-    if len(lines) < 4 or "V3000" in lines[3]:
+    lines = record.splitlines()
+    # The counts line is the fourth line, but the title may be empty and a reader upstream may have lost it: find the line that
+    # says which molfile version this is (one of the first six) instead of trusting a position.
+    counts = next((i for i in range(min(len(lines), 6)) if re.search(r"V[23]000\s*$", lines[i])), None)
+    if counts is None or "V3000" in lines[counts]:
         return None
     try:
-        n_atoms, n_bonds = int(lines[3][0:3]), int(lines[3][3:6])
+        n_atoms, n_bonds = int(lines[counts][0:3]), int(lines[counts][3:6])
     except ValueError:
         return None
-    if len(lines) < 4 + n_atoms + n_bonds:
+    first = counts + 1
+    if len(lines) < first + n_atoms + n_bonds:
         return None
-    elements = [line[31:34].strip() for line in lines[4:4 + n_atoms]]
+    elements = [line[31:34].strip() for line in lines[first:first + n_atoms]]
     if not all(elements):
         return None
     pairs = []
-    for line in lines[4 + n_atoms:4 + n_atoms + n_bonds]:
+    for line in lines[first + n_atoms:first + n_atoms + n_bonds]:
         try:
             pairs.append((int(line[0:3]) - 1, int(line[3:6]) - 1))
         except ValueError:
