@@ -1,25 +1,35 @@
 // Shared 3D structure and search-box viewer (UX_SPEC 4.1, 4.2, 6.5; owner W5).
-// Checks WebGL 2 honestly: when unavailable, prints the exact fallback message and keeps keyboard box nudging and numeric
-// paths completely operable. Never uses engine accent colours for protein chains (neutral tints only, 4.1).
-import { RotateCcw, Undo2, Redo2 } from 'lucide-react';
-import { useCallback, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
-import { announce, formatCount, formatDecimal } from '../lib';
+// Checks WebGL 2 honestly: when unavailable (or when the context cannot be made), prints the exact fallback message and
+// keeps keyboard box nudging and every numeric path completely operable. Never uses engine accent colours for protein
+// chains (neutral tints only, 4.1); a docked pose's carbons take the accent of the engine that made it (6.5).
+//
+// This file is the always-loaded part: the frame, the controls under the canvas, the legend and the text twin. The canvas,
+// the camera and the renderer are `ViewerStage` and the lazy `webgl-viewer` chunk.
+import { Focus, Maximize2, Redo2, RotateCcw, Undo2, ZoomIn, ZoomOut } from 'lucide-react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { announce, formatCount, formatDecimal, formatList } from '../lib';
 import { copy } from '../messages';
-import { Button, SegmentedControl, cn } from '../ui';
+import { Button, EngineChip, IconButton, SegmentedControl, cn } from '../ui';
+import { HANDLE_IDS, nudgeBox } from './box';
+import { POCKET_CUTOFF } from './limits';
 import { parseStructureText } from './pdb';
+import { SNAPSHOT_FILE } from './snapshot';
+import { countRoles, rolesKey, type RoleCounts } from './roles';
+import type { BoxHandleId, RendererInfo, SceneInfo, SnapshotVariant, StageInput, StageLifecycle, ViewerBox, ViewerPoseOverlay } from './types';
+import { ViewerStage, type ViewerStageHandle } from './ViewerStage';
 
-export type BoxHandleId = 'centre' | 'px' | 'nx' | 'py' | 'ny' | 'pz' | 'nz';
+export type { BoxHandleId, ViewerBox, ViewerPoseOverlay } from './types';
 
-export interface ViewerBox {
-  center: [number, number, number];
-  size: [number, number, number];
-}
-
-export interface ViewerPoseOverlay {
-  id: string;
-  label: string;
-  structureText: string;
-}
+/**
+ * Whether the audit's bond roles can be drawn on the shown pose (UX_SPEC 5.10). A page may only say what it can prove: the audit
+ * numbers its atoms by the prepared molecule and a pose file its own way, so the server matches the two molecules and sends each
+ * bond as a pair of the pose's own atoms (`ViewerPoseOverlay.roles`). When it cannot, the page says why and the control is shown
+ * disabled with that reason in words beside it. The roles are the plan for the molecule, never a measurement of the pose.
+ */
+export type MovedBondsInput =
+  | { state: 'unavailable'; reason: string }
+  | { state: 'available'; /** Bonds the server left out because an identical bond has another role. */ ambiguous?: number };
+export { nudgeBox };
 
 export interface ViewerShellProps {
   structureText?: string | null;
@@ -28,6 +38,8 @@ export interface ViewerShellProps {
   cube?: boolean;
   spacing?: number;
   onBoxChange?: (next: ViewerBox) => void;
+  /** The box while a handle is being dragged in 3D, `null` when the drag ends: lets the page show its numbers live. The edit itself is `onBoxChange`, once, at release. */
+  onBoxPreview?: (next: ViewerBox | null) => void;
   canUndo?: boolean;
   canRedo?: boolean;
   onUndo?: () => void;
@@ -36,6 +48,10 @@ export interface ViewerShellProps {
   viewValue?: string;
   onViewChange?: (value: string) => void;
   poses?: ViewerPoseOverlay[];
+  /** Whether the audit's bond roles can be drawn on the pose; absent when the page has no such thing to offer. */
+  movedBonds?: MovedBondsInput;
+  /** Start with the roles drawn (the control is on). Off by default: the plain pose is what a person opens first. */
+  rolesInitiallyOn?: boolean;
   /** Override WebGL 2 detection in tests or gallery cells. */
   webgl2Available?: boolean;
   className?: string;
@@ -57,82 +73,186 @@ export function detectWebGL2(): boolean {
   }
 }
 
-const MIN_EDGE = 1;
+const HANDLE_LABEL: Record<BoxHandleId, () => string> = {
+  centre: () => copy('ui.viewer.handle_centre'),
+  px: () => copy('ui.viewer.handle_px'),
+  nx: () => copy('ui.viewer.handle_nx'),
+  py: () => copy('ui.viewer.handle_py'),
+  ny: () => copy('ui.viewer.handle_ny'),
+  pz: () => copy('ui.viewer.handle_pz'),
+  nz: () => copy('ui.viewer.handle_nz'),
+};
 
-export function nudgeBox(
-  box: ViewerBox,
-  handle: BoxHandleId,
-  axis: 0 | 1 | 2,
-  delta: number,
-  cube = false,
-): ViewerBox {
-  const center: [number, number, number] = [...box.center];
-  const size: [number, number, number] = [...box.size];
-  if (handle === 'centre') {
-    center[axis] = Math.round((center[axis] + delta) * 100) / 100;
-    return { center, size };
-  }
-  const faceAxis: Record<Exclude<BoxHandleId, 'centre'>, { idx: 0 | 1 | 2; sign: 1 | -1 }> = {
-    px: { idx: 0, sign: 1 },
-    nx: { idx: 0, sign: -1 },
-    py: { idx: 1, sign: 1 },
-    ny: { idx: 1, sign: -1 },
-    pz: { idx: 2, sign: 1 },
-    nz: { idx: 2, sign: -1 },
-  };
-  const { idx, sign } = faceAxis[handle];
-  const grow = delta * sign;
-  const nextEdge = Math.max(MIN_EDGE, Math.round((size[idx] + grow) * 100) / 100);
-  const actualGrow = nextEdge - size[idx];
-  center[idx] = Math.round((center[idx] + (actualGrow / 2) * sign) * 100) / 100;
-  if (cube) {
-    size[0] = nextEdge;
-    size[1] = nextEdge;
-    size[2] = nextEdge;
-  } else {
-    size[idx] = nextEdge;
-  }
-  return { center, size };
+function download(blob: Blob, name: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function projectPoint(
-  pt: [number, number, number],
-  origin: [number, number, number],
-  yaw: number,
-  pitch: number,
-  scale: number,
-  width: number,
-  height: number,
-): [number, number, number] {
-  const dx = pt[0] - origin[0];
-  const dy = pt[1] - origin[1];
-  const dz = pt[2] - origin[2];
-  const cy = Math.cos(yaw);
-  const sy = Math.sin(yaw);
-  const cp = Math.cos(pitch);
-  const sp = Math.sin(pitch);
-  const x1 = dx * cy + dz * sy;
-  const z1 = -dx * sy + dz * cy;
-  const y2 = dy * cp - z1 * sp;
-  const z2 = dy * sp + z1 * cp;
-  return [width / 2 + x1 * scale, height / 2 - y2 * scale, z2];
+/** What the canvas shows, in words (UX_SPEC 6.5 Accessibility: everything in the canvas has a text twin). */
+function describeScene(info: SceneInfo | null, fallback: { chains: number; atoms: number }): string {
+  if (!info) {
+    return fallback.atoms > 0 ? copy('ui.viewer.chains_summary', { chains: formatCount(fallback.chains), atoms: formatCount(fallback.atoms) }) : '';
+  }
+  const parts: string[] = [];
+  if (info.chains > 0) {
+    parts.push(copy('ui.viewer.summary', { count: info.chains, atoms: formatCount(info.atoms) }));
+    if (info.hydrogensHidden > 0) parts.push(copy('ui.viewer.hydrogens_note', { hydrogens: formatCount(info.hydrogensHidden) }));
+  } else if (info.atoms > 0) parts.push(copy('ui.viewer.summary_ligand', { atoms: formatCount(info.atoms) }));
+  if (info.pocketResidueCount > 0) {
+    // Only the nearest residues are named; the rest are counted, so the sentence never claims to list what it does not.
+    const unnamed = info.pocketResidueCount - info.pocketResidues.length;
+    const names = unnamed > 0 ? copy('ui.viewer.names_more', { names: info.pocketResidues.join(', '), more: formatCount(unnamed) }) : formatList(info.pocketResidues);
+    const words = { count: formatCount(info.pocketResidueCount), cutoff: formatDecimal(POCKET_CUTOFF, 1), names };
+    parts.push(info.poseCount > 0 ? copy('ui.viewer.pocket_summary', words) : copy('ui.viewer.pocket_summary_box', words));
+  }
+  if (info.pocketCapped) parts.push(copy('ui.viewer.sticks_capped', { cap: formatCount(info.pocketCap), count: formatCount(info.pocketResidueCount) }));
+  if (info.poseCount > 1) parts.push(copy('ui.viewer.pose_count', { count: formatCount(info.poseCount) }));
+  const roles = info.roles && info.roles.mismatch === 0 ? describeRoles(info.roles) : '';
+  if (roles) parts.push(roles);
+  return parts.join(' ');
 }
 
-const BOX_EDGES: [number, number][] = [
-  [0, 1], [1, 3], [3, 2], [2, 0],
-  [4, 5], [5, 7], [7, 6], [6, 4],
-  [0, 4], [1, 5], [2, 6], [3, 7],
-];
+/** The roles drawn, as one sentence: only the roles that occur are named, and nothing is said when none is drawn. */
+function describeRoles(counts: RoleCounts): string {
+  const parts: string[] = [];
+  if (counts.free > 0) parts.push(copy('ui.viewer.roles_free', { count: formatCount(counts.free), n: counts.free }));
+  if (counts.frozen > 0) parts.push(copy('ui.viewer.roles_frozen', { count: formatCount(counts.frozen), n: counts.frozen }));
+  if (counts.user > 0) parts.push(copy('ui.viewer.roles_yours', { count: formatCount(counts.user), n: counts.user }));
+  if (counts.cut > 0) parts.push(copy('ui.viewer.roles_cut', { count: formatCount(counts.cut), n: counts.cut }));
+  return parts.length > 0 ? copy('ui.viewer.roles_summary', { parts: formatList(parts) }) : '';
+}
 
-const HANDLES: { id: BoxHandleId; label: () => string }[] = [
-  { id: 'centre', label: () => copy('ui.viewer.handle_centre') },
-  { id: 'px', label: () => copy('ui.viewer.handle_px') },
-  { id: 'nx', label: () => copy('ui.viewer.handle_nx') },
-  { id: 'py', label: () => copy('ui.viewer.handle_py') },
-  { id: 'ny', label: () => copy('ui.viewer.handle_ny') },
-  { id: 'pz', label: () => copy('ui.viewer.handle_pz') },
-  { id: 'nz', label: () => copy('ui.viewer.handle_nz') },
-];
+/**
+ * The key of the bond roles: each role is a shape as well as an ink (a sleeve with a barrel, a cross-bar, a dashed sleeve, a
+ * cross-bar with a dot), so the key reads in forced colours and in greyscale. The words say the same thing (L12).
+ */
+function RoleKey({ counts }: { counts: RoleCounts }) {
+  const shown: { key: string; label: string; ink: string; glyph: ReactNode }[] = [];
+  if (counts.free > 0)
+    shown.push({
+      key: 'free',
+      label: copy('ui.viewer.roles_key_free'),
+      ink: 'text-[var(--bond-free)]',
+      glyph: (
+        <>
+          <line x1="1" y1="7" x2="25" y2="7" stroke="currentColor" strokeWidth="4" strokeLinecap="round" />
+          <rect x="10" y="1.5" width="5" height="11" rx="1.2" fill="currentColor" />
+        </>
+      ),
+    });
+  if (counts.frozen > 0)
+    shown.push({
+      key: 'frozen',
+      label: copy('ui.viewer.roles_key_frozen'),
+      ink: 'text-[var(--bond-frozen)]',
+      glyph: (
+        <>
+          <line x1="1" y1="7" x2="25" y2="7" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+          <line x1="13" y1="1.5" x2="13" y2="12.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+        </>
+      ),
+    });
+  if (counts.user > 0)
+    shown.push({
+      key: 'user',
+      label: copy('ui.viewer.roles_key_user'),
+      ink: 'text-[var(--bond-user)]',
+      glyph: (
+        <>
+          <line x1="1" y1="9" x2="25" y2="9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+          <line x1="13" y1="3.5" x2="13" y2="13" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+          <circle cx="13" cy="2.6" r="2.2" fill="currentColor" />
+        </>
+      ),
+    });
+  if (counts.cut > 0)
+    shown.push({
+      key: 'cut',
+      label: copy('ui.viewer.roles_key_cut'),
+      ink: 'text-[var(--bond-cut)]',
+      glyph: <line x1="1" y1="7" x2="25" y2="7" stroke="currentColor" strokeWidth="3.4" strokeDasharray="5 3.5" />,
+    });
+  return (
+    <ul className="legend flex flex-wrap items-center gap-x-4 gap-y-1" data-viewer-role-key="" aria-label={copy('ui.viewer.roles_key_label')}>
+      {shown.map((item) => (
+        <li key={item.key} className="inline-flex items-center gap-1.5" data-role={item.key}>
+          <svg width="26" height="14" viewBox="0 0 26 14" className={item.ink} aria-hidden="true" focusable="false">
+            {item.glyph}
+          </svg>
+          {item.label}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Legend({ info, hasBox, poses }: { info: SceneInfo | null; hasBox: boolean; poses: ViewerPoseOverlay[] }) {
+  const items: { key: string; node: ReactNode }[] = [];
+  if (info && info.chains > 0) {
+    items.push({
+      key: 'protein',
+      node: (
+        <>
+          <span className="block h-[3px] w-5 rounded-pill bg-[var(--viewer-protein,var(--ink-2))] forced-color-adjust-none" aria-hidden="true" />
+          {copy('ui.viewer.legend_protein')}
+        </>
+      ),
+    });
+  }
+  if (info && info.cofactors.length > 0) {
+    items.push({
+      key: 'cofactor',
+      node: (
+        <>
+          <span className="block size-2.5 rounded-pill bg-[var(--viewer-cofactor,var(--ink-2))] forced-color-adjust-none" aria-hidden="true" />
+          {copy('ui.viewer.legend_cofactor')}: {formatList(info.cofactors)}
+        </>
+      ),
+    });
+  }
+  if (hasBox) {
+    items.push({
+      key: 'box',
+      node: (
+        <>
+          <span className="block size-3 border border-dashed border-[var(--viewer-box,var(--ink-1))]" aria-hidden="true" />
+          {copy('ui.viewer.legend_box')}
+        </>
+      ),
+    });
+  }
+  poses.forEach((pose, ordinal) => {
+    items.push({
+      key: `pose-${pose.id}`,
+      node: (
+        <>
+          {pose.engine ? (
+            <EngineChip engine={pose.engine} />
+          ) : (
+            <span className={cn('block size-2.5 rounded-pill border border-canvas forced-color-adjust-none', ordinal === 0 ? 'bg-[var(--viewer-pose,var(--ink-1))]' : 'bg-[var(--viewer-pose-alt,var(--ink-2))]')} aria-hidden="true" />
+          )}
+          {copy('ui.viewer.legend_pose')}: {pose.label}
+        </>
+      ),
+    });
+  });
+  if (items.length === 0) return null;
+  return (
+    <ul className="legend flex flex-wrap items-center gap-x-4 gap-y-1" data-viewer-legend="">
+      {items.map((item) => (
+        <li key={item.key} className="inline-flex items-center gap-1.5">
+          {item.node}
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export function ViewerShell({
   structureText,
@@ -141,6 +261,7 @@ export function ViewerShell({
   cube = false,
   spacing,
   onBoxChange,
+  onBoxPreview,
   canUndo = false,
   canRedo = false,
   onUndo,
@@ -149,27 +270,28 @@ export function ViewerShell({
   viewValue,
   onViewChange,
   poses = [],
+  movedBonds,
+  rolesInitiallyOn = false,
   webgl2Available,
   className,
 }: ViewerShellProps) {
   const webgl2 = webgl2Available ?? detectWebGL2();
   const parsed = useMemo(() => parseStructureText(structureText), [structureText]);
-  const parsedPoses = useMemo(
-    () => poses.map((p) => ({ id: p.id, label: p.label, parsed: parseStructureText(p.structureText) })),
-    [poses],
-  );
-
-  const [yaw, setYaw] = useState(0.52);
-  const [pitch, setPitch] = useState(0.32);
-  const [zoom, setZoom] = useState(1);
   const [activeHandle, setActiveHandle] = useState<BoxHandleId>('centre');
-  const dragRef = useRef<{ x: number; y: number; yaw: number; pitch: number } | null>(null);
+  const [lifecycle, setLifecycle] = useState<StageLifecycle>('loading');
+  const [info, setInfo] = useState<SceneInfo | null>(null);
+  const [renderer, setRenderer] = useState<RendererInfo | null>(null);
+  const [surfaceOn, setSurfaceOn] = useState(viewValue === 'surface');
+  const [rolesOn, setRolesOn] = useState(rolesInitiallyOn);
+  const stageRef = useRef<ViewerStageHandle>(null);
+  const sectionRef = useRef<HTMLElement>(null);
+  const frameRef = useRef<HTMLDivElement>(null);
+  const summaryId = useId();
 
-  const resetCamera = useCallback(() => {
-    setYaw(0.52);
-    setPitch(0.32);
-    setZoom(1);
-  }, []);
+  useEffect(() => {
+    if (viewValue === 'surface') setSurfaceOn(true);
+    else if (viewValue === 'cartoon') setSurfaceOn(false);
+  }, [viewValue]);
 
   const announceBox = useCallback(
     (next: ViewerBox) => {
@@ -188,7 +310,7 @@ export function ViewerShell({
   );
 
   const onHandleKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLElement>) => {
+    (event: ReactKeyboardEvent<HTMLElement>) => {
       if (!box || !onBoxChange) return;
       const step = event.shiftKey ? 0.1 : event.altKey ? 2.0 : 0.5;
       let axis: 0 | 1 | 2 | null = null;
@@ -221,156 +343,129 @@ export function ViewerShell({
     [activeHandle, announceBox, box, cube, onBoxChange],
   );
 
-  const width = 560;
-  const height = 300;
-  const origin: [number, number, number] = parsed.bounds?.center ?? box?.center ?? [0, 0, 0];
-  const baseRadius = Math.max(
-    parsed.bounds?.radius ?? 18,
-    box ? Math.hypot(box.size[0], box.size[1], box.size[2]) / 2 : 18,
+  // A drag of a handle in 3D is one edit: the same setter as the keys, so one step of Undo takes it back.
+  const onBoxCommit = useCallback(
+    (next: ViewerBox) => {
+      onBoxChange?.(next);
+      announceBox(next);
+    },
+    [announceBox, onBoxChange],
   );
-  const scale = ((Math.min(width, height) * 0.38) / Math.max(8, baseRadius)) * zoom;
 
-  const boxGeometry = useMemo(() => {
-    if (!box) return null;
-    const [cx, cy, cz] = box.center;
-    const [hx, hy, hz] = [box.size[0] / 2, box.size[1] / 2, box.size[2] / 2];
-    const corners3D: [number, number, number][] = [
-      [cx - hx, cy - hy, cz - hz],
-      [cx + hx, cy - hy, cz - hz],
-      [cx - hx, cy + hy, cz - hz],
-      [cx + hx, cy + hy, cz - hz],
-      [cx - hx, cy - hy, cz + hz],
-      [cx + hx, cy - hy, cz + hz],
-      [cx - hx, cy + hy, cz + hz],
-      [cx + hx, cy + hy, cz + hz],
-    ];
-    const corners2D = corners3D.map((c) => projectPoint(c, origin, yaw, pitch, scale, width, height));
-    const handles3D: Record<BoxHandleId, [number, number, number]> = {
-      centre: [cx, cy, cz],
-      px: [cx + hx, cy, cz],
-      nx: [cx - hx, cy, cz],
-      py: [cx, cy + hy, cz],
-      ny: [cx, cy - hy, cz],
-      pz: [cx, cy, cz + hz],
-      nz: [cx, cy, cz - hz],
+  // Ctrl+Z and Ctrl+Shift+Z anywhere in the viewer (UX_SPEC 4.2 keyboard).
+  useEffect(() => {
+    const section = sectionRef.current;
+    if (!section) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (key === 'z' && !event.shiftKey && onUndo && canUndo) {
+        event.preventDefault();
+        onUndo();
+      } else if (((key === 'z' && event.shiftKey) || key === 'y') && onRedo && canRedo) {
+        event.preventDefault();
+        onRedo();
+      }
     };
-    const handles2D = Object.fromEntries(
-      (Object.entries(handles3D) as [BoxHandleId, [number, number, number]][]).map(([k, pt]) => [
-        k,
-        projectPoint(pt, origin, yaw, pitch, scale, width, height),
-      ]),
-    ) as Record<BoxHandleId, [number, number, number]>;
-    return { corners2D, handles2D };
-  }, [box, origin, pitch, scale, yaw]);
+    section.addEventListener('keydown', onKey);
+    return () => section.removeEventListener('keydown', onKey);
+  }, [canRedo, canUndo, onRedo, onUndo]);
 
-  const onPointerDown = (e: PointerEvent<SVGSVGElement>) => {
-    dragRef.current = { x: e.clientX, y: e.clientY, yaw, pitch };
-  };
-  const onPointerMove = (e: PointerEvent<SVGSVGElement>) => {
-    if (!dragRef.current || (e.buttons & 1) === 0) return;
-    const dx = e.clientX - dragRef.current.x;
-    const dy = e.clientY - dragRef.current.y;
-    setYaw(dragRef.current.yaw + dx * 0.01);
-    setPitch(Math.max(-1.4, Math.min(1.4, dragRef.current.pitch + dy * 0.01)));
-  };
-  const onPointerUp = () => {
-    dragRef.current = null;
-  };
+  // The stage is updated when what it shows changes, judged by content: the page may hand over a new array or object on
+  // every render, and a 1 MB structure must not be re-read for that.
+  const rolesAvailable = movedBonds?.state === 'available' && poses.some((p) => p.roles && p.roles.bonds.length > 0);
+  const showRoles = rolesOn && rolesAvailable;
+  const posesKey = poses.map((p) => `${p.id}\u0000${p.engine ?? ''}\u0000${p.structureText}\u0000${rolesKey(p.roles)}`).join('\u0001');
+  const boxKey = box ? `${box.center.join(',')}|${box.size.join(',')}` : '';
+  const editable = Boolean(onBoxChange);
+  const stageInput = useMemo<Omit<StageInput, 'measure'>>(
+    () => ({ structureText: structureText ?? null, poses, box: box ?? null, editable, cube, surface: surfaceOn, activeHandle, showRoles }),
+    [structureText, posesKey, boxKey, editable, cube, surfaceOn, activeHandle, showRoles],
+  );
+
+  const toggleRoles = useCallback(() => {
+    const next = !rolesOn;
+    setRolesOn(next);
+    announce(next ? copy('ui.viewer.roles_on', { summary: describeRoles(countRoles(poses.flatMap((p) => p.roles?.bonds ?? []))) }) : copy('ui.viewer.roles_off'));
+  }, [poses, rolesOn]);
+
+  const hasScene = parsed.atomCount > 0 || Boolean(box) || poses.length > 0;
+  const failed = lifecycle === 'failed';
+  const showStage = webgl2 && !failed && hasScene;
+  const caption = describeScene(info, { chains: parsed.chainCount, atoms: parsed.atomCount });
+  const focusable = Boolean(box) || poses.length > 0;
 
   return (
-    <section aria-label={copy('ui.viewer.label')} className={cn('space-y-3 rounded-3 border border-line-2 bg-surface-1 p-4', className)} data-viewer="">
-      {webgl2 ? (
-        <div className="relative overflow-hidden rounded-2 border border-line bg-inset">
-          {loading ? (
+    <section ref={sectionRef} aria-label={copy('ui.viewer.label')} className={cn('space-y-3 panel p-4', className)} data-viewer="">
+      {webgl2 && !failed ? (
+        <div ref={frameRef} className="panel-well overflow-hidden [&:fullscreen]:flex [&:fullscreen]:h-full [&:fullscreen]:flex-col" data-viewer-frame="">
+          {showStage ? (
+            <ViewerStage
+              ref={stageRef}
+              input={stageInput}
+              loading={loading}
+              summaryId={summaryId}
+              swatchRoot={frameRef}
+              onBoxCommit={onBoxCommit}
+              onBoxPreview={onBoxPreview}
+              onHandleSelect={setActiveHandle}
+              onLifecycle={setLifecycle}
+              onInfo={setInfo}
+              onAnnounce={announce}
+              onSurfaceToggle={() => setSurfaceOn((on) => !on)}
+              onSnapshot={(blob: Blob | null, variant: SnapshotVariant) => {
+                if (blob) {
+                  download(blob, SNAPSHOT_FILE[variant]);
+                  announce(copy('ui.viewer.snapshot_saved'));
+                } else announce(copy('ui.viewer.snapshot_failed'));
+              }}
+              onRenderer={setRenderer}
+            />
+          ) : loading ? (
             <div className="flex h-64 items-center justify-center p-4 text-sm text-ink-2">{copy('ui.viewer.loading')}</div>
-          ) : parsed.atomCount === 0 && !box && parsedPoses.length === 0 ? (
-            <div className="flex h-52 items-center justify-center p-4 text-sm text-ink-3">{copy('ui.viewer.empty')}</div>
           ) : (
-            <svg
-              viewBox={`0 0 ${width} ${height}`}
-              className="block h-64 w-full touch-none select-none"
-              role="img"
-              aria-label={copy('ui.viewer.label')}
-              onPointerDown={onPointerDown}
-              onPointerMove={onPointerMove}
-              onPointerUp={onPointerUp}
-            >
-              {[...parsed.backbone.entries()].map(([chainId, trace], idx) => {
-                if (!trace[1]) return null;
-                const d = trace
-                  .map((a, i) => {
-                    const [px, py] = projectPoint([a.x, a.y, a.z], origin, yaw, pitch, scale, width, height);
-                    return `${i === 0 ? 'M' : 'L'}${formatDecimal(px, 1)},${formatDecimal(py, 1)}`;
-                  })
-                  .join(' ');
-                return (
-                  <path
-                    key={chainId}
-                    d={d}
-                    fill="none"
-                    className={idx % 2 === 0 ? 'stroke-ink-2' : 'stroke-ink-3'}
-                    strokeWidth={viewValue === 'surface' ? 5 : 1.75}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    opacity={viewValue === 'surface' ? 0.35 : 0.85}
-                  />
-                );
-              })}
-              {parsed.hetero.map((a, i) => {
-                const [px, py] = projectPoint([a.x, a.y, a.z], origin, yaw, pitch, scale, width, height);
-                return <circle key={`het-${i}`} cx={px} cy={py} r={2.4} className="fill-ink opacity-85" />;
-              })}
-              {parsed.ligandAtoms.map((a, i) => {
-                const [px, py] = projectPoint([a.x, a.y, a.z], origin, yaw, pitch, scale, width, height);
-                return <circle key={`lig-${i}`} cx={px} cy={py} r={3} className="fill-ink" />;
-              })}
-              {parsedPoses.map((pose) =>
-                pose.parsed.ligandAtoms.concat(pose.parsed.hetero).map((a, i) => {
-                  const [px, py] = projectPoint([a.x, a.y, a.z], origin, yaw, pitch, scale, width, height);
-                  return <circle key={`${pose.id}-${i}`} cx={px} cy={py} r={3.2} className="fill-ink stroke-surface-1" strokeWidth={1} />;
-                }),
-              )}
-              {boxGeometry ? (
-                <g data-viewer-box="">
-                  {BOX_EDGES.map(([a, b], i) => {
-                    const p1 = boxGeometry.corners2D[a]!;
-                    const p2 = boxGeometry.corners2D[b]!;
-                    return (
-                      <line
-                        key={i}
-                        x1={p1[0]}
-                        y1={p1[1]}
-                        x2={p2[0]}
-                        y2={p2[1]}
-                        className="stroke-ink"
-                        strokeWidth={1.5}
-                        strokeDasharray="4 3"
-                      />
-                    );
-                  })}
-                  {HANDLES.map((h) => {
-                    const pt = boxGeometry.handles2D[h.id];
-                    const selected = activeHandle === h.id;
-                    return (
-                      <circle
-                        key={h.id}
-                        cx={pt[0]}
-                        cy={pt[1]}
-                        r={selected ? 5.5 : 4}
-                        className={selected ? 'fill-ink stroke-canvas' : 'fill-surface-2 stroke-ink'}
-                        strokeWidth={1.5}
-                      />
-                    );
-                  })}
-                </g>
-              ) : null}
-            </svg>
+            <div className="flex h-52 items-center justify-center p-4 text-sm text-ink-3">{copy('ui.viewer.empty')}</div>
           )}
-          {parsed.atomCount > 0 ? (
-            <p className="border-t border-line px-3 py-1.5 text-xs text-ink-3">
-              {copy('ui.viewer.chains_summary', { chains: formatCount(parsed.chainCount), atoms: formatCount(parsed.atomCount) })}
+          <div className="space-y-1.5 border-t border-line px-3 py-2">
+            <Legend info={info} hasBox={Boolean(box)} poses={poses} />
+            <p id={summaryId} className="text-xs text-ink-3" data-viewer-summary="">
+              {caption}
             </p>
-          ) : null}
+            {showRoles && info?.roles && info.roles.mismatch === 0 && info.roles.free + info.roles.frozen + info.roles.user + info.roles.cut > 0 ? (
+              <div className="space-y-1" data-viewer-roles="">
+                <RoleKey counts={info.roles} />
+                <p className="text-xs text-ink-3">{copy('ui.viewer.roles_note')}</p>
+                {movedBonds?.state === 'available' && (movedBonds.ambiguous ?? 0) > 0 ? (
+                  <p className="text-xs text-ink-3" data-viewer-roles-ambiguous="">
+                    {copy('ui.viewer.roles_ambiguous', { count: formatCount(movedBonds.ambiguous ?? 0), n: movedBonds.ambiguous })}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+            {showRoles && info?.roles && info.roles.mismatch > 0 ? (
+              <p className="text-xs text-ink-2" data-viewer-roles-mismatch="">
+                {copy('ui.viewer.roles_mismatch')}
+              </p>
+            ) : null}
+            {info?.poseBondOrders ? (
+              <p className="text-xs text-ink-3" data-viewer-orders={info.poseBondOrders}>
+                {info.poseBondOrders === 'stated' ? copy('ui.viewer.orders_stated') : copy('ui.viewer.orders_none')}
+              </p>
+            ) : null}
+            {renderer?.software ? (
+              <div className="text-xs text-ink-2" data-viewer-software="">
+                <p>{copy('ui.viewer.software_note')}</p>
+                {renderer.renderer ? (
+                  <details className="mt-1">
+                    <summary className="cursor-pointer text-ink-3 underline underline-offset-2">{copy('ui.viewer.renderer_show')}</summary>
+                    <p className="mono mt-1 break-words text-ink-3" data-viewer-renderer="">
+                      {copy('ui.viewer.renderer_is', { renderer: renderer.renderer })}
+                    </p>
+                  </details>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
         </div>
       ) : (
         <div className="rounded-2 border border-dashed border-line-2 bg-inset p-4 text-sm text-ink-2" data-viewer-fallback="">
@@ -380,9 +475,36 @@ export function ViewerShell({
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          {webgl2 ? (
-            <Button size="sm" icon={<RotateCcw size={14} />} onClick={resetCamera}>
-              {copy('ui.viewer.reset')}
+          {webgl2 && !failed ? (
+            <div role="group" aria-label={copy('ui.viewer.focus_label')} className="flex flex-wrap items-center gap-2">
+              <Button size="sm" icon={<RotateCcw size={14} />} onClick={() => stageRef.current?.resetView()}>
+                {copy('ui.viewer.reset')}
+              </Button>
+              {focusable ? (
+                <Button size="sm" icon={<Focus size={14} />} onClick={() => stageRef.current?.focus('pocket')}>
+                  {copy('ui.viewer.focus_pocket')}
+                </Button>
+              ) : null}
+              <Button size="sm" icon={<Maximize2 size={14} />} onClick={() => stageRef.current?.focus('protein')}>
+                {copy('ui.viewer.focus_protein')}
+              </Button>
+              <IconButton label={copy('ui.viewer.zoom_out')} size="sm" onClick={() => stageRef.current?.zoomBy(1.25)}>
+                <ZoomOut size={14} />
+              </IconButton>
+              <IconButton label={copy('ui.viewer.zoom_in')} size="sm" onClick={() => stageRef.current?.zoomBy(0.8)}>
+                <ZoomIn size={14} />
+              </IconButton>
+            </div>
+          ) : null}
+          {webgl2 && !failed && movedBonds ? (
+            <Button
+              size="sm"
+              pressed={showRoles}
+              onClick={movedBonds.state === 'available' ? toggleRoles : undefined}
+              disabledReason={movedBonds.state === 'available' ? (rolesAvailable ? undefined : copy('ui.viewer.roles_loading')) : movedBonds.reason}
+              data-moved-bonds=""
+            >
+              {copy('ui.viewer.roles')}
             </Button>
           ) : null}
           {onUndo ? (
@@ -408,17 +530,17 @@ export function ViewerShell({
             <span className="text-xs text-ink-3">{copy('ui.viewer.nudge_help')}</span>
           </div>
           <div className="flex flex-wrap gap-1.5" role="group" aria-label={copy('ui.viewer.handle_label')}>
-            {HANDLES.map((h) => (
+            {HANDLE_IDS.map((id) => (
               <Button
-                key={h.id}
+                key={id}
                 size="sm"
-                variant={activeHandle === h.id ? 'primary' : 'secondary'}
-                pressed={activeHandle === h.id}
-                onClick={() => setActiveHandle(h.id)}
+                variant={activeHandle === id ? 'primary' : 'secondary'}
+                pressed={activeHandle === id}
+                onClick={() => setActiveHandle(id)}
                 onKeyDown={onHandleKeyDown}
-                data-box-handle={h.id}
+                data-box-handle={id}
               >
-                {h.label()}
+                {HANDLE_LABEL[id]()}
               </Button>
             ))}
           </div>

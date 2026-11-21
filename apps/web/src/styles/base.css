@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @import "./tokens.css";
 @import "./fonts.css";
+@import "./identity.css";
 @import "./forced-colors.css";
 
 /* Tailwind mapping (UX_SPEC 8.14): semantic names only; components never write a raw colour. */
@@ -40,10 +41,12 @@
   --color-bond-cut: var(--bond-cut);
   --font-sans: "Ligandry Sans", system-ui, "Segoe UI", sans-serif;
   --font-mono: "Ligandry Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --font-display: "Ligandry Display", "Ligandry Sans", Georgia, "Times New Roman", serif;
   --radius-1: var(--r-1);
   --radius-2: var(--r-2);
   --radius-3: var(--r-3);
   --radius-pill: var(--r-pill);
+  --shadow-panel: var(--shadow-panel);
   --shadow-pop: var(--shadow-pop);
   --shadow-modal: var(--shadow-modal);
   --text-xs: var(--text-xs);
@@ -64,6 +67,12 @@
   --text-num--line-height: var(--leading-num);
   --text-gauge: var(--text-gauge);
   --text-gauge--line-height: var(--leading-gauge);
+  --text-display: var(--text-display);
+  --text-display--line-height: var(--leading-display);
+  --text-display-lg: var(--text-display-lg);
+  --text-display-lg--line-height: var(--leading-display-lg);
+  --text-kpi: var(--text-kpi);
+  --text-kpi--line-height: var(--leading-kpi);
   --breakpoint-sm: 640px;
   --breakpoint-md: 1024px;
   --breakpoint-lg: 1280px;
@@ -71,6 +80,8 @@
   --ease-out: var(--ease-out);
   --ease-in-out: var(--ease-in-out);
   --ease-in: var(--ease-in);
+  --ease-expo: var(--ease-expo);
+  --ease-emph: var(--ease-emph);
 }
 
 @layer base {
@@ -140,6 +151,12 @@
   p {
     margin: 0;
     max-width: var(--prose-max);
+    text-wrap: pretty;
+  }
+  h2,
+  h3,
+  h4 {
+    text-wrap: balance;
   }
   ::selection {
     background: var(--bg-3);
@@ -268,6 +285,25 @@
     animation: spin 1.2s linear infinite;
     transform-origin: center;
   }
+  /* The live-state marker is one of the two things allowed to loop (8.8); its twin is a static ring. */
+  .live-dot {
+    position: relative;
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--ink-1);
+  }
+  .live-dot::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
+    border-radius: 999px;
+    border: 1px solid var(--ink-1);
+    opacity: 0;
+    animation: live-ring 2s var(--ease-out) infinite;
+  }
+
   .app-grid {
     display: grid;
     height: 100%;
@@ -322,24 +358,63 @@
   }
 }
 
-/* Reduced motion twins (8.8): static skeleton, static running marker, no transform animation anywhere. */
+@keyframes live-ring {
+  0% {
+    opacity: 0.7;
+    transform: scale(0.6);
+  }
+  70%,
+  100% {
+    opacity: 0;
+    transform: scale(1.5);
+  }
+}
+
+/* Reduced motion twins (8.8): static skeleton, static running marker, no transform animation anywhere. The entrance
+   classes are removed outright (no animation object at all), so no browser can report one as running mid-frame. */
 @media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) .rise,
+  :root:not([data-motion="full"]) .fade-in {
+    animation: none !important;
+  }
   :root:not([data-motion="full"]) *,
   :root:not([data-motion="full"]) *::before,
   :root:not([data-motion="full"]) *::after {
     animation-duration: 0.001ms !important;
+    animation-delay: 0s !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
+    transition-delay: 0s !important;
     scroll-behavior: auto !important;
   }
+}
+:root[data-motion="reduce"] .rise,
+:root[data-motion="reduce"] .fade-in {
+  animation: none !important;
 }
 :root[data-motion="reduce"] *,
 :root[data-motion="reduce"] *::before,
 :root[data-motion="reduce"] *::after {
   animation-duration: 0.001ms !important;
+  animation-delay: 0s !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.001ms !important;
+  transition-delay: 0s !important;
   scroll-behavior: auto !important;
+}
+
+/* Under reduced motion the live marker is a still ring and nothing rises. */
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) .live-dot::after {
+    animation: none;
+    opacity: 0.5;
+    transform: none;
+  }
+}
+:root[data-motion="reduce"] .live-dot::after {
+  animation: none;
+  opacity: 0.5;
+  transform: none;
 }
 
 @media print {

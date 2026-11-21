@@ -4,6 +4,7 @@ import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRou
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { resultSummaryQuery, resultsQuery, runQuery } from '../../shared/api';
+import { parseAggregates, resultAggregatesQuery } from '../../shared/charts';
 import { unexplainedDisabledControls } from '../../shared/plan';
 import type * as ShellModule from '../../shared/shell';
 import { ToastProvider, TooltipProvider } from '../../shared/ui';
@@ -24,7 +25,7 @@ beforeAll(() => {
   Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, value: 960 });
 });
 
-async function mountResults(rows: unknown[], summaryOverride?: unknown) {
+async function mountResults(rows: unknown[], summaryOverride?: unknown, aggregates?: unknown) {
   window.scrollTo = (() => undefined) as typeof window.scrollTo;
   window.history.replaceState(null, '', `/screens/${RUN_ID}/results`);
   const qc = new QueryClient({
@@ -44,6 +45,7 @@ async function mountResults(rows: unknown[], summaryOverride?: unknown) {
       histogram: { bins: [-10, -9, -8, -7], counts: [2, 5, 3, 1] },
     }) as never,
   );
+  if (aggregates) qc.setQueryData(resultAggregatesQuery(RUN_ID).queryKey, parseAggregates(aggregates));
   qc.setQueryData(resultsQuery(RUN_ID, { q: undefined }).queryKey, {
     columns: [
       { id: 'autodock_dg', label: 'AutoDock-GPU dG', engine: 'autodock-gpu', unit: 'kcal/mol', kind: 'energy', primary: true },
@@ -123,5 +125,92 @@ describe('ResultsPage', () => {
     const renderedNodes = container.querySelectorAll('[data-result-row]');
     expect(renderedNodes.length).toBeGreaterThan(0);
     expect(renderedNodes.length).toBeLessThanOrEqual(80);
+  });
+
+  const finalDoc = (named: boolean) => ({
+    engines: ['gnina', 'autodock-gpu'],
+    n: 4,
+    top_n: 20,
+    row_cap: 20000,
+    distribution: {
+      gnina: { edges: [3, 4, 5], counts: [2, 2], n: 4, unit: null, direction: 'higher_better', control: null, control_band: null },
+      'autodock-gpu': { edges: [-10, -9, -8, -7, -6], counts: [1, 1, 1, 1], n: 4, unit: 'kcal/mol', direction: 'lower_better', control: null, control_band: null },
+    },
+    size: {
+      'autodock-gpu': {
+        n: 4,
+        points: [[2, -9.1], [5, -8.2], [6, -7.3], [9, -6.1]],
+        names: named ? ['lig-a', 'lig-b', 'lig-c', 'lig-d'] : null,
+        bins2d: null,
+        slope_per_bond: { value: 0.3, basis: 'the torsional coefficient of the scoring function' },
+      },
+    },
+  });
+  const mk = (ligand: string, rank: number, score: number, free: number) => ({
+    rank,
+    ligand,
+    status: 'done',
+    flex: { mode: 'flexible', free, label: `${free} free bonds` },
+    scores: { autodock_dg: { state: 'value', value: score, unit: 'kcal/mol', basis: 'autodock-gpu' } },
+  });
+  const rows4 = [mk('lig-a', 1, -9.1, 2), mk('lig-b', 2, -8.2, 5), mk('lig-c', 3, -7.3, 6), mk('lig-d', 4, -6.1, 9)];
+
+  it('draws one lane per engine from the server numbers, filters the table from a typed range and picks a row from the free-bonds chart', async () => {
+    const { container } = await mountResults(rows4, { text: 'Summary.', histogram: { bins: [-10], counts: [4] } }, finalDoc(true));
+
+    // The primary column's engine leads, whatever order the server listed them in.
+    const lanes = container.querySelectorAll('[data-landscape-lane]');
+    expect([...lanes].map((l) => l.getAttribute('data-landscape-lane'))).toEqual(['ad', 'gn']);
+
+    // A typed range shows its exact count from the rows the page holds, then filters the table.
+    fireEvent.change(screen.getByLabelText('Min score'), { target: { value: '-9' } });
+    fireEvent.change(screen.getByLabelText('Max score'), { target: { value: '-7' } });
+    expect(container.querySelector('[data-live-count]')!.textContent).toBe('2 of 4 molecules · −9.0 to −7.0 kcal/mol');
+    fireEvent.click(screen.getByRole('button', { name: 'Filter range' }));
+    expect(container.querySelector('[data-active-filter]')).toBeTruthy();
+    expect(container.querySelector('[data-result-row="lig-d"]')).toBeNull();
+    expect(container.querySelector('[data-result-row="lig-a"]')).toBeNull();
+    expect(container.querySelector('[data-result-row="lig-b"]')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Clear filters/i }));
+    expect(container.querySelector('[data-result-row="lig-d"]')).toBeTruthy();
+
+    // Free bonds against score from the server's own dots, with the reference slope and what it rests on; a dot picked by keyboard marks its row.
+    expect(screen.getByRole('heading', { name: 'Score against free bonds' })).toBeTruthy();
+    expect(screen.getByText(/by itself\. Basis: the torsional coefficient of the scoring function/)).toBeTruthy();
+    expect(container.querySelector('[data-reference-label]')!.textContent).toBe('0.30 kcal/mol per free bond');
+    const listbox = screen.getByRole('listbox');
+    fireEvent.focus(listbox);
+    fireEvent.keyDown(listbox, { key: 'End' });
+    fireEvent.keyDown(listbox, { key: 'Enter' });
+    expect(container.querySelector('[data-result-row][data-selected="true"]')!.getAttribute('data-result-row')).toBe('lig-d');
+    expect(container.querySelector('[data-picked]')!.getAttribute('data-picked')).toBe('lig-d');
+    fireEvent.click(screen.getByRole('button', { name: 'Clear the pick' }));
+    expect(container.querySelector('[data-result-row][data-selected="true"]')).toBeNull();
+    expect(unexplainedDisabledControls(container)).toEqual([]);
+  });
+
+  it('says plainly when the server sent no molecule names, and a dot then picks nothing', async () => {
+    const { container } = await mountResults(rows4, { text: 'Summary.', histogram: { bins: [-10], counts: [4] } }, finalDoc(false));
+    expect(container.querySelector('[data-no-names]')!.textContent).toMatch(/sent no molecule names with the dots/);
+    const listbox = screen.getByRole('listbox');
+    fireEvent.focus(listbox);
+    fireEvent.keyDown(listbox, { key: 'Enter' });
+    expect(container.querySelector('[data-picked]')).toBeNull();
+    expect(container.querySelector('[data-result-row][data-selected="true"]')).toBeNull();
+  });
+
+  it('draws no free-bonds chart when the server sent none, and a single lane from the summary', async () => {
+    const { container } = await mountResults(rows4, { text: 'Summary.', histogram: { bins: [-10, -9, -8, -7], counts: [1, 1, 1, 1] } });
+    expect(screen.queryByRole('heading', { name: 'Score against free bonds' })).toBeNull();
+    expect(container.querySelectorAll('[data-landscape-lane]')).toHaveLength(1);
+  });
+
+  it('says so when the server sent 2D bins instead of dots', async () => {
+    const doc = finalDoc(true);
+    (doc.size['autodock-gpu'] as unknown as Record<string, unknown>).points = null;
+    (doc.size['autodock-gpu'] as unknown as Record<string, unknown>).names = null;
+    (doc.size['autodock-gpu'] as unknown as Record<string, unknown>).bins2d = { counts: [[1]] };
+    const { container } = await mountResults(rows4, { text: 'Summary.', histogram: { bins: [-10], counts: [4] } }, doc);
+    expect(container.querySelector('[data-size-binned]')!.textContent).toMatch(/too many molecules to show score against free bonds as dots/);
   });
 });

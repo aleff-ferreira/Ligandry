@@ -347,7 +347,7 @@ export function SetupInstallPage() {
         ) : null}
 
         {active || stage === 'interrupted' ? (
-          <section aria-label={copy('ui.setup.install.bar_label')} className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5" data-install-status={stage}>
+          <section aria-label={copy('ui.setup.install.bar_label')} className="space-y-3 panel p-5" data-install-status={stage}>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-md font-[600] text-ink">{copy('ui.setup.install.heading', { current: runningIndex >= 0 ? runningIndex + 1 : Math.min(done + 1, total), total })}</h2>
               {active ? (

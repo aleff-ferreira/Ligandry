@@ -42,7 +42,7 @@ export function FlexHeadline({ tokens, plain, onSlot, stamp = false, protein = [
   const shapeText = !shape ? null : shape.kind === 'keep_file_3d' ? copy('flex.headline.start.keep_file_3d', { seed: shape.seed }) : copy('flex.headline.start.rebuild_all', { seed: shape.seed });
   const proteinText = protein.length > 0 ? Array.from(new Set(protein)).join(' ') : null;
   return (
-    <section aria-label={copy('flex.headline.label')} aria-busy={updating || undefined} className={cn('space-y-2 rounded-3 border border-line-2 bg-surface-1 p-5', className)} data-flex-headline="">
+    <section aria-label={copy('flex.headline.label')} aria-busy={updating || undefined} className={cn('space-y-2 panel p-5', className)} data-flex-headline="">
       <div className="flex flex-wrap items-start gap-3">
         <p className="min-w-0 flex-1 whitespace-pre-wrap text-md text-ink" data-headline-text="">
           {tokens.length === 0

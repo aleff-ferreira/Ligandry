@@ -30,7 +30,7 @@ export function SampledAudit({ plan, engines, value, onChange, disabledReason }:
   const audit = plan.flexibility.audit;
   const limited = engines.find((e) => e.limits?.max_torsions !== null && e.limits?.max_torsions !== undefined);
   return (
-    <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5" data-sampled-audit="" {...planField('flexibility', 'sampled')}>
+    <section className="space-y-3 panel p-5" data-sampled-audit="" {...planField('flexibility', 'sampled')}>
       <h2 className="text-md font-[600] text-ink">{copy('flex.sampled.title')}</h2>
       <p className="text-ink" data-sampled-text="">
         {copy('plan.sampled.body', { audited: formatCount(audit.audited), of: formatCount(audit.of), seed: audit.seed ?? '' })}
@@ -70,7 +70,7 @@ export function ChemistryPanel({ plan, className }: { plan: Plan; className?: st
   const atomtype = notice('X-LIG-ATOMTYPE');
   const neutral = plan.molecules?.drawn_neutral ?? 0;
   return (
-    <section className={cn('space-y-4 rounded-3 border border-line-2 bg-surface-1 p-5', className)} data-chemistry="" {...planField('flexibility', 'chemistry')}>
+    <section className={cn('space-y-4 panel p-5', className)} data-chemistry="" {...planField('flexibility', 'chemistry')}>
       <h2 className="text-md font-[600] text-ink">{copy('flex.chem.title')}</h2>
       <dl className="space-y-4">
         <div data-chem-row="shape">

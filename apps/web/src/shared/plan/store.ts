@@ -14,6 +14,7 @@ import { z } from 'zod';
 import { api, asAppError, openStream, unwrap, type AppError, type Draft, type Plan, type StreamHandle } from '../api';
 import { announce, formatClock, storageGet, storageRemove, storageSet } from '../lib';
 import { copy } from '../messages';
+import { EMPTY_HISTORY, inversePatch, isNoop, record, takeRedo, takeUndo, type HistoryEntry, type HistoryState, type PatchMeta } from './history';
 import { applyMergePatch, composePatches, diffLeaves, isEmptyPatch, type LeafChange, type Plain } from './patch';
 
 /** An edit: a merge patch of the Draft, or a function of the draft that returns one (for edits that need the server's own defaults). */
@@ -31,6 +32,25 @@ export interface DraftSync {
   conflict: { theirs: Draft } | null;
 }
 
+/** What the interface needs to know of the undo stacks: whether there is something to undo or redo, and what it would be. */
+export interface HistorySummary {
+  undoEntry: { label: string; step: string | null } | null;
+  redoEntry: { label: string; step: string | null } | null;
+  undoCount: number;
+  redoCount: number;
+}
+
+const summarize = (h: HistoryState): HistorySummary => {
+  const last = h.past[h.past.length - 1];
+  const next = h.future[0];
+  return {
+    undoEntry: last ? { label: last.label, step: last.step } : null,
+    redoEntry: next ? { label: next.label, step: next.step } : null,
+    undoCount: h.past.length,
+    redoCount: h.future.length,
+  };
+};
+
 export interface WizardState {
   /** False until the active draft has been looked up; true when it was found or when there is none. */
   resolved: boolean;
@@ -46,6 +66,8 @@ export interface WizardState {
   planError: AppError | null;
   /** Progress of the per-molecule audit while it runs, for `Auditing molecule 412 of 1,204`. */
   audit: { done: number; total: number } | null;
+  /** Undo and redo of settings edits (4.4); the stacks themselves stay in the store. */
+  history: HistorySummary;
 }
 
 export interface DraftTransport {
@@ -114,6 +136,7 @@ const initial = (): WizardState => ({
   planPhase: 'idle',
   planError: null,
   audit: null,
+  history: summarize(EMPTY_HISTORY),
 });
 
 type Listener = () => void;
@@ -136,6 +159,8 @@ export class WizardStore {
   /** The drafts this tab has seen in a list: one that is not here yet was made elsewhere (the Examples, another tab). */
   private known = new Set<string>();
   private streamingAudit = false;
+  private history: HistoryState = EMPTY_HISTORY;
+  private historyId = 0;
   private onDraft: ((draft: Draft) => void) | null = null;
   private onPlan: ((plan: Plan) => void) | null = null;
 
@@ -181,6 +206,7 @@ export class WizardStore {
     this.queuedFirstEdits = [];
     this.attempt = 0;
     this.resolving = null;
+    this.history = EMPTY_HISTORY;
     this.state = initial();
     for (const listener of this.listeners) listener();
   }
@@ -237,10 +263,11 @@ export class WizardStore {
 
   private adopt(doc: Draft): void {
     const changedDraft = this.state.draftId !== doc.id;
+    if (changedDraft) this.history = EMPTY_HISTORY;
     this.set({
       draftId: doc.id,
       server: doc,
-      ...(changedDraft ? { plan: null, planPhase: 'idle' as PlanPhase, audit: null, pending: {}, inflight: {} } : {}),
+      ...(changedDraft ? { plan: null, planPhase: 'idle' as PlanPhase, audit: null, pending: {}, inflight: {}, history: summarize(EMPTY_HISTORY) } : {}),
       sync: { ...this.state.sync, savedAt: doc.updated_at, conflict: null },
     });
     this.onDraft?.(doc);
@@ -259,19 +286,53 @@ export class WizardStore {
 
   // ---- editing -------------------------------------------------------------------------------------------------------------------
 
-  /** An edit. The first one creates the draft; later ones are merge patches saved 800 ms after the last. */
-  patch(change: DraftChange): void {
+  /**
+   * An edit. The first one creates the draft; later ones are merge patches saved 800 ms after the last. An edit that comes with a
+   * `label` is a settings edit: it is recorded, so Undo and Redo can take it back (4.4).
+   */
+  patch(change: DraftChange, meta?: PatchMeta): void {
     const { server } = this.state;
     if (!server) {
       this.queuedFirstEdits.push(change);
       void this.createDraft();
       return;
     }
-    const delta = typeof change === 'function' ? change(this.state.effective ?? server) : change;
+    const base = this.state.effective ?? server;
+    const delta = typeof change === 'function' ? change(base) : change;
     if (isEmptyPatch(delta)) return;
+    if (meta?.label && !isNoop(base, delta)) {
+      this.history = record(this.history, { label: meta.label, setting: meta.setting ?? null, step: meta.step ?? null, forward: delta, inverse: inversePatch(base, delta), at: Date.now() }, ++this.historyId);
+      this.set({ history: summarize(this.history) });
+    }
+    this.enqueue(delta);
+  }
+
+  private enqueue(delta: Plain): void {
     this.set({ pending: composePatches(this.state.pending, delta) });
     this.setSync({ phase: this.state.sync.phase === 'conflict' ? 'conflict' : 'saving', error: this.state.sync.phase === 'conflict' ? this.state.sync.error : null });
     this.scheduleSave();
+  }
+
+  /** Takes the last recorded settings edit back. Returns what it was, or null when there is nothing to undo. */
+  undo(): HistoryEntry | null {
+    const taken = takeUndo(this.history);
+    if (!taken || !this.state.server) return null;
+    this.history = taken.next;
+    this.set({ history: summarize(this.history) });
+    this.enqueue(taken.entry.inverse);
+    announce(copy('plan.settings.undone', { what: taken.entry.label }), { politeness: 'polite' });
+    return taken.entry;
+  }
+
+  /** Puts back what Undo took back. */
+  redo(): HistoryEntry | null {
+    const taken = takeRedo(this.history);
+    if (!taken || !this.state.server) return null;
+    this.history = taken.next;
+    this.set({ history: summarize(this.history) });
+    this.enqueue(taken.entry.forward);
+    announce(copy('plan.settings.redone', { what: taken.entry.label }), { politeness: 'polite' });
+    return taken.entry;
   }
 
   private async createDraft(): Promise<void> {
@@ -383,7 +444,8 @@ export class WizardStore {
   keepMine(): Promise<void> {
     const theirs = this.state.sync.conflict?.theirs;
     if (!theirs) return Promise.resolve();
-    this.set({ server: theirs, inflight: {} });
+    this.history = EMPTY_HISTORY;
+    this.set({ server: theirs, inflight: {}, history: summarize(this.history) });
     this.onDraft?.(theirs);
     this.setSync({ phase: 'saving', error: null, conflict: null });
     return this.saveNow();
@@ -394,7 +456,8 @@ export class WizardStore {
     const theirs = this.state.sync.conflict?.theirs;
     if (!theirs) return;
     storageRemove(UNSENT_KEY);
-    this.set({ server: theirs, pending: {}, inflight: {} });
+    this.history = EMPTY_HISTORY;
+    this.set({ server: theirs, pending: {}, inflight: {}, history: summarize(this.history) });
     this.onDraft?.(theirs);
     this.setSync({ phase: 'saved', savedAt: theirs.updated_at, error: null, conflict: null });
     this.schedulePlan(0);

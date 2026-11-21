@@ -6,12 +6,13 @@ import * as RadixCheckbox from '@radix-ui/react-checkbox';
 import * as RadixRadio from '@radix-ui/react-radio-group';
 import * as RadixSlider from '@radix-ui/react-slider';
 import * as RadixSwitch from '@radix-ui/react-switch';
-import { Check, ChevronDown, Dices, Minus, Plus, Upload } from 'lucide-react';
+import { Check, ChevronDown, Dices, HelpCircle, Minus, Plus, Upload } from 'lucide-react';
 import { forwardRef, useId, useMemo, useRef, useState, type ChangeEvent, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from 'react';
 import { describedBy, formatBytes, formatDecimal, formatInteger } from '../lib';
-import { copy } from '../messages';
+import { copy, hasCopy } from '../messages';
 import { Button, IconButton } from './Button';
 import { cn } from './cn';
+import { Term } from './misc';
 
 // ---- Field frame ----------------------------------------------------------------------------------------------------------
 export interface FieldProps {
@@ -22,6 +23,8 @@ export interface FieldProps {
   error?: string;
   /** Provenance chip or evidence chip next to the label. */
   mark?: ReactNode;
+  /** A glossary term (`ui.glossary.<term>`) that explains the label in one plain sentence: a small help button beside it, opening on focus too (9.1). */
+  term?: string;
   required?: boolean;
   className?: string;
   labelHidden?: boolean;
@@ -35,6 +38,16 @@ function useField(props: FieldProps, explicitId?: string) {
   return { id, helpId, errorId, describedBy: describedBy(helpId, errorId) };
 }
 
+/** The small help button beside a label: the glossary's one plain sentence for `term` (A.5), opening on focus too. Nothing is drawn for a term the catalogue does not hold. */
+export function TermHelp({ term, className }: { term: string | undefined; className?: string }) {
+  if (!term || !hasCopy(`ui.glossary.${term}.name`)) return null;
+  return (
+    <Term term={term} className={cn('inline-flex items-center text-ink-3', className)}>
+      <HelpCircle size={14} aria-hidden="true" />
+    </Term>
+  );
+}
+
 function Frame({ field, id, helpId, errorId, children }: { field: FieldProps; id: string; helpId?: string; errorId?: string; children: ReactNode }) {
   return (
     <div className={cn('flex flex-col gap-1', field.className)}>
@@ -42,6 +55,8 @@ function Frame({ field, id, helpId, errorId, children }: { field: FieldProps; id
         <label htmlFor={id} className={cn('text-sm font-[500] text-ink', field.labelHidden && 'sr-only')}>
           {field.label}
         </label>
+        {/* A control whose label is hidden (the slider beside its number field) leaves the help to the visible one. */}
+        {field.labelHidden ? null : <TermHelp term={field.term} />}
         {field.mark}
       </div>
       {field.help ? (
@@ -65,8 +80,8 @@ export interface TextFieldProps extends FieldProps, Omit<InputHTMLAttributes<HTM
   inputClassName?: string;
 }
 
-export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function TextField({ label, help, error, mark, required, className, labelHidden, mono, inputClassName, id: explicitId, ...rest }, ref) {
-  const field = { label, help, error, mark, required, className, labelHidden };
+export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function TextField({ label, help, error, mark, required, className, labelHidden, term, mono, inputClassName, id: explicitId, ...rest }, ref) {
+  const field = { label, help, error, mark, required, className, labelHidden, term };
   const f = useField(field, explicitId);
   return (
     <Frame field={field} id={f.id} helpId={f.helpId} errorId={f.errorId}>
@@ -79,8 +94,8 @@ export interface TextAreaProps extends FieldProps, Omit<TextareaHTMLAttributes<H
   mono?: boolean;
 }
 
-export const TextArea = forwardRef<HTMLTextAreaElement, TextAreaProps>(function TextArea({ label, help, error, mark, required, className, labelHidden, mono, id: explicitId, rows = 4, ...rest }, ref) {
-  const field = { label, help, error, mark, required, className, labelHidden };
+export const TextArea = forwardRef<HTMLTextAreaElement, TextAreaProps>(function TextArea({ label, help, error, mark, required, className, labelHidden, term, mono, id: explicitId, rows = 4, ...rest }, ref) {
+  const field = { label, help, error, mark, required, className, labelHidden, term };
   const f = useField(field, explicitId);
   return (
     <Frame field={field} id={f.id} helpId={f.helpId} errorId={f.errorId}>
@@ -112,17 +127,26 @@ export function parseNumberText(text: string): number | null {
   return Number(cleaned);
 }
 
-export function NumberField({ label, help, error, mark, required, className, labelHidden, value, onChange, unit, min, max, step = 1, decimals, id: explicitId, disabledReason, boundsFromServer = true }: NumberFieldProps) {
-  const field = { label, help, error, mark, required, className, labelHidden };
+export function NumberField({ label, help, error, mark, required, className, labelHidden, term, value, onChange, unit, min, max, step = 1, decimals, id: explicitId, disabledReason, boundsFromServer = true }: NumberFieldProps) {
+  const field = { label, help, error, mark, required, className, labelHidden, term };
   const f = useField(field, explicitId);
   const fmt = (v: number) => (decimals === undefined ? (Number.isInteger(v) ? formatInteger(v) : formatDecimal(v, 2)) : formatDecimal(v, decimals));
   const [text, setText] = useState(value === null ? '' : fmt(value));
   const [bad, setBad] = useState(false);
-  const lastValue = useRef(value);
-  if (lastValue.current !== value) {
-    lastValue.current = value;
-    setText(value === null ? '' : fmt(value));
-    setBad(false);
+  // The text follows the value when the value changes from outside (a Reset, an Undo, a fix, the other tab's draft). This is the documented pattern for state
+  // derived from a prop: the previous value is *state*, and the update is made while rendering. It must not be a ref written during render: React renders a
+  // component twice in a development build, and the second pass then saw the ref already updated and missed the change (the charts re-keyed their fields around it).
+  const [seen, setSeen] = useState(value);
+  // What the person typed and this field handed to `onChange`, until the value comes back: a value that comes back as that is the field's own echo, and the
+  // text they are typing stays as they typed it (`12.25` in a field that shows one decimal is not rewritten under their fingers). Any other change is from outside.
+  const [sent, setSent] = useState<{ value: number | null } | null>(null);
+  if (seen !== value) {
+    setSeen(value);
+    if (sent === null || sent.value !== value) {
+      setText(value === null ? '' : fmt(value));
+      setBad(false);
+    }
+    setSent(null);
   }
   const bounds: string[] = [];
   if (boundsFromServer && min !== undefined) bounds.push(copy('ui.number.min', { min: fmt(min) }));
@@ -133,6 +157,7 @@ export function NumberField({ label, help, error, mark, required, className, lab
     const parsed = parseNumberText(e.target.value);
     if (parsed === null) {
       setBad(false);
+      setSent({ value: null });
       onChange(null);
       return;
     }
@@ -141,6 +166,7 @@ export function NumberField({ label, help, error, mark, required, className, lab
       return;
     }
     setBad(false);
+    setSent({ value: parsed });
     onChange(parsed);
   };
   const nudge = (dir: 1 | -1) => {
@@ -208,8 +234,8 @@ export interface SliderProps extends FieldProps {
   decimals?: number;
 }
 
-export function Slider({ label, help, error, mark, className, labelHidden, value, onChange, min, max, step = 1, unit, recommended, engineDefault, id: explicitId, decimals = 0 }: SliderProps) {
-  const field = { label, help, error, mark, className, labelHidden };
+export function Slider({ label, help, error, mark, className, labelHidden, term, value, onChange, min, max, step = 1, unit, recommended, engineDefault, id: explicitId, decimals = 0 }: SliderProps) {
+  const field = { label, help, error, mark, className, labelHidden, term };
   const f = useField(field, explicitId);
   const pct = (v: number) => `${((v - min) / (max - min || 1)) * 100}%`;
   return (
@@ -257,8 +283,8 @@ export interface SelectProps extends FieldProps {
 }
 
 /** A native select: the most accessible primitive; styled through the control class. */
-export function Select({ label, help, error, mark, required, className, labelHidden, value, onChange, options, id: explicitId, placeholder, disabledReason }: SelectProps) {
-  const field = { label, help, error, mark, required, className, labelHidden };
+export function Select({ label, help, error, mark, required, className, labelHidden, term, value, onChange, options, id: explicitId, placeholder, disabledReason }: SelectProps) {
+  const field = { label, help, error, mark, required, className, labelHidden, term };
   const f = useField(field, explicitId);
   const whyId = disabledReason ? `${f.id}-why` : undefined;
   return (
@@ -299,8 +325,8 @@ export interface ComboboxProps extends FieldProps {
 }
 
 /** A text input with a filtered listbox (ARIA combobox pattern); arrows move, Enter picks, Esc closes. */
-export function Combobox({ label, help, error, mark, required, className, labelHidden, value, onChange, options, id: explicitId, emptyText }: ComboboxProps) {
-  const field = { label, help, error, mark, required, className, labelHidden };
+export function Combobox({ label, help, error, mark, required, className, labelHidden, term, value, onChange, options, id: explicitId, emptyText }: ComboboxProps) {
+  const field = { label, help, error, mark, required, className, labelHidden, term };
   const f = useField(field, explicitId);
   const listId = `${f.id}-list`;
   const [open, setOpen] = useState(false);
@@ -683,16 +709,22 @@ export function SeedInput({ value, onChange, typed, className, id: explicitId }:
   const id = explicitId ?? gen;
   const [text, setText] = useState(String(value));
   const [bad, setBad] = useState(false);
-  const last = useRef(value);
-  if (last.current !== value) {
-    last.current = value;
-    setText(String(value));
+  // Follows the value when it changes from outside: derived state kept as state, not a ref written while rendering (see NumberField).
+  const [seen, setSeen] = useState(value);
+  const [sent, setSent] = useState<number | null>(null);
+  if (seen !== value) {
+    setSeen(value);
+    if (sent !== value) setText(String(value));
+    setSent(null);
   }
   return (
     <div className={cn('flex flex-col gap-1', className)}>
-      <label htmlFor={id} className="text-sm font-[500] text-ink">
-        {copy('ui.seed.label')}
-      </label>
+      <div className="flex flex-wrap items-center gap-2">
+        <label htmlFor={id} className="text-sm font-[500] text-ink">
+          {copy('ui.seed.label')}
+        </label>
+        <TermHelp term="seed" />
+      </div>
       <p className="text-sm text-ink-2">{copy('ui.seed.help')}</p>
       <div className="flex items-stretch gap-2">
         <input
@@ -706,6 +738,7 @@ export function SeedInput({ value, onChange, typed, className, id: explicitId }:
             setText(e.target.value);
             if (/^\d+$/.test(e.target.value.trim())) {
               setBad(false);
+              setSent(Number(e.target.value.trim()));
               onChange(Number(e.target.value.trim()), 'typed');
             } else setBad(true);
           }}

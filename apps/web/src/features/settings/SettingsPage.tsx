@@ -4,28 +4,30 @@
 // (AC-SETTINGS-03). A control whose backend is not in this version is disabled with its reason, never hidden (0.6).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import licences from '../../generated/licenses.json';
 import { api, asAppError, keys, settingsQuery, systemQuery, type SettingsDoc } from '../../shared/api';
 import { formatBytes, formatInteger } from '../../shared/lib';
 import { copy } from '../../shared/messages';
-import { PoliciesEditor } from '../../shared/plan';
-import { useAppearanceWriter, useBreadcrumb, useUiStore } from '../../shared/shell';
+import { PoliciesEditor, useDefaults } from '../../shared/plan';
+import { DEFAULT_APPEARANCE, useAppearanceWriter, useBreadcrumb, useUiStore, type Appearance as AppearanceRecord } from '../../shared/shell';
 import {
   Button,
   Checkbox,
   CopyField,
   Dialog,
   ErrorPanel,
-  NumberField,
   SegmentedControl,
   Select,
+  SettingRow,
   Skeleton,
   Slider,
   Switch,
-  TextField,
+  TermHelp,
   cn,
 } from '../../shared/ui';
+
+import { CheckedNumberSetting, SavedTextField, SectionSummary, SettingMetaLine, useSettingRows } from './rows';
 
 const SECTIONS = ['appearance', 'computer', 'storage', 'network', 'privacy', 'policies', 'advanced', 'about'] as const;
 type Section = (typeof SECTIONS)[number];
@@ -41,197 +43,287 @@ const SECTION_LABEL: Record<Section, () => string> = {
   about: () => copy('ui.settings.section.about'),
 };
 
-/** One writer for every section: a JSON merge patch to PUT /api/settings, whose answer replaces the cached document. */
-function useSettingsWriter() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: async (patch: Record<string, unknown>) => {
-      const r = await api.PUT('/api/settings', { body: patch as never });
-      return r.data as (SettingsDoc & { lan_token?: string }) | undefined;
-    },
-    onSuccess: (data) => {
-      if (data) queryClient.setQueryData(keys.settings(), data);
-    },
-  });
-}
-
 function Row({ children, className }: { children: React.ReactNode; className?: string }) {
   return <div className={cn('border-b border-line py-4 last:border-0', className)}>{children}</div>;
+}
+
+/** Resets appearance leaves: the interface's copy takes the default at once, and the server's record is sent `null` for them (RFC 7396), so the stored value is dropped. */
+function useAppearanceReset(D: AppearanceRecord) {
+  const ui = useUiStore();
+  const queryClient = useQueryClient();
+  return (leaves: (keyof AppearanceRecord)[]) => {
+    ui.setAppearance(Object.fromEntries(leaves.map((k) => [k, D[k]])) as Partial<AppearanceRecord>);
+    if (!ui.serverSynced) return;
+    const patch = { appearance: Object.fromEntries(leaves.map((k) => [k, null])) };
+    void api
+      .PUT('/api/settings', { body: patch as never })
+      .then((r) => {
+        if (r.data) queryClient.setQueryData(keys.settings(), r.data);
+      })
+      .catch(() => undefined);
+  };
 }
 
 function Appearance() {
   const ui = useUiStore();
   const write = useAppearanceWriter();
   const a = ui.appearance;
+  const serverDefaults = useDefaults();
+  // The defaults are the server's (`GET /api/defaults`, appearance.*); the interface's own copy of them (shared/shell/store.ts) stands in only until they arrive (first paint).
+  const D = useMemo<AppearanceRecord>(() => {
+    const out: Record<string, unknown> = { ...DEFAULT_APPEARANCE };
+    for (const k of Object.keys(DEFAULT_APPEARANCE)) {
+      const sd = serverDefaults.setting(`appearance.${k}`);
+      if (sd && sd.value !== null && sd.value !== undefined) out[k] = sd.value;
+    }
+    return out as unknown as AppearanceRecord;
+  }, [serverDefaults.doc]);
+  const reset = useAppearanceReset(D);
+  // Every row shows its default, says when the value differs, and resets it: `Reset` sends `null` for the leaf, so the server's record drops it and the default applies again.
+  const changedKeys = (Object.keys(D) as (keyof AppearanceRecord)[]).filter((k) => a[k] !== D[k]);
+  const changedCount = changedKeys.length + (ui.showProvenance ? 1 : 0);
+  const meta = <K extends keyof AppearanceRecord>(key: K, label: string, defaultText: string) => ({
+    defaultText,
+    changed: a[key] !== D[key],
+    valueKey: a[key],
+    onReset: () => reset([key]),
+    resetLabel: copy('ui.setting.reset_named', { label }),
+    resetTo: copy('ui.setting.reset_to', { value: defaultText }),
+  });
+  const on = copy('ui.settings.appearance.on');
+  const off = copy('ui.settings.appearance.off');
   return (
     <div>
+      <div className="flex min-h-10 flex-wrap items-center justify-between gap-3 border-b border-line pb-3" data-appearance-summary={changedCount}>
+        <p className="text-sm text-ink-2">{changedCount > 0 ? copy('ui.settings.appearance.differs', { count: changedCount }) : copy('ui.settings.appearance.all_default')}</p>
+        {changedCount > 0 ? (
+          <Button
+            size="sm"
+            onClick={() => {
+              reset(changedKeys);
+              ui.setShowProvenance(false);
+            }}
+          >
+            {copy('ui.settings.appearance.reset_all')}
+          </Button>
+        ) : null}
+      </div>
       <Row>
-        <SegmentedControl
-          label={copy('ui.settings.appearance.theme')}
-          value={a.theme}
-          onChange={(v) => write({ theme: v as typeof a.theme })}
-          options={[
-            { value: 'auto', label: copy('ui.settings.appearance.theme_auto') },
-            { value: 'dark', label: copy('ui.settings.appearance.theme_dark') },
-            { value: 'light', label: copy('ui.settings.appearance.theme_light') },
-          ]}
-        />
-        <p className="mt-1 text-sm text-ink-2">{copy('ui.settings.appearance.theme_help')}</p>
+        <SettingRow id="theme" {...meta('theme', copy('ui.settings.appearance.theme'), D.theme === 'dark' ? copy('ui.settings.appearance.theme_dark') : D.theme === 'light' ? copy('ui.settings.appearance.theme_light') : copy('ui.settings.appearance.theme_auto'))}>
+          <SegmentedControl
+            label={copy('ui.settings.appearance.theme')}
+            value={a.theme}
+            onChange={(v) => write({ theme: v as typeof a.theme })}
+            options={[
+              { value: 'auto', label: copy('ui.settings.appearance.theme_auto') },
+              { value: 'dark', label: copy('ui.settings.appearance.theme_dark') },
+              { value: 'light', label: copy('ui.settings.appearance.theme_light') },
+            ]}
+          />
+          <p className="mt-1 text-sm text-ink-2">{copy('ui.settings.appearance.theme_help')}</p>
+        </SettingRow>
       </Row>
       <Row>
-        <SegmentedControl
-          label={copy('ui.settings.appearance.layout')}
-          value={a.layout}
-          onChange={(v) => write({ layout: v as typeof a.layout })}
-          options={[
-            { value: 'guided', label: copy('ui.settings.appearance.layout_guided') },
-            { value: 'workbench', label: copy('ui.settings.appearance.layout_workbench') },
-          ]}
-        />
-        <p className="mt-1 text-sm text-ink-2">{copy('ui.settings.appearance.layout_help')}</p>
+        <SettingRow id="layout" {...meta('layout', copy('ui.settings.appearance.layout'), D.layout === 'workbench' ? copy('ui.settings.appearance.layout_workbench') : copy('ui.settings.appearance.layout_guided'))}>
+          <SegmentedControl
+            label={copy('ui.settings.appearance.layout')}
+            value={a.layout}
+            onChange={(v) => write({ layout: v as typeof a.layout })}
+            options={[
+              { value: 'guided', label: copy('ui.settings.appearance.layout_guided') },
+              { value: 'workbench', label: copy('ui.settings.appearance.layout_workbench') },
+            ]}
+          />
+          <p className="mt-1 text-sm text-ink-2">{copy('ui.settings.appearance.layout_help')}</p>
+        </SettingRow>
       </Row>
       <Row>
-        <SegmentedControl
-          label={copy('ui.settings.appearance.home_shows')}
-          value={a.home}
-          onChange={(v) => write({ home: v as typeof a.home })}
-          options={[
-            { value: 'next_step', label: copy('ui.settings.appearance.home_next') },
-            { value: 'bridge', label: copy('ui.settings.appearance.home_bridge'), disabledReason: a.layout === 'workbench' ? undefined : copy('ui.settings.appearance.home_help') },
-          ]}
-        />
-        <p className="mt-1 text-sm text-ink-2">{copy('ui.settings.appearance.home_help')}</p>
+        <SettingRow id="home" {...meta('home', copy('ui.settings.appearance.home_shows'), copy('ui.settings.appearance.home_next'))}>
+          <SegmentedControl
+            label={copy('ui.settings.appearance.home_shows')}
+            value={a.home}
+            onChange={(v) => write({ home: v as typeof a.home })}
+            options={[
+              { value: 'next_step', label: copy('ui.settings.appearance.home_next') },
+              { value: 'bridge', label: copy('ui.settings.appearance.home_bridge'), disabledReason: a.layout === 'workbench' ? undefined : copy('ui.settings.appearance.home_help') },
+            ]}
+          />
+          <p className="mt-1 text-sm text-ink-2">{copy('ui.settings.appearance.home_help')}</p>
+        </SettingRow>
       </Row>
       <Row>
-        <SegmentedControl
-          label={copy('ui.settings.appearance.density')}
-          value={a.density}
-          onChange={(v) => write({ density: v as typeof a.density })}
-          options={[
-            { value: 'comfortable', label: copy('ui.settings.appearance.density_comfortable') },
-            { value: 'compact', label: copy('ui.settings.appearance.density_compact') },
-          ]}
-        />
-        <p className="mt-1 text-sm text-ink-2">{copy('ui.settings.appearance.density_help')}</p>
+        <SettingRow id="density" {...meta('density', copy('ui.settings.appearance.density'), D.density === 'compact' ? copy('ui.settings.appearance.density_compact') : copy('ui.settings.appearance.density_comfortable'))}>
+          <SegmentedControl
+            label={copy('ui.settings.appearance.density')}
+            value={a.density}
+            onChange={(v) => write({ density: v as typeof a.density })}
+            options={[
+              { value: 'comfortable', label: copy('ui.settings.appearance.density_comfortable') },
+              { value: 'compact', label: copy('ui.settings.appearance.density_compact') },
+            ]}
+          />
+          <p className="mt-1 text-sm text-ink-2">{copy('ui.settings.appearance.density_help')}</p>
+        </SettingRow>
       </Row>
       <Row>
-        <SegmentedControl
-          label={copy('ui.settings.appearance.motion')}
-          value={a.motion}
-          onChange={(v) => write({ motion: v as typeof a.motion })}
-          options={[
-            { value: 'auto', label: copy('ui.settings.appearance.motion_auto') },
-            { value: 'reduce', label: copy('ui.settings.appearance.motion_reduce') },
-          ]}
-        />
-        <p className="mt-1 text-sm text-ink-2">{copy('ui.settings.appearance.motion_help')}</p>
+        <SettingRow id="motion" {...meta('motion', copy('ui.settings.appearance.motion'), D.motion === 'reduce' ? copy('ui.settings.appearance.motion_reduce') : copy('ui.settings.appearance.motion_auto'))}>
+          <SegmentedControl
+            label={copy('ui.settings.appearance.motion')}
+            value={a.motion}
+            onChange={(v) => write({ motion: v as typeof a.motion })}
+            options={[
+              { value: 'auto', label: copy('ui.settings.appearance.motion_auto') },
+              { value: 'reduce', label: copy('ui.settings.appearance.motion_reduce') },
+            ]}
+          />
+          <p className="mt-1 text-sm text-ink-2">{copy('ui.settings.appearance.motion_help')}</p>
+        </SettingRow>
       </Row>
       <Row>
-        <Slider
-          label={copy('ui.settings.appearance.text_size')}
-          help={copy('ui.settings.appearance.text_size_help')}
-          value={a.text_size_pct}
-          onChange={(v) => write({ text_size_pct: v })}
-          min={85}
-          max={150}
-          step={5}
-          unit="%"
-        />
+        <SettingRow id="text_size" {...meta('text_size_pct', copy('ui.settings.appearance.text_size'), `${D.text_size_pct} %`)}>
+          <Slider
+            label={copy('ui.settings.appearance.text_size')}
+            help={copy('ui.settings.appearance.text_size_help')}
+            value={a.text_size_pct}
+            onChange={(v) => write({ text_size_pct: v })}
+            min={85}
+            max={150}
+            step={5}
+            unit="%"
+          />
+        </SettingRow>
       </Row>
       <Row>
-        <Switch label={copy('ui.settings.appearance.patterns')} help={copy('ui.settings.appearance.patterns_help')} checked={a.patterns} onChange={(v) => write({ patterns: v })} />
+        <SettingRow id="patterns" {...meta('patterns', copy('ui.settings.appearance.patterns'), D.patterns ? on : off)}>
+          <Switch label={copy('ui.settings.appearance.patterns')} help={copy('ui.settings.appearance.patterns_help')} checked={a.patterns} onChange={(v) => write({ patterns: v })} />
+        </SettingRow>
       </Row>
       <Row>
-        <Switch label={copy('ui.settings.appearance.contrast')} help={copy('ui.settings.appearance.contrast_help')} checked={a.more_contrast} onChange={(v) => write({ more_contrast: v })} />
+        <SettingRow id="contrast" {...meta('more_contrast', copy('ui.settings.appearance.contrast'), D.more_contrast ? on : off)}>
+          <Switch label={copy('ui.settings.appearance.contrast')} help={copy('ui.settings.appearance.contrast_help')} checked={a.more_contrast} onChange={(v) => write({ more_contrast: v })} />
+        </SettingRow>
       </Row>
       <Row>
-        <Switch
-          label={copy('ui.settings.appearance.shortcuts')}
-          help={copy('ui.settings.appearance.shortcuts_help')}
-          checked={a.single_key_shortcuts}
-          onChange={(v) => write({ single_key_shortcuts: v })}
-        />
+        <SettingRow id="shortcuts" {...meta('single_key_shortcuts', copy('ui.settings.appearance.shortcuts'), D.single_key_shortcuts ? on : off)}>
+          <Switch
+            label={copy('ui.settings.appearance.shortcuts')}
+            help={copy('ui.settings.appearance.shortcuts_help')}
+            checked={a.single_key_shortcuts}
+            onChange={(v) => write({ single_key_shortcuts: v })}
+          />
+        </SettingRow>
       </Row>
       <Row>
-        <Switch
-          label={copy('ui.settings.appearance.provenance')}
-          help={copy('ui.settings.appearance.provenance_help')}
-          checked={ui.showProvenance}
-          onChange={ui.setShowProvenance}
-        />
-        <p className="mt-1 text-xs text-ink-3">{copy('ui.settings.local_only')}</p>
+        <SettingRow
+          id="provenance"
+          defaultText={off}
+          changed={ui.showProvenance}
+          valueKey={ui.showProvenance}
+          onReset={() => ui.setShowProvenance(false)}
+          resetLabel={copy('ui.setting.reset_named', { label: copy('ui.settings.appearance.provenance') })}
+          resetTo={copy('ui.setting.reset_to', { value: off })}
+        >
+          <Switch
+            label={copy('ui.settings.appearance.provenance')}
+            help={copy('ui.settings.appearance.provenance_help')}
+            checked={ui.showProvenance}
+            onChange={ui.setShowProvenance}
+          />
+          <p className="mt-1 text-xs text-ink-3">{copy('ui.settings.local_only')}</p>
+        </SettingRow>
       </Row>
     </div>
   );
 }
 
+const LEAVES = {
+  computer: ['computer.gpus_allowed', 'computer.cpu_thread_limit'],
+  storage: ['storage.upload_roots'],
+  network: ['network.work_offline', 'network.proxy_url', 'network.no_proxy', 'network.mirrors.github', 'network.mirrors.pypi', 'network.mirrors.conda'],
+  privacy: ['privacy.pdb_fetch', 'privacy.msa_server', 'privacy.model_downloads'],
+  advanced: ['advanced.expert_controls', 'advanced.lan_access', 'advanced.port', 'advanced.background_at_login', 'advanced.log_level'],
+} as const;
+
+/** The top of a page: how many of its settings differ from the server's defaults and one button that resets them; the words say when the defaults are not here. */
+function Summary({ rows, leaves }: { rows: ReturnType<typeof useSettingRows>; leaves: readonly string[] }) {
+  const sum = rows.summary(leaves);
+  return <SectionSummary count={sum.changed.length} onReset={sum.reset} unavailable={rows.defaults.status === 'ready' ? null : rows.defaults.whyNot('settings', leaves[0] ?? '')} />;
+}
+
 function Computer({ doc }: { doc: SettingsDoc }) {
   const queryClient = useQueryClient();
-  const write = useSettingsWriter();
+  const rows = useSettingRows(doc);
   const system = useQuery(systemQuery());
   const detected = doc.computer.detected;
+  const threads = rows.defaults.setting('computer.cpu_thread_limit');
   return (
     <div>
+      <Summary rows={rows} leaves={LEAVES.computer} />
       <Row>
-        <h2 className="mb-2 text-sm font-[500] text-ink">{copy('ui.settings.computer.gpus')}</h2>
-        {detected.gpus.length === 0 ? (
-          <p className="text-sm text-ink-2">{copy('ui.settings.computer.no_gpu')}</p>
-        ) : (
-          <ul className="space-y-2">
-            {detected.gpus.map((gpu) => (
-              <li key={gpu.id}>
-                <Checkbox
-                  label={
-                    <span>
-                      {gpu.name}{' '}
-                      <span className="num text-ink-3">
-                        {formatBytes(gpu.memory_mb * 1024 ** 2)}
-                        {gpu.memory_free_mb === null ? null : <> ({formatBytes(gpu.memory_free_mb * 1024 ** 2)})</>}
+        <SettingRow id="gpus" {...rows.meta('computer.gpus_allowed', copy('ui.settings.computer.gpus'), { defaultLabel: copy('ui.settings.computer.all_gpus') })}>
+          <h2 className="mb-2 text-sm font-[500] text-ink">{copy('ui.settings.computer.gpus')}</h2>
+          {detected.gpus.length === 0 ? (
+            <p className="text-sm text-ink-2">{copy('ui.settings.computer.no_gpu')}</p>
+          ) : (
+            <ul className="space-y-2">
+              {detected.gpus.map((gpu) => (
+                <li key={gpu.id}>
+                  <Checkbox
+                    label={
+                      <span>
+                        {gpu.name}{' '}
+                        <span className="num text-ink-3">
+                          {formatBytes(gpu.memory_mb * 1024 ** 2)}
+                          {gpu.memory_free_mb === null ? null : <> ({formatBytes(gpu.memory_free_mb * 1024 ** 2)})</>}
+                        </span>
                       </span>
-                    </span>
-                  }
-                  checked={doc.computer.gpus_allowed.length === 0 || doc.computer.gpus_allowed.includes(gpu.id)}
-                  onChange={(on) => {
-                    const allowed = new Set(doc.computer.gpus_allowed.length === 0 ? detected.gpus.map((g) => g.id) : doc.computer.gpus_allowed);
-                    if (on) allowed.add(gpu.id);
-                    else allowed.delete(gpu.id);
-                    write.mutate({ computer: { gpus_allowed: [...allowed] } });
-                  }}
-                  help={copy('ui.settings.computer.source', { source: gpu.source })}
-                />
-              </li>
-            ))}
-          </ul>
-        )}
-        <Button
-          className="mt-3"
-          size="sm"
-          loading={system.isFetching}
-          onClick={() => void queryClient.invalidateQueries({ queryKey: keys.system() })}
-        >
-          {copy('ui.settings.computer.detect_again')}
-        </Button>
+                    }
+                    checked={doc.computer.gpus_allowed.length === 0 || doc.computer.gpus_allowed.includes(gpu.id)}
+                    onChange={(on) => {
+                      const allowed = new Set(doc.computer.gpus_allowed.length === 0 ? detected.gpus.map((g) => g.id) : doc.computer.gpus_allowed);
+                      if (on) allowed.add(gpu.id);
+                      else allowed.delete(gpu.id);
+                      rows.write.mutate({ computer: { gpus_allowed: [...allowed] } });
+                    }}
+                    help={copy('ui.settings.computer.source', { source: gpu.source })}
+                  />
+                </li>
+              ))}
+            </ul>
+          )}
+          <Button className="mt-3" size="sm" loading={system.isFetching} onClick={() => void queryClient.invalidateQueries({ queryKey: keys.system() })}>
+            {copy('ui.settings.computer.detect_again')}
+          </Button>
+        </SettingRow>
       </Row>
       <Row>
-        <NumberField
-          label={copy('ui.settings.computer.threads')}
-          help={copy('ui.settings.computer.threads_help')}
-          value={doc.computer.cpu_thread_limit}
-          onChange={(v) => (v === null ? undefined : write.mutate({ computer: { cpu_thread_limit: v } }))}
-          min={1}
-          max={detected.threads}
-        />
-        <p className="mt-1 text-xs text-ink-3">{copy('ui.settings.computer.source', { source: detected.source })}</p>
+        <SettingRow id="threads" {...rows.meta('computer.cpu_thread_limit', copy('ui.settings.computer.threads'))}>
+          <CheckedNumberSetting
+            id="settings-threads"
+            label={copy('ui.settings.computer.threads')}
+            value={doc.computer.cpu_thread_limit}
+            min={threads?.minimum ?? 1}
+            max={detected.threads}
+            step={threads?.step}
+            onSave={(v) => rows.write.mutate({ computer: { cpu_thread_limit: v } })}
+          />
+          <p className="mt-1 text-xs text-ink-3">{copy('ui.settings.computer.source', { source: detected.source })}</p>
+        </SettingRow>
       </Row>
     </div>
   );
 }
 
 function Storage({ doc }: { doc: SettingsDoc }) {
+  const rows = useSettingRows(doc);
   return (
     <div>
+      <Summary rows={rows} leaves={LEAVES.storage} />
       <Row>
-        <h2 className="mb-2 text-sm font-[500] text-ink">{copy('ui.settings.storage.install_folder')}</h2>
+        <h2 className="mb-2 inline-flex items-center gap-2 text-sm font-[500] text-ink">
+          {copy('ui.settings.storage.install_folder')}
+          <TermHelp term="install_folder" />
+        </h2>
         <CopyField what={copy('ui.settings.storage.install_folder')} value={doc.storage.prefix} />
       </Row>
       <Row>
@@ -244,22 +336,22 @@ function Storage({ doc }: { doc: SettingsDoc }) {
         <CopyField what={copy('ui.settings.storage.cache')} value={doc.storage.cache_dir} />
       </Row>
       <Row>
-        <h2 className="mb-2 text-sm font-[500] text-ink">{copy('ui.settings.storage.upload_folders')}</h2>
-        <ul className="mono space-y-1 text-sm text-ink-2">
-          {doc.storage.upload_roots.map((root) => (
-            <li key={root.id}>{root.path}</li>
-          ))}
-        </ul>
+        <SettingRow id="upload_roots" {...rows.meta('storage.upload_roots', copy('ui.settings.storage.upload_folders'))}>
+          <h2 className="mb-2 text-sm font-[500] text-ink">{copy('ui.settings.storage.upload_folders')}</h2>
+          <ul className="mono space-y-1 text-sm text-ink-2">
+            {doc.storage.upload_roots.map((root) => (
+              <li key={root.id}>{root.path}</li>
+            ))}
+          </ul>
+        </SettingRow>
       </Row>
     </div>
   );
 }
 
 function Network({ doc }: { doc: SettingsDoc }) {
-  const write = useSettingsWriter();
+  const rows = useSettingRows(doc);
   const n = doc.network;
-  const [proxy, setProxy] = useState(n.proxy_url ?? '');
-  const [noProxy, setNoProxy] = useState(n.no_proxy ?? '');
   // The answer of POST /api/network/test has no response model in the committed contract yet (W9 adds it with B2's
   // endpoint); the page reads only what it needs and shows nothing it did not receive.
   const test = useMutation({
@@ -270,26 +362,21 @@ function Network({ doc }: { doc: SettingsDoc }) {
   });
   return (
     <div>
+      <Summary rows={rows} leaves={LEAVES.network} />
       <Row>
-        <Switch label={copy('ui.settings.network.offline')} help={copy('ui.settings.network.offline_help')} checked={n.work_offline} onChange={(v) => write.mutate({ network: { work_offline: v } })} />
+        <SettingRow id="offline" {...rows.meta('network.work_offline', copy('ui.settings.network.offline'))}>
+          <Switch label={copy('ui.settings.network.offline')} help={copy('ui.settings.network.offline_help')} checked={n.work_offline} onChange={(v) => rows.write.mutate({ network: { work_offline: v } })} />
+        </SettingRow>
       </Row>
       <Row>
-        <TextField
-          label={copy('ui.settings.network.proxy')}
-          value={proxy}
-          onChange={(e) => setProxy(e.target.value)}
-          onBlur={() => write.mutate({ network: { proxy_url: proxy || null } })}
-          mono
-        />
+        <SettingRow id="proxy" {...rows.meta('network.proxy_url', copy('ui.settings.network.proxy'))}>
+          <SavedTextField key={n.proxy_url ?? ''} label={copy('ui.settings.network.proxy')} value={n.proxy_url ?? ''} onSave={(v) => rows.write.mutate({ network: { proxy_url: v || null } })} />
+        </SettingRow>
       </Row>
       <Row>
-        <TextField
-          label={copy('ui.settings.network.no_proxy')}
-          value={noProxy}
-          onChange={(e) => setNoProxy(e.target.value)}
-          onBlur={() => write.mutate({ network: { no_proxy: noProxy || null } })}
-          mono
-        />
+        <SettingRow id="no_proxy" {...rows.meta('network.no_proxy', copy('ui.settings.network.no_proxy'))}>
+          <SavedTextField key={n.no_proxy ?? ''} label={copy('ui.settings.network.no_proxy')} value={n.no_proxy ?? ''} onSave={(v) => rows.write.mutate({ network: { no_proxy: v || null } })} />
+        </SettingRow>
       </Row>
       <Row>
         <h2 className="mb-2 text-sm font-[500] text-ink">{copy('ui.settings.network.mirrors')}</h2>
@@ -301,6 +388,14 @@ function Network({ doc }: { doc: SettingsDoc }) {
           <dt className="text-ink-3">{copy('ui.settings.network.mirror_conda')}</dt>
           <dd className="mono text-ink-2">{n.mirrors.conda}</dd>
         </dl>
+        {[
+          ['github', copy('ui.settings.network.mirror_github')],
+          ['pypi', copy('ui.settings.network.mirror_pypi')],
+          ['conda', copy('ui.settings.network.mirror_conda')],
+        ].map(([m, label]) => {
+          const meta = rows.meta(`network.mirrors.${m}`, label as string);
+          return n.mirrors[m as 'github'] || meta.restore || meta.unavailableReason ? <SettingMetaLine key={m} meta={meta} /> : null;
+        })}
       </Row>
       <Row>
         <Button onClick={() => test.mutate()} loading={test.isPending} disabledReason={n.work_offline ? copy('ui.settings.network.offline_help') : undefined}>
@@ -322,38 +417,48 @@ function Network({ doc }: { doc: SettingsDoc }) {
 }
 
 function Privacy({ doc }: { doc: SettingsDoc }) {
-  const write = useSettingsWriter();
+  const rows = useSettingRows(doc);
   const p = doc.privacy;
   return (
     <div>
+      <Summary rows={rows} leaves={LEAVES.privacy} />
       <Row>
         <p className="text-ink">{copy('ui.settings.privacy.intro')}</p>
         <p className="mt-1 text-sm text-ink-2">{copy('ui.settings.privacy.no_analytics')}</p>
       </Row>
       <Row>
-        <Switch
-          label={copy('ui.settings.privacy.pdb_fetch')}
-          help={copy('ui.settings.privacy.sends', { what: copy('ui.settings.privacy.pdb_fetch_sends') })}
-          checked={p.pdb_fetch}
-          onChange={(v) => write.mutate({ privacy: { pdb_fetch: v } })}
-        />
+        <SettingRow id="pdb_fetch" {...rows.meta('privacy.pdb_fetch', copy('ui.settings.privacy.pdb_fetch'))}>
+          <Switch
+            label={copy('ui.settings.privacy.pdb_fetch')}
+            help={copy('ui.settings.privacy.sends', { what: copy('ui.settings.privacy.pdb_fetch_sends') })}
+            checked={p.pdb_fetch}
+            onChange={(v) => rows.write.mutate({ privacy: { pdb_fetch: v } })}
+          />
+        </SettingRow>
       </Row>
       <Row>
-        <Switch
-          label={copy('ui.settings.privacy.msa')}
-          help={copy('ui.settings.privacy.sends', { what: copy('ui.settings.privacy.msa_sends') })}
-          checked={p.msa_server}
-          onChange={(v) => write.mutate({ privacy: { msa_server: v } })}
-        />
-        <p className="mt-1 text-xs text-ink-3">{copy('ui.settings.privacy.per_screen')}</p>
+        <SettingRow id="msa_server" {...rows.meta('privacy.msa_server', copy('ui.settings.privacy.msa'))}>
+          <Switch
+            label={copy('ui.settings.privacy.msa')}
+            help={copy('ui.settings.privacy.sends', { what: copy('ui.settings.privacy.msa_sends') })}
+            checked={p.msa_server}
+            onChange={(v) => rows.write.mutate({ privacy: { msa_server: v } })}
+          />
+          <p className="mt-1 flex flex-wrap items-center gap-1 text-xs text-ink-3">
+            {copy('ui.settings.privacy.per_screen')}
+            <TermHelp term="msa" />
+          </p>
+        </SettingRow>
       </Row>
       <Row>
-        <Switch
-          label={copy('ui.settings.privacy.models')}
-          help={copy('ui.settings.privacy.sends', { what: copy('ui.settings.privacy.models_sends') })}
-          checked={p.model_downloads}
-          onChange={(v) => write.mutate({ privacy: { model_downloads: v } })}
-        />
+        <SettingRow id="model_downloads" {...rows.meta('privacy.model_downloads', copy('ui.settings.privacy.models'))}>
+          <Switch
+            label={copy('ui.settings.privacy.models')}
+            help={copy('ui.settings.privacy.sends', { what: copy('ui.settings.privacy.models_sends') })}
+            checked={p.model_downloads}
+            onChange={(v) => rows.write.mutate({ privacy: { model_downloads: v } })}
+          />
+        </SettingRow>
       </Row>
       <Row>
         <h2 className="text-sm font-[500] text-ink">{copy('ui.settings.privacy.updates')}</h2>
@@ -390,69 +495,92 @@ function Policies() {
 }
 
 function Advanced({ doc }: { doc: SettingsDoc }) {
-  const write = useSettingsWriter();
+  const rows = useSettingRows(doc);
   const ui = useUiStore();
   const [quitOpen, setQuitOpen] = useState(false);
   const [lanToken, setLanToken] = useState<string | null>(null);
   const a = doc.advanced;
+  const port = rows.defaults.setting('advanced.port');
   const quit = useMutation({
     mutationFn: async () => {
       await api.DELETE('/api/session');
     },
   });
+  // The interface keeps its own copy of the expert switch: a Reset (here, or `Reset these settings`) sets it too.
+  const expertDefault = rows.defaults.setting('advanced.expert_controls');
+  const expertMeta = rows.meta('advanced.expert_controls', copy('ui.settings.advanced.expert'), { afterReset: (def) => ui.setExpertControls(def === true) });
+  const sum = rows.summary(LEAVES.advanced);
   return (
     <div>
+      <SectionSummary
+        count={sum.changed.length}
+        onReset={() => {
+          sum.reset();
+          if (expertDefault) ui.setExpertControls(expertDefault.value === true);
+        }}
+        unavailable={rows.defaults.status === 'ready' ? null : rows.defaults.whyNot('settings', 'advanced.port')}
+      />
       <Row>
-        <Switch
-          label={copy('ui.settings.advanced.expert')}
-          help={copy('ui.settings.advanced.expert_help')}
-          checked={a.expert_controls}
-          onChange={(v) => {
-            ui.setExpertControls(v);
-            write.mutate({ advanced: { expert_controls: v } });
-          }}
-        />
+        <SettingRow id="expert" {...expertMeta}>
+          <Switch
+            label={copy('ui.settings.advanced.expert')}
+            help={copy('ui.settings.advanced.expert_help')}
+            checked={a.expert_controls}
+            onChange={(v) => {
+              ui.setExpertControls(v);
+              rows.write.mutate({ advanced: { expert_controls: v } });
+            }}
+          />
+        </SettingRow>
       </Row>
       <Row>
-        <Switch
-          label={copy('ui.settings.advanced.lan')}
-          help={copy('ui.settings.advanced.lan_warning')}
-          checked={a.lan_access}
-          onChange={(v) =>
-            write.mutate(
-              { advanced: { lan_access: v } },
-              { onSuccess: (data) => setLanToken(v ? (data?.lan_token ?? null) : null) },
-            )
-          }
-        />
-        {lanToken ? (
-          <div className="mt-2 space-y-1">
-            <p className="text-sm text-ink-2">{copy('ui.settings.advanced.token_once')}</p>
-            <CopyField what={copy('ui.settings.advanced.lan')} value={lanToken} />
-          </div>
-        ) : null}
+        <SettingRow id="lan" {...rows.meta('advanced.lan_access', copy('ui.settings.advanced.lan'), { afterReset: () => setLanToken(null) })}>
+          <Switch
+            label={copy('ui.settings.advanced.lan')}
+            help={copy('ui.settings.advanced.lan_warning')}
+            checked={a.lan_access}
+            onChange={(v) =>
+              rows.write.mutate(
+                { advanced: { lan_access: v } },
+                { onSuccess: (data) => setLanToken(v ? (data?.lan_token ?? null) : null) },
+              )
+            }
+          />
+          {lanToken ? (
+            <div className="mt-2 space-y-1">
+              <p className="text-sm text-ink-2">{copy('ui.settings.advanced.token_once')}</p>
+              <CopyField what={copy('ui.settings.advanced.lan')} value={lanToken} />
+            </div>
+          ) : null}
+        </SettingRow>
       </Row>
       <Row>
-        <NumberField label={copy('ui.settings.advanced.port')} value={a.port} onChange={(v) => (v === null ? undefined : write.mutate({ advanced: { port: v } }))} min={1024} max={65535} />
+        <SettingRow id="port" {...rows.meta('advanced.port', copy('ui.settings.advanced.port'))}>
+          <CheckedNumberSetting id="settings-port" label={copy('ui.settings.advanced.port')} value={a.port} min={port?.minimum ?? null} max={port?.maximum ?? null} step={port?.step} onSave={(v) => rows.write.mutate({ advanced: { port: v } })} />
+        </SettingRow>
       </Row>
       <Row>
-        <Switch
-          label={copy('ui.settings.advanced.background')}
-          help={copy('ui.settings.advanced.background_help')}
-          checked={a.background_at_login}
-          onChange={(v) => write.mutate({ advanced: { background_at_login: v } })}
-        />
+        <SettingRow id="background" {...rows.meta('advanced.background_at_login', copy('ui.settings.advanced.background'))}>
+          <Switch
+            label={copy('ui.settings.advanced.background')}
+            help={copy('ui.settings.advanced.background_help')}
+            checked={a.background_at_login}
+            onChange={(v) => rows.write.mutate({ advanced: { background_at_login: v } })}
+          />
+        </SettingRow>
       </Row>
       <Row>
-        <Select
-          label={copy('ui.settings.advanced.log_detail')}
-          value={a.log_level}
-          onChange={(v) => write.mutate({ advanced: { log_level: v } })}
-          options={[
-            { value: 'info', label: copy('ui.settings.advanced.log_normal') },
-            { value: 'debug', label: copy('ui.settings.advanced.log_verbose') },
-          ]}
-        />
+        <SettingRow id="log_level" {...rows.meta('advanced.log_level', copy('ui.settings.advanced.log_detail'), { optionLabel: (v) => (v === 'debug' ? copy('ui.settings.advanced.log_verbose') : copy('ui.settings.advanced.log_normal')) })}>
+          <Select
+            label={copy('ui.settings.advanced.log_detail')}
+            value={a.log_level}
+            onChange={(v) => rows.write.mutate({ advanced: { log_level: v } })}
+            options={[
+              { value: 'info', label: copy('ui.settings.advanced.log_normal') },
+              { value: 'debug', label: copy('ui.settings.advanced.log_verbose') },
+            ]}
+          />
+        </SettingRow>
       </Row>
       <Row>
         {/* There are no hints or tips to reset (1.5); the snoozed notices are reset through the notices centre, which
@@ -566,7 +694,7 @@ export function SettingsPage() {
   return (
     <div className="content-gutter mx-auto flex w-full max-w-[var(--layout-content-max)] flex-col gap-6 py-6 md:flex-row">
       <nav aria-label={copy('ui.settings.sections')} className="md:w-56 md:shrink-0">
-        <h1 className="mb-3 text-xl font-[600] text-ink">{copy('ui.settings.title')}</h1>
+        <h1 className="mb-3 page-title">{copy('ui.settings.title')}</h1>
         <ul className="flex flex-wrap gap-1 md:flex-col">
           {SECTIONS.map((s) => (
             <li key={s}>

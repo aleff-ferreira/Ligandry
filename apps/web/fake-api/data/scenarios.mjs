@@ -22,6 +22,7 @@ export const FAULTS = [
   'no_session',
   'token_used',
   'home_down',
+  'validity_missing', // the optional pose-validity component is not installed (API_CONTRACT 9.6)
 ];
 
 const ENGINE_IDS = ['autodock-gpu', 'gnina', 'vina-gpu', 'boltz2', 'dynamicbind'];
@@ -149,6 +150,7 @@ export const BASE_FEATURES = {
   replicate_runs: false,
   typed_contacts: false,
   pose_serving: true,
+  pose_validity: true,
   receipts: true,
   consensus_custom: true,
   export_jobs: true,
@@ -162,6 +164,7 @@ export function scenario(selection) {
   const faults = selection.faults ?? [];
   const features = { ...BASE_FEATURES, ...base.features };
   if (faults.includes('net_down')) features.offline_bundle = false;
+  if (faults.includes('validity_missing')) features.pose_validity = false;
   return {
     ...base,
     name: selection.state,

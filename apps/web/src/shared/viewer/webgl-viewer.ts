@@ -1,0 +1,1245 @@
+// The viewer's controller, loaded on demand (its own chunk). It owns the WebGL context, the camera and everything that
+// changes over time: parsing and building the scene from the props the shell hands it, the camera rig, the fading of
+// poses, picking, box dragging, and the overlays that sit over the canvas (handles, scale bar, axis triad, readout).
+//
+// Rules it keeps (UX_SPEC 6.5, 8.8, 9.2): it draws only while something changes (no idle loop), only while the canvas is
+// visible, never animates under reduced motion (the camera and fades cut), re-reads the design tokens when the theme
+// changes, frees every GPU object on dispose, and survives a lost context by rebuilding from its CPU data.
+import { formatCount, formatDecimal } from '../lib';
+import { copy } from '../messages';
+import { HANDLE_IDS, handlePosition, sameBox } from './box';
+import { dragBox } from './boxDrag';
+import {
+  axisDirections,
+  basisOf,
+  clampCamera,
+  DEFAULT_PITCH,
+  DEFAULT_YAW,
+  dolly,
+  fitDistance,
+  frameSphere,
+  limitsFor,
+  orbit,
+  pan,
+  pixelRay,
+  pixelsPerAngstrom,
+  toScreen,
+  type BoundingSphere,
+  type Viewport,
+} from './camera';
+import { createCssReader, parseColor, type CssReader, type RGB } from './color';
+import { readRendererInfo } from './gl/info';
+import { makeFrame, slabFeatherOf, slabNearOf } from './gl/frame';
+import { Renderer, type Frame } from './gl/renderer';
+import { MEASURE_ATOMS, candidateOrder, measurementOf, stepIndex, type Candidate } from './measure';
+import { vdistance, vdot, vlength } from './math';
+import { niceScaleBar, TRIAD_RADIUS } from './overlay';
+import { buildPalette, ENGINE_SLOT, SLOT, slotColor, type Palette } from './palette';
+import { rolesKey } from './roles';
+import { pickNearest } from './picking';
+import { POCKET_CUTOFF, STICK_RESIDUES } from './limits';
+import { buildPocket, buildPose, buildReceptor, CYLINDER_FLOATS, LAYER, LAYER_COUNT, pocketNames, POSE_LAYERS, selectPocket, type PartData, type PickSet, type PoseBuild, type ReceptorBuild } from './scene';
+import { parseStructure, type Structure } from './structure';
+import { createDotSurface } from './surface';
+import { themeColors } from '../theme';
+import { engineKey } from '../ui';
+import { flipRows, matteOverWhiteAndBlack, publicationRatio, scaleBarBox, withFullAlpha, type SnapshotVariant } from './snapshot';
+import { CameraRig, Fade } from './tween';
+import type { BoxHandleId, GlViewer, GlViewerOptions, MeasureMode, PickInfo, SceneInfo, StageInput, Vec3, ViewerBox, ViewerPoseOverlay } from './types';
+
+/** A number as CSS or SVG wants it (no locale, one decimal); on-screen numbers go through shared/lib/format instead. */
+const r1 = (v: number): string => String(Math.round(v * 10) / 10);
+const r0 = (v: number): string => String(Math.round(v));
+
+const FADE_SECONDS = 0.24;
+const SURFACE_BUDGET_MS = 6;
+const SURFACE_ATOMS_PER_STEP = 40;
+const HOLD_MS = 450;
+const CLICK_SLOP = 4;
+const ORBIT_PER_PIXEL = 0.0085;
+const KEY_ORBIT = 0.13;
+const KEY_PAN = 28;
+const SELECTION_ALPHA = 0.5;
+const POSE_SLOTS_ALT = SLOT.CARBON_POSE_ALT;
+
+interface PoseEntry {
+  id: string;
+  label: string;
+  text: string;
+  structure: Structure;
+  part: PartData;
+  layer: number;
+  fade: Fade;
+  leaving: boolean;
+  hydrogensHidden: number;
+  /** The pose's file states its bond orders. */
+  statesOrders: boolean;
+  /** What the pose was last built with, so it is rebuilt when the roles asked for change and never for the same ones. */
+  rolesKey: string;
+  roles: PoseBuild['roles'];
+}
+
+interface Pick {
+  set: PickSet;
+  index: number;
+  info: PickInfo;
+}
+
+/** An atom the person picked (or the keyboard cursor stands on), with where it is. */
+interface Chosen {
+  pick: Pick;
+  xyz: Vec3;
+}
+
+export function createGlViewer(options: GlViewerOptions): GlViewer {
+  const { elements: els, hooks } = options;
+  const { host, canvas } = els;
+  const win = host.ownerDocument.defaultView ?? window;
+  const doc = host.ownerDocument;
+
+  // ---- context ----------------------------------------------------------------------------------------------------
+  const context = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, stencil: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
+  if (!context) throw new Error('viewer: WebGL 2 is not available');
+  const gl: WebGL2RenderingContext = context;
+  let renderer: Renderer | null = new Renderer(gl);
+  let lost = false;
+  let disposed = false;
+
+  // ---- theme ------------------------------------------------------------------------------------------------------
+  const reader: CssReader = createCssReader(host);
+  const forcedQuery = win.matchMedia('(forced-colors: active)');
+  const schemeQuery = win.matchMedia('(prefers-color-scheme: light)');
+  const motionQuery = win.matchMedia('(prefers-reduced-motion: reduce)');
+  let palette: Palette = buildPalette(reader.read, forcedQuery.matches, reader.readAlpha);
+  const readSeconds = (name: string, fallback: number): number => {
+    const raw = win.getComputedStyle(doc.documentElement).getPropertyValue(name).trim();
+    const value = Number.parseFloat(raw);
+    if (!Number.isFinite(value)) return fallback;
+    return raw.endsWith('ms') ? value / 1000 : value;
+  };
+  const fadeSeconds = readSeconds('--dur-3', FADE_SECONDS);
+
+  const reducedMotion = (): boolean => {
+    const setting = doc.documentElement.getAttribute('data-motion');
+    if (setting === 'reduce') return true;
+    if (setting === 'full') return false;
+    return motionQuery.matches;
+  };
+
+  /** The scene's colours as custom properties on the frame, so the legend shows exactly what is drawn. */
+  const SWATCHES: [string, number][] = [
+    ['--viewer-protein', SLOT.CHAIN0],
+    ['--viewer-cofactor', SLOT.CARBON_COFACTOR],
+    ['--viewer-box', SLOT.BOX],
+    ['--viewer-pose', SLOT.CARBON_POSE],
+    ['--viewer-pose-alt', SLOT.CARBON_POSE_ALT],
+  ];
+  const publishSwatches = (): void => {
+    for (const [name, slot] of SWATCHES) {
+      const c = slotColor(palette, slot);
+      const part = (v: number) => Math.round(v * 1000) / 1000;
+      els.swatchRoot.style.setProperty(name, `color(srgb ${part(c[0])} ${part(c[1])} ${part(c[2])})`);
+    }
+  };
+  publishSwatches();
+
+  // ---- scene state ------------------------------------------------------------------------------------------------
+  let input: StageInput | null = null;
+  let receptorText: string | null = null;
+  let receptorStructure: Structure | null = null;
+  let receptor: ReceptorBuild | null = null;
+  let pocket: PartData | null = null;
+  let pocketInfo = { names: [] as string[], count: 0, capped: false };
+  const poses: PoseEntry[] = [];
+  let boxShown: ViewerBox | null = null;
+  let holdBox: { box: ViewerBox; basis: ViewerBox | null } | null = null;
+  let measureMode: MeasureMode = 'distance';
+  let chosen: Chosen[] = [];
+  let cursor: Chosen | null = null;
+  let cursorAt = -1;
+  let candidates: Candidate[] | null = null;
+  let pocketFocus: Vec3 | null = null;
+  let selectionPart: PartData | null = null;
+  let hover: Pick | null = null;
+  let surface: ReturnType<typeof createDotSurface> | null = null;
+  let surfaceWanted = false;
+  let surfaceDots = new Float32Array(0);
+
+  const layerAlpha = new Float32Array(LAYER_COUNT).fill(1);
+  layerAlpha[LAYER.SELECTION] = SELECTION_ALPHA;
+
+  // ---- camera -----------------------------------------------------------------------------------------------------
+  let viewport: Viewport = { width: Math.max(1, host.clientWidth), height: Math.max(1, host.clientHeight) };
+  let dpr = Math.min(win.devicePixelRatio || 1, 2);
+  const rig = new CameraRig({ target: [0, 0, 0], yaw: 0.55, pitch: 0.32, distance: 60 });
+  let framed = false;
+  let pendingFrame: { which: 'pocket' | 'protein'; resetAngles: boolean } | null = { which: 'protein', resetAngles: true };
+  let focusRadius = 20;
+
+  const sceneBounds = (): BoundingSphere => {
+    const spheres: BoundingSphere[] = [];
+    if (receptor && receptor.part.sphereCount > 0) spheres.push({ center: receptor.part.center, radius: receptor.part.radius });
+    for (const p of poses) if (p.part.sphereCount > 0) spheres.push({ center: p.part.center, radius: p.part.radius });
+    if (boxShown) spheres.push({ center: boxShown.center, radius: vlength(boxShown.size) / 2 });
+    if (spheres.length === 0) return { center: [0, 0, 0], radius: 20 };
+    return enclose(spheres);
+  };
+
+  const pocketSphere = (): BoundingSphere | null => {
+    if (boxShown) return { center: boxShown.center, radius: vlength(boxShown.size) / 2 + 6 };
+    const live = poses.filter((p) => !p.leaving && p.part.sphereCount > 0);
+    if (live.length > 0) {
+      const sphere = enclose(live.map((p) => ({ center: p.part.center, radius: p.part.radius })));
+      return { center: sphere.center, radius: sphere.radius + 8 };
+    }
+    return null;
+  };
+
+  const limits = () => limitsFor(sceneBounds());
+
+  /** Points the camera at the pocket or at the whole scene. `resetAngles` also returns it to the default angle of view. */
+  const frame = (which: 'pocket' | 'protein', immediate: boolean, resetAngles = false): void => {
+    const target = which === 'pocket' ? (pocketSphere() ?? sceneBounds()) : sceneBounds();
+    focusRadius = Math.max(8, target.radius);
+    const next = frameSphere(target, viewport, resetAngles ? { yaw: DEFAULT_YAW, pitch: DEFAULT_PITCH } : { yaw: rig.goal.yaw, pitch: rig.goal.pitch });
+    rig.setGoal(clampCamera(next, limits()), immediate || reducedMotion());
+    framed = true;
+    userMoved = false;
+    request();
+  };
+
+  // ---- rendering loop (on demand) ---------------------------------------------------------------------------------
+  let raf = 0;
+  let lastTime = 0;
+  let visible = true;
+  let frames = 0;
+  let readyAnnounced = false;
+  let userMoved = false;
+  let holdTimer = 0;
+
+  function request(): void {
+    if (raf || disposed || lost || !visible || doc.hidden) return;
+    raf = win.requestAnimationFrame(tick);
+  }
+
+  function tick(now: number): void {
+    raf = 0;
+    if (disposed || lost || !renderer) return;
+    const dt = Math.min(0.05, Math.max(0.001, (now - (lastTime || now - 16)) / 1000));
+    lastTime = now;
+    let moving = false;
+    if (pendingFrame && viewport.width > 8 && viewport.height > 8) {
+      const wanted = pendingFrame;
+      pendingFrame = null;
+      frame(wanted.which, !framed, wanted.resetAngles || !framed);
+    }
+    if (rig.step(dt, reducedMotion())) moving = true;
+    for (let i = poses.length - 1; i >= 0; i -= 1) {
+      const entry = poses[i]!;
+      if (entry.fade.step(dt, fadeSeconds)) moving = true;
+      layerAlpha[entry.layer] = entry.fade.opacity;
+      if (entry.leaving && entry.fade.value === 0) {
+        poses.splice(i, 1);
+        renderer.setPart(`pose:${entry.id}`, null);
+        layerAlpha[entry.layer] = 1;
+      }
+    }
+    if (surface && stepSurface()) moving = true;
+    drawNow();
+    if (moving && !raf) raf = win.requestAnimationFrame(tick);
+  }
+
+  /** Receptor parts nearer than this are faded out: the focus plane minus the radius of what is being looked at. */
+  const slabNear = (): number => slabNearOf(rig.current.distance, focusRadius);
+  const slabFeather = (): number => slabFeatherOf(focusRadius);
+
+  /** Everything one frame needs, for a target of `width` by `height` pixels at `ratio` device pixels per CSS pixel. */
+  const buildFrame = (width: number, height: number, ratio: number, pal: Palette, dragging: boolean): Frame =>
+    makeFrame({ camera: rig.current, viewport, bounds: sceneBounds(), palette: pal, layerAlpha, focusRadius, width, height, ratio, box: boxShown, dragging });
+
+  function drawNow(): void {
+    if (!renderer || lost) return;
+    const width = Math.max(1, Math.round(viewport.width * dpr));
+    const height = Math.max(1, Math.round(viewport.height * dpr));
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    renderer.draw(buildFrame(width, height, dpr, palette, drag !== null));
+    frames += 1;
+    host.dataset.frame = String(frames);
+    updateOverlays();
+    if (!readyAnnounced) {
+      readyAnnounced = true;
+      host.dataset.gl = 'ready';
+      hooks.onLifecycle('ready');
+    }
+  }
+
+  // ---- saving an image of the view ---------------------------------------------------------------------------------
+  const WHITE: RGB = [1, 1, 1];
+  const BLACK: RGB = [0, 0, 0];
+  const hex = (c: RGB): string => '#' + c.map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, '0')).join('');
+
+  /** The light theme's colours, from the design tokens: what an image on white is drawn with, whatever theme the page is in. */
+  let printPaletteCache: Palette | null = null;
+  const printPalette = (): Palette => {
+    if (!printPaletteCache) {
+      const light = themeColors.light as unknown as Record<string, string>;
+      printPaletteCache = buildPalette((name) => {
+        const token = light[name.replace(/^--/, '')];
+        return token ? (parseColor(token)?.rgb ?? null) : null;
+      }, false);
+    }
+    return printPaletteCache;
+  };
+  const withBackground = (base: Palette, bg: RGB): Palette => {
+    const data = Float32Array.from(base.data);
+    data.set(bg, 3 * SLOT.BG);
+    return { ...base, bg, data };
+  };
+
+  function drawScaleBar(ctx: CanvasRenderingContext2D, height: number, ratio: number, ink: RGB): void {
+    const bar = niceScaleBar(pixelsPerAngstrom(viewport, rig.current.distance));
+    const at = scaleBarBox(height, ratio, bar.px);
+    const colour = hex(ink);
+    ctx.strokeStyle = colour;
+    ctx.fillStyle = colour;
+    ctx.lineWidth = at.stroke;
+    ctx.beginPath();
+    ctx.moveTo(at.x, at.y);
+    ctx.lineTo(at.x + at.length, at.y);
+    ctx.moveTo(at.x, at.y - at.tick);
+    ctx.lineTo(at.x, at.y + at.tick);
+    ctx.moveTo(at.x + at.length, at.y - at.tick);
+    ctx.lineTo(at.x + at.length, at.y + at.tick);
+    ctx.stroke();
+    ctx.font = `${at.font}px ${win.getComputedStyle(host).fontFamily || 'sans-serif'}`;
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText(copy('ui.viewer.scale_label', { value: formatDecimal(bar.angstrom, bar.angstrom < 1 ? 1 : 0) }), at.x, at.labelY);
+  }
+
+  /**
+   * An image of the view. `theme` is the canvas as it is. The others are drawn again off screen: `white` on white with the
+   * light theme's colours; `publication` the same at twice the pixels (within what a file and a GPU should hold), without the
+   * halos of a measurement, and with a scale bar in the picture; `transparent` in the page's own colours, cut out by drawing
+   * it over white and over black and keeping the difference. None of them has any of the page's controls: the canvas holds
+   * only the scene.
+   */
+  async function makeImage(variant: SnapshotVariant): Promise<Blob | null> {
+    if (lost || disposed || !renderer) return null;
+    const toBlob = (c: HTMLCanvasElement) => new Promise<Blob | null>((resolve) => c.toBlob((blob) => resolve(blob), 'image/png'));
+    if (variant === 'theme') {
+      drawNow();
+      return toBlob(canvas);
+    }
+    const gpu = renderer;
+    const longest = Math.max(viewport.width, viewport.height);
+    const ratio = variant === 'publication' ? publicationRatio(viewport.width, viewport.height, gpu.maxTargetSize) : Math.min(dpr, gpu.maxTargetSize / longest);
+    const width = Math.max(1, Math.round(viewport.width * ratio));
+    const height = Math.max(1, Math.round(viewport.height * ratio));
+    const base = variant === 'transparent' ? palette : printPalette();
+    const hide = variant === 'publication' ? ['selection'] : [];
+    const draw = (bg: RGB) => flipRows(gpu.renderToPixels(buildFrame(width, height, ratio, withBackground(base, bg), false), { hide }), width, height);
+    const pixels = variant === 'transparent' ? matteOverWhiteAndBlack(draw(WHITE), draw(BLACK)) : withFullAlpha(draw(WHITE));
+    const out = doc.createElement('canvas');
+    out.width = width;
+    out.height = height;
+    const ctx = out.getContext('2d');
+    if (!ctx) return null;
+    ctx.putImageData(new ImageData(pixels, width, height), 0, 0);
+    if (variant === 'publication') drawScaleBar(ctx, height, ratio, slotColor(base, SLOT.INK));
+    return toBlob(out);
+  }
+
+  // ---- overlays ---------------------------------------------------------------------------------------------------
+  let lastHud = '';
+  function updateOverlays(): void {
+    const cam = rig.current;
+    const box = boxShown;
+    for (const id of HANDLE_IDS) {
+      const el = els.handles[id];
+      if (!box || !input?.editable) {
+        el.hidden = true;
+        continue;
+      }
+      const p = toScreen(cam, viewport, handlePosition(box, id));
+      const inside = p.front && p.x > -16 && p.x < viewport.width + 16 && p.y > -16 && p.y < viewport.height + 16;
+      el.hidden = !inside;
+      if (inside) el.style.transform = `translate3d(${r1(p.x)}px, ${r1(p.y)}px, 0)`;
+    }
+    const bar = niceScaleBar(pixelsPerAngstrom(viewport, cam.distance));
+    els.scaleBar.style.width = `${r0(bar.px)}px`;
+    els.scaleLabel.textContent = copy('ui.viewer.scale_label', { value: formatDecimal(bar.angstrom, bar.angstrom < 1 ? 1 : 0) });
+    const axes = axisDirections(cam);
+    for (const key of ['x', 'y', 'z'] as const) {
+      const a = axes[key];
+      const tip = { x: TRIAD_RADIUS + a.x * TRIAD_RADIUS, y: TRIAD_RADIUS + a.y * TRIAD_RADIUS };
+      els.triad[key].line.setAttribute('x2', r1(tip.x));
+      els.triad[key].line.setAttribute('y2', r1(tip.y));
+      els.triad[key].label.setAttribute('x', r1(TRIAD_RADIUS + a.x * (TRIAD_RADIUS + 9)));
+      els.triad[key].label.setAttribute('y', r1(TRIAD_RADIUS + a.y * (TRIAD_RADIUS + 9) + 3.5));
+      els.triad[key].line.style.opacity = String(0.55 + 0.45 * (1 - Math.abs(a.depth)));
+    }
+    let text = '';
+    if (box) {
+      text = copy('ui.viewer.hud_box', { x: formatDecimal(box.size[0], 1), y: formatDecimal(box.size[1], 1), z: formatDecimal(box.size[2], 1) });
+      text += `\n${copy('ui.viewer.hud_centre', { x: formatDecimal(box.center[0], 2), y: formatDecimal(box.center[1], 2), z: formatDecimal(box.center[2], 2) })}`;
+    }
+    const measured = measurementOf(measureMode, chosen.map((c) => c.xyz));
+    if (measured) text += `${text ? '\n' : ''}${measured.kind === 'distance' ? copy('ui.viewer.hud_distance', { value: formatDecimal(measured.value, 2) }) : copy('ui.viewer.hud_angle', { value: formatDecimal(measured.value, 1) })}`;
+    if (text !== lastHud) {
+      lastHud = text;
+      els.hud.textContent = text;
+      els.hud.hidden = text === '';
+    }
+    // The ring of the keyboard cursor stays on its atom while the camera moves, and so does its tooltip.
+    if (cursor && !hover) syncTooltip();
+  }
+
+  // ---- building the scene from the input --------------------------------------------------------------------------
+  const poseSlot = (overlay: ViewerPoseOverlay, ordinal: number): number => {
+    const key = overlay.engine ? engineKey(overlay.engine) : null;
+    if (key && ENGINE_SLOT[key]) return ENGINE_SLOT[key]!;
+    return ordinal === 0 ? SLOT.CARBON_POSE : POSE_SLOTS_ALT;
+  };
+
+  function allocateLayer(): number {
+    const used = new Set(poses.map((p) => p.layer));
+    for (let l = LAYER.POSE; l < LAYER.POSE + POSE_LAYERS; l += 1) if (!used.has(l)) return l;
+    return LAYER.POSE;
+  }
+
+  /**
+   * Brings the drawn poses in line with `next`. `changed` is a different set of poses or different coordinates (a new scene: the
+   * camera may reframe and the picks are cleared); `rolesOnly` is the same file with other bond roles drawn on it, which is an
+   * overlay being switched, not a new scene, so the camera and the person's picks stay where they are.
+   */
+  function reconcilePoses(next: ViewerPoseOverlay[], showRoles: boolean): { changed: boolean; rolesOnly: boolean } {
+    let changed = false;
+    let rolesOnly = false;
+    const animate = !reducedMotion() && (poses.length > 0 || receptor !== null);
+    const wanted = new Set(next.map((p) => p.id));
+    for (const entry of poses) {
+      if (!wanted.has(entry.id) && !entry.leaving) {
+        entry.leaving = true;
+        entry.fade.to(0, !animate);
+        changed = true;
+      }
+    }
+    next.forEach((overlay, ordinal) => {
+      const roles = showRoles ? (overlay.roles ?? null) : null;
+      const key = rolesKey(roles);
+      const existing = poses.find((p) => p.id === overlay.id && !p.leaving);
+      if (existing) {
+        if (existing.text === overlay.structureText && existing.rolesKey === key) return;
+        // Same pose id, new coordinates or other roles: replace in place.
+        const sameFile = existing.text === overlay.structureText;
+        const structure = sameFile ? existing.structure : parseStructure(overlay.structureText);
+        const built = buildPose(structure, overlay.id, existing.layer, poseSlot(overlay, ordinal), roles);
+        existing.structure = structure;
+        existing.part = built.part;
+        existing.text = overlay.structureText;
+        existing.hydrogensHidden = built.hydrogensHidden;
+        existing.statesOrders = built.statesOrders;
+        existing.rolesKey = key;
+        existing.roles = built.roles;
+        renderer?.setPart(`pose:${overlay.id}`, built.part);
+        if (sameFile) rolesOnly = true;
+        else changed = true;
+        return;
+      }
+      const structure = parseStructure(overlay.structureText);
+      if (structure.count === 0) return;
+      const layer = allocateLayer();
+      const built = buildPose(structure, overlay.id, layer, poseSlot(overlay, ordinal), roles);
+      const fade = new Fade(animate ? 0 : 1);
+      fade.to(1, !animate);
+      poses.push({ id: overlay.id, label: overlay.label, text: overlay.structureText, structure, part: built.part, layer, fade, leaving: false, hydrogensHidden: built.hydrogensHidden, statesOrders: built.statesOrders, rolesKey: key, roles: built.roles });
+      layerAlpha[layer] = fade.opacity;
+      renderer?.setPart(`pose:${overlay.id}`, built.part);
+      changed = true;
+    });
+    return { changed, rolesOnly };
+  }
+
+  function rebuildReceptor(text: string | null): void {
+    receptorText = text;
+    receptorStructure = text ? parseStructure(text) : null;
+    receptor = receptorStructure && receptorStructure.count > 0 ? buildReceptor(receptorStructure) : null;
+    renderer?.setPart('receptor', receptor ? receptor.part : null);
+  }
+
+  function rebuildPocket(): void {
+    pocket = null;
+    pocketFocus = null;
+    candidates = null;
+    pocketInfo = { names: [], count: 0, capped: false };
+    renderer?.setPart('pocket', null);
+    if (!receptorStructure || receptorStructure.count === 0) return;
+    const live = poses.filter((p) => !p.leaving);
+    const total = live.reduce((n, p) => n + p.structure.count, 0);
+    const ligand = new Float32Array(total * 3);
+    let offset = 0;
+    for (const p of live) {
+      ligand.set(p.structure.xyz.subarray(0, p.structure.count * 3), offset);
+      offset += p.structure.count * 3;
+    }
+    const box = input?.box ?? null;
+    if (total === 0 && !box) return;
+    const selected = selectPocket(receptorStructure, { ligand, box }, POCKET_CUTOFF, STICK_RESIDUES);
+    if (selected.residues.length === 0) return;
+    pocket = buildPocket(receptorStructure, selected.residues);
+    pocketFocus = selected.focus;
+    renderer?.setPart('pocket', pocket);
+    pocketInfo = { names: pocketNames(receptorStructure, selected.residues, selected.focus), count: selected.qualified, capped: selected.capped };
+  }
+
+  function tallyRoles(shown: PoseEntry[]): NonNullable<SceneInfo['roles']> {
+    const total = { free: 0, frozen: 0, user: 0, cut: 0, mismatch: 0 };
+    for (const p of shown) {
+      if (!p.roles) continue;
+      total.free += p.roles.free;
+      total.frozen += p.roles.frozen;
+      total.user += p.roles.user;
+      total.cut += p.roles.cut;
+      if (p.roles.mismatch) total.mismatch += 1;
+    }
+    return total;
+  }
+
+  function reportInfo(): void {
+    const s = receptorStructure;
+    const shown = poses.filter((p) => !p.leaving);
+    const info: SceneInfo = {
+      chains: receptor?.chains ?? 0,
+      residues: s?.stats.residues ?? 0,
+      atoms: s?.stats.atoms ?? 0,
+      hydrogensHidden: s?.stats.hydrogens ?? 0,
+      waters: s?.stats.waters ?? 0,
+      poseCount: poses.filter((p) => !p.leaving).length,
+      cofactors: receptor?.cofactors ?? [],
+      pocketResidues: pocketInfo.names.slice(0, 14),
+      pocketResidueCount: pocketInfo.count,
+      pocketCapped: pocketInfo.capped,
+      pocketCap: STICK_RESIDUES,
+      hasBox: boxShown !== null,
+      poseBondOrders: shown.length === 0 ? null : shown.every((p) => p.statesOrders) ? 'stated' : 'single',
+      roles: shown.some((p) => p.roles) ? tallyRoles(shown) : null,
+    };
+    hooks.onInfo(info);
+  }
+
+  function syncBoxFromInput(): void {
+    if (drag) return;
+    boxShown = holdBox ? holdBox.box : (input?.box ?? null);
+    request();
+  }
+
+  function releaseHold(): void {
+    holdBox = null;
+    holdTimer = 0;
+    syncBoxFromInput();
+  }
+
+  // ---- the surface ------------------------------------------------------------------------------------------------
+  function startSurface(): void {
+    stopSurface();
+    const s = receptorStructure;
+    if (!s || s.count === 0 || !renderer) return;
+    const heavy: number[] = [];
+    for (let i = 0; i < s.count; i += 1) if (s.z[i] !== 1) heavy.push(i);
+    surface = createDotSurface({ xyz: s.xyz, z: s.z, emit: heavy });
+    surfaceDots = new Float32Array(0);
+    renderer.setDots(surfaceDots);
+    hooks.onSurface({ state: 'working', fraction: 0 });
+    request();
+  }
+
+  function stopSurface(): void {
+    surface = null;
+    surfaceDots = new Float32Array(0);
+    renderer?.setDots(surfaceDots);
+    hooks.onSurface({ state: 'idle', fraction: 0 });
+  }
+
+  /** Returns true while the surface still has atoms to process. */
+  function stepSurface(): boolean {
+    if (!surface || !renderer) return false;
+    const started = win.performance.now();
+    let last = { done: false, fraction: 0 };
+    do {
+      const slice = surface.step(SURFACE_ATOMS_PER_STEP);
+      if (slice.points.length > 0) {
+        const merged = new Float32Array(surfaceDots.length + slice.points.length);
+        merged.set(surfaceDots, 0);
+        merged.set(slice.points, surfaceDots.length);
+        surfaceDots = merged;
+        renderer.appendDots(slice.points);
+      }
+      last = slice;
+    } while (!last.done && win.performance.now() - started < SURFACE_BUDGET_MS);
+    hooks.onSurface({ state: last.done ? 'done' : 'working', fraction: last.fraction });
+    if (last.done) surface = null;
+    return !last.done;
+  }
+
+  // ---- picking, selecting and measuring ---------------------------------------------------------------------------
+  function localPoint(e: { clientX: number; clientY: number }): [number, number] {
+    const rect = canvas.getBoundingClientRect();
+    return [e.clientX - rect.left, e.clientY - rect.top];
+  }
+
+  function pickAt(px: number, py: number): Pick | null {
+    const cam = rig.current;
+    const ray = pixelRay(cam, viewport, px, py);
+    const minRadius = 5 / pixelsPerAngstrom(viewport, cam.distance);
+    // The receptor fades out in front of the focus plane (the slab); what cannot be seen cannot be picked.
+    const cosine = Math.max(0.2, vdot(ray.dir, basisOf(cam).forward));
+    const slabbedT = Math.max(0, slabNear() - 0.5 * slabFeather()) / cosine;
+    let best: { set: PickSet; index: number; t: number } | null = null;
+    const sets: { set: PickSet; minT: number }[] = [];
+    if (receptor) sets.push({ set: receptor.part.picks, minT: slabbedT });
+    if (pocket) sets.push({ set: pocket.picks, minT: slabbedT });
+    for (const p of poses) if (!p.leaving) sets.push({ set: p.part.picks, minT: 0 });
+    for (const { set, minT } of sets) {
+      const hit = pickNearest(ray, set.centers, set.radii, set.count, minRadius, minT);
+      if (hit && (best === null || hit.t < best.t)) best = { set, index: hit.index, t: hit.t };
+    }
+    if (!best) return null;
+    return { set: best.set, index: best.index, info: best.set.describe(best.index) };
+  }
+
+  const describePick = (info: PickInfo): string => {
+    const xyz = { x: formatDecimal(info.xyz[0], 2), y: formatDecimal(info.xyz[1], 2), z: formatDecimal(info.xyz[2], 2) };
+    if (info.kind === 'residue') return copy('ui.viewer.pick_residue', { residue: info.residue, chain: info.chain, ...xyz });
+    if (info.pose) return copy('ui.viewer.pick_pose_atom', { element: info.element, atom: info.atom, pose: info.pose, ...xyz });
+    return copy('ui.viewer.pick_atom', { element: info.element, atom: info.atom, residue: info.residue, chain: info.chain, ...xyz });
+  };
+
+  /** An atom in a sentence: the pose's name for a ligand atom, the residue and chain for the protein's (a number alone is ambiguous across chains). */
+  const describeShort = (info: PickInfo): string => {
+    if (info.kind === 'residue') return `${info.residue} ${info.chain}`;
+    return info.pose ? `${info.element} ${info.atom} ${info.pose}` : `${info.element} ${info.atom} ${info.residue} ${info.chain}`;
+  };
+
+  /** The tooltip shows what the pointer is over, or else the atom the keyboard cursor stands on, at its place on screen. */
+  function syncTooltip(): void {
+    const tip = els.tooltip;
+    const target = hover ?? cursor?.pick ?? null;
+    if (!target) {
+      if (!tip.hidden) tip.hidden = true;
+      canvas.style.cursor = drag ? 'grabbing' : 'grab';
+      return;
+    }
+    let px: number;
+    let py: number;
+    if (hover && hoverAt) [px, py] = hoverAt;
+    else {
+      const at = toScreen(rig.current, viewport, target.info.xyz);
+      px = at.x;
+      py = at.y;
+    }
+    const text = describePick(target.info);
+    if (tip.textContent !== text) tip.textContent = text;
+    tip.hidden = false;
+    const x = Math.min(Math.max(8, px + 14), Math.max(8, viewport.width - tip.offsetWidth - 8));
+    const y = Math.min(Math.max(8, py + 16), Math.max(8, viewport.height - tip.offsetHeight - 8));
+    tip.style.transform = `translate3d(${r0(x)}px, ${r0(y)}px, 0)`;
+    canvas.style.cursor = hover ? 'pointer' : drag ? 'grabbing' : 'grab';
+  }
+
+  const needed = (): number => MEASURE_ATOMS[measureMode];
+  const livePoses = (): PoseEntry[] => poses.filter((p) => !p.leaving);
+
+  /** Halos around the picked atoms, the keyboard cursor's ring, and the lines of the measurement. */
+  function rebuildSelection(): void {
+    selectionPart = null;
+    if (chosen.length === 0 && !cursor) {
+      renderer?.setPart('selection', null);
+      request();
+      return;
+    }
+    const halo = (c: Chosen, scale: number, least: number): number => Math.max(least, c.pick.set.radii[c.pick.index]! * scale);
+    const spheres: number[] = [];
+    const cylinders: number[] = [];
+    for (const c of chosen) spheres.push(c.xyz[0], c.xyz[1], c.xyz[2], halo(c, 1.8, 0.55), SLOT.SELECT, LAYER.SELECTION);
+    if (cursor) spheres.push(cursor.xyz[0], cursor.xyz[1], cursor.xyz[2], halo(cursor, 2.4, 0.78), SLOT.FOCUS, LAYER.SELECTION);
+    // The arms of the measurement: one line for a distance, up to two meeting at the second pick for an angle. The lines are
+    // solid (the box layer is never faded); the halos are the faded ones.
+    for (let i = 1; i < chosen.length; i += 1) {
+      const a = chosen[i - 1]!.xyz;
+      const b = chosen[i]!.xyz;
+      cylinders.push(a[0], a[1], a[2], b[0], b[1], b[2], 0.06, SLOT.SELECT, SLOT.SELECT, LAYER.BOX);
+    }
+    selectionPart = {
+      id: 'selection',
+      spheres: Float32Array.from(spheres),
+      sphereCount: spheres.length / 6,
+      cylinders: Float32Array.from(cylinders),
+      cylinderCount: cylinders.length / CYLINDER_FLOATS,
+      tube: new Float32Array(0),
+      tubeCount: 0,
+      picks: {
+        centers: new Float32Array(0),
+        radii: new Float32Array(0),
+        count: 0,
+        describe: () => {
+          throw new Error('viewer: the selection halos are not pickable');
+        },
+      },
+      center: [0, 0, 0],
+      radius: 0,
+    };
+    renderer?.setPart('selection', selectionPart);
+    request();
+  }
+
+  function announceMeasure(): void {
+    const last = chosen[chosen.length - 1]!;
+    const result = measurementOf(measureMode, chosen.map((c) => c.xyz));
+    if (result?.kind === 'distance') {
+      hooks.onAnnounce(copy('ui.viewer.measured', { value: formatDecimal(result.value, 2), a: describeShort(chosen[0]!.pick.info), b: describeShort(chosen[1]!.pick.info) }));
+    } else if (result?.kind === 'angle') {
+      hooks.onAnnounce(copy('ui.viewer.measured_angle', { value: formatDecimal(result.value, 1), a: describeShort(chosen[0]!.pick.info), b: describeShort(chosen[1]!.pick.info), c: describeShort(chosen[2]!.pick.info) }));
+    } else if (chosen.length >= needed()) {
+      hooks.onAnnounce(copy('ui.viewer.measure_degenerate'));
+    } else {
+      const more = needed() - chosen.length;
+      const next = measureMode === 'distance' ? copy('ui.viewer.measure_more_distance') : copy('ui.viewer.measure_more_angle', { count: more });
+      hooks.onAnnounce(`${copy('ui.viewer.selected', { what: describePick(last.pick.info) })} ${next}`);
+    }
+  }
+
+  /** Adds an atom to the measurement; a full measurement starts a new one. */
+  function addChosen(entry: Chosen): void {
+    if (chosen.length >= needed()) chosen = [];
+    chosen.push(entry);
+    rebuildSelection();
+    announceMeasure();
+  }
+
+  function clearSelection(): boolean {
+    const had = chosen.length > 0 || cursor !== null;
+    chosen = [];
+    cursor = null;
+    cursorAt = -1;
+    if (had) {
+      rebuildSelection();
+      syncTooltip();
+      hooks.onAnnounce(copy('ui.viewer.cleared'));
+    }
+    return had;
+  }
+
+  /** Clears without a sentence: the scene changed, or the kind of measurement did, and the old picks mean nothing now. */
+  function clearSelectionQuietly(): void {
+    if (chosen.length === 0 && !cursor) return;
+    chosen = [];
+    cursor = null;
+    cursorAt = -1;
+    rebuildSelection();
+    syncTooltip();
+  }
+
+  function clickAt(px: number, py: number): void {
+    const hit = pickAt(px, py);
+    if (!hit) {
+      clearSelection();
+      return;
+    }
+    addChosen({ pick: hit, xyz: hit.info.xyz });
+  }
+
+  // The keyboard walk: every atom of the shown poses, then the pocket residues' atoms nearest first.
+  function candidateList(): Candidate[] {
+    if (!candidates) candidates = candidateOrder(livePoses().map((p) => p.part.picks.count), pocket?.picks.centers ?? new Float32Array(0), pocket?.picks.count ?? 0, pocketFocus);
+    return candidates;
+  }
+
+  function pickOf(c: Candidate): Pick | null {
+    const live = livePoses();
+    const set = c.group < live.length ? live[c.group]!.part.picks : pocket?.picks;
+    if (!set || c.index >= set.count) return null;
+    return { set, index: c.index, info: set.describe(c.index) };
+  }
+
+  /** Brings an atom into view when it is outside, by moving the focus to it (the angles and the distance stay). */
+  function ensureVisible(xyz: Vec3): void {
+    const at = toScreen(rig.goal, viewport, xyz);
+    const margin = 36;
+    const inside = at.front && at.x >= margin && at.x <= viewport.width - margin && at.y >= margin && at.y <= viewport.height - margin;
+    if (!inside) rig.setGoal(clampCamera({ ...rig.goal, target: xyz }, limits()), reducedMotion());
+  }
+
+  function moveCursor(delta: 1 | -1): void {
+    const list = candidateList();
+    if (list.length === 0) {
+      hooks.onAnnounce(copy('ui.viewer.cursor_none'));
+      return;
+    }
+    cursorAt = stepIndex(cursorAt, list.length, delta);
+    const pick = pickOf(list[cursorAt]!);
+    if (!pick) return;
+    cursor = { pick, xyz: pick.info.xyz };
+    rebuildSelection();
+    ensureVisible(cursor.xyz);
+    syncTooltip();
+    hooks.onAnnounce(copy('ui.viewer.cursor_at', { n: formatCount(cursorAt + 1), total: formatCount(list.length), what: describePick(pick.info) }));
+  }
+
+  function addCursor(): void {
+    if (!cursor) {
+      hooks.onAnnounce(copy('ui.viewer.cursor_first'));
+      return;
+    }
+    addChosen({ pick: cursor.pick, xyz: cursor.xyz });
+  }
+
+  // ---- pointer, wheel and keyboard --------------------------------------------------------------------------------
+  const pointers = new Map<number, { x: number; y: number }>();
+  let gesture: null | { mode: 'orbit' | 'pan' | 'pinch'; startX: number; startY: number; moved: number; at: number; lastDistance: number } = null;
+  let drag: null | { handle: BoxHandleId; begin: ViewerBox; startPx: [number, number]; pointerId: number; changed: boolean } = null;
+  let hoverFrame = 0;
+  let hoverAt: [number, number] | null = null;
+
+  const onPointerDown = (e: PointerEvent): void => {
+    if (e.button !== 0 && e.button !== 1 && e.button !== 2) return;
+    canvas.setPointerCapture(e.pointerId);
+    const [x, y] = localPoint(e);
+    pointers.set(e.pointerId, { x, y });
+    host.focus({ preventScroll: true });
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      gesture = { mode: 'pinch', startX: x, startY: y, moved: 99, at: e.timeStamp, lastDistance: Math.hypot(a!.x - b!.x, a!.y - b!.y) };
+    } else {
+      const panning = e.button !== 0 || e.shiftKey || e.ctrlKey || e.metaKey;
+      gesture = { mode: panning ? 'pan' : 'orbit', startX: x, startY: y, moved: 0, at: e.timeStamp, lastDistance: 0 };
+    }
+    canvas.style.cursor = 'grabbing';
+    if (els.tooltip) els.tooltip.hidden = true;
+    e.preventDefault();
+  };
+
+  const onPointerMove = (e: PointerEvent): void => {
+    const [x, y] = localPoint(e);
+    const previous = pointers.get(e.pointerId);
+    if (!previous || !gesture) {
+      // Not dragging: look under the pointer (once per frame).
+      hoverAt = [x, y];
+      if (!hoverFrame) {
+        hoverFrame = win.requestAnimationFrame(() => {
+          hoverFrame = 0;
+          if (!hoverAt || disposed) return;
+          hover = pickAt(hoverAt[0], hoverAt[1]);
+          syncTooltip();
+        });
+      }
+      return;
+    }
+    const dx = x - previous.x;
+    const dy = y - previous.y;
+    pointers.set(e.pointerId, { x, y });
+    gesture.moved += Math.abs(dx) + Math.abs(dy);
+    const base = rig.goal;
+    userMoved = true;
+    if (gesture.mode === 'pinch' && pointers.size >= 2) {
+      const [a, b] = [...pointers.values()];
+      const distance = Math.hypot(a!.x - b!.x, a!.y - b!.y);
+      const factor = gesture.lastDistance > 1 ? gesture.lastDistance / Math.max(1, distance) : 1;
+      gesture.lastDistance = distance;
+      let next = dolly(base, factor, limits());
+      next = pan(next, viewport, dx / 2, dy / 2);
+      rig.setBoth(next);
+    } else if (gesture.mode === 'pan') {
+      rig.setBoth(pan(base, viewport, dx, dy));
+    } else {
+      rig.setBoth(orbit(base, -dx * ORBIT_PER_PIXEL, dy * ORBIT_PER_PIXEL));
+    }
+    request();
+  };
+
+  const onPointerUp = (e: PointerEvent): void => {
+    const [x, y] = localPoint(e);
+    pointers.delete(e.pointerId);
+    if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+    if (gesture && pointers.size === 0) {
+      const quick = e.timeStamp - gesture.at < 700;
+      if (gesture.mode !== 'pinch' && gesture.moved < CLICK_SLOP && quick && e.type === 'pointerup' && e.button === 0) clickAt(x, y);
+      gesture = null;
+    } else if (pointers.size === 1) {
+      gesture = { ...(gesture ?? { mode: 'orbit', startX: 0, startY: 0, moved: 99, at: 0, lastDistance: 0 }), mode: 'orbit', moved: 99 };
+    }
+    canvas.style.cursor = 'grab';
+  };
+
+  const onWheel = (e: WheelEvent): void => {
+    // The wheel zooms once the view has focus (a click gives it), or with Ctrl, which is also how a trackpad pinch arrives.
+    // Until then it scrolls the page: a viewer inside a long page must not swallow the scroll that passes over it.
+    const engaged = e.ctrlKey || e.metaKey || host.contains(doc.activeElement);
+    if (!engaged) return;
+    e.preventDefault();
+    userMoved = true;
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 120 : 1;
+    const amount = e.deltaY * unit * (e.ctrlKey ? 0.01 : 0.0012);
+    rig.setGoal(dolly(rig.goal, Math.exp(amount), limits()), reducedMotion());
+    request();
+  };
+
+  const onDoubleClick = (e: MouseEvent): void => {
+    const [x, y] = localPoint(e);
+    const hit = pickAt(x, y);
+    if (hit) {
+      rig.setGoal(clampCamera({ ...rig.goal, target: hit.info.xyz, distance: Math.min(rig.goal.distance, Math.max(12, fitDistance(7, viewport))) }, limits()), reducedMotion());
+      request();
+    } else {
+      frame(pocketSphere() ? 'pocket' : 'protein', false, true);
+    }
+  };
+
+  const onKeyDown = (e: KeyboardEvent): void => {
+    if (e.target !== host) return;
+    // The atom keys: [ and ] (or , and .) step, Enter or M adds. AltGr (Ctrl and Alt together on Windows) types a bracket on
+    // some keyboards, so that combination is let through; any other modifier is not ours.
+    const plain = !e.metaKey && (!e.ctrlKey || e.altKey);
+    if (plain) {
+      let taken = true;
+      if (e.key === ']' || e.key === '.') moveCursor(1);
+      else if (e.key === '[' || e.key === ',') moveCursor(-1);
+      else if ((e.key === 'Enter' || e.key === 'm' || e.key === 'M') && !e.ctrlKey && !e.altKey) addCursor();
+      else taken = false;
+      if (taken) {
+        e.preventDefault();
+        return;
+      }
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    let handled = true;
+    const goal = rig.goal;
+    switch (e.key) {
+      // The arrows turn the scene the way they point, as a drag in that direction does.
+      case 'ArrowLeft':
+        rig.setGoal(e.shiftKey ? pan(goal, viewport, -KEY_PAN, 0) : orbit(goal, KEY_ORBIT, 0), reducedMotion());
+        break;
+      case 'ArrowRight':
+        rig.setGoal(e.shiftKey ? pan(goal, viewport, KEY_PAN, 0) : orbit(goal, -KEY_ORBIT, 0), reducedMotion());
+        break;
+      case 'ArrowUp':
+        rig.setGoal(e.shiftKey ? pan(goal, viewport, 0, -KEY_PAN) : orbit(goal, 0, -KEY_ORBIT), reducedMotion());
+        break;
+      case 'ArrowDown':
+        rig.setGoal(e.shiftKey ? pan(goal, viewport, 0, KEY_PAN) : orbit(goal, 0, KEY_ORBIT), reducedMotion());
+        break;
+      case '+':
+      case '=':
+        rig.setGoal(dolly(goal, 0.82, limits()), reducedMotion());
+        break;
+      case '-':
+      case '_':
+        rig.setGoal(dolly(goal, 1 / 0.82, limits()), reducedMotion());
+        break;
+      case 'Home':
+        frame(pocketSphere() ? 'pocket' : 'protein', false, true);
+        break;
+      case 'f':
+      case 'F':
+        frame('pocket', false);
+        break;
+      case 'w':
+      case 'W':
+        frame('protein', false);
+        break;
+      default:
+        handled = false;
+    }
+    if (handled) {
+      if (e.key.startsWith('Arrow') || e.key === '+' || e.key === '=' || e.key === '-' || e.key === '_') userMoved = true;
+      e.preventDefault();
+      request();
+    }
+  };
+
+  // ---- dragging the box -------------------------------------------------------------------------------------------
+  const onHostPointerDown = (e: PointerEvent): void => {
+    const target = e.target as Element | null;
+    const el = target?.closest<HTMLElement>('[data-handle]');
+    if (!el || !boxShown || e.button !== 0) return;
+    const handle = el.dataset.handle as BoxHandleId;
+    el.setPointerCapture(e.pointerId);
+    const [x, y] = localPoint(e);
+    drag = { handle, begin: { center: [...boxShown.center], size: [...boxShown.size] }, startPx: [x, y], pointerId: e.pointerId, changed: false };
+    hooks.onHandleSelect(handle);
+    host.dataset.dragging = 'true';
+    canvas.style.cursor = 'grabbing';
+    e.preventDefault();
+    e.stopPropagation();
+    request();
+  };
+
+  const onHostPointerMove = (e: PointerEvent): void => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const [x, y] = localPoint(e);
+    const step = e.shiftKey ? 0.05 : e.altKey ? 1 : 0.25;
+    const next = dragBox(drag.begin, drag.handle, rig.current, viewport, drag.startPx, [x, y], input?.cube ?? false, { step });
+    drag.changed = !sameBox(next, drag.begin);
+    boxShown = next;
+    hooks.onBoxPreview?.(drag.changed ? next : null);
+    e.preventDefault();
+    request();
+  };
+
+  const endDrag = (e: PointerEvent, commit: boolean): void => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const finished = drag;
+    drag = null;
+    delete host.dataset.dragging;
+    canvas.style.cursor = 'grab';
+    const target = e.target as Element | null;
+    if (target?.hasPointerCapture?.(e.pointerId)) target.releasePointerCapture(e.pointerId);
+    if (commit && finished.changed && boxShown) {
+      holdBox = { box: boxShown, basis: input?.box ?? null };
+      if (holdTimer) win.clearTimeout(holdTimer);
+      holdTimer = win.setTimeout(releaseHold, HOLD_MS);
+      hooks.onBoxCommit(boxShown);
+    } else {
+      boxShown = input?.box ?? null;
+    }
+    hooks.onBoxPreview?.(null);
+    request();
+  };
+
+  const onHostPointerUp = (e: PointerEvent): void => endDrag(e, true);
+  const onHostPointerCancel = (e: PointerEvent): void => endDrag(e, false);
+  const onHostKeyDownCancel = (e: KeyboardEvent): void => {
+    if (e.key === 'Escape' && drag) {
+      drag = null;
+      delete host.dataset.dragging;
+      boxShown = input?.box ?? null;
+      hooks.onBoxPreview?.(null);
+      request();
+    }
+  };
+
+  // ---- lifecycle events -------------------------------------------------------------------------------------------
+  const onContextLost = (e: Event): void => {
+    e.preventDefault();
+    lost = true;
+    if (raf) win.cancelAnimationFrame(raf);
+    raf = 0;
+    renderer = null;
+    delete host.dataset.gl;
+    hooks.onLifecycle('lost');
+  };
+
+  const onContextRestored = (): void => {
+    try {
+      renderer = new Renderer(gl);
+    } catch {
+      hooks.onLifecycle('failed');
+      return;
+    }
+    lost = false;
+    if (receptor) renderer.setPart('receptor', receptor.part);
+    if (pocket) renderer.setPart('pocket', pocket);
+    for (const p of poses) renderer.setPart(`pose:${p.id}`, p.part);
+    if (selectionPart) renderer.setPart('selection', selectionPart);
+    if (surfaceDots.length > 0) renderer.setDots(surfaceDots);
+    // The overlay goes at once; the canvas is redrawn as soon as it is on screen (a hidden viewer draws nothing).
+    readyAnnounced = false;
+    hooks.onRenderer?.(readRendererInfo(gl));
+    hooks.onLifecycle('ready');
+    request();
+  };
+
+  const resize = (): void => {
+    const width = Math.max(1, host.clientWidth);
+    const height = Math.max(1, host.clientHeight);
+    dpr = Math.min(win.devicePixelRatio || 1, 2);
+    if (width === viewport.width && height === viewport.height) return;
+    viewport = { width, height };
+    request();
+  };
+
+  const resizeObserver = new ResizeObserver(resize);
+  resizeObserver.observe(host);
+  const intersection = new IntersectionObserver((entries) => {
+    visible = entries.some((entry) => entry.isIntersecting) || entries.length === 0;
+    if (visible) request();
+  });
+  intersection.observe(host);
+  const onVisibility = (): void => {
+    if (!doc.hidden) request();
+  };
+
+  const refreshTheme = (): void => {
+    palette = buildPalette(reader.read, forcedQuery.matches, reader.readAlpha);
+    publishSwatches();
+    request();
+  };
+  const mutationObserver = new MutationObserver(refreshTheme);
+  mutationObserver.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-contrast', 'class'] });
+  forcedQuery.addEventListener('change', refreshTheme);
+  schemeQuery.addEventListener('change', refreshTheme);
+
+  canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('pointermove', onPointerMove);
+  canvas.addEventListener('pointerup', onPointerUp);
+  canvas.addEventListener('pointercancel', onPointerUp);
+  canvas.addEventListener('wheel', onWheel, { passive: false });
+  canvas.addEventListener('dblclick', onDoubleClick);
+  const onContextMenu = (e: Event): void => e.preventDefault();
+  const onPointerLeave = (): void => {
+    hover = null;
+    syncTooltip();
+  };
+  canvas.addEventListener('contextmenu', onContextMenu);
+  canvas.addEventListener('pointerleave', onPointerLeave);
+  canvas.addEventListener('webglcontextlost', onContextLost);
+  canvas.addEventListener('webglcontextrestored', onContextRestored);
+  host.addEventListener('keydown', onKeyDown);
+  host.addEventListener('keydown', onHostKeyDownCancel);
+  host.addEventListener('pointerdown', onHostPointerDown);
+  host.addEventListener('pointermove', onHostPointerMove);
+  host.addEventListener('pointerup', onHostPointerUp);
+  host.addEventListener('pointercancel', onHostPointerCancel);
+  doc.addEventListener('visibilitychange', onVisibility);
+  canvas.style.cursor = 'grab';
+  resize();
+
+  // ---- the public handle ------------------------------------------------------------------------------------------
+  const api: GlViewer = {
+    update(next) {
+      const previous = input;
+      input = next;
+      let sceneChanged = false;
+      let reframe = previous === null;
+      if (previous === null || next.structureText !== receptorText) {
+        const before = receptor ? { center: receptor.part.center, radius: receptor.part.radius } : null;
+        rebuildReceptor(next.structureText);
+        sceneChanged = true;
+        // A different protein (or the first one) deserves a fresh view; the same protein with a new pose does not.
+        if (receptor && (!before || vdistance(before.center, receptor.part.center) > Math.max(10, before.radius * 0.5))) reframe = true;
+        if (surfaceWanted && next.surface) startSurface();
+      }
+      const reconciled = reconcilePoses(next.poses, next.showRoles);
+      if (reconciled.changed) sceneChanged = true;
+      let boxChanged = false;
+      if (previous === null || !sameBox(previous.box, next.box)) {
+        if (holdBox && (sameBox(holdBox.box, next.box) || !sameBox(holdBox.basis, next.box))) {
+          holdBox = null;
+          if (holdTimer) win.clearTimeout(holdTimer);
+          holdTimer = 0;
+        }
+        boxChanged = true;
+        // Editing the box must not move the camera; only a box appearing or going away is a change of scene.
+        if (previous && (previous.box === null) !== (next.box === null)) sceneChanged = true;
+      }
+      if (sceneChanged || boxChanged) {
+        syncBoxFromInput();
+        rebuildPocket();
+        reportInfo();
+      } else if (reconciled.rolesOnly) {
+        // Only the overlay changed: the atoms are where they were, so the camera, the picks and the pocket stay; the hover and the
+        // keyboard walk are rebuilt from the new part (its pick set is a new object).
+        candidates = null;
+        hover = null;
+        reportInfo();
+      }
+      if (next.measure !== measureMode) {
+        measureMode = next.measure;
+        clearSelectionQuietly();
+      }
+      if (sceneChanged) {
+        clearSelectionQuietly();
+        candidates = null;
+        hover = null;
+        // Until the person has moved the camera themselves, it keeps following what the scene now holds.
+        if (!userMoved) reframe = true;
+      }
+      if (reframe) pendingFrame = { which: pocketSphere() ? 'pocket' : 'protein', resetAngles: previous === null };
+      for (const id of HANDLE_IDS) els.handles[id].dataset.active = String(id === next.activeHandle);
+      if (next.surface !== surfaceWanted) {
+        surfaceWanted = next.surface;
+        if (surfaceWanted) startSurface();
+        else stopSurface();
+      }
+      request();
+    },
+    resetView() {
+      clearSelectionQuietly();
+      frame(pocketSphere() ? 'pocket' : 'protein', false, true);
+    },
+    focus(target) {
+      frame(target, false);
+    },
+    zoomBy(factor) {
+      rig.setGoal(dolly(rig.goal, factor, limits()), reducedMotion());
+      request();
+    },
+    snapshot(variant = 'theme') {
+      return makeImage(variant);
+    },
+    clearSelection,
+    refreshTheme,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (raf) win.cancelAnimationFrame(raf);
+      if (hoverFrame) win.cancelAnimationFrame(hoverFrame);
+      if (holdTimer) win.clearTimeout(holdTimer);
+      resizeObserver.disconnect();
+      intersection.disconnect();
+      mutationObserver.disconnect();
+      forcedQuery.removeEventListener('change', refreshTheme);
+      schemeQuery.removeEventListener('change', refreshTheme);
+      doc.removeEventListener('visibilitychange', onVisibility);
+      canvas.removeEventListener('pointerdown', onPointerDown);
+      canvas.removeEventListener('pointermove', onPointerMove);
+      canvas.removeEventListener('pointerup', onPointerUp);
+      canvas.removeEventListener('pointercancel', onPointerUp);
+      canvas.removeEventListener('wheel', onWheel);
+      canvas.removeEventListener('dblclick', onDoubleClick);
+      canvas.removeEventListener('contextmenu', onContextMenu);
+      canvas.removeEventListener('pointerleave', onPointerLeave);
+      canvas.removeEventListener('webglcontextlost', onContextLost);
+      canvas.removeEventListener('webglcontextrestored', onContextRestored);
+      host.removeEventListener('keydown', onKeyDown);
+      host.removeEventListener('keydown', onHostKeyDownCancel);
+      host.removeEventListener('pointerdown', onHostPointerDown);
+      host.removeEventListener('pointermove', onHostPointerMove);
+      host.removeEventListener('pointerup', onHostPointerUp);
+      host.removeEventListener('pointercancel', onHostPointerCancel);
+      reader.dispose();
+      renderer?.dispose();
+      renderer = null;
+      // The GPU objects are freed above. The context itself goes with the canvas; a canvas that stays mounted (React
+      // strict mode mounts twice) can be given a new viewer, which a context lost on purpose could not.
+      canvas.width = 1;
+      canvas.height = 1;
+    },
+  };
+  hooks.onRenderer?.(readRendererInfo(gl));
+  return api;
+}
+
+/** A sphere that contains every given sphere: centred on the box around them, as large as the farthest one needs. */
+function enclose(spheres: BoundingSphere[]): BoundingSphere {
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  for (const s of spheres) {
+    minX = Math.min(minX, s.center[0] - s.radius);
+    minY = Math.min(minY, s.center[1] - s.radius);
+    minZ = Math.min(minZ, s.center[2] - s.radius);
+    maxX = Math.max(maxX, s.center[0] + s.radius);
+    maxY = Math.max(maxY, s.center[1] + s.radius);
+    maxZ = Math.max(maxZ, s.center[2] + s.radius);
+  }
+  const center: Vec3 = [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2];
+  let radius = 0;
+  for (const s of spheres) radius = Math.max(radius, vdistance(center, s.center) + s.radius);
+  return { center, radius };
+}

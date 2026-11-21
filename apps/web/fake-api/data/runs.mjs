@@ -2,6 +2,9 @@
 // The result rows carry all eight Figure states and one ENGINE_DISAGREES row, so the grid, the molecule page and the
 // honesty suite can see every rendering (HT01, 6.3). Poses and the receptor come from the repository's own fixtures:
 // tests/data/gnina_benznidazole_out.sdf.gz (decompressed on the way out) and tests/data/receptor_fragment.pdb.
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { planDoc, planLigandAudit } from './screens.mjs';
 
 const iso = (offsetMs = 0) => new Date(Date.now() + offsetMs).toISOString();
@@ -158,11 +161,11 @@ export function runDoc(sc, id) {
     sentence_plain: plan.sentence_plain,
     banner: {
       protein: 'Protein held rigid',
-      molecules: 'Molecules: all free to bend (median 5, longest 14)',
+      molecules: 'all free to bend (median 5 free bonds, longest 14)',
       seed: '8415',
       skipped: r.problems > 0 ? '1 skipped by your choice' : null,
       policies: [],
-      plan_short: plan.plan_hash,
+      plan_short: createHash('sha256').update(String(plan.plan_hash ?? id)).digest('hex').slice(0, 6),
       stamp: id === 'run-paused' ? 'rigid_body' : null,
       engine_changes: id === 'run-paused' ? ['1 large ring is fixed in GNINA'] : [],
     },
@@ -279,6 +282,24 @@ export function posesDoc(sc, id, ligand) {
       { pose_id: `${ligand}-1`, engine: 'autodock-gpu', rank: 1, score: scoreCell(row), rmsd_to_best: figure('zero', { value: 0, unit: 'A', basis: 'dlg:cluster' }), cluster_size: 7, url: `/api/runs/${id}/poses/${ligand}-1`, format: 'sdf' },
       { pose_id: `${ligand}-2`, engine: 'gnina', rank: 2, score: gninaCell(row), rmsd_to_best: figure('value', { value: 1.4, unit: 'A', basis: 'computed:rmsd' }), cluster_size: 2, url: `/api/runs/${id}/poses/${ligand}-2`, format: 'sdf' },
     ],
+  };
+}
+
+/**
+ * `GET /api/runs/{id}/poses/{poseId}?meta=1` (contract 9.2). `bond-roles.json` holds the answers the real server gives, made by
+ * `ligandry.poses.bond_roles` and held to it by tests/test_poses.py. The fake serves one pose file for every molecule (the
+ * repository's GNINA benznidazole), so only benznidazole's pose has a drawing that fits it: AutoDock-GPU's pose gets the roles the
+ * matcher places; GNINA, which read the SDF in this example, is told it chose its own bonds; any other molecule has no audit here.
+ */
+const BOND_ROLES = JSON.parse(readFileSync(fileURLToPath(new URL('./bond-roles.json', import.meta.url)), 'utf8'));
+export function poseMeta(sc, id, poseId) {
+  const ligand = poseId.replace(/-\d+$/, '');
+  const engine = poseId.endsWith('-2') ? 'gnina' : 'autodock-gpu';
+  const roles = ligand !== 'benznidazole' ? BOND_ROLES.NO_AUDIT : engine === 'gnina' ? BOND_ROLES.ENGINE_CHOSE : BOND_ROLES.placed;
+  return {
+    pose_id: poseId, ligand, engine, index: 1, format_native: engine === 'gnina' ? 'sdf' : 'pdbqt', frame: 'receptor', scores: {},
+    atoms: 21, sha256: 'e3b0c442'.repeat(8), source: { file: `${ligand}.sdf.gz`, model: null }, centroid: [0, 0, 0], in_box: true,
+    moved_bonds: null, bond_roles: structuredClone(roles), url: `/api/runs/${id}/poses/${poseId}`,
   };
 }
 

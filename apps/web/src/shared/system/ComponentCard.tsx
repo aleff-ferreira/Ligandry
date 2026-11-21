@@ -107,7 +107,7 @@ export function ComponentCard(props: ComponentCardProps) {
   };
 
   return (
-    <section aria-labelledby={headingId} className={cn('space-y-3 rounded-3 border border-line-2 bg-surface-1 p-4', className)} data-component-card={id} data-state={state}>
+    <section aria-labelledby={headingId} className={cn('space-y-3 panel p-4', className)} data-component-card={id} data-state={state}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Heading id={headingId} className="min-w-0 text-base font-[600] text-ink">

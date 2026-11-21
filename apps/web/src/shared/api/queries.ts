@@ -2,7 +2,7 @@
 // generated contract (packages/api-client/schema.d.ts); names follow docs/API_CONTRACT.md.
 import { queryOptions } from '@tanstack/react-query';
 import type { components } from '../../../../../packages/api-client/schema';
-import { api, unwrap } from './client';
+import { api, fetchText, unwrap } from './client';
 import { STALE, keys } from './keys';
 
 export type Schemas = components['schemas'];
@@ -140,6 +140,19 @@ export const settingsQuery = () =>
     queryKey: keys.settings(),
     queryFn: async () => unwrap(await api.GET('/api/settings')),
     staleTime: STALE.catalogue,
+  });
+
+/** The server's own defaults (`GET /api/defaults`, contract 4.25): each setting's value, unit, range, band, choices, and the sentences about why and where from. */
+export type DefaultsDoc = components['schemas']['DefaultsDoc'];
+export type SettingDefault = components['schemas']['SettingDefault'];
+
+export const defaultsQuery = () =>
+  queryOptions({
+    queryKey: keys.defaults(),
+    queryFn: async () => unwrap(await api.GET('/api/defaults')),
+    // A default changes with a release, not while the page is open.
+    staleTime: Infinity,
+    retry: 1,
   });
 
 export const policiesQuery = () =>
@@ -372,6 +385,43 @@ export const posesQuery = (id: string, ligand: string) =>
     queryKey: keys.poses(id, ligand),
     queryFn: async () => unwrap(await api.GET('/api/runs/{id}/results/{ligand}/poses', { params: { path: { id, ligand } } })),
     staleTime: STALE.live,
+  });
+
+export type PoseMeta = Schemas['PoseMeta'];
+export type BondRoles = Schemas['BondRoles'];
+
+/**
+ * One pose's metadata (API_CONTRACT 9.2, `?meta=1`), above all `bond_roles`: the audit's plan for the molecule's bonds placed on
+ * this pose's own atoms, or the server's reason in words why it cannot be. `url` is the pose's own address from the pose list.
+ */
+export const poseMetaQuery = (id: string, poseId: string, url: string) =>
+  queryOptions({
+    queryKey: keys.poseMeta(id, poseId),
+    queryFn: async (): Promise<PoseMeta> => JSON.parse(await fetchText(`${url}${url.includes('?') ? '&' : '?'}meta=1`)) as PoseMeta,
+    staleTime: STALE.live,
+  });
+
+export type ValidityDoc = Schemas['ValidityDoc'];
+export type PoseValidity = Schemas['PoseValidity'];
+export type ValidityCheck = Schemas['ValidityCheck'];
+export type ValidityReference = Schemas['ValidityReference'];
+
+/** The published physical-plausibility checks on a molecule's poses (API_CONTRACT 9.6). A diagnostic: it never changes a rank. No retry: a missing
+ * component or a timeout is not fixed by asking again, and the checks themselves can take a few seconds. */
+export const validityQuery = (id: string, ligand: string, scope: 'top' | 'all' = 'top') =>
+  queryOptions({
+    queryKey: keys.validity(id, ligand, scope),
+    queryFn: async () => unwrap(await api.GET('/api/runs/{id}/results/{ligand}/validity', { params: { path: { id, ligand }, query: { scope } } })),
+    staleTime: STALE.catalogue,
+    retry: false,
+  });
+
+/** The published numbers the interface quotes beside a flag, recomputed from the authors' public data (API_CONTRACT 9.6). */
+export const validityReferenceQuery = () =>
+  queryOptions({
+    queryKey: keys.validityReference(),
+    queryFn: async () => unwrap(await api.GET('/api/validity/reference', {})),
+    staleTime: STALE.system,
   });
 
 export const runLedgerQuery = (id: string) =>

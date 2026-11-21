@@ -84,7 +84,7 @@ export function ReceiptsPage() {
 
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-xl font-[600] text-ink">{copy('ui.receipts_page.title')}</h1>
+          <h1 className="page-title">{copy('ui.receipts_page.title')}</h1>
           {summary ? (
             <p className="mt-1 text-sm text-ink-2">
               {copy('ui.receipts_page.summary', {
@@ -140,7 +140,7 @@ export function ReceiptsPage() {
           <table className="w-full border-collapse text-sm">
             <caption className="sr-only">{copy('ui.receipts_page.title')}</caption>
             <thead>
-              <tr className="border-b border-line-2 text-left text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">
+              <tr className="border-b border-line-2 text-left legend">
                 <th scope="col" className="py-2 pr-3">{copy('ui.receipts_page.col.verdict')}</th>
                 <th scope="col" className="py-2 pr-3">{copy('ui.receipts_page.col.claim')}</th>
                 <th scope="col" className="py-2 pr-3">{copy('ui.receipts_page.col.observed')}</th>

@@ -4,13 +4,13 @@
 // and the exact command. Every fact on it arrives from the description, the schema or the Plan: the page holds none (L2).
 import { useId, useState, type ReactNode } from 'react';
 import type { EngineDoc, Fix } from '../../../shared/api';
-import { ManagedList, SchemaForm, defaultValues, type FormField, type FormPreset, type NormalizedSchema } from '../../../shared/form';
+import { ManagedList, SchemaForm, defaultValues, visibleFields, type FieldBaseline, type FormField, type FormPreset, type NormalizedSchema } from '../../../shared/form';
 import { NBSP, formatAbsolute, formatCount, formatDecimal, formatRelative } from '../../../shared/lib';
 import { copy, copyCode, hasCopy } from '../../../shared/messages';
-import { Disclosure, NoticeRow, PriceTag, QuantityFigure, SoftLink, WhyNot, planField, readEffectiveParams, type Plain } from '../../../shared/plan';
+import { Disclosure, NoticeRow, PriceTag, QuantityFigure, SoftLink, WhatIfCompare, WhyNot, formatSettingValue, planField, readEffectiveParams, settingMeta, type PatchMeta, type Plain } from '../../../shared/plan';
 import { useUiStore } from '../../../shared/shell';
-import { Button, Checkbox, CodeBlock, EngineChip, EvidenceChip, Popover, StatusPill, Tag, cn, type ProvenanceKind, type StateKind } from '../../../shared/ui';
-import { applyCustom, applyPreset, blockedOf, cardText, catalogueKey, effectiveValues, isReady, isUsed, presetState, shellJoin, stateWord, type DraftEngine, type PlanEngine } from './engineModel';
+import { AdvancedPanel, Button, Checkbox, CodeBlock, EngineChip, EvidenceChip, Popover, StatusPill, Tag, cn, type ChangedItem, type ProvenanceKind, type StateKind } from '../../../shared/ui';
+import { applyCustom, applyPreset, blockedOf, cardText, catalogueKey, editEngine, effectiveValues, isReady, isUsed, presetState, shellJoin, stateWord, type DraftEngine, type PlanEngine } from './engineModel';
 
 const STATE_KIND: Record<string, StateKind> = {
   ready: 'ok',
@@ -32,8 +32,8 @@ export interface EngineCardProps {
   schema: NormalizedSchema | null;
   /** Presets of the engine: its description's, else its schema's. */
   presets: readonly FormPreset[];
-  /** Edits this engine's entry of the draft (adds it when the draft has none). */
-  onEdit: (mutate: (entry: DraftEngine) => DraftEngine) => void;
+  /** Edits this engine's entry of the draft (adds it when the draft has none). With `meta`, the edit is a recorded settings edit that Undo takes back. */
+  onEdit: (mutate: (entry: DraftEngine) => DraftEngine, meta?: PatchMeta) => void;
   onFix: (fix: Fix) => void;
   recommended: boolean;
   /** There is no draft yet: the card shows the recommendation (the engines that are ready) and asks for nothing else until a first choice starts one. */
@@ -174,6 +174,7 @@ function ShowCommand({ engine, planEngine }: { engine: EngineDoc; planEngine: Pl
 export function EngineCard({ engine, draftEngine, planEngine, planCurrent, schema, presets, onEdit, onFix, recommended, noDraft = false, className }: EngineCardProps) {
   const uid = useId();
   const expert = useUiStore((s) => s.expertControls);
+  const workbench = useUiStore((s) => s.appearance.layout === 'workbench');
   const ready = isReady(engine);
   // With no draft yet the card shows the recommendation, and a first click shows at once while the draft is being created.
   const [provisionalUse, setProvisionalUse] = useState<boolean | null>(null);
@@ -207,7 +208,36 @@ export function EngineCard({ engine, draftEngine, planEngine, planCurrent, schem
     return hasCopy(id) ? copyCode('engines', `${catalogueKey(engine.id)}.param.${field.key}.option`, String(value)) : String(value);
   };
 
-  const setParam = (key: string, value: unknown) => onEdit((entry) => ({ ...entry, params: { ...((entry.params ?? {}) as Plain), [key]: value } }));
+  // ---- settings: what each value returns to, how it resets, how it compares, what the fold of advanced settings shows ----
+  const [query, setQuery] = useState('');
+  const fieldOf = (key: string): FormField | undefined => schema?.fields.find((f) => f.key === key);
+  const show = (key: string, value: unknown): string => {
+    const field = fieldOf(key);
+    return formatSettingValue(value, { field: field ?? null, unit: field?.unit ?? null, optionLabel: (v) => (field ? optionLabel(field, v) : String(v)) });
+  };
+  const baselineOf = (field: FormField): FieldBaseline | undefined => {
+    if (basePreset && field.key in basePreset.values) return { value: basePreset.values[field.key], source: 'preset', presetTitle: basePreset.title };
+    return field.engineDefault !== undefined ? { value: field.engineDefault, source: 'engine' } : undefined;
+  };
+  const metaFor = (key: string, from: unknown, to: unknown, reset = false): PatchMeta => settingMeta({ step: 'engines', id: `engines:${engine.id}:${key}`, label: fieldOf(key)?.label ?? key, from: show(key, from), to: show(key, to), reset });
+  const omitParam = (entry: DraftEngine, key: string): DraftEngine => {
+    const { [key]: _gone, ...rest } = ((entry.params ?? {}) as Plain);
+    return { ...entry, params: rest };
+  };
+  const setParam = (key: string, value: unknown) => onEdit((entry) => ({ ...entry, params: { ...((entry.params ?? {}) as Plain), [key]: value } }), metaFor(key, values[key], value));
+  const resetParam = (key: string) => {
+    const field = fieldOf(key);
+    onEdit((entry) => omitParam(entry, key), metaFor(key, values[key], field ? baselineOf(field)?.value : undefined, true));
+  };
+  const asked = schema ? (() => { const v = visibleFields(schema, values, expert); return [...v.basic, ...v.advanced, ...v.expertOnly]; })() : [];
+  const changedItems: ChangedItem[] = asked.flatMap((field) => {
+    const base = baselineOf(field);
+    if (!base || JSON.stringify(base.value) === JSON.stringify(values[field.key])) return [];
+    return [{ id: field.key, label: field.label, from: show(field.key, base.value), to: show(field.key, values[field.key]), onReset: () => resetParam(field.key) }];
+  });
+  const renderCompare = (field: FormField, view: { yoursText: string; defaultText: string; reset: () => void }) => (
+    <WhatIfCompare label={field.label} yoursText={view.yoursText} defaultText={view.defaultText} toDefault={(d) => editEngine(d, engine.id, (e) => omitParam(e, field.key), presets)} onUseDefault={view.reset} />
+  );
 
   let status: ReactNode;
   if (!ready) {
@@ -228,7 +258,7 @@ export function EngineCard({ engine, draftEngine, planEngine, planCurrent, schem
   return (
     <section
       aria-labelledby={`${uid}-title`}
-      className={cn('space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5', className)}
+      className={cn('space-y-3 panel p-5', className)}
       data-engine-card={engine.id}
       data-engine-state={engine.state}
       data-engine-verified={engine.verified === false ? 'false' : 'true'}
@@ -282,7 +312,7 @@ export function EngineCard({ engine, draftEngine, planEngine, planCurrent, schem
                 checked={use}
                 onChange={(on) => {
                   if (noDraft) setProvisionalUse(on);
-                  onEdit((entry) => ({ ...entry, use: on }));
+                  onEdit((entry) => ({ ...entry, use: on }), settingMeta({ step: 'engines', id: `engines:${engine.id}:use`, label: `${engine.name}: ${copy('engines.card.use')}`, from: on ? copy('plan.engines.off') : copy('plan.engines.on'), to: on ? copy('plan.engines.on') : copy('plan.engines.off') }));
                 }}
                 disabledReason={blocked ? blocked.reason : undefined}
               />
@@ -316,7 +346,16 @@ export function EngineCard({ engine, draftEngine, planEngine, planCurrent, schem
                             checked={state.chip === option.id}
                             className="h-5 w-5 accent-[var(--ink-1)]"
                             onChange={() =>
-                              onEdit((entry) => (option.id === 'custom' ? applyCustom(entry, values) : applyPreset(entry, presets.find((p) => p.id === option.id) ?? null, option.id)))
+                              onEdit(
+                                (entry) => (option.id === 'custom' ? applyCustom(entry, values) : applyPreset(entry, presets.find((p) => p.id === option.id) ?? null, option.id)),
+                                settingMeta({
+                                  step: 'engines',
+                                  id: `engines:${engine.id}:effort`,
+                                  label: copy('plan.engines.effort'),
+                                  from: state.chip === 'custom' ? copyCode('engines', 'preset.custom', 'title') : (presets.find((p) => p.id === state.chip)?.title ?? state.chip),
+                                  to: option.title,
+                                }),
+                              )
                             }
                           />
                           <span>{option.title}</span>
@@ -349,7 +388,7 @@ export function EngineCard({ engine, draftEngine, planEngine, planCurrent, schem
               ) : null}
 
               {schema && schema.fields.length > 0 ? (
-                <Disclosure summary={copy('plan.engines.fine_tuning')}>
+                <AdvancedPanel persistKey={`engines:${engine.id}`} title={copy('plan.engines.fine_tuning')} changed={changedItems} rowCount={asked.length} query={query} onQuery={setQuery} defaultOpen={workbench}>
                   <SchemaForm
                     idPrefix={`${uid}-form`}
                     schema={schema}
@@ -361,8 +400,12 @@ export function EngineCard({ engine, draftEngine, planEngine, planCurrent, schem
                     onFix={onFix}
                     expert={expert}
                     optionLabel={optionLabel}
+                    baselineOf={baselineOf}
+                    onReset={resetParam}
+                    renderCompare={renderCompare}
+                    query={query}
                   />
-                </Disclosure>
+                </AdvancedPanel>
               ) : null}
 
               {managed.length > 0 ? (

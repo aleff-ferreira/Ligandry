@@ -3,6 +3,7 @@
 // rows wait for the Expert switch.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RulesPanel, type RulesPanelProps } from './RulesPanel';
 import * as api from './api';
@@ -70,7 +71,7 @@ describe('RulesPanel', () => {
 
   it('U13 holds every rule once the screen exists, says why once in words, and offers no Reset or Remove', () => {
     const reason = 'Read-only now that the screen exists.';
-    const props = setup({ expert: true, showAromaticCut: true, changed: ['amides'], options: { amides: 'flexible', freeze: [{ kind: 'smarts', smarts: '[O]-[H]', indices: [0, 1], scope: 'set', ligand: null, label: null }] } as never, disabledReason: reason });
+    const props = setup({ expert: true, showAromaticCut: true, changed: ['amides'], effective: { amides: 'flexible', macrocycles: 'open', polar_h_rotors: 'flexible', symmetric_tops: 'flexible', esters: 'flexible', ring_opening: null } as never, options: { amides: 'flexible', freeze: [{ kind: 'smarts', smarts: '[O]-[H]', indices: [0, 1], scope: 'set', ligand: null, label: null }] } as never, disabledReason: reason });
     const body = document.querySelector('[data-rules-body]') as HTMLElement;
     expect(within(body).getAllByText(reason).length).toBeGreaterThanOrEqual(1);
     // Every segment of every rule is disabled, the Expert and the aromatic-cut rows included.
@@ -79,9 +80,11 @@ describe('RulesPanel', () => {
     expect(segments.every((s) => s.hasAttribute('disabled'))).toBe(true);
     expect((screen.getByRole('textbox') as HTMLInputElement).disabled).toBe(true);
     expect(screen.queryByRole('button', { name: /^Remove/ })).toBeNull();
-    // The change stays visible as a fact (what was chosen), without the link that would undo it.
-    expect(document.querySelector('[data-rule-row="amides"] [data-provenance="chosen"]')).not.toBeNull();
+    // The change stays visible as a fact (the Changed marker and the default it left), without the Reset that would undo it and the Compare that offers to.
+    expect(document.querySelector('[data-rule-row="amides"] [data-changed-chip]')).not.toBeNull();
+    expect(document.querySelector('[data-rule-row="amides"] [data-setting-default]')?.textContent).toContain('Frozen');
     expect(screen.queryByRole('button', { name: /Reset/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Compare' })).toBeNull();
     const reset = document.querySelector('[data-rules-reset]') as HTMLButtonElement;
     expect(reset.disabled).toBe(true);
     fireEvent.click(segments[0] as HTMLElement);
@@ -128,6 +131,7 @@ describe('RulesPanel', () => {
   it('marks a rule the person changed and puts it back with Reset', () => {
     const props = setup({ options: { amides: 'flexible' }, changed: ['amides'] });
     const row = document.querySelector('[data-rule-row="amides"]') as HTMLElement;
+    expect(within(row).getByText('Changed')).toBeTruthy();
     fireEvent.click(within(row).getByRole('button', { name: 'Reset' }));
     expect(props.onSet).toHaveBeenCalledWith('amides', null);
     fireEvent.click(screen.getByRole('button', { name: 'Set every rule back to its default' }));
@@ -177,5 +181,113 @@ describe('RulesPanel', () => {
     const again = setup({ expert: true, options: { ring_opening: { min_ring_size: 6 } } });
     fireEvent.click(within(document.querySelector('[data-rule-row="ring_opening"]') as HTMLElement).getByRole('radio', { name: 'Off' }));
     expect(again.onSet).toHaveBeenCalledWith('ring_opening', null);
+  });
+});
+
+describe('the rules on the settings pattern (UX_SPEC 4.4)', () => {
+  const row = (option: string) => document.querySelector(`[data-rule-row="${option}"]`) as HTMLElement;
+  const effectiveOptions: Record<string, unknown> = { amides: 'flexible', macrocycles: 'open', polar_h_rotors: 'flexible', symmetric_tops: 'flexible', esters: 'flexible', ring_opening: null };
+  const changedAmides = { options: { amides: 'flexible' } as never, effective: effectiveOptions as never, changed: ['amides'] };
+
+  it('prints the default under a rule at its default, with no Changed marker, no Reset and no Compare', () => {
+    setup();
+    expect(within(row('amides')).getByText('Frozen', { selector: '[data-setting-default] .quantity' })).toBeTruthy();
+    expect(row('amides').querySelector('[data-changed-chip]')).toBeNull();
+    expect(within(row('amides')).queryByRole('button', { name: 'Reset' })).toBeNull();
+    expect(within(row('amides')).queryByRole('button', { name: 'Compare' })).toBeNull();
+    expect(row('amides').getAttribute('data-setting') ?? row('amides').querySelector('[data-setting]')?.getAttribute('data-setting')).toBe('flexibility:amides');
+  });
+
+  it('says what the default is from the Plan alone: the other of the two values, for a rule the Plan lists as changed', () => {
+    setup(changedAmides);
+    expect(row('amides').querySelector('[data-setting-default]')?.textContent).toContain('Frozen');
+    expect(row('esters').querySelector('[data-setting-default]')?.textContent).toContain('Free');
+    expect(row('amides').querySelector('[data-changed-chip]')).not.toBeNull();
+    expect(row('esters').querySelector('[data-changed-chip]')).toBeNull();
+  });
+
+  it('resets a rule with the key of the row, Alt+Backspace, from any control in it', () => {
+    const props = setup(changedAmides);
+    const radio = within(row('amides')).getAllByRole('radio')[0] as HTMLElement;
+    radio.focus();
+    fireEvent.keyDown(radio, { key: 'Backspace', altKey: true });
+    expect(props.onSet).toHaveBeenCalledWith('amides', null);
+    // A rule at its default has nothing to reset.
+    (props.onSet as ReturnType<typeof vi.fn>).mockClear();
+    const other = within(row('esters')).getAllByRole('radio')[0] as HTMLElement;
+    fireEvent.keyDown(other, { key: 'Backspace', altKey: true });
+    expect(props.onSet).not.toHaveBeenCalled();
+  });
+
+  it('shows the person\'s own choice at once, before the Plan has caught up, and the default again as soon as they reset', () => {
+    // The draft holds Rotate, the Plan on screen is still the one for Frozen.
+    setup({ options: { amides: 'flexible' } as never, changed: [] });
+    expect(within(row('amides')).getByRole('radio', { name: 'Rotate' }).getAttribute('aria-checked')).toBe('true');
+    cleanup();
+    // The person has just reset: the draft no longer holds it, the Plan on screen still says Rotate and that it differs.
+    setup({ options: {}, ...{ effective: changedAmides.effective, changed: ['amides'] } });
+    expect(within(row('amides')).getByRole('radio', { name: 'Frozen' }).getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('opens Compare with the default beside the person\'s value, from the same what-if as every other setting', async () => {
+    const props = setup(changedAmides);
+    await userEvent.click(within(row('amides')).getByRole('button', { name: 'Compare' }));
+    const body = await screen.findByText('Amide bonds', { selector: '[data-compare-body] p' });
+    const popover = body.closest('[data-compare-body]') as HTMLElement;
+    expect(within(popover).getByText('Frozen', { selector: '[data-compare-default]' })).toBeTruthy();
+    expect(within(popover).getByText('Rotate', { selector: '[data-compare-yours]' })).toBeTruthy();
+    // What the default would do to this set is the server's rule preview, the one the row already prints.
+    await waitFor(() => expect(within(popover).getByText(/Freezing: \+8 free bonds across 3 molecules\./)).toBeTruthy());
+    fireEvent.click(within(popover).getByRole('button', { name: 'Use the default' }));
+    expect(props.onSet).toHaveBeenCalledWith('amides', null);
+  });
+
+  it('holds a rule while the screen exists: the Changed marker and the default stay as facts, and no Reset or Compare is offered', () => {
+    setup({ ...changedAmides, disabledReason: 'Read-only now that the screen exists.' });
+    expect(row('amides').querySelector('[data-changed-chip]')).not.toBeNull();
+    expect(row('amides').querySelector('[data-setting-default]')).not.toBeNull();
+    expect(within(row('amides')).queryByRole('button', { name: 'Reset' })).toBeNull();
+    expect(within(row('amides')).queryByRole('button', { name: 'Compare' })).toBeNull();
+  });
+
+  it('never guesses the default of the ring opening: it prints none until the server has said, and Reset still works', () => {
+    const props = setup({ expert: true, options: { ring_opening: { min_ring_size: 6 } } as never, effective: { ...effectiveOptions, ring_opening: { min_ring_size: 6 } } as never, changed: ['ring_opening'] });
+    expect(row('ring_opening').querySelector('[data-changed-chip]')).not.toBeNull();
+    expect(row('ring_opening').querySelector('[data-setting-default]')).toBeNull();
+    expect(within(row('ring_opening')).queryByRole('button', { name: 'Compare' })).toBeNull();
+    fireEvent.click(within(row('ring_opening')).getByRole('button', { name: 'Reset' }));
+    expect(props.onSet).toHaveBeenCalledWith('ring_opening', null);
+    cleanup();
+    setup({ expert: true, options: { ring_opening: { min_ring_size: 6 } } as never, effective: { ...effectiveOptions, ring_opening: { min_ring_size: 6 } } as never, changed: ['ring_opening'], defaults: { ring_opening: null } });
+    expect(row('ring_opening').querySelector('[data-setting-default]')?.textContent).toContain('Off');
+    expect(within(row('ring_opening')).getByRole('button', { name: 'Compare' })).toBeTruthy();
+  });
+
+  it('puts the patterns on the pattern too: Changed while any is applied, and Reset takes them all off in one step', () => {
+    const rule = { kind: 'smarts', smarts: '[O]-[H]', indices: [0, 1], scope: 'set', ligand: null, label: null };
+    const props = setup({ expert: true, options: { freeze: [rule] } as never, effective: { ...effectiveOptions, freeze: [rule] } as never, changed: ['freeze'], defaults: { freeze: [] } });
+    const pattern = row('pattern');
+    expect(pattern.querySelector('[data-changed-chip]')).not.toBeNull();
+    expect(pattern.querySelector('[data-setting-default]')?.textContent).toContain('0 patterns');
+    fireEvent.click(within(pattern).getByRole('button', { name: 'Reset' }));
+    expect(props.onSet).toHaveBeenCalledWith('freeze', null);
+  });
+
+  it('keeps the aromatic cut on the pattern: its default is the other value, and Reset puts it back', () => {
+    const props = setup({ showAromaticCut: true, options: { macrocycle_allow_aromatic_cut: true } as never, effective: { ...effectiveOptions, macrocycle_allow_aromatic_cut: true } as never, changed: ['macrocycle_allow_aromatic_cut'] });
+    const cut = row('macrocycle_allow_aromatic_cut');
+    expect(cut.querySelector('[data-setting-default]')?.textContent).toContain('Off');
+    fireEvent.click(within(cut).getByRole('button', { name: 'Reset' }));
+    expect(props.onSet).toHaveBeenCalledWith('macrocycle_allow_aromatic_cut', null);
+  });
+
+  it('explains each rule in one plain sentence from the glossary, with a help button beside its title, never inside the title', async () => {
+    setup({ expert: true });
+    for (const option of ['amides', 'macrocycles', 'polar_h_rotors', 'symmetric_tops', 'esters', 'pattern']) {
+      const help = within(row(option)).getByRole('button', { name: /^Explain/ });
+      expect(help.closest('h3')).toBeNull();
+    }
+    within(row('amides')).getByRole('button', { name: /^Explain/ }).focus();
+    expect(await screen.findByText(/amide/i, { selector: 'p' })).not.toBeNull();
   });
 });

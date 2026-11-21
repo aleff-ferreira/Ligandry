@@ -41,4 +41,32 @@
   .chart-fill {
     forced-color-adjust: none;
   }
+  /* Decoration drops out: the graticule, the spectrum band, the reticle and the glow carry no meaning. */
+  .graticule::before,
+  .topbar::after,
+  .reticle::before,
+  .reticle::after {
+    display: none;
+  }
+  .spectrum-rule,
+  .spectrum-v,
+  .spectrum-seg {
+    background: CanvasText !important;
+  }
+  .brand-mark {
+    background: Canvas;
+    border-color: CanvasText;
+    box-shadow: none;
+  }
+  .gauge-bar {
+    forced-color-adjust: none;
+    background: linear-gradient(to right, CanvasText calc(var(--fill, 0) * 100%), GrayText 0);
+  }
+  .panel {
+    box-shadow: none;
+    border-color: CanvasText;
+  }
+  button[data-variant="primary"]::after {
+    display: none;
+  }
 }

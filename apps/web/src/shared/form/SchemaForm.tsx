@@ -7,11 +7,12 @@
 // without annotations appear only with Expert controls on.
 import { useMemo, type ReactNode } from 'react';
 import type { Fix, Notice } from '../api';
-import { formatDecimal } from '../lib';
-import { copy } from '../messages';
-import { Button, NumberField, ProvenanceChip, Select, Slider, StatusPill, Switch, TextField, cn, type ProvenanceKind } from '../ui';
+import { copy, hasCopy } from '../messages';
+import { Button, FieldFixes, NumberField, ProvenanceChip, Select, SettingMeta, Slider, StatusPill, Switch, TextField, cn, useResetKey, type ProvenanceKind } from '../ui';
 import { evaluate } from './expression';
-import { defaultValues, groupTitle, type FormField, type Level, type NormalizedSchema } from './schema';
+import { defaultValues, decimalsFor, groupTitle, type FormField, type Level, type NormalizedSchema } from './schema';
+import { showNumber } from './validate';
+import { useCheckedNumber } from './useCheckedNumber';
 
 export interface SchemaFormProps {
   schema: NormalizedSchema;
@@ -31,23 +32,23 @@ export interface SchemaFormProps {
   skipKinds?: readonly FormField['kind'][];
   /** Text for an option of a choice (`engines.adg.param.lsmet.option.sd`); the raw value when the catalogue has none. */
   optionLabel?: (field: FormField, value: unknown) => string;
+  /** What each parameter returns to: the value its preset sets, else the engine default; and where that comes from (4.4). */
+  baselineOf?: (field: FormField) => FieldBaseline | undefined;
+  /** Puts one parameter back to its baseline (the page removes what the person set). Without it, Reset writes the baseline value. */
+  onReset?: (key: string) => void;
+  /** The body of Compare for a changed parameter; the button appears only when a body is given. */
+  renderCompare?: (field: FormField, view: { yoursText: string; defaultText: string; reset: () => void }) => ReactNode;
+  /** Only the parameters that match (the search of the Advanced panel); sections open while it is set. */
+  query?: string;
   /** Unique per form: ids of controls must not collide between two engine cards. */
   idPrefix: string;
   className?: string;
 }
 
-/** How many decimals a number is shown with: those its own bounds and defaults carry. Display only. */
-function decimalsFor(field: FormField): number {
-  if (field.type === 'integer') return 0;
-  const samples = [field.engineDefault, field.schemaDefault, field.minimum, field.maximum, field.recommended?.min, field.recommended?.max, field.multipleOf];
-  let most = 0;
-  for (const s of samples) {
-    if (typeof s !== 'number') continue;
-    const text = String(s);
-    const dot = text.indexOf('.');
-    if (dot >= 0 && !text.includes('e')) most = Math.max(most, text.length - dot - 1);
-  }
-  return Math.min(4, most || 1);
+export interface FieldBaseline {
+  value: unknown;
+  source: 'engine' | 'preset';
+  presetTitle?: string;
 }
 
 const asNumber = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -79,7 +80,10 @@ function RuleLines({ notices, onFix }: { notices: readonly Notice[]; onFix?: (fi
   );
 }
 
-function Control({ field, value, onChange, mark, id, optionLabel }: { field: FormField; value: unknown; onChange: (v: unknown) => void; mark: ReactNode; id: string; optionLabel: NonNullable<SchemaFormProps['optionLabel']> }) {
+/** The glossary term that explains a parameter: the glossary decides (an entry named after the parameter's key), the form holds no list of jargon. */
+const termOf = (field: FormField): string | undefined => (hasCopy(`ui.glossary.${field.key}.name`) ? field.key : undefined);
+
+function Control({ field, value, onChange, mark, id, optionLabel, error, nonce }: { field: FormField; value: unknown; onChange: (v: unknown) => void; mark: ReactNode; id: string; optionLabel: NonNullable<SchemaFormProps['optionLabel']>; error?: string; nonce?: number }) {
   // A value the adapter ignores today is a fact with its reason, not a control that cannot be used.
   if (!field.honoured) {
     return (
@@ -122,6 +126,7 @@ function Control({ field, value, onChange, mark, id, optionLabel }: { field: For
         <Select
           id={id}
           label={field.label}
+          term={termOf(field)}
           help={field.help}
           mark={mark}
           value={value === undefined || value === null ? '' : String(value)}
@@ -139,10 +144,13 @@ function Control({ field, value, onChange, mark, id, optionLabel }: { field: For
       return (
         <div className="space-y-1">
           <NumberField
+            key={nonce}
             id={id}
             label={field.label}
+            term={termOf(field)}
             help={field.help}
             mark={mark}
+            error={error}
             value={n}
             onChange={(v) => onChange(v)}
             unit={field.unit ?? undefined}
@@ -154,6 +162,7 @@ function Control({ field, value, onChange, mark, id, optionLabel }: { field: For
           {bounded && n !== null ? (
             <Slider
               label={field.label}
+              term={termOf(field)}
               labelHidden
               value={n}
               onChange={(v) => onChange(v)}
@@ -170,34 +179,60 @@ function Control({ field, value, onChange, mark, id, optionLabel }: { field: For
       );
     }
     default:
-      return <TextField id={id} label={field.label} help={field.help} mark={mark} value={value === undefined || value === null ? '' : String(value)} onChange={(e) => onChange(e.target.value)} />;
+      return <TextField id={id} label={field.label} term={termOf(field)} help={field.help} mark={mark} value={value === undefined || value === null ? '' : String(value)} onChange={(e) => onChange(e.target.value)} />;
   }
 }
 
 function FieldRow({ field, value, schemaProps, id, rules }: { field: FormField; value: unknown; schemaProps: SchemaFormProps; id: string; rules: readonly Notice[] }) {
-  const { onChange, chosen, provenance, onFix, optionLabel } = schemaProps;
+  const { onChange, chosen, provenance, onFix, optionLabel, baselineOf, onReset, renderCompare } = schemaProps;
+  const optionText = optionLabel ?? ((_field: FormField, option: unknown) => String(option));
   const isChosen = chosen?.has(field.key) ?? false;
   const kind = provenance?.[field.key];
   const mark = isChosen ? <ProvenanceChip kind="chosen" showAll /> : kind && kind !== 'default' ? <ProvenanceChip kind={kind} /> : null;
-  const differs = field.engineDefault !== undefined && JSON.stringify(field.engineDefault) !== JSON.stringify(value);
+  // What this parameter returns to: the preset's value, else the engine default (4.4). Without either there is nothing to compare with.
+  const baseline: FieldBaseline | undefined = baselineOf?.(field) ?? (field.engineDefault !== undefined ? { value: field.engineDefault, source: 'engine' } : undefined);
+  const differs = baseline !== undefined && JSON.stringify(baseline.value) !== JSON.stringify(value);
   const requiresMissing = field.requires.filter((req) => value !== undefined && value !== null && value !== false && value !== '' && (schemaProps.values[req] === undefined || schemaProps.values[req] === null || schemaProps.values[req] === ''));
+
+  const text = (v: unknown): string => {
+    if (typeof v === 'number') return showNumber(field, v);
+    if (typeof v === 'boolean') return v ? copy('plan.engines.on') : copy('plan.engines.off');
+    if (v === undefined || v === null) return '';
+    return field.kind === 'choice' ? optionText(field, v) : String(v);
+  };
+
+  // A typed number is checked against the schema at once (4.8): out of range, not whole, off the step. It is not written to the draft while it is
+  // invalid, so the Plan keeps computing from the last good value; the message says what is wrong and the buttons say how to fix it.
+  const checked = useCheckedNumber(field, id, (v) => onChange(field.key, v), typeof value === 'number' ? value : null);
+  const commit = (v: unknown) => {
+    if (field.kind === 'number' && field.honoured && (typeof v === 'number' || v === null)) checked.commit(v);
+    else onChange(field.key, v);
+  };
+
+  const doReset = () => {
+    checked.settle();
+    if (onReset) onReset(field.key);
+    else if (baseline) onChange(field.key, baseline.value);
+  };
+  const rowRef = useResetKey<HTMLDivElement>(differs, doReset);
+  const resetLabel = baseline?.source === 'preset' ? copy('plan.settings.reset_preset', { label: field.label, preset: baseline.presetTitle ?? '' }) : copy('plan.form.reset_named', { label: field.label });
   return (
-    <div className="space-y-1.5 border-b border-line py-3 last:border-0" data-field={field.key} data-level={field.level}>
-      <Control field={field} value={value} onChange={(v) => onChange(field.key, v)} mark={mark} id={id} optionLabel={optionLabel ?? ((_field, option) => String(option))} />
+    <div ref={rowRef} className="space-y-1.5 border-b border-line py-3 last:border-0" data-field={field.key} data-level={field.level} data-changed={differs ? 'true' : 'false'}>
+      <Control field={field} value={value} onChange={commit} mark={mark} id={id} optionLabel={optionText} error={checked.error} nonce={checked.nonce} />
+      <FieldFixes fixes={checked.fixes} />
       {field.costHint?.text ? <p className="text-sm text-ink-3">{field.costHint.text}</p> : null}
-      {field.engineDefault !== undefined && field.kind !== 'switch' ? (
-        <p className="flex flex-wrap items-center gap-2 text-xs text-ink-3">
-          <span>{copy('ui.slider.engine_default', { value: typeof field.engineDefault === 'number' ? formatDecimal(field.engineDefault, decimalsFor(field)) : String(field.engineDefault) })}</span>
-          {differs ? (
-            <Button size="sm" variant="ghost" onClick={() => onChange(field.key, field.engineDefault)} aria-label={copy('plan.form.reset_named', { label: field.label })}>
-              {copy('ui.action.reset')}
-            </Button>
-          ) : null}
-        </p>
-      ) : differs ? (
-        <Button size="sm" variant="ghost" onClick={() => onChange(field.key, field.engineDefault)} aria-label={copy('plan.form.reset_named', { label: field.label })}>
-          {copy('ui.action.reset')}
-        </Button>
+      {baseline ? (
+        <SettingMeta
+          defaultText={text(baseline.value)}
+          defaultWhy={baseline.source === 'preset' ? copy('plan.settings.from_preset', { preset: baseline.presetTitle ?? '' }) : copy('plan.settings.from_engine')}
+          changed={differs}
+          valueKey={value}
+          onReset={doReset}
+          resetLabel={resetLabel}
+          resetTo={copy('ui.setting.reset_to', { value: text(baseline.value) })}
+          compare={renderCompare && differs ? renderCompare(field, { yoursText: text(value), defaultText: text(baseline.value), reset: doReset }) : undefined}
+          compareLabel={field.label}
+        />
       ) : null}
       {requiresMissing.length > 0 ? (
         <p className="text-sm text-warn-text" data-requires="">
@@ -220,23 +255,37 @@ function Section({ title, count, children, open = false }: { title: string; coun
   );
 }
 
-export function SchemaForm(props: SchemaFormProps) {
-  const { schema, values, notices = [], expert = false, skipKinds = ['seed', 'device', 'file'], idPrefix, className } = props;
-  const all = useMemo(() => ({ ...defaultValues(schema), ...values }), [schema, values]);
-
-  // The fields the person is asked about, by level.
+/** The parameters a person is asked about right now, by level: what the form draws, and what the Advanced panel counts. */
+export function visibleFields(schema: NormalizedSchema, values: Record<string, unknown>, expert = false, skipKinds: readonly FormField['kind'][] = ['seed', 'device', 'file']): { basic: FormField[]; advanced: FormField[]; expertOnly: FormField[] } {
+  const all = { ...defaultValues(schema), ...values };
   const shown = schema.fields.filter((f) => !skipKinds.includes(f.kind) && evaluate(f.visibleIf, all));
   const asked = (level: Level) => shown.filter((f) => f.level === level && (f.annotated || expert));
-  const basic = asked('basic');
-  const advanced = asked('advanced');
-  const expertOnly = expert ? shown.filter((f) => f.level === 'expert' || !f.annotated) : [];
+  return { basic: asked('basic'), advanced: asked('advanced'), expertOnly: expert ? shown.filter((f) => f.level === 'expert' || !f.annotated) : [] };
+}
+
+const matchesQuery = (field: FormField, query: string): boolean => {
+  const q = query.trim().toLowerCase();
+  if (q === '') return true;
+  return [field.label, field.help, field.key, field.unit ?? ''].some((part) => part.toLowerCase().includes(q));
+};
+
+export function SchemaForm(props: SchemaFormProps) {
+  const { schema, values, notices = [], expert = false, skipKinds = ['seed', 'device', 'file'], idPrefix, className, query = '' } = props;
+  const all = useMemo(() => ({ ...defaultValues(schema), ...values }), [schema, values]);
+
+  // The fields the person is asked about, by level; a search keeps only the ones that match and opens the folds that hold them.
+  const found = visibleFields(schema, values, expert, skipKinds);
+  const searching = query.trim() !== '';
+  const basic = found.basic.filter((f) => matchesQuery(f, query));
+  const advanced = found.advanced.filter((f) => matchesQuery(f, query));
+  const expertOnly = found.expertOnly.filter((f) => matchesQuery(f, query));
 
   const render = (fields: FormField[]) => {
     const groupNames = [...new Set(fields.map((f) => f.group))];
     const ordered = groupNames.sort((a, b) => (schema.groups.find((g) => g.title === a)?.order ?? 99) - (schema.groups.find((g) => g.title === b)?.order ?? 99));
     return ordered.map((group) => (
       <div key={group} className="space-y-0" data-field-group={group}>
-        <h5 className="pt-2 text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">{groupTitle(group)}</h5>
+        <h5 className="pt-2 legend">{groupTitle(group)}</h5>
         {fields
           .filter((f) => f.group === group)
           .map((f) => (
@@ -246,10 +295,17 @@ export function SchemaForm(props: SchemaFormProps) {
     ));
   };
 
-  if (basic.length + advanced.length + expertOnly.length === 0) {
+  if (found.basic.length + found.advanced.length + found.expertOnly.length === 0) {
     return (
       <p className={cn('text-sm text-ink-2', className)} data-schema-form="empty">
         {copy('plan.form.nothing_to_set')}
+      </p>
+    );
+  }
+  if (searching && basic.length + advanced.length + expertOnly.length === 0) {
+    return (
+      <p className={cn('text-sm text-ink-2', className)} data-schema-form="no-match" role="status">
+        {copy('ui.setting.search_none', { query: query.trim() })}
       </p>
     );
   }
@@ -257,12 +313,12 @@ export function SchemaForm(props: SchemaFormProps) {
     <div className={cn('space-y-3', className)} data-schema-form="">
       {basic.length > 0 ? <div>{render(basic)}</div> : null}
       {advanced.length > 0 ? (
-        <Section title={copy('plan.form.advanced')} count={advanced.length}>
+        <Section title={copy('plan.form.advanced')} count={advanced.length} open={searching}>
           {render(advanced)}
         </Section>
       ) : null}
       {expertOnly.length > 0 ? (
-        <Section title={copy('plan.form.expert')} count={expertOnly.length}>
+        <Section title={copy('plan.form.expert')} count={expertOnly.length} open={searching}>
           {render(expertOnly)}
         </Section>
       ) : null}

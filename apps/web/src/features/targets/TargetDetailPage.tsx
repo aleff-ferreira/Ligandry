@@ -86,7 +86,7 @@ export function TargetDetailPage() {
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <h1 className="text-xl font-[600] text-ink">{data.name}</h1>
+          <h1 className="page-title">{data.name}</h1>
           {data.is_example ? <Tag>{copy('ui.breadcrumb.state.example')}</Tag> : null}
           <span className="num text-sm text-ink-2">{copy('ui.targets.atoms', { count: formatCount(data.atoms) })}</span>
         </div>
@@ -112,7 +112,7 @@ export function TargetDetailPage() {
 
       <ViewerShell structureText={pdbText} loading={pdbLoading} />
 
-      <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5">
+      <section className="space-y-3 panel p-5">
         <h2 className="text-base font-[600] text-ink">{copy('ui.targets.col.chains')}</h2>
         <ul className="space-y-2 text-sm">
           {(data.chains ?? []).map((chain) => (
@@ -129,7 +129,7 @@ export function TargetDetailPage() {
       </section>
 
       {waterCount > 0 || heteroGroups.length > 0 || preparedActions.length > 0 ? (
-        <section className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-5 text-sm">
+        <section className="space-y-2 panel p-5 text-sm">
           <h2 className="text-base font-[600] text-ink">{copy('ui.targets.what_changed')}</h2>
           {waterCount > 0 ? (
             <p className="text-ink-2">{copy('plan.target.report.waters_remove', { count: formatCount(waterCount) })}</p>
@@ -159,7 +159,7 @@ export function TargetDetailPage() {
         </section>
       ) : null}
 
-      <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5">
+      <section className="space-y-3 panel p-5">
         <h2 className="text-base font-[600] text-ink">{copy('ui.targets.pockets')}</h2>
         {(data.pockets ?? []).length === 0 ? (
           <p className="text-sm text-ink-2">{copy('ui.targets.no_pockets')}</p>
@@ -182,7 +182,7 @@ export function TargetDetailPage() {
         )}
       </section>
 
-      <section className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-5">
+      <section className="space-y-2 panel p-5">
         <h2 className="text-sm font-[500] text-ink">{copy('ui.targets.col.hash')}</h2>
         <CopyField what={data.name} value={formatHash(data.sha256)} />
       </section>

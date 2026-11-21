@@ -27,7 +27,7 @@ export function TargetsPage() {
     <div className="content-gutter mx-auto w-full max-w-[var(--layout-content-max)] space-y-4 py-6">
       <span className="sr-only">TARGETS</span>
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <h1 className="text-xl font-[600] text-ink">{copy('ui.targets.title')}</h1>
+        <h1 className="page-title">{copy('ui.targets.title')}</h1>
         <div className="flex flex-wrap items-end gap-3">
           <TextField
             ref={searchRef}
@@ -82,7 +82,7 @@ export function TargetsPage() {
           <table className="w-full border-collapse text-sm">
             <caption className="sr-only">{copy('ui.targets.title')}</caption>
             <thead>
-              <tr className="border-b border-line-2 text-left text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">
+              <tr className="border-b border-line-2 text-left legend">
                 <th scope="col" className="py-2 pr-3">{copy('ui.targets.col.name')}</th>
                 <th scope="col" className="py-2 pr-3">{copy('ui.targets.col.chains')}</th>
                 <th scope="col" className="py-2 pr-3 text-right">{copy('ui.targets.col.atoms')}</th>

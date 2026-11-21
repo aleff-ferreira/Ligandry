@@ -23,7 +23,7 @@ function SampleCard({ sample }: { sample: SampleDoc }) {
   });
   const duration = sample.duration ? formatDurationRange(sample.duration.seconds) : null;
   return (
-    <section aria-labelledby={`sample-${sample.id}`} className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-6" data-sample={sample.id}>
+    <section aria-labelledby={`sample-${sample.id}`} className="space-y-3 panel p-6" data-sample={sample.id}>
       <div className="flex flex-wrap items-center gap-2">
         <h2 id={`sample-${sample.id}`} className="text-lg font-[600] text-ink">
           {sample.title}
@@ -101,7 +101,7 @@ export function ExamplesPage() {
   if (!samples.enabled)
     return (
       <div className="content-gutter mx-auto w-full max-w-[var(--layout-wizard-column)] space-y-4 py-6">
-        <h1 className="text-xl font-[600] text-ink">{copy('ui.examples.title')}</h1>
+        <h1 className="page-title">{copy('ui.examples.title')}</h1>
         <p className="text-ink-2">{copy('ui.examples.no_engine')}</p>
         <Link to="/setup/check" className="no-underline">
           <Button variant="primary">{copy('ui.examples.setup')}</Button>
@@ -133,7 +133,7 @@ export function ExamplesPage() {
 
   return (
     <div className="content-gutter mx-auto w-full max-w-[var(--layout-wizard-column)] space-y-6 py-6">
-      <h1 className="text-xl font-[600] text-ink">{copy('ui.examples.title')}</h1>
+      <h1 className="page-title">{copy('ui.examples.title')}</h1>
       {data.map((sample) => (
         <SampleCard key={sample.id} sample={sample} />
       ))}

@@ -28,6 +28,7 @@ entries.sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b
 // The shipped fonts (OFL 1.1) and the engines' citations are listed in About too; fonts are added here.
 entries.push({ name: 'Inter (font subset)', version: '4.1.1', license: 'OFL-1.1' });
 entries.push({ name: 'JetBrains Mono (font subset)', version: '1.0.6', license: 'OFL-1.1' });
+entries.push({ name: 'Newsreader (font subset)', version: '5.3.0', license: 'OFL-1.1' });
 
 const out = resolve(root, 'src/generated/licenses.json');
 const json = JSON.stringify({ generated_from: 'package-lock.json', packages: entries }, null, 2) + '\n';

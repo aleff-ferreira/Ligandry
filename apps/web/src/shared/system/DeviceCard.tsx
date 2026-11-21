@@ -21,7 +21,7 @@ export function DeviceCard({ device, onAllowedChange, engineNames = {}, classNam
   const basis = `device:${device.id}:${device.source}`;
   const indexes = Object.entries(device.index_for ?? {}).filter(([, index]) => index !== null);
   return (
-    <section aria-label={device.name} className={cn('space-y-2 rounded-3 border border-line-2 bg-surface-1 p-4', className)} data-device={device.id}>
+    <section aria-label={device.name} className={cn('space-y-2 panel p-4', className)} data-device={device.id}>
       <h3 className="text-base font-[600] text-ink">{device.name}</h3>
       <ul className="grid gap-x-6 gap-y-1 text-sm text-ink-2 sm:grid-cols-2">
         <li>

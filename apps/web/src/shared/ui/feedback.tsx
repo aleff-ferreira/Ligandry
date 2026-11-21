@@ -6,6 +6,7 @@ import { announce, formatElapsed, formatPercent } from '../lib';
 import { copy } from '../messages';
 import { Button, IconButton } from './Button';
 import { cn } from './cn';
+import { ContourField } from './ContourField';
 import { StateGlyph, isFilledMark, stateTextClass, type StateKind } from './StateGlyph';
 
 // ---- StatusPill ---------------------------------------------------------------------------------------------------------
@@ -243,9 +244,17 @@ export interface EmptyStateProps {
 
 export function EmptyState({ illustration, sentence, action, secondary, className }: EmptyStateProps) {
   return (
-    <div className={cn('flex flex-col items-center gap-4 rounded-2 border border-dashed border-line-2 px-6 py-10 text-center', className)}>
+    <div className={cn('relative isolate flex flex-col items-center gap-4 overflow-hidden rounded-3 border border-dashed border-line-2 px-6 py-12 text-center', className)}>
+      <ContourField
+        align="xMidYMid"
+        width={640}
+        height={240}
+        levels={7}
+        seed={illustration === 'no-target' ? 11 : illustration === 'no-molecules' ? 23 : 5}
+        className="pointer-events-none absolute inset-0 -z-10 h-full w-full text-ink-3 opacity-60 [mask-image:radial-gradient(closest-side,black,transparent)]"
+      />
       {illustration ? (
-        <span className="text-ink-3">
+        <span className="text-ink-2">
           <Line kind={illustration} />
         </span>
       ) : null}
@@ -284,25 +293,25 @@ export function ErrorPanel({ error, actions, alert = false, className }: ErrorPa
         </span>
         <div className="min-w-0 flex-1 space-y-3">
           <div>
-            <p className="text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">{copy('ui.error.what')}</p>
+            <p className="legend">{copy('ui.error.what')}</p>
             <h2 id={`${id}-title`} className="text-md font-[600] text-ink">
               {error.title}
             </h2>
           </div>
           {error.cause_text ? (
             <div>
-              <p className="text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">{copy('ui.error.why')}</p>
+              <p className="legend">{copy('ui.error.why')}</p>
               <p className="text-ink-2">{error.cause_text}</p>
             </div>
           ) : null}
           {error.effect ? (
             <div>
-              <p className="text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">{copy('ui.error.affects')}</p>
+              <p className="legend">{copy('ui.error.affects')}</p>
               <p className="text-ink-2">{error.effect}</p>
             </div>
           ) : null}
           <div>
-            <p className="text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">{copy('ui.error.todo')}</p>
+            <p className="legend">{copy('ui.error.todo')}</p>
             {error.todo ? <p className="text-ink-2">{error.todo}</p> : null}
             <div className="mt-2 flex flex-wrap items-center gap-2">
               {actions}
