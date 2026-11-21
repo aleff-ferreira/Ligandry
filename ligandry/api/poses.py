@@ -24,7 +24,7 @@ from ..poses import PoseError
 from ..runstore import result_key
 from . import capabilities
 from .errors import ErrorBody, LigandryError, Subject
-from .runstate import get_run, prefix_dir, run_dir, store
+from .runstate import get_run, prefix_dir, redact, run_dir, store
 
 router = APIRouter(prefix="/api", tags=["poses"])
 
@@ -61,6 +61,46 @@ class BondRoles(BaseModel):
     hydrogens: Optional[bool] = None                  # whether the polar hydrogens took part in the match
 
 
+class MovedBond(BaseModel):
+    """A bond whose dihedral angle differs between the molecule the engine was handed and this pose by more than the tolerance:
+    a free bond the engine turned (expected), or a frozen one it should not have (`declared: frozen`: the plan was not kept)."""
+    a: int
+    b: int
+    declared: Literal["free", "frozen"]
+    reason: Optional[str] = None
+    dihedral_change_deg: float
+
+
+class FrozenCheckWorst(BaseModel):
+    a: int
+    b: int
+    reason: Optional[str] = None
+    dihedral_change_deg: float
+
+
+class FreeBondsMeasured(BaseModel):
+    checked: int                                      # free bonds whose angle could be read on both molecules
+    turned: int                                       # of those, the ones that changed by more than the tolerance
+    max_change_deg: Optional[float] = None
+
+
+class FrozenCheck(BaseModel):
+    """The audit's plan held to this pose (API_CONTRACT 9.2, I11): measured, not planned (`basis: measured`). `verified`: every frozen
+    bond that could be read kept its dihedral to within `tolerance_deg`; `violated`: at least one did not (`worst` says which);
+    `not_measured`: nothing was verified, and `reason` says why in words."""
+    state: Literal["verified", "violated", "not_measured"]
+    basis: Literal["measured"] = "measured"
+    tolerance_deg: float
+    checked: int                                      # frozen bonds measured
+    max_change_deg: Optional[float] = None            # the largest change among them
+    moved_frozen: int = 0
+    worst: Optional[FrozenCheckWorst] = None
+    free: FreeBondsMeasured
+    atoms: Optional[int] = None                       # atoms of the SDF the bond numbers count (same as `bond_roles.atoms`)
+    code: Optional[str] = None                        # NO_PREPARED | PREPARED_CHANGED | NO_TIE | NO_FROZEN, or the code of `bond_roles` when it is unavailable
+    reason: Optional[str] = None
+
+
 class PoseMeta(BaseModel):
     model_config = ConfigDict(extra="allow")
     pose_id: str
@@ -73,8 +113,9 @@ class PoseMeta(BaseModel):
     atoms: int
     sha256: str
     source: Dict[str, Any]
-    moved_bonds: Optional[List[Dict[str, Any]]] = None
+    moved_bonds: Optional[List[MovedBond]] = None     # null when nothing was measured; [] when nothing moved
     bond_roles: Optional[BondRoles] = None
+    frozen_check: Optional[FrozenCheck] = None
 
 
 class EnergyDoc(BaseModel):
@@ -214,9 +255,10 @@ def get_pose(run_id: str, pose_id: str, format: str = Query("sdf", pattern="^(sd
     rec_text = _try_receptor_text(run, run_id)
     try:
         if meta:
-            from .plan import audit_of_run
-            return JSONResponse(pose_layer.pose_meta(run_id, row, n, format, prefix_dir(), _box(run), receptor_text=rec_text,
-                                                     audit=audit_of_run(run_id, run, row["ligand"]), config=run.get("config")))
+            from .plan import audit_and_prepared_of_run
+            audit, prepared = audit_and_prepared_of_run(run_id, run, row["ligand"])
+            return JSONResponse(redact(pose_layer.pose_meta(run_id, row, n, format, prefix_dir(), _box(run), receptor_text=rec_text,
+                                                            audit=audit, config=run.get("config"), prepared=prepared)))     # no server path in an answer (11.1 rule 3)
         text, media = pose_layer.pose_file(
             row, n, format, prefix_dir(), hydrogens=bool(hydrogens),
             properties=_sdf_properties(run, row, run_id, n if validity else None), receptor_text=rec_text, part=part,

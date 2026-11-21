@@ -24,6 +24,7 @@ import base64
 import hashlib
 
 from . import atom_map
+from . import frozen_check as frozen_check_module
 from .dlg import DlgResult, extract_pose, parse_dlg
 from .messages import load as _catalogue
 from .prep.tools import PrepError, find_tool
@@ -1441,23 +1442,20 @@ AUDIT_ENGINES = {"autodock-gpu": "AutoDock-GPU", "vina-gpu": "Vina-GPU", "gnina"
 ENGINE_NAMES = {**AUDIT_ENGINES, "boltz2": "Boltz-2", "dynamicbind": "DynamicBind"}
 
 
-def bond_roles(result: Dict[str, Any], n: int, prefix: Optional[Path], audit: Optional[Dict[str, Any]],
-               config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """The audit's bond roles on pose `n` (API_CONTRACT 9.2 `bond_roles`): which bonds the preparation left free, held or cut,
-    placed on the pose's own atoms, or the reason in words why they cannot be. These are the plan of the molecule, never a
-    measurement of this pose (the measured check, I11, is not built): the answer says so (`measured: False`).
-
-    The audit's atom numbers are the prepared molecule's and the pose SDF follows another order, so no index is copied across:
-    `atom_map.match_roles` matches the two molecular graphs and marks a bond only when every match agrees. `atoms` is the number
-    of atoms of the SDF the indices count (`format=sdf&hydrogens=1`, the default), so a client can refuse a file that differs."""
+def _place_roles(result: Dict[str, Any], n: int, prefix: Optional[Path], audit: Optional[Dict[str, Any]],
+                 config: Optional[Dict[str, Any]] = None) -> Tuple[Dict[str, Any], Optional[str]]:
+    """The answer of `bond_roles` with every determinate bond still in it (`every`, for the measured check), and the text of the
+    pose's SDF it was placed on (None when there is none)."""
     catalogue = _catalogue()
     eid = result["engine"]
     name = ENGINE_NAMES.get(eid, eid)
+    text: Optional[str] = None
 
-    def say(code: str, **facts: Any) -> Dict[str, Any]:
-        return {"available": False, "measured": False, "basis": "audit", "code": code, "atoms": None, "bonds": [], "ambiguous": 0,
-                "unmarked": 0, "hydrogens": None, **facts,
-                "reason": catalogue.text(f"results.pose_roles.{code.lower()}.text", engine=name, **facts).strip()}
+    def say(code: str, **facts: Any) -> Tuple[Dict[str, Any], Optional[str]]:
+        doc = {"available": False, "measured": False, "basis": "audit", "code": code, "atoms": None, "bonds": [], "ambiguous": 0,
+               "unmarked": 0, "hydrogens": None, **facts,
+               "reason": catalogue.text(f"results.pose_roles.{code.lower()}.text", engine=name, **facts).strip()}
+        return doc, text
 
     if eid not in AUDIT_ENGINES:
         return say("ENGINE_DECIDES")
@@ -1475,7 +1473,116 @@ def bond_roles(result: Dict[str, Any], n: int, prefix: Optional[Path], audit: Op
     found = atom_map.match_roles(audit.get("drawing"), text)
     if not found["available"]:
         return say(found["code"], **{k: v for k, v in found.items() if k not in ("available", "code")})
-    return {**found, "measured": False, "basis": "audit", "code": None, "reason": None}
+    return {**found, "measured": False, "basis": "audit", "code": None, "reason": None}, text
+
+
+def bond_roles(result: Dict[str, Any], n: int, prefix: Optional[Path], audit: Optional[Dict[str, Any]],
+               config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The audit's bond roles on pose `n` (API_CONTRACT 9.2 `bond_roles`): which bonds the preparation left free, held or cut,
+    placed on the pose's own atoms, or the reason in words why they cannot be. These are the plan of the molecule, never a
+    measurement of this pose (that is `frozen_check`): the answer says so (`measured: False`).
+
+    The audit's atom numbers are the prepared molecule's and the pose SDF follows another order, so no index is copied across:
+    `atom_map.match_roles` matches the two molecular graphs and marks a bond only when every match agrees. `atoms` is the number
+    of atoms of the SDF the indices count (`format=sdf&hydrogens=1`, the default), so a client can refuse a file that differs."""
+    doc, _ = _place_roles(result, n, prefix, audit, config)
+    return {k: v for k, v in doc.items() if k != "every"}
+
+
+# ---- the measured check (UX_SPEC I11; API_CONTRACT 9.2 `frozen_check`) -------------------------------------------------
+# How the prepared PDBQT's atoms are tied to the pose SDF's: AutoDock-GPU and Vina-GPU write the file they were handed in its order and
+# the SDF follows the template SMILES (`REMARK SMILES IDX`); GNINA, handed the PDBQT, writes the PDBQT's atoms in its order.
+_TIE = {"autodock-gpu": "template", "vina-gpu": "template", "gnina": "order"}
+
+
+def _unmeasured(code: Optional[str], reason: Optional[str] = None, atoms: Optional[int] = None, **facts: Any) -> Dict[str, Any]:
+    """What a pose that could not be measured answers: nothing is claimed, and the reason is in words (the catalogue's
+    `results.frozen_check.*`, or the sentence of the step before that gave the reason, such as why no bond roles are available)."""
+    if reason is None:
+        reason = _catalogue().text(f"results.frozen_check.{(code or 'no_frozen').lower()}.text", **facts).strip()
+    return {"state": "not_measured", "basis": "measured", "tolerance_deg": frozen_check_module.TOLERANCE_DEG, "checked": 0, "max_change_deg": None,
+            "moved_frozen": 0, "worst": None, "free": {"checked": 0, "turned": 0, "max_change_deg": None}, "atoms": atoms, "code": code,
+            "reason": reason}
+
+
+def frozen_check(placed: Dict[str, Any], sdf: Optional[str], prepared: Optional[str], audit: Optional[Dict[str, Any]],
+                 engine: str) -> Tuple[Dict[str, Any], Optional[List[Dict[str, Any]]]]:
+    """Hold one pose to the audit's plan (API_CONTRACT 9.2 `frozen_check`): the dihedral around every bond the audit declared free or
+    frozen is read on the molecule the engine was handed (the prepared PDBQT) and on the pose, and a frozen bond that changed by more
+    than the tolerance is reported with its number. `placed` is `_place_roles`'s answer, `sdf` the pose it was placed on.
+
+    Answers `(summary, moved)`: `moved` lists the bonds that changed by more than the tolerance (the free bonds that turned, and any
+    frozen bond that should not have), None when nothing could be measured; the summary says why in words when it could not."""
+    if not placed.get("available") or sdf is None:
+        return _unmeasured(placed.get("code"), reason=placed.get("reason") or "", atoms=placed.get("atoms")), None
+    if prepared is None:
+        return _unmeasured("NO_PREPARED", engine=ENGINE_NAMES.get(engine, engine)), None
+    wanted = ((audit or {}).get("file") or {}).get("sha256")
+    if not wanted or hashlib.sha256(prepared.encode("utf-8")).hexdigest() != wanted:
+        return _unmeasured("PREPARED_CHANGED"), None
+    molecule = atom_map.sdf_molecule(sdf)
+    coordinates = frozen_check_module.input_coordinates(prepared, _TIE.get(engine, "template"), molecule[0]) if molecule else None
+    if coordinates is None:
+        return _unmeasured("NO_TIE"), None
+    measured = frozen_check_module.measure(coordinates, sdf, placed.get("every") or [])
+    if measured["state"] == "not_measured":
+        return _unmeasured(measured.get("code") or "NO_FROZEN", atoms=placed.get("atoms")), None
+    limit = measured["tolerance_deg"]
+    moved = [{"a": r["a"], "b": r["b"], "declared": r["declared"], "reason": r["reason"], "dihedral_change_deg": r["dihedral_change_deg"]}
+             for r in measured["rows"] if r["dihedral_change_deg"] > limit]
+    summary = {k: measured[k] for k in ("state", "tolerance_deg", "checked", "max_change_deg", "moved_frozen", "worst", "free")}
+    return {**summary, "basis": "measured", "atoms": placed.get("atoms"), "code": None, "reason": None}, moved
+
+
+# The most poses of one molecule the after-run verdict measures: a screen asks for a molecule's page, not for thousands of poses.
+FROZEN_VERIFIED_POSE_LIMIT = 200
+
+
+def frozen_verified(rows: Sequence[Dict[str, Any]], audit: Optional[Dict[str, Any]], prefix: Optional[Path], config: Optional[Dict[str, Any]],
+                    prepared: Optional[str]) -> Dict[str, Any]:
+    """I11 for one molecule after its run (API_CONTRACT 7.13 `frozen_verified`): every pose of every engine whose poses carry the
+    audit's torsion tree is measured, so the answer is about the poses and not about the best one. `ok` is true when no frozen bond
+    of any measured pose changed by more than the tolerance; `poses` counts the poses measured and `of` those there were (the
+    answer says so when the limit left some out). When nothing could be measured it says `not_verifiable` with the reason."""
+    measured = 0
+    worst: Optional[float] = None
+    by_engine: Dict[str, Dict[str, Any]] = {}
+    reasons: List[str] = []
+    for row in rows:
+        eid = row["engine"]
+        if row.get("status") != "done" or eid not in AUDIT_ENGINES:
+            continue
+        try:
+            numbers = [int(p["n"]) for p in list_poses(row).get("poses", [])]
+        except (PoseError, OSError):                                   # the engine's output is gone from disk: nothing to measure
+            numbers = []
+        entry = by_engine.setdefault(eid, {"poses": 0, "of": 0, "ok": None, "max_change_deg": None, "moved": []})
+        entry["of"] += len(numbers)
+        for n in numbers[:FROZEN_VERIFIED_POSE_LIMIT]:
+            try:
+                placed, sdf = _place_roles(row, n, prefix, audit, config)
+                summary, _ = frozen_check(placed, sdf, prepared, audit, eid)
+            except (PoseError, OSError) as exc:
+                reasons.append(getattr(exc, "cause", None) or getattr(exc, "title", None) or "a pose file could not be read")
+                continue
+            if summary["state"] == "not_measured":
+                if summary.get("reason") and summary["reason"] not in reasons:
+                    reasons.append(summary["reason"])
+                continue
+            measured += 1
+            entry["poses"] += 1
+            entry["ok"] = entry["ok"] is not False
+            change = summary["max_change_deg"]
+            entry["max_change_deg"] = change if entry["max_change_deg"] is None else max(entry["max_change_deg"], change)
+            worst = change if worst is None else max(worst, change)
+            if summary["state"] == "violated":
+                entry["ok"] = False
+                entry["moved"].append(n)
+    if not measured:
+        return {"state": "not_verifiable", "reason": reasons[0] if reasons else _catalogue().text("results.frozen_check.no_poses.text").strip()}
+    return {"ok": all(e["ok"] for e in by_engine.values() if e["poses"]), "max_change_deg": worst, "poses": measured,
+            "of": sum(e["of"] for e in by_engine.values()), "tolerance_deg": frozen_check_module.TOLERANCE_DEG,
+            "by_engine": {k: v for k, v in by_engine.items() if v["of"]}}
 
 
 def pose_meta(
@@ -1488,6 +1595,7 @@ def pose_meta(
     receptor_text: Optional[str] = None,
     audit: Optional[Dict[str, Any]] = None,
     config: Optional[Dict[str, Any]] = None,
+    prepared: Optional[str] = None,
 ) -> Dict[str, Any]:
     text, _ = pose_text(result, n, fmt if fmt in ("sdf", "pdbqt", "pdb") else "pdb", prefix, receptor_text=receptor_text)
     atoms = _pose_atoms(result, n, receptor_text=receptor_text)
@@ -1498,13 +1606,16 @@ def pose_meta(
     source = Path(result.get("pose_path") or "").name
     frame = listing.get("frame") or FRAME.get(eid, "receptor")
     native = "sdf" if (eid == "dynamicbind" and listing.get("available")) else NATIVE_FORMAT.get(eid, "none")
+    placed, sdf = _place_roles(result, n, prefix, audit, config)
+    check, moved = frozen_check(placed, sdf, prepared, audit, eid)
     return {"pose_id": pose_id(result.get("key") or "", n), "ligand": result["ligand"], "engine": eid, "index": n,
             "format_native": native, "frame": frame, "scores": scores,
             "atoms": len(atoms), "sha256": hashlib.sha256(text.encode()).hexdigest(),
             "source": {"file": source, "model": n if eid in ("autodock-gpu", "vina-gpu") else None},
             "centroid": _centroid(atoms), "in_box": in_box(_centroid(atoms), box) if frame == "receptor" else None,
-            "moved_bonds": None,
-            "bond_roles": bond_roles(result, n, prefix, audit, config),
+            "moved_bonds": moved,
+            "bond_roles": {k: v for k, v in placed.items() if k != "every"},
+            "frozen_check": check,
             "backbone_rmsd_A": pose.get("backbone_rmsd_angstrom"),
             "pocket_backbone_rmsd_A": pose.get("pocket_backbone_rmsd_angstrom"),
             "plddt_mean": pose.get("plddt_mean"),

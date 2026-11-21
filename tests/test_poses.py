@@ -5,6 +5,8 @@ The SDF conversion runs the pose worker in the real `rdkit-meeko` environment wh
 """
 
 import gzip
+import hashlib
+import runpy
 import json
 import math
 import shutil
@@ -280,19 +282,125 @@ def test_autodock_gpu_roles_equal_the_bonds_its_own_output_declares_free(client)
     assert free <= served_bonds(c.get(f"/api/runs/{rid}/poses/{key}-1").text)
 
 
+def prepared_of_the_run() -> str:
+    """The PDBQT AutoDock-GPU was handed for the seeded molecule: every DLG echoes it in its `INPUT-LIGAND-PDBQT` lines."""
+    text = gzip.open(DATA / "dlg" / "benznidazole_v16.dlg.gz", "rt").read()
+    return "\n".join(line[len("INPUT-LIGAND-PDBQT: "):] for line in text.splitlines() if line.startswith("INPUT-LIGAND-PDBQT: ")) + "\n"
+
+
+def write_prepared(rid: str, text: str, audited: str = None, **extra) -> None:
+    """The prepared PDBQT beside the audit that holds its checksum (`audited` is the text the audit describes, the file's own by default)."""
+    write_audit(rid, file={"format": "pdbqt", "sha256": hashlib.sha256((audited or text).encode()).hexdigest()}, **extra)
+    (run_dir(rid) / "prep" / "ligands" / "benznidazole.pdbqt").write_text(text)
+
+
+def test_the_measured_check_holds_every_pose_of_a_real_autodock_gpu_run_to_its_audit(client):
+    """End to end on real data: the molecule the engine was handed and each of the five poses the real worker rebuilds from the DLG;
+    every frozen bond keeps its dihedral to a tenth of a degree and the five free bonds are the ones that moved."""
+    c, home = client
+    if not has_worker(home):
+        pytest.skip("the rdkit-meeko worker is not installed on this machine")
+    rid = seeded_run(home)
+    write_prepared(rid, prepared_of_the_run())
+    key = result_key(rid, "autodock-gpu", "benznidazole")
+    for n in range(1, 6):
+        meta = c.get(f"/api/runs/{rid}/poses/{key}-{n}?meta=1").json()
+        check = meta["frozen_check"]
+        assert check["state"] == "verified" and check["basis"] == "measured" and check["code"] is None and check["reason"] is None
+        assert check["checked"] == 12 and check["max_change_deg"] < 0.2 and check["moved_frozen"] == 0 and check["tolerance_deg"] == 1.0
+        assert check["free"]["checked"] == 5 and check["free"]["turned"] == 5
+        assert check["atoms"] == meta["bond_roles"]["atoms"] == 33                                   # the numbers count the atoms of the served file
+        assert {(m["a"], m["b"]) for m in meta["moved_bonds"]} == {(b["a"], b["b"]) for b in meta["bond_roles"]["bonds"] if b["state"] == "free"}
+        assert {m["declared"] for m in meta["moved_bonds"]} == {"free"}
+        assert "every" not in meta["bond_roles"]
+
+
+def test_the_measured_check_says_why_it_measured_nothing_and_never_calls_that_verified(client):
+    c, home = client
+    rid = seeded_run(home)
+    key = result_key(rid, "autodock-gpu", "benznidazole")
+    url = f"/api/runs/{rid}/poses/{key}-1?meta=1"
+    meta = c.get(url).json()
+    assert meta["frozen_check"]["state"] == "not_measured" and meta["frozen_check"]["code"] == "NO_AUDIT" and meta["moved_bonds"] is None
+    assert meta["frozen_check"]["reason"] == meta["bond_roles"]["reason"] and meta["frozen_check"]["checked"] == 0
+    assert meta["frozen_check"]["max_change_deg"] is None and meta["frozen_check"]["worst"] is None
+    gkey = result_key(rid, "gnina", "benznidazole")
+    write_audit(rid)
+    chose = c.get(f"/api/runs/{rid}/poses/{gkey}-1?meta=1").json()["frozen_check"]
+    assert chose["state"] == "not_measured" and chose["code"] == "ENGINE_CHOSE"            # GNINA chose its own bonds: the plan does not apply
+    if not has_worker(home):
+        return
+    write_audit(rid, file={"format": "pdbqt", "sha256": hashlib.sha256(prepared_of_the_run().encode()).hexdigest()})
+    gone = c.get(url).json()["frozen_check"]                                                   # the audit is there, the prepared file is not
+    assert gone["state"] == "not_measured" and gone["code"] == "NO_PREPARED" and "not on this computer" in gone["reason"]
+    write_prepared(rid, prepared_of_the_run() + "REMARK edited by hand\n", audited=prepared_of_the_run())
+    other = c.get(url).json()["frozen_check"]                                                  # a file that is not the one the audit describes
+    assert other["state"] == "not_measured" and other["code"] == "PREPARED_CHANGED" and "checksum differs" in other["reason"]
+
+
+def test_no_server_path_reaches_the_measured_answers_even_when_a_conversion_fails_with_one_in_its_message(client, monkeypatch):
+    c, home = client
+    rid = seeded_run(home)
+    write_prepared(rid, prepared_of_the_run())
+    key = result_key(rid, "autodock-gpu", "benznidazole")
+    cause = f"the converter stopped: {home}/envs/rdkit-meeko/bin/python raised an error in {Path.home()}/somewhere"
+
+    def broken(*args, **kwargs):
+        raise pose_layer.PoseError("E_POSE_CONVERSION_FAILED", "The pose could not be converted to SDF.", cause=cause, status=500)
+
+    monkeypatch.setattr(pose_layer, "sdf_for", broken)
+    meta = c.get(f"/api/runs/{rid}/poses/{key}-1?meta=1&format=pdbqt")
+    assert meta.status_code == 200 and str(home) not in meta.text and str(Path.home()) not in meta.text
+    assert meta.json()["bond_roles"]["code"] == "NO_SDF" and meta.json()["frozen_check"]["state"] == "not_measured"
+    assert "<ligandry>" in meta.json()["frozen_check"]["reason"] or "<home>" in meta.json()["frozen_check"]["reason"]
+    flex = c.get(f"/api/runs/{rid}/results/benznidazole/flex")
+    assert flex.status_code == 200 and str(home) not in flex.text and str(Path.home()) not in flex.text
+    assert flex.json()["frozen_verified"]["state"] == "not_verifiable"
+
+
+def test_gnina_handed_the_prepared_pdbqt_is_measured_in_its_own_atom_order_and_a_file_of_another_order_is_refused(client):
+    c, home = client
+    rid = seeded_run(home)
+    gkey = result_key(rid, "gnina", "benznidazole")
+    url = f"/api/runs/{rid}/poses/{gkey}-1?meta=1"
+    prepared = (DATA / "benznidazole_prepared.pdbqt").read_text()
+    write_prepared(rid, prepared, options={"flexible_amides": True})                           # settings that differ from defaults: GNINA is handed the PDBQT
+    refused = c.get(url).json()["frozen_check"]                                                # but this seeded pose came from the SDF, in another order
+    assert refused["state"] == "not_measured" and refused["code"] == "NO_TIE" and "rather than guessed" in refused["reason"]
+    shutil.copy(DATA / "gnina_from_pdbqt_out.sdf.gz", run_dir(rid) / "gnina" / "benznidazole" / "benznidazole.sdf.gz")   # a real run handed the PDBQT
+    meta = c.get(url).json()
+    check = meta["frozen_check"]
+    assert check["state"] == "verified" and check["checked"] == 12 and check["max_change_deg"] < 0.2 and check["atoms"] == 21
+    assert check["free"]["checked"] == 5 and check["free"]["turned"] == 5 and meta["bond_roles"]["available"] is True
+
+
+def test_the_after_run_audit_carries_the_measured_verdict_over_every_pose_and_says_what_was_not_measured(client):
+    c, home = client
+    if not has_worker(home):
+        pytest.skip("the rdkit-meeko worker is not installed on this machine")
+    rid = seeded_run(home)
+    write_prepared(rid, prepared_of_the_run())
+    verdict = c.get(f"/api/runs/{rid}/results/benznidazole/flex").json()["frozen_verified"]
+    assert verdict["ok"] is True and verdict["poses"] == 5 and verdict["of"] == 14 and verdict["max_change_deg"] < 0.2
+    assert verdict["tolerance_deg"] == 1.0
+    adg = verdict["by_engine"]["autodock-gpu"]
+    assert (adg["poses"], adg["of"], adg["ok"], adg["moved"]) == (5, 5, True, []) and adg["max_change_deg"] == verdict["max_change_deg"]
+    assert verdict["by_engine"]["gnina"]["poses"] == 0 and verdict["by_engine"]["gnina"]["of"] == 9 and verdict["by_engine"]["gnina"]["ok"] is None
+    (run_dir(rid) / "prep" / "ligands" / "benznidazole.pdbqt").unlink()
+    nothing = c.get(f"/api/runs/{rid}/results/benznidazole/flex").json()["frozen_verified"]
+    assert nothing["state"] == "not_verifiable" and "not on this computer" in nothing["reason"]
+
+
 def test_the_fake_apis_bond_roles_fixture_is_what_the_server_answers():
-    """`apps/web/fake-api/data/bond-roles.json` is what the browser tests are told `?meta=1` says about a pose: it must be what
-    the server's own code answers. Regenerate it with `.venv/bin/python tests/data/atom_map/make_fake_fixture.py`."""
-    drawing = ATOM_MAP["benznidazole_other_order"]["drawing"]
-    first = sdf_records(gzip.open(DATA / "gnina_benznidazole_out.sdf.gz", "rt").read())[0][0]
-    expected = {
-        "placed": {**atom_map.match_roles(drawing, first), "measured": False, "basis": "audit", "code": None, "reason": None},
-        "NO_AUDIT": pose_layer.bond_roles({"engine": "autodock-gpu"}, 1, None, None),
-        "ENGINE_CHOSE": pose_layer.bond_roles({"engine": "gnina"}, 1, None, {"drawing": drawing}),
-        "ENGINE_DECIDES": pose_layer.bond_roles({"engine": "boltz2"}, 1, None, None),
-    }
+    """`apps/web/fake-api/data/bond-roles.json` is what the browser tests are told `?meta=1` says about a pose (the bond roles, and
+    the measured check on the real AutoDock-GPU run): it must be what the server's own code answers. Regenerate it with
+    `.venv/bin/python tests/data/atom_map/make_fake_fixture.py`."""
+    expected = runpy.run_path(str(DATA / "atom_map" / "make_fake_fixture.py"), run_name="fixture")["build"]()
     fixture = json.loads((Path(__file__).resolve().parent.parent / "apps" / "web" / "fake-api" / "data" / "bond-roles.json").read_text())
     assert fixture == expected
+    assert "every" not in fixture["placed"]                                     # the public answer never carries the measured check's inputs
+    assert {k: v["check"]["state"] for k, v in fixture["frozen"].items()} == {
+        "verified": "verified", "violated": "violated", "NO_PREPARED": "not_measured", "NO_AUDIT": "not_measured", "ENGINE_CHOSE": "not_measured"}
 
 
 def test_energy_breakdown_comes_from_the_dlg_only(client):

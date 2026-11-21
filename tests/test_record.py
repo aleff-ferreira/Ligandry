@@ -78,12 +78,14 @@ def test_receipts_confirm_differ_and_say_not_verifiable(tmp_path):
     assert R.hash_of(finished) == finished["record_hash"]
 
 
-def test_flex_after_run_fills_engine_confirmed_and_says_what_is_not_built():
+def test_flex_after_run_fills_engine_confirmed_and_takes_the_measured_verdict_of_the_poses():
     audit = {"schema": 1, "ligand": "a", "safe_name": "a", "counts": {"free": 5}, "bonds": [], "flags": [], "source": {"kind": "smiles"}}
     doc = R.flex_after_run({"id": "r"}, "a", [result("a", "autodock-gpu", 5, 5), result("a", "gnina", 5, 5, basis="estimated")], audit)
     assert doc["engine_confirmed"] == {"autodock-gpu": {"value": 5, "basis": "engine", "source": "dlg:Number of rotatable bonds"},
                                        "gnina": {"value": 5, "basis": "estimated", "source": None}}
-    assert doc["frozen_verified"]["state"] == "not_implemented"
+    assert doc["frozen_verified"]["state"] == "not_verifiable" and "not measured" in doc["frozen_verified"]["reason"]      # nothing measured, nothing claimed
+    verdict = {"ok": True, "max_change_deg": 0.11, "poses": 5, "of": 5, "tolerance_deg": 1.0}
+    assert R.flex_after_run({"id": "r"}, "a", [result("a", "autodock-gpu", 5, 5)], audit, frozen_verified=verdict)["frozen_verified"] == verdict
 
 
 @pytest.fixture
