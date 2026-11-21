@@ -31,7 +31,7 @@ def test_the_document_has_every_section_of_4_23_with_defaults_and_derived_facts(
     assert doc["appearance"] == {"theme": "auto", "layout": "guided", "home": "next_step", "density": "comfortable",
                                  "motion": "auto", "text_size_pct": 100, "patterns": False, "more_contrast": False,
                                  "single_key_shortcuts": True}
-    assert doc["computer"]["cpu_thread_limit"] == max(1, (os.cpu_count() or 2) - 1) and doc["computer"]["gpus_allowed"] == []
+    assert doc["computer"]["cpu_thread_limit"] == max(1, store.usable_cpus() - 1) and doc["computer"]["gpus_allowed"] == []
     assert doc["computer"]["detected"]["threads"] >= 1 and doc["computer"]["detected"]["source"]
     assert doc["storage"]["prefix"] == str(tmp_path / "prefix") and doc["storage"]["data_dir"] == str(tmp_path / "data")
     assert doc["storage"]["cache_dir"].startswith(str(tmp_path / "prefix")) and doc["storage"]["upload_roots"] == []
@@ -123,3 +123,13 @@ def test_merge_patch_semantics():
     assert store.merge_patch({"a": 1}, {"a": {"x": 1}}) == {"a": {"x": 1}}
     assert store.merge_patch({"a": [1, 2]}, {"a": [3]}) == {"a": [3]}
     assert store.normalise_etag('W/"abc"') == '"abc"' and store.normalise_etag("abc") == '"abc"'
+
+
+def test_the_default_thread_limit_follows_the_cpus_this_process_may_use_not_the_machines(monkeypatch, tmp_path):
+    """Under `taskset`, a container's cpuset or a scheduler's allocation the machine has more CPUs than the process may use; `/api/defaults` always counted the latter, and the
+    effective setting used to count the former, so Reset showed one number and the program used another."""
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {0, 1, 2, 3}, raising=False)
+    monkeypatch.setattr(os, "cpu_count", lambda: 24)
+    assert store.usable_cpus() == 4
+    monkeypatch.setenv("LIGANDRY_HOME", str(tmp_path))
+    assert store.effective()["computer"]["cpu_thread_limit"] == 3
