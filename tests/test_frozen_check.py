@@ -117,6 +117,29 @@ def test_vina_holds_every_frozen_bond_to_a_tenth_of_a_degree_and_turns_every_fre
     assert result["free"]["checked"] == 5 and result["free"]["turned"] == 5 and result["free"]["max_change_deg"] > 40
 
 
+VINA_GPU = VINA_ALL["benznidazole_vina_gpu"]["poses"]
+
+
+@pytest.mark.parametrize("pose", VINA_GPU, ids=lambda p: f"mode{p['n']}")
+def test_vina_gpu_holds_every_frozen_bond_to_a_tenth_of_a_degree_and_turns_every_free_one(pose):
+    """Real Vina-GPU 2.1, run on an RTX 5070 Laptop GPU through PoCL's CUDA backend (tests/data/vina_gpu_benznidazole_out.README.md)."""
+    prepared = tied((DATA / "benznidazole_prepared.pdbqt").read_text(), "template", pose["sdf"])
+    result = measured(prepared, pose["sdf"])
+    assert result["state"] == "verified" and result["moved_frozen"] == 0
+    assert result["checked"] == 12 and result["max_change_deg"] < 0.2
+    assert result["free"]["checked"] == 5 and result["free"]["turned"] == 5 and result["free"]["max_change_deg"] > 40
+
+
+def test_vina_gpu_keeps_the_meeko_remarks_and_the_order_of_the_atoms_it_was_given():
+    """What the tie rests on for the engine the product drives (it was an assumption until it ran): the same two facts as for plain Vina."""
+    handed = (DATA / "benznidazole_prepared.pdbqt").read_text()
+    assert len(VINA_GPU) == 9
+    for pose in VINA_GPU:
+        assert "REMARK SMILES IDX" in pose["pdbqt"] and "REMARK H PARENT" in pose["pdbqt"]
+        assert fc.smiles_index(pose["pdbqt"]) == fc.smiles_index(handed)
+        assert [(n, e) for n, e, _ in fc.pdbqt_atoms(pose["pdbqt"])] == [(n, e) for n, e, _ in fc.pdbqt_atoms(handed)]
+
+
 def test_vina_keeps_the_meeko_remarks_and_the_order_of_the_atoms_it_was_given():
     """The two facts the tie rests on, as real Vina output shows them (they were assumptions until it ran)."""
     handed = (DATA / "benznidazole_prepared.pdbqt").read_text()

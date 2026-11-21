@@ -1,0 +1,35 @@
+Vina-GPU 2.1 (DeltaGroupNJUPT/Vina-GPU-2.1, commit 180272b): let the program use an OpenCL platform it does not know by name.
+
+The program accepts a platform only if its name contains "NVIDIA", "AMD" or "Intel(R) OpenCL" and otherwise stops with "Cannot find any platform".
+PoCL, the OpenCL runtime Ligandry installs for an NVIDIA card on a host with no OpenCL of its own (WSL2: the NVIDIA driver there has CUDA but no
+OpenCL), is called "Portable Computing Language". With no vendor macro (`GPU_PLATFORM=` on the make line) the program now falls back, when no platform
+matches by name, to the first platform that has a GPU-type device. A host whose platform matches by name behaves exactly as before.
+
+Apply from the root of the repository: git apply vina-gpu-2.1-any-gpu-platform.patch
+diff --git a/AutoDock-Vina-GPU-2.1/OpenCL/src/wrapcl.cpp b/AutoDock-Vina-GPU-2.1/OpenCL/src/wrapcl.cpp
+index 611f212..69fa085 100644
+--- a/AutoDock-Vina-GPU-2.1/OpenCL/src/wrapcl.cpp
++++ b/AutoDock-Vina-GPU-2.1/OpenCL/src/wrapcl.cpp
+@@ -256,6 +256,22 @@ void SetupPlatform(cl_platform_id** platforms, cl_int* gpu_platform) {
+             break;
+         }
+     }
++    if(*gpu_platform==-1){
++        // Not a platform this program knows by name (NVIDIA, AMD, Intel): take the first one that has a GPU-type device. That is what
++        // PoCL's CUDA device is on WSL2, where the NVIDIA driver brings CUDA but no OpenCL of its own.
++        for (int i = 0; i < num_platform; i++) {
++            cl_uint num_gpu_devices = 0;
++            if (clGetDeviceIDs((*platforms)[i], CL_DEVICE_TYPE_GPU, 0, NULL, &num_gpu_devices) == CL_SUCCESS && num_gpu_devices > 0) {
++                err = clGetPlatformInfo((*platforms)[i], CL_PLATFORM_NAME, 0, NULL, &size); checkErr(err);
++                char* platform_name = (char*)malloc(sizeof(char) * size);
++                err = clGetPlatformInfo((*platforms)[i], CL_PLATFORM_NAME, size, platform_name, NULL); checkErr(err);
++                *gpu_platform = i;
++                printf("GPU OpenCL Platform: %s", platform_name);fflush(stdout);
++                free(platform_name);
++                break;
++            }
++        }
++    }
+     if(*gpu_platform==-1){
+             printf("Cannot find any platform\n");fflush(stdout);
+             exit(-1);

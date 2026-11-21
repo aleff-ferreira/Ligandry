@@ -2042,8 +2042,7 @@ an engine may do (the neighbours across a free bond lie on its axis), so any cha
 `verified` is none did **and at least one frozen bond could be read**; with none readable the answer is `not_measured` and says why,
 never `verified`. The two files' atoms are tied by the engine's own record, never by a guess: AutoDock-GPU and Vina write the atoms
 of the file they were handed in its order and keep its `REMARK` lines, and the pose SDF follows the template SMILES (`REMARK SMILES IDX`); GNINA handed the PDBQT
-writes the PDBQT's atoms in its order. Both were checked on real output (AutoDock-GPU, AutoDock Vina 1.2.7 on the CPU, GNINA); Vina-GPU, the engine the
-product drives, is taken the same way as Vina and has never run on this host (no OpenCL), so that is unverified for it. The tie is refused (`NO_TIE`) unless every tied atom is the same element in both files, so a file
+writes the PDBQT's atoms in its order. All were checked on real output (AutoDock-GPU, AutoDock Vina 1.2.7 on the CPU, Vina-GPU 2.1 on this host's RTX 5070 through PoCL's CUDA backend, GNINA). The tie is refused (`NO_TIE`) unless every tied atom is the same element in both files, so a file
 that is not the one the pose was made from measures nothing instead of reporting a bond that moved. `moved_bonds` lists the bonds that
 changed by more than the tolerance (the free bonds the engine turned, and any frozen bond it should not have): `null` when nothing was
 measured, `[]` when nothing moved. Measured on real output: five AutoDock-GPU poses, nine GNINA poses (handed the PDBQT) and nine AutoDock Vina 1.2.7
@@ -2364,11 +2363,11 @@ Open items the implementation must settle (each is a line in `docs/CONTRACTS_CHA
    `frozen_verified`) from the prepared PDBQT, tied to the pose by the engine's own record. What remains open: it is measured when a
    pose or a molecule's audit is asked for, not for every molecule of a screen, so the Record's `frozen_bonds_held` receipt is still
    `not_verifiable` (with that reason) and `FROZEN_MOVED` is not raised in the results table; and it was demonstrated on real
-   AutoDock-GPU, AutoDock Vina 1.2.7 (CPU) and GNINA output (Vina-GPU itself has never run on this host).
-4. **Vina-GPU, Boltz-2 and DynamicBind** have never run on this host; their `EngineDoc.verified` is false, their timing
-   fields are `null` with `evidence: 'unverified'`, and their limits have `source: 'unknown'` until a probe exists. (AutoDock Vina 1.2.7 on the
-   CPU did run on 2026-11-21, once, to check the output format Vina-style engines write: it keeps the Meeko `REMARK` lines and the order of the
-   atoms, `tests/data/vina_benznidazole_out.README.md`. That is evidence about the file, not about Vina-GPU, which needs OpenCL.)
+   AutoDock-GPU, AutoDock Vina 1.2.7 (CPU), Vina-GPU 2.1 and GNINA output.
+4. **Boltz-2 and DynamicBind** have never run on this host, and **Vina-GPU ran once** (2026-11-21, one small molecule on this host's RTX 5070 Laptop GPU
+   through PoCL's CUDA backend: `tests/data/vina_gpu_benznidazole_out.README.md`). Their `EngineDoc.verified` is false, their timing fields are `null`
+   with `evidence: 'unverified'`, and their limits have `source: 'unknown'` until a probe exists. Vina-GPU's output keeps the Meeko `REMARK` lines and the
+   order of the atoms, as plain AutoDock Vina 1.2.7's does (run on the CPU the same day, `tests/data/vina_benznidazole_out.README.md`).
 5. **The receptor worker's hetero-group lookup** (role labels, the additive list of OD14) is a bundled table the owner
    reviews; entries not in it are `role_source: 'guess'`.
 6. **The PDB fetch URL** and the exact set of CSV column names inferred at intake are marked **[I]** above.

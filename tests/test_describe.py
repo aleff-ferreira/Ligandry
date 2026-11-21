@@ -429,3 +429,15 @@ def test_no_engine_limit_is_written_as_a_literal_outside_the_probe_fixtures():
                 raise AssertionError(f"{path}:{node.lineno}: engine limit {node.value} written as a literal")
     catalogue = json.dumps(load().domain("engines"))
     assert not re.search(r"\b57 free bonds\b|\b256 atoms\b|\b32 atom types\b", catalogue), "the engines copy carries no probed number as a constant"
+
+
+def test_vina_gpu_is_not_blocked_on_a_host_with_no_opencl_when_its_component_brought_its_own_runtime(scratch):
+    """WSL2 has CUDA but no OpenCL; Ligandry's component adds PoCL (which runs on the card through CUDA) to its own environment, and that is enough."""
+    system = fake_system(cc="12.0", opencl=False, wsl=True)
+    assert build_doc(REGISTRY["vina-gpu"], scratch.prefix, system, scratch.data)["blocked"]["code"] == "VG-NO-OPENCL"
+    vendors = scratch.prefix / "envs" / "vina-gpu" / "etc" / "OpenCL" / "vendors"
+    vendors.mkdir(parents=True)
+    (vendors / "pocl.icd").write_text("libpocl.so\n")
+    doc = build_doc(REGISTRY["vina-gpu"], scratch.prefix, system, scratch.data)
+    assert doc["blocked"] is None and all(n["code"] != "VG-NO-OPENCL" for n in doc["notices"])
+    assert build_doc(REGISTRY["dynamicbind"], scratch.prefix, system, scratch.data)["blocked"]["code"] == "DB-BLACKWELL"      # nothing else changes

@@ -671,7 +671,7 @@ def engine_state(engine: Any, info: Optional[SystemInfo], prefix: Path, data: Pa
     selftest = read_record(engine.id, "selftest", data)
     age = age_days((selftest or {}).get("finished_at"))
     age_s = round(age * 86400, 1) if age is not None else None
-    if availability(engine, info)["status"] == "blocked":
+    if availability(engine, info, prefix)["status"] == "blocked":
         state = "not_available"
     elif not engine.detect(prefix).installed:
         state = "not_installed"

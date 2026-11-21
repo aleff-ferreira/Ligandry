@@ -38,17 +38,19 @@ _health_cache: Dict[str, tuple] = {}
 _health_lock = threading.Lock()
 
 
-def context_for(system: Optional["SystemInfo"]) -> _rules.Context:
-    """A rule context that holds only host facts (no settings), for availability and the card's standing notices."""
+def context_for(system: Optional["SystemInfo"], own_opencl: bool = False) -> _rules.Context:
+    """A rule context that holds only host facts (no settings), for availability and the card's standing notices. `own_opencl`: the installed component
+    carries its own OpenCL runtime, so the host not having one is no reason to block it."""
     if system is None:
         return _rules.Context()
     return _rules.Context(gpu_compute_capabilities=[g.compute_cap for g in system.gpus if g.compute_cap],
-                          opencl_available=bool(system.opencl_available), wsl=system.wsl, cpu_count=system.cpu_count)
+                          opencl_available=bool(system.opencl_available) or own_opencl, wsl=system.wsl, cpu_count=system.cpu_count)
 
 
-def availability(engine: "Engine", system: Optional["SystemInfo"]) -> Dict[str, Any]:
+def availability(engine: "Engine", system: Optional["SystemInfo"], prefix: Optional[Path] = None) -> Dict[str, Any]:
     """Whether this host can run the engine at all; the blocker names the reason in the engine's own words."""
-    blockers = _rules.blockers(engine.id, context_for(system)) if system is not None else []
+    own = bool(prefix is not None and engine.brings_opencl(Path(prefix)))
+    blockers = _rules.blockers(engine.id, context_for(system, own)) if system is not None else []
     if blockers:
         return {"status": "blocked", "notice": blockers[0]}
     return {"status": "available", "notice": None}
@@ -187,9 +189,9 @@ def citation(engine: "Engine") -> Dict[str, str]:
     return {"text": cat.text(f"{base}.text"), "bibtex": str(cat.get(f"{base}.bibtex")), "url": cat.text(f"{base}.url")}   # bibtex has braces: raw
 
 
-def _notices(engine: "Engine", system: Optional["SystemInfo"], avail: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _notices(engine: "Engine", system: Optional["SystemInfo"], avail: Dict[str, Any], prefix: Optional[Path] = None) -> List[Dict[str, Any]]:
     out = [avail["notice"]] if avail["notice"] else []
-    ctx = context_for(system)
+    ctx = context_for(system, bool(prefix is not None and engine.brings_opencl(Path(prefix))))
     for n in _rules.check(engine.id, ctx):
         if n["code"] in _rules.ALWAYS.get(engine.id, ()) and all(n["code"] != o["code"] for o in out):
             out.append(n)
@@ -219,7 +221,7 @@ def build_doc(engine: "Engine", prefix: Path, system: Optional["SystemInfo"] = N
     status = engine.detect(prefix)
     selftest_rec = read_record(engine.id, "selftest", data_dir)
     health = health_of(engine, prefix, data_dir, refresh)
-    avail = availability(engine, system)
+    avail = availability(engine, system, prefix)
     gpu_names = [g.name for g in system.gpus] if system is not None else []
     limits = engine.limits(prefix, data_dir) if status.installed else unknown_limits()
     reads = engine.input_file_for(None, {})
@@ -250,7 +252,7 @@ def build_doc(engine: "Engine", prefix: Path, system: Optional["SystemInfo"] = N
         "timing": engine.timing(selftest_rec),
         "presets": _presets.describe_presets(engine.id),
         "pose": pose_doc(engine),
-        "notices": _notices(engine, system, avail),
+        "notices": _notices(engine, system, avail, prefix),
         "citation": citation(engine), "licence": cat.text(f"engines.{engine.short}.licence"),
         "schema_url": f"/api/engines/{engine.id}/schema",
     }

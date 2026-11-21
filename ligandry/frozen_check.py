@@ -17,10 +17,9 @@ a bond the preparation cut to open a macrocycle joins two atoms the torsion tree
 bond the audit could not give a role (an identical twin has another one) is of unknown kind, so no angle is read through either.
 
 The molecule the engine was handed is the prepared PDBQT; the atoms of the two files are tied by the engine's own record, never
-by a guess: AutoDock-GPU and AutoDock Vina 1.2.7 write the atoms of the file they were given in its order and keep its `REMARK` lines
-(both checked on real output), and the pose SDF is made from the PDBQT through `REMARK SMILES IDX`; Vina-GPU, the engine Ligandry
-drives, is taken the same way and has never run on this host (no OpenCL), so that is unverified for it; GNINA, given the PDBQT, writes
-the PDBQT's atoms in its order (checked on real output). Nothing here needs a chemistry toolkit.
+by a guess: AutoDock-GPU, AutoDock Vina 1.2.7 and Vina-GPU 2.1 write the atoms of the file they were given in its order and keep its `REMARK` lines
+(all checked on real output), and the pose SDF is made from the PDBQT through `REMARK SMILES IDX`; GNINA, given the PDBQT, writes the PDBQT's atoms in
+its order (checked on real output). Nothing here needs a chemistry toolkit.
 """
 
 from __future__ import annotations

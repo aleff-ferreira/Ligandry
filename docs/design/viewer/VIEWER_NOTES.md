@@ -245,7 +245,7 @@ reasons, axe, no third-party request). Gallery cells: `roles-available`, `roles-
 - **The measured frozen-bond check (I11) is built, with two limits.** The overlay is the plan; the chip under the viewer is the measurement
   (the dihedral around each declared bond on the prepared PDBQT against the pose, atoms tied by the engine's own record and refused unless
   every element agrees; 1 degree of tolerance, real poses are within 0.11). It is measured when a pose or a molecule's audit is asked for,
-  not for every molecule of a screen, and it has run on real AutoDock-GPU, AutoDock Vina 1.2.7 (CPU) and GNINA output, never on Vina-GPU's.
+  not for every molecule of a screen, and it has run on real AutoDock-GPU, AutoDock Vina 1.2.7 (CPU), Vina-GPU 2.1 (on one small molecule) and GNINA output.
 - **The camera is not in the copied link,** by choice (the tooltip says so); the pose is.
 - **Real-GPU numbers.** Everything measured here is software rendering. The Doctor row exists so the owner's browser can say what
   it is, not this host.

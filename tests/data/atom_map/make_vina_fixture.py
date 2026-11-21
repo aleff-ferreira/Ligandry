@@ -1,4 +1,5 @@
-"""Regenerates `vina_poses.json.gz`: the poses of the real AutoDock Vina outputs (`tests/data/vina_benznidazole_out.pdbqt.gz`, `vina_more_out.json.gz`) as the
+"""Regenerates `vina_poses.json.gz`: the poses of the real AutoDock Vina outputs (`tests/data/vina_benznidazole_out.pdbqt.gz`, `vina_more_out.json.gz`) and of the
+real Vina-GPU 2.1 output (`tests/data/vina_gpu_benznidazole_out.pdbqt.gz`) as the
 real pose worker rebuilds them (SDF, in the template's atom order, bond orders and hydrogens from the REMARK SMILES lines Vina kept).
 
     python tests/data/atom_map/make_vina_fixture.py
@@ -40,11 +41,13 @@ def convert(name: str, text: str, keep: int) -> list:
 
 
 def main() -> None:
-    molecules = {"benznidazole": {"poses": convert("benznidazole", gzip.open(DATA / "vina_benznidazole_out.pdbqt.gz", "rt").read(), 99)}}
+    molecules = {"benznidazole": {"poses": convert("benznidazole", gzip.open(DATA / "vina_benznidazole_out.pdbqt.gz", "rt").read(), 99)},
+                 "benznidazole_vina_gpu": {"poses": convert("benznidazole", gzip.open(DATA / "vina_gpu_benznidazole_out.pdbqt.gz", "rt").read(), 99)}}
     for name, text in json.loads(gzip.open(DATA / "atom_map" / "vina_more_out.json.gz", "rt").read())["outputs"].items():
         molecules[name] = {"poses": convert(name, text, KEEP)}
-    about = ("Real AutoDock Vina 1.2.7 output as the real pose worker rebuilds it: per molecule, each pose as SDF (template atom order, bond orders and "
-             "hydrogens from the REMARK SMILES lines Vina kept) and as the PDBQT model it came from. Benznidazole: all nine poses; the others: the first two.")
+    about = ("Real AutoDock Vina 1.2.7 output (and, for `benznidazole_vina_gpu`, real Vina-GPU 2.1 output) as the real pose worker rebuilds it: per molecule, "
+             "each pose as SDF (template atom order, bond orders and hydrogens from the REMARK SMILES lines the engine kept) and as the PDBQT model it came from. "
+             "Benznidazole: all nine poses of each engine; the other molecules: the first two.")
     with gzip.open(Path(__file__).with_name("vina_poses.json.gz"), "wt", compresslevel=9) as fh:
         json.dump({"_about": about, "molecules": molecules}, fh, separators=(",", ":"))
     print({name: len(m["poses"]) for name, m in molecules.items()}, "poses")
