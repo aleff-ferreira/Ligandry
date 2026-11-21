@@ -12,8 +12,9 @@ with `pip install --no-deps --target <vina-site> <wheel>`, and run, with a Pytho
 
 (`-I` keeps the interpreter from picking up anything from the current folder; the two folders are put on the path by the script.)
 The box, the seed and the number of poses are the ones of the GNINA and AutoDock-GPU fixtures, so the three engines' poses are of the
-same problem. Vina is deterministic for a given seed on a given build, but a different CPU count can change which poses it finds: the
-file is kept as a fixture because it is real output, not because it can be reproduced bit for bit.
+same problem. Run again on the machine that made them (seed 1, the same wheel; about five minutes, almost all of it the peptide) all four
+outputs came out byte for byte the same as the committed files. Vina's threads make no promise across machines, so the files are kept as
+fixtures because they are real output, not because they can be reproduced anywhere.
 """
 import gzip
 import io
