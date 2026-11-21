@@ -31,18 +31,24 @@ const chromium = {
   colorScheme: 'dark' as const,
 };
 
+// A CI runner of a private repository has two vCPUs and draws WebGL in software (SwiftShader), so the same spec takes three to ten times as long
+// there as on a development machine: the runs of 2026-11-21 on `main` and on the pull request failed on nothing but time (a route walk, a
+// gallery walk, an axe pass and a canvas screenshot each ran out of their 60 s or 15 s while the page was still drawing), and the same code passed
+// on a quicker runner. So the limits scale on CI and stay as they are on a developer machine, where a hang should still show at once.
+const CI = !!process.env.CI;
+
 export default defineConfig({
   testDir: './e2e/specs',
   fullyParallel: true,
-  forbidOnly: !!process.env.CI,
-  retries: process.env.CI ? 1 : 0,
+  forbidOnly: CI,
+  retries: CI ? 1 : 0,
   // The 3D viewer is drawn in software here (SwiftShader), so with half of a 24-thread host's cores as browsers the specs starve one
   // another and the time-based ones (a glide draws several frames, a route renders inside a minute) fail for load, not for a defect.
-  workers: process.env.CI ? 2 : 6,
-  reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : [['list']],
-  timeout: 60_000,
+  workers: CI ? 2 : 6,
+  reporter: CI ? [['list'], ['html', { open: 'never' }]] : [['list']],
+  timeout: CI ? 180_000 : 60_000,
   expect: {
-    timeout: 10_000,
+    timeout: CI ? 20_000 : 10_000,
     toHaveScreenshot: { maxDiffPixelRatio: 0.002, animations: 'disabled', caret: 'hide', scale: 'css' },
   },
   snapshotPathTemplate: '{testDir}/../__screenshots__/{projectName}/{testFilePath}/{arg}{ext}',
@@ -50,7 +56,7 @@ export default defineConfig({
     baseURL: FAKE_ORIGIN,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
-    actionTimeout: 15_000,
+    actionTimeout: CI ? 45_000 : 15_000,
   },
   projects: [
     // The everyday suite: the built page served by the fake API.
