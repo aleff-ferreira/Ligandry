@@ -1,15 +1,15 @@
 // Rules for the whole set (UX_SPEC 5.4, owner W7): collapsed by default, the header says how many are changed. Every row
 // shows what it does, what it costs and what changing it would do to THIS set, which the server works out
-// (POST /api/plan/rules/preview). Flexibility controls are never inside Advanced (U6): only the Expert rows wait for the
+// (POST /api/plan/rules/preview), and carries the settings pattern (4.4): its default, Changed, Reset (Alt+Backspace) and Compare. Flexibility controls are never inside Advanced (U6): only the Expert rows wait for the
 // Expert switch. The panel writes nothing itself: each choice is handed to the page, which edits the draft.
 import { useQuery } from '@tanstack/react-query';
 import { ChevronDown } from 'lucide-react';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import { formatCount } from '../../shared/lib';
 import { copy, copyCode } from '../../shared/messages';
 import { engineName, signed, type FlexibilityOptions, type FreezeRule, type RulePreview } from '../../shared/chem';
-import { WhyNot, planField } from '../../shared/plan';
-import { Button, ProvenanceChip, SegmentedControl, TextField, cn } from '../../shared/ui';
+import { WhatIfCompare, WhyNot, flexDefaultOf, flexValueText, planField } from '../../shared/plan';
+import { Button, SegmentedControl, SettingRow, TermHelp, TextField, cn } from '../../shared/ui';
 import { postRulePreview } from './api';
 
 type Option = 'amides' | 'macrocycles' | 'polar_h_rotors' | 'symmetric_tops' | 'esters';
@@ -30,6 +30,9 @@ const ROWS: readonly RuleRow[] = [
   { option: 'esters', values: ['flexible', 'frozen'], engines: 'pdbqt' },
 ];
 
+/** The glossary term that explains each rule (A.5): one plain sentence, from the catalogue. */
+const TERM: Record<string, string> = { amides: 'amide', macrocycles: 'macrocycle', polar_h_rotors: 'polar_h', symmetric_tops: 'symmetric_group', esters: 'ester' };
+
 type Verb = 'release' | 'freeze' | 'open' | 'keep' | 'allow' | 'stop';
 const VERB: Record<string, Record<string, Verb>> = {
   amides: { flexible: 'release', frozen: 'freeze' },
@@ -46,8 +49,10 @@ export interface RulesPanelProps {
   options: Partial<FlexibilityOptions>;
   /** The options in force, full, from the plan (`plan.flexibility.options`). */
   effective: Partial<FlexibilityOptions> | null;
-  /** The server's list of rules that differ from their defaults; its length is the `(3 changed)` of the header. */
+  /** The server's list of rules that differ from their defaults; its length is the `(3 changed)` of the header, and a rule is `Changed` only when it is on it. */
   changed: readonly string[] | null;
+  /** The options with nothing changed, as the server computes them (a Plan of the same draft), when the page has asked: it names the default of an option the Plan cannot name by itself. */
+  defaults?: Record<string, unknown> | null;
   expert: boolean;
   /** kcal/mol per free bond, for the polar-H text, from an audit or the engine description. */
   perBond: number | null;
@@ -89,31 +94,92 @@ function Preview({ planId, option, value, enabled }: { planId: string | null; op
   );
 }
 
-function Row({ row, current, changed, perBond, planId, open, disabledReason, onSet }: { row: RuleRow; current: string | null; changed: boolean; perBond: number | null; planId: string | null; open: boolean; disabledReason?: string; onSet: RulesPanelProps['onSet'] }) {
-  const other = row.values.find((v) => v !== current) ?? row.values[1];
+interface ShellProps {
+  option: string;
+  /** The `data-rule-row` of the row, when it differs from the option it holds (the pattern row holds `freeze`). */
+  rowId?: string;
+  /** The glossary term that explains the rule in one plain sentence (`ui.glossary.<term>`). */
+  term?: string;
+  title: string;
+  /** The control, with its own accessible name. */
+  control?: ReactNode;
+  /** The value as the control shows it now (the person's choice, before the Plan has caught up): the Changed marker washes when it moves. */
+  value: unknown;
+  changed: boolean;
+  /** What the Plan says the default is; `undefined` when it cannot say yet, and then the row prints no default, never a guess. */
+  defaultValue: unknown;
+  /** The effect of the default on this set, under the Compare table (the rules that have a preview). */
+  comparePreview?: ReactNode;
+  disabledReason?: string;
+  onSet: RulesPanelProps['onSet'];
+  children: ReactNode;
+}
+
+/** A rule with the settings pattern: the control, the line under it (default, Changed, Reset, Compare), then what the rule does. */
+function RuleShell({ option, rowId, term, title, control, value, changed, defaultValue, comparePreview, disabledReason, onSet, children }: ShellProps) {
+  const known = defaultValue !== undefined;
+  const defaultText = known ? flexValueText(option, defaultValue) : undefined;
+  const reset = () => onSet(option, null);
   return (
-    <div className="space-y-2 border-t border-line pt-3 first:border-0 first:pt-0" data-rule-row={row.option}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-[600] text-ink">{copyCode('flex', `rules.${row.option}`, 'title')}</h3>
-        <span className="inline-flex items-center gap-2">
-          {changed ? <ProvenanceChip kind="chosen" showAll onReset={disabledReason ? undefined : () => onSet(row.option, null)} /> : null}
-          <SegmentedControl
-            label={copyCode('flex', `rules.${row.option}`, 'title')}
-            size="sm"
-            value={current ?? ''}
-            onChange={(v) => (disabledReason ? undefined : onSet(row.option, v))}
-            options={row.values.map((v) => ({ value: v, label: copyCode('flex', `rules.${row.option}`, v), disabledReason }))}
-          />
-        </span>
-      </div>
-      <p className="text-sm text-ink-2">{copyCode('flex', `rules.${row.option}`, 'text', { per_bond: perBond === null ? '' : String(perBond) })}</p>
-      <p className="text-xs text-ink-3">{copy('flex.rules.honoured_by', { engines: copyCode('flex', 'rules.engines', row.engines) })}</p>
-      <Preview planId={planId} option={row.option} value={other} enabled={open} />
+    <div className="space-y-2 border-t border-line pt-3 first:border-0 first:pt-0" data-rule-row={rowId ?? option}>
+      <SettingRow
+        id={`flexibility:${option}`}
+        changed={changed}
+        valueKey={value}
+        defaultText={defaultText}
+        resetTo={defaultText ? copy('ui.setting.reset_to', { value: defaultText }) : undefined}
+        onReset={disabledReason ? undefined : reset}
+        compare={
+          disabledReason || !defaultText ? undefined : (
+            <WhatIfCompare label={title} yoursText={flexValueText(option, value)} defaultText={defaultText} toDefault={{ flexibility: { [option]: null } }} onUseDefault={reset} extra={comparePreview} />
+          )
+        }
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-2">
+            <h3 className="text-sm font-[600] text-ink">{title}</h3>
+            <TermHelp term={term} />
+          </span>
+          {control}
+        </div>
+      </SettingRow>
+      {children}
     </div>
   );
 }
 
-function PatternRow({ planId, patterns, onAdd, onRemove, disabledReason }: { planId: string | null; patterns: readonly FreezeRule[]; onAdd: (rule: FreezeRule) => void; onRemove: (index: number) => void; disabledReason?: string }) {
+function Row({ row, current, changed, defaultValue, perBond, planId, open, disabledReason, onSet }: { row: RuleRow; current: string | null; changed: boolean; defaultValue: unknown; perBond: number | null; planId: string | null; open: boolean; disabledReason?: string; onSet: RulesPanelProps['onSet'] }) {
+  const other = row.values.find((v) => v !== current) ?? row.values[1];
+  const title = copyCode('flex', `rules.${row.option}`, 'title');
+  return (
+    <RuleShell
+      option={row.option}
+      term={TERM[row.option]}
+      title={title}
+      value={current}
+      changed={changed}
+      defaultValue={defaultValue}
+      comparePreview={typeof defaultValue === 'string' ? <Preview planId={planId} option={row.option} value={defaultValue} enabled={open} /> : undefined}
+      disabledReason={disabledReason}
+      onSet={onSet}
+      control={
+        <SegmentedControl
+          label={title}
+          size="sm"
+          value={current ?? ''}
+          onChange={(v) => (disabledReason ? undefined : onSet(row.option, v))}
+          options={row.values.map((v) => ({ value: v, label: copyCode('flex', `rules.${row.option}`, v), disabledReason }))}
+        />
+      }
+    >
+      <p className="text-sm text-ink-2">{copyCode('flex', `rules.${row.option}`, 'text', { per_bond: perBond === null ? '' : String(perBond) })}</p>
+      <p className="text-xs text-ink-3">{copy('flex.rules.honoured_by', { engines: copyCode('flex', 'rules.engines', row.engines) })}</p>
+      <Preview planId={planId} option={row.option} value={other} enabled={open} />
+    </RuleShell>
+  );
+}
+
+function PatternRow({ planId, patterns, changed, defaultValue, onAdd, onRemove, onSet, disabledReason }: { planId: string | null; patterns: readonly FreezeRule[]; changed: boolean; defaultValue: unknown; onAdd: (rule: FreezeRule) => void; onRemove: (index: number) => void; onSet: RulesPanelProps['onSet']; disabledReason?: string }) {
   const [text, setText] = useState('');
   const [committed, setCommitted] = useState('');
   useEffect(() => {
@@ -136,8 +202,7 @@ function PatternRow({ planId, patterns, onAdd, onRemove, disabledReason }: { pla
   else if (preview && preview.matches.bonds === 0) status = copy('flex.rules.pattern.none');
   else if (preview) status = copy('flex.rules.pattern.matches', { bonds: formatCount(preview.matches.bonds), molecules: formatCount(preview.matches.molecules) });
   return (
-    <div className="space-y-2 border-t border-line pt-3" data-rule-row="pattern">
-      <h3 className="text-sm font-[600] text-ink">{copy('flex.rules.pattern.title')}</h3>
+    <RuleShell option="freeze" rowId="pattern" term="smarts" title={copy('flex.rules.pattern.title')} value={patterns.length} changed={changed} defaultValue={defaultValue} disabledReason={disabledReason} onSet={onSet}>
       <TextField label={copy('flex.rules.pattern.label')} help={copy('flex.rules.pattern.help')} value={text} onChange={(e) => setText(e.target.value)} mono disabled={Boolean(disabledReason)} />
       {status ? (
         <p className="text-sm text-ink-2" role="status" data-pattern-status={valid ? 'ok' : 'none'}>
@@ -163,23 +228,31 @@ function PatternRow({ planId, patterns, onAdd, onRemove, disabledReason }: { pla
           )}
         </ul>
       ) : null}
-    </div>
+    </RuleShell>
   );
 }
 
-export function RulesPanel({ planId, options, effective, changed, expert, perBond, showAromaticCut, open, onOpenChange, onSet, onAddPattern, onRemovePattern, onReset, disabledReason }: RulesPanelProps) {
+export function RulesPanel({ planId, options, effective, changed, defaults = null, expert, perBond, showAromaticCut, open, onOpenChange, onSet, onAddPattern, onRemovePattern, onReset, disabledReason }: RulesPanelProps) {
   const bodyId = useId();
+  const keys = changed ?? [];
   const summary = changed === null ? null : changed.length === 0 ? copy('flex.rules.none_changed') : copy('flex.rules.changed', { count: changed.length });
+  const drafted = options as Record<string, unknown>;
+  const planValue = (option: string): unknown => (effective as Record<string, unknown> | null)?.[option];
+  // `Changed` and the default are the Plan's statement about the Plan on screen, so they agree with each other while a new Plan is being computed.
+  const isChanged = (option: string): boolean => (changed === null ? drafted[option] !== undefined : changed.includes(option));
+  const defaultOf = (option: string): unknown => flexDefaultOf(option, planValue(option), keys, defaults);
+  // The control follows the person's own choice at once; a rule they have not chosen (or have just reset) is at its default.
+  const choice = (option: string): unknown => drafted[option] ?? defaultOf(option) ?? planValue(option);
   const valueOf = (option: string): string | null => {
-    const v = (effective as Record<string, unknown> | null)?.[option] ?? (options as Record<string, unknown>)[option];
+    const v = choice(option);
     return typeof v === 'string' ? v : typeof v === 'boolean' ? String(v) : null;
   };
-  const isChanged = (option: string) => (options as Record<string, unknown>)[option] !== undefined;
   const patterns = (options.freeze ?? []).filter((r) => r.kind === 'smarts');
-  const ringOpening = options.ring_opening ?? effective?.ring_opening ?? null;
+  const ringOpening = (choice('ring_opening') ?? null) as { min_ring_size: number } | null;
   const ringValue = ringOpening === null ? 'off' : ringOpening.min_ring_size === 5 ? 'five' : 'six';
+  const aromaticDefault = defaultOf('macrocycle_allow_aromatic_cut');
   return (
-    <section className="rounded-3 border border-line-2 bg-surface-1" data-rules-panel="" {...planField('flexibility', 'rules')}>
+    <section className="panel" data-rules-panel="" {...planField('flexibility', 'rules')}>
       <h2 className="m-0">
         <button type="button" aria-expanded={open} aria-controls={bodyId} onClick={() => onOpenChange(!open)} className="flex w-full flex-wrap items-center justify-between gap-2 rounded-3 px-5 py-3 text-left hover:bg-hover">
           <span className="text-md font-[600] text-ink">{copy('flex.rules.title')}</span>
@@ -193,12 +266,19 @@ export function RulesPanel({ planId, options, effective, changed, expert, perBon
         <div id={bodyId} className="space-y-4 px-5 pb-5" data-rules-body="">
           {disabledReason ? <WhyNot id={`${bodyId}-why`} reason={disabledReason} /> : null}
           {ROWS.map((row) => (
-            <Row key={row.option} row={row} current={valueOf(row.option)} changed={isChanged(row.option)} perBond={perBond} planId={planId} open={open} disabledReason={disabledReason} onSet={onSet} />
+            <Row key={row.option} row={row} current={valueOf(row.option)} changed={isChanged(row.option)} defaultValue={defaultOf(row.option)} perBond={perBond} planId={planId} open={open} disabledReason={disabledReason} onSet={onSet} />
           ))}
           {showAromaticCut || isChanged('macrocycle_allow_aromatic_cut') ? (
-            <div className="space-y-2 border-t border-line pt-3" data-rule-row="macrocycle_allow_aromatic_cut">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-[600] text-ink">{copy('flex.rules.macrocycle_allow_aromatic_cut.title')}</h3>
+            <RuleShell
+              option="macrocycle_allow_aromatic_cut"
+              title={copy('flex.rules.macrocycle_allow_aromatic_cut.title')}
+              value={valueOf('macrocycle_allow_aromatic_cut') === 'true'}
+              changed={isChanged('macrocycle_allow_aromatic_cut')}
+              defaultValue={aromaticDefault}
+              comparePreview={typeof aromaticDefault === 'boolean' ? <Preview planId={planId} option="macrocycle_allow_aromatic_cut" value={aromaticDefault} enabled={open} /> : undefined}
+              disabledReason={disabledReason}
+              onSet={onSet}
+              control={
                 <SegmentedControl
                   label={copy('flex.rules.macrocycle_allow_aromatic_cut.title')}
                   size="sm"
@@ -209,17 +289,24 @@ export function RulesPanel({ planId, options, effective, changed, expert, perBon
                     { value: 'true', label: copy('flex.rules.macrocycle_allow_aromatic_cut.true'), disabledReason },
                   ]}
                 />
-              </div>
+              }
+            >
               <p className="text-sm text-ink-2">{copy('flex.rules.macrocycle_allow_aromatic_cut.text')}</p>
               <Preview planId={planId} option="macrocycle_allow_aromatic_cut" value={valueOf('macrocycle_allow_aromatic_cut') !== 'true'} enabled={open} />
-            </div>
+            </RuleShell>
           ) : null}
           {expert ? (
             <>
-              <PatternRow planId={planId} patterns={patterns} onAdd={onAddPattern} onRemove={(i) => onRemovePattern(i)} disabledReason={disabledReason} />
-              <div className="space-y-2 border-t border-line pt-3" data-rule-row="ring_opening">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-sm font-[600] text-ink">{copy('flex.rules.ring_opening.title')}</h3>
+              <PatternRow planId={planId} patterns={patterns} changed={isChanged('freeze')} defaultValue={defaultOf('freeze')} onAdd={onAddPattern} onRemove={(i) => onRemovePattern(i)} onSet={onSet} disabledReason={disabledReason} />
+              <RuleShell
+                option="ring_opening"
+                title={copy('flex.rules.ring_opening.title')}
+                value={ringOpening}
+                changed={isChanged('ring_opening')}
+                defaultValue={defaultOf('ring_opening')}
+                disabledReason={disabledReason}
+                onSet={onSet}
+                control={
                   <SegmentedControl
                     label={copy('flex.rules.ring_opening.title')}
                     size="sm"
@@ -231,9 +318,10 @@ export function RulesPanel({ planId, options, effective, changed, expert, perBon
                       { value: 'five', label: copy('flex.rules.ring_opening.five'), disabledReason },
                     ]}
                   />
-                </div>
+                }
+              >
                 <p className="text-sm text-ink-2">{copy('flex.rules.ring_opening.text')}</p>
-              </div>
+              </RuleShell>
             </>
           ) : (
             <p className="border-t border-line pt-3 text-xs text-ink-3">{copy('flex.rules.expert_note')}</p>

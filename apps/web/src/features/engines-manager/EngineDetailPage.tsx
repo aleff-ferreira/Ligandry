@@ -104,7 +104,7 @@ export function EngineDetailPage() {
         />
       ) : null}
 
-      <section className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-5" aria-labelledby="detail-what">
+      <section className="space-y-2 panel p-5" aria-labelledby="detail-what">
         <h2 id="detail-what" className="text-base font-[600] text-ink">
           {copy('engines.manage.detail.what')}
         </h2>
@@ -114,7 +114,7 @@ export function EngineDetailPage() {
         <p className="text-sm text-ink-2">{sentence(doc.card?.reads)}</p>
       </section>
 
-      <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5" aria-labelledby="detail-installed" data-detail-installed="">
+      <section className="space-y-3 panel p-5" aria-labelledby="detail-installed" data-detail-installed="">
         <h2 id="detail-installed" className="text-base font-[600] text-ink">
           {copy('engines.manage.detail.installed')}
         </h2>
@@ -162,7 +162,7 @@ export function EngineDetailPage() {
         </dl>
       </section>
 
-      <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5" aria-labelledby="detail-limits" data-detail-limits="">
+      <section className="space-y-3 panel p-5" aria-labelledby="detail-limits" data-detail-limits="">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 id="detail-limits" className="text-base font-[600] text-ink">
             {copy('ui.engines_page.limits_title')}
@@ -207,7 +207,7 @@ export function EngineDetailPage() {
       </section>
 
       {doc.selftest ? (
-        <section className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-5" aria-labelledby="detail-selftest" data-detail-selftest="">
+        <section className="space-y-2 panel p-5" aria-labelledby="detail-selftest" data-detail-selftest="">
           <h2 id="detail-selftest" className="text-base font-[600] text-ink">
             {copy('engines.manage.detail.selftest')}
           </h2>
@@ -241,7 +241,7 @@ export function EngineDetailPage() {
       ) : null}
 
       {Object.keys(properties).length > 0 ? (
-        <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5" aria-labelledby="detail-params">
+        <section className="space-y-3 panel p-5" aria-labelledby="detail-params">
           <h2 id="detail-params" className="text-base font-[600] text-ink">
             {copy('ui.engines_page.parameters')}
           </h2>
@@ -261,7 +261,7 @@ export function EngineDetailPage() {
         </section>
       ) : null}
 
-      <section className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-5 text-sm" aria-labelledby="detail-cite" data-detail-cite="">
+      <section className="space-y-2 panel p-5 text-sm" aria-labelledby="detail-cite" data-detail-cite="">
         <h2 id="detail-cite" className="text-base font-[600] text-ink">
           {copy('ui.engines_page.citation')}
         </h2>

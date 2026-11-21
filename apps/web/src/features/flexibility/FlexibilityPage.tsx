@@ -10,7 +10,7 @@ import { asAppError, enginesQuery, type Decision } from '../../shared/api';
 import { FlexHeadline, FreezeAssistant, RigidAcknowledgement, type FreezeApplyRequest, type RigidAcknowledgementResult } from '../../shared/chem';
 import { decodeFilters, encodeFilters, formatCount, isRangeFilter } from '../../shared/lib';
 import { copy } from '../../shared/messages';
-import { DecisionInbox, SoftLink, answerChange, focusPlanField, planField, stepHref, StepFrame, useDecisionActions, useWizard, type DecisionOption, type DraftChange } from '../../shared/plan';
+import { DecisionInbox, SoftLink, answerChange, flexDefaultOf, flexLabelText, flexValueText, focusPlanField, planField, settingMeta, stepHref, StepFrame, useDecisionActions, useFlexibilityDefaultsFor, useHistory, useWizard, type DecisionOption, type DraftChange, type PatchMeta } from '../../shared/plan';
 import { useFeature, useSearchFocus, useUiStore } from '../../shared/shell';
 import { Banner, Button, EmptyState, ErrorPanel, Progress, Skeleton, useToast } from '../../shared/ui';
 import { fetchAudit, postRulePreview, postWhatIf, type LedgerQuery } from './api';
@@ -61,8 +61,8 @@ export function FlexibilityPage() {
   // is reached, can edit a draft that was already started; each control also says why it is disabled, in words.
   const { locked: started, screenId } = readOnlyOf(draft);
   const patch = useCallback(
-    (change: DraftChange) => {
-      if (!started) patchDraft(change);
+    (change: DraftChange, meta?: PatchMeta) => {
+      if (!started) patchDraft(change, meta);
     },
     [started, patchDraft],
   );
@@ -89,7 +89,9 @@ export function FlexibilityPage() {
   const [exporting, setExporting] = useState<{ done: number; total: number } | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const exportController = useRef<AbortController | null>(null);
-  const [undo, setUndo] = useState<{ snapshot: Record<string, unknown> } | null>(null);
+  // The line `The rules are back at their defaults. Undo` stays for a few seconds after a reset, and its Undo is the history's own: it shows only while that reset is the step Undo would take back.
+  const [undo, setUndo] = useState<{ label: string } | null>(null);
+  const history = useHistory();
   // Where the focus goes when the drawer closes (WCAG 2.4.3): back to the row of the molecule that was open, unless the drawer
   // closed to send the person somewhere (a Decision, the rules), and then there.
   const [restoreFocus, setRestoreFocus] = useState<string | null>(null);
@@ -146,8 +148,9 @@ export function FlexibilityPage() {
 
   // ---- edits: every one is a merge patch of the draft -----------------------------------------------------------------------------
   const reset = () => {
-    setUndo({ snapshot: { ...(draft?.flexibility ?? {}) } });
-    patch(resetAll());
+    const meta = settingMeta({ step: 'flexibility', id: 'flexibility:all', label: copy('flex.rules.title'), from: copy('flex.rules.history.changed', { count: plan?.flexibility?.changed_from_defaults?.length ?? 0 }), to: copy('flex.rules.history.defaults'), reset: true });
+    setUndo({ label: meta.label ?? '' });
+    patch(resetAll(), meta);
     toast(copy('flex.mode.reset_done'));
   };
   const onFlexible = () => {
@@ -157,7 +160,19 @@ export function FlexibilityPage() {
     patch(chooseCustom());
     setRulesOpen(true);
   };
-  const onRule = (option: string, value: string | boolean | { min_ring_size: number } | null) => patch(setOption(mode, option, value));
+  // The defaults the Plan cannot name by itself (the ring opening, the patterns) are the server's: asked while the rules are open and one of those differs.
+  const flexKeys = plan?.flexibility?.changed_from_defaults ?? [];
+  const flexNow = (plan?.flexibility?.options ?? {}) as Record<string, unknown>;
+  const flexDefaults = useFlexibilityDefaultsFor(plan, rulesOpen);
+  // What a rule is now, as the person sees it: their own choice, else the default it is at (the Plan's value until they have chosen).
+  const ruleNow = (option: string): unknown => (options as Record<string, unknown>)[option] ?? flexDefaultOf(option, flexNow[option], flexKeys, flexDefaults) ?? flexNow[option];
+  // Every edit of a rule is one step of Undo, named by what changed (`Amide bonds: Frozen to Rotate`); putting a rule back says what it went back to.
+  const ruleMeta = (option: string, to: unknown, reset: boolean): PatchMeta => {
+    const back = reset && option !== 'ring_opening' ? flexDefaultOf(option, flexNow[option], flexKeys, flexDefaults) : to;
+    return settingMeta({ step: 'flexibility', id: `flexibility:${option}`, label: flexLabelText(option), from: flexValueText(option, ruleNow(option)), to: back === undefined ? copy('ui.setting.col_default') : flexValueText(option, back), reset });
+  };
+  const patternMeta = (to: number): PatchMeta => settingMeta({ step: 'flexibility', id: 'flexibility:freeze', label: flexLabelText('freeze'), from: copy('flex.rules.pattern.count', { count: options.freeze?.length ?? 0 }), to: copy('flex.rules.pattern.count', { count: to }) });
+  const onRule = (option: string, value: string | boolean | { min_ring_size: number } | null) => patch(setOption(mode, option, value), ruleMeta(option, value, value === null));
   const onApplyFreeze = (target: { ligand: string }, request: FreezeApplyRequest) => {
     patch((d) => applyFreeze(d, mode, target.ligand, request.rules, request.scope));
     setAssistant(null);
@@ -292,13 +307,13 @@ export function FlexibilityPage() {
           busy={phase === 'updating'}
           lockedReason={lockedReason}
         />
-        {undo ? (
+        {undo && history.undoEntry?.label === undo.label ? (
           <p className="flex flex-wrap items-center gap-3 text-sm text-ink-2" role="status" data-undo="">
             {copy('flex.mode.reset_done')}
             <Button
               size="sm"
               onClick={() => {
-                patch({ flexibility: undo.snapshot });
+                history.undo();
                 setUndo(null);
               }}
             >
@@ -318,8 +333,9 @@ export function FlexibilityPage() {
           open={rulesOpen}
           onOpenChange={setRulesOpen}
           onSet={onRule}
-          onAddPattern={(rule) => patch((d) => addPattern(d, mode, rule))}
-          onRemovePattern={(i) => patch((d) => removePattern(d, i))}
+          defaults={flexDefaults}
+          onAddPattern={(rule) => patch((d) => addPattern(d, mode, rule), patternMeta((options.freeze?.length ?? 0) + 1))}
+          onRemovePattern={(i) => patch((d) => removePattern(d, i), patternMeta(Math.max(0, (options.freeze?.length ?? 0) - 1)))}
           onReset={reset}
           disabledReason={lockedReason ?? (flexAudit.enabled ? undefined : copy('ui.state.gated'))}
         />

@@ -6,7 +6,8 @@ import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { keys, type AppError, type Decision, type Draft, type Plan } from '../api';
 import { useFeature } from '../shell';
 import { isEmptyPatch, jsonPatchAsChange, type LeafChange, type PatchOp, type Plain } from './patch';
-import { wizard, type DraftChange, type DraftSync, type WizardState } from './store';
+import type { PatchMeta } from './history';
+import { wizard, type DraftChange, type DraftSync, type HistorySummary, type WizardState } from './store';
 import type { Fix } from '../api';
 
 function useWizardState(): WizardState {
@@ -42,8 +43,11 @@ export interface DraftApi {
   draft: Draft | null;
   /** True until the active draft has been looked up, so a page shows a skeleton instead of an empty state. */
   loading: boolean;
-  /** An edit: a merge patch of the draft (RFC 7396), or a function of the draft returning one. The first call creates the draft; saving is debounced 800 ms. */
-  patch: (change: DraftChange) => void;
+  /**
+   * An edit: a merge patch of the draft (RFC 7396), or a function of the draft returning one. The first call creates the draft; saving is
+   * debounced 800 ms. With `meta.label` the edit is a recorded settings edit that Undo takes back (4.4).
+   */
+  patch: (change: DraftChange, meta?: PatchMeta) => void;
   /** Saves now (Ctrl+S, `Save draft`). */
   saveNow: () => Promise<void>;
   sync: DraftSync;
@@ -57,7 +61,7 @@ export function useDraft(): DraftApi {
   useEffect(() => {
     void wizard.resolveActive();
   }, []);
-  const patch = useCallback((change: DraftChange) => wizard.patch(change), []);
+  const patch = useCallback((change: DraftChange, meta?: PatchMeta) => wizard.patch(change, meta), []);
   const saveNow = useCallback(() => wizard.saveNow(), []);
   return useMemo(
     () => ({
@@ -143,4 +147,17 @@ export function useConflict(): { differences: LeafChange[]; keepMine: () => void
     }),
     [state],
   );
+}
+
+// ---- undo and redo of settings (4.4) ------------------------------------------------------------------------------------------------------------
+
+export interface HistoryApi extends HistorySummary {
+  undo: () => void;
+  redo: () => void;
+}
+
+/** What Undo and Redo would do, and doing it. The stacks hold only recorded settings edits, never a name, a file or a Decision. */
+export function useHistory(): HistoryApi {
+  const state = useWizardState();
+  return useMemo(() => ({ ...state.history, undo: () => void wizard.undo(), redo: () => void wizard.redo() }), [state.history]);
 }

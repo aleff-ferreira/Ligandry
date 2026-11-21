@@ -409,7 +409,7 @@ Acceptance:
 |---|---|
 | Do | `New screen`, `Open the last screen`, `Add a protein`, `Add molecules`, `Run the Example screen`, `Check everything` (Doctor), `Install {engine}` (one entry per component), `Resume setup` (when applicable), `Export CSV of the selected rows` (on results), `Duplicate this screen with changes`, `Quit Ligandry` |
 | Show | `Show the command for {engine}`, `Show provenance everywhere` (toggles the always-visible provenance marks), `Show expert controls`, `Switch to light theme`, `Switch layout to Workbench`, `Copy link to this view` |
-| Why | `Why can't I use {engine}?` (opens the Doctor row), `Why is Start blocked?` (focuses the first open Decision), `Explain {term}` (66 terms, Appendix A.5; on data pages the hovercard adds "On your data": for "free bond" the molecule's free bonds are highlighted) |
+| Why | `Why can't I use {engine}?` (opens the Doctor row), `Why is Start blocked?` (focuses the first open Decision), `Explain {term}` (75 terms, Appendix A.5; on data pages the hovercard adds "On your data": for "free bond" the molecule's free bonds are highlighted) |
 | Find | molecule names, screens, targets, flag ids, decision ids |
 
 Empty query shows the five most recent and the context-sensitive actions. No results: `Nothing matches "{query}".` and the three nearest verbs.
@@ -428,7 +428,8 @@ Empty query shows the five most recent and the context-sensitive actions. No res
 | `Alt+Left`, `Alt+Right` | previous or next step | New screen, Setup |
 | `Ctrl+Enter` | the page's primary action (Continue, Start) | wizard |
 | `Ctrl+S` | save the draft now and announce "Draft saved" | New screen |
-| `Ctrl+Z`, `Ctrl+Shift+Z` | undo, redo | box editor, freeze assistant |
+| `Ctrl+Z`, `Ctrl+Shift+Z` (also `Ctrl+Y`) | undo, redo | box editor, freeze assistant, **the settings of the wizard** (outside text fields; inside a field `Ctrl+Z` keeps undoing the typing; the box editor keeps priority while it has something to undo) |
+| `Alt+Backspace` | reset the setting under the cursor to its default | any setting row of the wizard |
 | `Esc` | close the topmost overlay; never closes a Decision card | overlays |
 
 Single-letter shortcuts (everything except `Ctrl` chords) MUST be inactive inside text fields, listed in the palette, and can be switched off
@@ -1375,10 +1376,10 @@ Derived readouts (always both units): `80 x 70 x 70 intervals = 81 x 71 x 71 gri
 Engines that ignore the box: `Boltz-2 and DynamicBind do not use this box. Ligandry will check where their poses landed and flag any that are outside it.` (`B2-NOT-DOCKING`, `DB-BLIND`)
 
 **3D editor.** The numeric panel, residue mode and molecule mode are complete without the viewer and are the primary, accessible path. Drag is a progressive enhancement behind `box_drag`: six face handles resize, a centre handle moves, with a HUD in Å.
-Mol* has no box gizmo; handle picking and dragging are custom work (the highest front-end risk; spike first, 12). Keyboard on the focused box or handle: arrow keys nudge **0.5 Å**, `Shift` 0.1 Å, `Alt` 2 Å; `Tab` cycles handles; `Ctrl+Z` undoes; after each change the new size is announced
+The viewer draws the box and its six face handles itself (the handles are DOM elements positioned by projection, so they keep the page's focus ring, forced colours and hit targets; a drag is one edit, committed at release, so one Undo takes it back). Keyboard on the focused box or handle: arrow keys nudge **0.5 Å**, `Shift` 0.1 Å, `Alt` 2 Å; `Tab` cycles handles; `Ctrl+Z` undoes; after each change the new size is announced
 (`Box now 31.0 by 26.3 by 26.3 angstrom, 84 points on the long axis`). Residues inside are drawn as sticks (cap 400, then `showing the nearest 400`). Without WebGL 2 the viewport shows `3D view needs WebGL 2. This browser or graphics setup does not offer it.` and the numeric panel remains.
 
-**Trust check** (flag `redock_check`, optional card, shown only with a reference molecule): `Check my setup by re-docking the molecule already in your file. If the best pose lands within 2 Å of where it sits in the file, the box and effort are adequate.`
+**Trust check** (flag `redock_check`, optional card, shown only with a reference molecule): `Check my setup by re-docking the molecule already in your file. If the best pose lands within 2 Å of where it sits in the file, the box and effort were enough to reproduce this molecule's pose. That does not show that they suit other molecules.`
 Runs a one-molecule mini-screen (AutoDock-GPU `--xraylfile` exists [N: upstream help]) and shows the RMSD, a pass/fail chip and the 3D overlay. Without a reference: `No molecule to compare with. Add a known binder as a control in the Molecules step instead.` (`X-NO-CONTROL`).
 
 States: *empty* (six way cards); *method chosen* (box appears); *checks running* (skeleton on the checks only); *blocked for an engine* (the engine chip turns `Blocked` with the sentence; other engines unaffected); *no WebGL 2* (numeric panel full width).
@@ -1415,7 +1416,7 @@ Cost preview before committing: `Preparing 16,212 peptides: building the 3D shap
 | Remove duplicates | on, by canonical SMILES (not by name) | the removed list is kept and downloadable (first one kept) | `6 duplicates removed (same structure). The first of each was kept. [See which]` |
 | Optional filters (size, charge, peptide length) | **all off**; each shows `would remove N` before it can be turned on | never silent | `Turning this on would remove {n} molecules. [Show them]` |
 | Use | all | all, selected, or a random sample of N with a **seed shown and recorded**; never "the first 50" | `Random sample of 50, seed 7. [Show which]` |
-| Control molecules | none | per row **Mark as control** (known binder, known non-binder); controls are prepared and docked exactly like the library with the same flexibility rules; suggest one when none (`X-NO-CONTROL`) | `A control shows how far the engines can be trusted for this protein.` |
+| Control molecules | none | per row **Mark as control** (known binder, known non-binder); controls are prepared and docked exactly like the library with the same flexibility rules; suggest one when none (`X-NO-CONTROL`) | `A control shows whether the engines can reproduce what is already known for this protein. It does not show how far they can be trusted for other molecules.` |
 | Starting 3D shape | `Keep the 3D shape from my file; build one when there is none` | alternative `Rebuild all shapes` (ETKDGv3, seed 42, MMFF94; seed shown) | `Ring shapes, cis or trans amides and stereochemistry stay as in the starting shape.` (`X-LIG-STARTING-SHAPE`) |
 | Charge state | as drawn | list `X-LIG-PROTONATION` | `{n} molecules have an acid or amine drawn neutral. They will be docked neutral.` |
 
@@ -1532,6 +1533,38 @@ Acceptance:
 - **AC-NEW.ENGINES-05** The seed is concrete before Review. [E2E]
 - **AC-NEW.ENGINES-06** Boltz-2 selected with no alignment choice leaves `msa_server` open and blocks Start with 409. [E2E]
 
+**One anatomy for every setting (added 2026-11-21, completed the same day; the binding detail is `docs/design/controls/CONTROLS_NOTES.md`).** A setting is a
+control plus a line under it. The **unit is part of the control** (dimmed, tabular: `80 runs`, `8 Å`); the **band and the hard limits** come from the server
+(the engine schema's `recommended`, `minimum`, `maximum`, `multipleOf`, or the `SettingDefault` of `GET /api/defaults`, API_CONTRACT 4.25; L2); and the line
+carries the **default with its source and reason** (`DEFAULT 50 runs · Balanced preset`, `DEFAULT 7.4 · Physiological pH.`), a **Changed** marker when the value
+differs (washed once, a static underline under reduced motion), **Reset** (`Alt+Backspace` anywhere in the row) and, for a changed value, **Compare**.
+Reset removes what the person set (the preset, the engine default or the server's default applies again). A row whose default is not known (the document is
+still loading, could not be read, or lists none for this setting) prints **no default** and says in words why Reset waits; the page never prints a remembered
+value. The same anatomy is on every step that has settings: the **Protein** (pH, waters, additives, with the server's default for the hydrogens), the
+**Pocket** (padding, grid spacing), the **Molecules** (starting 3D shape), the **Engines** (every parameter, effort, seed, replicates, device), the
+**Flexibility rules** (5.4: the default of a rule is the Plan's own: an option the Plan does not list as changed is at its default, and a changed two-valued
+one has the other value; the ring opening and the patterns are named by the server) and the **Review** (trust checks); and on the Settings pages (7.4).
+**Compare** sets the two values side by side. Where a setting changes the cost, what each would cost is asked of the server with an inline draft (contract 7.2:
+nothing is stored but the Plan) and the rows both Plans carry are compared; a Flexibility rule adds what it would do to this set (the rule preview of 5.4); where
+the server states no consequence (a choice of the protein) the popover prints the server's sentence about the default and `No estimate for this setting.`
+**Undo** is for every change: a settings edit of the draft is a labelled merge patch with its inverse (edits to one setting within 1.2 s are one step; a Reset is
+a step of its own); a choice of the protein is a request of its own (`PATCH /api/receptors/{id}`), so the Protein step keeps a small history of them, each
+offering **`Restore {previous}`** by the very same request (also listed in the tray under `Recent changes to the protein`); a Settings page offers the same
+`Restore`. **The rigid-body choice is none of this**: it is never reset from the tray and never recorded for Undo; only its acknowledgement makes it, and one
+click (`Switch back`) takes it back (5.4).
+**Fine-tuning** (the advanced settings) is a fold at the end of each engine card and of each step with settings: it is always one visible control away,
+its title carries the count (`Fine-tuning · 1 changed`), a **changed value is never hidden** (shut, the fold lists what differs, each with its Reset), a search
+box appears above six rows, and its open state is remembered for the session. The **settings tray** (a button in the Sentence bar of every step,
+`3 changed`) lists what differs from the recommended defaults across the steps with *from → to* values and units (the Flexibility rules included), **Reset one /
+this step / all** and **Undo / Redo** of the last settings change. The **live cost line** under the Sentence (`TIME about 3 h 35 min to 4 h 11 min · GPU MEMORY
+2.0 GB · DISK 1.2 GB · MOLECULES 1,198 [Estimate]`) is `Plan.estimates`, refreshed after every save, with its evidence chip; it is never computed by the page
+(L2, L3). **Validation is instant and in words**: a typed number is checked against the server's bounds as it is typed and an invalid value never reaches the
+draft; the message sits beside the field with its **fixes as buttons** (`Use 1000 runs`, `Restore 80 runs`), the step lists every invalid field in an **error
+summary** that links to each, and Continue stays disabled with its visible reason (`Fix 1 setting first.`, 2.8 Why-not). A number field never rewrites what the
+person is typing, and shows at once a value that changes from outside (a Reset, an Undo, a fix). A label that uses a term of the glossary (pH, padding, grid
+spacing, hydrogens, search repetitions, exhaustiveness, free bond, the rules, seed, replicates) carries a small help button that opens the glossary's one plain
+sentence (A.5), on focus too.
+
 ### 4.5 `NEW.FLEX` ("How may the molecules move?")
 
 Specified in full in **section 5** (5.5 for the screen, 5.6 for the drawer, 5.7 for Decisions). In the journey it contains the flexibility headline, the mode cards, the rules, the distribution, the ledger, the open Decision cards, the "Not sampled" panel and a short **Chemistry** panel:
@@ -1616,6 +1649,16 @@ Acceptance:
 
 Principle: **a default may choose a safe, reversible, recorded value; it may never make a scientific decision that has no safe value** (a pocket, a cofactor, a rigid mode). Where no safe value exists the step stays incomplete and says what is missing. Every default is visible, carries its provenance when it differs or is derived (MD20), and resets with one click.
 
+**Where the defaults come from (2026-11-21).** The table below specifies the values; the interface holds none of them (L2). It reads each default from the server:
+the Draft's own fields, the protein's choices (pH, waters, additives, hydrogens), the trust checks and every leaf of the settings record from
+**`GET /api/defaults`** (API_CONTRACT 4.25: `{version, draft: {id: SettingDefault}, settings: {id: SettingDefault}}`; a `SettingDefault` is the value, its unit, its
+range and step, the recommended band, the options, a one-sentence `reason` and its `basis`); an engine's from its schema and presets (4.4); a Flexibility option's
+from the Plan (`flexibility.changed_from_defaults` and `flexibility.options`; a default the Plan cannot name is the Plan of the same draft with the option cleared).
+While the document is loading or could not be read, a row prints **no default** and says why Reset waits (`Reset waits: Ligandry has not sent its defaults yet.`); it never prints a remembered value.
+A Reset is the removal of what the person set: a merge patch with `null` for the key (RFC 7396), for the draft and for the settings record alike. Two defaults are not
+compared or reset from the tray, on purpose: the pilot sample (the server states no default for it) and the flexibility **mode**, which is never reset except by its own card
+and its acknowledgement (5.4).
+
 | Step | Control | Default | Why | Validation (server) |
 |---|---|---|---|---|
 | Target | Chains kept | all protein chains | removing a chain is a decision | at least one; Boltz-2 needs exactly one |
@@ -1645,10 +1688,14 @@ Principle: **a default may choose a safe, reversible, recorded value; it may nev
 
 | Kind | Where | Examples |
 |---|---|---|
-| Syntax and bounds (instant) | client, from the JSON schema subset | integer, min and max, required, file type, SMILES not empty |
+| Syntax and bounds (instant) | client, from the JSON schema subset and the server's `SettingDefault` ranges (`GET /api/defaults`) | integer, min and max (a minimum may be exclusive: the grid spacing is more than 0.05 Å), a multiple of the step, required, file type, SMILES not empty |
 | Semantics (debounced 250 ms) | server `POST /api/plan` | `requires` rules, box limits per engine, free-bond limits, atom types, engine health, disk, VRAM |
 | Facts about molecules | server worker (RDKit and Meeko live in the `rdkit-meeko` environment, not the API's [N]) | rotatable bonds, audits, depiction coordinates |
 | Authority | server only | the browser never decides whether a configuration is valid (L11) |
+
+The instant check answers **in words, beside the field, with the fix as a button** (`Padding must be at most 20.0 Å.` / `Use 20.0 Å` / `Restore 4.0 Å`): it says what is wrong, names the unit, offers
+only a value that would itself pass, and never sends the invalid value to the draft or to the settings record (the field keeps what was typed, the last good value stays in force). The step lists every
+invalid field in one summary and blocks Continue with its reason; the Settings pages use the same check for their numbers (7.4). The range is the server's own, so a limit that moves with a release moves here without a change of the page (L2, L11).
 
 Severity ladder (every notice carries a stable id and one of): `info`, `heads_up`, `decision` (blocks Start until answered), `blocker` (cannot be answered here; fix elsewhere), `failure` (something failed), `invalid` (a value exists but must not be trusted: `ENGINE_DISAGREES`, `FROZEN_MOVED`).
 Only `decision` and `blocker` can stop Start. Notice ids: `ADG-*`, `GN-*`, `VG-*`, `B2-*`, `DB-*`, `X-*` (engine and cross-engine notes), `T-*` (target), `BOX-*`, flexibility flags (5.7), `E_*` (errors).
@@ -1834,7 +1881,7 @@ Values `{57}` and `{15}` in the wireframe are drawn from `engine.limits` and `qu
 | Headline | server text (`FlexHeadline`) | the first thing read; the same text as on Review | zero rigid bodies and zero open decisions are said in words, not as a green tick |
 | Mode cards | flexible | rigid needs the acknowledgement (5.4) | 5.4 |
 | Rules panel | collapsed | 5.4 table; each change re-audits and shows the plan diff | `Rules: 3 changed` |
-| Distribution chart (ECharts, table twin) | free bonds per molecule | a vertical rule at each **selected** engine's limit and at the caution value, from the description; brushing filters the ledger | `Limits come from this computer's installed engines (checked {date}).` |
+| Distribution chart (token-styled SVG, table twin) | free bonds per molecule | a vertical rule at each **selected** engine's limit and at the caution value, from the description; brushing filters the ledger | `Limits come from this computer's installed engines (checked {date}).` |
 | Engine status cells | per molecule per engine: `ok`, `ok (caution)`, `needs you`, `ring fixed in {engine}`, `the engine decides`, `skipped (your choice)`, `blocked` | the planner's `honoured`, `honoured with change`, `not applicable` in words | |
 | File switch (GNINA) | audited PDBQT automatically when settings differ from defaults; else SDF | see 5.8 | `GNINA reads the SDF and decides its own rotatable bonds, so its count here is an estimate. [Use the prepared PDBQT for GNINA] makes its free bonds equal this audit.` |
 | Needs you | pinned above the ledger | Start (step 6) stays disabled until empty | 5.7 |
@@ -1972,7 +2019,7 @@ Review 2026-10-14 (read, not run): the GNINA adapter's `ligand_formats` is `("sd
 | **Results rows** (`FlexBadge`) | `14 free bonds`, `Rigid body (your choice)`, `No bond can rotate`, `3 frozen by you`, `Large ring fixed in GNINA`, `The engine decides`, `Prepared elsewhere` |
 | **Hard states** | `ENGINE_DISAGREES` and `FROZEN_MOVED` strike the score through with the reason and exclude it from ranking |
 | **Columns** (on by default in Guided) | free bonds (engine-confirmed where available), RDKit count, frozen by you, torsional term (kcal/mol), score **with and without** that term (the DLG breakdown has both; the interface recommends neither) |
-| **Pose viewer** | `Show which bonds moved`: free bonds highlighted on the pose with the ledger's encoding (atom map from the prepared file's remarks); verification chip `Frozen bonds stayed frozen (largest change 0.1 degrees)` (I11). For GNINA SDF poses this was demonstrated by hand [N]; for AutoDock-GPU PDBQT poses it is **not implemented**: until it is, the chip reads `Frozen bonds were not measured for this engine`. |
+| **Pose viewer** | `Free and frozen bonds` (built 2026-11-21): the audit's roles drawn on the pose, each as a shape of its own (free = a thick sleeve with a collar, frozen = a thin cross-bar, fixed by you = the cross-bar with a dot, cut = a dashed sleeve) in the ledger's neutral inks, with a key whose words describe each shape, and the sentence `The audit's plan for the molecule, drawn on the pose. It is not measured on this pose.` The server places each bond on the pose's own atoms (API_CONTRACT 9.2 `bond_roles`; no index of the audit is read as an index of the pose); it is off until asked for, and disabled with the server's reason in words for a GNINA pose that chose its own bonds, for Boltz-2 and DynamicBind, and for a molecule that came as a PDBQT. The **measured** verification chip `Frozen bonds stayed frozen (largest change 0.1 degrees)` (I11) is **not built**: for GNINA SDF poses it was demonstrated by hand [N]; for AutoDock-GPU PDBQT poses until it is built the chip reads `Frozen bonds were not measured for this engine`. |
 | **Consensus and Compare** | grouped by **flexibility fingerprint** (options hash + the engine's model): `These scores come from different flexibility settings and are not comparable. Showing 2 groups.` A plot "score against free bonds" with the per-bond reference slope makes torsion bias visible before anyone ranks |
 | **Exports** | CSV columns `flex_mode, flex_free_bonds, flex_rdkit, flex_frozen_by_user, flex_flags, flex_options_hash, flex_engine_confirmed, flex_basis, torsional_term_kcal`; SDF properties; PDBQT `REMARK`; `<name>.flex.json`; the script reproduces the options (I15) |
 | **Receipts** (6.8) | the first P0 receipt: planned `BRANCH` count against the engine's own `Number of rotatable bonds` in the DLG (minus flexible residues, I2); verdict `confirmed`, `differs`, `not verifiable` (GNINA), `not applicable` |
@@ -2038,7 +2085,7 @@ Required tests: (a) panel counts as above; (b) fault injection: make Meeko raise
 2. **GNINA with PDBQT input:** scoring agrees on identical coordinates (4 poses, one molecule [N]); search quality, speed and larger molecules were not compared with the SDF route.
 3. **Vina-GPU, Boltz-2, DynamicBind** were never run on this host: limits, macrocycle support and flexibility behaviour are inferred; every claim carries `Not verified`.
 4. **The audit itself, not only per-bond freezing, relies on a private Meeko attribute** (`_bond_typer`, tested on 0.8.0 only); Meeko is pinned (`meeko==0.8.0` in the `rdkit-meeko` manifest) with golden tests; if the hook breaks, preparation fails visibly for every molecule (FX-12) and `flex_audit` goes false, and the per-bond control hides first.
-5. **Pose-level frozen-bond verification (I11) for AutoDock-GPU PDBQT poses** needs the atom map from the prepared file and is unbuilt.
+5. **Pose-level frozen-bond verification (I11)** is unbuilt. Its prerequisite, the map from the audit's atoms to a pose's atoms, now exists and is held to the engine's own record (the free bonds placed on the pose equal the BRANCH bonds of AutoDock's output, bond for bond, on every real molecule tried: `tests/test_atom_map.py`); what remains is measuring each frozen bond's dihedral on the pose against the input conformer, which needs the input coordinates on the same atoms (the prepared PDBQT, through `REMARK SMILES IDX`).
 6. **Audit cost at scale:** a 25-mer takes about 56 s and a 30-mer about 130 s to build; whether a cheaper embedding preserves the torsion tree is unverified (the three embedding seeds gave the same count [N]). Hence the stratified sample and a declared policy for the remainder.
 7. **Docking quality as a function of free bonds** was not calibrated; the caution at 15 comes from the engine README and the owner's 1 kcal/mol observation.
 8. **Ring puckers, amide cis/trans, E/Z, tautomers, protonation, opening rings below 7 atoms** are not sampled or not validated; the interface says so and offers no control where nothing is known.
@@ -2158,7 +2205,7 @@ alternatives: top N, score below a number (`AutoDock scores are good to about ±
 | Saved views | named column, filter and sort sets; stored in the browser per screen and exportable to the Record |
 | Control row | pinned at the top with its own seed spread; **Beats control** is a filter with an explicit margin (the control's measured spread; with one run `assumed; run replicates to measure`) |
 
-**Charts** (ECharts, canvas, modular imports; every chart sits in `ChartFrame` with a title, legend, a **table view** and a one-sentence text summary):
+**Charts** (token-styled SVG at the real pixel width, laid out by small pure modules; no charting library; every chart sits in `ChartFrame` with a title, legend, a **table view** and a one-sentence text summary):
 
 | Chart | Answers | Notes for 100,000 rows |
 |---|---|---|
@@ -2190,6 +2237,7 @@ Header: `features/molecule`, M2 (Pose tab M5, flag `pose_serving`). Header block
 |---|---|
 | **Pose** | 3D viewer (6.5); pose list (clusters, runs, per-pose score, RMSD to best, to control, to reference); engine switcher; overlay of two poses |
 | **Scores** | per engine: value, unit, direction, spread, extras, **provenance popovers**, convergence and budget badges, the engine's stop reason as written. GNINA: `These numbers are for pose 3 of 9, the pose with the best Vina score. GNINA's own favourite is pose 1.` with a switch (`GN-RANK`) |
+| **Physical checks** (flag `pose_validity`, after Pose) | the published physical-plausibility checks (PoseBusters, Chem Sci 2024) on the engine's top pose and the best pose of every engine, `Check every pose` for the rest: 18 checks in three groups (is it still the molecule you docked, is the molecule itself sensible, does it sit in the pocket without overlapping the protein), each with its state (`Pass`, `Fail`, `Not applicable`, `Not measured`), the limit the tool applied and what was measured; the checks added after the paper listed apart; the published numbers beside the verdict (`How to read this`, from `GET /api/validity/reference`). **A diagnostic, never a filter**: no rank, score or export changes, the words are `Passes the published checks` and `Fails n of 18 published checks`, never `valid pose` or `wrong pose`; a pose that never touches the receptor gets `No verdict`; Boltz-2 and DynamicBind say why they are not checked. When the optional `pose-validity` component is absent the tab shows the install command, not a disabled control. Evidence and limits: `docs/design/UPGRADE_RECOMMENDATION_2026-11-20.md`; routes: API_CONTRACT 9.6 |
 | **Energy** | the DLG breakdown when it exists (intermolecular: van der Waals + hydrogen bond + desolvation, electrostatic; internal; torsional; unbound), else `not available: {reason}`; **the interface never synthesises a breakdown** (the previous interface did [N]). The torsional line reads `+4.18 = 14 free bonds × 0.2983 kcal/mol`; toggle `with / without the torsional term` |
 | **Contacts** | residues within a distance, labelled `distance only: not a hydrogen-bond claim`, identified by chain and number, until a verified interaction analysis exists; then typed contacts (hydrogen bond with donor, acceptor, distance, angle; salt bridge; hydrophobic; pi). Table linked to 3D |
 | **Flexibility** | the drawer content (5.6) in place |
@@ -2211,7 +2259,9 @@ For derived values (Ki, efficiency) the formula and constants are shown (Ki = ex
 
 States: *loading* (skeleton header); *404* (`That molecule is not in this screen.`); *partial* (an engine failed: its tab reads `failed: {reason}`); *no pose* (`This engine's poses are not saved yet.`). Keyboard: tabs follow the ARIA tabs pattern (arrows move, `Enter` selects); `Esc` closes popovers. Acceptance: **AC-MOLECULE-01** an unknown name yields 404 with no pose; **AC-MOLECULE-02** the Energy tab shows `not available` with a reason when the DLG has no breakdown; **AC-MOLECULE-03** every figure opens its five-part popover by keyboard; **AC-MOLECULE-04** the Contacts tab never says "hydrogen bond" for a distance-only row. [E2E, C]
 
-### 6.5 The 3D viewer (Mol*)
+### 6.5 The 3D viewer (first-party WebGL 2)
+
+**The viewer (2026-11-21).** A first-party WebGL 2 renderer in `shared/viewer` replaced the SVG projection that stood in for it; Mol* was never used. It reads PDB, PDBQT (the element from the AutoDock type, not the atom name) and V2000 SDF itself and builds the scene in the browser from text the page already holds. `docs/design/viewer/VIEWER_NOTES.md` is the engineering record.
 
 **Format decision [V]:** Mol* 5.13.1 has a PDBQT reader, but it takes the element from the **atom name** (columns 13 to 16) and the charge from columns 71 to 76, ignores the AutoDock types, and PDBQT carries no bond orders (read in `mol-model-formats/structure/pdb/atom-site.js`). Ligandry therefore serves:
 **ligand poses as SDF** (bond orders from the template molecule, hydrogens included) and the receptor as **PDB** (the prepared protein in the docking frame), through `GET /api/runs/{id}/poses/{pose_id}`; PDBQT only behind `Show raw file`. **Boltz-2** complexes arrive in their own frame, superposed on the receptor on the server, tagged `prediction frame`. **DynamicBind** poses are not collected today [N], so the tab says
@@ -2219,16 +2269,16 @@ States: *loading* (skeleton header); *404* (`That molecule is not in this screen
 
 | Feature | Specification |
 |---|---|
-| Layers | receptor cartoon (default) or surface (on demand, with a progress ring), pocket residues as sticks within a cut-off (default 4.5 Å, adjustable), box wireframe, ligand ball-and-stick with carbon tinted by the engine's accent so overlays of two engines are distinguishable |
-| Overlays | `Show which bonds moved` (5.10), verification chip (I11), contact lines, labels |
+| Layers | receptor backbone as a thin tube (thicker where helix or strand), the contact surface as dots on demand (computed in slices with a progress readout; "a drawing aid, not a measured area"), pocket residues as thin sticks (every residue within 4.5 Å of a docked atom and every residue inside the box, at most 400, the nearest first, and the page says how many were left out), cofactors, metals and ions as sticks and balls, the box as twelve edges with faint faces and six face handles, the docked ligand as ball-and-stick with carbon tinted by the engine's accent (hydrogens on carbon are not drawn, polar ones are) **and its bond orders as the pose file states them**: double and triple bonds as two and three parallel sticks, aromatic bonds (SDF type 4) as a thick stick beside a thin one, and the caption under the legend says so (`Double and triple bonds are drawn as two and three parallel sticks, aromatic bonds as a thick stick beside a thin one.`); a file that states none (PDBQT, a pose perceived from distances) is drawn with single sticks and the caption says that (`This pose file states no bond orders, so every bond is drawn as a single stick.`), and a protein's residues are always single sticks because its file states none. Receptor in front of the focus plane fades out (a dithered slab) so a buried pocket is never hidden |
+| Overlays | `Free and frozen bonds` (5.10), off until asked for: the audit's plan for the molecule drawn on the pose, **never a measurement of it**. The audit's atom numbers are the prepared molecule's and a pose file numbers its atoms its own way (the repository's GNINA fixture is in another order than its prepared PDBQT: two of its five free bonds would land on the wrong pair if the numbers were copied), so the server matches the two molecular graphs (heavy atoms and polar hydrogens) and sends each bond as a pair of the pose's own atoms with the number of atoms of the file it counts (API_CONTRACT 9.2 `bond_roles`); a bond whose identical twin has another role is left out and counted, a file of another size than the roles were made for gets nothing drawn, and bonds that cannot twist (double, aromatic, ring, one atom hanging off) are not marked. Each role is a shape (free: thick sleeve with a collar; frozen: thin cross-bar; fixed by you: the cross-bar with a dot; cut: dashed sleeve), in the neutral inks of the ledger, so the key reads in forced colours and in greyscale; the key, a sentence in the text twin and a live-region sentence say what is drawn; switching it keeps the camera and the person's picks. Disabled, with the server's reason in words: GNINA when it read the SDF and chose its own bonds, Boltz-2 and DynamicBind, a molecule that came as a PDBQT, a pose that does not match its audit. Verification chip (I11), contact lines and labels: not built (evidence: `docs/design/viewer/VIEWER_NOTES.md`) |
 | Residue identity | always chain + number + name; clicking a residue lists it in the Contacts table |
-| Tools | distance, angle, snapshot PNG (transparent, white or theme background; publication preset), copy link, fullscreen |
+| Tools | **built:** orbit (drag), pan (Shift, right button or two fingers), zoom (wheel once the view has focus, or Ctrl), keys (arrows orbit, `+` `-` zoom, `Home` resets, `?` lists the keys), double-click to focus, `Reset`, `Focus pocket`, `Whole protein`; **one `Measure` control** with `Distance` (two atoms, Å to two decimals) and `Angle` (three atoms, measured at the second, degrees to one decimal: `Angle 109.5°`), by click or by keyboard, the result in the readout and in the live region (`Angle 122.5 degrees at C C2 benznidazole-1, between …`), `Escape` clears; **keyboard selection of atoms**: `[` and `]` step through the shown poses' atoms and then the pocket's atoms nearest first and wrap, the atom is ringed and its tooltip sits beside it, the live region says `Atom 3 of 118: …`, `Enter` or `M` adds it to the measurement, all of it in the `?` list; a tooltip under the pointer (`C CD · GLU 18 B · 55.26, 63.45, 45.46 Å`); **`Save image`** with a menu of four PNGs made in the browser: the theme's background (the canvas as it is); transparent (cut out, in the colours on screen); white (the light theme's colours on white); publication (white, twice the pixels up to 4,096 along the longer edge and what the GPU allows, a scale bar drawn into the picture, no controls, no selection rings); **`Copy link`** (the page's address, which on the molecule page carries `?pose=` so the link opens the same pose; the tooltip says the camera is not included; the live region says `Link copied`); **`Full screen`** on the viewer frame (`aria-pressed`, the browser's `Escape` leaves, the view follows the size, and the button is not rendered where the browser has no Fullscreen API); a scale bar and an axis triad in Å; a live box readout while a handle is dragged, **and the numeric fields follow the handle while it is held** (the edit itself is one step, committed at release). **Not built:** the frozen-bond overlay in 3D (see Overlays), the camera in the copied link, a click on a residue listing it in the Contacts table (a click picks an atom for the measurement; the pose and contacts tables are the text twins) |
 | Motion | camera tweens off under reduced motion; the shared-element transition from a table thumbnail to the viewer header becomes a cross-fade |
-| Performance | one WebGL context per tab; the receptor stays loaded and only the ligand swaps; dispose on route leave; Mol* is a lazy chunk (about 985 KB gzip for the default UI [N: measured in the proposal probe]; a headless build with custom controls should be smaller, not measured) |
+| Performance | one WebGL context per viewer; atoms are ray-cast impostors and bonds and the backbone instanced cylinders; **drawn on demand**: an idle viewer draws no frame (a test counts them), a hidden or off-screen one draws nothing; resources are disposed on route leave; a lost context shows the fallback sentence and the view returns when the browser restores it. The WebGL layer (the `webgl-viewer` and `renderer` chunks) is 27.2 KB gzip (measured 2026-11-21, budget 30 KB), loaded only when a viewer opens. In software rendering on this host a frame takes about 148 ms at the pocket view (230 to 242 ms at twice the pixels); on real hardware the same scene takes 3.0 ms per frame on an integrated Intel GPU and 1.0 to 1.1 ms on an NVIDIA RTX 5070 Laptop GPU (Windows Chrome 157, measured 2026-11-21, 13.10). **Software drawing is said, not hidden:** when the renderer's name says software (SwiftShader, llvmpipe, `Software`, `Microsoft Basic Render`) one calm line under the legend reads `This browser draws 3D in software, so moving the view can be slow. Turn on hardware acceleration in the browser settings.`, with the browser's own renderer string on request; a name the browser hides makes no claim. The Doctor measures it (7.2): the group `In this browser` and the row `3D view in this browser`, from 30 frames of a 3,615-atom test scene drawn into a canvas that is never shown, the median in ms and the renderer's name, `measured here` and never sent anywhere |
 | No WebGL 2 | `3D view needs WebGL 2. This browser or graphics setup does not offer it.` with the pose table, a download button and a text summary; never required to complete a task |
-| Accessibility | everything in the canvas has a text twin: the pose list, the contacts table and `The molecule sits in a pocket formed by residues ...` |
+| Accessibility | everything in the canvas has a text twin: the pose list, the contacts table and `The molecule sits in a pocket formed by residues ...`; picking, stepping, clearing, saving an image and copying the link each say what they did in the live region; the panels (`Measure`, `Save image`, `Keys`) are inside the viewer frame, so they work in full screen, and `Escape` closes the open one before it clears a selection or leaves the view |
 
-Headless Chromium 151 gives WebGL 2 (SwiftShader) on this host [V], so viewer tests are possible, slowly; they assert state and DOM, not pixels.
+Headless Chromium 151 gives WebGL 2 (SwiftShader) on this host [V], so viewer tests are possible, slowly; they assert state and DOM and, for "the canvas is not blank", the number of distinct colours and edges in a screenshot of the canvas; the four saved images are decoded in the page and compared with one another (`e2e/specs/viewer`, 22 specs).
 
 ### 6.6 `CONSENSUS` (`/screens/:id/consensus`)
 
@@ -2396,6 +2446,9 @@ Header: `features/settings`, M1. Every setting is read from and written to `GET/
 | **Advanced** | Expert controls (off); Allow other computers to connect (off); Port (8000); Run Ligandry in the background at login (off; a user-level service; WSL needs systemd [I]); Log detail; Reset snoozed notices (there are no hints or tips to reset, 1.5); **Quit and sign out** | enabling LAN access shows the token once and warns `Anyone on your network who has this token can run programs on this computer through Ligandry.` |
 | **About** | versions, licences (generated from the lock file), engine citations | no documentation link |
 
+**One pattern on every page (2026-11-21).** Each setting has the anatomy of 4.4: its **default as the server states it** (`GET /api/defaults`, API_CONTRACT 4.25: the value with its unit and the server's reason; `every graphics card`, `none set`, `Normal` rather than a bare value), a **Changed** marker when the value differs, and **Reset**, which is
+`PUT /api/settings` with `null` for that leaf (RFC 7396: the server removes the stored value and the default applies again; the page never sends the default's value). A reset can be put back with **`Restore {previous}`**. The top of each page says `N settings differ from the defaults` with **`Reset these settings to the defaults`** (one request that nulls every leaf that differs), or `Every setting on this page is at its default.`; while the defaults are not here it says why and offers no Reset. Numbers (CPU thread limit, port) are checked as they are typed against the server's range (4.8) and are written only when they pass. The LAN token is still shown once, and a Reset of the setting takes it off the screen. Labels that use a glossary term carry its help button (Install folder, the alignment server). Appearance applies at once and sends `null` for a reset leaf only once the interface has read the server's record, so a first paint never overwrites it. A control whose backend is not in this version stays disabled with its reason (0.6).
+
 States: *loading*, *saving* (`Saved` in a polite live region), *error* (the control keeps its value and shows the reason). Keyboard: the sections are links in a list; controls are standard form controls; `Ctrl+Enter` is not bound. Acceptance: **AC-SETTINGS-01** a theme or layout change applies without a reload and persists on the server; **AC-SETTINGS-02** enabling LAN access shows the token once and the warning; **AC-SETTINGS-03** the Privacy section lists every feature that contacts a host and the exact thing sent. [E2E]
 
 ### 7.5 List pages
@@ -2425,57 +2478,64 @@ States: *no engine installed* (`Set up Ligandry first.` with the Setup action), 
 
 ### 8.1 Character
 
-Name: **Graphite and signal**. A quiet "lab instrument": graphite surfaces, 1 px hairlines, tabular numerals, generous space around data, almost no colour, so that the colour that does appear always *means* something. Colour is reserved for four jobs: **engine identity** (marks only), **status** (shape plus word), **selection and focus**, and nothing else.
-The brand is monochrome: the primary action is a high-contrast neutral fill (`--ink-1` on `--bg-canvas`, 16.2:1 dark, 16.0:1 light [V]); there is no brand hue, so no brand colour can be mistaken for an engine or a state. Dark-first with an equal, designed light theme (not an inversion). Gradients and glass are allowed on overlays (command palette, drawers, popovers, the Home card) and never behind data text.
-A distinct identity: a monochrome wordmark and mark (a ring held in an open bracket: the ligand in the pocket), three line illustrations for empty states (no target, no molecules, no results), and no marketing page.
+Name: **Spectral bench** (v2 of the tokens; v1 was "Graphite and signal"). A "lab instrument with a point of view": ink-indigo surfaces in the dark theme and warm vellum paper in the light one, 1 px hairlines, a graticule across the head of each page, mono capitals for legends, tabular numerals with dimmed units, and a serif display face for titles and the big numerals. Colour still *means* something. It is reserved for five jobs: **engine identity** (marks only), **status** (shape plus word), **selection and focus**, **data encodings** in charts (always labelled), and **the brand signature**, the five-line *spectrum band* (the five engine hues in a fixed order as a 1 to 2 px rule: the top-bar hairline, the mark's ring, the Home rule, the active rail item, the primary button's hover line). The band is never data, never an isolated engine colour, never wider than a rule, and in forced colours and print it is plain ink.
+The primary action is a high-contrast neutral fill (`--ink-1` on `--bg-canvas`, 16.9:1 dark, 14.8:1 light [V]); there is no single brand hue, so no brand colour can be mistaken for an engine or a state. Dark-first with an equal, designed light theme (not an inversion). Gradients and glass are allowed on overlays (command palette, drawers, popovers) and as the spectrum band and the contour art of the Home card; never behind data text.
+A distinct identity: the wordmark in the display face beside the mark (a ring held in an open bracket, the ligand in the pocket, ringed by the spectrum band), procedural contour lines (an invented "energy landscape", decoration only, `aria-hidden`) on the Home card, reticle corner brackets on stages, three line illustrations for empty states (no target, no molecules, no results), and no marketing page. Every identity device has a static twin under reduced motion and drops out in forced colours.
 
 ### 8.2 Tokens (the contract)
 
 Tokens are authored once in `apps/web/tokens/tokens.json` (owner W2) and generated into `src/styles/tokens.css` and `src/shared/theme/tokens.ts` (8.14). Dark is the default when the browser expresses no preference; light follows the browser unless the user chose dark; `[data-theme]` wins over the browser in both directions.
 
 ```css
-:root {                                         /* dark: default */
+:root {                                         /* dark: default ("ink indigo") */
   color-scheme: dark;
   /* surfaces */
-  --bg-canvas:#0d0f12;  --bg-1:#13161a;  --bg-2:#1a1d23;  --bg-3:#22262d;  --bg-inset:#0a0c0f;
+  --bg-canvas:#0a0c14;  --bg-1:#10131d;  --bg-2:#171b28;  --bg-3:#1f2434;  --bg-inset:#080a11;
   /* lines: --line-1 and --line-2 are decorative; --line-input is the 3:1 control border */
-  --line-1:#262b33;     --line-2:#3a404a;  --line-input:#6b7380;
+  --line-1:#252a3b;     --line-2:#394057;  --line-input:#6e7792;
   /* ink */
-  --ink-1:#e9ecf1;      --ink-2:#b4bbc7;   --ink-3:#8f97a4;    --ink-disabled:#5e6672;
-  --focus:#e9ecf1;
+  --ink-1:#eceef7;      --ink-2:#b8bed2;   --ink-3:#939bb4;    --ink-disabled:#5f6680;
+  --focus:#eceef7;
   /* interaction overlays */
-  --hover:rgba(233,236,241,.06);  --press:rgba(233,236,241,.10);  --scrim:rgba(7,8,10,.62);  --glass:rgba(26,29,35,.92);
+  --hover:rgba(236,238,247,.06);  --press:rgba(236,238,247,.10);  --scrim:rgba(5,6,12,.66);  --glass:rgba(23,27,40,.90);
+  /* identity: the top sheen of a panel, the graticule lines, the soft glow of the mark (decoration only) */
+  --sheen:rgba(236,238,247,.055);  --grid-minor:rgba(147,155,180,.07);  --grid-major:rgba(147,155,180,.13);  --glow:rgba(150,165,255,.20);
   /* state marks (shapes, borders) and their text variants */
   --ok:#0ca30c;  --warn:#fab219;  --serious:#ec835a;  --crit:#d03b3b;
   --ok-text:#3fc23f;  --warn-text:#fab219;  --serious-text:#ec835a;  --crit-text:#ef6b6b;
   /* engine accents: marks only, on --bg-1 and --bg-2 */
   --eng-ad:#236cb9;  --eng-gn:#1ca198;  --eng-vg:#a075e0;  --eng-b2:#a24d80;  --eng-db:#b76417;
+  /* the spectrum band: the five engine hues in hue order, interpolated in OKLab (a signature, never data) */
+  --spectrum:linear-gradient(to right in oklab, var(--eng-gn), var(--eng-ad), var(--eng-vg), var(--eng-b2), var(--eng-db));
   /* data ramps */
   --seq-1:#cde2fb; --seq-2:#9ec5f4; --seq-3:#6da7ec; --seq-4:#3987e5; --seq-5:#256abf; --seq-6:#184f95; --seq-7:#0d366b;
-  --div-neg:#3987e5;  --div-mid:#383835;  --div-pos:#e66767;
+  --div-neg:#3987e5;  --div-mid:#343849;  --div-pos:#e66767;
   /* bonds (no hue) */
   --bond-free:var(--ink-1);  --bond-frozen:var(--ink-3);  --bond-cut:var(--ink-2);  --bond-user:var(--ink-3);
-  /* shadows: dark uses lighter surfaces plus hairlines; overlays only */
-  --shadow-pop:0 6px 20px rgba(0,0,0,.45), 0 0 0 1px var(--line-2);
-  --shadow-modal:0 16px 48px rgba(0,0,0,.55), 0 0 0 1px var(--line-2);
+  /* shadows: dark uses lighter surfaces plus hairlines; panels get the sheen and a soft drop, overlays the ring */
+  --shadow-panel:inset 0 1px 0 var(--sheen), 0 14px 30px -20px rgba(2,3,8,.75);
+  --shadow-pop:0 8px 24px rgba(2,3,8,.55), 0 0 0 1px var(--line-2);
+  --shadow-modal:0 20px 56px rgba(2,3,8,.62), 0 0 0 1px var(--line-2);
 }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) { /* the light block below */ }
 }
-:root[data-theme="light"] {
+:root[data-theme="light"] {                     /* "vellum" */
   color-scheme: light;
-  --bg-canvas:#f1f2f4;  --bg-1:#fbfbfa;  --bg-2:#f5f6f7;  --bg-3:#eaecef;  --bg-inset:#eef0f2;
-  --line-1:#dcdfe5;     --line-2:#c3c8d0;  --line-input:#7c8492;
-  --ink-1:#14171c;      --ink-2:#474e5c;   --ink-3:#5b6270;    --ink-disabled:#9aa2ae;
-  --focus:#14171c;
-  --hover:rgba(20,23,28,.05);  --press:rgba(20,23,28,.09);  --scrim:rgba(20,23,28,.40);  --glass:rgba(251,251,250,.92);
+  --bg-canvas:#eeebe3;  --bg-1:#faf8f3;  --bg-2:#f4f1ea;  --bg-3:#e8e4da;  --bg-inset:#ebe7de;
+  --line-1:#ddd8cb;     --line-2:#c4beaf;  --line-input:#7a7466;
+  --ink-1:#15172a;      --ink-2:#434762;   --ink-3:#585c76;    --ink-disabled:#9a9aa8;
+  --focus:#15172a;
+  --hover:rgba(21,23,42,.05);  --press:rgba(21,23,42,.09);  --scrim:rgba(21,23,42,.42);  --glass:rgba(250,248,243,.90);
+  --sheen:rgba(255,255,255,.75);  --grid-minor:rgba(21,23,42,.045);  --grid-major:rgba(21,23,42,.085);  --glow:rgba(60,70,160,.12);
   --ok:#0ca30c;  --warn:#fab219;  --serious:#ec835a;  --crit:#d03b3b;
-  --ok-text:#006300;  --warn-text:#7a5200;  --serious-text:#a8441a;  --crit-text:#b02a2a;
+  --ok-text:#006300;  --warn-text:#7a5200;  --serious-text:#9d3f17;  --crit-text:#b02a2a;
   --eng-ad:#265c98;  --eng-gn:#008c84;  --eng-vg:#8b6cbc;  --eng-b2:#853d68;  --eng-db:#b65c00;
   --seq-1:#cde2fb; --seq-2:#9ec5f4; --seq-3:#6da7ec; --seq-4:#3987e5; --seq-5:#256abf; --seq-6:#184f95; --seq-7:#0d366b;
-  --div-neg:#256abf;  --div-mid:#f0efec;  --div-pos:#e34948;
-  --shadow-pop:0 6px 20px rgba(20,23,28,.14), 0 1px 3px rgba(20,23,28,.10);
-  --shadow-modal:0 16px 48px rgba(20,23,28,.22), 0 2px 6px rgba(20,23,28,.12);
+  --div-neg:#256abf;  --div-mid:#efebe2;  --div-pos:#e34948;
+  --shadow-panel:inset 0 1px 0 var(--sheen), 0 12px 26px -20px rgba(21,23,42,.30);
+  --shadow-pop:0 8px 24px rgba(21,23,42,.14), 0 1px 3px rgba(21,23,42,.10);
+  --shadow-modal:0 20px 56px rgba(21,23,42,.22), 0 2px 6px rgba(21,23,42,.12);
 }
 /* The build emits the light block once and references it from both the media query and [data-theme="light"].
    The explicit dark scope [data-theme="dark"] repeats the :root values so a user choice wins over an OS-light setting. */
@@ -2487,19 +2547,19 @@ Tokens are authored once in `apps/web/tokens/tokens.json` (owner W2) and generat
 
 | Pair | Dark: canvas / bg-1 / bg-2 / bg-3 | Light: canvas / bg-1 / bg-2 / bg-3 |
 |---|---|---|
-| `--ink-1` text | 16.21 / 15.32 / 14.26 / 12.82 | 16.04 / 17.35 / 16.60 / 15.18 |
-| `--ink-2` text | 9.94 / 9.40 / 8.74 / 7.86 | 7.46 / 8.07 / 7.73 / 7.06 |
-| `--ink-3` text (captions, units, placeholders) | 6.52 / 6.16 / 5.73 / 5.16 | 5.47 / 5.92 / 5.67 / 5.18 |
-| `--ok-text` | 8.23 / 7.78 / 7.23 / 6.51 | 6.73 / 7.28 / 6.97 / 6.37 |
-| `--warn-text` | 10.46 / 9.89 / 9.20 / 8.28 | 6.18 / 6.68 / 6.40 / 5.85 |
-| `--serious-text` | 7.28 / 6.88 / 6.40 / 5.76 | 5.35 / 5.78 / 5.53 / 5.06 |
-| `--crit-text` | 6.38 / 6.04 / 5.62 / 5.05 | 5.84 / 6.32 / 6.04 / 5.53 |
-| `--line-input` (control border, needs 3:1) | n/a / 3.79 / 3.53 / 3.17 | n/a / 3.64 / 3.48 / 3.18 |
-| state marks ok / warn / serious / crit on `--bg-1` | 5.41 / 9.89 / 6.88 / 3.78 | 3.24 / **1.77** / **2.55** / 4.64 |
+| `--ink-1` text | 16.86 / 16.01 / 14.82 / 13.34 | 14.84 / 16.66 / 15.67 / 13.92 |
+| `--ink-2` text | 10.54 / 10.00 / 9.26 / 8.33 | 7.61 / 8.54 / 8.04 / 7.14 |
+| `--ink-3` text (captions, units, placeholders) | 7.05 / 6.70 / 6.20 / 5.58 | 5.50 / 6.17 / 5.80 / 5.16 |
+| `--ok-text` | 8.37 / 7.94 / 7.35 / 6.62 | 6.33 / 7.11 / 6.69 / 5.94 |
+| `--warn-text` | 10.64 / 10.10 / 9.35 / 8.42 | 5.81 / 6.52 / 6.14 / 5.45 |
+| `--serious-text` | 7.40 / 7.03 / 6.50 / 5.85 | 5.58 / 6.27 / 5.90 / 5.24 |
+| `--crit-text` | 6.49 / 6.17 / 5.71 / 5.14 | 5.49 / 6.16 / 5.80 / 5.15 |
+| `--line-input` (control border, needs 3:1) | n/a / 4.16 / 3.85 / 3.47 | n/a / 4.38 / 4.12 / 3.66 |
+| state marks ok / warn / serious / crit on `--bg-1` | 5.53 / 10.1 / 7.03 / 3.86 | 3.16 / **1.73** / **2.49** / 4.53 |
 
 **Rules that follow:**
 1. **Text** wears `--ink-*` only, never an engine or state colour as text (state text uses the `-text` variants). Body text is `ink-1` or `ink-2`; `ink-3` is for captions, units and placeholders and passes AA on every surface.
-2. **State marks.** In dark mode all four clear 3:1 on `bg-1` and `bg-2` (crit is 3.51 on `bg-2`). In **light mode warn (1.77) and serious (2.55) are below 3:1 by design**, and ok is 2.83 on `bg-3`: therefore every state shape always carries its word, and in light mode a **1.5 px `--ink-1` outline** carries the 3:1.
+2. **State marks.** In dark mode all four clear 3:1 on `bg-1` and `bg-2` (crit is 3.5 on `bg-2`). In **light mode warn (1.73) and serious (2.49) are below 3:1 by design**, and ok is below 3:1 on `bg-3`: therefore every state shape always carries its word, and in light mode a **1.5 px `--ink-1` outline** carries the 3:1.
 3. **Focus**: `outline: 2px solid var(--focus); outline-offset: 2px;` on `:focus-visible`, at least 12.8:1 against every surface in both themes. A visible focus ring is never removed. Sticky bars set `scroll-padding` so a focused control is never underneath.
 4. **Selected row**: `--bg-3` plus a **2 px `--ink-1` bar on the leading edge**, a filled checkbox and `aria-selected`; never background alone. **Links** are `--ink-1` with an underline (blue belongs to AutoDock-GPU).
 5. **Forced colours** (`@media (forced-colors: active)`): surfaces map to `Canvas`, text to `CanvasText`, focus and selection to `Highlight`; engine marks, state shapes and the bond encoding rely on shape and text, which are already present.
@@ -2519,9 +2579,9 @@ Tokens are authored once in `apps/web/tokens/tokens.json` (owner W2) and generat
 
 | Mode | Surface | Lightness band | Chroma floor | Worst colour-blind pair (target 8) | Worst normal-vision pair (floor 15) | Contrast vs surface (3:1) |
 |---|---|---|---|---|---|---|
-| Dark | `#13161a` (bg-1), `#1a1d23` (bg-2) | pass | pass | **8.5** (`#a075e0` against `#236cb9`, protan; tritan 6.3 reported) | **15.6** (`#a24d80` against `#a075e0`) | pass |
-| Dark | `#22262d` (bg-3) | pass | pass | 8.5 | 15.6 | **warn**: AD and B2 at 2.83 |
-| Light | `#fbfbfa`, `#f5f6f7`, `#eaecef`, `#ffffff` | pass | pass | **8.4** (`#8b6cbc` against `#008c84`, deutan; tritan 11.5) | **15.6** (`#853d68` against `#8b6cbc`) | pass |
+| Dark | `#10131d` (bg-1), `#171b28` (bg-2) | pass | pass | **8.5** (`#a075e0` against `#236cb9`, protan; tritan 6.3 reported) | **15.6** (`#a24d80` against `#a075e0`) | pass |
+| Dark | `#1f2434` (bg-3) | pass | pass | 8.5 | 15.6 | **warn**: AD and B2 at 2.88 and 2.87 |
+| Light | `#faf8f3`, `#f4f1ea`, `#e8e4da`, `#ffffff` | pass | pass | **8.4** (`#8b6cbc` against `#008c84`, deutan; tritan 11.5) | **15.6** (`#853d68` against `#8b6cbc`) | pass |
 
 The palettes of the other two proposals fail all-pairs and are **not** used (re-run for this specification [V]: guided-first dark worst colour-blind 1.6 and worst normal-vision 10.6, light worst normal-vision 12.9; trust-and-transparency dark 1.6 and 9.8). Consequences: engines **may be overlaid** in one chart in both themes; the fixed-order and "first three only" constraints are lifted.
 Because the colour-blind separation (8.4 to 8.5) sits close to the target, **identity is never colour alone**: every engine appears as its two-letter monogram in a rectangular chip, charts have a legend and distinct marker shapes, and "patterns as well as colours" is a setting.
@@ -2556,8 +2616,9 @@ Full **JetBrains Mono 1.0.6** Regular lacks `⁻ ↵ ○ ⏸ ⌘ ⇧ ⌥` (so no
 |---|---|---|---|
 | `inter-ligandry.woff2` | `inter-ui` 4.1.1 `InterVariable.woff2` | **95,668 bytes, 578 glyphs** | `U+0020-007E, U+00A0-00FF, U+0391-03A9, U+03B1-03C9, U+2010-2027, U+2030, U+2032-2033, U+2070-2079, U+207A-207C, U+2080-2089, U+20AC, U+2190-2194, U+21B5, U+21C4, U+21E7, U+2211, U+2212, U+221A, U+221E, U+2248, U+2260, U+2264-2265, U+2318, U+2325, U+25A0, U+25B2, U+25C6, U+25CB, U+25CF`; layout features `tnum, pnum, zero, case, cv11, ss01, sups, subs, frac, kern, calt, ccmp, locl, mark, mkmk` |
 | `mono-ligandry-regular.woff2`, `mono-ligandry-bold.woff2` | `jetbrains-mono` 1.0.6 | **32,644** and **33,912 bytes** | `U+0020-007E, U+00A0-00FF, U+0391-03A9, U+03B1-03C9, U+2010-2027, U+2070-2079, U+2080-2089, U+2190-2194, U+2212, U+2248, U+2260, U+221E, U+2264-2265`; features `zero, calt, ccmp, locl, kern, case, frac, sups, subs` |
+| `display-ligandry.woff2` | `@fontsource-variable/newsreader` 5.3.0 (Newsreader, Production Type, a dev dependency) `newsreader-latin-standard-normal.woff2` (axes `wght` 200 to 800, `opsz` 6 to 72) | **36,384 bytes, 205 glyphs**; budget 40 KB | the Latin set `U+0020-007E, U+00A0-00FF, U+2010-2027, U+2030, U+2032-2033, U+2070-2079, U+2080-2089, U+20AC, U+2190-2194, U+2212, U+221E, U+2248, U+2260, U+2264-2265`; built by `build-fonts.py` with fontTools' instancer (`opsz` pinned to 60, the display cut; `wght` narrowed to 400 to 560), features `tnum, lnum, pnum, kern, liga, calt, ccmp, locl, case, frac, sups, subs` |
 
-`font-display: swap`; fallback `system-ui, "Segoe UI", sans-serif` and `ui-monospace, "SF Mono", Menlo, monospace`. **A build test scans every string in `src/**` and `messages/*.json` and fails if any character is outside the cmap of the shipped font** (HT16). No web-font host is ever contacted (CSP, 9.3). Licences: OFL files ship with the fonts.
+`font-display: swap`; fallback `system-ui, "Segoe UI", sans-serif`, `ui-monospace, "SF Mono", Menlo, monospace` and, for the display face, `"Ligandry Sans", Georgia, serif`; the display file is preloaded in `index.html` so a title does not reflow. **A build test scans every string in `src/**` and `messages/*.json` and fails if any character is outside the cmap of the shipped font** (HT16). No web-font host is ever contacted (CSP, 9.3). Licences: OFL files ship with the fonts.
 
 | Token | Size / line | Use |
 |---|---|---|
@@ -2570,8 +2631,11 @@ Full **JetBrains Mono 1.0.6** Regular lacks `⁻ ↵ ○ ⏸ ⌘ ⇧ ⌥` (so no
 | `--text-2xl` | `clamp(24px, 1.5rem + .8vw, 32px)` / 40 | Home card, the Sentence on Review |
 | `--text-num` | 28 / 34 | hero readouts (counts, ETA), Inter, proportional figures |
 | `--text-gauge` | 40 / 44 | Bridge gauge numerals, mono |
+| `--text-display` | `clamp(30px, 1.5rem + 1.2vw, 44px)` / 1.08 | **page titles (every H1)**, display face (`.page-title`) |
+| `--text-display-lg` | `clamp(38px, 1.7rem + 2.6vw, 68px)` / 1.02 | the Home card's title, display face (`.display-lg`) |
+| `--text-kpi` | `clamp(32px, 1.2rem + 1.6vw, 48px)` / 1 | instrument numerals (`Kpi`, `.kpi`): display face, tabular lining figures, the unit beside them in mono |
 
-Weights 400 body, 500 labels and table headers, 600 titles. Letter-spacing 0 (+0.02em on monograms and small caps). Prose width capped at 72 characters. Numbers in tables, charts and the Sentence use `font-variant-numeric: tabular-nums slashed-zero`. Units are non-breaking and in a lighter weight. The minus sign is U+2212. Identifiers (seeds, hashes, SMILES, commands, logs) use mono and are never grouped.
+Weights 400 body, 500 labels and table headers, 600 titles (UI text), **440 for the display face** (`--weight-display`; its variable range is 400 to 560). Letter-spacing 0 (+0.02em on monograms; `-0.012em` on page titles and `-0.022em` on the Home title). **Legends** (`.legend`, `Legend`) are mono capitals at `--text-xs` with `+0.075em` tracking in `--ink-3`; inside a table head they stay in the sans (mono capitals are too wide for column headings) and **a unit inside a legend is never capitalised** (`nM` is not `NM`, `mM` is not `MM`). Three families, three jobs: Newsreader for titles and the big numerals, Inter for everything you read, JetBrains Mono for legends, identifiers and readouts. Prose width capped at 72 characters. Numbers in tables, charts and the Sentence use `font-variant-numeric: tabular-nums slashed-zero`. Units are non-breaking and in a lighter weight. The minus sign is U+2212. Identifiers (seeds, hashes, SMILES, commands, logs) use mono and are never grouped.
 
 ### 8.6 Spacing, layout, radii, shadows, z-order
 
@@ -2622,6 +2686,8 @@ Motion explains cause and effect (where a panel came from, which row became this
 | Sentence: changed words flash once (600 ms wash) | static underline plus a `changed` chip for 3 s |
 | Gauge and sparkline glide (at most 4 updates per second) | values step without interpolation |
 
+Added with the Spectral bench look (every one of them has its twin, and only the last loops): **a number glides** to its new value in at most 400 ms (`useTween`, `AnimatedNumber`; the final value at once under reduced motion); **a value that changed is washed once** for 600 ms and keeps a 2 px underline for 3 s (`useChangeFlash`, class `.changed`; the underline is also its reduced-motion twin); **a text container rises 6 px** on first paint (`.rise`, `transform` only: a half-transparent label would fail contrast mid-animation, so text never fades); **decorative art fades in level by level** once (`.fade-in` on the Home contour lines, `aria-hidden`); the **primary button grows a 2 px spectrum line** from its centre on hover and focus (static under reduced motion, hidden in forced colours); the live-state marker (`.live-dot`) is the one new looping element and is defined, like the others, in `base.css` only (a stylelint rule enforces it), with a still ring as its twin.
+
 Rules: only `transform` and `opacity` animate; **nothing animates inside virtualised rows**; nothing loops forever except an indeterminate indicator, a live-state indicator and their twins; nothing flashes more than 3 times a second; animations pause when the tab is hidden; `MotionConfig reducedMotion="user"` wraps the app and the user setting overrides the system in either direction; `LazyMotion` with `domAnimation` keeps the bundle small. HT14 asserts that no transform animation runs under reduced motion on any route.
 
 ### 8.9 Iconography
@@ -2633,7 +2699,7 @@ No emoji and no icon fonts (the previous interface's icons rendered as missing-g
 
 All charts are `ChartFrame` children. **One axis, never dual.** Colour follows the entity: an engine is always its own colour, even when others are hidden. A legend is always present for two or more series; direct labels on at most four series. Hover crosshair and tooltip; recessive gridlines (`--line-1`); baseline `--line-2` at 1.5 px; lines 2 px; markers at least 8 px;
 a 2 px surface gap between adjacent fills. Engines may be overlaid (8.3) but always with their marker shape and name in the legend. Engine marks sit on `--bg-1` or `--bg-2` only. Every chart has a **table view**, a one-sentence text summary and, for brushes, range inputs. Sequential ramps (`--seq-*`) encode continuous magnitude only and never in a cell that also encodes an engine; diverging (`--div-*`) for correlation, with numeric labels in cells.
-In `forced-colors` and print, texture and marker shapes replace hue. The ECharts theme is generated from `tokens.ts`, so charts and CSS cannot disagree. Above 20,000 points the server returns bins, not points.
+In `forced-colors` and print, texture and marker shapes replace hue. The charts read the CSS custom properties (and `tokens.ts` where a script needs a value), so charts and CSS cannot disagree. Above 20,000 points the server returns bins, not points.
 
 ### 8.11 Number formats (one module)
 
@@ -2692,8 +2758,8 @@ Every component ships in `/__gallery` with **all** its states, in both themes an
 
 ### 8.14 Token pipeline and Tailwind mapping
 
-`tokens.json` is the single source. `scripts/gen-tokens.mjs` writes `src/styles/tokens.css` (the three theme scopes above) and `src/shared/theme/tokens.ts` (constants for ECharts and Mol*). A CI job (`check-contrast`) parses `tokens.json` and asserts every ratio in 8.2; `check-palette` re-implements the validator's thresholds (lightness band, chroma floor, colour-blind 8, normal 15, 3:1) against the five engine hues on `bg-1`, `bg-2`, in both themes, and fails on a regression;
-`check-glyphs` enforces 8.5. Components use semantic Tailwind classes only (no raw hex outside the generated files; ESLint and stylelint rule `no-raw-hex`).
+`tokens.json` is the single source. `scripts/gen-tokens.mjs` writes `src/styles/tokens.css` (the three theme scopes above) and `src/shared/theme/tokens.ts` (constants for the charts and the 3D viewer). A CI job (`check-contrast`) parses `tokens.json` and asserts every ratio in 8.2; `check-palette` re-implements the validator's thresholds (lightness band, chroma floor, colour-blind 8, normal 15, 3:1) against the five engine hues on `bg-1`, `bg-2`, in both themes, and fails on a regression;
+`check-glyphs` enforces 8.5. The identity layer (display type, `.legend`, `.panel`, `.graticule`, `.reticle`, the spectrum band, gauges, entrance and change motion) lives in `src/styles/identity.css`, imported by `base.css`; its React primitives (`BrandMark`, `Legend`, `Panel`, `Quantity`, `Kpi`, `SpectrumRule`, `MiniBar`, `AnimatedNumber`, `ContourField`) are exported from `shared/ui`, and the motion hooks (`useTween`, `useChangeFlash`, `useMotionReduced`) from `shared/lib`. Components use semantic Tailwind classes only (no raw hex outside the generated files; ESLint and stylelint rule `no-raw-hex`).
 
 ```css
 @import "tailwindcss";
@@ -2748,8 +2814,9 @@ No assistive-technology user has touched this design; the 3D editor, the 100,000
 | Budget | Value | Evidence |
 |---|---|---|
 | Shell JS (React, Router, Query, Table, Virtual, Radix, motion, cmdk, zustand, zod, icons) | at most 260 KB gzip | a probe build with these libraries gave 185 KB gzip (585 KB minified) [N: proposal probe, not reproduced here] |
-| Charts chunk (ECharts modular: bar, scatter, line, heatmap, custom, canvas) | about 230 KB gzip, lazy, loaded on Results only | [N] |
-| 3D chunk (Mol*, default plugin UI) | about 985 KB gzip, lazy, prefetched on idle after a Results page opens, never in the shell | [N] |
+| Charts chunk (token-styled SVG: score landscape, scatter, agreement matrix, funnel, sparkline) | 14.9 KB gzip measured on 2026-11-21 (budget 25 KB), lazy, loaded on Results, Consensus and the live screen | [V] |
+| 3D chunk (first-party WebGL 2 renderer) | 28.5 KB gzip measured on 2026-11-21 after the bond-roles overlay and the induced-fit trace (budget 30 KB), lazy, loaded only when a viewer opens, never in the shell | [V] |
+| A page's weight: its route chunk and everything it can load beyond the shell (static and dynamic imports, message domains) | the heaviest page at most 150 KB gzip; 138.7 KB measured on 2026-11-21 (the pocket step). The sum of all route chunks is printed but is not a budget: nobody downloads them all | `scripts/check-route-weight.mjs` on the production build, limit in `apps/web/.route-weight.json` [V] |
 | Fonts | 95.7 KB Inter + 32.6 KB and 33.9 KB mono | [V] |
 | Interaction | INP under 200 ms; wizard step change under 100 ms; plan response under 300 ms for set-level summaries | Playwright traces |
 | Scrolling | 60 fps through 100,000 rows; no long task over 50 ms while scrolling | `PerformanceObserver` in the perf suite |
@@ -2763,7 +2830,7 @@ Live streams are rate-limited: progress at 4 Hz, log lines batched per animation
 
 | Case | Behaviour |
 |---|---|
-| **The interface with no internet** (normal: the page comes from `127.0.0.1`) | complete: no CDN, no remote fonts, images or analytics. CSP: `default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; style-src-attr 'unsafe-inline'; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'` (`style-src-attr` because `motion` sets inline styles [I]; Mol* and ECharts requirements are verified in the gallery and any loosening needs a recorded reason). A Playwright test aborts every non-localhost request and asserts none was attempted (HT13). |
+| **The interface with no internet** (normal: the page comes from `127.0.0.1`) | complete: no CDN, no remote fonts, images or analytics. CSP: `default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; style-src-attr 'unsafe-inline'; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'` (`style-src-attr` because `motion` sets inline styles [I]; the 3D viewer's and the charts' requirements are verified in the gallery and any loosening needs a recorded reason). A Playwright test aborts every non-localhost request and asserts none was attempted (HT13). |
 | **Features that need the internet** | enumerated and carry a globe glyph: PDB fetch, installs and updates, the Boltz-2 alignment server, model downloads. Offline each is disabled with a reason and an alternative (`Upload the file instead`). |
 | **Installing with no internet** | the offline bundle (S19, S24). |
 | **The server is not reachable** | the banner of 2.9; the open page keeps its draft; reads fail gracefully. |
@@ -2815,8 +2882,8 @@ Versions are exact in `package.json`; `package-lock.json` is committed; a weekly
 | Routing | TanStack Router (file-based) with `@tanstack/router-plugin` | 1.170.44; plugin 1.168.45 (peer `@tanstack/react-router ^1.170.44`, `vite >=8` ok) | typed search params carry the URL-is-the-view state; `routeTree.gen.ts` is generated and **not committed** [I: confirmed in the M0 probe; fallback is a code-based tree with a glob registry] |
 | Tables | `@tanstack/react-table` behind our own `DataGrid` | **8.21.3** | **not** the registry's latest 9.3.1: v9.3.1 exports `useTable`, `createTableHook`, `FlexRender` and `Subscribe` and no `useReactTable` from its main entry (read from the published package [V]; a `/legacy` entry exists); v9 is a separate, tested migration behind the wrapper |
 | Virtualisation | `@tanstack/react-virtual` | 3.14.18 | |
-| Charts | Apache ECharts, modular imports, canvas renderer | 6.1.0 | |
-| 3D | Mol* | 5.13.1 | headless plugin with Ligandry's own controls (10.8) |
+| Charts | own SVG charts in `shared/charts` (no charting library; Apache ECharts was removed from `package.json` on 2026-11-21 because nothing imported it) | n/a | |
+| 3D | own WebGL 2 renderer in `shared/viewer` (no library; Mol* was removed from `package.json` on 2026-11-21 because nothing imported it) | n/a | see 10.8 |
 | API types and client | `openapi-typescript`; `openapi-fetch` | 7.13.0; 0.17.0 | generated from the live OpenAPI; today's output is almost untyped [N], hence the backend response-model work |
 | Small state | zustand | 5.0.15 | theme, density, panels, query-based selection |
 | Runtime validation | zod | 4.6.7 | stream events, URL search params, form schema subset |
@@ -2863,9 +2930,9 @@ apps/web/
       form/          SchemaForm (reads x-ligandry)                                                                  [W6]
       system/        PreflightRow, SystemStepCard, InstallStepRow, CommandPreview, LogViewer, StorageBar             [W3]
       chem/          MoleculeDrawing, BondList, FlexBadge                                                           [W7]
-      viewer/        Mol* adapter, box shape and picking, pose loader                                              [W5]
+      viewer/        WebGL 2 renderer, camera, box handles, picking, structure readers                                              [W5]
       data/          DataGrid, FilterBar, ScoreCell, RangeBar, PoseList                                            [W8]
-      charts/        ChartFrame, chart types, ECharts theme from tokens                                            [W8]
+      charts/        ChartFrame, SVG chart types (landscape, scatter, agreement, funnel, sparkline)                                            [W8]
     styles/          tokens.css (generated, committed), fonts.css, base.css, forced-colors.css                     [W2]
   (no messages/ here: the one catalogue is ligandry/messages/*.json, 9.4; gen-messages.mjs copies it into the bundle at build)   [W9]
   gallery/           /__gallery entries, one file per component                                                    [W2]
@@ -2958,10 +3025,10 @@ The form generator reads each engine's JSON schema plus annotations the backend 
 
 Applying a preset patches the values; the preset chip becomes `Custom` as soon as the values stop deep-equalling it; `Reset` returns the engine default. A property without annotations is shown only with Expert controls on.
 
-### 10.8 Mol* integration
+### 10.8 The viewer (first-party WebGL 2)
 
-`shared/viewer` creates one `PluginContext` with Ligandry's own React controls (no Mol* chrome). The **box** is a custom shape representation (wireframe plus six face handles and a centre handle) updated from the draft; picking uses the canvas identify API; a drag calls the same numeric setters as the keyboard path. It depends on Mol*'s interaction internals and is the first thing to prototype (a spike, 12).
-Poses load as SDF and the receptor as PDB; the receptor is cached across molecules; dispose on route exit; a lost-context handler. The viewer never owns state: the camera is local; everything else lives in zustand and the URL.
+`shared/viewer` is first-party code with no 3D library. `ViewerShell` (frame, controls, legend, text twin) and `ViewerStage` (the focusable region, canvas, overlays, toolbar) are always loaded (about 7 KB gzip); the controller `webgl-viewer.ts` and everything it needs load lazily in their own chunk. The controller owns the GL context, builds the scene from props (`scene.ts`: spheres, cylinders, picks), keeps the camera rig (turntable, damped), fades poses, picks on the CPU (a ray against the sphere list), runs the box drag (`boxDrag.ts`) and writes the overlays' DOM directly: React holds no per-frame state. Colours are palette slots read from the CSS custom properties (re-read on a theme change; forced colours draw in the system ink). The box handles are DOM elements positioned by projection, which is why they keep the page's focus ring and hit targets; a drag calls `onBoxChange` once, at release.
+Poses load as SDF (or HETATM text) and the receptor as PDB; the receptor is cached across molecules; dispose on route exit; a lost-context handler. The viewer never owns state: the camera is local; everything else lives in zustand and the URL. The 3D handles are a pointer enhancement (`aria-hidden`); the numeric panel and the handle buttons are the accessible path.
 
 ### 10.9 Build, packaging, serving
 
@@ -3199,7 +3266,7 @@ interface PreflightCheck { id: string /* 'P05' */; group: 'computer'|'gpu'|'disk
 ### 11.5 Capability flags
 
 `GET /api/system` returns `capabilities` as booleans; each interface feature is behind one and shows a `Why?` when false: `session_token`, `plan_api`, `install_api`, `samples`, `receptor_upload`, `receptor_keep_hetero`, `receptor_flex`, `box_suggest`, `box_drag`, `pocket_scan`, `redock_check`, `depictions`, `csv_gz_intake`, `flex_audit`, `streaming_audit`, `bond_freeze`, `fixed_shape_mode`, `limits_probe`,
-`engine_progress_per_ligand`, `stop_keeps_partial`, `replicate_runs`, `typed_contacts`, `pose_serving`, `receipts`, `consensus_custom`, `export_jobs`, `offline_bundle`, `remote_backends`. **`fixed_shape_mode` MUST be false until the audit worker ships** (FX-2).
+`engine_progress_per_ligand`, `stop_keeps_partial`, `replicate_runs`, `typed_contacts`, `pose_serving`, `pose_validity`, `receipts`, `consensus_custom`, `export_jobs`, `offline_bundle`, `remote_backends`. **`fixed_shape_mode` MUST be false until the audit worker ships** (FX-2).
 
 ### 11.6 Engine and preparation changes the interface's promises depend on
 
@@ -3277,7 +3344,7 @@ The backend list of section 11 has **118 operations** (97 new, 19 changed, 2 exi
 
 **Browser and environment [V].** Playwright's cached Chromium needs `LD_LIBRARY_PATH=/home/aleff/.tools/browser-libs/lib/usr/lib/x86_64-linux-gnu` on this host. Reproduced for this specification: `playwright-core` 1.64.0 launched the cached `~/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome` (Chromium 151.0.7922.34) with `executablePath` and the arguments
 `--no-sandbox --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader`, and `canvas.getContext('webgl2')` returned `WebGL 2.0 (OpenGL ES 3.0 Chromium)` on `ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device ...))`. So viewer tests are possible, in software and slowly; they assert state and DOM, not pixels.
-The owner's real browser (a Windows browser reaching WSL by localhost forwarding [I]) and its GPU WebGL are **not** verified.
+The owner's real browser (a Windows browser reaching WSL by localhost forwarding [I]) and its GPU WebGL: **measured on 2026-11-21** through the Windows Chrome 157 (headless, a throw-away profile, driven over the DevTools protocol by `apps/web/scripts/gpu-check-windows.ps1`; WSL2's localhost is reachable from Windows [V]): the 3D view reaches `ready` and the Doctor's `3D view in this browser` row reads **3.0 ms per frame on the Intel integrated graphics** (what Chrome picks by default on this laptop) and **1.0 to 1.1 ms per frame on the NVIDIA GeForce RTX 5070 Laptop GPU** (`--force-high-performance-gpu`), against about 254 ms in software; neither shows the software line. Not measured: a headed desktop session, Firefox, Safari, other graphics cards.
 
 ### 13.2 The honesty suite (`HT01` to `HT22`)
 
@@ -3393,7 +3460,7 @@ No usability claim, screen-reader result, real-browser GPU WebGL behaviour, nati
 | R8 | **Compatibility rows resting on inference** (20.04, 22.04, aarch64, AMD and Intel OpenCL, WSL1, driver minimums). | wrong advice on real machines | copy says "usually" until verified; a real-machine checklist per [I] state; simulated hosts for the logic only | a command that does not work on a real machine |
 | R9 | **The local server runs code and downloads software** with no auth today. | security | session, Origin and Host allow-list and DNS-rebinding tests before any install endpoint (3.5); the simulator absent from the wheel | an external review of the API surface |
 | R10 | **Toolchain churn:** registry latest majors are TypeScript 7.0.2, React 19.3.0, TanStack Table 9.3.1; Vitest 5 needs Node 22.12. | breakage | exact pins, lockfile, wrappers; `PINS.md`; separate tested upgrades | the M0 probe build |
-| R11 | **The 3D box editor is the hardest front-end piece** and Mol* is large (about 985 KB gzip); Mol* has no box gizmo; its PDBQT reader guesses elements. | the Pocket step | numeric, residue and molecule modes are complete without dragging; SDF and PDB served; a spike (S1) decides `box_drag`; no WebGL 2 fallback; WebGL on the owner's real browser is unverified | the spike cannot pick and drag a handle smoothly |
+| R11 | **The 3D box editor is the hardest front-end piece** (resolved on 2026-11-21 by a first-party renderer of 23 KB gzip with its own box handles and readers; WebGL on a real Windows Chrome was measured on 2026-11-21: see 13.10). Originally: Mol* is large (about 985 KB gzip), has no box gizmo, and its PDBQT reader guesses elements. | the Pocket step | numeric, residue and molecule modes are complete without dragging; SDF and PDB served; a spike (S1) decides `box_drag`; no WebGL 2 fallback; WebGL on the owner's real browser is unverified | the spike cannot pick and drag a handle smoothly |
 | R12 | **Copy volume and cognitive load.** The server writes the Sentence, notices, Decisions and the catalogue; dozens of heads-ups can bury the blocker. | trust, safety | one catalogue shared by browser, CLI and exports; golden-text tests; only decisions and blockers stop Start; heads-ups grouped by cause and capped | participants dismiss notices without reading |
 | R13 | **Accessibility has no user evidence.** The 3D editor, the 100,000-row grid and the charts are the hard cases. | exclusion | a twin for each; NVDA and Narrator on a Windows browser, Orca on Ubuntu, before each release | a manual pass finds a blocking issue |
 | R14 | **Rigid-body mode is a deliberate hole** in "this should never happen". | directive 2 | acknowledgement, per-screen record, stamp everywhere, capability flag off until the audit worker exists, the owner's own word; the owner decides OD4 | the owner prefers it hidden |
@@ -3462,9 +3529,9 @@ Listed in 11.5. A flag is added only with the backend operation it gates; a flag
 
 ### A.5 Glossary terms that get hovercards (the content list)
 
-One catalogue (`glossary` in `ui.json`); each entry: a one-sentence definition, the unit and direction where it applies, and, on pages with data, an "On your data" line. Terms (66): free bond, frozen bond, rigid body, no bond can rotate, starting shape, torsion, `BRANCH`, `TORSDOF`, torsional term, large ring (macrocycle), amide, OH, NH and SH hydrogen (polar-H), symmetric group, ester, SMARTS, SMILES, canonical SMILES, PDBQT, SDF, DLG,
+One catalogue (`glossary` in `ui.json`); each entry: a one-sentence definition, the unit and direction where it applies, and, on pages with data, an "On your data" line. Terms (75): free bond, frozen bond, rigid body, no bond can rotate, starting shape, torsion, `BRANCH`, `TORSDOF`, torsional term, large ring (macrocycle), amide, OH, NH and SH hydrogen (polar-H), symmetric group, ester, SMARTS, SMILES, canonical SMILES, PDBQT, SDF, DLG,
 box, pocket, grid spacing, grid points, scoring maps (AutoGrid), seed, replicate, search repetitions (runs), automatic search budget, budget ceiling, convergence, stop reason, cluster, pose, RMSD, estimated free energy of binding (ΔG), Ki, kcal/mol, CNNscore, CNNaffinity, CNN_VS, CNN variance, exhaustiveness, local search (ADADELTA), `minimizedAffinity`,
-alignment (MSA), lDDT, pLDDT, binder probability, affinity value (log10 IC50), consensus, normalisation (min-max, rank), Spearman correlation, control, hit rule, plan, decision, policy, receipt, record, evidence (measured here, estimate, not verified), compute capability, CUDA, OpenCL, micromamba, install folder.
+alignment (MSA), lDDT, pLDDT, binder probability, affinity value (log10 IC50), consensus, normalisation (min-max, rank), Spearman correlation, control, hit rule, plan, decision, policy, receipt, record, evidence (measured here, estimate, not verified), compute capability, CUDA, OpenCL, micromamba, install folder; and, added with the settings pattern (4.4: a label explains its own term in one plain sentence), grid padding, pH, hydrogens, number of runs (`nrun`), heuristics, local search method (`lsmet`), number of evaluations (`nev`), CNN scoring, autobox add.
 
 ---
 
@@ -3476,7 +3543,7 @@ All scratch work lived under the session scratchpad, outside the repository. Not
 
 | # | Check | Result |
 |---|---|---|
-| B1 | Palette validator (`validate_palette.js`) on the five engine hues, `--pairs all`, dark on `#13161a`, `#1a1d23`, `#22262d`; light on `#fbfbfa`, `#f5f6f7`, `#eaecef`, `#ffffff` | all hard checks pass on every surface; dark on `#22262d` warns (AD, B2 at 2.83); worst colour-blind 8.5 dark and 8.4 light; worst normal-vision 15.6 in both |
+| B1 | Palette validator (`validate_palette.js`) on the five engine hues, `--pairs all`, dark on `#10131d`, `#171b28`, `#1f2434`; light on `#faf8f3`, `#f4f1ea`, `#e8e4da`, `#ffffff` | all hard checks pass on every surface; dark on `#1f2434` warns (AD, B2 at 2.88 and 2.87); worst colour-blind 8.5 dark and 8.4 light; worst normal-vision 15.6 in both |
 | B2 | The same validator on the other proposals' engine palettes, all pairs | guided-first dark: colour-blind 1.6, normal 10.6 (fails); guided-first light: normal 12.9 (fails), colour-blind 6.1 (warn); trust-and-transparency dark: 1.6 and 9.8 (fails) |
 | B3 | WCAG contrast of every text, control-border and state token pair (script) | the tables of 8.2 |
 | B4 | npm registry: existence of every pinned version; `peerDependencies` and `engines` of Vite, `@vitejs/plugin-react`, `@tailwindcss/vite`, Vitest, TanStack Router and its plugin, `openapi-typescript`, `motion`, Mol*, `typescript-eslint` | all exist; the constraints of 10.1 |
@@ -3509,5 +3576,10 @@ Engine limits (57 torsions, 256 atoms, 32 atom types), the 0.2983 kcal/mol per t
 
 ### B.3 Not verified
 
-Any behaviour of the interface (none exists); any usability claim; any screen-reader result; WebGL on the owner's real browser; Mol* box dragging; a build of the exact pinned combination; Lighthouse scores; real installs on Ubuntu 20.04 or 22.04, aarch64, AMD or Intel GPUs, old drivers, proxies, TLS interception, WSL1 (every state tagged [I] in 3.7); the minimum-driver table; every Windows-side WSL command; the size of slim `cuda-core` wheels; the Blackwell compile time; the preparation time of the 15,000-atom protein;
+Any behaviour of the interface (none exists); any usability claim; any screen-reader result; WebGL in a headed desktop session, Firefox or Safari (Windows Chrome headless was measured, 13.10); Mol* box dragging (Mol* is no longer used); a build of the exact pinned combination; Lighthouse scores; real installs on Ubuntu 20.04 or 22.04, aarch64, AMD or Intel GPUs, old drivers, proxies, TLS interception, WSL1 (every state tagged [I] in 3.7); the minimum-driver table; every Windows-side WSL command; the size of slim `cuda-core` wheels; the Blackwell compile time; the preparation time of the 15,000-atom protein;
 GNINA without any NVIDIA driver; AutoDock-GPU on a processor OpenCL runtime; whether a cheaper embedding yields the same torsion tree; the docking-quality effect of handing GNINA the PDBQT; everything about Vina-GPU, Boltz-2 and DynamicBind; whether one `EventSource` plus polling suffices for several tabs; the proposal probe build sizes (9.2).
+
+> **Review note 2026-11-20 (trust wording).** The trust-check and control sentences used to say the box and effort "are adequate" and that a control shows "how far the engines can be
+> trusted for this protein". A one-molecule re-dock shows that this molecule's pose was reproduced, not that the setup suits a screen: an independent full-text study found no exploitable
+> relationship between pose accuracy and screening performance (Chaput & Mouawad, J Cheminform 2017;9:37), and retrospective enrichment depends strongly on how decoys were built (Chaput et al.,
+> J Cheminform 2016;8:56). The sentences now say what the evidence supports. See `docs/design/UPGRADE_RECOMMENDATION_2026-11-20.md`, section 8.

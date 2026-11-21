@@ -113,7 +113,7 @@ export function ScreensPage() {
   return (
     <div className="content-gutter mx-auto w-full max-w-[var(--layout-content-max)] space-y-4 py-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <h1 className="text-xl font-[600] text-ink">{copy('ui.screens.title')}</h1>
+        <h1 className="page-title">{copy('ui.screens.title')}</h1>
         <div className="flex flex-wrap items-end gap-3">
           <TextField
             ref={searchRef}
@@ -180,7 +180,7 @@ export function ScreensPage() {
             <table className="w-full border-collapse text-sm">
               <caption className="sr-only">{copy('ui.screens.title')}</caption>
               <thead>
-                <tr className="border-b border-line-2 text-left text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">
+                <tr className="border-b border-line-2 text-left legend">
                   <th scope="col" className="py-2 pr-3">{copy('ui.screens.col.name')}</th>
                   <th scope="col" className="py-2 pr-3">{copy('ui.screens.col.status')}</th>
                   <th scope="col" className="py-2 pr-3">{copy('ui.screens.col.target')}</th>

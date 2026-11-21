@@ -143,3 +143,95 @@ describe('ManagedList', () => {
     expect(screen.queryByRole('textbox')).toBeNull();
   });
 });
+
+describe('SchemaForm: the settings pattern (4.4, 4.7, 4.8)', () => {
+  const values = { nrun: 50, heuristics: true, lsmet: 'ad', nev: 2500000 };
+  const presetBaseline = (field: { key: string }) => (field.key === 'nrun' ? { value: 50, source: 'preset' as const, presetTitle: 'Balanced' } : undefined);
+
+  it('shows the default beside every parameter, with its unit and where it comes from, and a Changed marker only when the value differs', () => {
+    const { rerender } = render(<SchemaForm idPrefix="t" schema={schema} values={values} onChange={vi.fn()} baselineOf={(field) => presetBaseline(field) ?? (field.key === 'heuristics' ? { value: true, source: 'engine' } : undefined)} />);
+    const row = document.querySelector('[data-field="nrun"]') as HTMLElement;
+    expect(row.getAttribute('data-changed')).toBe('false');
+    expect(row.querySelector('[data-setting-default]')?.textContent?.replace(/\s/g, ' ')).toContain('50 runs');
+    expect(within(row).getByText('Balanced preset')).not.toBeNull();
+    expect(within(row).queryByText('Changed')).toBeNull();
+    rerender(<SchemaForm idPrefix="t" schema={schema} values={{ ...values, nrun: 80 }} onChange={vi.fn()} baselineOf={presetBaseline} />);
+    expect((document.querySelector('[data-field="nrun"]') as HTMLElement).getAttribute('data-changed')).toBe('true');
+    expect(within(document.querySelector('[data-field="nrun"]') as HTMLElement).getByText('Changed')).not.toBeNull();
+  });
+
+  it('resets through onReset when the page gives one (it removes the value the person set), and names the preset it returns to', async () => {
+    const onReset = vi.fn();
+    const onChange = vi.fn();
+    render(<SchemaForm idPrefix="t" schema={schema} values={{ ...values, nrun: 80 }} onChange={onChange} onReset={onReset} baselineOf={presetBaseline} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Reset Search repetitions (runs) to the Balanced preset' }));
+    expect(onReset).toHaveBeenCalledWith('nrun');
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('resets with Alt+Backspace from inside the field', async () => {
+    const onReset = vi.fn();
+    render(<SchemaForm idPrefix="t" schema={schema} values={{ ...values, nrun: 80 }} onChange={vi.fn()} onReset={onReset} baselineOf={presetBaseline} />);
+    await userEvent.click(screen.getByRole('textbox', { name: 'Search repetitions (runs)' }));
+    await userEvent.keyboard('{Alt>}{Backspace}{/Alt}');
+    expect(onReset).toHaveBeenCalledWith('nrun');
+  });
+
+  it('offers Compare only for a changed parameter, and only when the page gives a body for it', async () => {
+    const renderCompare = vi.fn((_field: unknown, view: { yoursText: string; defaultText: string }) => <p>{`${view.defaultText} against ${view.yoursText}`}</p>);
+    const { rerender } = render(<SchemaForm idPrefix="t" schema={schema} values={values} onChange={vi.fn()} baselineOf={presetBaseline} renderCompare={renderCompare} />);
+    expect(screen.queryByRole('button', { name: 'Compare' })).toBeNull();
+    rerender(<SchemaForm idPrefix="t" schema={schema} values={{ ...values, nrun: 80 }} onChange={vi.fn()} baselineOf={presetBaseline} renderCompare={renderCompare} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Compare' }));
+    expect(screen.getByText(/50 runs against 80 runs/)).not.toBeNull();
+  });
+
+  it('checks a typed number at once: it says what is wrong beside the field, offers the fix, and does not write the invalid value', async () => {
+    const onChange = vi.fn();
+    render(<SchemaForm idPrefix="t" schema={schema} values={values} onChange={onChange} />);
+    const field = screen.getByRole('textbox', { name: 'Search repetitions (runs)' });
+    await userEvent.clear(field);
+    onChange.mockClear();
+    await userEvent.type(field, '5000');
+    expect(onChange).not.toHaveBeenCalledWith('nrun', 5000);
+    expect(field.getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getAllByText(/must be at most 1000\s*runs\./).length).toBeGreaterThan(0);
+    await userEvent.click(screen.getByRole('button', { name: /^Use 1000/ }));
+    expect(onChange).toHaveBeenLastCalledWith('nrun', 1000);
+  });
+
+  it('restores the last good value when the typed one is abandoned', async () => {
+    const onChange = vi.fn();
+    render(<SchemaForm idPrefix="t" schema={schema} values={values} onChange={onChange} />);
+    const field = screen.getByRole('textbox', { name: 'Search repetitions (runs)' });
+    await userEvent.clear(field);
+    await userEvent.type(field, '0');
+    await userEvent.click(screen.getByRole('button', { name: /^Restore 50/ }));
+    expect((screen.getByRole('textbox', { name: 'Search repetitions (runs)' }) as HTMLInputElement).value).toBe('50');
+    expect(screen.queryByRole('button', { name: /^Restore/ })).toBeNull();
+    expect(onChange).not.toHaveBeenCalledWith('nrun', 0);
+  });
+
+  it('keeps only the parameters that match a search, and opens the fold that holds them; says so when none matches', () => {
+    const { rerender } = render(<SchemaForm idPrefix="t" schema={schema} values={values} onChange={vi.fn()} query="local" />);
+    expect(screen.queryByRole('textbox', { name: 'Search repetitions (runs)' })).toBeNull();
+    const fold = screen.getByText('Local-search method').closest('details') as HTMLDetailsElement;
+    expect(fold.open).toBe(true);
+    rerender(<SchemaForm idPrefix="t" schema={schema} values={values} onChange={vi.fn()} query="zzz" />);
+    expect(screen.getByText('No setting matches “zzz”.')).not.toBeNull();
+  });
+});
+
+describe('SchemaForm: a label that is a term of the glossary explains itself', () => {
+  it('puts a help button beside the label of a parameter whose key is a glossary term, and none beside one that is not', async () => {
+    render(<SchemaForm idPrefix="gloss" schema={schema} values={defaultValues(schema)} onChange={vi.fn()} />);
+    // `nrun` is in the glossary (A.5): one plain sentence, opened on focus.
+    const help = screen.getByRole('button', { name: 'Explain Search repetitions (runs)' });
+    help.focus();
+    expect(await screen.findByText(/repeats its search/i)).not.toBeNull();
+    // The seed is drawn elsewhere and a managed value has no row; a key the glossary does not hold has no button.
+    const unknown = normalizeSchema({ type: 'object', properties: { mystery: { type: 'integer', 'x-ligandry': { label: 'Mystery', help: 'h', level: 'basic', group: 'G' } } } });
+    render(<SchemaForm idPrefix="mystery" schema={unknown} values={{ mystery: 1 }} onChange={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'Explain Mystery' })).toBeNull();
+  });
+});

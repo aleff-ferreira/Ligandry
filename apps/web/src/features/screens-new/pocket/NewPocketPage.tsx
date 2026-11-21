@@ -33,15 +33,12 @@ import {
   StepFrame,
   planField,
   stepHref,
+  useDefaults,
   useEngineNames,
   useWizard,
-} from "../../../shared/plan";
-import {
-  useFeature,
-  useFixRunner,
-  usePageShortcut,
-  type MarginNotes,
-} from "../../../shared/shell";
+  type PatchMeta,
+} from '../../../shared/plan';
+import { useFeature, useFixRunner, usePageShortcut, type MarginNotes } from '../../../shared/shell';
 import {
   Banner,
   Button,
@@ -52,7 +49,6 @@ import {
   NumberField,
   ResidueInput,
   Select,
-  Slider,
   StatusPill,
   Tag,
   TextField,
@@ -70,7 +66,8 @@ import {
   isValidBox,
   readDraftBox,
   type PocketWay,
-} from "./model";
+} from './model';
+import { PaddingSetting, SpacingSetting } from './PocketSettings';
 
 const ENGINE_STATUS_KIND: Record<
   "ok" | "warn" | "blocked" | "ignores_box",
@@ -123,8 +120,14 @@ export function NewPocketPage() {
       (draft?.pocket as { center?: number[]; size?: number[] } | undefined),
   );
   const draftSource = draft?.pocket?.source ?? null;
-  const spacing = draft?.pocket?.spacing ?? 0.375;
-  const padding = draft?.pocket?.padding ?? 4;
+  // The defaults are the server's (`GET /api/defaults`): the draft carries the value in force, and the default stands in where the draft has none. With neither,
+  // a value is not sent and not shown (never guessed here, L2).
+  const defaults = useDefaults();
+  const defaultSpacing = defaults.draft('pocket.spacing')?.value;
+  const defaultPadding = defaults.draft('pocket.padding')?.value;
+  const spacing: number | null = draft?.pocket?.spacing ?? (typeof defaultSpacing === 'number' ? defaultSpacing : null);
+  const padding: number | null = draft?.pocket?.padding ?? (typeof defaultPadding === 'number' ? defaultPadding : null);
+  const pocketExtras = { ...(spacing !== null ? { spacing } : {}), ...(padding !== null ? { padding } : {}) };
   const referenceFileId = draft?.pocket?.reference_file_id ?? null;
 
   const [way, setWay] = useState<PocketWay | null>(() =>
@@ -142,24 +145,14 @@ export function NewPocketPage() {
   const [scanResult, setScanResult] = useState<PocketsDoc | null>(null);
 
   // Coordinate draft state when typing incomplete numbers before all 6 are valid:
-  const [cx, setCx] = useState<number | null>(
-    draftBox ? draftBox.center[0] : null,
-  );
-  const [cy, setCy] = useState<number | null>(
-    draftBox ? draftBox.center[1] : null,
-  );
-  const [cz, setCz] = useState<number | null>(
-    draftBox ? draftBox.center[2] : null,
-  );
-  const [sx, setSx] = useState<number | null>(
-    draftBox ? draftBox.size[0] : null,
-  );
-  const [sy, setSy] = useState<number | null>(
-    draftBox ? draftBox.size[1] : null,
-  );
-  const [sz, setSz] = useState<number | null>(
-    draftBox ? draftBox.size[2] : null,
-  );
+  // While a handle is dragged in 3D the numbers below follow it live; the edit itself is one step, at release (viewer `onBoxPreview`).
+  const [preview, setPreview] = useState<ViewerBox | null>(null);
+  const [cx, setCx] = useState<number | null>(draftBox ? draftBox.center[0] : null);
+  const [cy, setCy] = useState<number | null>(draftBox ? draftBox.center[1] : null);
+  const [cz, setCz] = useState<number | null>(draftBox ? draftBox.center[2] : null);
+  const [sx, setSx] = useState<number | null>(draftBox ? draftBox.size[0] : null);
+  const [sy, setSy] = useState<number | null>(draftBox ? draftBox.size[1] : null);
+  const [sz, setSz] = useState<number | null>(draftBox ? draftBox.size[2] : null);
 
   // Sync local coordinate fields when the draft's box updates externally (for example, loading a draft or undo/redo):
   const prevBoxKey = useRef<string>("");
@@ -222,8 +215,7 @@ export function NewPocketPage() {
       patch({
         pocket: {
           box: { center: [...nextBox.center], size: [...nextBox.size] },
-          spacing,
-          padding,
+          ...pocketExtras,
           source: nextSource,
           pocket_id: extra.pocketId !== undefined ? extra.pocketId : null,
           reference_file_id:
@@ -231,8 +223,11 @@ export function NewPocketPage() {
         },
       });
     },
-    [draftBox, padding, patch, referenceFileId, spacing],
+    [draftBox, patch, pocketExtras.spacing, pocketExtras.padding, referenceFileId],
   );
+
+  // The padding and the spacing are settings with a default (4.2, 4.4): one-field merge patches, recorded so that Undo takes them back.
+  const editPocket = useCallback((change: { padding?: number | null; spacing?: number | null }, meta: PatchMeta) => patch({ pocket: change }, meta), [patch]);
 
   const handleManualBoxEdit = useCallback(
     (
@@ -278,9 +273,8 @@ export function NewPocketPage() {
     patch({
       pocket: {
         box: { center: [...prev.center], size: [...prev.size] },
-        spacing,
-        padding,
-        source: draftSource ?? { way: "edited", detail: null },
+        ...pocketExtras,
+        source: draftSource ?? { way: 'edited', detail: null },
         pocket_id: null,
         reference_file_id: referenceFileId,
       },
@@ -311,9 +305,8 @@ export function NewPocketPage() {
     patch({
       pocket: {
         box: { center: [...next.center], size: [...next.size] },
-        spacing,
-        padding,
-        source: draftSource ?? { way: "edited", detail: null },
+        ...pocketExtras,
+        source: draftSource ?? { way: 'edited', detail: null },
         pocket_id: null,
         reference_file_id: referenceFileId,
       },
@@ -331,9 +324,11 @@ export function NewPocketPage() {
 
   const undoShortcut = useMemo(
     () => ({
-      id: "pocket.undo",
-      keys: "ctrl+z",
-      description: "ui.keys.pocket_undo",
+      id: 'pocket.undo',
+      keys: 'ctrl+z',
+      description: 'ui.keys.pocket_undo',
+      priority: 5,
+      when: () => history.past.length > 0,
       handler: (e: KeyboardEvent) => {
         if (history.past.length === 0) return;
         e.preventDefault();
@@ -344,9 +339,11 @@ export function NewPocketPage() {
   );
   const redoShortcut = useMemo(
     () => ({
-      id: "pocket.redo",
-      keys: "ctrl+shift+z",
-      description: "ui.keys.pocket_redo",
+      id: 'pocket.redo',
+      keys: 'ctrl+shift+z',
+      description: 'ui.keys.pocket_redo',
+      priority: 6,
+      when: () => history.future.length > 0,
       handler: (e: KeyboardEvent) => {
         if (history.future.length === 0) return;
         e.preventDefault();
@@ -383,7 +380,7 @@ export function NewPocketPage() {
             params: { path: { id: receptorId } },
             body: {
               box: { center: [...draftBox.center], size: [...draftBox.size] },
-              spacing,
+              ...(spacing !== null ? { spacing } : {}),
               engines: enabledEngines.length > 0 ? enabledEngines : undefined,
               library_id: draft?.molecules?.library_id ?? undefined,
               reference_file_id: referenceFileId ?? undefined,
@@ -407,7 +404,7 @@ export function NewPocketPage() {
       pocket_id?: string;
       reference_file_id?: string;
     };
-    padding: number;
+    padding: number | null;
   } | null>(null);
 
   // Mutations for suggest, scan, reference upload, and save pocket:
@@ -425,9 +422,8 @@ export function NewPocketPage() {
           params: { path: { id: receptorId } },
           body: {
             ...input,
-            padding,
+            ...pocketExtras,
             cube: keepCube,
-            spacing,
           },
         }),
       );
@@ -516,9 +512,8 @@ export function NewPocketPage() {
       patch({
         pocket: {
           box: draft?.pocket?.box ?? null,
-          spacing,
-          padding,
-          source: { way: "reference_file", detail: ref.name },
+          ...pocketExtras,
+          source: { way: 'reference_file', detail: ref.name },
           pocket_id: null,
           reference_file_id: ref.id,
         },
@@ -540,7 +535,7 @@ export function NewPocketPage() {
           body: {
             name: saveName.trim(),
             box: { center: [...draftBox.center], size: [...draftBox.size] },
-            spacing,
+            ...(spacing !== null ? { spacing } : {}),
           },
         }),
       );
@@ -554,12 +549,9 @@ export function NewPocketPage() {
         });
       patch({
         pocket: {
-          box: draftBox
-            ? { center: [...draftBox.center], size: [...draftBox.size] }
-            : null,
-          spacing,
-          padding,
-          source: draftSource ?? { way: "coordinates", detail: saved.name },
+          box: draftBox ? { center: [...draftBox.center], size: [...draftBox.size] } : null,
+          ...pocketExtras,
+          source: draftSource ?? { way: 'coordinates', detail: saved.name },
           pocket_id: saved.id,
           reference_file_id: referenceFileId,
         },
@@ -667,28 +659,18 @@ export function NewPocketPage() {
         <span className="sr-only">NEW.POCKET</span>
 
         {!receptorId ? (
-          <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5">
-            <p className="text-sm text-ink-2">
-              {copy("plan.pocket.no_target")}
-            </p>
-            <SoftLink
-              href={stepHref("target")}
-              className="inline-block no-underline"
-            >
-              <Button>{copy("plan.pocket.go_target")}</Button>
+          <section className="space-y-3 panel p-5">
+            <p className="text-sm text-ink-2">{copy('plan.pocket.no_target')}</p>
+            <SoftLink href={stepHref('target')} className="inline-block no-underline">
+              <Button>{copy('plan.pocket.go_target')}</Button>
             </SoftLink>
           </section>
         ) : (
           <>
             {/* Saved pockets quick bar when present on the target */}
             {savedPockets.length > 0 ? (
-              <section
-                className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-4"
-                data-saved-pockets=""
-              >
-                <h2 className="text-sm font-[600] text-ink">
-                  {copy("plan.pocket.saved_pockets")}
-                </h2>
+              <section className="space-y-3 panel p-4" data-saved-pockets="">
+                <h2 className="text-sm font-[600] text-ink">{copy('plan.pocket.saved_pockets')}</h2>
                 <div className="flex flex-wrap gap-2">
                   {savedPockets.map((sp) => (
                     <Button
@@ -713,10 +695,7 @@ export function NewPocketPage() {
             ) : null}
 
             {/* Six ways */}
-            <section
-              className="space-y-4 rounded-3 border border-line-2 bg-surface-1 p-5"
-              {...planField("pocket", "source")}
-            >
+            <section className="space-y-4 panel p-5" {...planField('pocket', 'source')}>
               <ChoiceCardGroup
                 legend={copy("plan.pocket.way_legend")}
                 value={way}
@@ -957,7 +936,7 @@ export function NewPocketPage() {
               loading={structureQuery.isLoading}
               box={draftBox}
               cube={keepCube}
-              spacing={spacing}
+              spacing={spacing ?? undefined}
               canUndo={history.past.length > 0}
               canRedo={history.future.length > 0}
               onUndo={undo}
@@ -965,15 +944,12 @@ export function NewPocketPage() {
               onBoxChange={(next) => {
                 handleManualBoxEdit(next.center, next.size);
               }}
+              onBoxPreview={setPreview}
             />
 
             {/* Box coordinates, padding, fine-print spacing & grid readout */}
-            {draftBox || way === "coordinates" ? (
-              <section
-                className="space-y-4 rounded-3 border border-line-2 bg-surface-1 p-5"
-                {...planField("pocket", "box")}
-                data-pocket-box=""
-              >
+            {draftBox || way === 'coordinates' ? (
+              <section className="space-y-4 panel p-5" {...planField('pocket', 'box')} data-pocket-box="">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <h2 className="text-base font-[600] text-ink">
                     {copy("plan.pocket.box_heading")}
@@ -996,8 +972,8 @@ export function NewPocketPage() {
 
                 <div className="grid gap-3 sm:grid-cols-3">
                   <NumberField
-                    label={copy("plan.pocket.center_x")}
-                    value={cx}
+                    label={copy('plan.pocket.center_x')}
+                    value={preview ? preview.center[0] : cx}
                     decimals={2}
                     step={0.5}
                     unit="Å"
@@ -1007,8 +983,8 @@ export function NewPocketPage() {
                     }
                   />
                   <NumberField
-                    label={copy("plan.pocket.center_y")}
-                    value={cy}
+                    label={copy('plan.pocket.center_y')}
+                    value={preview ? preview.center[1] : cy}
                     decimals={2}
                     step={0.5}
                     unit="Å"
@@ -1018,8 +994,8 @@ export function NewPocketPage() {
                     }
                   />
                   <NumberField
-                    label={copy("plan.pocket.center_z")}
-                    value={cz}
+                    label={copy('plan.pocket.center_z')}
+                    value={preview ? preview.center[2] : cz}
                     decimals={2}
                     step={0.5}
                     unit="Å"
@@ -1043,8 +1019,8 @@ export function NewPocketPage() {
 
                 {keepCube ? (
                   <NumberField
-                    label={copy("plan.pocket.size_cube")}
-                    value={sx}
+                    label={copy('plan.pocket.size_cube')}
+                    value={preview ? preview.size[0] : sx}
                     min={1}
                     decimals={2}
                     step={0.5}
@@ -1056,8 +1032,8 @@ export function NewPocketPage() {
                 ) : (
                   <div className="grid gap-3 sm:grid-cols-3">
                     <NumberField
-                      label={copy("plan.pocket.size_x")}
-                      value={sx}
+                      label={copy('plan.pocket.size_x')}
+                      value={preview ? preview.size[0] : sx}
                       min={1}
                       decimals={2}
                       step={0.5}
@@ -1067,8 +1043,8 @@ export function NewPocketPage() {
                       }
                     />
                     <NumberField
-                      label={copy("plan.pocket.size_y")}
-                      value={sy}
+                      label={copy('plan.pocket.size_y')}
+                      value={preview ? preview.size[1] : sy}
                       min={1}
                       decimals={2}
                       step={0.5}
@@ -1078,8 +1054,8 @@ export function NewPocketPage() {
                       }
                     />
                     <NumberField
-                      label={copy("plan.pocket.size_z")}
-                      value={sz}
+                      label={copy('plan.pocket.size_z')}
+                      value={preview ? preview.size[2] : sz}
                       min={1}
                       decimals={2}
                       step={0.5}
@@ -1091,85 +1067,25 @@ export function NewPocketPage() {
                   </div>
                 )}
 
-                {way === "ligand" ||
-                way === "residues" ||
-                way === "reference_file" ||
-                way === "pocket" ? (
+                {way === 'ligand' || way === 'residues' || way === 'reference_file' || way === 'pocket' ? (
                   <div className="space-y-2">
-                    <NumberField
-                      label={copy("plan.pocket.padding")}
-                      help={copy("plan.pocket.padding_help")}
-                      value={padding}
-                      min={0}
-                      max={20}
-                      step={0.5}
-                      decimals={1}
-                      unit="Å"
-                      onChange={(v) => {
-                        if (v === null) return;
-                        patch({
-                          pocket: {
-                            ...(draft?.pocket ?? {
-                              box: null,
-                              spacing: 0.375,
-                              source: null,
-                              pocket_id: null,
-                              reference_file_id: null,
-                            }),
-                            padding: v,
-                          },
-                        });
-                      }}
-                    />
+                    <PaddingSetting value={padding} onEdit={(v, meta) => editPocket({ padding: v }, meta)} />
                     {lastSuggest && lastSuggest.padding !== padding ? (
                       <Button
                         size="sm"
                         loading={suggestMutation.isPending}
-                        disabledReason={
-                          suggestMutation.isPending
-                            ? copy("ui.state.loading")
-                            : undefined
-                        }
-                        onClick={() =>
-                          suggestMutation.mutate(lastSuggest.input)
-                        }
+                        disabledReason={suggestMutation.isPending ? copy('ui.state.loading') : undefined}
+                        onClick={() => suggestMutation.mutate(lastSuggest.input)}
                       >
-                        {copy("plan.pocket.refit", {
-                          padding: formatDecimal(padding, 1),
-                        })}
+                        {copy('plan.pocket.refit', { padding: formatDecimal(padding ?? 0, 1) })}
                       </Button>
                     ) : null}
                   </div>
                 ) : null}
 
-                <Disclosure summary={copy("plan.pocket.fine_print")}>
-                  <div className="pt-2" {...planField("pocket", "spacing")}>
-                    <Slider
-                      label={copy("plan.pocket.spacing")}
-                      help={copy("plan.pocket.spacing_help")}
-                      value={spacing}
-                      min={0.1}
-                      max={2}
-                      step={0.025}
-                      decimals={3}
-                      unit="Å"
-                      recommended={{ min: 0.25, max: 0.5 }}
-                      engineDefault={0.375}
-                      onChange={(v) => {
-                        patch({
-                          pocket: {
-                            ...(draft?.pocket ?? {
-                              box: null,
-                              padding: 4,
-                              source: null,
-                              pocket_id: null,
-                              reference_file_id: null,
-                            }),
-                            spacing: v,
-                          },
-                        });
-                      }}
-                    />
+                <Disclosure summary={copy('plan.pocket.fine_print')}>
+                  <div className="pt-2" {...planField('pocket', 'spacing')}>
+                    <SpacingSetting value={spacing} onEdit={(v, meta) => editPocket({ spacing: v }, meta)} />
                   </div>
                 </Disclosure>
 
@@ -1187,7 +1103,7 @@ export function NewPocketPage() {
                         px: formatCount(grid.gridPoints[0]),
                         py: formatCount(grid.gridPoints[1]),
                         pz: formatCount(grid.gridPoints[2]),
-                        spacing: formatDecimal(spacing, 3),
+                        spacing: formatDecimal(grid.spacing, 3),
                         sx: formatDecimal(grid.snappedSize[0], 2),
                         sy: formatDecimal(grid.snappedSize[1], 2),
                         sz: formatDecimal(grid.snappedSize[2], 2),
@@ -1211,13 +1127,8 @@ export function NewPocketPage() {
 
             {/* Live Box Checks, Per-Engine Limits & Map Cost (AC-NEW.POCKET-02) */}
             {draftBox ? (
-              <section
-                className="space-y-4 rounded-3 border border-line-2 bg-surface-1 p-5"
-                data-box-checks=""
-              >
-                <h2 className="text-base font-[600] text-ink">
-                  {copy("plan.pocket.checks_heading")}
-                </h2>
+              <section className="space-y-4 panel p-5" data-box-checks="">
+                <h2 className="text-base font-[600] text-ink">{copy('plan.pocket.checks_heading')}</h2>
 
                 {checkQuery.isLoading ? (
                   <p className="text-sm text-ink-2">
@@ -1327,10 +1238,8 @@ export function NewPocketPage() {
             ) : null}
 
             {/* Trust check (re-dock reference molecule, gated behind redock_check) */}
-            <section className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-5">
-              <h2 className="text-sm font-[600] text-ink">
-                {copy("plan.pocket.trust_heading")}
-              </h2>
+            <section className="space-y-2 panel p-5">
+              <h2 className="text-sm font-[600] text-ink">{copy('plan.pocket.trust_heading')}</h2>
               <Checkbox
                 label={copy("plan.pocket.trust_redock")}
                 checked={Boolean(draft?.trust_checks?.redock)}

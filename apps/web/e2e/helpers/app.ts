@@ -13,16 +13,22 @@ export function token(): string {
  * once at `POST /api/session` and removes it with `history.replaceState`. The helper waits for that call, so a spec
  * never races the bootstrap.
  */
+/** A route with the scenario's query added; a route that already has a query (`?pose=...`) keeps it and gains the scenario after an `&`. */
+export function withScenario(route: string, scenario: Scenario = {}): string {
+  const query = scenarioQuery(scenario);
+  return route.includes('?') && query ? `${route}&${query.slice(1)}` : `${route}${query}`;
+}
+
 export async function signIn(page: Page, route = '/', scenario: Scenario = {}): Promise<void> {
   const session = page.waitForResponse((r) => r.url().includes('/api/session') && r.request().method() === 'POST');
-  await page.goto(`${route}${scenarioQuery(scenario)}#t=${token()}`);
+  await page.goto(`${withScenario(route, scenario)}#t=${token()}`);
   await session;
   await expect(page.locator('#root')).not.toBeEmpty();
 }
 
 /** Opens a route in a scenario without the sign-in dance (the cookie is already set in this context). */
 export async function open(page: Page, route: string, scenario: Scenario = {}): Promise<void> {
-  await page.goto(`${route}${scenarioQuery(scenario)}`);
+  await page.goto(withScenario(route, scenario));
   await expect(page.locator('#root')).not.toBeEmpty();
 }
 

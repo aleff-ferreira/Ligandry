@@ -23,7 +23,10 @@ import { hostFixture, hostIds, systemDoc, statusDoc, devicesDoc, networkDoc, sto
 import { enginesList, engineDoc, engineSchema, engineHealth, consensusPresets, messagesDoc } from './data/engines.mjs';
 import { installPlan, installState, installTimeline } from './data/install.mjs';
 import { samplesDoc, receptorsPage, receptorDoc, librariesPage, libraryDoc, libraryLigands, draftDoc, planDoc, planLigands, planLigandAudit, settingsDoc, policiesDoc, homeDoc } from './data/screens.mjs';
-import { runsPage, runDoc, runTimeline, resultsPage, resultSummary, moleculeDoc, posesDoc, poseFile, receptorFile, recordDoc, receiptsDoc, ledgerPage, compareDoc, exportJob, exportPreviewDoc, exportScriptText, runLog } from './data/runs.mjs';
+import { validityDoc, validityReference } from './data/validity.mjs';
+import { aggregatesDoc } from './data/aggregates.mjs';
+import { defaultsDoc } from './data/defaults.mjs';
+import { runsPage, runDoc, runTimeline, resultsPage, resultSummary, moleculeDoc, posesDoc, poseMeta, poseFile, receptorFile, recordDoc, receiptsDoc, ledgerPage, compareDoc, exportJob, exportPreviewDoc, exportScriptText, runLog } from './data/runs.mjs';
 
 const here = resolve(fileURLToPath(import.meta.url), '..');
 const repoRoot = resolve(here, '../../..');
@@ -124,6 +127,17 @@ function fail(res, status, code, { title, cause = null, effect = null, fixes = [
     request_id: Math.random().toString(16).slice(2, 10),
   };
   send(res, status, { detail: error.title, error, ...(current === undefined ? {} : { current }) });
+}
+
+/** The optional pose-validity component is not installed (contract 9.6): the 503 with its install fix. */
+function validityMissing(res) {
+  return fail(res, 503, 'E_VALIDITY_TOOL_MISSING', {
+    title: 'The pose-validity tool is not installed.',
+    cause: 'pose-validity not found: install it with `ligandry install --with pose-validity`',
+    effect: 'Nothing was changed. Results, rankings and exports are not affected.',
+    fixes: [{ id: 'install', label: 'Install the pose-validity checks', kind: 'install', component: 'pose-validity' }],
+    subject: { kind: 'ligand', id: 'molecule' },
+  });
 }
 
 async function readJson(req) {
@@ -284,6 +298,7 @@ async function api(req, res, url, sel) {
   if (is('POST', '/api/network/test')) return send(res, 200, networkDoc(sc).hosts ? { hosts: networkDoc(sc).hosts } : { hosts: [] });
   if (is('GET', '/api/storage')) return send(res, 200, storageDoc(sc));
   if (is('GET', '/api/messages')) return send(res, 200, messagesDoc(repoRoot, q.get('domain')), { 'cache-control': 'max-age=300' });
+  if (is('GET', '/api/defaults')) return send(res, 200, defaultsDoc(sc));
   if (is('GET', '/api/settings')) return send(res, 200, settingsDoc(sc, undefined, sel.client));
   if (is('PUT', '/api/settings')) {
     const patch = await readJson(req);
@@ -500,8 +515,31 @@ async function api(req, res, url, sel) {
     if (m) return send(res, 200, resultSummary(sc, m.id));
   }
   {
+    const m = is('GET', '/api/runs/{id}/results/aggregates');
+    if (m) return send(res, 200, aggregatesDoc(sc, m.id, { charts: q.get('charts'), topN: q.has('top_n') ? Number(q.get('top_n')) : 20 }));
+  }
+  {
     const m = is('GET', '/api/runs/{id}/results/{ligand}/poses');
     if (m) return send(res, 200, posesDoc(sc, m.id, m.ligand));
+  }
+  {
+    const m = is('GET', '/api/runs/{id}/results/{ligand}/validity');
+    if (m) {
+      if (!sc.features.pose_validity) return validityMissing(res);
+      return send(res, 200, validityDoc(sc, m.id, m.ligand, q.get('scope') ?? 'top'));
+    }
+  }
+  {
+    const m = is('GET', '/api/runs/{id}/poses/{poseId}/validity');
+    if (m) {
+      if (!sc.features.pose_validity) return validityMissing(res);
+      const ligand = String(m.poseId).replace(/-\d+$/, '');
+      return send(res, 200, validityDoc(sc, m.id, ligand, 'top'));
+    }
+  }
+  {
+    const m = is('GET', '/api/validity/reference');
+    if (m) return send(res, 200, validityReference());
   }
   {
     const m = is('GET', '/api/runs/{id}/results/{ligand}/flex');
@@ -523,6 +561,7 @@ async function api(req, res, url, sel) {
   }
   {
     const m = is('GET', '/api/runs/{id}/poses/{poseId}');
+    if (m && q.get('meta') === '1') return send(res, 200, poseMeta(sc, m.id, m.poseId));
     if (m) return poseFile(res, repoFile, m.poseId);
   }
   {

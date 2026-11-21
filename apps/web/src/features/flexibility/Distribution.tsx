@@ -6,7 +6,7 @@
 import { formatAbsolute, formatCount } from '../../shared/lib';
 import { FocusSafeFigure as Figure } from '../../shared/chem';
 import { copy, copyCode } from '../../shared/messages';
-import { EngineChip, cn } from '../../shared/ui';
+import { EngineChip, TermHelp, cn } from '../../shared/ui';
 import type { Histogram } from './model';
 
 export interface DistributionEngine {
@@ -46,8 +46,11 @@ export function Distribution({ histogram, engines, caution, active, onFilter, ba
   const limited = engines.filter((e) => e.max !== null);
   if (!histogram) {
     return (
-      <section className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-5" data-distribution="" aria-busy={updating || undefined}>
-        <h2 className="text-md font-[600] text-ink">{copy('flex.dist.title')}</h2>
+      <section className="space-y-2 panel p-5" data-distribution="" aria-busy={updating || undefined}>
+        <h2 className="inline-flex items-center gap-2 text-md font-[600] text-ink">
+          {copy('flex.dist.title')}
+          <TermHelp term="free_bond" />
+        </h2>
         <p className="text-sm text-ink-2">{copy('flex.dist.empty')}</p>
       </section>
     );
@@ -69,8 +72,11 @@ export function Distribution({ histogram, engines, caution, active, onFilter, ba
   const isActive = (b: { from: number; to: number }) => active !== null && active.from === b.from && active.to === b.to;
   const range = (b: { from: number; to: number }) => (b.from === b.to ? copy('flex.dist.single', { n: formatCount(b.from) }) : copy('flex.dist.range', { from: formatCount(b.from), to: formatCount(b.to) }));
   return (
-    <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5" data-distribution="" aria-busy={updating || undefined}>
-      <h2 className="text-md font-[600] text-ink">{copy('flex.dist.title')}</h2>
+    <section className="space-y-3 panel p-5" data-distribution="" aria-busy={updating || undefined}>
+      <h2 className="inline-flex items-center gap-2 text-md font-[600] text-ink">
+          {copy('flex.dist.title')}
+          <TermHelp term="free_bond" />
+        </h2>
       <svg role="img" aria-label={copy('flex.dist.aria')} viewBox={`0 0 ${W} ${H}`} className="h-auto w-full max-w-[40rem]" data-chart="">
         <line x1={M.l} y1={H - M.b} x2={W - M.r} y2={H - M.b} stroke="var(--line-2)" strokeWidth="1" />
         {ticks.map((t) => (
@@ -162,7 +168,7 @@ export function Distribution({ histogram, engines, caution, active, onFilter, ba
           <table className="w-full border-collapse text-left text-sm">
             <caption className="sr-only">{copy('flex.dist.table')}</caption>
             <thead>
-              <tr className="border-b border-line-2 text-xs uppercase tracking-[0.02em] text-ink-3">
+              <tr className="border-b border-line-2 legend">
                 <th scope="col" className="py-1.5 pr-3 font-[500]">{copy('flex.dist.col.range')}</th>
                 <th scope="col" className="py-1.5 pr-3 font-[500]">{copy('flex.dist.col.molecules')}</th>
                 <th scope="col" className="py-1.5 font-[500]">{copy('flex.dist.col.show')}</th>

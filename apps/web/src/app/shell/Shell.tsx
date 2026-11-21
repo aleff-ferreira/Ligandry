@@ -21,7 +21,7 @@ function MarginRail() {
   return (
     <aside aria-label={copy('ui.margin.label')} className={cn('app-side border-l border-line bg-surface-1', open ? 'w-[var(--layout-margin-rail)]' : 'w-10')}>
       <div className="flex items-center justify-between px-3 py-2">
-        {open ? <span className="text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">{copy('ui.margin.label')}</span> : null}
+        {open ? <span className="legend">{copy('ui.margin.label')}</span> : null}
         <IconButton label={copy('ui.margin.toggle')} variant="ghost" size="sm" onClick={toggle} pressed={open}>
           <X size={14} />
         </IconButton>
@@ -29,11 +29,11 @@ function MarginRail() {
       {open ? (
         <div className="panel-scroll space-y-5 px-4 pb-4 text-sm">
           <section>
-            <h2 className="mb-1 text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">{copy('ui.margin.about')}</h2>
+            <h2 className="mb-1 legend">{copy('ui.margin.about')}</h2>
             <p className="text-ink-2">{notes.about}</p>
           </section>
           <section>
-            <h2 className="mb-1 text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">{copy('ui.margin.noticed')}</h2>
+            <h2 className="mb-1 legend">{copy('ui.margin.noticed')}</h2>
             {notes.noticed?.length ? (
               <ul className="space-y-1">
                 {notes.noticed.map((n) => (
@@ -53,7 +53,7 @@ function MarginRail() {
             )}
           </section>
           <section>
-            <h2 className="mb-1 text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">{copy('ui.margin.unsure')}</h2>
+            <h2 className="mb-1 legend">{copy('ui.margin.unsure')}</h2>
             {notes.unsure ? (
               <div className="space-y-2">
                 <p className="text-ink-2">{notes.unsure.text}</p>
@@ -105,7 +105,7 @@ function StatusStrip({ status, connected }: { status: StatusDoc | undefined; con
   const disk = status?.disk;
   const free = disk ? formatBytes(disk.data_free_bytes) : null;
   return (
-    <footer aria-label={copy('ui.statusstrip.label')} className="app-strip flex h-[var(--layout-status-strip)] items-center gap-1 overflow-x-auto border-t border-line bg-surface-1 px-2 text-xs text-ink-2">
+    <footer aria-label={copy('ui.statusstrip.label')} className="app-strip readout flex h-[var(--layout-status-strip)] items-center gap-1 overflow-x-auto border-t border-line bg-surface-1 px-2 text-xs text-ink-2">
       <Popover label={copy('ui.statusstrip.api')} trigger={<button type="button" className="inline-flex h-6 items-center gap-1.5 rounded-1 px-2 hover:bg-hover"><span className={cn('inline-block h-2 w-2 rounded-pill', connected ? 'bg-ok' : 'bg-crit')} aria-hidden="true" />{copy('ui.statusstrip.api')}</button>}>
         <p>{connected ? copy('ui.statusstrip.connected', { origin: API_ORIGIN }) : copy('ui.statusstrip.disconnected')}</p>
         <p className="text-ink-3">{copy('ui.statusstrip.polling', { seconds: 5 })}</p>
@@ -174,7 +174,7 @@ export function Shell({ children, onPalette, onWhy, signedIn, connected }: { chi
       </a>
       <TopBar onPalette={onPalette} onWhy={onWhy} signedIn={signedIn} />
       <Rail />
-      <main id="main" className="app-main panel-scroll relative min-w-0 bg-canvas" tabIndex={-1}>
+      <main id="main" className="app-main panel-scroll graticule relative min-w-0 bg-canvas" tabIndex={-1}>
         {runBanner ? <RunBanner facts={runBanner} /> : null}
         {children}
       </main>

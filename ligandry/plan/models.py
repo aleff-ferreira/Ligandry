@@ -875,6 +875,7 @@ class PlanRequest(BaseModel):
     draft_hash: Optional[str] = None
     draft: Optional[Draft] = None
     wait: bool = False                           # block until the audit finishes (tests, CLI); the UI streams instead
+    preview: bool = False                        # compute only (a Compare of two settings): nothing is stored, no job starts, no draft is linked; the answer cannot be started
 
 
 class WhatIfRequest(BaseModel):

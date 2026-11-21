@@ -3,14 +3,18 @@ import { join } from 'node:path';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { normalizePresets, normalizeSchema } from '../../../shared/form';
 import { planFixtures as f, unexplainedDisabledControls } from '../../../shared/plan';
+import { useUiStore } from '../../../shared/shell';
 import { TooltipProvider } from '../../../shared/ui';
 import { EngineCard, type EngineCardProps } from './EngineCard';
 import type { DraftEngine } from './engineModel';
 
 // NEW.ENGINES, the engine card (UX_SPEC 4.4). Test titles name the acceptance criteria they prove.
+
+// The fold of advanced settings remembers whether it was open for the session (4.4); a test must not inherit what another left open.
+afterEach(() => window.sessionStorage.clear());
 
 const adSchema = normalizeSchema(f.engineSchema('autodock-gpu'));
 const adPresets = normalizePresets(f.AD_PRESETS);
@@ -249,5 +253,77 @@ describe('AC-NEW-04: every disabled control of a card says why, in text', () => 
     expect(use.disabled).toBe(true);
     expect(screen.getByText('AutoDock-GPU needs a graphics card, and none is available.')).not.toBeNull();
     expect(unexplainedDisabledControls(document.body)).toEqual([]);
+  });
+});
+
+describe('the settings pattern on a card (4.4, 4.7)', () => {
+  const changed = f.draftEngine('autodock-gpu', { params: { nrun: 80 } });
+
+  it('shows the default of a value with its unit and its source, and marks a value that differs, with Reset and Compare', async () => {
+    render(<Harness initial={changed} />);
+    await userEvent.click(screen.getByText('Fine-tuning'));
+    const row = document.querySelector('[data-field="nrun"]') as HTMLElement;
+    expect(row.getAttribute('data-changed')).toBe('true');
+    expect(row.querySelector('[data-setting-default]')?.textContent?.replace(/\s/g, ' ')).toContain('50 runs');
+    expect(within(row).getByText('Balanced preset')).not.toBeNull();
+    expect(within(row).getByText('Changed')).not.toBeNull();
+    expect(within(row).getByRole('button', { name: 'Compare' })).not.toBeNull();
+    // A value at its default carries the default line and nothing else.
+    const unchanged = document.querySelector('[data-field="heuristics"]') as HTMLElement;
+    expect(unchanged.getAttribute('data-changed')).toBe('false');
+    expect(within(unchanged).queryByText('Changed')).toBeNull();
+  });
+
+  it('never hides a change while the fold of advanced settings is shut: it counts it and lists it, with its own Reset', async () => {
+    render(<Harness initial={changed} />);
+    const panel = document.querySelector('[data-advanced="engines:autodock-gpu"]') as HTMLElement;
+    expect(within(panel).getByText('1 changed')).not.toBeNull();
+    const list = panel.querySelector('[data-advanced-changed]') as HTMLElement;
+    expect(list.textContent).toContain('Search repetitions (runs)');
+    expect(list.textContent?.replace(/\s/g, ' ')).toContain('80 runs');
+    await userEvent.click(within(list).getByRole('button', { name: 'Reset Search repetitions (runs) to its default' }));
+    // The reset removed the value the person set: the card follows the preset again, and the list is gone.
+    expect(panel.querySelector('[data-advanced-changed]')).toBeNull();
+    expect((screen.getByRole('radio', { name: 'Balanced' }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('records each settings edit with a label that says what it was and what it became, so Undo can take it back', async () => {
+    const onEdit = vi.fn();
+    render(<Harness onEdit={onEdit} />);
+    await userEvent.click(screen.getByText('Fine-tuning'));
+    const field = screen.getByRole('textbox', { name: 'Search repetitions (runs)' });
+    await userEvent.clear(field);
+    onEdit.mockClear();
+    await userEvent.type(field, '8');
+    const meta = onEdit.mock.calls.at(-1)?.[1] as { setting: string; step: string; label: string };
+    expect(meta).toMatchObject({ setting: 'engines:autodock-gpu:nrun', step: 'engines' });
+    expect(meta.label.replace(/\s/g, ' ')).toBe('Search repetitions (runs): 50 runs to 8 runs');
+  });
+
+  it('resets with Alt+Backspace from inside the value', async () => {
+    render(<Harness initial={changed} />);
+    await userEvent.click(screen.getByText('Fine-tuning'));
+    await userEvent.click(screen.getByRole('textbox', { name: 'Search repetitions (runs)' }));
+    await userEvent.keyboard('{Alt>}{Backspace}{/Alt}');
+    expect((screen.getByRole('textbox', { name: 'Search repetitions (runs)' }) as HTMLInputElement).value).toBe('50');
+  });
+
+  it('keeps the fold shut on a first visit in Guided, opens it in the Workbench layout, and remembers what the person did', () => {
+    const fold = () => document.querySelector('[data-advanced="engines:autodock-gpu"] details') as HTMLDetailsElement;
+    const first = render(<Harness />);
+    expect(fold().open).toBe(false);
+    first.unmount();
+    useUiStore.getState().setAppearance({ layout: 'workbench' });
+    try {
+      const second = render(<Harness />);
+      expect(fold().open).toBe(true);
+      second.unmount();
+      // Once the person has shut or opened it, that is what the next visit shows, in either layout.
+      window.sessionStorage.setItem('ligandry.advanced.engines:autodock-gpu', '0');
+      render(<Harness />);
+      expect(fold().open).toBe(false);
+    } finally {
+      useUiStore.getState().setAppearance({ layout: 'guided' });
+    }
   });
 });

@@ -9,7 +9,7 @@ import { installCurrentQuery, statusQuery, type StatusDoc } from '../../shared/a
 import { formatBytes, formatPercent } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { effectiveTheme, useAppearanceWriter, useShellSlots, useUiStore } from '../../shared/shell';
-import { Breadcrumb, Button, IconButton, Kbd, StatusPill, cn } from '../../shared/ui';
+import { BrandMark, Breadcrumb, Button, IconButton, Kbd, MiniBar, StatusPill, cn } from '../../shared/ui';
 import { NoticesBell } from '../notices/NoticesBell';
 
 const POLL_VISIBLE_MS = 5_000;
@@ -41,9 +41,10 @@ function GpuChip({ status }: { status: StatusDoc | undefined }) {
   const total = formatBytes(gpu.memory_total_mb * 1024 ** 2);
   const label = free ? copy('ui.topbar.gpu_label', { name: gpu.name, free, total }) : gpu.name;
   return (
-    <Link to="/engines" className="hidden h-8 items-center gap-2 rounded-2 border border-line-2 bg-surface-2 px-2 text-xs no-underline text-ink md:inline-flex" aria-label={label} title={stale ? copy('ui.topbar.gpu_stale') : label}>
+    <Link to="/engines" className="readout hidden h-8 items-center gap-2 rounded-2 border border-line-2 bg-surface-2 px-2 text-xs no-underline text-ink md:inline-flex" aria-label={label} title={stale ? copy('ui.topbar.gpu_stale') : label}>
       <span className={cn('inline-block h-2 w-2 rounded-pill', stale ? 'bg-warn' : 'bg-ok')} aria-hidden="true" />
-      <span className="num">{free ? copy('ui.topbar.gpu_short', { free, total }) : gpu.name}</span>
+      {gpu.memory_used_mb === null ? null : <MiniBar fraction={1 - (gpu.memory_total_mb - gpu.memory_used_mb) / gpu.memory_total_mb} />}
+      <span>{free ? copy('ui.topbar.gpu_short', { free, total }) : gpu.name}</span>
       {stale ? <span className="sr-only">{copy('ui.topbar.gpu_stale')}</span> : null}
     </Link>
   );
@@ -70,14 +71,12 @@ export function TopBar({ onPalette, onWhy, signedIn }: { onPalette: () => void; 
   const status = useStatusPoll(signedIn);
   const needs = status?.needs_you ?? 0;
   return (
-    <header className="app-top flex items-center gap-1.5 border-b border-line bg-surface-1 px-[var(--gutter)] sm:gap-3">
-      <Link to="/" className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-2 no-underline sm:justify-start" aria-label={copy('ui.app.name')}>
-        <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" className="text-ink">
-          <path d="M8 3H4v18h4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-          <circle cx="14" cy="12" r="4.5" fill="none" stroke="currentColor" strokeWidth="2" />
-        </svg>
-        <span className="hidden text-base font-[600] text-ink sm:inline">{copy('ui.app.name')}</span>
+    <header className="app-top topbar flex items-center gap-1.5 border-b border-line bg-surface-1 px-[var(--gutter)] sm:gap-3">
+      <Link to="/" className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-2.5 no-underline sm:justify-start" aria-label={copy('ui.app.name')}>
+        <BrandMark />
+        <span className="wordmark hidden sm:inline">{copy('ui.app.name')}</span>
       </Link>
+      <span className="hidden h-5 w-px shrink-0 bg-line-2 sm:block" aria-hidden="true" />
       <Breadcrumb crumbs={crumbs} className="min-w-0 flex-1" />
       {/* One control, two shapes: a wide trigger from 640 px, an icon below it. The display switch lives on a wrapper
           because a utility class cannot override the Button's own `inline-flex` (both are single classes, 8.14). */}

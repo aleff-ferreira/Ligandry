@@ -13,8 +13,11 @@ describe('message catalogue loader (UX_SPEC 9.4)', () => {
     expect(copyCode('install', 'S47', 'title')).toBe('Your disk is full');
     expect(copyCode('install', 'NOPE', 'title', undefined, 'fallback')).toBe('fallback');
   });
-  it('lists the 66 glossary terms of Appendix A.5', () => {
-    expect(glossary()).toHaveLength(66);
+  it('lists the 66 glossary terms of Appendix A.5 and the 9 that the settings pages explain in their labels', () => {
+    const ids = glossary().map((t) => t.id);
+    expect(ids).toHaveLength(75);
+    // The nine added by the settings pattern (UX_SPEC 4.4: a label explains its own term, in one plain sentence).
+    for (const id of ['padding', 'ph', 'hydrogens', 'nrun', 'heuristics', 'lsmet', 'nev', 'cnn_scoring', 'autobox_add']) expect(ids).toContain(id);
   });
   it('contains no forbidden copy (1.3): no exclamation marks, no forbidden phrases, no emoji, no previous interface name', () => {
     // The phrases themselves live in test/lint-fixtures/forbidden.json so this file passes the same scan (HT02).

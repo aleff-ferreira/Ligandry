@@ -17,11 +17,15 @@ import {
   headsUpsOf,
   infosOf,
   problemsOf,
+  defaultText,
   readEffectiveParams,
+  settingMeta,
   stepHref,
+  useDefaults,
+  type PatchMeta,
   type WizardStepId,
 } from '../../../shared/plan';
-import { Button, Checkbox, CodeBlock, ProvenanceChip, RigidStamp, StatusPill, Tag, useCopy, type ProvenanceKind, type StateKind } from '../../../shared/ui';
+import { Button, Checkbox, CodeBlock, ProvenanceChip, RigidStamp, SettingMeta, StatusPill, Tag, useCopy, type ProvenanceKind, type StateKind } from '../../../shared/ui';
 import { Check, Copy } from 'lucide-react';
 
 const stepLabel = (step: WizardStepId): string => copyCode('ui', 'new_wizard.step', step);
@@ -329,34 +333,54 @@ export function Reproducibility({ plan }: { plan: Plan }) {
 
 // ---- Trust checks ---------------------------------------------------------------------------------------------------------------------------------
 
-export function TrustChecks({ plan, draft, patch }: { plan: Plan; draft: Draft; patch: (change: Record<string, unknown>) => void }) {
+export function TrustChecks({ plan, draft, patch }: { plan: Plan; draft: Draft; patch: (change: Record<string, unknown>, meta?: PatchMeta) => void }) {
   const checks = plan.trust_checks;
   const selected = draft.trust_checks ?? { redock: false, controls_first: false, pilot: null };
   if (!checks) return null;
   const redockReason = checks.redock.available ? undefined : (checks.redock.reason ?? copy('plan.review.trust.redock_unavailable'));
   const controlsReason = checks.controls > 0 ? undefined : copy('plan.review.trust.no_controls');
   const pilotReason = checks.pilot ? undefined : copy('plan.review.trust.no_pilot');
+  // Each check is a setting that starts off (4.6, 4.7): its edits are recorded so Undo takes them back, and the group says it differs when any is on.
+  const meta = (id: string, label: string, on: boolean): PatchMeta => settingMeta({ step: 'review', id: `review:${id}`, label, from: on ? copy('plan.engines.off') : copy('plan.engines.on'), to: on ? copy('plan.engines.on') : copy('plan.engines.off') });
+  const redockLabel = copy('plan.review.trust.redock');
+  const controlsLabel = copy('plan.review.trust.controls', { count: checks.controls, n: formatCount(checks.controls) });
+  const pilotLabel = copy('plan.review.trust.pilot_plain');
+  // The checks start as the server states (`GET /api/defaults`): the pilot has no default of its own in that list, so the group's default line and Reset cover the two that do.
+  const defaults = useDefaults();
+  const redockDefault = defaults.draft('trust_checks.redock');
+  const controlsDefault = defaults.draft('trust_checks.controls_first');
+  const known = redockDefault !== undefined && controlsDefault !== undefined;
+  const anyOn = known && (Boolean(selected.redock) !== Boolean(redockDefault.value) || Boolean(selected.controls_first) !== Boolean(controlsDefault.value));
+  const groupDefault = known ? (defaultText(redockDefault) === defaultText(controlsDefault) ? defaultText(redockDefault) : `${redockLabel}: ${defaultText(redockDefault)}, ${controlsLabel}: ${defaultText(controlsDefault)}`) : undefined;
   return (
     <fieldset className="min-w-0 space-y-2 border-0 p-0" data-trust-checks="">
       <legend className="sr-only">{copy('plan.review.trust')}</legend>
       <Checkbox
-        label={checks.redock.seconds ? copy('plan.review.trust.redock_timed', { duration: durationText(checks.redock.seconds) }) : copy('plan.review.trust.redock')}
+        label={checks.redock.seconds ? copy('plan.review.trust.redock_timed', { duration: durationText(checks.redock.seconds) }) : redockLabel}
         checked={Boolean(selected.redock)}
-        onChange={(on) => patch({ trust_checks: { redock: on } })}
+        onChange={(on) => patch({ trust_checks: { redock: on } }, meta('redock', redockLabel, on))}
         disabledReason={redockReason}
       />
       <Checkbox
-        label={copy('plan.review.trust.controls', { count: checks.controls, n: formatCount(checks.controls) })}
+        label={controlsLabel}
         checked={Boolean(selected.controls_first)}
-        onChange={(on) => patch({ trust_checks: { controls_first: on } })}
+        onChange={(on) => patch({ trust_checks: { controls_first: on } }, meta('controls_first', controlsLabel, on))}
         disabledReason={controlsReason}
       />
       <Checkbox
-        label={checks.pilot ? copy('plan.review.trust.pilot', { n: formatCount(checks.pilot.n), seed: String(checks.pilot.seed) }) : copy('plan.review.trust.pilot_plain')}
+        label={checks.pilot ? copy('plan.review.trust.pilot', { n: formatCount(checks.pilot.n), seed: String(checks.pilot.seed) }) : pilotLabel}
         checked={Boolean(selected.pilot)}
-        onChange={(on) => patch({ trust_checks: { pilot: on && checks.pilot ? { n: checks.pilot.n, seed: checks.pilot.seed } : null } })}
+        onChange={(on) => patch({ trust_checks: { pilot: on && checks.pilot ? { n: checks.pilot.n, seed: checks.pilot.seed } : null } }, meta('pilot', pilotLabel, on))}
         disabledReason={pilotReason}
         help={checks.pilot?.seconds ? copy('plan.review.trust.pilot_time', { duration: durationText(checks.pilot.seconds) }) : undefined}
+      />
+      <SettingMeta
+        {...(known ? { defaultText: groupDefault, defaultWhy: redockDefault.reason ?? undefined, defaultBasis: redockDefault.basis ?? undefined } : { unavailableReason: defaults.whyNot('draft', 'trust_checks.redock') ?? undefined })}
+        changed={anyOn}
+        valueKey={`${selected.redock}${selected.controls_first}`}
+        onReset={known ? () => patch({ trust_checks: { redock: redockDefault.value, controls_first: controlsDefault.value } }, settingMeta({ step: 'review', id: 'review:trust', label: copy('plan.review.trust'), from: copy('plan.engines.on'), to: groupDefault ?? '', reset: true })) : undefined}
+        resetLabel={copy('ui.setting.reset_named', { label: copy('plan.review.trust') })}
+        resetTo={groupDefault ? copy('ui.setting.reset_to', { value: groupDefault }) : undefined}
       />
     </fieldset>
   );

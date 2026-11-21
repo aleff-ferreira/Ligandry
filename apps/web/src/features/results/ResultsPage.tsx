@@ -1,39 +1,17 @@
 // RESULTS (UX_SPEC 6.3, route /screens/$id/results): virtualised result grid (AC-RESULTS-02), URL-synced search/filter/sort
 // with active filter chip (AC-RESULTS-04), ScoreHistogram with table twin (AC-RESULTS-06), all eight Figure states (HT01),
 // FlexBadge, RigidStamp, and struck-through invalid scores (AC-RESULTS-05). Owner: W8, milestone M1.
-import { useQuery } from "@tanstack/react-query";
-import { Link, useNavigate, useParams } from "@tanstack/react-router";
-import { useVirtualizer } from "@tanstack/react-virtual";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { z } from "zod";
-import {
-  asAppError,
-  resultSummaryQuery,
-  resultsQuery,
-  runQuery,
-  type Figure as FigureDoc,
-} from "../../shared/api";
-import {
-  EnrichmentCurve,
-  ScoreHistogram,
-  type EnrichmentData,
-} from "../../shared/charts";
-import { FlexBadge, type FlexSummary } from "../../shared/chem";
-import {
-  decodeFilters,
-  decodeSearch,
-  encodeFilters,
-  encodeSearch,
-  formatCount,
-  formatDecimal,
-} from "../../shared/lib";
-import { copy } from "../../shared/messages";
-import {
-  useBreadcrumb,
-  usePageShortcut,
-  useRunBanner,
-  useSearchFocus,
-} from "../../shared/shell";
+import { useQuery } from '@tanstack/react-query';
+import { Link, useNavigate, useParams } from '@tanstack/react-router';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { z } from 'zod';
+import { asAppError, resultSummaryQuery, resultsQuery, runQuery, type Figure as FigureDoc } from '../../shared/api';
+import { EnrichmentCurve, ScatterChart, ScoreLandscape, resultAggregatesQuery, seriesFromStarts, type EnrichmentData, type LandscapeSeries, type ScatterPoint } from '../../shared/charts';
+import { FlexBadge, type FlexSummary } from '../../shared/chem';
+import { decodeFilters, decodeSearch, encodeFilters, encodeSearch, formatCount, formatDecimal } from '../../shared/lib';
+import { copy } from '../../shared/messages';
+import { useBreadcrumb, usePageShortcut, useRunBanner, useSearchFocus } from '../../shared/shell';
 import {
   Banner,
   Button,
@@ -47,8 +25,13 @@ import {
   Skeleton,
   Tag,
   TextField,
+  cn,
+  engineKey,
   type FigureKind,
 } from "../../shared/ui";
+
+/** A scatter of fewer dots than this says nothing a table does not. */
+const MIN_SCATTER_POINTS = 3;
 
 interface ResultCol {
   id: string;
@@ -257,6 +240,7 @@ export function ResultsPage() {
     min: initial.scoreMin,
     max: initial.scoreMax,
   });
+  const [picked, setPicked] = useState<string | null>(null);
   const [selectedIdx, setSelectedIdx] = useState<number>(0);
   const searchRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -479,10 +463,66 @@ export function ResultsPage() {
     return typeof v === "number" && Number.isFinite(v) ? v : null;
   }, [normalizedRows, primaryCol]);
 
+  // The chart numbers of the whole run (server-computed bins, one lane per engine). A server without them leaves the one
+  // lane the summary's histogram gives, exactly as before.
+  const aggregates = useQuery(resultAggregatesQuery(id));
+  const primaryEngine = primaryCol ? engineKey(primaryCol.engine) : null;
+  const landscapeSeries = useMemo<LandscapeSeries[]>(() => {
+    const colOf = (engine: string): ResultCol | undefined => {
+      const key = engineKey(engine);
+      const ofEngine = columns.filter((c) => key !== null && engineKey(c.engine) === key);
+      return ofEngine.find((c) => c.primary) ?? ofEngine.find((c) => c.kind !== 'ki') ?? ofEngine[0];
+    };
+    const fromServer = (aggregates.data?.distributions ?? []).map((d): LandscapeSeries => {
+      const col = colOf(d.engine);
+      const isPrimary = engineKey(d.engine) === primaryEngine;
+      return {
+        engine: d.engine,
+        scoreName: col?.label,
+        edges: d.edges,
+        counts: d.counts,
+        unit: d.unit ?? col?.unit ?? '',
+        direction: d.direction ?? col?.direction ?? 'lower_better',
+        control: d.control ?? (isPrimary ? controlScore : null),
+        controlBand: d.band,
+      };
+    });
+    if (fromServer.length > 0) {
+      return [...fromServer].sort((a, b) => Number(engineKey(b.engine) === primaryEngine) - Number(engineKey(a.engine) === primaryEngine));
+    }
+    if (!histogramData) return [];
+    const one = seriesFromStarts(
+      { engine: primaryCol?.engine ?? 'ad', scoreName: primaryCol?.label, unit: primaryCol?.unit || 'kcal/mol', direction: primaryCol?.direction ?? 'lower_better', control: controlScore },
+      histogramData.bins,
+      histogramData.counts,
+    );
+    return one ? [one] : [];
+  }, [aggregates.data, columns, primaryEngine, histogramData, primaryCol, controlScore]);
+
+  // The page holds every row (small runs): the live count is then the table's own count, not a sum of bins.
+  const rowsComplete = normalizedRows.length >= totalCount;
+  const primaryValues = useMemo(() => {
+    if (!primaryCol || !rowsComplete) return null;
+    return normalizedRows.map((r) => r.scores[primaryCol.id]?.value).filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+  }, [normalizedRows, primaryCol, rowsComplete]);
+  const countInRange = useCallback(
+    (min: number | null, max: number | null) => {
+      if (!primaryValues) return null;
+      return { count: primaryValues.filter((v) => (min === null || v >= min) && (max === null || v <= max)).length, total: primaryValues.length };
+    },
+    [primaryValues],
+  );
+
+  // Score against free bonds: the server's dots for the engine of the main rank, each with the name of its molecule (or its
+  // 2D bins above the row cap). The page draws what it is sent; the reference slope comes with the basis it rests on.
+  const sizeDoc = aggregates.data?.size.find((d) => engineKey(d.engine) === primaryEngine) ?? null;
+  const sizePoints = useMemo<ScatterPoint[]>(() => (sizeDoc?.points ?? []).map((p, i) => ({ id: p.name ?? `#${i + 1}`, label: p.name ?? `#${i + 1}`, x: p.x, y: p.y })), [sizeDoc]);
+  const slope = sizeDoc?.slope ?? null;
+
   const hasActiveFilter = Boolean(
     q.trim() ||
-    statusFilter !== "all" ||
-    (diverseMode !== "all" && hasChemotypes) ||
+    statusFilter !== 'all' ||
+    (diverseMode !== 'all' && hasChemotypes) ||
     scoreRange.min !== null ||
     scoreRange.max !== null,
   );
@@ -499,6 +539,15 @@ export function ResultsPage() {
     estimateSize: () => 44,
     overscan: 10,
   });
+
+  // A dot picked in the chart brings its row into view (the table scrolls inside its own region).
+  const rowsRef = useRef(visibleRows);
+  rowsRef.current = visibleRows;
+  useEffect(() => {
+    if (!picked) return;
+    const at = rowsRef.current.findIndex((r) => r.ligand === picked);
+    if (at >= 0) rowVirtualizer.scrollToIndex(at, { align: 'center' });
+  }, [picked, rowVirtualizer]);
 
   const nextRowShortcut = useMemo(
     () => ({
@@ -602,12 +651,8 @@ export function ResultsPage() {
 
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-xl font-[600] text-ink">
-            {copy("ui.results_page.title")}
-          </h1>
-          {summaryText ? (
-            <p className="mt-1 text-sm text-ink-2">{summaryText}</p>
-          ) : null}
+          <h1 className="page-title">{copy('ui.results_page.title')}</h1>
+          {summaryText ? <p className="mt-1 text-sm text-ink-2">{summaryText}</p> : null}
         </div>
         <div className="flex flex-wrap items-end gap-2">
           <TextField
@@ -687,9 +732,7 @@ export function ResultsPage() {
 
       {summaryDoc ? (
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="font-[500] uppercase tracking-[0.02em] text-ink-3">
-            {copy("ui.results_page.comparable")}:
-          </span>
+          <span className="legend">{copy('ui.results_page.comparable')}:</span>
           {comparableList.map((c: string) => (
             <Tag key={c}>{c}</Tag>
           ))}
@@ -710,23 +753,45 @@ export function ResultsPage() {
         </div>
       ) : null}
 
-      {histogramData ? (
-        <ScoreHistogram
-          bins={histogramData.bins}
-          counts={histogramData.counts}
-          unit={primaryCol?.unit || "kcal/mol"}
-          direction={
-            primaryCol?.direction ??
-            (primaryCol?.kind === "affinity" ? "higher_better" : "lower_better")
+      {landscapeSeries.length > 0 ? (
+        <ScoreLandscape series={landscapeSeries} range={scoreRange} onApplyRange={(min, max) => setScoreRange({ min, max })} countInRange={countInRange} />
+      ) : null}
+
+      {primaryCol && sizeDoc && sizePoints.length >= MIN_SCATTER_POINTS ? (
+        <ScatterChart
+          title={copy('results.chart.size_title')}
+          summary={
+            slope !== null
+              ? copy('results.chart.size_summary', { n: formatCount(sizePoints.length), score: primaryCol.label, slope: formatDecimal(slope.value, 2), unit: primaryCol.unit || 'kcal/mol', basis: slope.basis })
+              : copy('results.chart.size_summary_plain', { n: formatCount(sizePoints.length), score: primaryCol.label })
           }
-          engineTone={
-            primaryCol?.engine === "gn" || primaryCol?.engine === "gnina"
-              ? "gn"
-              : "ad"
+          nameColumn={copy('results.chart.col_molecule')}
+          points={sizePoints}
+          x={{ label: copy('results.chart.size_x'), integer: true }}
+          y={{ label: copy('results.chart.col_score'), unit: primaryCol.unit || 'kcal/mol', hint: primaryCol.direction === 'higher_better' ? copy('results.chart.direction_higher') : copy('results.chart.direction_lower') }}
+          engine={primaryCol.engine}
+          reference={slope !== null ? { slope: slope.value, label: copy('results.chart.size_reference', { slope: formatDecimal(slope.value, 2), unit: primaryCol.unit || 'kcal/mol' }) } : null}
+          // Without names a dot cannot be matched to a table row, so it cannot be picked for the page.
+          selectedId={sizeDoc.named ? picked : null}
+          onSelect={sizeDoc.named ? setPicked : undefined}
+          decimals={{ x: 0, y: 1 }}
+          status={
+            !sizeDoc.named ? (
+              <span data-no-names="">{copy('results.chart.no_names')}</span>
+            ) : picked ? (
+              <span className="flex flex-wrap items-center gap-2" data-picked={picked}>
+                <span className="readout text-ink">{copy('results.chart.size_picked', { name: picked })}</span>
+                <Button size="sm" variant="ghost" onClick={() => setPicked(null)}>
+                  {copy('results.chart.size_clear')}
+                </Button>
+              </span>
+            ) : null
           }
-          controlScore={controlScore}
-          onApplyRange={(min, max) => setScoreRange({ min, max })}
         />
+      ) : sizeDoc?.binned ? (
+        <p className="text-sm text-ink-3" data-size-binned="">
+          {copy('results.chart.size_binned')}
+        </p>
       ) : null}
 
       {summaryDoc?.enrichment ? (
@@ -800,15 +865,15 @@ export function ResultsPage() {
             ref={scrollRef}
             tabIndex={0}
             role="region"
-            aria-label={copy("ui.results_page.title")}
-            className="max-h-[68vh] overflow-auto rounded-2 border border-line"
+            aria-label={copy('ui.results_page.title')}
+            className="relative max-h-[68vh] overflow-auto rounded-2 border border-line"
           >
             <table className="w-full border-collapse text-sm">
               <caption className="sr-only">
                 {copy("ui.results_page.title")}
               </caption>
               <thead className="sticky top-0 z-10 bg-surface-1">
-                <tr className="border-b border-line-2 text-left text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">
+                <tr className="border-b border-line-2 text-left legend">
                   <th
                     scope="col"
                     className="py-2.5 pl-3 pr-2 text-right align-top"
@@ -876,8 +941,8 @@ export function ResultsPage() {
                   </tr>
                 ) : null}
                 {renderedRows.map((row: NormalizedResultRow) => {
-                  const isSelected =
-                    visibleRows[selectedIdx]?.ligand === row.ligand;
+                  const isCursor = visibleRows[selectedIdx]?.ligand === row.ligand;
+                  const isPicked = row.ligand === picked;
                   return (
                     <tr
                       key={row.ligand}
@@ -887,9 +952,10 @@ export function ResultsPage() {
                         );
                         if (idx >= 0) setSelectedIdx(idx);
                       }}
-                      className={`border-b border-line last:border-0 hover:bg-hover ${isSelected ? "bg-surface-2" : ""}`}
+                      className={cn('border-b border-line last:border-0 hover:bg-hover', isCursor && 'bg-surface-2', isPicked && 'row-selected')}
                       data-result-row={row.ligand}
-                      data-selected={isSelected ? "true" : undefined}
+                      data-selected={isPicked ? 'true' : undefined}
+                      data-cursor={isCursor ? 'true' : undefined}
                     >
                       <td className="num py-2 pl-3 pr-2 text-right text-ink-3">
                         {typeof row.rank === "number"

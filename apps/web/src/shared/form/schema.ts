@@ -18,6 +18,8 @@ export interface FormField {
   minimum: number | null;
   maximum: number | null;
   multipleOf: number | null;
+  /** The minimum itself is not allowed (the server's `gt`): a value must be above it. */
+  exclusiveMinimum?: boolean;
   /** False for a property without `x-ligandry`: shown only with Expert controls on (10.7). */
   annotated: boolean;
   label: string;
@@ -45,6 +47,8 @@ export interface FormPreset {
   evidence: Evidence | null;
   basis: string | null;
   accuracyNote: string | null;
+  /** The preset the engine recommends (the one a fresh draft starts with), when its description says so. */
+  isDefault?: boolean;
   /** AutoDock-GPU's buckets by free bonds (4.4); null for every other engine. */
   byFreeBonds: { maxFreeBonds: number | null; values: Record<string, unknown>; warn: string | null; evidence: Evidence | null }[] | null;
 }
@@ -69,6 +73,10 @@ type Plain = Record<string, unknown>;
 const isPlain = (v: unknown): v is Plain => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/** The namespace of an engine's own copy in the catalogue (`engines.adg.card.what`). */
+const CATALOGUE_KEY: Record<string, string> = { 'autodock-gpu': 'adg', gnina: 'gn', 'vina-gpu': 'vg', boltz2: 'b2', dynamicbind: 'db' };
+export const catalogueKey = (id: string): string => CATALOGUE_KEY[id] ?? id;
 
 const slug = (title: string): string => title.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
 
@@ -124,6 +132,7 @@ export function normalizePresets(list: unknown): FormPreset[] {
       evidence: evidenceOf(entry.evidence),
       basis: str(entry.basis),
       accuracyNote: str(entry.accuracy_note),
+      isDefault: entry.default === true || entry.is_default === true,
       byFreeBonds: buckets,
     });
   }
@@ -201,4 +210,18 @@ export function defaultValues(schema: NormalizedSchema): Record<string, unknown>
   const out: Record<string, unknown> = {};
   for (const f of schema.fields) out[f.key] = f.schemaDefault !== undefined ? f.schemaDefault : f.engineDefault;
   return out;
+}
+
+/** How many decimals a number is shown with: those its own bounds and defaults carry. Display only. */
+export function decimalsFor(field: Pick<FormField, 'type' | 'engineDefault' | 'schemaDefault' | 'minimum' | 'maximum' | 'recommended' | 'multipleOf'>): number {
+  if (field.type === 'integer') return 0;
+  const samples = [field.engineDefault, field.schemaDefault, field.minimum, field.maximum, field.recommended?.min, field.recommended?.max, field.multipleOf];
+  let most = 0;
+  for (const sample of samples) {
+    if (typeof sample !== 'number') continue;
+    const text = String(sample);
+    const dot = text.indexOf('.');
+    if (dot >= 0 && !text.includes('e')) most = Math.max(most, text.length - dot - 1);
+  }
+  return Math.min(4, most || 1);
 }

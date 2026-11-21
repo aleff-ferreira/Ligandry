@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the three self-hosted font subsets of UX_SPEC 8.5 with pyftsubset (fontTools + brotli).
 
-Sources come from the pinned npm packages (inter-ui 4.1.1, jetbrains-mono 1.0.6). Outputs are committed under
+Sources come from the pinned npm packages (inter-ui 4.1.1, jetbrains-mono 1.0.6, @fontsource-variable/newsreader 5.3.0). Outputs are committed under
 public/fonts together with their OFL licences and a cmap.json (the code points each subset carries, plus the sha256 of
 the woff2 it was read from) that scripts/check-glyphs.mjs uses. Run by hand: `npm run fonts` (needs the repo venv:
 `../../.venv/bin/python scripts/build-fonts.py`, or any Python with fonttools and brotli).
@@ -31,6 +31,16 @@ MONO_UNICODES = (
 )
 MONO_FEATURES = "zero,calt,ccmp,locl,kern,case,frac,sups,subs"
 
+# The display face (Newsreader, OFL 1.1) is used for page titles, the hero sentence and the big numerals only. The
+# variable source has two axes (wght 200-800, opsz 6-72); the build pins the optical size to the display cut (60) and keeps
+# a narrow weight range (400-560), then subsets to Latin: one file of about 36 KB instead of 132 KB.
+DISPLAY_UNICODES = (
+    "U+0020-007E,U+00A0-00FF,U+2010-2027,U+2030,U+2032-2033,U+2070-2079,U+2080-2089,U+20AC,U+2190-2194,U+2212,"
+    "U+221E,U+2248,U+2260,U+2264-2265"
+)
+DISPLAY_FEATURES = "tnum,lnum,pnum,kern,liga,calt,ccmp,locl,case,frac,sups,subs"
+DISPLAY_PIN = ["opsz=60", "wght=400:560"]
+
 JOBS = [
     ("inter-ligandry.woff2", NM / "inter-ui" / "variable" / "InterVariable.woff2", INTER_UNICODES, INTER_FEATURES),
     ("mono-ligandry-regular.woff2", NM / "jetbrains-mono" / "fonts" / "webfonts" / "JetBrainsMono-Regular.woff2",
@@ -38,12 +48,38 @@ JOBS = [
     ("mono-ligandry-bold.woff2", NM / "jetbrains-mono" / "fonts" / "webfonts" / "JetBrainsMono-Bold.woff2",
      MONO_UNICODES, MONO_FEATURES),
 ]
+DISPLAY_JOB = (
+    "display-ligandry.woff2",
+    NM / "@fontsource-variable" / "newsreader" / "files" / "newsreader-latin-standard-normal.woff2",
+    DISPLAY_UNICODES,
+    DISPLAY_FEATURES,
+)
 
 
-def subset(name: str, source: Path, unicodes: str, features: str) -> Path:
+def pin_axes(source: Path, pins: list[str], work: Path) -> Path:
+    """Pin or narrow variable axes with fontTools' instancer; returns the intermediate TTF."""
+    out = work / (source.stem + ".pinned.ttf")
+    subprocess.run(
+        [sys.executable, "-m", "fontTools.varLib.instancer", str(source), *pins, "-o", str(out), "--no-recalc-bounds", "-q"],
+        check=True,
+    )
+    return out
+
+
+def subset(name: str, source: Path, unicodes: str, features: str, pins: list[str] | None = None) -> Path:
     if not source.is_file():
         sys.exit(f"missing source {source}: run npm install first")
     out = OUT / name
+    if pins:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source = pin_axes(source, pins, Path(tmp))
+            return _run_subset(out, source, unicodes, features)
+    return _run_subset(out, source, unicodes, features)
+
+
+def _run_subset(out: Path, source: Path, unicodes: str, features: str) -> Path:
     # Exactly the recipe of UX_SPEC 8.5: the unicode set, the layout features, woff2 output. Nothing else.
     cmd = [
         sys.executable, "-m", "fontTools.subset", str(source),
@@ -64,8 +100,8 @@ def cmap_of(path: Path) -> list[int]:
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     report: dict[str, dict] = {}
-    for name, source, unicodes, features in JOBS:
-        out = subset(name, source, unicodes, features)
+    for name, source, unicodes, features in [*JOBS, DISPLAY_JOB]:
+        out = subset(name, source, unicodes, features, DISPLAY_PIN if name.startswith("display-") else None)
         data = out.read_bytes()
         cps = cmap_of(out)
         report[name] = {
@@ -80,6 +116,7 @@ def main() -> None:
     # Licences ship with the fonts (OFL 1.1).
     inter_lic = NM / "inter-ui" / "LICENSE.txt"
     (OUT / "LICENSE-Inter.txt").write_text(inter_lic.read_text())
+    (OUT / "LICENSE-Newsreader.txt").write_text((NM / "@fontsource-variable" / "newsreader" / "LICENSE").read_text())
     jb = OUT / "LICENSE-JetBrainsMono.txt"
     if not jb.is_file():
         jb.write_text(OFL_JETBRAINS)

@@ -223,7 +223,7 @@ export function Ledger({ planId, engines, query, onQuery, auditing, onOpen, sele
 
   const filtered = query.status !== 'all' || query.q !== '' || query.filter !== '';
   return (
-    <section className="@container space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5" data-ledger="" aria-busy={result.isFetching || undefined} {...planField('flexibility', 'ledger')}>
+    <section className="@container space-y-3 panel p-5" data-ledger="" aria-busy={result.isFetching || undefined} {...planField('flexibility', 'ledger')}>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-md font-[600] text-ink">
           {copy('flex.ledger.title')} <span className="num font-[400] text-ink-2" data-ledger-count="">({first ? copy('flex.ledger.count', { count: total }) : '…'})</span>
@@ -312,7 +312,7 @@ export function Ledger({ planId, engines, query, onQuery, auditing, onOpen, sele
               <div
                 role="row"
                 aria-rowindex={1}
-                className="hidden items-center gap-x-3 border-b border-line-2 px-3 text-xs font-[500] uppercase tracking-[0.02em] text-ink-3 @xl:grid"
+                className="hidden items-center gap-x-3 border-b border-line-2 px-3 legend @xl:grid"
                 style={{ gridTemplateColumns: columns, height: HEADER_HEIGHT }}
               >
                 <div role="columnheader">{copy('flex.ledger.col.molecule')}</div>

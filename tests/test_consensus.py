@@ -103,9 +103,11 @@ def test_cross_direction_spearman_and_ranks_preserve_sign():
         {"ligand": "L2", "engine": "dynamicbind", "status": "done", "score": 7.0},
         {"ligand": "L3", "engine": "dynamicbind", "status": "done", "score": 5.0},
     ]
-    agg = aggregates(ResultsTable(run, rows))
-    assert agg["spearman"]["autodock-gpu|dynamicbind"] == 1.0
-    assert agg["agreement"]["autodock-gpu|dynamicbind"]["points"][0] == {"ligand": "L1", "x": 1.0, "y": 1.0}
+    agg = aggregates(ResultsTable(run, rows))                      # the one shape of API_CONTRACT 8.10: a list of pairs, dots by rank
+    pair = next(p for p in agg["agreement"] if (p["x"], p["y"]) == ("autodock-gpu", "dynamicbind"))
+    assert pair["spearman"] == 1.0
+    assert pair["rank_points"][0] == [1.0, 1.0] and pair["names"][0] == "L1"
+    assert agg["matrix"]["spearman"][0][1] == 1.0                  # the matrix carries the same oriented ranks
 
 
 def test_enrichment_metrics_roc_auc_bedroc_and_ef_invariants():

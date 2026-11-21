@@ -726,8 +726,18 @@ def kendall_tau(xs: Sequence[float], ys: Sequence[float],
     return round((concordant - discordant) / denom, 4)
 
 
-def aggregates(table: ResultsTable, top_n: int = 20, point_limit: int = 20000) -> Dict[str, Any]:
-    """Server-computed bins, agreement and overlap for the charts of UX_SPEC 6.3."""
+AGGREGATE_SECTIONS = ("distribution", "size", "agreement", "matrix", "overlap", "profile", "stability")
+ROW_CAP = 20000                  # above this many points a scatter becomes 2D bins (UX_SPEC 6.3)
+
+
+def aggregates(table: ResultsTable, top_n: int = 20, point_limit: int = ROW_CAP, charts: Optional[Iterable[str]] = None,
+               bins: int = 30) -> Dict[str, Any]:
+    """Server-computed bins, agreement and overlap for the charts of UX_SPEC 6.3, in the one shape of API_CONTRACT 8.10.
+
+    `charts` names the sections to compute (`AGGREGATE_SECTIONS`); a section that was not asked for is absent. `profile` and
+    `stability` are reserved: `{}` and `null` today, never an invented table.
+    """
+    wanted = set(charts) if charts else set(AGGREGATE_SECTIONS)
     engines = table.engines
     scores: Dict[str, Dict[str, float]] = {e: {} for e in engines}
     for row in table.rows:
@@ -736,37 +746,68 @@ def aggregates(table: ResultsTable, top_n: int = 20, point_limit: int = 20000) -
             if cell and cell["score_value"] is not None and math.isfinite(cell["score_value"]) and (cell.get("flex") or {}).get("valid", True):
                 scores[e][row["ligand"]] = cell["score_value"]
     control = next((r for r in table.rows if r["control"]), None)
-    out: Dict[str, Any] = {"engines": engines, "n": len(table.rows), "top_n": top_n, "histograms": {}, "free_bonds": {},
-                           "agreement": {}, "spearman": {}, "overlap": {}}
-    for e in engines:
-        out["histograms"][e] = {**histogram(list(scores[e].values())), "unit": SCORE_META.get(e, {}).get("unit"),
-                                "direction": SCORE_META.get(e, {}).get("direction"),
-                                "control": scores[e].get(control["ligand"]) if control else None}
-        pts = [(row["flex"].get("free_bonds"), scores[e][row["ligand"]]) for row in table.rows
-               if row["ligand"] in scores[e] and row["flex"].get("free_bonds") is not None]
-        out["free_bonds"][e] = ({"points": pts, "n": len(pts)} if len(pts) <= point_limit else histogram2d(pts))
-        out["free_bonds"][e]["reference_slope_kcal_per_bond"] = {"value": 0.2983, "basis": TORSION_COEFFICIENT_SOURCE} if e == "autodock-gpu" else None
+    out: Dict[str, Any] = {"engines": engines, "n": len(table.rows), "top_n": top_n, "row_cap": point_limit}
+    if "distribution" in wanted:
+        out["distribution"] = {
+            e: {**histogram(list(scores[e].values()), bins), "unit": SCORE_META.get(e, {}).get("unit"),
+                "direction": SCORE_META.get(e, {}).get("direction"),
+                "control": scores[e].get(control["ligand"]) if control else None, "control_band": None}
+            for e in engines}
+    if "size" in wanted:
+        out["size"] = {}
+        for e in engines:
+            rows = [(row["ligand"], row["flex"].get("free_bonds"), scores[e][row["ligand"]]) for row in table.rows
+                    if row["ligand"] in scores[e] and row["flex"].get("free_bonds") is not None]
+            pts = [(float(fb), float(score)) for _name, fb, score in rows]
+            exact = len(pts) <= point_limit
+            out["size"][e] = {"n": len(pts), "points": [list(p) for p in pts] if exact else None,
+                              "names": [name for name, _fb, _score in rows] if exact else None,
+                              "bins2d": None if exact else histogram2d(pts),
+                              "slope_per_bond": {"value": 0.2983, "basis": TORSION_COEFFICIENT_SOURCE} if e == "autodock-gpu" else None}
+    pairs: Dict[Tuple[str, str], Dict[str, Any]] = {}
     for i, a in enumerate(engines):
         for b in engines[i + 1:]:
             common = sorted(set(scores[a]) & set(scores[b]))
             dir_a = SCORE_META.get(a, {}).get("direction", "lower_better")
             dir_b = SCORE_META.get(b, {}).get("direction", "lower_better")
             xa, xb = [scores[a][l] for l in common], [scores[b][l] for l in common]
-            ra, rb = ranks(xa, dir_a) if common else [], ranks(xb, dir_b) if common else []
-            pair = f"{a}|{b}"
+            ra, rb = (ranks(xa, dir_a), ranks(xb, dir_b)) if common else ([], [])
             pts = list(zip(ra, rb))
-            out["agreement"][pair] = ({"points": [{"ligand": l, "x": x, "y": y} for l, x, y in zip(common, ra, rb)], "n": len(common)}
-                                      if len(common) <= point_limit else histogram2d(pts))
-            out["spearman"][pair] = spearman(xa, xb, dir_a, dir_b)
-    tops: Dict[str, set] = {}
-    for e in engines:
-        direction = SCORE_META.get(e, {}).get("direction", "lower_better")
-        ordered = sorted(scores[e].items(), key=lambda kv: kv[1] if direction == "lower_better" else -kv[1])
-        tops[e] = {l for l, _ in ordered[:top_n]}
-    if tops:
-        in_all = set.intersection(*tops.values()) if len(tops) > 1 else set()
-        out["overlap"] = {"in_all": sorted(in_all), "only": {e: sorted(tops[e] - set.union(*(tops[o] for o in tops if o != e)) if len(tops) > 1 else tops[e]) for e in tops},
-                          "sizes": {e: len(tops[e]) for e in tops}}
+            exact = len(common) <= point_limit
+            pairs[(a, b)] = {"x": a, "y": b, "n": len(common), "spearman": spearman(xa, xb, dir_a, dir_b),
+                             "rank_points": [list(p) for p in pts] if exact else None,
+                             "names": list(common) if exact else None, "bins2d": None if exact else histogram2d(pts)}
+    if "agreement" in wanted:
+        out["agreement"] = list(pairs.values())
+    if "matrix" in wanted:
+        index = {e: i for i, e in enumerate(engines)}
+        rho: List[List[Optional[float]]] = [[None] * len(engines) for _ in engines]
+        counts: List[List[int]] = [[0] * len(engines) for _ in engines]
+        for e in engines:
+            i = index[e]
+            counts[i][i] = len(scores[e])
+            rho[i][i] = 1.0 if len(scores[e]) >= 3 else None             # a rank correlation of fewer than three molecules says nothing
+        for (a, b), pair in pairs.items():
+            i, j = index[a], index[b]
+            rho[i][j] = rho[j][i] = pair["spearman"]
+            counts[i][j] = counts[j][i] = pair["n"]
+        out["matrix"] = {"engines": list(engines), "spearman": rho, "n": counts}
+    if "overlap" in wanted:
+        tops: Dict[str, set] = {}
+        for e in engines:
+            direction = SCORE_META.get(e, {}).get("direction", "lower_better")
+            ordered = sorted(scores[e].items(), key=lambda kv: kv[1] if direction == "lower_better" else -kv[1])
+            tops[e] = {l for l, _ in ordered[:top_n]}
+        members: Dict[str, List[str]] = {}
+        for name in sorted(set().union(*tops.values()) if tops else set()):
+            key = "&".join(sorted(e for e in tops if name in tops[e]))
+            members.setdefault(key, []).append(name)
+        out["overlap"] = {"n": top_n, "sets": {key: len(names) for key, names in sorted(members.items())},
+                          "members": dict(sorted(members.items()))}
+    if "profile" in wanted:
+        out["profile"] = {}
+    if "stability" in wanted:
+        out["stability"] = None
     return out
 
 

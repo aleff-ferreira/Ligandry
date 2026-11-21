@@ -48,6 +48,7 @@ STARTER_PARTS = ("core", "rdkit-meeko", "autogrid4", "autodock-gpu", "sample-dat
 SMOKE_TITLES = {"core": "The server answers and the web interface is present",
                 "rdkit-meeko": "Prepare two test molecules and count their free bonds",
                 "autogrid4": "Build scoring maps for the 81-atom test fragment",
+                "pose-validity": "Import the checks and read their versions",
                 "autodock-gpu": "Dock a test molecule and probe the limits",
                 "gnina": "Dock one molecule against the test fragment",
                 "boltz2": "Check that PyTorch has kernels for this GPU", "dynamicbind": "Check that PyTorch has kernels for this GPU"}

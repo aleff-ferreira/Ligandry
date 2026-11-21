@@ -30,6 +30,7 @@ export const FLAG_NAMES = [
   'replicate_runs',
   'typed_contacts',
   'pose_serving',
+  'pose_validity',
   'receipts',
   'consensus_custom',
   'export_jobs',

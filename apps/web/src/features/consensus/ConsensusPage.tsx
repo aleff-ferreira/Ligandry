@@ -1,32 +1,15 @@
 // CONSENSUS (UX_SPEC 6.6, route /screens/$id/consensus): consensus ranking recipes with visible formulas, compatibility
 // disclosure (AC-CONSENSUS-03), custom term weights and normalisation method, and Ctrl+Enter save. Owner: W7, M4.
 // @copy-domains: engines
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useParams } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  api,
-  asAppError,
-  consensusPresetsQuery,
-  keys,
-  rankingQuery,
-  runQuery,
-  unwrap,
-  type RankingIn,
-} from "../../shared/api";
-import { formatCount, formatDecimal } from "../../shared/lib";
-import { copy, copyCode } from "../../shared/messages";
-import { useBreadcrumb, usePageShortcut } from "../../shared/shell";
-import {
-  Banner,
-  Button,
-  ErrorPanel,
-  SegmentedControl,
-  Skeleton,
-  Slider,
-  Tag,
-  useToast,
-} from "../../shared/ui";
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link, useParams } from '@tanstack/react-router';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { api, asAppError, consensusPresetsQuery, keys, rankingQuery, runQuery, unwrap, type RankingIn } from '../../shared/api';
+import { EngineAgreement, hasEngineAgreement, resultAggregatesQuery } from '../../shared/charts';
+import { formatCount, formatDecimal } from '../../shared/lib';
+import { copy, copyCode } from '../../shared/messages';
+import { useBreadcrumb, usePageShortcut } from '../../shared/shell';
+import { Banner, Button, ErrorPanel, SegmentedControl, Skeleton, Slider, Tag, cn, useToast } from '../../shared/ui';
 
 type NormMethod = "minmax" | "rank" | "rrf";
 
@@ -54,6 +37,9 @@ export function ConsensusPage() {
   const run = useQuery(runQuery(id));
   const presets = useQuery(consensusPresetsQuery());
   const ranking = useQuery({ ...rankingQuery(id), retry: false });
+  // Whether the engines agree is the question under every consensus: the server's correlation, scatter and overlap.
+  const aggregates = useQuery(resultAggregatesQuery(id));
+  const [picked, setPicked] = useState<string | null>(null);
 
   const [selectedId, setSelectedId] = useState("rank-mean");
   const [method, setMethod] = useState<NormMethod>("rank");
@@ -243,15 +229,9 @@ export function ConsensusPage() {
       <span className="sr-only">CONSENSUS</span>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-xl font-[600] text-ink">
-          {copy("ui.consensus_page.title")}
-        </h1>
-        <Link
-          to="/screens/$id/results"
-          params={{ id }}
-          className="no-underline"
-        >
-          <Button size="sm">{copy("ui.run.live.open_results")}</Button>
+        <h1 className="page-title">{copy('ui.consensus_page.title')}</h1>
+        <Link to="/screens/$id/results" params={{ id }} className="no-underline">
+          <Button size="sm">{copy('ui.run.live.open_results')}</Button>
         </Link>
       </div>
 
@@ -286,10 +266,7 @@ export function ConsensusPage() {
           ) : null}
 
           {compatPresets.length > 0 ? (
-            <details
-              className="rounded-3 border border-line-2 bg-surface-1 p-4"
-              open={normalPresets.length === 0}
-            >
+            <details className="panel p-4" open={normalPresets.length === 0}>
               <summary className="cursor-pointer text-sm font-[600] text-ink">
                 {copy("results.consensus.compatibility_title")}{" "}
                 <Tag>{formatCount(compatPresets.length)}</Tag>
@@ -304,7 +281,7 @@ export function ConsensusPage() {
           ) : null}
 
           {active ? (
-            <section className="space-y-4 rounded-3 border border-line-2 bg-surface-1 p-5">
+            <section className="space-y-4 panel p-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-base font-[600] text-ink">
                   {(active as { name?: string }).name ?? active.title}
@@ -347,9 +324,7 @@ export function ConsensusPage() {
               />
 
               <div className="space-y-3 pt-1">
-                <h3 className="text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">
-                  {copy("results.consensus.custom_weights")}
-                </h3>
+                <h3 className="legend">{copy('results.consensus.custom_weights')}</h3>
                 {activeTerms.map((t) => (
                   <div
                     key={t.id}
@@ -396,52 +371,37 @@ export function ConsensusPage() {
             </section>
           ) : null}
 
+          {aggregates.data && hasEngineAgreement(aggregates.data) ? (
+            <EngineAgreement doc={aggregates.data} selectedLigand={picked} onSelectLigand={setPicked} />
+          ) : null}
+
           {previewRows.length > 0 ? (
-            <section
-              className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-5"
-              data-consensus-preview=""
-            >
+            <section className="space-y-2 panel p-5" data-consensus-preview="">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-[600] text-ink">
-                  {copy("ui.results_page.title")}
-                </h2>
-                <Tag>{copy("results.consensus.live_preview")}</Tag>
+                <h2 className="text-sm font-[600] text-ink">{copy('ui.results_page.title')}</h2>
+                <Tag>{copy('results.consensus.live_preview')}</Tag>
               </div>
               <ul className="space-y-1 text-sm">
                 {previewRows.slice(0, 10).map((r) => (
                   <li
                     key={r.ligand}
-                    className="flex items-center justify-between border-b border-line py-1 last:border-0"
+                    className={cn('flex items-center justify-between border-b border-line py-1 last:border-0', r.ligand === picked && 'row-selected px-2')}
+                    data-selected={r.ligand === picked ? 'true' : undefined}
+                    data-ranking-row={r.ligand}
                   >
                     <span className="flex items-center gap-2">
                       <span className="mono text-ink">{r.ligand}</span>
-                      {r.pareto ? (
-                        <Tag tone="strong">
-                          {copy("results.consensus.pareto_badge")}
-                        </Tag>
-                      ) : null}
+                      {r.pareto ? <Tag tone="strong">{copy('results.consensus.pareto_badge')}</Tag> : null}
                     </span>
                     <span className="num flex items-center gap-2 text-ink-2">
                       {r.rankDiff > 0 ? (
-                        <Tag tone="strong">
-                          {copy("results.consensus.delta_up", {
-                            delta: formatCount(r.rankDiff),
-                          })}
-                        </Tag>
+                        <Tag tone="strong">{copy('results.consensus.delta_up', { delta: formatCount(r.rankDiff) })}</Tag>
                       ) : r.rankDiff < 0 ? (
-                        <Tag tone="neutral">
-                          {copy("results.consensus.delta_down", {
-                            delta: formatCount(Math.abs(r.rankDiff)),
-                          })}
-                        </Tag>
+                        <Tag tone="neutral">{copy('results.consensus.delta_down', { delta: formatCount(Math.abs(r.rankDiff)) })}</Tag>
                       ) : null}
                       <span>
-                        {typeof r.rank === "number"
-                          ? `#${formatCount(r.rank)}`
-                          : null}{" "}
-                        {typeof r.combined === "number"
-                          ? `(${formatDecimal(r.combined, 2)})`
-                          : null}
+                        {typeof r.rank === 'number' ? `#${formatCount(r.rank)}` : null}{' '}
+                        {typeof r.combined === 'number' ? `(${formatDecimal(r.combined, 2)})` : null}
                       </span>
                     </span>
                   </li>

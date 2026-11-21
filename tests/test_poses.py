@@ -20,10 +20,13 @@ from ligandry.api.runstate import run_dir, store
 from ligandry.api.session import make_client
 from ligandry.engines import REGISTRY, Result
 from ligandry.engines.base import BatchSpec, Ligand
-from ligandry.poses import in_box, parse_pose_id, pose_id
+from ligandry.poses import in_box, parse_pose_id, pose_id, sdf_records
 from ligandry.runstore import result_key
+from ligandry import atom_map, poses as pose_layer
+from pdbqt_truth import engine_free_bonds
 
 DATA = Path(__file__).parent / "data"
+ATOM_MAP = json.loads(gzip.open(DATA / "atom_map" / "real_molecules.json.gz", "rt").read())["molecules"]
 REAL_ENVS = Path.home() / ".ligandry" / "envs"
 SMILES = "Cc1ccc(CNC(=O)Cn2cnc([N+](=O)[O-])n2)cc1"
 
@@ -195,6 +198,101 @@ def test_pose_files_pdbqt_pdb_sdf_and_404_never_another_molecule(client):
     assert tags.count("seed") == 1 and {"plan_hash", "flex_free_bonds", "flex_options_hash", "estimated_free_energy_kcal_mol"} <= set(tags)
     assert (run_dir(rid) / "autodock-gpu" / "batch_00000" / "benznidazole.poses.sdf").is_file()   # converted once, cached next to the DLG
     assert c.get(f"/api/runs/{rid}/poses/{key}-3").text.splitlines()[0].endswith("pose 3")
+
+
+def write_audit(rid: str, **extra) -> None:
+    """The audit file of the seeded molecule as the preparation writes it, with a real Meeko drawing of the same molecule from a
+    SMILES written in another atom order (so its numbering is not the pose's)."""
+    folder = run_dir(rid) / "prep" / "ligands"
+    folder.mkdir(parents=True, exist_ok=True)
+    audit = {"schema": 1, "ligand": "benznidazole", "safe_name": "benznidazole", "counts": {"free": 5}, "bonds": [], "flags": [],
+             "drawing": ATOM_MAP["benznidazole_other_order"]["drawing"], **extra}
+    (folder / "benznidazole.flex.json").write_text(json.dumps(audit))
+
+
+def served_bonds(sdf: str) -> set:
+    lines = sdf.splitlines()
+    n_atoms, n_bonds = int(lines[3][:3]), int(lines[3][3:6])
+    return {tuple(sorted((int(l[:3]) - 1, int(l[3:6]) - 1))) for l in lines[4 + n_atoms:4 + n_atoms + n_bonds]}
+
+
+def test_bond_roles_are_unavailable_with_their_reason_until_an_audit_says_which_bonds_were_free(client):
+    c, home = client
+    rid = seeded_run(home)
+    key = result_key(rid, "autodock-gpu", "benznidazole")
+    roles = c.get(f"/api/runs/{rid}/poses/{key}-1?meta=1&format=pdbqt").json()["bond_roles"]
+    assert roles["available"] is False and roles["code"] == "NO_AUDIT" and roles["measured"] is False and roles["bonds"] == []
+    assert "no record of which of its bonds were free" in roles["reason"]
+    assert pose_layer.bond_roles({"engine": "boltz2"}, 1, None, {"drawing": {}})["code"] == "ENGINE_DECIDES"         # the model generates the molecule
+    assert "Boltz-2 decides how the molecule moves" in pose_layer.bond_roles({"engine": "boltz2"}, 1, None, None)["reason"]
+    assert pose_layer.bond_roles({"engine": "dynamicbind"}, 1, None, None)["code"] == "ENGINE_DECIDES"
+
+
+def test_gnina_roles_are_placed_only_when_gnina_read_the_prepared_pdbqt_and_every_marked_pair_is_a_bond_of_the_served_file(client):
+    c, home = client
+    rid = seeded_run(home)
+    gkey = result_key(rid, "gnina", "benznidazole")
+    url = f"/api/runs/{rid}/poses/{gkey}-1"
+    write_audit(rid)                                                    # plain defaults: GNINA was handed the SDF and chose its own bonds
+    chose = c.get(f"{url}?meta=1").json()["bond_roles"]
+    assert chose["available"] is False and chose["code"] == "ENGINE_CHOSE" and "chose its own turning bonds" in chose["reason"]
+    write_audit(rid, options={"flexible_amides": True})                  # settings that differ from defaults: GNINA is handed the PDBQT
+    roles = c.get(f"{url}?meta=1").json()["bond_roles"]
+    assert roles["available"] is True and roles["measured"] is False and roles["basis"] == "audit" and roles["code"] is None
+    served = c.get(url).text
+    assert roles["atoms"] == int(served.splitlines()[3][:3]) == 21        # the indices count the atoms of the file the viewer is given
+    marked = {(b["a"], b["b"]) for b in roles["bonds"]}
+    assert marked <= served_bonds(served)                                 # a role is only ever placed on a bond that exists in the pose
+    # the molecule's five turning bonds in this file's own atom order: N-CH2, C(=O)-CH2, CH2-aryl, CH2-N(triazole), C(triazole)-N(nitro).
+    # The prepared PDBQT numbers its atoms differently (two of these five would land on the wrong pair if its numbers were copied).
+    assert [(b["a"], b["b"]) for b in roles["bonds"] if b["state"] == "free"] == [(0, 4), (1, 12), (4, 10), (12, 13), (16, 18)]
+    assert [(b["a"], b["b"], b["reason"]) for b in roles["bonds"] if b["state"] == "frozen"] == [(0, 1, "amide")]
+    assert roles["ambiguous"] == 0 and roles["unmarked"] == 15 and roles["hydrogens"] is True
+
+
+def test_a_pose_of_another_molecule_than_the_audits_marks_nothing_and_says_how_the_numbers_differ(client):
+    c, home = client
+    rid = seeded_run(home)
+    gkey = result_key(rid, "gnina", "benznidazole")
+    audit = {"schema": 1, "options": {"flexible_amides": True}, "drawing": ATOM_MAP["estradiol"]["drawing"]}
+    folder = run_dir(rid) / "prep" / "ligands"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "benznidazole.flex.json").write_text(json.dumps(audit))
+    roles = c.get(f"/api/runs/{rid}/poses/{gkey}-1?meta=1").json()["bond_roles"]
+    assert roles["available"] is False and roles["code"] == "NO_MATCH" and roles["bonds"] == []
+    assert "no bond is marked rather than guessed" in roles["reason"]
+    assert (roles["pose_atoms"], roles["pose_bonds"], roles["audit_atoms"], roles["audit_bonds"]) == (20, 21, 20, 23)   # heavy atoms and bonds of each
+
+
+def test_autodock_gpu_roles_equal_the_bonds_its_own_output_declares_free(client):
+    """End to end on real data: the audit is numbered in another order than the pose SDF the real worker rebuilds from the DLG's
+    pose, and the five bonds placed are the five BRANCH bonds of AutoDock-GPU's own best-pose file."""
+    c, home = client
+    if not has_worker(home):
+        pytest.skip("the rdkit-meeko worker is not installed on this machine")
+    rid = seeded_run(home)
+    write_audit(rid)
+    key = result_key(rid, "autodock-gpu", "benznidazole")
+    roles = c.get(f"/api/runs/{rid}/poses/{key}-1?meta=1").json()["bond_roles"]
+    assert roles["available"] is True and roles["atoms"] == 33
+    free = {(b["a"], b["b"]) for b in roles["bonds"] if b["state"] == "free"}
+    assert free == engine_free_bonds((DATA / "dlg" / "benznidazole_v16-best.pdbqt").read_text())
+    assert free <= served_bonds(c.get(f"/api/runs/{rid}/poses/{key}-1").text)
+
+
+def test_the_fake_apis_bond_roles_fixture_is_what_the_server_answers():
+    """`apps/web/fake-api/data/bond-roles.json` is what the browser tests are told `?meta=1` says about a pose: it must be what
+    the server's own code answers. Regenerate it with `.venv/bin/python tests/data/atom_map/make_fake_fixture.py`."""
+    drawing = ATOM_MAP["benznidazole_other_order"]["drawing"]
+    first = sdf_records(gzip.open(DATA / "gnina_benznidazole_out.sdf.gz", "rt").read())[0][0]
+    expected = {
+        "placed": {**atom_map.match_roles(drawing, first), "measured": False, "basis": "audit", "code": None, "reason": None},
+        "NO_AUDIT": pose_layer.bond_roles({"engine": "autodock-gpu"}, 1, None, None),
+        "ENGINE_CHOSE": pose_layer.bond_roles({"engine": "gnina"}, 1, None, {"drawing": drawing}),
+        "ENGINE_DECIDES": pose_layer.bond_roles({"engine": "boltz2"}, 1, None, None),
+    }
+    fixture = json.loads((Path(__file__).resolve().parent.parent / "apps" / "web" / "fake-api" / "data" / "bond-roles.json").read_text())
+    assert fixture == expected
 
 
 def test_energy_breakdown_comes_from_the_dlg_only(client):

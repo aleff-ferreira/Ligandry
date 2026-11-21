@@ -14,12 +14,14 @@ import type * as Api from './api';
 import { FlexibilityPage } from './FlexibilityPage';
 
 const wizard = vi.hoisted(() => ({ current: null as unknown, patch: null as unknown }));
+const historyOf = vi.hoisted(() => ({ current: { undoEntry: null as { label: string; step: string | null } | null, redoEntry: null, undoCount: 0, redoCount: 0, undo: () => undefined, redo: () => undefined } }));
 
 vi.mock('../../shared/plan', async (importOriginal) => {
   const actual = await importOriginal<typeof PlanModule>();
   return {
     ...actual,
     useWizard: () => wizard.current,
+    useHistory: () => historyOf.current,
     useDecisionActions: () => ({ answer: vi.fn() }),
     StepFrame: ({ children, title }: { children: ReactNode; title: string }) => (
       <main>
@@ -109,6 +111,7 @@ beforeAll(() => {
 });
 beforeEach(() => {
   window.localStorage.clear();
+  historyOf.current = { undoEntry: null, redoEntry: null, undoCount: 0, redoCount: 0, undo: vi.fn(), redo: vi.fn() };
 });
 
 describe('FlexibilityPage', () => {
@@ -147,6 +150,50 @@ describe('FlexibilityPage', () => {
     const cards = within(document.querySelector('[data-mode-cards]') as HTMLElement).getAllByRole('radio') as HTMLInputElement[];
     expect(cards.filter((c) => c.disabled)).toHaveLength(0);
     fireEvent.click(screen.getByRole('radio', { name: /Let every free bond move/ }));
-    expect(patch).toHaveBeenCalledWith({ flexibility: null });
+    // The reset is one named step of Undo, which says what it goes back from and to.
+    expect(patch).toHaveBeenCalledWith({ flexibility: null }, expect.objectContaining({ step: 'flexibility', setting: 'flexibility:all#reset', label: 'Rules for the whole set: 1 rule changed to all at their defaults' }));
+  });
+
+  it('names each edit of a rule as one step of Undo, and a reset says what it went back to', async () => {
+    const patch = setWizard(draft());
+    await renderPage();
+    fireEvent.click(screen.getByRole('button', { name: /Rules for the whole set/ }));
+    const esters = document.querySelector('[data-rule-row="esters"]') as HTMLElement;
+    fireEvent.click(within(esters).getByRole('radio', { name: 'Frozen' }));
+    expect(patch).toHaveBeenLastCalledWith({ flexibility: { esters: 'frozen' } }, { step: 'flexibility', setting: 'flexibility:esters', label: 'Esters: Free to Frozen' });
+    // Amide bonds are Rotate in this Plan and the Plan lists them as changed, so their default is the other value, Frozen.
+    const amides = document.querySelector('[data-rule-row="amides"]') as HTMLElement;
+    fireEvent.click(within(amides).getByRole('button', { name: 'Reset' }));
+    expect(patch).toHaveBeenLastCalledWith({ flexibility: { amides: null } }, { step: 'flexibility', setting: 'flexibility:amides#reset', label: 'Amide bonds: Rotate to Frozen' });
+  });
+
+  it('never makes a rigid body by a click on a card: the acknowledgement is its own dialog, nothing is written before it, and nothing is recorded for Undo', async () => {
+    const patch = setWizard(draft());
+    await renderPage();
+    fireEvent.click(screen.getByRole('radio', { name: /Rigid body/ }));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(patch).not.toHaveBeenCalled();
+  });
+
+  it('offers the line Undo after a reset only while that reset is the step Undo would take back, and it is the history that undoes it', async () => {
+    const patch = setWizard(draft());
+    const undo = vi.fn();
+    historyOf.current = { ...historyOf.current, undoEntry: { label: 'Rules for the whole set: 1 rule changed to all at their defaults', step: 'flexibility' }, undo };
+    await renderPage();
+    fireEvent.click(screen.getByRole('radio', { name: /Let every free bond move/ }));
+    expect(patch).toHaveBeenCalledTimes(1);
+    const line = document.querySelector('[data-undo]') as HTMLElement;
+    expect(line).not.toBeNull();
+    fireEvent.click(within(line).getByRole('button', { name: 'Undo' }));
+    expect(undo).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[data-undo]')).toBeNull();
+  });
+
+  it('does not offer the line Undo when another edit has come after the reset', async () => {
+    setWizard(draft());
+    historyOf.current = { ...historyOf.current, undoEntry: { label: 'Esters: Free to Frozen', step: 'flexibility' } };
+    await renderPage();
+    fireEvent.click(screen.getByRole('radio', { name: /Let every free bond move/ }));
+    expect(document.querySelector('[data-undo]')).toBeNull();
   });
 });

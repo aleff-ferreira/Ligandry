@@ -207,4 +207,28 @@ describe('StepFrame', () => {
   it('keeps the labels of the steps in one place: the catalogue', () => {
     expect(label('review')).toBe('Review and start');
   });
+
+  it('registers Undo and Redo of settings only while there is something to undo, and never while the focus is in a text field', async () => {
+    const s = server([f.draftDoc()], f.planDoc());
+    wizard.bind({ transport: s.transport, timing: { saveDebounceMs: 0, planDebounceMs: 0 } });
+    await renderPage(<StepFrame step="engines" title="A question?"><input aria-label="runs" /></StepFrame>);
+    await screen.findByRole('heading', { level: 1 });
+    await waitFor(() => expect(wizard.getState().resolved).toBe(true));
+    const ids = () => keyboardMap.list().map((d) => d.id);
+    // Nothing to undo yet: the chords are not registered as active, so the browser keeps its own Ctrl+Z.
+    expect(ids()).not.toContain('wizard-undo');
+    act(() => wizard.patch({ pocket: { padding: 12 } }, { setting: 'pocket:padding', step: 'pocket', label: 'Padding: 4.0 Å to 12.0 Å' }));
+    await waitFor(() => expect(ids()).toContain('wizard-undo'));
+    expect(ids()).not.toContain('wizard-redo');
+    // In a text field Ctrl+Z undoes the typing, not the setting.
+    screen.getByLabelText('runs').focus();
+    expect(ids()).not.toContain('wizard-undo');
+    (document.activeElement as HTMLElement).blur();
+    expect(ids()).toContain('wizard-undo');
+    act(() => {
+      wizard.undo();
+    });
+    await waitFor(() => expect(ids()).toContain('wizard-redo'));
+    expect(ids()).toContain('wizard-redo-y');
+  });
 });

@@ -1,26 +1,15 @@
 // Unit tests for CONSENSUS (UX_SPEC 6.6: AC-CONSENSUS-03, AC-NEW-04).
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  Outlet,
-  RouterProvider,
-  createMemoryHistory,
-  createRootRoute,
-  createRoute,
-  createRouter,
-} from "@tanstack/react-router";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
-import {
-  api,
-  consensusPresetsQuery,
-  rankingQuery,
-  runQuery,
-} from "../../shared/api";
-import { copy } from "../../shared/messages";
-import { unexplainedDisabledControls } from "../../shared/plan";
-import type * as ShellModule from "../../shared/shell";
-import { ToastProvider, TooltipProvider } from "../../shared/ui";
-import { ConsensusPage } from "./ConsensusPage";
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { api, consensusPresetsQuery, rankingQuery, runQuery } from '../../shared/api';
+import { parseAggregates, resultAggregatesQuery } from '../../shared/charts';
+import { copy } from '../../shared/messages';
+import { unexplainedDisabledControls } from '../../shared/plan';
+import type * as ShellModule from '../../shared/shell';
+import { ToastProvider, TooltipProvider } from '../../shared/ui';
+import { ConsensusPage } from './ConsensusPage';
 
 vi.mock("../../shared/shell", async (importOriginal) => ({
   ...(await importOriginal<typeof ShellModule>()),
@@ -30,20 +19,11 @@ vi.mock("../../shared/shell", async (importOriginal) => ({
 
 const RUN_ID = "run-test-consensus";
 
-async function mountConsensus(zeroInitialWeights = false) {
-  const qc = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-  });
-  qc.setQueryData(runQuery(RUN_ID).queryKey, {
-    id: RUN_ID,
-    name: "Consensus Screen",
-    status: "finished",
-  } as never);
-  qc.setQueryData(rankingQuery(RUN_ID).queryKey, {
-    method: "rank",
-    terms: [],
-    ranking: [],
-  } as never);
+async function mountConsensus(zeroInitialWeights = false, aggregates?: unknown, ranking: unknown[] = []) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  qc.setQueryData(runQuery(RUN_ID).queryKey, { id: RUN_ID, name: 'Consensus Screen', status: 'finished' } as never);
+  qc.setQueryData(rankingQuery(RUN_ID).queryKey, { method: 'rank', terms: [], ranking } as never);
+  if (aggregates) qc.setQueryData(resultAggregatesQuery(RUN_ID).queryKey, parseAggregates(aggregates));
   qc.setQueryData(consensusPresetsQuery().queryKey, {
     presets: [
       {
@@ -149,6 +129,49 @@ describe("ConsensusPage", () => {
 
     expect(unexplainedDisabledControls(container)).toEqual([]);
     postSpy.mockRestore();
+  });
+
+  it('shows whether the engines agree, and a dot picked in the scatter marks its row in the ranking', async () => {
+    const aggregates = {
+      engines: ['autodock-gpu', 'gnina'],
+      matrix: { engines: ['autodock-gpu', 'gnina'], spearman: [[1, 0.9], [0.9, 1]], n: [[3, 3], [3, 3]] },
+      agreement: [{ x: 'autodock-gpu', y: 'gnina', n: 3, spearman: 0.9, rank_points: [[1, 1], [2, 3], [3, 2]], names: ['lig-1', 'lig-2', 'lig-3'], bins2d: null }],
+      overlap: { n: 20, sets: { 'autodock-gpu&gnina': 3 }, members: { 'autodock-gpu&gnina': ['lig-1', 'lig-2', 'lig-3'] } },
+    };
+    const ranking = [{ rank: 1, ligand: 'lig-1', combined: 0.1 }, { rank: 2, ligand: 'lig-3', combined: 0.4 }, { rank: 3, ligand: 'lig-2', combined: 0.7 }];
+    const { container } = await mountConsensus(false, aggregates, ranking);
+    expect(screen.getByRole('heading', { name: 'Do the engines agree?' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'AutoDock-GPU against GNINA: Spearman 0.90 over 3 molecules' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Which molecules do the engines both like?' })).toBeTruthy();
+
+    // Pick lig-3 with the keyboard: Home, ArrowRight, Enter walks to the second dot by x and picks it.
+    const listbox = screen.getByRole('listbox');
+    fireEvent.focus(listbox);
+    fireEvent.keyDown(listbox, { key: 'ArrowRight' });
+    fireEvent.keyDown(listbox, { key: 'ArrowRight' });
+    fireEvent.keyDown(listbox, { key: 'Enter' });
+    const marked = container.querySelector('[data-ranking-row][data-selected="true"]');
+    expect(marked?.getAttribute('data-ranking-row')).toBe('lig-3');
+    expect(unexplainedDisabledControls(container)).toEqual([]);
+  });
+
+  it('says so when the server sent no names, and a dot picks no ranking row', async () => {
+    const aggregates = {
+      engines: ['autodock-gpu', 'gnina'],
+      matrix: { engines: ['autodock-gpu', 'gnina'], spearman: [[1, 0.9], [0.9, 1]], n: [[3, 3], [3, 3]] },
+      agreement: [{ x: 'autodock-gpu', y: 'gnina', n: 3, spearman: 0.9, rank_points: [[1, 1], [2, 3], [3, 2]], names: null, bins2d: null }],
+    };
+    const { container } = await mountConsensus(false, aggregates, [{ rank: 1, ligand: 'lig-1', combined: 0.1 }]);
+    expect(container.querySelector('[data-no-names]')!.textContent).toMatch(/sent no molecule names with the dots/);
+    const listbox = screen.getByRole('listbox');
+    fireEvent.focus(listbox);
+    fireEvent.keyDown(listbox, { key: 'Enter' });
+    expect(container.querySelector('[data-ranking-row][data-selected="true"]')).toBeNull();
+  });
+
+  it('draws no agreement charts when the server sent none', async () => {
+    await mountConsensus();
+    expect(screen.queryByRole('heading', { name: 'Do the engines agree?' })).toBeNull();
   });
 
   it("re-weights normalised columns live and renders Pareto front and rank delta badges as sliders move", async () => {
