@@ -319,7 +319,7 @@ def test_the_measured_check_says_why_it_measured_nothing_and_never_calls_that_ve
     c, home = client
     rid = seeded_run(home)
     key = result_key(rid, "autodock-gpu", "benznidazole")
-    url = f"/api/runs/{rid}/poses/{key}-1?meta=1"
+    url = f"/api/runs/{rid}/poses/{key}-1?meta=1&format=pdbqt"                     # no worker needed: with no audit nothing is converted
     meta = c.get(url).json()
     assert meta["frozen_check"]["state"] == "not_measured" and meta["frozen_check"]["code"] == "NO_AUDIT" and meta["moved_bonds"] is None
     assert meta["frozen_check"]["reason"] == meta["bond_roles"]["reason"] and meta["frozen_check"]["checked"] == 0
