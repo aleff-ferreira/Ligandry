@@ -210,17 +210,76 @@ class ResultsSummary(BaseModel):
     seeds: Optional[Dict[str, Any]] = None
 
 
+class Lane(BaseModel):
+    """One engine's distribution of scores: `counts[i]` molecules between `edges[i]` and `edges[i + 1]`."""
+    model_config = ConfigDict(extra="forbid")
+    edges: List[float]
+    counts: List[int]
+    n: int
+    unit: Optional[str] = None
+    direction: Optional[Direction] = None
+    control: Optional[float] = Field(None, description="the control compound's score on this engine, when the screen has one")
+    control_band: Optional[Dict[str, float]] = Field(None, description="`{low, high}` of the control's spread; null until replicates exist")
+
+
+class Slope(BaseModel):
+    value: float
+    basis: str = Field(description="where the number comes from (L3)")
+
+
+class SizeLane(BaseModel):
+    """Score against free bonds for one engine; above `row_cap` points the scatter is `bins2d` and `points` is null."""
+    model_config = ConfigDict(extra="forbid")
+    n: int
+    points: Optional[List[Tuple[float, float]]] = Field(None, description="[free bonds, score] per molecule")
+    names: Optional[List[str]] = Field(None, description="the molecule of each point, in the same order")
+    bins2d: Optional[Dict[str, Any]] = None
+    slope_per_bond: Optional[Slope] = Field(None, description="AutoDock's torsional coefficient, drawn only for its own score")
+
+
+class AgreementPair(BaseModel):
+    """Two engines' ranks of the molecules both scored."""
+    model_config = ConfigDict(extra="forbid")
+    x: str
+    y: str
+    n: int
+    spearman: Optional[float] = None
+    rank_points: Optional[List[Tuple[float, float]]] = None
+    names: Optional[List[str]] = Field(None, description="the molecule of each point, in the same order")
+    bins2d: Optional[Dict[str, Any]] = None
+
+
+class RankMatrix(BaseModel):
+    """Full symmetric matrices in the order of `engines`: the diagonal is 1 and the engine's own count."""
+    model_config = ConfigDict(extra="forbid")
+    engines: List[str]
+    spearman: List[List[Optional[float]]]
+    n: List[List[int]]
+
+
+class Overlap(BaseModel):
+    """The top-N lists of the engines: molecules in EXACTLY one combination of them (`a&b`: engine ids sorted, joined with `&`)."""
+    model_config = ConfigDict(extra="forbid")
+    n: int = Field(description="the N of the top-N lists")
+    sets: Dict[str, int]
+    members: Dict[str, List[str]]
+
+
 class Aggregates(BaseModel):
-    """`GET /api/runs/{id}/results/aggregates`: bins, agreement and overlap computed on the server (UX_SPEC 6.3)."""
-    model_config = ConfigDict(extra="allow")
+    """`GET /api/runs/{id}/results/aggregates`: bins, agreement and overlap computed on the server (UX_SPEC 6.3, API_CONTRACT 8.10).
+    A section that `charts=` did not name is absent; `profile` and `stability` are reserved (`{}`, `null`)."""
+    model_config = ConfigDict(extra="forbid")
     engines: List[str]
     n: int
     top_n: int
-    histograms: Dict[str, Dict[str, Any]] = Field(default_factory=dict, description="per engine: edges, counts, n, unit, direction, control")
-    free_bonds: Dict[str, Dict[str, Any]] = Field(default_factory=dict, description="per engine: points (or 2D bins) of score against free bonds")
-    agreement: Dict[str, Dict[str, Any]] = Field(default_factory=dict, description="per engine pair `a|b`: rank points (or 2D bins)")
-    spearman: Dict[str, Optional[float]] = Field(default_factory=dict)
-    overlap: Dict[str, Any] = Field(default_factory=dict)
+    row_cap: int
+    distribution: Optional[Dict[str, Lane]] = None
+    size: Optional[Dict[str, SizeLane]] = None
+    agreement: Optional[List[AgreementPair]] = None
+    matrix: Optional[RankMatrix] = None
+    overlap: Optional[Overlap] = None
+    profile: Optional[Dict[str, Dict[str, Optional[float]]]] = None
+    stability: Optional[List[Dict[str, Any]]] = None
 
 
 class RankPosition(BaseModel):
@@ -563,8 +622,14 @@ def results_summary(run_id: str, hit_rule: Optional[str] = Query(None, descripti
 
 @router.get("/runs/{run_id}/results/aggregates", response_model=Aggregates, response_model_exclude_unset=True,
             responses=_errors(404, 422))
-def results_aggregates(run_id: str, top_n: int = Query(20, ge=1, le=1000)) -> Dict[str, Any]:
-    return shaped.aggregates(table_for(run_id), top_n=top_n)
+def results_aggregates(run_id: str, top_n: int = Query(20, ge=1, le=1000), bins: int = Query(30, ge=2, le=200),
+                       charts: Optional[str] = Query(None, description="comma-separated sections: " + ", ".join(shaped.AGGREGATE_SECTIONS))) -> Dict[str, Any]:
+    named = [c.strip() for c in charts.split(",") if c.strip()] if charts else []
+    unknown = [c for c in named if c not in shaped.AGGREGATE_SECTIONS]
+    if unknown:
+        raise _invalid("E_CHARTS", "That chart is not one of the sections of the aggregates.",
+                       cause="Unknown: " + ", ".join(unknown) + ". Known: " + ", ".join(shaped.AGGREGATE_SECTIONS) + ".")
+    return shaped.aggregates(table_for(run_id), top_n=top_n, bins=bins, charts=named or None)
 
 
 # ---- one molecule ------------------------------------------------------------------------------

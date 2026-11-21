@@ -1,0 +1,304 @@
+"""Pose-validity worker. Runs inside the `pose-validity` environment (RDKit + PoseBusters), not in Ligandry's own env.
+
+    python validity_worker.py JOB.json
+
+JOB.json: {"poses": path of one SDF holding every pose to check, in order,
+           "protein": path of the receptor PDB the engines read,
+           "planned": {"sdf": path | null, "smiles": str | null} | null,   # the molecule that was meant to be docked
+           "reference": path of a crystal pose | null,                     # benchmarks only: adds the RMSD to it (and compares identity with it)
+           "out": path of the JSON result to write,
+           "workers": number of processes (0 or absent: one)}
+
+It runs the shipped PoseBusters `redock` preset (Buttenschoen, Morris, Deane, Chem Sci 2024;15:3130) without its RMSD
+module, because a screen has no crystal pose to measure against. The planned molecule takes the place of the crystal
+ligand for the four identity checks (formula, bonds, tetrahedral chirality, double-bond stereochemistry).
+The result keeps the paper's 18 checks apart from the checks the package added later, and carries the measured value
+behind each check so the interface can say what happened, not only whether it passed.
+
+Prints one JSON line: {"ok": true, "poses": n} or {"ok": false, "error": str}.
+"""
+
+import json
+import math
+import platform
+import sys
+from pathlib import Path
+
+# id, group, column of the PoseBusters report: the 18 checks of Table 4 of the paper, in the paper's order
+PUBLISHED = (
+    ("loaded", "chemistry", "mol_pred_loaded"),
+    ("sanitization", "chemistry", "sanitization"),
+    ("molecular_formula", "chemistry", "molecular_formula"),
+    ("molecular_bonds", "chemistry", "molecular_bonds"),
+    ("tetrahedral_chirality", "chemistry", "tetrahedral_chirality"),
+    ("double_bond_stereochemistry", "chemistry", "double_bond_stereochemistry"),
+    ("bond_lengths", "intramolecular", "bond_lengths"),
+    ("bond_angles", "intramolecular", "bond_angles"),
+    ("aromatic_ring_flatness", "intramolecular", "aromatic_ring_flatness"),
+    ("double_bond_flatness", "intramolecular", "double_bond_flatness"),
+    ("internal_steric_clash", "intramolecular", "internal_steric_clash"),
+    ("internal_energy", "intramolecular", "internal_energy"),
+    ("minimum_distance_to_protein", "intermolecular", "minimum_distance_to_protein"),
+    ("minimum_distance_to_organic_cofactors", "intermolecular", "minimum_distance_to_organic_cofactors"),
+    ("minimum_distance_to_inorganic_cofactors", "intermolecular", "minimum_distance_to_inorganic_cofactors"),
+    ("volume_overlap_with_protein", "intermolecular", "volume_overlap_with_protein"),
+    ("volume_overlap_with_organic_cofactors", "intermolecular", "volume_overlap_with_organic_cofactors"),
+    ("volume_overlap_with_inorganic_cofactors", "intermolecular", "volume_overlap_with_inorganic_cofactors"),
+)
+# checks the package added after the paper: reported, never part of "passes the published checks"
+ADDED = (
+    ("inchi_convertible", "chemistry", "inchi_convertible"),
+    ("all_atoms_connected", "chemistry", "all_atoms_connected"),
+    ("no_radicals", "chemistry", "no_radicals"),
+    ("non_aromatic_ring_non_flatness", "intramolecular", "non-aromatic_ring_non-flatness"),
+    ("protein_ligand_maximum_distance", "intermolecular", "protein-ligand_maximum_distance"),
+    ("minimum_distance_to_waters", "intermolecular", "minimum_distance_to_waters"),
+    ("volume_overlap_with_waters", "intermolecular", "volume_overlap_with_waters"),
+)
+IDENTITY = ("molecular_formula", "molecular_bonds", "tetrahedral_chirality", "double_bond_stereochemistry")
+PUBLISHED_IDS_FLAT = [cid for cid, _group, _column in PUBLISHED]
+
+
+def _get(row, column):
+    """A value of the report row as a plain Python value; missing, NaN and pandas NA all become None."""
+    try:
+        value = row[column]
+    except (KeyError, IndexError):
+        return None
+    try:
+        if value is None or value != value:
+            return None
+    except (TypeError, ValueError):
+        return None
+    if hasattr(value, "item"):
+        try:
+            value = value.item()
+        except (ValueError, AttributeError):
+            pass
+    return value
+
+
+def _num(row, column, digits=3):
+    value = _get(row, column)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return round(float(value), digits)
+
+
+def _count(row, column):
+    value = _num(row, column, 0)
+    return None if value is None else int(value)
+
+
+def _state(value):
+    return "not_evaluated" if value is None else ("pass" if bool(value) else "fail")
+
+
+def load_config(with_rmsd=False):
+    """The shipped `redock` preset without its RMSD module (a screen has no reference pose); a benchmark keeps it."""
+    import posebusters
+    import yaml
+    path = Path(posebusters.__file__).parent / "config" / "redock.yml"
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not with_rmsd:
+        config["modules"] = [m for m in config["modules"] if m.get("function") != "rmsd"]
+    return config
+
+
+def thresholds(config):
+    """The limits the preset applies, read from the preset itself so the interface never states a number the tool does not use."""
+    out = {}
+    try:
+        modules = {}
+        for module in config["modules"]:
+            if module.get("chosen_binary_test_output"):
+                modules[module["name"]] = module.get("parameters") or {}
+        geometry = modules["Geometry"]
+        out["bond_lengths"] = {"lower_factor": round(1 - geometry["threshold_bad_bond_length"], 4),
+                               "upper_factor": round(1 + geometry["threshold_bad_bond_length"], 4)}
+        out["bond_angles"] = {"lower_factor": round(1 - geometry["threshold_bad_angle"], 4),
+                              "upper_factor": round(1 + geometry["threshold_bad_angle"], 4)}
+        out["internal_steric_clash"] = {"min_relative_distance": round(1 - geometry["threshold_clash"], 4)}
+        out["aromatic_ring_flatness"] = {"max_deviation_A": modules["Ring flatness"]["threshold_flatness"]}
+        out["double_bond_flatness"] = {"max_deviation_A": modules["Double bond flatness"]["threshold_flatness"]}
+        out["internal_energy"] = {"max_ratio": modules["Energy ratio"]["threshold_energy_ratio"],
+                                  "conformers": modules["Energy ratio"]["ensemble_number_conformations"]}
+        out["minimum_distance_to_protein"] = {"min_relative_distance": modules["Distance to protein"]["clash_cutoff"], "radii": "van der Waals"}
+        out["minimum_distance_to_organic_cofactors"] = {"min_relative_distance": modules["Distance to organic cofactors"]["clash_cutoff"], "radii": "van der Waals"}
+        out["minimum_distance_to_inorganic_cofactors"] = {"min_relative_distance": modules["Distance to inorganic cofactors"]["clash_cutoff"], "radii": "covalent"}
+        for key, name in (("volume_overlap_with_protein", "Volume overlap with protein"),
+                          ("volume_overlap_with_organic_cofactors", "Volume overlap with organic cofactors"),
+                          ("volume_overlap_with_inorganic_cofactors", "Volume overlap with inorganic cofactors")):
+            out[key] = {"max_overlap_percent": round(100 * modules[name]["clash_cutoff"], 3), "vdw_scale": modules[name]["vdw_scale"]}
+    except Exception as exc:                                  # noqa: BLE001  the preset changed shape: say so instead of guessing
+        out["error"] = f"{type(exc).__name__}: {exc}"
+    return out
+
+
+def load_planned(spec):
+    """(molecule, how it was built). The prepared 3D file wins (it is exactly what the engine was given); a SMILES is the fallback."""
+    from rdkit import Chem
+    if not spec:
+        return None, None
+    mol, how = None, None
+    if spec.get("sdf") and Path(spec["sdf"]).is_file():
+        mol = Chem.MolFromMolFile(spec["sdf"], sanitize=True, removeHs=False)
+        how = "sdf"
+    if mol is None and spec.get("smiles"):
+        mol = Chem.MolFromSmiles(spec["smiles"])
+        how = "smiles"
+    return mol, how
+
+
+def stereo_elements(mol):
+    """What the planned molecule says about stereochemistry: how many stereocentres and stereo double bonds it has, and how many
+    of each it leaves open. A pose settles an open one by its own coordinates, which says nothing about the molecule that was meant."""
+    from rdkit import Chem
+    out = {"tetra": 0, "tetra_open": 0, "double": 0, "double_open": 0}
+    try:
+        info = Chem.FindPotentialStereo(mol)
+    except Exception:                                        # noqa: BLE001  unknown is reported as no element found
+        return out
+    for item in info:
+        kind = "tetra" if item.type == Chem.StereoType.Atom_Tetrahedral else "double" if item.type == Chem.StereoType.Bond_Double else None
+        if kind:
+            out[kind] += 1
+            out[kind + "_open"] += item.specified != Chem.StereoSpecified.Specified
+    return out
+
+
+def _check(state, detail=None, reason=None):
+    out = {"state": state}
+    if reason:
+        out["reason"] = reason
+    if detail:
+        out["detail"] = {k: v for k, v in detail.items() if v is not None}
+    return out
+
+
+def one_pose(row, planned_info):
+    """The checks of one pose from its PoseBusters report row."""
+    checks = {}
+    loaded = _get(row, "mol_pred_loaded")
+    for cid, _group, column in PUBLISHED + ADDED:
+        checks[cid] = _check(_state(_get(row, column)))
+    if loaded is not True:                                   # nothing else can be said about a pose that did not load
+        for cid in checks:
+            if cid != "loaded":
+                checks[cid] = _check("not_evaluated", reason="the pose did not load")
+        return checks
+    # the molecule had nothing to compare with, had no such stereo element, or left it open
+    if planned_info["missing"]:
+        for cid in IDENTITY:
+            checks[cid] = _check("not_applicable", reason="no planned molecule to compare with")
+    else:
+        stereo = planned_info["stereo"]
+        for cid, kind, what in (("tetrahedral_chirality", "tetra", "stereocentre"), ("double_bond_stereochemistry", "double", "double-bond geometry")):
+            if stereo[kind] == 0:
+                checks[cid] = _check("not_applicable", reason=f"the planned molecule has no {what} to preserve")
+            elif stereo[kind + "_open"] and checks[cid]["state"] != "pass":
+                checks[cid] = _check("not_applicable", reason=f"the planned molecule leaves a {what} unspecified")
+        failed = [cid for cid in IDENTITY if checks[cid]["state"] == "fail"]
+        if failed:
+            detail = {"planned_inchi": _get(row, "inchi_crystal"), "pose_inchi": _get(row, "inchi_docked")}
+            for cid in failed:
+                checks[cid]["detail"] = {k: v for k, v in detail.items() if v}
+    # measured values
+    n = _count(row, "number_bonds")
+    checks["bond_lengths"].setdefault("detail", {}).update({k: v for k, v in {
+        "outliers": None if n is None else (_count(row, "number_short_outlier_bonds") or 0) + (_count(row, "number_long_outlier_bonds") or 0),
+        "of": n, "shortest_relative": _num(row, "shortest_bond_relative_length"), "longest_relative": _num(row, "longest_bond_relative_length")}.items() if v is not None})
+    checks["bond_angles"].setdefault("detail", {}).update({k: v for k, v in {
+        "outliers": _count(row, "number_outlier_angles"), "of": _count(row, "number_angles"),
+        "most_extreme_relative": _num(row, "most_extreme_relative_angle")}.items() if v is not None})
+    checks["internal_steric_clash"].setdefault("detail", {}).update({k: v for k, v in {
+        "clashes": _count(row, "number_clashes"), "of": _count(row, "number_noncov_pairs"),
+        "shortest_relative": _num(row, "shortest_noncovalent_relative_distance")}.items() if v is not None})
+    rings = _count(row, "number_aromatic_rings_checked")
+    if rings == 0:
+        checks["aromatic_ring_flatness"] = _check("not_applicable", reason="no aromatic five- or six-membered ring")
+    else:
+        checks["aromatic_ring_flatness"].setdefault("detail", {}).update({k: v for k, v in {
+            "rings": rings, "max_deviation_A": _num(row, "aromatic_ring_maximum_distance_from_plane")}.items() if v is not None})
+    bonds = _count(row, "number_double_bonds_checked")
+    if bonds == 0:
+        checks["double_bond_flatness"] = _check("not_applicable", reason="no C=C double bond to check")
+    else:
+        checks["double_bond_flatness"].setdefault("detail", {}).update({k: v for k, v in {
+            "double_bonds": bonds, "max_deviation_A": _num(row, "double_bond_maximum_distance_from_plane")}.items() if v is not None})
+    checks["internal_energy"].setdefault("detail", {}).update({k: v for k, v in {
+        "ratio": _num(row, "energy_ratio"), "pose_energy": _num(row, "mol_pred_energy", 2),
+        "reference_energy": _num(row, "ensemble_avg_energy", 2)}.items() if v is not None})
+    for cid, suffix in (("minimum_distance_to_protein", "protein"), ("minimum_distance_to_organic_cofactors", "organic_cofactors"),
+                        ("minimum_distance_to_inorganic_cofactors", "inorganic_cofactors"), ("minimum_distance_to_waters", "waters")):
+        closest = _num(row, f"smallest_distance_{suffix}")
+        if suffix == "protein" and closest is None:
+            continue
+        if closest is None and suffix != "protein":
+            checks[cid] = _check("not_applicable", reason="no such atoms in the receptor the engines read")
+            continue
+        checks[cid].setdefault("detail", {}).update({k: v for k, v in {
+            "closest_A": closest, "relative": _num(row, f"most_extreme_relative_distance_{suffix}"),
+            "pairs_in_clash": _count(row, f"num_pairwise_clashes_{suffix}"),
+            "ligand_atom": _count(row, f"most_extreme_ligand_atom_id_{suffix}"), "protein_atom": _count(row, f"most_extreme_protein_atom_id_{suffix}"),
+            "ligand_element": _get(row, f"most_extreme_ligand_element_{suffix}"), "protein_element": _get(row, f"most_extreme_protein_element_{suffix}")}.items()
+            if v is not None})
+    if _num(row, "smallest_distance_protein") is None:        # no receptor atom within range: a clash check would pass for lack of anything to touch
+        for cid in ("minimum_distance_to_protein", "volume_overlap_with_protein"):
+            checks[cid] = _check("not_applicable", reason="the pose is not within contact range of any atom of the receptor, so there is nothing to measure")
+    for cid, suffix in (("volume_overlap_with_protein", "protein"), ("volume_overlap_with_organic_cofactors", "organic_cofactors"),
+                        ("volume_overlap_with_inorganic_cofactors", "inorganic_cofactors"), ("volume_overlap_with_waters", "waters")):
+        overlap = _num(row, f"volume_overlap_{suffix}", 6)
+        if suffix == "protein" and checks[cid]["state"] == "not_applicable":
+            continue
+        if overlap is None and suffix != "protein":
+            checks[cid] = _check("not_applicable", reason="no such atoms in the receptor the engines read")
+        elif overlap is not None:
+            checks[cid].setdefault("detail", {})["overlap_percent"] = round(100 * overlap, 3)
+    return checks
+
+
+def run(job):
+    import posebusters
+    import rdkit
+    from posebusters import PoseBusters
+    reference = job.get("reference")
+    config = load_config(with_rmsd=bool(reference))
+    planned, how = load_planned({"sdf": reference, "smiles": None} if reference else job.get("planned"))
+    info = {"missing": planned is None, "stereo": stereo_elements(planned) if planned is not None else None, "how": how}
+    if planned is None:                                                    # PoseBusters needs a true molecule only for the identity module
+        config["modules"] = [m for m in config["modules"] if m.get("function") != "identity"]
+    workers = int(job.get("workers") or 0)
+    count = Path(job["poses"]).read_text(errors="ignore").count("$$$$")
+    # PoseBusters parallelises over chunks of poses: without a smaller chunk a single file is one chunk and runs on one core
+    buster = PoseBusters(config=config, max_workers=workers if workers > 0 else 0,
+                         chunk_size=max(1, math.ceil(count / workers)) if workers > 0 and count else 100)
+    frame = buster.bust(Path(job["poses"]), planned, Path(job["protein"]), full_report=True)
+    poses = []
+    for index, (_, row) in enumerate(frame.iterrows()):
+        position = _count(row, "position")
+        entry = {"position": index if position is None else position, "ok": True, "checks": one_pose(row, info)}
+        if reference:
+            entry["rmsd_A"] = _num(row, "rmsd")
+        poses.append(entry)
+    return {"ok": True,
+            "versions": {"posebusters": getattr(posebusters, "__version__", None), "rdkit": rdkit.__version__,
+                         "python": platform.python_version(), "preset": "redock without the RMSD module"},
+            "planned": {"how": info["how"], "stereo": info["stereo"]},
+            "thresholds": thresholds(config), "poses": poses,
+            "published": [[cid, group] for cid, group, _ in PUBLISHED], "added": [[cid, group] for cid, group, _ in ADDED]}
+
+
+def main():
+    job = json.loads(Path(sys.argv[1]).read_text())
+    result = run(job)
+    Path(job["out"]).write_text(json.dumps(result))
+    print(json.dumps({"ok": True, "poses": len(result["poses"])}))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:                                  # noqa: BLE001  the caller shows this to the user
+        print(json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}))
+        sys.exit(1)

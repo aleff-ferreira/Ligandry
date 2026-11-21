@@ -14,7 +14,9 @@ TOOLS: Dict[str, Tuple[str, str, str]] = {
     "mk_prepare_receptor": ("rdkit-meeko", "rdkit-meeko", "mk_prepare_receptor.py"),
     "pdb2pqr": ("rdkit-meeko", "rdkit-meeko", "pdb2pqr"),
     "obabel": ("openbabel", "openbabel", "obabel"),
+    "validity-python": ("pose-validity", "pose-validity", "python"),      # optional: RDKit + PoseBusters (pose-validity report)
 }
+NO_SYSTEM_FALLBACK = ("meeko-python", "validity-python")                   # a system `python` says nothing about RDKit
 
 
 class PrepError(RuntimeError):
@@ -26,7 +28,7 @@ def find_tool(prefix: Path, tool: str) -> Path:
     candidate = Path(prefix) / "envs" / env / "bin" / exe
     if candidate.exists():
         return candidate
-    found = shutil.which(exe) if tool != "meeko-python" else None     # a system `python` says nothing about RDKit
+    found = shutil.which(exe) if tool not in NO_SYSTEM_FALLBACK else None
     if found:
         return Path(found)
     raise PrepError(f"{tool} not found: install it with `ligandry install --with {component}`")

@@ -7,16 +7,17 @@ control and never a fake one. ``fixed_shape_mode`` stays False until the audit w
 
 from __future__ import annotations
 
-from typing import Dict
+from typing import Callable, Dict
 
 FLAG_NAMES = (
     "session_token", "plan_api", "install_api", "samples", "receptor_upload", "receptor_keep_hetero", "receptor_flex",
     "box_suggest", "box_drag", "pocket_scan", "redock_check", "depictions", "csv_gz_intake", "flex_audit",
     "streaming_audit", "bond_freeze", "fixed_shape_mode", "limits_probe", "engine_progress_per_ligand",
     "stop_keeps_partial", "replicate_runs", "typed_contacts", "pose_serving", "receipts", "consensus_custom",
-    "export_jobs", "offline_bundle", "remote_backends",
+    "export_jobs", "offline_bundle", "remote_backends", "pose_validity",
 )
 _FLAGS: Dict[str, bool] = {name: False for name in FLAG_NAMES}
+_PROBES: Dict[str, Callable[[], bool]] = {}
 
 
 def _known(name: str) -> str:
@@ -36,5 +37,17 @@ def disable(*names: str) -> None:
         _FLAGS[_known(name)] = False
 
 
+def enable_when(name: str, probe: Callable[[], bool]) -> None:
+    """A flag that follows the machine instead of the code: `probe` is asked on every read (an optional component that is
+    installed while the server runs shows up without a restart). A probe that raises means False."""
+    _PROBES[_known(name)] = probe
+
+
 def flags() -> Dict[str, bool]:
-    return dict(_FLAGS)
+    out = dict(_FLAGS)
+    for name, probe in _PROBES.items():
+        try:
+            out[name] = bool(probe())
+        except Exception:                        # noqa: BLE001  a broken probe must not break /api/system
+            out[name] = False
+    return out

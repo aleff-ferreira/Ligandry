@@ -31,7 +31,7 @@ PROFILES: Dict[str, List[str]] = {
     "starter": ["core", "rdkit-meeko", "autogrid4", "autodock-gpu", "sample-data"],
     "minimal": ["core"],
     "docking": ["core", "rdkit-meeko", "openbabel", "autodock-gpu", "autogrid4", "vina-gpu", "gnina"],
-    "full": ["core", "rdkit-meeko", "openbabel", "s4pred", "seqkit", "autodock-gpu",
+    "full": ["core", "rdkit-meeko", "openbabel", "s4pred", "seqkit", "pose-validity", "autodock-gpu",
              "autogrid4", "vina-gpu", "gnina", "boltz2", "dynamicbind", "backend-ssh",
              "backend-slurm", "backend-container", "sample-data"],
     "hpc-worker": ["core", "rdkit-meeko", "openbabel", "autodock-gpu", "autogrid4", "vina-gpu",

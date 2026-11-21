@@ -130,7 +130,8 @@ gate.refresher = refresh_plan
 def post_plan(body: PlanRequest) -> Dict[str, Any]:
     """Compute the Plan of a draft (by id, or inline for the CLI and tests). Set-level work answers within the request;
     the per-molecule audit is a job attached to the Plan (`flexibility.audit`, `GET /api/plan/{id}/events`). A draft that
-    names a file by its path is refused with 403 `E_SERVER_PATHS_OFF` while server paths are off (SEC-8)."""
+    names a file by its path is refused with 403 `E_SERVER_PATHS_OFF` while server paths are off (SEC-8). With `preview: true`
+    (what Compare in the settings asks) nothing is stored and no job starts."""
     if body.draft_id:
         try:
             doc, _ = drafts().get(body.draft_id)
@@ -143,6 +144,12 @@ def post_plan(body: PlanRequest) -> Dict[str, Any]:
     else:
         raise LigandryError(422, "E_VALIDATION", "Give `draft_id` or an inline `draft`.", effect="Nothing was computed.", severity="invalid")
     serverpaths.require_for_draft(draft)                  # SEC-8: the planner reads `target.path` and `molecules.ligands[].path`
+    if body.preview:
+        # A Compare asks what a setting would cost, not for a Plan to start: no job runs, nothing is stored and no draft is linked, so
+        # the answer's `plan_id` names nothing (GET /api/plan/{id} is 404) and it can never be started. Audit facts already known for
+        # the same molecules are read as usual; an audit that would have to run says `pending` and the estimates say what they lack.
+        plan, _ledger, _private = compute_plan(draft, context(wait=False, start_jobs=False))
+        return plan.model_dump()
     plan, ledger, private = compute_plan(draft, context(wait=body.wait))
     return _store_plan(plan, ledger, private, draft, body.draft_id)
 
@@ -736,21 +743,28 @@ def receipts(run_id: str, verdict: Optional[str] = None, claim: Optional[str] = 
                         total=len(rows), total_is_estimate=False, applied={"sort": "claim", "filter": view, "q": ""}, summary=summary)
 
 
+def audit_of_run(run_id: str, run: Dict[str, Any], ligand: str) -> Optional[dict]:
+    """The audit file of one molecule of a run as the preparation wrote it: in the run's own folder, else where the plan it was
+    started from kept its prepared files. None for a molecule that came as a PDBQT and was never audited."""
+    from .runstate import run_dir
+    audit = read_audit(run_dir(run_id) / "prep" / "ligands", ligand)
+    if audit is None and run.get("plan_id"):
+        private = plans().private(run["plan_id"]) if plans().exists(run["plan_id"]) else {}
+        if private.get("ligand_dir"):
+            audit = read_audit(Path(private["ligand_dir"]), ligand)
+    return audit
+
+
 @router.get("/runs/{run_id}/results/{ligand}/flex", response_model=AuditOut)
 def flex_after_run(run_id: str, ligand: str, drawing: int = Query(1)) -> AuditOut:
     """The molecule's audit after the run with `engine_confirmed` and `frozen_verified` filled (API_CONTRACT 7.13)."""
-    from .runstate import run_dir
     run = _run(run_id)
     rows = [r for r in _results(run_id) if r["ligand"] == ligand]
     names = set((run.get("meta") or {}).get("names", {}).values()) | {r["ligand"] for r in _results(run_id)}
     if ligand not in names and not rows:
         raise LigandryError(404, "E_NOT_FOUND", "That molecule is not in this screen.", cause=f"No molecule named '{ligand}' was docked here.",
                             subject=Subject(kind="ligand", id=ligand))
-    audit = read_audit(run_dir(run_id) / "prep" / "ligands", ligand)
-    if audit is None and run.get("plan_id"):
-        private = plans().private(run["plan_id"]) if plans().exists(run["plan_id"]) else {}
-        if private.get("ligand_dir"):
-            audit = read_audit(Path(private["ligand_dir"]), ligand)
+    audit = audit_of_run(run_id, run, ligand)
     doc = record_module.flex_after_run(run, ligand, rows, audit)
     if doc is None:
         raise LigandryError(404, "E_NOT_FOUND", "This molecule has no audit.", subject=Subject(kind="ligand", id=ligand))

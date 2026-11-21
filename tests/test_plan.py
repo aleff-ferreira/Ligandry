@@ -547,3 +547,22 @@ def test_the_plan_of_a_stored_target_is_not_stale_because_its_structure_was_clea
     (folder / "cleaned.pdb").write_text("\n".join(lines[:-6]) + "\nEND\n")
     stale = client.post("/api/runs", json={"plan_id": plan["plan_id"]})
     assert stale.status_code == 409 and stale.json()["code"] == "PLAN_STALE" and "protein file" in stale.json()["cause"], stale.text
+
+
+# ---- preview: a Compare asks what a setting would cost, and changes nothing (API_CONTRACT 7.2) ---------------------------------------
+def test_a_preview_computes_a_plan_but_stores_nothing_starts_no_job_and_links_no_draft(client, tmp_path):
+    doc = draft_doc(tmp_path, supplied(tmp_path, {"a": 5, "b": 3}))
+    created = client.post("/api/drafts", json=doc).json()
+    before = client.get(f"/api/drafts/{created['id']}").json()
+    jobs_before = len(client.get("/api/jobs").json()) if client.get("/api/jobs").status_code == 200 else 0
+    r = client.post("/api/plan", json={"draft_id": created["id"], "preview": True})
+    assert r.status_code == 200, r.text
+    plan = r.json()
+    assert plan["plan_id"] and plan["valid"] and plan["estimates"] is not None                  # the Plan's own shape, with its estimates
+    assert client.get(f"/api/plan/{plan['plan_id']}").status_code == 404                        # nothing was stored: no id to start
+    after = client.get(f"/api/drafts/{created['id']}").json()
+    assert after.get("plan") == before.get("plan") and after["version"] == before["version"]    # the draft is not linked to it
+    assert (len(client.get("/api/jobs").json()) if client.get("/api/jobs").status_code == 200 else 0) == jobs_before
+    # the same request without `preview` still stores a Plan the way it always did
+    stored = client.post("/api/plan", json={"draft_id": created["id"], "wait": True}).json()
+    assert client.get(f"/api/plan/{stored['plan_id']}").status_code == 200
