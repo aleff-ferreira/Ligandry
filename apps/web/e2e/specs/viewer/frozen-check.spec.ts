@@ -8,7 +8,12 @@ import type { Scenario } from '../../helpers/fake-api';
 const ADG = '/screens/run-finished/results/benznidazole';
 const chip = (page: Page) => page.locator('[data-frozen-check]');
 
+// The chip comes from the pose's metadata alone, so the 3D scene is not needed: the receptor and the pose file are refused, which keeps this spec
+// from drawing a 14,938-atom protein in software on a two-core CI runner (the viewer has its own specs).
+const isSceneFile = (url: URL) => /\/api\/runs\/[^/]+\/(receptor|poses\/[^/]+)$/.test(url.pathname) && !url.searchParams.has('meta');
+
 async function open(page: Page, route: string, scenario: Scenario = {}): Promise<void> {
+  await page.route(isSceneFile, (request) => request.abort());
   await signIn(page, route, { state: 'ready', ...scenario });
   await expect(chip(page)).toBeVisible();
 }
