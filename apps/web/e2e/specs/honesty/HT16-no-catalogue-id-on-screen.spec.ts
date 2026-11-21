@@ -4,7 +4,7 @@
 // reads `plan.review.title`. Unit tests cannot see this (they load every domain), so this walks the BUILT page and looks
 // at every visible text and every label, title and placeholder for anything shaped like `domain.id.field`.
 import { expect, test, type Page } from '@playwright/test';
-import { open, signIn } from '../../helpers';
+import { signIn } from '../../helpers';
 
 const ROUTES = [
   '/',
@@ -65,23 +65,23 @@ async function leaked(page: Page): Promise<string[]> {
   return [...hits];
 }
 
+// One test per route, not one loop over all of them: the loop is as slow as every route together (a route with the 3D view draws it in
+// software on a CI runner), so a single test timed out at one minute while no route showed an id. Each route has its own minute,
+// the runner's workers share them, and a failure names the route.
 test.describe('HT16: the interface never shows a catalogue id', () => {
-  test('HT16 no route shows an id instead of its words', async ({ page }) => {
-    const consoleMissing: string[] = [];
-    page.on('console', (message) => {
-      const text = message.text();
-      if (text.includes('[copy]')) consoleMissing.push(text);
-    });
-    await signIn(page, '/', { state: 'screens' });
-    const problems: string[] = [];
-    for (const route of ROUTES) {
-      await open(page, route, { state: 'screens' });
+  for (const route of ROUTES) {
+    test(`HT16 ${route} shows no id instead of its words`, async ({ page }) => {
+      const consoleMissing: string[] = [];
+      page.on('console', (message) => {
+        const text = message.text();
+        if (text.includes('[copy]')) consoleMissing.push(text);
+      });
+      await signIn(page, route, { state: 'screens' });
       await expect(page.locator('#root')).not.toBeEmpty();
       await page.waitForLoadState('networkidle');
       const ids = await leaked(page);
-      if (ids.length) problems.push(`${route}: ${ids.join(', ')}`);
-    }
-    expect(problems, `these routes show a catalogue id instead of words:\n  ${problems.join('\n  ')}`).toEqual([]);
-    expect(consoleMissing, `the catalogue warned:\n  ${consoleMissing.join('\n  ')}`).toEqual([]);
-  });
+      expect(ids, `${route} shows a catalogue id instead of words`).toEqual([]);
+      expect(consoleMissing, `the catalogue warned:\n  ${consoleMissing.join('\n  ')}`).toEqual([]);
+    });
+  }
 });
