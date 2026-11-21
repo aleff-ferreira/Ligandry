@@ -29,7 +29,7 @@ exclude = ["ligandry._testing", "ligandry._testing.*"]
 [tool.setuptools.package-data]
 # The built web interface (apps/web writes it to ligandry/web), the component manifests and the message catalogue
 # (UX_SPEC 9.4: the one copy, served by GET /api/messages) travel in the wheel.
-ligandry = ["components/*.toml", "messages/*.json", "web/**", "web/**/*"]
+ligandry = ["components/*.toml", "messages/*.json", "reference/*.json", "web/**", "web/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

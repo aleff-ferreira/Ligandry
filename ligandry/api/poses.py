@@ -11,13 +11,14 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import poses as pose_layer
+from .. import validity as validity_layer
 from ..engines.autodock_gpu import TORSIONAL_TERM_KCAL
 from ..poses import PoseError
 from ..runstore import result_key
@@ -36,6 +37,30 @@ class PoseListDoc(BaseModel):
     engines: Dict[str, Dict[str, Any]]
 
 
+class BondRole(BaseModel):
+    """One bond of the pose with the role the audit gave it: `a` and `b` count the atoms of the SDF as served (from 0, hydrogens
+    included), `state` is free, frozen or cut, `reason` the audit's reason code (`user` for a bond you froze)."""
+    a: int
+    b: int
+    state: Literal["free", "frozen", "cut"]
+    reason: Optional[str] = None
+
+
+class BondRoles(BaseModel):
+    """The audit's plan for the bonds of this pose, placed on the pose's atoms (API_CONTRACT 9.2). Never a measurement
+    (`measured` is always false): it says what the preparation allowed, not what the engine did on this pose."""
+    available: bool
+    measured: Literal[False] = False
+    basis: Literal["audit"] = "audit"
+    reason: Optional[str] = None                      # why not, in words, when `available` is false
+    code: Optional[str] = None                        # NO_AUDIT | NO_DRAWING | ENGINE_DECIDES | ENGINE_CHOSE | NO_SDF | NO_POSE_GRAPH | NO_MATCH | TOO_SYMMETRIC
+    atoms: Optional[int] = None                       # atoms of the SDF the indices count
+    bonds: List[BondRole] = Field(default_factory=list)
+    ambiguous: int = 0                                # bonds left out: an identical bond has another role, so which is which is unknowable
+    unmarked: int = 0                                 # bonds that cannot twist (double, aromatic, ring, one atom hanging off): not marked
+    hydrogens: Optional[bool] = None                  # whether the polar hydrogens took part in the match
+
+
 class PoseMeta(BaseModel):
     model_config = ConfigDict(extra="allow")
     pose_id: str
@@ -49,6 +74,7 @@ class PoseMeta(BaseModel):
     sha256: str
     source: Dict[str, Any]
     moved_bonds: Optional[List[Dict[str, Any]]] = None
+    bond_roles: Optional[BondRoles] = None
 
 
 class EnergyDoc(BaseModel):
@@ -130,14 +156,18 @@ def _raise(exc: PoseError, run_id: str, ident: str) -> LigandryError:
                          subject=Subject(kind="ligand", id=ident))
 
 
-def _sdf_properties(run: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:
+def _sdf_properties(run: Dict[str, Any], row: Dict[str, Any], run_id: Optional[str] = None, n: Optional[int] = None) -> Dict[str, Any]:
     flex = row.get("flex") or {}
     meta = row.get("meta") or {}
     seeds = meta.get("seeds") or ((run.get("meta") or {}).get("seeds") or {}).get(row["engine"], {}).get("planned")
-    return {"ligandry_engine": row["engine"], "ligandry_ligand": row["ligand"], "score": row.get("score"),
-            "flex_free_bonds": flex.get("free_bonds"), "flex_options_hash": flex.get("options_hash"),
-            "seed": ",".join(str(s) for s in seeds) if isinstance(seeds, list) else seeds,
-            "plan_hash": run.get("plan_hash") or ((run.get("record") or {}).get("plan_hash") if isinstance(run.get("record"), dict) else None)}
+    props = {"ligandry_engine": row["engine"], "ligandry_ligand": row["ligand"], "score": row.get("score"),
+             "flex_free_bonds": flex.get("free_bonds"), "flex_options_hash": flex.get("options_hash"),
+             "seed": ",".join(str(s) for s in seeds) if isinstance(seeds, list) else seeds,
+             "plan_hash": run.get("plan_hash") or ((run.get("record") or {}).get("plan_hash") if isinstance(run.get("record"), dict) else None)}
+    known = validity_layer.cached_summary(run_dir(run_id), row, n) if run_id and n is not None else None   # never computes: only what was already checked
+    if known:
+        props.update(validity_outcome=known["outcome"], validity_failed=",".join(known["failed"]) or None, validity_tool=known["tool"])
+    return props
 
 
 # ---- routes -------------------------------------------------------------------------------------------
@@ -161,16 +191,20 @@ def list_ligand_poses(run_id: str, ligand: str, engine: Optional[str] = None) ->
                                          "chemical/x-pdbqt": {"schema": {"type": "string"}}}},
                        **_errors(404, 409, 422, 503)})
 def get_pose(run_id: str, pose_id: str, format: str = Query("sdf", pattern="^(sdf|pdb|pdbqt|cif)$"),
-             hydrogens: int = Query(1, ge=0, le=1), meta: int = Query(0, ge=0, le=1), download: int = 0):
+             hydrogens: int = Query(1, ge=0, le=1), meta: int = Query(0, ge=0, le=1), download: int = 0,
+             validity: int = Query(0, ge=0, le=1, description="1 adds the stored physical-check result to the SDF properties (only what was already computed)")):
     """One pose as SDF (default; bond orders and hydrogens from the template molecule), PDB or PDBQT, with the frame
-    in `X-Ligandry-Frame`; `meta=1` answers its metadata instead. 404 for an id that decodes to nothing in this run."""
+    in `X-Ligandry-Frame`; `meta=1` answers its metadata instead. 404 for an id that decodes to nothing in this run.
+    The same URL always serves the same bytes: the physical-check result (API_CONTRACT 9.6) joins the SDF properties only when asked for with `validity=1`."""
     run = get_run(run_id)
     row, n = _result_for_pose(run_id, pose_id)
     ident = f"{row['ligand']}:{pose_id}"
     try:
         if meta:
-            return JSONResponse(pose_layer.pose_meta(run_id, row, n, format, prefix_dir(), _box(run)))
-        text, media = pose_layer.pose_file(row, n, format, prefix_dir(), hydrogens=bool(hydrogens), properties=_sdf_properties(run, row))
+            from .plan import audit_of_run
+            return JSONResponse(pose_layer.pose_meta(run_id, row, n, format, prefix_dir(), _box(run),
+                                                     audit=audit_of_run(run_id, run, row["ligand"]), config=run.get("config")))
+        text, media = pose_layer.pose_file(row, n, format, prefix_dir(), hydrogens=bool(hydrogens), properties=_sdf_properties(run, row, run_id, n if validity else None))
     except PoseError as exc:
         raise _raise(exc, run_id, ident)
     sha = hashlib.sha256(text.encode()).hexdigest()

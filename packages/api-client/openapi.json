@@ -67,6 +67,10 @@
     },
     {
       "name": "samples"
+    },
+    {
+      "name": "defaults",
+      "description": "the defaults the server applies (4.25)"
     }
   ],
   "paths": {
@@ -15408,7 +15412,7 @@
     "/api/runs/{id}/results/aggregates": {
       "get": {
         "operationId": "getResultsAggregates",
-        "summary": "bins, matrix, overlap (8.10)",
+        "summary": "bins, agreement, matrix and overlap computed on the server, section by section (8.10)",
         "tags": [
           "results"
         ],
@@ -15428,14 +15432,18 @@
             "required": false,
             "schema": {
               "type": "string"
-            }
+            },
+            "description": "comma-separated sections to compute: distribution, size, agreement, matrix, overlap, profile, stability; omitted means all; an unknown name is 422 E_CHARTS"
           },
           {
             "name": "top_n",
             "in": "query",
             "required": false,
             "schema": {
-              "type": "integer"
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 20
             }
           },
           {
@@ -15443,7 +15451,10 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "integer"
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 200,
+              "default": 30
             }
           },
           {
@@ -17086,6 +17097,17 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "name": "validity",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "description": "1 adds the stored physical-check result to the SDF properties (only what was already computed)"
           }
         ],
         "responses": {
@@ -17743,6 +17765,454 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SampleOpened"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "host, origin or upload header refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "unknown id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "state conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match mismatch; `current` holds the document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "validation (fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "E_INTERNAL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "E_WORKER_UNAVAILABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/{id}/results/{ligand}/validity": {
+      "get": {
+        "operationId": "getLigandValidity",
+        "summary": "published physical-plausibility checks on a molecule's poses; a diagnostic, never a filter (9.6)",
+        "tags": [
+          "poses"
+        ],
+        "x-owner": "ligandry/api/validity.py",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ligand",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "engine",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "top",
+                "all"
+              ]
+            },
+            "description": "top: the engine's top pose and Ligandry's best; all: every pose"
+          },
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "description": "1 ignores the stored answers and runs the checks again"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidityDoc"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "host, origin or upload header refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "unknown id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "state conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match mismatch; `current` holds the document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "validation (fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "E_INTERNAL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`E_VALIDITY_TOOL_MISSING` (the optional pose-validity component is not installed; fixes install it) or `E_WORKER_UNAVAILABLE`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`E_VALIDITY_TIMEOUT`: the checks took too long and were stopped",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/{id}/poses/{pose_id}/validity": {
+      "get": {
+        "operationId": "getPoseValidity",
+        "summary": "the same report for one pose (9.6)",
+        "tags": [
+          "poses"
+        ],
+        "x-owner": "ligandry/api/validity.py",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pose_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "description": "1 ignores the stored answers and runs the checks again"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidityDoc"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "host, origin or upload header refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "unknown id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "state conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match mismatch; `current` holds the document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "validation (fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "E_INTERNAL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`E_VALIDITY_TOOL_MISSING` (the optional pose-validity component is not installed; fixes install it) or `E_WORKER_UNAVAILABLE`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`E_VALIDITY_TIMEOUT`: the checks took too long and were stopped",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/validity/reference": {
+      "get": {
+        "operationId": "getValidityReference",
+        "summary": "the published numbers behind the checks, recomputed from the authors' public data (9.6)",
+        "tags": [
+          "poses"
+        ],
+        "x-owner": "ligandry/api/validity.py",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidityReference"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "host, origin or upload header refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/defaults": {
+      "get": {
+        "operationId": "getDefaults",
+        "summary": "every default the server applies, with unit, limits and reason (4.25)",
+        "tags": [
+          "defaults"
+        ],
+        "x-owner": "ligandry/api/defaults.py",
+        "responses": {
+          "200": {
+            "description": "ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DefaultsDoc"
                 }
               }
             }
@@ -30188,6 +30658,10 @@
               },
               "draft_hash": {
                 "type": "string"
+              },
+              "preview": {
+                "type": "boolean",
+                "description": "compute only (what a Compare in the settings asks): nothing is stored, no job starts, no draft is linked; the answer's plan_id names nothing and it can never be started"
               }
             },
             "required": [
@@ -30199,6 +30673,10 @@
             "properties": {
               "draft": {
                 "$ref": "#/components/schemas/DraftPatch"
+              },
+              "preview": {
+                "type": "boolean",
+                "description": "compute only (what a Compare in the settings asks): nothing is stored, no job starts, no draft is linked; the answer's plan_id names nothing and it can never be started"
               }
             },
             "required": [
@@ -35643,233 +36121,6 @@
           "per_engine"
         ]
       },
-      "Aggregates": {
-        "type": "object",
-        "properties": {
-          "distribution": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "object",
-              "properties": {
-                "edges": {
-                  "type": "array",
-                  "items": {
-                    "type": "number"
-                  }
-                },
-                "counts": {
-                  "type": "array",
-                  "items": {
-                    "type": "integer"
-                  }
-                },
-                "control": {
-                  "type": [
-                    "number",
-                    "null"
-                  ]
-                },
-                "control_band": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/Range"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "edges",
-                "counts",
-                "control",
-                "control_band"
-              ]
-            }
-          },
-          "size": {
-            "type": "object",
-            "properties": {
-              "points": {
-                "type": [
-                  "array",
-                  "null"
-                ],
-                "items": {
-                  "type": "array",
-                  "items": {
-                    "type": "number"
-                  },
-                  "minItems": 2,
-                  "maxItems": 2
-                }
-              },
-              "bins2d": {
-                "type": [
-                  "object",
-                  "null"
-                ]
-              },
-              "slope_per_bond": {
-                "type": [
-                  "number",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "points",
-              "bins2d",
-              "slope_per_bond"
-            ]
-          },
-          "agreement": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "x": {
-                  "$ref": "#/components/schemas/EngineId"
-                },
-                "y": {
-                  "$ref": "#/components/schemas/EngineId"
-                },
-                "rank_points": {
-                  "type": [
-                    "array",
-                    "null"
-                  ],
-                  "items": {
-                    "type": "array",
-                    "items": {
-                      "type": "number"
-                    },
-                    "minItems": 2,
-                    "maxItems": 2
-                  }
-                },
-                "bins2d": {
-                  "type": [
-                    "object",
-                    "null"
-                  ]
-                }
-              },
-              "required": [
-                "x",
-                "y",
-                "rank_points",
-                "bins2d"
-              ]
-            }
-          },
-          "matrix": {
-            "type": "object",
-            "properties": {
-              "engines": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/components/schemas/EngineId"
-                }
-              },
-              "spearman": {
-                "type": "array",
-                "items": {
-                  "type": "array",
-                  "items": {
-                    "type": [
-                      "number",
-                      "null"
-                    ]
-                  }
-                }
-              },
-              "n": {
-                "type": "array",
-                "items": {
-                  "type": "array",
-                  "items": {
-                    "type": "integer"
-                  }
-                }
-              }
-            },
-            "required": [
-              "engines",
-              "spearman",
-              "n"
-            ]
-          },
-          "overlap": {
-            "type": "object",
-            "properties": {
-              "n": {
-                "type": "integer"
-              },
-              "sets": {
-                "type": "object",
-                "additionalProperties": {
-                  "type": "integer"
-                }
-              }
-            },
-            "required": [
-              "n",
-              "sets"
-            ]
-          },
-          "profile": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "object",
-              "additionalProperties": {
-                "type": [
-                  "number",
-                  "null"
-                ]
-              }
-            }
-          },
-          "stability": {
-            "type": [
-              "array",
-              "null"
-            ],
-            "items": {
-              "type": "object",
-              "properties": {
-                "ligand": {
-                  "type": "string"
-                },
-                "rank_range": {
-                  "$ref": "#/components/schemas/Range"
-                }
-              },
-              "required": [
-                "ligand",
-                "rank_range"
-              ]
-            }
-          },
-          "row_cap": {
-            "type": "integer",
-            "enum": [
-              20000
-            ]
-          }
-        },
-        "required": [
-          "distribution",
-          "size",
-          "agreement",
-          "matrix",
-          "overlap",
-          "profile",
-          "stability",
-          "row_cap"
-        ]
-      },
       "LigandDetail": {
         "type": "object",
         "properties": {
@@ -37558,6 +37809,131 @@
           "engines"
         ]
       },
+      "BondRole": {
+        "type": "object",
+        "description": "One bond of the pose with the role the audit gave it: `a` and `b` count the atoms of the SDF as served (from 0, hydrogens included), `a` < `b`; `reason` is the audit's reason code (`user` for a bond you froze).",
+        "properties": {
+          "a": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "b": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "free",
+              "frozen",
+              "cut"
+            ]
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BondReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "a",
+          "b",
+          "state",
+          "reason"
+        ]
+      },
+      "BondRoles": {
+        "type": "object",
+        "description": "The audit's plan for the bonds of this pose, placed on the pose's own atoms (API_CONTRACT 9.2): what the preparation allowed, never a measurement of what the engine did on this pose (`measured` is always false). No index of the audit is copied across: the molecule's graph is matched to the pose's.",
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "measured": {
+            "type": "boolean",
+            "enum": [
+              false
+            ]
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "audit"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why not, in words, when `available` is false."
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "NO_AUDIT",
+              "NO_DRAWING",
+              "ENGINE_DECIDES",
+              "ENGINE_CHOSE",
+              "NO_SDF",
+              "NO_POSE_GRAPH",
+              "NO_MATCH",
+              "TOO_SYMMETRIC",
+              null
+            ]
+          },
+          "atoms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Atoms of the SDF the indices count (`format=sdf&hydrogens=1`, the default)."
+          },
+          "bonds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BondRole"
+            }
+          },
+          "ambiguous": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Bonds left out because an identical bond has another role, so which is which is unknowable."
+          },
+          "unmarked": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Bonds that cannot twist (double, aromatic, ring, one atom hanging off): not marked."
+          },
+          "hydrogens": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the polar hydrogens took part in the match (false: only heavy atoms matched)."
+          }
+        },
+        "required": [
+          "available",
+          "measured",
+          "basis",
+          "reason",
+          "code",
+          "atoms",
+          "bonds",
+          "ambiguous",
+          "unmarked",
+          "hydrogens"
+        ]
+      },
       "PoseMeta": {
         "type": "object",
         "properties": {
@@ -37645,7 +38021,11 @@
                 "dihedral_change_deg",
                 "declared"
               ]
-            }
+            },
+            "description": "Reserved for the measured frozen-bond check (I11, not built): always null in this version. `bond_roles` carries the audit's plan."
+          },
+          "bond_roles": {
+            "$ref": "#/components/schemas/BondRoles"
           }
         },
         "required": [
@@ -37659,7 +38039,8 @@
           "atoms",
           "sha256",
           "source",
-          "moved_bonds"
+          "moved_bonds",
+          "bond_roles"
         ]
       },
       "EnergyDoc": {
@@ -38333,6 +38714,1143 @@
           }
         ],
         "description": "the typed unions live in packages/api-client/events.d.ts and apps/web/src/shared/api/events.ts (contract 11)"
+      },
+      "ValidityCheck": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "group": {
+            "type": "string",
+            "enum": [
+              "chemistry",
+              "intramolecular",
+              "intermolecular"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "pass",
+              "fail",
+              "not_applicable",
+              "not_evaluated"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "object",
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "threshold": {
+            "type": "object",
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        "required": [
+          "id",
+          "group",
+          "state"
+        ]
+      },
+      "PoseValidity": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "value",
+              "failed"
+            ]
+          },
+          "pose_id": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer"
+          },
+          "is_best": {
+            "type": "boolean"
+          },
+          "is_engine_top": {
+            "type": "boolean"
+          },
+          "url": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "passes",
+              "fails",
+              "incomplete"
+            ]
+          },
+          "in_contact": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "of": {
+            "type": "integer"
+          },
+          "passed": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          },
+          "not_applicable": {
+            "type": "integer"
+          },
+          "not_evaluated": {
+            "type": "integer"
+          },
+          "failed_checks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "failed_count": {
+            "$ref": "#/components/schemas/Figure"
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ValidityCheck"
+            }
+          },
+          "added_checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ValidityCheck"
+            }
+          },
+          "computed_at": {
+            "type": "string"
+          },
+          "cached": {
+            "type": "boolean"
+          },
+          "tool": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              },
+              "rdkit": {
+                "type": "string"
+              },
+              "preset": {
+                "type": "string"
+              }
+            }
+          },
+          "planned": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "inputs": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "reason": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "cause": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "pose_id",
+          "index"
+        ]
+      },
+      "ValidityDoc": {
+        "type": "object",
+        "properties": {
+          "ligand": {
+            "type": "string"
+          },
+          "diagnostic": {
+            "type": "boolean"
+          },
+          "paper": {
+            "type": "object",
+            "properties": {
+              "authors": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "journal": {
+                "type": "string"
+              },
+              "doi": {
+                "type": "string"
+              }
+            }
+          },
+          "tool": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              },
+              "rdkit": {
+                "type": "string"
+              },
+              "preset": {
+                "type": "string"
+              }
+            }
+          },
+          "thresholds": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": {
+                "oneOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              }
+            }
+          },
+          "planned": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "receptor": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "source": {
+                "type": "string"
+              },
+              "frame": {
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string"
+              },
+              "cofactor_atoms": {
+                "type": "integer"
+              }
+            }
+          },
+          "reference_url": {
+            "type": "string"
+          },
+          "engines": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "value",
+                    "not_applicable"
+                  ]
+                },
+                "frame": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "code": {
+                  "type": "string"
+                },
+                "scope": {
+                  "type": "string",
+                  "enum": [
+                    "top",
+                    "all"
+                  ]
+                },
+                "computed": {
+                  "type": "integer"
+                },
+                "total_poses": {
+                  "type": "integer"
+                },
+                "best_pose_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "poses": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PoseValidity"
+                  }
+                }
+              },
+              "required": [
+                "state",
+                "poses"
+              ]
+            }
+          }
+        },
+        "required": [
+          "ligand",
+          "diagnostic",
+          "engines"
+        ]
+      },
+      "ValidityReference": {
+        "type": "object",
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "paper": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "source": {
+            "type": "object",
+            "properties": {
+              "zenodo_record": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "license": {
+                "type": "string"
+              },
+              "md5": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "ids308": {
+                "type": "string"
+              },
+              "post_processing": {
+                "type": "string"
+              },
+              "generated_by": {
+                "type": "string"
+              }
+            }
+          },
+          "definitions": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "classical": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "deep_learning": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "set_descriptions": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "sets": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "n": {
+                    "type": "integer"
+                  },
+                  "correct": {
+                    "type": "integer"
+                  },
+                  "valid": {
+                    "type": "integer"
+                  },
+                  "both": {
+                    "type": "integer"
+                  },
+                  "valid_given_correct": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    }
+                  },
+                  "valid_given_incorrect": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    }
+                  },
+                  "failing_checks": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "AgreementPair": {
+        "additionalProperties": false,
+        "description": "Two engines' ranks of the molecules both scored.",
+        "properties": {
+          "x": {
+            "title": "X",
+            "type": "string"
+          },
+          "y": {
+            "title": "Y",
+            "type": "string"
+          },
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "spearman": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Spearman"
+          },
+          "rank_points": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ],
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rank Points"
+          },
+          "names": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "the molecule of each point, in the same order",
+            "title": "Names"
+          },
+          "bins2d": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bins2D"
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "n"
+        ],
+        "title": "AgreementPair",
+        "type": "object"
+      },
+      "Lane": {
+        "additionalProperties": false,
+        "description": "One engine's distribution of scores: `counts[i]` molecules between `edges[i]` and `edges[i + 1]`.",
+        "properties": {
+          "edges": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Edges",
+            "type": "array"
+          },
+          "counts": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Counts",
+            "type": "array"
+          },
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unit"
+          },
+          "direction": {
+            "anyOf": [
+              {
+                "enum": [
+                  "lower_better",
+                  "higher_better"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Direction"
+          },
+          "control": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "the control compound's score on this engine, when the screen has one",
+            "title": "Control"
+          },
+          "control_band": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "`{low, high}` of the control's spread; null until replicates exist",
+            "title": "Control Band"
+          }
+        },
+        "required": [
+          "edges",
+          "counts",
+          "n"
+        ],
+        "title": "Lane",
+        "type": "object"
+      },
+      "Overlap": {
+        "additionalProperties": false,
+        "description": "The top-N lists of the engines: molecules in EXACTLY one combination of them (`a&b`: engine ids sorted, joined with `&`).",
+        "properties": {
+          "n": {
+            "description": "the N of the top-N lists",
+            "title": "N",
+            "type": "integer"
+          },
+          "sets": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Sets",
+            "type": "object"
+          },
+          "members": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Members",
+            "type": "object"
+          }
+        },
+        "required": [
+          "n",
+          "sets",
+          "members"
+        ],
+        "title": "Overlap",
+        "type": "object"
+      },
+      "RankMatrix": {
+        "additionalProperties": false,
+        "description": "Full symmetric matrices in the order of `engines`: the diagonal is 1 and the engine's own count.",
+        "properties": {
+          "engines": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Engines",
+            "type": "array"
+          },
+          "spearman": {
+            "items": {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            "title": "Spearman",
+            "type": "array"
+          },
+          "n": {
+            "items": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "title": "N",
+            "type": "array"
+          }
+        },
+        "required": [
+          "engines",
+          "spearman",
+          "n"
+        ],
+        "title": "RankMatrix",
+        "type": "object"
+      },
+      "SizeLane": {
+        "additionalProperties": false,
+        "description": "Score against free bonds for one engine; above `row_cap` points the scatter is `bins2d` and `points` is null.",
+        "properties": {
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "points": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ],
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "[free bonds, score] per molecule",
+            "title": "Points"
+          },
+          "names": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "the molecule of each point, in the same order",
+            "title": "Names"
+          },
+          "bins2d": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bins2D"
+          },
+          "slope_per_bond": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Slope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "AutoDock's torsional coefficient, drawn only for its own score"
+          }
+        },
+        "required": [
+          "n"
+        ],
+        "title": "SizeLane",
+        "type": "object"
+      },
+      "Slope": {
+        "properties": {
+          "value": {
+            "title": "Value",
+            "type": "number"
+          },
+          "basis": {
+            "description": "where the number comes from (L3)",
+            "title": "Basis",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "basis"
+        ],
+        "title": "Slope",
+        "type": "object"
+      },
+      "Aggregates": {
+        "additionalProperties": false,
+        "description": "`GET /api/runs/{id}/results/aggregates`: bins, agreement and overlap computed on the server (UX_SPEC 6.3, API_CONTRACT 8.10).\nA section that `charts=` did not name is absent; `profile` and `stability` are reserved (`{}`, `null`).",
+        "properties": {
+          "engines": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Engines",
+            "type": "array"
+          },
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "top_n": {
+            "title": "Top N",
+            "type": "integer"
+          },
+          "row_cap": {
+            "title": "Row Cap",
+            "type": "integer"
+          },
+          "distribution": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/Lane"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Distribution"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/SizeLane"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Size"
+          },
+          "agreement": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/AgreementPair"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agreement"
+          },
+          "matrix": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RankMatrix"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "overlap": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Overlap"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "type": "object"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "stability": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stability"
+          }
+        },
+        "required": [
+          "engines",
+          "n",
+          "top_n",
+          "row_cap"
+        ],
+        "title": "Aggregates",
+        "type": "object"
+      },
+      "Recommended": {
+        "properties": {
+          "min": {
+            "title": "Min",
+            "type": "number"
+          },
+          "max": {
+            "title": "Max",
+            "type": "number"
+          }
+        },
+        "required": [
+          "min",
+          "max"
+        ],
+        "title": "Recommended",
+        "type": "object"
+      },
+      "SettingDefault": {
+        "additionalProperties": false,
+        "description": "One setting: its default and what a control needs to show it honestly.",
+        "properties": {
+          "id": {
+            "description": "the dotted path of the setting in the Draft (`pocket.spacing`) or in the settings document (`network.work_offline`)",
+            "title": "Id",
+            "type": "string"
+          },
+          "value": {
+            "default": null,
+            "description": "the default; `null` means the setting is unset by default (a proxy, a folder)",
+            "title": "Value"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "the unit symbol a control prints beside the number (`Å`, `%`)",
+            "title": "Unit"
+          },
+          "minimum": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Minimum"
+          },
+          "exclusive_minimum": {
+            "default": false,
+            "description": "the minimum itself is refused (`spacing` must be above 0.05)",
+            "title": "Exclusive Minimum",
+            "type": "boolean"
+          },
+          "maximum": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Maximum"
+          },
+          "step": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "the step a control offers",
+            "title": "Step"
+          },
+          "recommended": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Recommended"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "the band Ligandry recommends inside the limits"
+          },
+          "options": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "the values of an enumeration, in the order a control lists them",
+            "title": "Options"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "one sentence of why this is the default",
+            "title": "Reason"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "where the number comes from, shown on request",
+            "title": "Basis"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "SettingDefault",
+        "type": "object"
+      },
+      "DefaultsDoc": {
+        "properties": {
+          "version": {
+            "default": 1,
+            "description": "the shape of this document",
+            "title": "Version",
+            "type": "integer"
+          },
+          "draft": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SettingDefault"
+            },
+            "description": "the settings of a Draft that the Plan does not describe: pocket, molecules, target and trust checks",
+            "title": "Draft",
+            "type": "object"
+          },
+          "settings": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SettingDefault"
+            },
+            "description": "every leaf of the settings document",
+            "title": "Settings",
+            "type": "object"
+          }
+        },
+        "required": [
+          "draft",
+          "settings"
+        ],
+        "title": "DefaultsDoc",
+        "type": "object"
       }
     },
     "securitySchemes": {

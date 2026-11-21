@@ -1030,6 +1030,35 @@ Response: `{ version: string; domains: Record<string, Record<string, MessageEntr
 Ids are `domain.id.field` (`install.S05.title`). A contract test fails when the server can emit a code with no entry.
 Public (no cookie), read-only, `Cache-Control: max-age=300`. Files: `ligandry/messages/*.json`, new `ligandry/messages.py`.
 
+### 4.25 `GET /api/defaults` (2026-11-21)
+
+Every default the server applies, with its unit, its limits and the reason it is the default, so no page holds a default of its own (UX_SPEC 4.7, law L2).
+The document is **derived, not typed twice**: values and limits are read from the same Pydantic models that validate a draft (`ligandry/plan/models.py`) and
+a settings patch (`ligandry/api/settings.py`) and from `settings.DEFAULTS`, so what is shown and what is enforced cannot drift apart (`tests/test_defaults.py`
+proves both directions: a fresh `Draft` starts with these values, and the server refuses exactly outside these limits). Sentences come from the message
+catalogue (`plan.default.<setting>.reason` and `.basis`, with the dots of the setting id written as underscores).
+```ts
+interface DefaultsDoc { version: 1; draft: Record<string, SettingDefault>; settings: Record<string, SettingDefault> }
+interface SettingDefault {
+  id: string                                  // the dotted path: `pocket.spacing` in the Draft, `network.work_offline` in the settings document
+  value: number | string | boolean | string[] | null   // the default; null means unset by default (a proxy, a mirror)
+  unit: string | null                         // what a control prints beside the number: 'Å', '%', 'threads'
+  minimum: number | null; exclusive_minimum: boolean; maximum: number | null   // the limits the server refuses outside of
+  step: number | null                         // the step a control offers
+  recommended: { min: number; max: number } | null    // the band Ligandry recommends inside the limits (grid spacing 0.25 to 0.5 Å)
+  options: string[] | null                    // the values of an enumeration, in the order a control lists them
+  reason: string | null                       // one sentence of why this is the default
+  basis: string | null                        // where the number comes from ('AutoDock 4 default'), shown on request
+}
+```
+`draft` carries the settings of a Draft that the Plan does not describe: `pocket.spacing` (0.375 Å, above 0.05 and at most 2.0), `pocket.padding` (4.0 Å, 0 to 20),
+`molecules.shape` (`keep_file_3d`), `target.ph` (7.4, 0 to 14), `target.waters`, `target.additives` (`remove`), `target.hydrogens` (`auto`),
+`trust_checks.redock` and `trust_checks.controls_first` (both off). An engine's defaults are **not** here: they arrive in its schema and presets
+(`x-ligandry`, 10.7). `settings` carries every leaf of the settings document (`appearance.theme`, `computer.cpu_thread_limit` (the machine's threads minus
+one, computed when read), `network.mirrors.github`, `privacy.msa_server`, `advanced.port`, ...). **Reset** of a settings row is `PUT /api/settings` with
+`null` for that leaf (RFC 7396, 4.23): the server removes the stored value and the default of this document applies. Errors: 401. Read-only, no ETag.
+Files: new `ligandry/api/defaults.py`, `tests/test_defaults.py`.
+
 ---
 
 ## 5. `ligandry/api/receptors.py`: targets, preparation choices, structure, box, pockets, redock
@@ -1375,7 +1404,10 @@ Answering a Decision is a patch on `decisions`; choosing `rigid` is a patch on `
 ### 7.2 `POST /api/plan`
 
 Computes the Plan for a draft. Body: `{ draft_id: Id; draft_hash?: string }` (`draft_hash` lets the client drop stale
-responses) or `{ draft: Draft }` (an inline draft for the CLI and tests; nothing is stored except the Plan).
+responses) or `{ draft: Draft }` (an inline draft for the CLI and tests; nothing is stored except the Plan). Either form takes `preview?: boolean`
+(2026-11-21; what **Compare** in the settings asks): with `preview: true` the Plan is computed and returned but **nothing is stored, no job starts and no
+draft is linked**, so the answer's `plan_id` names nothing (`GET /api/plan/{id}` is 404) and it can never be started. Audit facts already known for the same
+molecules are read as usual; an audit that would have to run says `pending` and the estimates say what they lack.
 
 Response **200** `Plan`. Set-level work (validation, estimates, Sentence, box checks, engine rules) completes within
 the request; the per-molecule audit is a job attached to the Plan: `flexibility.audit.status` tells which state the
@@ -1799,10 +1831,24 @@ type HitRule = { kind: 'beats_control_by_spread' } | { kind: 'top_pct'; pct: num
 `?hit_rule=<json>` chooses the rule; the default is server-computed (with a control: beats it by its measured spread;
 without: top 5 % by the main ranking) and returned in `rule`; no threshold lives in the page (AC-RESULTS-03).
 
-`GET /api/runs/{id}/results/aggregates` query `charts=distribution,size,agreement,matrix,overlap,profile,stability&top_n=&bins=&filter=&q=` →
-`{ distribution: Record<EngineId, { edges: number[]; counts: number[]; control: number | null; control_band: Range | null }>; size: { points: [number, number][] | null; bins2d: object | null; slope_per_bond: number | null }; agreement: { x: EngineId; y: EngineId; rank_points: [number, number][] | null; bins2d: object | null }[]; matrix: { engines: EngineId[]; spearman: (number | null)[][]; n: number[][] }; overlap: { n: number; sets: Record<string, number> }; profile: Record<string, Record<EngineId, number | null>>; stability: { ligand: string; rank_range: Range }[] | null; row_cap: 20000 }`
-(points above 20,000 rows become 2D bins, UX_SPEC 6.3). Errors: 404; 422.
-Files: `ligandry/runstore.py` (indexes on `(run_id, engine, score)`, keyset paging), `ligandry/consensus.py` (`combine` with custom `Term`s; Spearman), `ligandry/dlg.py`.
+`GET /api/runs/{id}/results/aggregates` query `charts=distribution,size,agreement,matrix,overlap,profile,stability&top_n=20&bins=30` (a section that `charts` did not
+name is absent; no `charts` means all; an unknown name is **422** `E_CHARTS`) → one shape (settled 2026-11-21 after the service and this text had drifted apart; the service
+now emits exactly this, and `tests/test_aggregates.py` holds it):
+```ts
+interface Aggregates {
+  engines: EngineId[]; n: number; top_n: number; row_cap: 20000
+  distribution?: Record<EngineId, { edges: number[]; counts: number[]; n: number; unit: string | null; direction: 'lower_better' | 'higher_better' | null
+                                    control: number | null; control_band: { low: number; high: number } | null }>   // one lane per engine; counts.length === edges.length - 1
+  size?: Record<EngineId, { n: number; points: [number, number][] | null /* [free bonds, score] */; names: string[] | null /* one per point */
+                            bins2d: object | null; slope_per_bond: { value: number; basis: string } | null }>      // AutoDock's torsional coefficient only on its own lane, with its source (L3)
+  agreement?: { x: EngineId; y: EngineId; n: number; spearman: number | null; rank_points: [number, number][] | null; names: string[] | null; bins2d: object | null }[]
+  matrix?: { engines: EngineId[]; spearman: (number | null)[][]; n: number[][] }          // full and symmetric; the diagonal is 1 (null under three molecules) and the engine's own count
+  overlap?: { n: number; sets: Record<string, number>; members: Record<string, string[]> }  // key = engine ids sorted and joined with '&'; each molecule of the top-N lists is in EXACTLY one set
+  profile?: {}; stability?: null                                                      // reserved: empty today, never an invented table
+}
+```
+Points above `row_cap` (20,000) become `bins2d` and `points`, `names` and `rank_points` are null (UX_SPEC 6.3). `control_band` is null until replicates exist. Errors: 404; 422.
+Files: `ligandry/results.py` (`aggregates`, `histogram`, `histogram2d`), `ligandry/api/results.py` (the `Aggregates` model and the route), `ligandry/consensus.py` (`combine` with custom `Term`s; Spearman), `ligandry/dlg.py`.
 
 ### 8.11 `GET /api/runs/{id}/results/{ligand}`
 
@@ -1935,12 +1981,41 @@ Query: `format=sdf|pdb|pdbqt|cif` (default `sdf`), `hydrogens=1|0` (default 1), 
 file), `download=1`. Response **200** `chemical/x-mdl-sdfile`, `chemical/x-pdb`, `chemical/x-pdbqt` or `chemical/x-mmcif`;
 headers `X-Ligandry-Frame: receptor|prediction`, `X-Ligandry-Pose-Id`, `X-Ligandry-Ligand`, `X-Ligandry-Engine`,
 `ETag`. SDF properties carry the pose scores, `flex_free_bonds`, `flex_options_hash`, `seed`, `plan_hash`.
-`meta=1` → `{ pose_id; ligand; engine; index; format_native; frame; scores; atoms; sha256; source: { file: string; model: number | null }; moved_bonds: { a: number; b: number; dihedral_change_deg: number; declared: 'free' | 'frozen' }[] | null }`
-('Show which bonds moved'; `null` until the atom map exists for PDBQT poses).
+`meta=1` → `{ pose_id; ligand; engine; index; format_native; frame; scores; atoms; sha256; source: { file: string; model: number | null };
+moved_bonds: null; bond_roles: BondRoles; centroid; in_box; url }`.
+
+`bond_roles` is **the audit's plan drawn on this pose, never a measurement of it** (`measured` is always `false`; the measured
+check, I11, is not built, and `moved_bonds` stays `null` for it):
+
+```ts
+interface BondRoles {
+  available: boolean
+  measured: false
+  basis: 'audit'
+  reason: string | null                  // why not, in words (catalogue `results.pose_roles.*`), when `available` is false
+  code: 'NO_AUDIT' | 'NO_DRAWING' | 'ENGINE_DECIDES' | 'ENGINE_CHOSE' | 'NO_SDF' | 'NO_POSE_GRAPH' | 'NO_MATCH' | 'TOO_SYMMETRIC' | null
+  atoms: number | null                   // atoms of the SDF the indices below count (`format=sdf&hydrogens=1`, the default): a client refuses a file that differs
+  bonds: { a: number; b: number; state: 'free' | 'frozen' | 'cut'; reason: BondReason | null }[]   // a < b, atom positions from 0 in that SDF; `reason: 'user'` = frozen by you
+  ambiguous: number                      // bonds left out because an identical bond (a twin) has another role, so which is which is unknowable
+  unmarked: number                       // bonds that cannot twist (double, aromatic, ring, one atom hanging off): not marked, the audit's list has them
+  hydrogens: boolean | null              // whether the polar hydrogens took part in the match (false: the two files' hydrogens differ, only heavy atoms matched)
+}
+```
+The audit numbers its atoms by the prepared molecule and a pose SDF follows the template SMILES (AutoDock-GPU, Vina-GPU) or the
+input file (GNINA), so **no index is copied across**: `ligandry/atom_map.py` matches the molecule's graph in the audit's `drawing`
+(heavy atoms and polar hydrogens; the heavy atoms alone when the files' hydrogens differ) to the pose's, certifies one explicit
+isomorphism, and gives a pose bond a role only when every match agrees about it. The free bonds so placed equal, bond for bond,
+the BRANCH bonds of AutoDock's own output on every real molecule tried (`tests/test_atom_map.py`, `tests/test_poses.py`).
+Available for AutoDock-GPU, Vina-GPU and GNINA when GNINA was handed the prepared PDBQT (`input_file_for`: settings that differ
+from plain defaults, a chosen PDBQT, no cut ring); `ENGINE_CHOSE` when GNINA read the SDF and chose its own bonds,
+`ENGINE_DECIDES` for Boltz-2 and DynamicBind, `NO_AUDIT` for a molecule that came as a PDBQT. The roles are the same for every
+pose of a molecule; the indices are per pose because the file is.
 Errors: **404** unknown run, pose id that decodes to nothing in this run, or a ligand not in the run: never another
 molecule's pose (AC-MOLECULE-01); 409 `NOT_COLLECTED` (DynamicBind); 503 `E_WORKER_UNAVAILABLE` for a conversion that
 needs the chem worker (PDBQT to SDF needs the template molecule from the prepared SDF or the SMILES).
 Files: `ligandry/dlg.py` (`extract_pose`), `ligandry/engines/autodock_gpu.py` (`best_pose_pdbqt`), `ligandry/prep/chem_worker.py` (PDBQT to SDF with the template; superposition), `ligandry/poses.py`.
+
+The same URL always serves the same bytes. `validity=1` adds the stored physical-check result (9.6) to the SDF properties as `validity_outcome`, `validity_failed` and `validity_tool`, and only for a pose that was already checked; a download never runs the checks.
 
 ### 9.3 `GET /api/runs/{id}/receptor`
 
@@ -1971,6 +2046,50 @@ Query: `pose_id=` (default the best pose), `cutoff_A=` (default 4.5), `engine=`.
   note: string }                                                // 'distance only: not a hydrogen-bond claim'
 ```
 Errors: 404; 409 `NOT_COLLECTED`; 503. Files: `ligandry/prep/chem_worker.py`, `ligandry/poses.py`.
+
+### 9.6 `GET /api/runs/{id}/results/{ligand}/validity`, `GET /api/runs/{id}/poses/{pose_id}/validity`, `GET /api/validity/reference`
+
+The published physical-plausibility checks (PoseBusters: Buttenschoen, Morris, Deane, *Chem Sci* 2024;15:3130, doi 10.1039/d3sc04185a) run on poses Ligandry already
+serves. **A diagnostic, never a filter**: no rank, consensus, export column or result changes because of it, and the answer never says "valid pose" or "wrong pose".
+Flag `pose_validity`: true while the optional `pose-validity` component (or `LIGANDRY_VALIDITY_PYTHON`) is present; evaluated on every read of `GET /api/system`.
+Evidence and limits: `docs/design/UPGRADE_RECOMMENDATION_2026-11-20.md`. Passing is not correctness: for classical engines almost every pose passes whether or not it is near-native.
+
+Query of the first route: `engine=`, `scope=top` (default: the engine's top pose and Ligandry's best pose) or `all`, `refresh=1` (ignore stored answers). The second route takes `refresh=` only.
+An answer is computed on request, stored per pose under the run, and recomputed when the pose, the receptor the engines read, the planned molecule or the tool changes.
+```ts
+type CheckState = 'pass' | 'fail' | 'not_applicable' | 'not_evaluated'     // not_applicable: nothing to check (no aromatic ring, no cofactor, no planned molecule, no contact), never a pass
+type Check = { id: string; group: 'chemistry' | 'intramolecular' | 'intermolecular'; state: CheckState; reason?: string
+               detail?: Record<string, number | string>                      // the measured value behind the verdict, e.g. { closest_A, relative, ligand_atom, protein_atom } or { outliers, of }
+               threshold?: Record<string, number | string> }                  // the limit the tool applied, read from the tool's own preset
+type PoseValidity =
+  | { state: 'value'; pose_id: string; index: number; is_best: boolean; is_engine_top: boolean; url: string
+      outcome: 'passes' | 'fails' | 'incomplete'                             // over the 18 published checks; incomplete when the two protein checks had nothing to touch
+      in_contact: boolean | null                                             // the pose lies within 5 A of the receptor (a check added after the paper)
+      of: 18; passed: number; failed: number; not_applicable: number; not_evaluated: number; failed_checks: string[]
+      failed_count: Figure                                                   // basis 'validity:posebusters-<version>', unit 'of 18 checks'
+      checks: Check[]                                                        // the 18, in the paper's order: loaded, sanitization, molecular_formula, molecular_bonds, tetrahedral_chirality, double_bond_stereochemistry,
+                                                                             // bond_lengths, bond_angles, aromatic_ring_flatness, double_bond_flatness, internal_steric_clash, internal_energy,
+                                                                             // minimum_distance_to_protein, ..._organic_cofactors, ..._inorganic_cofactors, volume_overlap_with_protein, ..._organic_cofactors, ..._inorganic_cofactors
+      added_checks: Check[]                                                  // checks the package added after the paper: reported, never part of 'passes'
+      computed_at: string; cached: boolean; tool: { name: 'PoseBusters'; version: string; rdkit: string; preset: string }
+      planned: { source: 'prepared_sdf' | 'prepared_pdbqt_smiles' | 'input_smiles' | null; how?: string; stereo?: object } | null
+      inputs: { receptor_sha256: string; pose_sha256: string; receptor: string; cofactor_atoms: number } }
+  | { state: 'failed'; pose_id: string; index: number; reason: string; code: string; cause?: string }
+type ValidityDoc = {
+  ligand: string; diagnostic: true; paper: { authors: string; title: string; journal: string; doi: string }
+  tool: { name: string; version: string; rdkit: string; preset: string } | null
+  thresholds: Record<string, Record<string, number | string>> | null
+  planned: object | null; receptor: { source: string; frame: 'docking'; sha256: string; cofactor_atoms: number } | null
+  reference_url: '/api/validity/reference'
+  engines: Record<string, { state: 'value'; frame: 'receptor'; scope: 'top' | 'all'; poses: PoseValidity[]; computed: number; total_poses: number; best_pose_id: string | null }
+                         | { state: 'not_applicable'; frame: string; reason: string; code: string; poses: [] }> }   // Boltz-2 'VAL-BOLTZ2-FRAME', DynamicBind 'DB-POSES-LOST', no result 'VAL-NO-RESULT'
+```
+`GET /api/validity/reference` answers the published numbers the interface quotes next to a flag: per method (AutoDock Vina, GOLD, five deep-learning methods, the crystal ligands) on the Astex
+Diverse set (85) and the PoseBusters Benchmark (308), counts of correct poses (RMSD at most 2 A), poses that pass all 18 checks, both, and the two conditional rates `valid_given_correct` and
+`valid_given_incorrect` as `[numerator, denominator]`; with `source` (Zenodo record 8278563, CC BY 4.0, md5 of both files) and `definitions`. It is generated from the authors' public data by
+`docs/design/upgrade-validity/make_reference.py` and is never typed by hand. `{ available: false, reason }` when the file is absent.
+Errors: 404 (unknown molecule or pose, never another molecule's); 422 (`engine` did not run this molecule; `scope` not `top` or `all`); 503 `E_VALIDITY_TOOL_MISSING` (the component is not installed; `fixes` installs `pose-validity`) or
+`E_WORKER_UNAVAILABLE` (the RDKit worker that converts a PDBQT pose is missing); 504 `E_VALIDITY_TIMEOUT`; 500 `E_VALIDITY_FAILED`. Files: `ligandry/api/validity.py`, `ligandry/validity.py`, `ligandry/validity_worker.py`.
 
 ---
 
@@ -2169,6 +2288,7 @@ case is the only existing test affected **[code]**; the ranked CSV in that test 
 | `replicate_runs` | seeds and replicate groups in the Plan and Record | the Replicates control |
 | `typed_contacts` | an interaction analysis in the chem worker | typed rows in 9.5 |
 | `pose_serving` | 9.1 to 9.3 | the Pose tab and the viewer |
+| `pose_validity` | 9.6 and the optional `pose-validity` component installed (evaluated per read) | the physical-plausibility panel on a pose; false shows an install fix |
 | `receipts` | 7.11, 7.12 | `RECEIPTS`, `RECORD` |
 | `consensus_custom` | 8.13 | `CONSENSUS` |
 | `export_jobs` | 8.15 | `EXPORT` |
@@ -2273,6 +2393,7 @@ Open items the implementation must settle (each is a line in `docs/CONTRACTS_CHA
 | `GET` | `/api/settings` | new | 4.23 | `ligandry/api/install.py` |
 | `PUT` | `/api/settings` | new | 4.23 | `ligandry/api/install.py` |
 | `GET` | `/api/messages` | new | 4.24 | `ligandry/api/install.py` |
+| `GET` | `/api/defaults` | new | 4.25 | `ligandry/api/defaults.py` |
 | `POST` | `/api/receptors` | new | 5.1 | `ligandry/api/receptors.py` |
 | `GET` | `/api/receptors` | new | 5.2 | `ligandry/api/receptors.py` |
 | `GET` | `/api/receptors/{id}` | new | 5.2 | `ligandry/api/receptors.py` |

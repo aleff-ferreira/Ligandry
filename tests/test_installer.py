@@ -84,3 +84,16 @@ def test_copy_step_and_host_tokens(tmp_path):
     assert (tmp_path / "tokens.txt").read_text() == "120|6"                  # build targets and CPU count reach the steps
     exe = prefix.component_dir("tool") / "tool"
     assert exe.read_text() == "binary" and os.access(exe, os.X_OK)
+
+
+def test_a_progress_parser_may_name_the_phase_it_saw_without_crashing_the_output_pump(tmp_path):
+    """uv and git lines are parsed into {"phase": ..., ...}; passing that on next to the step's own phase raised TypeError in the output pump thread,
+    which silently ended the install's live progress (found installing the pose-validity component into a scratch prefix)."""
+    from ligandry.installer.steps import StepContext, _parse_uv
+    seen = []
+    ctx = StepContext(prefix=Prefix(tmp_path / "prefix"), comp=Component(id="tool", name="Tool", group="extra", description=""), system=HOST,
+                      log=lambda _line: None, on_progress=seen.append)
+    ctx.run(["{python}".replace("{python}", os.sys.executable), "-c", "print('Downloading rdkit (29.6MiB)'); print('Resolved 4 packages in 3ms')"],
+            phase="running", parse=_parse_uv)
+    phases = [(e["phase"], e.get("item") or e.get("items_done")) for e in seen]
+    assert ("downloading", "rdkit") in phases and ("resolving", 4) in phases, phases
