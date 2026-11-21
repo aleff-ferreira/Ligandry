@@ -7,7 +7,7 @@ import { api, asAppError, homeQuery, keys, type HomeDoc } from '../../shared/api
 import { formatAbsolute, formatRelative } from '../../shared/lib';
 import { copy, copyCode } from '../../shared/messages';
 import { useBreadcrumb, useFixRunner, useUiStore } from '../../shared/shell';
-import { Button, EngineChip, ErrorPanel, Skeleton, StatusPill, Tag, type StateKind } from '../../shared/ui';
+import { Button, ContourField, EngineChip, ErrorPanel, Legend, Skeleton, SpectrumRule, StatusPill, Tag, type StateKind } from '../../shared/ui';
 
 type Attention = HomeDoc['attention'][number];
 type Fix = Attention['fix'];
@@ -54,7 +54,7 @@ function AttentionStrip({ items, more }: { items: Attention[]; more: number }) {
   if (items.length === 0) return null;
   return (
     <section aria-label={copy('ui.home.attention', { count: items.length + more })} className="space-y-2" data-attention={items.length + more}>
-      <h2 className="text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">{copy('ui.home.attention', { count: items.length + more })}</h2>
+      <h2 className="legend">{copy('ui.home.attention', { count: items.length + more })}</h2>
       <ul className="space-y-2">
         {items.slice(0, 3).map((item) => (
           <li key={item.id} className="flex flex-wrap items-center gap-3 rounded-2 border border-line-2 bg-surface-1 px-4 py-3" data-notice={item.code}>
@@ -84,22 +84,29 @@ function AttentionStrip({ items, more }: { items: Attention[]; more: number }) {
   );
 }
 
-/** The primary card. Every word in it comes from the server's `card`; the page adds only the layout. */
+/** The primary card. Every word in it comes from the server's `card`; the page adds only the layout and the picture. */
 function PrimaryCard({ home }: { home: HomeDoc }) {
   return (
     <section
       aria-labelledby="home-card-title"
-      className="rounded-3 border border-line-2 bg-surface-1 p-6"
+      className="panel rise relative overflow-hidden p-6 md:p-10"
       data-rule-id={home.rule_id}
       data-primary-card=""
     >
-      <h1 id="home-card-title" className="text-2xl font-[600] text-ink">
-        {home.card.title}
-      </h1>
-      {home.card.body ? <p className="mt-2 text-ink-2">{home.card.body}</p> : null}
-      <div className="mt-5 flex flex-wrap items-center gap-3">
-        <FixButton fix={home.card.primary} variant="primary" />
-        {home.card.secondary ? <FixButton fix={home.card.secondary} /> : null}
+      <ContourField className="pointer-events-none absolute inset-y-0 right-0 h-full w-full text-ink-3 [mask-image:linear-gradient(to_left,black_0%,black_25%,transparent_72%)] md:w-[68%]" />
+      <div className="relative max-w-[40rem]">
+        <Legend as="p" className="mb-3">
+          {copy('ui.home.next')}
+        </Legend>
+        <h1 id="home-card-title" className="display-lg">
+          {home.card.title}
+        </h1>
+        <SpectrumRule className="mt-5 w-24" />
+        {home.card.body ? <p className="mt-5 text-md text-ink-2">{home.card.body}</p> : null}
+        <div className="mt-7 flex flex-wrap items-center gap-3">
+          <FixButton fix={home.card.primary} variant="primary" />
+          {home.card.secondary ? <FixButton fix={home.card.secondary} /> : null}
+        </div>
       </div>
     </section>
   );
@@ -109,20 +116,20 @@ function RecentScreens({ home }: { home: HomeDoc }) {
   if (home.recent.length === 0)
     return (
       <div>
-        <h2 className="mb-2 text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">{copy('ui.home.recent')}</h2>
+        <h2 className="mb-2 legend">{copy('ui.home.recent')}</h2>
         <p className="text-sm text-ink-2">{copy('ui.home.no_screens')}</p>
       </div>
     );
   return (
     <div>
-      <h2 className="mb-2 text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">{copy('ui.home.recent')}</h2>
+      <h2 className="mb-2 legend">{copy('ui.home.recent')}</h2>
       <ul className="space-y-1 text-sm">
         {home.recent.map((r) => (
-          <li key={r.id} className="flex min-h-8 items-center justify-between gap-3">
+          <li key={r.id} className="-mx-2 flex min-h-9 items-center justify-between gap-3 rounded-2 px-2 hover:bg-hover">
             <Link to="/screens/$id" params={{ id: r.id }} className="flex min-h-8 min-w-0 flex-1 items-center truncate no-underline hover:underline">
               {r.name}
             </Link>
-            <span className="shrink-0 text-ink-3" title={r.finished_at ? formatAbsolute(r.finished_at) : undefined}>
+            <span className="readout shrink-0 text-xs text-ink-3" title={r.finished_at ? formatAbsolute(r.finished_at) : undefined}>
               {r.finished_at ? formatRelative(r.finished_at) : <StatusPill kind={RUN_STATE[r.status] ?? 'info'} size={16} />}
             </span>
           </li>
@@ -135,13 +142,13 @@ function RecentScreens({ home }: { home: HomeDoc }) {
 function Drafts({ home }: { home: HomeDoc }) {
   return (
     <div>
-      <h2 className="mb-2 text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">{copy('ui.home.drafts')}</h2>
+      <h2 className="mb-2 legend">{copy('ui.home.drafts')}</h2>
       {home.drafts.length === 0 ? (
         <p className="text-sm text-ink-2">{copy('ui.home.no_drafts')}</p>
       ) : (
         <ul className="space-y-1 text-sm">
           {home.drafts.map((d) => (
-            <li key={d.id} className="flex min-h-8 items-center justify-between gap-3">
+            <li key={d.id} className="-mx-2 flex min-h-9 items-center justify-between gap-3 rounded-2 px-2 hover:bg-hover">
               <Link to="/screens/new" search={{ draft: d.id } as never} className="flex min-h-8 min-w-0 flex-1 items-center truncate no-underline hover:underline">
                 {d.name}
               </Link>
@@ -157,14 +164,14 @@ function Drafts({ home }: { home: HomeDoc }) {
 function Engines({ home }: { home: HomeDoc }) {
   return (
     <div>
-      <h2 className="mb-2 text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">{copy('ui.home.engines')}</h2>
+      <h2 className="mb-2 legend">{copy('ui.home.engines')}</h2>
       {home.engines.length === 0 ? (
         <p className="text-sm text-ink-2">{copy('ui.home.no_engines')}</p>
       ) : (
         <ul className="space-y-1 text-sm">
           {home.engines.map((e) => (
-            <li key={e.id} className="flex min-h-8 items-center gap-2">
-              <EngineChip engine={e.id} />
+            <li key={e.id} className="flex min-h-9 items-center gap-3">
+              <EngineChip engine={e.id} full />
               <StatusPill kind={ENGINE_STATE[e.state] ?? 'info'} word={copyCode('engines', 'state', e.state, undefined, e.state)} />
             </li>
           ))}
@@ -178,28 +185,28 @@ function Engines({ home }: { home: HomeDoc }) {
 function Bridge({ home }: { home: HomeDoc }) {
   return (
     <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3" data-bridge="">
-      <section className="rounded-2 border border-line-2 bg-surface-1 p-4">
-        <h2 className="mb-2 text-sm font-[600]">{copy('ui.home.bridge.needs_you')}</h2>
+      <section className="panel p-4">
+        <h2 className="legend mb-2">{copy('ui.home.bridge.needs_you')}</h2>
         <p className="text-sm text-ink-2">{copy('ui.topbar.needs_you', { count: home.drafts.reduce((n, d) => n + d.needs_you, 0) })}</p>
       </section>
-      <section className="rounded-2 border border-line-2 bg-surface-1 p-4">
-        <h2 className="mb-2 text-sm font-[600]">{copy('ui.home.bridge.running')}</h2>
+      <section className="panel p-4">
+        <h2 className="legend mb-2">{copy('ui.home.bridge.running')}</h2>
         <p className="text-sm text-ink-2">{copy('ui.home.bridge.nothing_running')}</p>
       </section>
-      <section className="rounded-2 border border-line-2 bg-surface-1 p-4">
-        <h2 className="mb-2 text-sm font-[600]">{copy('ui.home.bridge.recent')}</h2>
+      <section className="panel p-4">
+        <h2 className="legend mb-2">{copy('ui.home.bridge.recent')}</h2>
         <RecentScreens home={home} />
       </section>
-      <section className="rounded-2 border border-line-2 bg-surface-1 p-4">
-        <h2 className="mb-2 text-sm font-[600]">{copy('ui.home.bridge.engines')}</h2>
+      <section className="panel p-4">
+        <h2 className="legend mb-2">{copy('ui.home.bridge.engines')}</h2>
         <Engines home={home} />
       </section>
-      <section className="rounded-2 border border-line-2 bg-surface-1 p-4">
-        <h2 className="mb-2 text-sm font-[600]">{copy('ui.home.bridge.install')}</h2>
+      <section className="panel p-4">
+        <h2 className="legend mb-2">{copy('ui.home.bridge.install')}</h2>
         <p className="text-sm text-ink-2">{copy('ui.home.bridge.no_install')}</p>
       </section>
-      <section className="rounded-2 border border-line-2 bg-surface-1 p-4">
-        <h2 className="mb-2 text-sm font-[600]">{copy('ui.home.bridge.storage')}</h2>
+      <section className="panel p-4">
+        <h2 className="legend mb-2">{copy('ui.home.bridge.storage')}</h2>
         <p className="text-sm text-ink-2">{home.computer.line}</p>
       </section>
     </div>
@@ -258,21 +265,21 @@ export function HomePage() {
         <Bridge home={data} />
       ) : (
         <>
-          <div className="max-w-[var(--layout-wizard-column)]">
-            <PrimaryCard home={data} />
-          </div>
-          <section aria-label={copy('ui.home.this_computer')} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-t border-line pt-4 text-sm">
-            <span className="text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">{copy('ui.home.this_computer')}</span>
-            <span className="text-ink-2">{data.computer.line}</span>
+          <PrimaryCard home={data} />
+          <section aria-label={copy('ui.home.this_computer')} className="panel-well rise flex flex-wrap items-baseline gap-x-4 gap-y-1 px-4 py-3 text-sm" style={{ ['--i' as string]: 2 }}>
+            <span className="legend">{copy('ui.home.this_computer')}</span>
+            <span className="readout text-xs text-ink-2">{data.computer.line}</span>
             <Link to="/settings/$section" params={{ section: 'computer' }} className="text-sm">
               {copy('ui.home.details')}
             </Link>
           </section>
-          <div className="grid gap-6 border-t border-line pt-4 md:grid-cols-3">
-            <RecentScreens home={data} />
-            <Drafts home={data} />
-            <Engines home={data} />
-          </div>
+          <div className="@container"><div className="grid grid-cols-1 items-start gap-4 @2xl:grid-cols-2 @5xl:grid-cols-3">
+            {[RecentScreens, Drafts, Engines].map((Column, i) => (
+              <div key={i} className="panel rise p-5" style={{ ['--i' as string]: 3 + i }}>
+                <Column home={data} />
+              </div>
+            ))}
+          </div></div>
         </>
       )}
     </div>

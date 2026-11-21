@@ -28,11 +28,12 @@ export function Rail() {
       aria-label={collapsed ? label : undefined}
       title={collapsed ? label : undefined}
       className={cn(
-        'relative flex h-10 items-center gap-3 rounded-2 px-3 text-sm font-[500] no-underline text-ink-2 hover:bg-hover hover:text-ink',
-        current && 'bg-surface-2 text-ink before:absolute before:bottom-1 before:left-0 before:top-1 before:w-0.5 before:rounded-pill before:bg-ink',
+        'relative flex h-10 items-center gap-3 rounded-2 px-3 text-sm font-[500] no-underline text-ink-2 transition-colors duration-[var(--dur-1)] hover:bg-hover hover:text-ink',
+        current && 'bg-surface-2 text-ink shadow-[inset_0_1px_0_var(--sheen)]',
         collapsed && 'justify-center px-0',
       )}
     >
+      {current ? <span className="spectrum-v absolute bottom-1.5 left-0 top-1.5 max-md:bottom-0 max-md:left-2 max-md:right-2 max-md:top-auto max-md:h-0.5 max-md:w-auto max-md:[background-image:var(--spectrum)]" aria-hidden="true" /> : null}
       <Icon size={18} aria-hidden="true" />
       {!collapsed ? <span>{label}</span> : null}
     </Link>

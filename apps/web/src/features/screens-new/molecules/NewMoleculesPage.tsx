@@ -28,9 +28,12 @@ import { copy } from '../../../shared/messages';
 import {
   DecisionInbox,
   StepFrame,
+  WhatIfCompare,
   isOpen,
   planField,
+  settingMeta,
   useDecisionActions,
+  useDefaults,
   useEngineNames,
   useWizard,
 } from '../../../shared/plan';
@@ -47,6 +50,7 @@ import {
   NumberField,
   SeedInput,
   Select,
+  SettingMeta,
   Skeleton,
   SmilesInput,
   Tag,
@@ -119,7 +123,16 @@ export function NewMoleculesPage() {
 
   // Shape seed state:
   const shapeChoice = draft?.molecules?.shape ?? 'keep_file_3d';
+  const defaults = useDefaults();
+  const shapeDefault = defaults.draft('molecules.shape');
+  const shapeTitle = (shape: string): string => (shape === 'rebuild_all' ? copy('plan.molecules.shape.rebuild') : copy('plan.molecules.shape.keep'));
   const shapeSeed = draft?.molecules?.shape_seed ?? 1;
+  // The starting shape is a setting with a default (4.3, 4.7): its edits are recorded, so that Undo and Reset take them back.
+  const setShape = (shape: 'keep_file_3d' | 'rebuild_all', reset = false) =>
+    patch(
+      { molecules: { library_id: activeLibraryId, selection: draft?.molecules?.selection ?? null, controls: draft?.molecules?.controls ?? [], shape, shape_seed: shapeSeed } },
+      settingMeta({ step: 'molecules', id: 'molecules:shape', label: copy('plan.molecules.shape.heading'), from: shapeTitle(shapeChoice), to: shapeTitle(shape), reset }),
+    );
   const [shapeSeedTyped, setShapeSeedTyped] = useState<boolean>(false);
 
   // Table search and cursor pagination:
@@ -496,7 +509,7 @@ export function NewMoleculesPage() {
         <span className="sr-only">NEW.MOLECULES</span>
 
         {/* Combinable Intake Sources */}
-        <section className="space-y-4 rounded-3 border border-line-2 bg-surface-1 p-5" {...planField('molecules', 'library_id')}>
+        <section className="space-y-4 panel p-5" {...planField('molecules', 'library_id')}>
           <ChoiceCardGroup
             legend={copy('plan.molecules.source_legend')}
             value={source}
@@ -740,7 +753,7 @@ export function NewMoleculesPage() {
 
         {/* CSV Column Mapping card when needed */}
         {summary && summary.needsMapping.length > 0 ? (
-          <section className="space-y-4 rounded-3 border border-line-2 bg-surface-1 p-5" data-csv-mapping="">
+          <section className="space-y-4 panel p-5" data-csv-mapping="">
             <h2 className="text-base font-[600] text-ink">{copy('plan.molecules.mapping.title')}</h2>
             {summary.needsMapping.map((m) => {
               const current = mappingChoices[m.file] ?? { smiles: m.suggestedSmiles, name: m.suggestedName };
@@ -797,7 +810,7 @@ export function NewMoleculesPage() {
 
         {/* Open Decisions for molecules */}
         {moleculeDecisions.length > 0 ? (
-          <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5">
+          <section className="space-y-3 panel p-5">
             <DecisionInbox
               decisions={moleculeDecisions}
               onAnswer={(d, opt) => answer(d, opt)}
@@ -809,7 +822,7 @@ export function NewMoleculesPage() {
 
         {/* Intake Funnel & Line-numbered Problems (AC-NEW.MOLECULES-01, AC-NEW.MOLECULES-02) */}
         {summary ? (
-          <section className="space-y-4 rounded-3 border border-line-2 bg-surface-1 p-5" data-intake-funnel="">
+          <section className="space-y-4 panel p-5" data-intake-funnel="">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h2 className="text-base font-[600] text-ink">
                 {copy('plan.molecules.funnel.title')} · <span className="font-[500] text-ink-2">{summary.name}</span>
@@ -881,7 +894,7 @@ export function NewMoleculesPage() {
 
         {/* Subset, Optional Filters & Starting 3D Shape (AC-NEW.MOLECULES-03, AC-NEW.MOLECULES-04) */}
         {summary ? (
-          <section className="space-y-5 rounded-3 border border-line-2 bg-surface-1 p-5" {...planField('molecules', 'selection')}>
+          <section className="space-y-5 panel p-5" {...planField('molecules', 'selection')}>
             <h2 className="text-base font-[600] text-ink">{copy('plan.molecules.selection.title')}</h2>
 
             {/* Subset mode: all vs random with recorded seed */}
@@ -1024,17 +1037,7 @@ export function NewMoleculesPage() {
               <ChoiceCardGroup
                 legend={copy('plan.molecules.shape.heading')}
                 value={shapeChoice}
-                onChange={(v) =>
-                  patch({
-                    molecules: {
-                      library_id: activeLibraryId,
-                      selection: draft?.molecules?.selection ?? null,
-                      controls: draft?.molecules?.controls ?? [],
-                      shape: v as 'keep_file_3d' | 'rebuild_all',
-                      shape_seed: shapeSeed,
-                    },
-                  })
-                }
+                onChange={(v) => setShape(v as 'keep_file_3d' | 'rebuild_all')}
                 options={[
                   {
                     value: 'keep_file_3d',
@@ -1048,20 +1051,45 @@ export function NewMoleculesPage() {
                   },
                 ]}
               />
+              <SettingMeta
+                {...(shapeDefault
+                  ? { defaultText: shapeTitle(String(shapeDefault.value)), defaultWhy: shapeDefault.reason ?? undefined, defaultBasis: shapeDefault.basis ?? undefined }
+                  : { unavailableReason: defaults.whyNot('draft', 'molecules.shape') ?? undefined })}
+                changed={shapeDefault !== undefined && shapeChoice !== shapeDefault.value}
+                valueKey={shapeChoice}
+                onReset={shapeDefault ? () => setShape(shapeDefault.value as 'keep_file_3d' | 'rebuild_all', true) : undefined}
+                resetLabel={copy('ui.setting.reset_named', { label: copy('plan.molecules.shape.heading') })}
+                resetTo={shapeDefault ? copy('ui.setting.reset_to', { value: shapeTitle(String(shapeDefault.value)) }) : undefined}
+                compareLabel={copy('plan.molecules.shape.heading')}
+                compare={
+                  shapeDefault ? (
+                    <WhatIfCompare
+                      label={copy('plan.molecules.shape.heading')}
+                      yoursText={shapeTitle(shapeChoice)}
+                      defaultText={shapeTitle(String(shapeDefault.value))}
+                      toDefault={{ molecules: { shape: shapeDefault.value } }}
+                      onUseDefault={() => setShape(shapeDefault.value as 'keep_file_3d' | 'rebuild_all', true)}
+                    />
+                  ) : undefined
+                }
+              />
               <SeedInput
                 value={shapeSeed}
                 typed={shapeSeedTyped}
                 onChange={(val, by) => {
                   setShapeSeedTyped(by === 'typed');
-                  patch({
-                    molecules: {
-                      library_id: activeLibraryId,
-                      selection: draft?.molecules?.selection ?? null,
-                      controls: draft?.molecules?.controls ?? [],
-                      shape: shapeChoice,
-                      shape_seed: val,
+                  patch(
+                    {
+                      molecules: {
+                        library_id: activeLibraryId,
+                        selection: draft?.molecules?.selection ?? null,
+                        controls: draft?.molecules?.controls ?? [],
+                        shape: shapeChoice,
+                        shape_seed: val,
+                      },
                     },
-                  });
+                    settingMeta({ step: 'molecules', id: 'molecules:shape_seed', label: copy('ui.seed.label'), from: String(shapeSeed), to: String(val) }),
+                  );
                 }}
               />
             </div>

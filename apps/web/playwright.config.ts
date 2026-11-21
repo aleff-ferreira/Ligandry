@@ -36,7 +36,9 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
-  workers: process.env.CI ? 2 : undefined,
+  // The 3D viewer is drawn in software here (SwiftShader), so with half of a 24-thread host's cores as browsers the specs starve one
+  // another and the time-based ones (a glide draws several frames, a route renders inside a minute) fail for load, not for a defect.
+  workers: process.env.CI ? 2 : 6,
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : [['list']],
   timeout: 60_000,
   expect: {

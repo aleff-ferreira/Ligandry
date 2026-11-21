@@ -37,7 +37,7 @@ export function SystemStepCard({ step, onRecheck, rechecking = false, stillMissi
   return (
     <section
       aria-labelledby={titleId}
-      className={`space-y-3 rounded-3 border border-line-2 bg-surface-1 p-4 ${className ?? ''}`}
+      className={`space-y-3 panel p-4 ${className ?? ''}`}
       data-system-step={step.id}
       data-paused-component={pausedComponent ?? undefined}
     >

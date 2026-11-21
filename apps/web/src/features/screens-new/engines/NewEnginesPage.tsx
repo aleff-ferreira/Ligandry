@@ -8,7 +8,7 @@ import { asAppError, consensusPresetsQuery, engineSchemaQuery, enginesQuery, typ
 import { normalizePresets, normalizeSchema } from '../../../shared/form';
 import { formatList } from '../../../shared/lib';
 import { copy } from '../../../shared/messages';
-import { DecisionInbox, SoftLink, StepFrame, focusPlanField, openDecisions, useDecisionActions, useWizard } from '../../../shared/plan';
+import { DecisionInbox, SoftLink, StepFrame, focusPlanField, openDecisions, useDecisionActions, useWizard, type PatchMeta } from '../../../shared/plan';
 import { useFeature, useFixRunner, type MarginNotes } from '../../../shared/shell';
 import { Button, EmptyState, ErrorPanel, Skeleton } from '../../../shared/ui';
 import { EngineCard } from './EngineCard';
@@ -27,7 +27,7 @@ function EngineCardContainer({ engine, recommended }: { engine: EngineDoc; recom
     return own.length > 0 ? own : (schema?.presets ?? []);
   }, [engine.presets, schema]);
   const planEngine = planApi.plan?.engines.find((e) => e.id === engine.id);
-  const onEdit = (mutate: (entry: DraftEngine) => DraftEngine) => patch((d) => editEngine(d, engine.id, mutate, presets));
+  const onEdit = (mutate: (entry: DraftEngine) => DraftEngine, meta?: PatchMeta) => patch((d) => editEngine(d, engine.id, mutate, presets), meta);
   return (
     <EngineCard
       engine={engine}

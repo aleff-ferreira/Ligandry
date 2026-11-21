@@ -114,7 +114,7 @@ export function MoleculeSetDetailPage() {
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <h1 className="text-xl font-[600] text-ink">{lib?.name ?? id}</h1>
+          <h1 className="page-title">{lib?.name ?? id}</h1>
           {lib?.molecule_class ? <Tag>{lib.molecule_class}</Tag> : null}
           <span className="num text-sm text-ink-2">{formatCount(data.total)}</span>
         </div>
@@ -148,7 +148,7 @@ export function MoleculeSetDetailPage() {
       ) : null}
 
       {funnel ? (
-        <section className="flex flex-wrap items-center justify-between gap-3 rounded-3 border border-line-2 bg-surface-1 p-5 text-sm text-ink-2">
+        <section className="flex flex-wrap items-center justify-between gap-3 panel p-5 text-sm text-ink-2">
           <span>
             {copy('ui.molsets.funnel', {
               read: formatCount(funnel.read),
@@ -166,7 +166,7 @@ export function MoleculeSetDetailPage() {
       ) : null}
 
       {showProblems ? (
-        <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5 text-sm">
+        <section className="space-y-3 panel p-5 text-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-base font-[600] text-ink">{copy('ui.molsets.col.problems')}</h2>
             <a href={`/api/libraries/${encodeURIComponent(id)}/problems?format=csv`} download className="text-xs">
@@ -191,7 +191,7 @@ export function MoleculeSetDetailPage() {
         </section>
       ) : null}
 
-      <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5">
+      <section className="space-y-3 panel p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-[600] text-ink">{copy('ui.molsets.preview')}</h2>
           <div className="w-60">
@@ -236,7 +236,7 @@ export function MoleculeSetDetailPage() {
         </div>
       </section>
 
-      <section className="space-y-1 rounded-3 border border-line-2 bg-surface-1 p-5">
+      <section className="space-y-1 panel p-5">
         <h2 className="text-base font-[600] text-ink">{copy('ui.molsets.audit')}</h2>
         <p className="text-sm text-ink-2">{copy('ui.molsets.audit_pending')}</p>
       </section>

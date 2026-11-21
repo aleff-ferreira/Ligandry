@@ -3,15 +3,15 @@
 // server lists). Each reads and writes the draft; none holds a default of its own.
 import { useId, useState } from 'react';
 import type { ConsensusPresetsDoc, Draft, EngineDoc, Plan } from '../../../shared/api';
-import { formatBytes, formatList } from '../../../shared/lib';
+import { formatBytes, formatInteger, formatList } from '../../../shared/lib';
 import { copy } from '../../../shared/messages';
-import { WhyNot, planField, type Plain } from '../../../shared/plan';
-import { Select, SeedInput, Tag, cn } from '../../../shared/ui';
+import { WhatIfCompare, WhyNot, planField, settingMeta, type PatchMeta, type Plain } from '../../../shared/plan';
+import { Select, SeedInput, SettingMeta, Tag, TermHelp, cn } from '../../../shared/ui';
 import { editAllEngines, isUsed, seedOf, type Device } from './engineModel';
 
 const MIB = 1024 ** 2;
 
-type Patch = (change: (draft: Draft) => Plain) => void;
+type Patch = (change: (draft: Draft) => Plain, meta?: PatchMeta) => void;
 
 // ---- Repeatability ---------------------------------------------------------------------------------------------------------------------
 
@@ -22,7 +22,7 @@ export function Repeatability({ draft, plan, patch, replicatesEnabled, replicate
   const [rerolled, setRerolled] = useState(false);
   const reasonId = useId();
   return (
-    <section className="space-y-4 rounded-3 border border-line-2 bg-surface-1 p-5" aria-labelledby={`${reasonId}-h`} data-section="repeatability" {...planField('engines', 'seed')}>
+    <section className="space-y-4 panel p-5" aria-labelledby={`${reasonId}-h`} data-section="repeatability" {...planField('engines', 'seed')}>
       <h3 id={`${reasonId}-h`} className="text-md font-[600] text-ink">
         {copy('plan.engines.repeatability')}
       </h3>
@@ -36,12 +36,27 @@ export function Repeatability({ draft, plan, patch, replicatesEnabled, replicate
           typed={seed.given && !rerolled}
           onChange={(next, by) => {
             setRerolled(by === 'rerolled');
-            patch((d) => editAllEngines(d, (e) => ({ ...e, seeds: [next] }), isUsed));
+            patch((d) => editAllEngines(d, (e) => ({ ...e, seeds: [next] }), isUsed), settingMeta({ step: 'engines', id: 'engines:seed', label: copy('ui.seed.label'), from: formatInteger(seed.value ?? next), to: formatInteger(next) }));
           }}
         />
       )}
+      {seed.value !== null && seed.given ? (
+        <SettingMeta
+          defaultText={copy('plan.settings.seed_chosen')}
+          changed
+          valueKey={seed.value}
+          resetLabel={copy('ui.setting.reset_named', { label: copy('ui.seed.label') })}
+          resetTo={copy('ui.setting.reset_to', { value: copy('plan.settings.seed_chosen') })}
+          onReset={() => patch((d) => editAllEngines(d, (e) => ({ ...e, seeds: [] }), isUsed), settingMeta({ step: 'engines', id: 'engines:seed', label: copy('ui.seed.label'), from: formatInteger(seed.value ?? 0), to: copy('plan.settings.seed_chosen'), reset: true }))}
+        />
+      ) : null}
       <fieldset className="min-w-0 space-y-1 border-0 p-0" data-replicates="">
-        <legend className="mb-1 text-sm font-[500] text-ink">{copy('plan.engines.replicates')}</legend>
+        <legend className="mb-1 text-sm font-[500] text-ink">
+          <span className="inline-flex items-center gap-2">
+            {copy('plan.engines.replicates')}
+            <TermHelp term="replicate" />
+          </span>
+        </legend>
         <div className="flex flex-wrap items-center gap-4">
           {([1, 3, 5] as const).map((n) => (
             <label key={n} className={cn('flex items-center gap-2', replicatesEnabled ? 'cursor-pointer' : 'cursor-not-allowed text-ink-disabled')}>
@@ -52,7 +67,7 @@ export function Repeatability({ draft, plan, patch, replicatesEnabled, replicate
                 checked={replicates === n}
                 disabled={!replicatesEnabled}
                 aria-describedby={replicatesEnabled ? undefined : reasonId}
-                onChange={() => patch((d) => editAllEngines(d, (e) => ({ ...e, replicates: n }), isUsed))}
+                onChange={() => patch((d) => editAllEngines(d, (e) => ({ ...e, replicates: n }), isUsed), settingMeta({ step: 'engines', id: 'engines:replicates', label: copy('plan.engines.replicates'), from: String(replicates), to: String(n) }))}
                 className="h-5 w-5 accent-[var(--ink-1)]"
               />
               <span>{n}</span>
@@ -60,6 +75,18 @@ export function Repeatability({ draft, plan, patch, replicatesEnabled, replicate
           ))}
         </div>
         {replicatesEnabled ? <p className="text-sm text-ink-2">{copy('plan.engines.replicates_help', { n: String(Math.max(1, replicates)) })}</p> : <WhyNot id={reasonId} reason={replicatesReason ?? ''} />}
+        {replicatesEnabled ? (
+          <SettingMeta
+            defaultText="1"
+            changed={replicates !== 1}
+            valueKey={replicates}
+            resetLabel={copy('ui.setting.reset_named', { label: copy('plan.engines.replicates') })}
+            resetTo={copy('ui.setting.reset_to', { value: '1' })}
+            onReset={() => patch((d) => editAllEngines(d, (e) => ({ ...e, replicates: 1 }), isUsed), settingMeta({ step: 'engines', id: 'engines:replicates', label: copy('plan.engines.replicates'), from: String(replicates), to: '1', reset: true }))}
+            compare={<WhatIfCompare label={copy('plan.engines.replicates')} yoursText={String(replicates)} defaultText="1" toDefault={(d) => editAllEngines(d, (e) => ({ ...e, replicates: 1 }), isUsed)} onUseDefault={() => patch((d) => editAllEngines(d, (e) => ({ ...e, replicates: 1 }), isUsed), settingMeta({ step: 'engines', id: 'engines:replicates', label: copy('plan.engines.replicates'), from: String(replicates), to: '1', reset: true }))} />}
+            compareLabel={copy('plan.engines.replicates')}
+          />
+        ) : null}
       </fieldset>
     </section>
   );
@@ -80,7 +107,7 @@ export function Hardware({ draft, devices, engines, patch }: { draft: Draft; dev
     })),
   ];
   return (
-    <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5" aria-labelledby={`${id}-h`} data-section="hardware" {...planField('engines', 'device')}>
+    <section className="space-y-3 panel p-5" aria-labelledby={`${id}-h`} data-section="hardware" {...planField('engines', 'device')}>
       <h3 id={`${id}-h`} className="text-md font-[600] text-ink">
         {copy('plan.engines.hardware')}
       </h3>
@@ -95,9 +122,29 @@ export function Hardware({ draft, devices, engines, patch }: { draft: Draft; dev
           help={copy('plan.engines.device_help')}
           value={current}
           options={options}
-          onChange={(value) => patch((d) => editAllEngines(d, (e) => ({ ...e, device: value === '' ? null : value }), (e) => isUsed(e) && usesDevice(e)))}
+          onChange={(value) =>
+            patch(
+              (d) => editAllEngines(d, (e) => ({ ...e, device: value === '' ? null : value }), (e) => isUsed(e) && usesDevice(e)),
+              settingMeta({ step: 'engines', id: 'engines:device', label: copy('plan.engines.device_label'), from: options.find((o) => o.value === current)?.label ?? current, to: options.find((o) => o.value === value)?.label ?? value }),
+            )
+          }
         />
       )}
+      {devices.length > 0 ? (
+        <SettingMeta
+          defaultText={copy('plan.engines.device_default')}
+          changed={current !== ''}
+          valueKey={current}
+          resetLabel={copy('ui.setting.reset_named', { label: copy('plan.engines.device_label') })}
+          resetTo={copy('ui.setting.reset_to', { value: copy('plan.engines.device_default') })}
+          onReset={() =>
+            patch(
+              (d) => editAllEngines(d, (e) => ({ ...e, device: null }), (e) => isUsed(e) && usesDevice(e)),
+              settingMeta({ step: 'engines', id: 'engines:device', label: copy('plan.engines.device_label'), from: options.find((o) => o.value === current)?.label ?? current, to: copy('plan.engines.device_default'), reset: true }),
+            )
+          }
+        />
+      ) : null}
     </section>
   );
 }
@@ -146,7 +193,7 @@ export function CombineEngines({ draft, presets, engineNames, patch }: { draft: 
   };
 
   return (
-    <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5" data-section="combine" {...planField('engines', 'consensus')}>
+    <section className="space-y-3 panel p-5" data-section="combine" {...planField('engines', 'consensus')}>
       <fieldset className="min-w-0 space-y-3 border-0 p-0">
         <legend className="mb-2 text-md font-[600] text-ink">{copy('plan.engines.combine_title')}</legend>
         <div className="grid gap-2">

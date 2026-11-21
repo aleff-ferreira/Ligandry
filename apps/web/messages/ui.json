@@ -1,7 +1,6 @@
 {
   "ui.app.name": "Ligandry",
   "ui.app.tagline": "Docking and prediction on this computer only.",
-
   "ui.rail.label": "Main",
   "ui.rail.home": "Home",
   "ui.rail.screens": "Screens",
@@ -13,21 +12,25 @@
   "ui.rail.collapse": "Collapse the rail",
   "ui.rail.expand": "Expand the rail",
   "ui.rail.skip": "Skip to content",
-
   "ui.topbar.palette": "Search or run...",
   "ui.topbar.palette_label": "Open the command palette (Ctrl+K)",
   "ui.topbar.gpu_label": "Graphics card: {name}, {free} free of {total}",
   "ui.topbar.gpu_short": "{free} of {total}",
   "ui.topbar.gpu_none": "No graphics card",
   "ui.topbar.gpu_stale": "The engine self-test is stale. Open Engines to run it again.",
-  "ui.topbar.needs_you": { "one": "{count} needs you", "other": "{count} need you" },
+  "ui.topbar.needs_you": {
+    "one": "{count} needs you",
+    "other": "{count} need you"
+  },
   "ui.topbar.needs_you_none": "Nothing needs you",
   "ui.topbar.notices": "Notices",
-  "ui.topbar.notices_count": { "one": "{count} notice", "other": "{count} notices" },
+  "ui.topbar.notices_count": {
+    "one": "{count} notice",
+    "other": "{count} notices"
+  },
   "ui.topbar.why": "Why",
   "ui.topbar.why_label": "Ask why something is the way it is",
   "ui.topbar.breadcrumb": "Where you are",
-
   "ui.breadcrumb.state.draft": "Draft",
   "ui.breadcrumb.state.running": "Running",
   "ui.breadcrumb.state.finished": "Finished",
@@ -35,12 +38,10 @@
   "ui.breadcrumb.state.paused": "Paused",
   "ui.breadcrumb.state.stopped": "Stopped",
   "ui.breadcrumb.state.failed": "Failed",
-
   "ui.install_pill.progress": "Install {percent}",
   "ui.install_pill.needs_input": "Install needs you",
   "ui.install_pill.waiting_build": "waiting for the build",
   "ui.install_pill.label": "Installation in progress: {percent}. Open it.",
-
   "ui.statusstrip.label": "Status strip",
   "ui.statusstrip.api": "API",
   "ui.statusstrip.stream": "stream",
@@ -54,7 +55,6 @@
   "ui.statusstrip.disk_low": "Disk is getting low: {free} free",
   "ui.statusstrip.engines": "Engines",
   "ui.statusstrip.polling": "Updated every {seconds} s while this tab is visible",
-
   "ui.margin.label": "Margin notes",
   "ui.margin.about": "About this step",
   "ui.margin.noticed": "Ligandry noticed",
@@ -63,12 +63,10 @@
   "ui.margin.toggle": "Toggle margin notes",
   "ui.margin.nothing_noticed": "Nothing noticed yet.",
   "ui.margin.nothing_to_suggest": "No suggestion for this step.",
-
   "ui.inspector.title": "Inspector",
   "ui.inspector.empty": "Select something and its details appear here.",
   "ui.inspector.toggle": "Toggle the Inspector",
   "ui.inspector.close": "Close the Inspector",
-
   "ui.palette.title": "Command palette",
   "ui.palette.placeholder": "Search or run...",
   "ui.palette.group.do": "Do",
@@ -126,7 +124,6 @@
   "ui.palette.find.target": "Target",
   "ui.palette.find.molecule_set": "Molecule set",
   "ui.palette.find.open_hint": "Open",
-
   "ui.keys.title": "Keyboard shortcuts valid right now",
   "ui.keys.off": "Single-key shortcuts are off. Turn them on in Settings, Appearance.",
   "ui.keys.in_text": "Single-letter shortcuts stay inactive while you type in a field.",
@@ -157,7 +154,6 @@
   "ui.keys.scope.editors": "box editor, freeze assistant",
   "ui.keys.scope.overlays": "overlays",
   "ui.keys.then": "then",
-
   "ui.action.cancel": "Cancel",
   "ui.action.close": "Close",
   "ui.action.try_again": "Try again",
@@ -181,7 +177,6 @@
   "ui.action.show_all": "Show all",
   "ui.action.continue": "Continue",
   "ui.action.more": "More",
-
   "ui.state.loading": "Loading",
   "ui.state.working": "working, {elapsed} so far",
   "ui.state.server_down": "Ligandry is not responding.",
@@ -199,14 +194,16 @@
   "ui.state.offline_short": "Needs the internet",
   "ui.state.offline_alt_upload": "Upload the file instead.",
   "ui.state.offline_switch": "Working offline by your choice (Settings, Network).",
-  "ui.state.stale_results": { "one": "Show {count} new result", "other": "Show {count} new results" },
+  "ui.state.stale_results": {
+    "one": "Show {count} new result",
+    "other": "Show {count} new results"
+  },
   "ui.state.changed_since": "Changed since you looked: {what}",
   "ui.state.gated": "Not available yet in this version",
   "ui.state.gated_detail": "This part of Ligandry needs the server feature “{flag}”, which this version does not have.",
   "ui.state.no_data": "No data yet.",
   "ui.state.saved": "Saved",
   "ui.state.not_saved": "Not saved: {reason}",
-
   "ui.error.what": "What happened",
   "ui.error.why": "Why",
   "ui.error.affects": "What it affects",
@@ -221,11 +218,9 @@
   "ui.error.engine_quote": "The engine wrote:",
   "ui.error.raw": "What the program wrote",
   "ui.error.load_failed": "Ligandry could not load this part of the page.",
-
   "ui.toast.copied": "Copied",
   "ui.toast.draft_saved": "Draft saved",
   "ui.toast.label": "Notifications",
-
   "ui.figure.not_available": "not available: {reason}",
   "ui.figure.not_applicable": "n/a: {reason}",
   "ui.figure.not_finite": "not finite ({raw})",
@@ -236,7 +231,6 @@
   "ui.figure.uncertainty": "between {low} and {high}",
   "ui.figure.not_valid": "Not valid",
   "ui.figure.reason.engine_did_not_report": "engine did not report",
-
   "ui.evidence.measured_here": "Measured here",
   "ui.evidence.your_history": "From your runs",
   "ui.evidence.engine_docs": "From the engine's documentation",
@@ -244,7 +238,6 @@
   "ui.evidence.unverified": "Not verified",
   "ui.evidence.stale": "Stale",
   "ui.evidence.stale_detail": "Measured on an older engine version than the one installed now.",
-
   "ui.provenance.default": "default",
   "ui.provenance.chosen": "chosen by you",
   "ui.provenance.preset": "preset",
@@ -262,7 +255,6 @@
   "ui.provenance.open_record": "Open in the Record",
   "ui.provenance.loading": "Loading the provenance",
   "ui.provenance.unavailable": "The provenance of this number is not available: {reason}",
-
   "ui.status.ok": "Ready",
   "ui.status.done": "Done",
   "ui.status.info": "Info",
@@ -287,31 +279,25 @@
   "ui.status.not_started": "Not started",
   "ui.status.note": "Note",
   "ui.status.fix": "Fix",
-
   "ui.engine.not_verified": "Not verified",
   "ui.engine.not_verified_detail": "This engine has not been run on this computer. Every claim about it is inferred.",
   "ui.engine.chip_label": "Engine {name}",
-
   "ui.progress.label": "Progress",
   "ui.progress.elapsed": "{elapsed} so far",
   "ui.progress.no_percentage": "This step has no percentage",
   "ui.progress.percent": "{percent}",
   "ui.progress.estimate": "estimate",
-
   "ui.file.choose": "Choose a file",
   "ui.file.drop": "or drop it here",
   "ui.file.chosen": "{name} ({size})",
   "ui.file.formats": "Accepts {formats}",
-
   "ui.number.min": "At least {min}",
   "ui.number.max": "At most {max}",
   "ui.number.increase": "Increase",
   "ui.number.decrease": "Decrease",
   "ui.number.not_a_number": "Enter a number",
-
   "ui.slider.recommended": "recommended {min} to {max}",
   "ui.slider.engine_default": "engine default: {value}",
-
   "ui.seed.label": "Random seed",
   "ui.seed.chosen": "{seed} (chosen for you, recorded)",
   "ui.seed.fixed": "{seed} (typed by you, recorded)",
@@ -319,45 +305,48 @@
   "ui.seed.fix": "Fix",
   "ui.seed.help": "Docking is random. The seed makes it repeatable.",
   "ui.seed.integer": "A seed is a whole number",
-
   "ui.residue.label": "Residues",
   "ui.residue.help": "Chain and residue number, like A:461, B:466",
   "ui.residue.invalid": "“{token}” is not a chain and residue number",
   "ui.smiles.label": "SMILES",
   "ui.smiles.help": "One SMILES per line, with an optional name after a space",
   "ui.smiles.line_problem": "line {line}: {reason}",
-  "ui.smiles.count": { "one": "{count} line", "other": "{count} lines" },
-
+  "ui.smiles.count": {
+    "one": "{count} line",
+    "other": "{count} lines"
+  },
   "ui.codeblock.copy": "Copy",
   "ui.codeblock.copied": "Copied",
   "ui.codeblock.label": "Command",
   "ui.codeblock.needs_root": "One-time system step",
-
   "ui.dialog.close": "Close",
   "ui.sheet.close": "Close the panel",
-
   "ui.term.explain": "Explain {term}",
   "ui.term.on_your_data": "On your data",
-
   "ui.combobox.no_match": "Nothing matches",
   "ui.combobox.open": "Show options",
-
   "ui.select.placeholder": "Choose",
-
   "ui.copyfield.label": "Copy {what}",
-
-  "ui.url.ignored": { "one": "Ignored {count} filter this version does not know", "other": "Ignored {count} filters this version does not know" },
+  "ui.url.ignored": {
+    "one": "Ignored {count} filter this version does not know",
+    "other": "Ignored {count} filters this version does not know"
+  },
   "ui.copy_link.local": "This link works on this computer only.",
-
   "ui.notices.title": "Notices",
   "ui.notices.empty": "Nothing needs your attention.",
   "ui.notices.snoozed": "Snoozed until {until}",
   "ui.notices.blocking": "Cannot be snoozed",
   "ui.notices.resolves": "Resolves itself when the check passes",
-
   "ui.home.title": "Home",
-  "ui.home.attention": { "one": "Needs attention ({count})", "other": "Needs attention ({count})" },
-  "ui.home.and_more": { "one": "and {count} more", "other": "and {count} more" },
+  "ui.home.next": "Next step",
+  "ui.home.attention": {
+    "one": "Needs attention ({count})",
+    "other": "Needs attention ({count})"
+  },
+  "ui.home.and_more": {
+    "one": "and {count} more",
+    "other": "and {count} more"
+  },
   "ui.home.this_computer": "This computer",
   "ui.home.computer_line": "{os} – {gpu} – {disk} free – {threads} threads",
   "ui.home.details": "Details",
@@ -410,7 +399,6 @@
   "ui.home.bridge.vram": "{free} free of {total}",
   "ui.home.bridge.util": "{percent} busy",
   "ui.home.bridge.disk": "{free} free of {total} on {path}",
-
   "ui.screens.title": "Screens",
   "ui.screens.empty": "No screens yet.",
   "ui.screens.new": "New screen",
@@ -430,15 +418,20 @@
   "ui.screens.filter.running": "Running",
   "ui.screens.filter.finished": "Finished",
   "ui.screens.filter.drafts": "Drafts",
-  "ui.screens.delete": { "one": "Delete {count} screen", "other": "Delete {count} screens" },
+  "ui.screens.delete": {
+    "one": "Delete {count} screen",
+    "other": "Delete {count} screens"
+  },
   "ui.screens.delete_question": "Delete {n} screens and {size}? Molecule sets and targets they used are kept.",
   "ui.screens.duplicate": "Duplicate with changes",
   "ui.screens.record_none": "not sealed yet",
-
   "ui.targets.title": "Targets",
   "ui.targets.empty": "No targets yet.",
   "ui.targets.add": "Add a protein",
-  "ui.targets.used_by": { "one": "Used by {count} screen", "other": "Used by {count} screens" },
+  "ui.targets.used_by": {
+    "one": "Used by {count} screen",
+    "other": "Used by {count} screens"
+  },
   "ui.targets.download": "Download the prepared protein",
   "ui.targets.delete_refused": "This target is used by {screens}. Delete those screens first.",
   "ui.targets.col.name": "Name",
@@ -446,13 +439,15 @@
   "ui.targets.col.atoms": "Atoms",
   "ui.targets.col.hash": "Hash",
   "ui.targets.col.used_by": "Used by",
-  "ui.targets.chains": { "one": "{count} chain", "other": "{count} chains" },
+  "ui.targets.chains": {
+    "one": "{count} chain",
+    "other": "{count} chains"
+  },
   "ui.targets.atoms": "{count} atoms",
   "ui.targets.residues": "{count} residues",
   "ui.targets.what_changed": "What we changed",
   "ui.targets.pockets": "Saved pockets",
   "ui.targets.no_pockets": "No pocket saved for this target.",
-
   "ui.molsets.title": "Molecule sets",
   "ui.molsets.empty": "No molecule sets yet.",
   "ui.molsets.add": "Add molecules",
@@ -468,7 +463,6 @@
   "ui.molsets.preview": "First molecules",
   "ui.molsets.audit": "Flexibility audit",
   "ui.molsets.audit_pending": "The audit runs when this set is used in a plan.",
-
   "ui.examples.title": "Examples",
   "ui.examples.no_engine": "Set up Ligandry first.",
   "ui.examples.setup": "Set up Ligandry",
@@ -477,28 +471,30 @@
   "ui.examples.real": "A real run on real engines, never a simulation.",
   "ui.examples.duration": "About {duration} on this computer.",
   "ui.examples.duration_unknown": "A real screen on real engines.",
-
   "ui.list.no_matches": "Nothing matches these filters.",
   "ui.list.clear_filters": "Clear filters",
   "ui.list.search": "Search",
   "ui.list.showing": "Showing {shown} of {total}",
   "ui.list.rows": "rows",
-
   "ui.placeholder.title": "{screen} is not built yet",
   "ui.placeholder.body": "This screen arrives with milestone {milestone} (stream {owner}). The route, the shell and the fake API are ready for it.",
   "ui.placeholder.route": "Route {route}",
-
   "ui.run_banner.label": "Facts that change how a score must be read",
   "ui.run_banner.protein_rigid": "Protein held rigid",
   "ui.run_banner.molecules": "Molecules: {headline}",
   "ui.run_banner.seed": "Seed {seed}",
-  "ui.run_banner.skipped": { "one": "{count} skipped by your choice", "other": "{count} skipped by your choice" },
+  "ui.run_banner.skipped": {
+    "one": "{count} skipped by your choice",
+    "other": "{count} skipped by your choice"
+  },
   "ui.run_banner.plan": "Plan {hash}",
   "ui.run_banner.stamp": "RIGID BODY (your choice)",
-  "ui.run_banner.rings_fixed": { "one": "{count} large ring is fixed in {engine}", "other": "{count} large rings are fixed in {engine}" },
+  "ui.run_banner.rings_fixed": {
+    "one": "{count} large ring is fixed in {engine}",
+    "other": "{count} large rings are fixed in {engine}"
+  },
   "ui.run_banner.ledger": "Open the molecule ledger",
   "ui.run_banner.policy": "{decision}: {answer} (your policy ‘{policy}’)",
-
   "ui.settings.title": "Settings",
   "ui.settings.sections": "Sections",
   "ui.settings.section.appearance": "Appearance",
@@ -511,6 +507,14 @@
   "ui.settings.section.about": "About",
   "ui.settings.saved": "Saved",
   "ui.settings.local_only": "Kept in this browser until the server stores settings.",
+  "ui.settings.appearance.differs": {
+    "one": "{count} appearance setting differs from the default.",
+    "other": "{count} appearance settings differ from the defaults."
+  },
+  "ui.settings.appearance.reset_all": "Reset appearance to the defaults",
+  "ui.settings.appearance.on": "On",
+  "ui.settings.appearance.off": "Off",
+  "ui.settings.appearance.all_default": "Everything here is at its default.",
   "ui.settings.appearance.theme": "Theme",
   "ui.settings.appearance.theme_auto": "Auto",
   "ui.settings.appearance.theme_dark": "Dark",
@@ -595,7 +599,10 @@
   "ui.settings.policies.class": "Class",
   "ui.settings.policies.answer": "Answer",
   "ui.settings.policies.name": "Name",
-  "ui.settings.policies.used": { "one": "Used in {count} screen", "other": "Used in {count} screens" },
+  "ui.settings.policies.used": {
+    "one": "Used in {count} screen",
+    "other": "Used in {count} screens"
+  },
   "ui.settings.policies.delete_note": "Deleting a Policy never changes a finished screen's Record.",
   "ui.settings.policies.class.over_limit": "Molecules over an engine's limit",
   "ui.settings.policies.class.supplied_pdbqt": "Files prepared elsewhere",
@@ -623,8 +630,10 @@
   "ui.settings.about.licences_help": "Generated from the lock file.",
   "ui.settings.about.citations": "Engine citations",
   "ui.settings.about.citations_help": "Shown in exports so the tools get cited.",
-  "ui.settings.about.packages": { "one": "{count} package", "other": "{count} packages" },
-
+  "ui.settings.about.packages": {
+    "one": "{count} package",
+    "other": "{count} packages"
+  },
   "ui.glossary.free_bond.name": "free bond",
   "ui.glossary.free_bond.definition": "A bond the docking engine is allowed to twist.",
   "ui.glossary.frozen_bond.name": "frozen bond",
@@ -732,7 +741,7 @@
   "ui.glossary.spearman.name": "Spearman correlation",
   "ui.glossary.spearman.definition": "How well two rankings agree, from −1 to 1.",
   "ui.glossary.control.name": "control",
-  "ui.glossary.control.definition": "A molecule with a known answer that shows how far the engines can be trusted for this protein.",
+  "ui.glossary.control.definition": "A molecule with a known answer. It shows whether the engines can reproduce that answer for this protein, not how far they can be trusted for other molecules.",
   "ui.glossary.hit_rule.name": "hit rule",
   "ui.glossary.hit_rule.definition": "The filter you define for what counts as a hit; Ligandry never hard-codes one.",
   "ui.glossary.plan.name": "plan",
@@ -757,7 +766,6 @@
   "ui.glossary.micromamba.definition": "A small private package manager Ligandry uses for conda-forge tools; your own conda is left alone.",
   "ui.glossary.install_folder.name": "install folder",
   "ui.glossary.install_folder.definition": "Where Ligandry's software lives (~/.ligandry by default); your data lives in a separate folder.",
-
   "ui.setup.stepper_label": "Setup steps",
   "ui.setup.step.check": "Check",
   "ui.setup.step.choose": "Choose",
@@ -795,7 +803,6 @@
   "ui.setup.done.title": "Ligandry is ready.",
   "ui.setup.done.body": "The selected parts are installed in your install folder and verified.",
   "ui.setup.done.run_example": "Run the Example screen",
-
   "ui.engines_page.title": "Engines and tools",
   "ui.engines_page.selftest": "Run self-test",
   "ui.engines_page.probe_limits": "Probe limits",
@@ -810,13 +817,11 @@
   "ui.engines_page.max_atom_types": "Max atom types",
   "ui.engines_page.max_grid_points": "Max grid points",
   "ui.engines_page.torsional_term": "Torsional term",
-
   "ui.doctor.title": "Doctor",
   "ui.doctor.run_all": "Check everything",
   "ui.doctor.support_report": "Support report",
   "ui.doctor.support_note": "Copy this text when asking for help; nothing is sent automatically.",
   "ui.doctor.checked_at": "Checked {when} ({duration})",
-
   "ui.run.live.title": "Screen progress",
   "ui.run.live.funnel": "Molecule funnel",
   "ui.run.live.funnel_line": "Input {input} · Prepared {prepared} · Docked {docked} · Failed {failed} · Skipped {skipped}",
@@ -841,7 +846,6 @@
   "ui.run.problems.col.flags": "Flags",
   "ui.run.problems.col.reason": "Reason",
   "ui.run.problems.retry": "Retry failed molecules",
-
   "ui.results_page.title": "Results",
   "ui.results_page.comparable": "Comparable across rows",
   "ui.results_page.not_comparable": "Notes on comparison",
@@ -849,7 +853,6 @@
   "ui.results_page.col.flex": "Flexibility",
   "ui.results_page.col.flags": "Flags",
   "ui.results_page.control": "Control: {kind}",
-
   "ui.molecule_page.title": "Molecule detail",
   "ui.molecule_page.back": "Back to results",
   "ui.molecule_page.scores": "Scores",
@@ -865,13 +868,11 @@
   "ui.molecule_page.col.pose_score": "Score",
   "ui.molecule_page.col.pose_rmsd": "RMSD to best",
   "ui.molecule_page.col.pose_cluster": "Cluster size",
-
   "ui.consensus_page.title": "Consensus ranking",
   "ui.consensus_page.presets": "Recipes",
   "ui.consensus_page.formula": "Formula: {formula}",
   "ui.consensus_page.method": "Method: {method}",
   "ui.consensus_page.terms": "Terms and weights",
-
   "ui.record_page.title": "Sealed Record",
   "ui.record_page.hash": "Record hash",
   "ui.record_page.plan_hash": "Plan hash",
@@ -881,7 +882,6 @@
   "ui.record_page.versions": "Tool and engine versions",
   "ui.record_page.host": "Computer fingerprint",
   "ui.record_page.files": "Record files",
-
   "ui.receipts_page.title": "Receipts",
   "ui.receipts_page.summary": "{matched} of {claims} claims confirmed · {differs} differs · {not_verifiable} not verifiable",
   "ui.receipts_page.col.claim": "Plan claim",
@@ -889,7 +889,6 @@
   "ui.receipts_page.col.verdict": "Verdict",
   "ui.receipts_page.col.engine": "Engine",
   "ui.receipts_page.col.basis": "Basis",
-
   "ui.compare_page.title": "Compare screens",
   "ui.compare_page.spearman": "Spearman rank correlation",
   "ui.compare_page.differences": "Differences between plans",
@@ -899,12 +898,10 @@
   "ui.compare_page.col.rank_b": "Rank B",
   "ui.compare_page.col.score_a": "Score A",
   "ui.compare_page.col.score_b": "Score B",
-
   "ui.export_page.title": "Export",
   "ui.export_page.create": "Build export bundle",
   "ui.export_page.download": "Download CSV",
   "ui.export_page.includes": "Included files",
-
   "ui.new_wizard.stepper_label": "New screen steps",
   "ui.new_wizard.step.overview": "Overview",
   "ui.new_wizard.step.target": "Protein",
@@ -1032,7 +1029,10 @@
   "ui.setup.choose.error": "Ligandry could not work out what this computer can install.",
   "ui.setup.review.summary": "{download} to download – {disk} on disk ({peak} while installing) – about {time} at your speed",
   "ui.setup.review.summary_no_time": "{download} to download – {disk} on disk ({peak} while installing)",
-  "ui.setup.review.steps": {"one": "{count} step", "other": "{count} steps"},
+  "ui.setup.review.steps": {
+    "one": "{count} step",
+    "other": "{count} steps"
+  },
   "ui.setup.review.size_what": "The download size of {part}",
   "ui.setup.review.installed": "Already installed",
   "ui.setup.review.deferred": "Later",
@@ -1047,7 +1047,10 @@
   "ui.setup.review.opt_link": "Add a ligandry command in ~/.local/bin (a link; nothing else)",
   "ui.setup.review.opt_menu": "Add Ligandry to the app menu",
   "ui.setup.review.free_after": "Free after install: {free}",
-  "ui.setup.review.install": {"one": "Install {count} part", "other": "Install {count} parts"},
+  "ui.setup.review.install": {
+    "one": "Install {count} part",
+    "other": "Install {count} parts"
+  },
   "ui.setup.review.copy_command": "Copy as command",
   "ui.setup.review.save_lock": "Save as components.lock",
   "ui.setup.review.lock_saved": "Saved as components.lock",
@@ -1112,7 +1115,10 @@
   "ui.keys.setup_pause": "Pause or resume the installation",
   "ui.keys.setup_log": "Show or hide the install log",
   "ui.doctor.last_check": "Last full check: {when}",
-  "ui.doctor.running": {"one": "Checking... {count} check done", "other": "Checking... {count} checks done"},
+  "ui.doctor.running": {
+    "one": "Checking... {count} check done",
+    "other": "Checking... {count} checks done"
+  },
   "ui.doctor.never": "No full check has been run yet.",
   "ui.doctor.run_test_screen": "Run a test screen",
   "ui.doctor.copy_report": "Copy support report",
@@ -1120,9 +1126,25 @@
   "ui.doctor.hide_raw": "Hide raw results",
   "ui.doctor.no_report": "Run a full check first.",
   "ui.doctor.raw_label": "Raw results of the last check",
+  "ui.doctor.group_browser": "In this browser",
+  "ui.doctor.group_browser_note": "Measured here, in this browser, from a test drawing. Nothing is sent anywhere.",
+  "ui.doctor.browser_3d_title": "3D view in this browser",
+  "ui.doctor.browser_3d_run": "Check 3D in this browser",
+  "ui.doctor.browser_3d_ok": "Works, {ms} ms per frame on {renderer}.",
+  "ui.doctor.browser_3d_ok_unnamed": "Works, {ms} ms per frame (this browser does not say what it draws with).",
+  "ui.doctor.browser_3d_software": "Works, but this browser draws in software (about {ms} ms per frame). Turn on hardware acceleration in the browser settings.",
+  "ui.doctor.browser_3d_slow": "Works, but slowly: {ms} ms per frame on {renderer}. If hardware acceleration is off in the browser settings, turn it on.",
+  "ui.doctor.browser_3d_slow_unnamed": "Works, but slowly: {ms} ms per frame (this browser does not say what it draws with). If hardware acceleration is off in the browser settings, turn it on.",
+  "ui.doctor.browser_3d_none": "WebGL 2 is not available. The 3D view shows its numeric twin instead.",
+  "ui.doctor.browser_3d_running": "Drawing a test structure in this browser...",
+  "ui.doctor.browser_3d_failed": "The test drawing could not run: {reason}.",
+  "ui.doctor.browser_3d_how": "Drew {atoms} atoms for {frames} frames on a canvas that is not shown, timing each frame. The renderer name is the browser's own.",
   "ui.setup.choose.example_note": "Only the Example data is installed (about 40 MB).",
   "ui.setup.check.yes": "Yes",
-  "ui.setup.check.more_ok": {"one": "{count} more check passed", "other": "{count} more checks passed"},
+  "ui.setup.check.more_ok": {
+    "one": "{count} more check passed",
+    "other": "{count} more checks passed"
+  },
   "ui.setup.test.output": "The last lines the test wrote",
   "ui.viewer.label": "3D structure view",
   "ui.viewer.no_webgl2": "3D view needs WebGL 2. This browser or graphics setup does not offer it.",
@@ -1181,5 +1203,171 @@
   "ui.viewer.legend_protein": "Protein backbone",
   "ui.viewer.legend_box": "Search box",
   "ui.viewer.legend_pose": "Docked ligand",
-  "ui.viewer.legend_cofactor": "Cofactors"
+  "ui.viewer.legend_cofactor": "Cofactors",
+  "ui.viewer.canvas_label": "3D view of the structure. Drag to rotate, scroll to zoom.",
+  "ui.viewer.canvas_help": "Arrow keys rotate. Shift with the arrow keys moves the view. Plus and minus zoom. Home resets the view. F focuses the pocket and W shows the whole protein. A question mark lists every key. Escape leaves the view.",
+  "ui.viewer.help_open": "Keys",
+  "ui.viewer.help_title": "Keys for the 3D view",
+  "ui.viewer.help_rotate": "Arrow keys: rotate the view",
+  "ui.viewer.help_pan": "Shift and the arrow keys: move the view sideways",
+  "ui.viewer.help_zoom": "Plus and minus: zoom. The mouse wheel zooms once the view has focus (click it); with Ctrl it always does",
+  "ui.viewer.help_reset": "Home: reset the view",
+  "ui.viewer.help_focus": "F: focus on the pocket. W: show the whole protein",
+  "ui.viewer.help_mouse": "Drag to rotate. Right-drag or Shift-drag to move. Double-click an atom to centre on it",
+  "ui.viewer.help_pick": "Click atoms to measure: two for a distance, three for an angle (the Measure button chooses which)",
+  "ui.viewer.help_select": "[ and ]: step to the previous or next atom, the ligand first and then the pocket, nearest first",
+  "ui.viewer.help_measure": "Enter or M: add the ringed atom to the measurement. Escape clears it",
+  "ui.viewer.help_drag": "Drag a handle on the box to resize or move it. The handle buttons below do the same with the keys",
+  "ui.viewer.help_leave": "Escape: leave the view and close this list",
+  "ui.viewer.hud_box": "Box {x} × {y} × {z} Å",
+  "ui.viewer.hud_centre": "Centre {x}, {y}, {z} Å",
+  "ui.viewer.hud_distance": "Distance {value} Å",
+  "ui.viewer.scale_label": "{value} Å",
+  "ui.viewer.pick_atom": "{element} {atom} · {residue} {chain} · {x}, {y}, {z} Å",
+  "ui.viewer.pick_pose_atom": "{pose} · {element} {atom} · {x}, {y}, {z} Å",
+  "ui.viewer.pick_residue": "{residue} {chain} · backbone · {x}, {y}, {z} Å",
+  "ui.viewer.selected": "Selected {what}.",
+  "ui.viewer.measured": "Distance {value} Å between {a} and {b}.",
+  "ui.viewer.measured_angle": "Angle {value} degrees at {b}, between {a} and {c}.",
+  "ui.viewer.hud_angle": "Angle {value}°",
+  "ui.viewer.measure_more_distance": "Pick one more atom to measure the distance.",
+  "ui.viewer.measure_more_angle": {
+    "one": "Pick one more atom to measure the angle at the second.",
+    "other": "Pick {count} more atoms to measure the angle at the second."
+  },
+  "ui.viewer.cleared": "Selection cleared.",
+  "ui.viewer.measure": "Measure",
+  "ui.viewer.measure_distance": "Distance",
+  "ui.viewer.measure_angle": "Angle",
+  "ui.viewer.measure_help_distance": "Pick two atoms: click them, or step with [ and ] and press Enter. Escape clears.",
+  "ui.viewer.measure_help_angle": "Pick three atoms: the angle is measured at the second. Click them, or step with [ and ] and press Enter. Escape clears.",
+  "ui.viewer.measure_clear": "Clear",
+  "ui.viewer.measure_degenerate": "These picks do not make an angle: two of them are the same atom.",
+  "ui.viewer.cursor_at": "Atom {n} of {total}: {what}",
+  "ui.viewer.cursor_none": "There are no atoms to step through.",
+  "ui.viewer.cursor_first": "Step to an atom with [ and ] first.",
+  "ui.viewer.surface_toggle": "Surface",
+  "ui.viewer.surface_working": "Computing the surface, {percent} done",
+  "ui.viewer.surface_done": "The surface is drawn as dots to show where the protein is. It is not a measured area.",
+  "ui.viewer.snapshot": "Save image",
+  "ui.viewer.restoring": "Ligandry is restoring the 3D view.",
+  "ui.viewer.summary": {
+    "one": "{count} chain, {atoms} atoms.",
+    "other": "{count} chains, {atoms} atoms."
+  },
+  "ui.viewer.hydrogens_note": "{hydrogens} hydrogens are in the file and are not drawn.",
+  "ui.viewer.names_more": "{names} and {more} more",
+  "ui.viewer.summary_ligand": "{atoms} atoms. The molecule is drawn without the hydrogens bonded to carbon.",
+  "ui.viewer.pocket_summary": "Sticks show the {count} residues within {cutoff} Å of the ligand, nearest first: {names}.",
+  "ui.viewer.pocket_summary_box": "Sticks show the {count} residues inside the box, nearest the centre first: {names}.",
+  "ui.viewer.sticks_capped": "Showing the nearest {cap} of {count} residues as sticks.",
+  "ui.viewer.pose_count": "{count} docked poses are shown.",
+  "ui.viewer.loading_over": "Loading the structure...",
+  "ui.viewer.fullscreen": "Full screen",
+  "ui.viewer.snapshot_menu": "Image to save",
+  "ui.viewer.snapshot_theme": "Theme background",
+  "ui.viewer.snapshot_theme_note": "As it looks now",
+  "ui.viewer.snapshot_transparent": "Transparent background",
+  "ui.viewer.snapshot_transparent_note": "Cut out, in the colours on screen, for a slide that has its own background",
+  "ui.viewer.snapshot_white": "White background",
+  "ui.viewer.snapshot_white_note": "The light theme's colours, on white",
+  "ui.viewer.snapshot_publication": "Publication",
+  "ui.viewer.snapshot_publication_note": "White, twice the pixels, a scale bar in the picture, no controls",
+  "ui.viewer.snapshot_working": "Preparing the image...",
+  "ui.viewer.snapshot_saved": "Image saved.",
+  "ui.viewer.snapshot_failed": "The image could not be made in this browser.",
+  "ui.viewer.copy_link": "Copy link to this page (the camera is not included)",
+  "ui.viewer.link_copied": "Link copied",
+  "ui.viewer.link_failed": "The link could not be copied. Copy it from the address bar.",
+  "ui.viewer.software_note": "This browser draws 3D in software, so moving the view can be slow. Turn on hardware acceleration in the browser settings.",
+  "ui.viewer.renderer_show": "Which renderer?",
+  "ui.viewer.renderer_is": "This browser says it draws with: {renderer}",
+  "ui.viewer.orders_stated": "Double and triple bonds are drawn as two and three parallel sticks, aromatic bonds as a thick stick beside a thin one.",
+  "ui.viewer.orders_none": "This pose file states no bond orders, so every bond is drawn as a single stick.",
+  "ui.setting.default": "Default",
+  "ui.setting.changed": "Changed",
+  "ui.setting.became": "became",
+  "ui.setting.reset_named": "Reset {label} to its default",
+  "ui.setting.reset_to": "Reset to {value}",
+  "ui.setting.compare": "Compare",
+  "ui.setting.compare_title": "Your value and the default",
+  "ui.setting.col_default": "Default",
+  "ui.setting.col_yours": "Yours",
+  "ui.setting.row_value": "Value",
+  "ui.setting.use_default": "Use the default",
+  "ui.setting.default_basis": "Where this default comes from",
+  "ui.setting.keep_mine": "Keep mine",
+  "ui.setting.advanced_changed": "{count} changed",
+  "ui.setting.search": "Search these settings",
+  "ui.setting.search_none": "No setting matches “{query}”.",
+  "ui.setting.errors_title": {
+    "one": "{count} setting needs a fix",
+    "other": "{count} settings need a fix"
+  },
+  "ui.setting.too_low": "{label} must be at least {min}.",
+  "ui.setting.too_high": "{label} must be at most {max}.",
+  "ui.setting.not_whole": "{label} must be a whole number.",
+  "ui.setting.not_multiple": "{label} must be a multiple of {step}.",
+  "ui.setting.fix_use": "Use {value}",
+  "ui.setting.restore": "Restore {value}",
+  "ui.setting.too_low_exclusive": "{label} must be more than {min}.",
+  "ui.glossary.padding.name": "Padding",
+  "ui.glossary.padding.definition": "Space added around the picked molecule or residues, in Å, so the search box has room around it.",
+  "ui.glossary.ph.name": "Protonation pH",
+  "ui.glossary.ph.definition": "How acidic the solution is. It decides which atoms of the protein carry a charge when hydrogens are added.",
+  "ui.glossary.hydrogens.name": "Hydrogens",
+  "ui.glossary.hydrogens.definition": "The hydrogen atoms of the protein. Docking needs them: Ligandry keeps the ones in your file or adds them at the chosen pH.",
+  "ui.glossary.nrun.name": "Search repetitions (runs)",
+  "ui.glossary.nrun.definition": "How many times AutoDock-GPU repeats its search for each molecule. Each run ends in one pose; more runs find the best pose more often and take longer.",
+  "ui.glossary.heuristics.name": "Automatic search budget",
+  "ui.glossary.heuristics.definition": "Lets AutoDock-GPU decide how many evaluations a run may use from how flexible the molecule is. Turn it off to set the number yourself.",
+  "ui.glossary.lsmet.name": "Local-search method",
+  "ui.glossary.lsmet.definition": "How each candidate pose is polished after the global search. ADADELTA is the default; the others differ in speed and quality.",
+  "ui.glossary.nev.name": "Evaluation limit",
+  "ui.glossary.nev.definition": "The most scoring evaluations one run may use. A higher limit lets floppy molecules be searched for longer.",
+  "ui.glossary.cnn_scoring.name": "Neural-network scoring",
+  "ui.glossary.cnn_scoring.definition": "Whether GNINA's neural network re-scores poses, and when. Scoring every pose is slower and usually more accurate.",
+  "ui.glossary.autobox_add.name": "Box padding",
+  "ui.glossary.autobox_add.definition": "Space GNINA adds around the reference molecule when it builds the search box, in Å.",
+  "ui.settings.page.differs": {
+    "one": "{count} setting differs from the defaults.",
+    "other": "{count} settings differ from the defaults."
+  },
+  "ui.settings.page.all_default": "Every setting on this page is at its default.",
+  "ui.settings.page.reset_all": "Reset these settings to the defaults",
+  "ui.settings.computer.all_gpus": "every graphics card",
+  "ui.viewer.roles": "Free and frozen bonds",
+  "ui.viewer.roles_loading": "Looking up which bonds the audit left free.",
+  "ui.viewer.roles_failed": "Which bonds the audit left free could not be loaded for this pose. The Flexibility audit tab lists every bond.",
+  "ui.viewer.roles_key_label": "Bond roles",
+  "ui.viewer.roles_key_free": "Free bond: a thick sleeve with a collar",
+  "ui.viewer.roles_key_frozen": "Frozen bond: a thin cross-bar",
+  "ui.viewer.roles_key_user": "Fixed by you: the cross-bar with a dot",
+  "ui.viewer.roles_key_cut": "Cut bond: a dashed sleeve",
+  "ui.viewer.roles_note": "The audit's plan for the molecule, drawn on the pose. It is not measured on this pose. Bonds that cannot twist (double, aromatic, ring) are not marked.",
+  "ui.viewer.roles_free": {
+    "one": "{count} free bond",
+    "other": "{count} free bonds"
+  },
+  "ui.viewer.roles_yours": {
+    "one": "{count} bond fixed by you",
+    "other": "{count} bonds fixed by you"
+  },
+  "ui.viewer.roles_cut": {
+    "one": "{count} cut bond",
+    "other": "{count} cut bonds"
+  },
+  "ui.viewer.roles_summary": "Marked on the pose from the audit: {parts}.",
+  "ui.viewer.roles_on": "Bond roles shown. {summary}",
+  "ui.viewer.roles_off": "Bond roles hidden.",
+  "ui.viewer.roles_mismatch": "The audit's bonds were made for another file than the one shown, so none are drawn.",
+  "ui.viewer.roles_ambiguous": {
+    "one": "{count} bond could not be told from an identical one, so it is not marked.",
+    "other": "{count} bonds could not be told from identical ones, so they are not marked."
+  },
+  "ui.viewer.roles_frozen": {
+    "one": "{count} frozen bond",
+    "other": "{count} frozen bonds"
+  },
+  "ui.viewer.roles_none": "Nothing in this molecule can twist, so there is no bond to mark."
 }

@@ -19,6 +19,8 @@ export interface NormalizedSavedPocket {
 }
 
 export interface GridReadout {
+  /** The spacing the readout was made with: the server's box when it answered, else the draft's. */
+  spacing: number;
   intervals: [number, number, number];
   gridPoints: [number, number, number];
   snappedSize: [number, number, number];
@@ -88,13 +90,14 @@ export function extractSavedPockets(doc: ReceptorDoc | null | undefined): Normal
 }
 
 /** Prefer the server's BoxCheckDoc grid readout; fall back to pure interval arithmetic while checking. */
-export function computeGridReadout(box: ViewerBox, spacing: number, check: BoxCheckDoc | null | undefined): GridReadout {
+export function computeGridReadout(box: ViewerBox, spacing: number | null, check: BoxCheckDoc | null | undefined): GridReadout | null {
   if (check?.box) {
     const iv = asVec3(check.box.intervals);
     const gp = asVec3(check.box.points);
     const sn = asVec3(check.box.size_snapped);
     if (iv && gp && sn) {
       return {
+        spacing: check.box.spacing,
         intervals: [Math.round(iv[0]), Math.round(iv[1]), Math.round(iv[2])],
         gridPoints: [Math.round(gp[0]), Math.round(gp[1]), Math.round(gp[2])],
         snappedSize: sn,
@@ -102,7 +105,9 @@ export function computeGridReadout(box: ViewerBox, spacing: number, check: BoxCh
       };
     }
   }
-  const safeStep = spacing > 0 ? spacing : 0.375;
+  // Without the server's own readout and without a spacing there is nothing honest to compute: no readout, not one made with a spacing of the page's own.
+  if (spacing === null || !(spacing > 0)) return null;
+  const safeStep = spacing;
   const ix = Math.max(1, Math.round(box.size[0] / safeStep));
   const iy = Math.max(1, Math.round(box.size[1] / safeStep));
   const iz = Math.max(1, Math.round(box.size[2] / safeStep));
@@ -110,6 +115,7 @@ export function computeGridReadout(box: ViewerBox, spacing: number, check: BoxCh
   const sy = iy * safeStep;
   const sz = iz * safeStep;
   return {
+    spacing: safeStep,
     intervals: [ix, iy, iz],
     gridPoints: [ix + 1, iy + 1, iz + 1],
     snappedSize: [sx, sy, sz],

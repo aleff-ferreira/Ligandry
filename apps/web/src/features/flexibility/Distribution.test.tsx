@@ -59,4 +59,9 @@ describe('Distribution', () => {
     expect(screen.getByText('The distribution appears when the audit has run.')).toBeTruthy();
     expect(document.querySelector('[data-chart]')).toBeNull();
   });
+
+  it('explains a free bond beside the title of the chart', () => {
+    render(<Distribution histogram={histogram} engines={[engine('autodock-gpu', LIMIT)]} caution={null} active={null} onFilter={vi.fn()} basis="plan:p" />);
+    expect(screen.getAllByRole('button', { name: /^Explain/ }).length).toBeGreaterThan(0);
+  });
 });

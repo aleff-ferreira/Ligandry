@@ -114,7 +114,7 @@ export function ComparePage() {
       <span className="sr-only">COMPARE</span>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <h1 className="text-xl font-[600] text-ink">{copy('ui.compare_page.title')}</h1>
+          <h1 className="page-title">{copy('ui.compare_page.title')}</h1>
           {isReplicate ? <Tag tone="strong">{copy('results.compare.replicate_badge')}</Tag> : null}
         </div>
         <div className="flex flex-wrap items-end gap-3">
@@ -148,7 +148,7 @@ export function ComparePage() {
             </Banner>
           ) : null}
 
-          <div className="flex flex-wrap items-center justify-between gap-4 rounded-3 border border-line-2 bg-surface-1 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-4 panel p-5">
             <div>
               <p className="text-sm font-[600] text-ink">
                 {data.a.name} vs {data.b.name}
@@ -163,11 +163,11 @@ export function ComparePage() {
           </div>
 
           {diffs.length > 0 ? (
-            <section className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-5">
+            <section className="space-y-2 panel p-5">
               <h2 className="text-base font-[600] text-ink">{copy('ui.compare_page.differences')}</h2>
               <table className="w-full border-collapse text-sm">
                 <thead>
-                  <tr className="border-b border-line-2 text-left text-xs uppercase tracking-[0.02em] text-ink-3">
+                  <tr className="border-b border-line-2 text-left legend">
                     <th scope="col" className="py-2 pr-3">{copy('ui.compare_page.col.field')}</th>
                     <th scope="col" className="py-2 pr-3">{data.a.name}</th>
                     <th scope="col" className="py-2">{data.b.name}</th>
@@ -192,7 +192,7 @@ export function ComparePage() {
             <table className="w-full border-collapse text-sm">
               <caption className="sr-only">{copy('ui.compare_page.title')}</caption>
               <thead>
-                <tr className="border-b border-line-2 text-left text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">
+                <tr className="border-b border-line-2 text-left legend">
                   <th scope="col" className="py-2 pr-3">{copy('ui.compare_page.col.ligand')}</th>
                   <th scope="col" className="py-2 pr-3 text-right">{copy('ui.compare_page.col.rank_a')}</th>
                   <th scope="col" className="py-2 pr-3 text-right">{copy('ui.compare_page.col.rank_b')}</th>

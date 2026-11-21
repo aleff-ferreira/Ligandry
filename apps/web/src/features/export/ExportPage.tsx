@@ -112,7 +112,7 @@ export function ExportPage() {
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <h1 className="text-xl font-[600] text-ink">{copy('ui.export_page.title')}</h1>
+          <h1 className="page-title">{copy('ui.export_page.title')}</h1>
           {isRigid ? <RigidStamp /> : null}
         </div>
         <Link to="/screens/$id/results" params={{ id }} className="no-underline">
@@ -122,7 +122,7 @@ export function ExportPage() {
 
       {isRigid ? <Banner kind="heads_up" title={copy('results.export.rigid_notice')} /> : null}
 
-      <section className="space-y-4 rounded-3 border border-line-2 bg-surface-1 p-5">
+      <section className="space-y-4 panel p-5">
         <SegmentedControl
           label={copy('results.export.what_label')}
           value={whatMode}

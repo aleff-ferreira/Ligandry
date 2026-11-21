@@ -15,7 +15,7 @@ export interface GalleryEntry {
   /** The component name of the inventory in 8.13. */
   id: string;
   /** Which row of 8.13 it belongs to. */
-  group: 'Actions' | 'Inputs' | 'Guidance' | 'Feedback' | 'Overlays' | 'Navigation' | 'Data' | 'Setup and system';
+  group: 'Actions' | 'Inputs' | 'Guidance' | 'Feedback' | 'Overlays' | 'Navigation' | 'Data' | 'Setup and system' | 'Identity';
   /** The owning stream (8.13). */
   owner: string;
   /** One line: what the component is for and the rule it carries. */

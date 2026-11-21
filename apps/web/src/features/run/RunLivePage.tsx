@@ -15,10 +15,12 @@ import {
   type StreamHandle,
   type StreamState,
 } from '../../shared/api';
+import { Funnel, Sparkline, engineStyle } from '../../shared/charts';
 import { formatCount, formatDecimal, formatDuration } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { useBreadcrumb, useFeature, usePageShortcut, useRunBanner } from '../../shared/shell';
 import {
+  AnimatedNumber,
   Banner,
   Button,
   EngineChip,
@@ -44,6 +46,10 @@ const RUN_STATE: Record<string, StateKind> = {
   waiting: 'waiting',
 };
 
+/** Four updates a second at most (UX_SPEC 8.8), and the strip holds a minute of them. */
+const SPARK_INTERVAL_MS = 250;
+const SPARK_CAPACITY = 60;
+
 interface LiveLaneHint {
   done?: number;
   total?: number;
@@ -59,6 +65,9 @@ export function RunLivePage() {
 
   const [streamState, setStreamState] = useState<StreamState>('closed');
   const [laneHints, setLaneHints] = useState<Record<string, LiveLaneHint>>({});
+  // The last samples of each engine's speed, for its sparkline: at most four a second (8.8), never invented for a finished run.
+  const [rateHistory, setRateHistory] = useState<Record<string, number[]>>({});
+  const lastSample = useRef<Record<string, number>>({});
   const [logOpen, setLogOpen] = useState(false);
   const [serverLogLines, setServerLogLines] = useState<string[]>([]);
   const [logTick, setLogTick] = useState(0);
@@ -119,6 +128,12 @@ export function RunLivePage() {
           if (ev.type === 'engine.progress' && 'engine' in ev && typeof ev.engine === 'string') {
             const p = ev as unknown as { engine: string; done?: number; total?: number; rate_per_s?: number | null; eta_s?: number | null };
             updates[p.engine] = { done: p.done, total: p.total, rate_per_s: p.rate_per_s, eta_s: p.eta_s };
+            const at = performance.now();
+            if (typeof p.rate_per_s === 'number' && Number.isFinite(p.rate_per_s) && at - (lastSample.current[p.engine] ?? -Infinity) >= SPARK_INTERVAL_MS) {
+              lastSample.current[p.engine] = at;
+              const rate = p.rate_per_s;
+              setRateHistory((prev) => ({ ...prev, [p.engine]: [...(prev[p.engine] ?? []).slice(-(SPARK_CAPACITY - 1)), rate] }));
+            }
           }
           if (ev.type === 'log.batch') sawLog = true;
         }
@@ -245,7 +260,7 @@ export function RunLivePage() {
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-xl font-[600] text-ink">{data.name}</h1>
+          <h1 className="page-title">{data.name}</h1>
           <StatusPill kind={RUN_STATE[data.paused ? 'paused' : data.status] ?? 'info'} />
           {data.is_example ? <Tag>{copy('ui.breadcrumb.state.example')}</Tag> : null}
           {data.banner?.stamp === 'rigid_body' ? <RigidStamp /> : null}
@@ -323,22 +338,16 @@ export function RunLivePage() {
       {data.sentence_plain ? <p className="text-sm text-ink-2">{data.sentence_plain}</p> : null}
 
       {data.funnel ? (
-        <section className="space-y-1 rounded-2 border border-line-2 bg-surface-1 px-4 py-3">
-          <h2 className="text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">{copy('ui.run.live.funnel')}</h2>
-          <p className="num text-sm text-ink">
-            {copy('ui.run.live.funnel_line', {
-              input: formatCount(data.funnel.input),
-              prepared: formatCount(data.funnel.prepared),
-              docked: formatCount(data.funnel.docked),
-              failed: formatCount(data.funnel.failed),
-              skipped: formatCount(data.funnel.skipped),
-            })}
-          </p>
+        <section className="panel space-y-4 p-5" aria-labelledby="run-funnel-title">
+          <h2 id="run-funnel-title" className="legend">
+            {copy('ui.run.live.funnel')}
+          </h2>
+          <Funnel counts={{ input: data.funnel.input, prepared: data.funnel.prepared, docked: data.funnel.docked, failed: data.funnel.failed, skipped: data.funnel.skipped }} />
         </section>
       ) : null}
 
       <section className="space-y-3">
-        <h2 className="text-sm font-[600] text-ink">{copy('ui.run.live.engines')}</h2>
+        <h2 className="legend">{copy('ui.run.live.engines')}</h2>
         <div className="space-y-3">
           {(data.engines ?? []).map((eng) => {
             const hint = laneHints[eng.id];
@@ -351,28 +360,39 @@ export function RunLivePage() {
               eng.batches && ((eng as { source?: string }).source === 'batch' || (eng.status === 'running' && doneCount === 0 && eng.batches.total > 0)),
             );
             const fraction = batchOnly ? null : totalCount > 0 ? doneCount / totalCount : 0;
+            const style = engineStyle(eng.id);
+            // The running pill is the live-state marker (the one thing that may loop, 8.8); the sparkline's newest dot belongs to a running lane only.
+            const liveLane = isLiveStatus && !data.paused && eng.status === 'running';
+            const history = rateHistory[eng.id] ?? [];
 
             return (
-              <div key={eng.id} className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-4" data-engine-lane={eng.id}>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <EngineChip engine={eng.id} full />
-                    <StatusPill kind={RUN_STATE[eng.status] ?? 'info'} />
-                  </div>
-                  <div className="num flex flex-wrap items-center gap-3 text-xs text-ink-2">
+              <div key={eng.id} className="panel relative space-y-3 p-4 pl-5" data-engine-lane={eng.id}>
+                <span aria-hidden="true" className="absolute inset-y-3 left-0 w-[3px] rounded-r-1" style={{ background: style.color }} />
+                <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <EngineChip engine={eng.id} full />
+                      <StatusPill kind={RUN_STATE[eng.status] ?? 'info'} />
+                    </div>
                     {!batchOnly ? (
-                      <span>
-                        {formatCount(doneCount)} / {formatCount(totalCount)}
-                      </span>
+                      <p className="flex items-baseline gap-2" aria-label={copy('results.live.lane_done', { done: formatCount(doneCount), total: formatCount(totalCount) })}>
+                        <span className="font-display text-3xl font-medium leading-none tracking-[-0.015em] text-ink">
+                          <AnimatedNumber value={doneCount} format={(n) => formatCount(Math.round(n))} />
+                        </span>
+                        <span className="num text-sm text-ink-3">/ {formatCount(totalCount)}</span>
+                      </p>
                     ) : null}
-                    {eng.batches ? (
-                      <span>
-                        {copy('ui.run.live.batch', { done: formatCount(eng.batches.done), total: formatCount(eng.batches.total) })}
-                      </span>
-                    ) : null}
-                    {typeof rate === 'number' ? <span>{copy('ui.run.live.rate', { rate: formatDecimal(rate, 1) })}</span> : null}
-                    {typeof eta === 'number' ? <span>{formatDuration(eta)}</span> : null}
-                    {eng.eta_evidence ? <EvidenceChip evidence={eng.eta_evidence} /> : null}
+                  </div>
+                  <div className="flex flex-col items-end gap-1 text-right">
+                    <div className="num flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs text-ink-2">
+                      {eng.batches ? <span>{copy('ui.run.live.batch', { done: formatCount(eng.batches.done), total: formatCount(eng.batches.total) })}</span> : null}
+                      {typeof rate === 'number' ? <span className="readout text-sm text-ink">{copy('ui.run.live.rate', { rate: formatDecimal(rate, 1) })}</span> : null}
+                    </div>
+                    <Sparkline values={history} label={copy('results.live.lane_rate_label', { engine: style.name })} unit={copy('results.live.lane_unit')} capacity={SPARK_CAPACITY} live={liveLane} />
+                    <div className="num flex flex-wrap items-center justify-end gap-x-2 text-xs text-ink-2">
+                      {typeof eta === 'number' ? <span>{copy('results.live.lane_eta', { eta: formatDuration(eta) })}</span> : null}
+                      {eng.eta_evidence ? <EvidenceChip evidence={eng.eta_evidence} /> : null}
+                    </div>
                   </div>
                 </div>
                 <Progress fraction={fraction} label={eng.id} />

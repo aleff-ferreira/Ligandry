@@ -2,19 +2,20 @@
 // an engine limit, a parameter label, a preset or a default: those arrive in `GET /api/engines`, in the engine's schema and in
 // the Plan (L2, AC-NEW.ENGINES-02). What lives here is how those documents combine on one card.
 import { queryOptions } from '@tanstack/react-query';
-import type { Draft, EngineDoc, Plan } from '../../../shared/api';
+import type { EngineDoc, Plan } from '../../../shared/api';
 import { api, keys, STALE, unwrap } from '../../../shared/api';
 import type { FormPreset } from '../../../shared/form';
 import { copyCode } from '../../../shared/messages';
-import { deepEqual, readEffectiveParams, textOrCopy, type Plain } from '../../../shared/plan';
+import { deepEqual, isUsed, readEffectiveParams, textOrCopy, type DraftEngine, type Plain } from '../../../shared/plan';
 import { ENGINE_KEY } from '../../../shared/ui';
 
-export type DraftEngine = Draft['engines'][number];
+export type { DraftEngine };
+// The edits live in shared/plan (the settings tray resets values from any step); the page keeps importing them from here.
+export { applyCustom, applyPreset, editAllEngines, editEngine, isUsed } from '../../../shared/plan';
 export type PlanEngine = Plan['engines'][number];
 
-/** The namespace of an engine's own copy in the catalogue (`engines.adg.card.what`). */
-const CATALOGUE_KEY: Record<string, string> = { 'autodock-gpu': 'adg', gnina: 'gn', 'vina-gpu': 'vg', boltz2: 'b2', dynamicbind: 'db' };
-export const catalogueKey = (id: string): string => CATALOGUE_KEY[id] ?? id;
+// The namespace of an engine's own copy in the catalogue (`engines.adg.card.what`) is read by the settings tray too, so it lives in shared/form.
+export { catalogueKey } from '../../../shared/form';
 
 const TOKEN_ORDER = ['ad', 'gn', 'vg', 'b2', 'db'];
 
@@ -29,9 +30,6 @@ export function sortEngines<T extends { id: string }>(list: readonly T[]): T[] {
 }
 
 // ---- the description of an engine ------------------------------------------------------------------------------------------------------
-
-/** An engine entry in the draft is in use unless it says `use: false`. */
-export const isUsed = (entry: Pick<DraftEngine, 'use'> | undefined | null): boolean => Boolean(entry) && entry?.use !== false;
 
 export const isReady = (doc: EngineDoc): boolean => doc.state === 'ready' || (doc.state === undefined && doc.installed);
 
@@ -85,18 +83,6 @@ export function presetState(draftEngine: DraftEngine | undefined, presets: reado
   return { chip: diff.length > 0 ? 'custom' : chosen, base: chosen, diff };
 }
 
-/** Choosing a preset applies its values: whatever the person had set for the keys the preset sets is replaced; their other settings stay. */
-export function applyPreset(entry: DraftEngine, preset: FormPreset | null, id: string): DraftEngine {
-  const params = { ...((entry.params ?? {}) as Plain) };
-  if (preset) for (const key of Object.keys(preset.values)) delete params[key];
-  return { ...entry, preset: id as DraftEngine['preset'], params };
-}
-
-/** Choosing Custom keeps every value as it is now, so that nothing changes but the label. */
-export function applyCustom(entry: DraftEngine, current: Plain): DraftEngine {
-  return { ...entry, preset: 'custom', params: { ...((entry.params ?? {}) as Plain), ...current } };
-}
-
 // ---- values on screen -------------------------------------------------------------------------------------------------------------------
 
 /**
@@ -116,28 +102,6 @@ export function seedOf(draftEngines: readonly DraftEngine[], planEngines: readon
   if (given !== undefined) return { value: given, given: true };
   const planned = planEngines.find((e) => e.use !== false && (e.seeds ?? []).length > 0)?.seeds[0];
   return { value: planned ?? null, given: false };
-}
-
-// ---- edits of the draft --------------------------------------------------------------------------------------------------------------------
-
-/** An engine the draft does not list yet gets the preset the other engines use, if this engine has it; the server fills the rest. */
-function newEntry(id: string, draftEngines: readonly DraftEngine[], presets: readonly FormPreset[]): DraftEngine {
-  const fromOthers = draftEngines.map((e) => e.preset).find((p) => p !== 'custom' && presets.some((x) => x.id === p));
-  const preset = (fromOthers ?? presets[0]?.id ?? 'custom') as DraftEngine['preset'];
-  return { id, use: true, preset, params: {}, workers: null, batch_size: null, timeout_s: null, device: null, seeds: [], replicates: 1 };
-}
-
-/** The change to the draft that edits one engine's entry (adding it when the draft has none). The array is sent whole: a merge patch cannot address one element. */
-export function editEngine(draft: Draft, id: string, mutate: (entry: DraftEngine) => DraftEngine, presets: readonly FormPreset[] = []): Plain {
-  const list = draft.engines ?? [];
-  const exists = list.some((e) => e.id === id);
-  const next = exists ? list.map((e) => (e.id === id ? mutate(e) : e)) : [...list, mutate(newEntry(id, list, presets))];
-  return { engines: next };
-}
-
-/** The change that writes one thing to every engine entry (the seed, the replicates, the device). */
-export function editAllEngines(draft: Draft, mutate: (entry: DraftEngine) => DraftEngine, only?: (entry: DraftEngine) => boolean): Plain {
-  return { engines: (draft.engines ?? []).map((e) => (!only || only(e) ? mutate(e) : e)) };
 }
 
 // ---- the hardware ------------------------------------------------------------------------------------------------------------------------

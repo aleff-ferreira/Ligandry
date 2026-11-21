@@ -3,7 +3,7 @@
 import { expect, test } from '@playwright/test';
 import { expectNoSeriousAxeViolations } from '../../helpers';
 
-const ENTRIES = ['Sentence', 'DecisionCard', 'DecisionInbox', 'NoticeRow', 'PriceTag', 'QuantityFigure', 'WhyNot', 'Policy', 'Disclosure', 'SchemaForm', 'ManagedList'];
+const ENTRIES = ['Sentence', 'DecisionCard', 'DecisionInbox', 'NoticeRow', 'PriceTag', 'QuantityFigure', 'WhyNot', 'Policy', 'Disclosure', 'SchemaForm', 'ManagedList', 'SettingMeta', 'SettingRow', 'AdvancedPanel', 'ErrorSummary', 'PreviewStrip'];
 
 interface Manifest {
   id: string;

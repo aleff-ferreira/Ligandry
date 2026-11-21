@@ -356,7 +356,7 @@ function CountsTab({ audit }: { audit: FlexAudit }) {
       <p className="text-sm text-ink-2">{copy('flex.counts.lead')}</p>
       <table className="w-full border-collapse text-left text-sm">
         <thead>
-          <tr className="border-b border-line-2 text-xs uppercase tracking-[0.02em] text-ink-3">
+          <tr className="border-b border-line-2 legend">
             <th scope="col" className="py-2 pr-3 font-[500]">{copy('flex.counts.col.what')}</th>
             <th scope="col" className="py-2 pr-3 font-[500]">{copy('flex.counts.col.number')}</th>
             <th scope="col" className="py-2 font-[500]">{copy('flex.counts.col.meaning')}</th>

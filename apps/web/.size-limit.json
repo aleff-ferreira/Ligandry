@@ -30,9 +30,25 @@
       "../../ligandry/web/assets/molecule-*.js",
       "../../ligandry/web/assets/consensus-*.js",
       "../../ligandry/web/assets/flexibility-*.js",
-      "../../ligandry/web/assets/export-*.js"
+      "../../ligandry/web/assets/export-*.js",
+      "../../ligandry/web/assets/viewer-*.js"
     ],
     "limit": "150 KB",
+    "gzip": true
+  },
+  {
+    "name": "the 3D viewer's WebGL layer, loaded only when a viewer opens (UX_SPEC 6.5, 9.2): the controller and the renderer chunk it shares with the Doctor's drawing test (the test's own chunk, benchmark-*, loads only on the Doctor)",
+    "path": [
+      "../../ligandry/web/assets/webgl-viewer-*.js",
+      "../../ligandry/web/assets/renderer-*.js"
+    ],
+    "limit": "30 KB",
+    "gzip": true
+  },
+  {
+    "name": "the shared charts chunk (score landscape, scatter, agreement, funnel, sparkline; loaded by Results, Consensus and the live screen): measured 14.9 KB gzip",
+    "path": "../../ligandry/web/assets/charts-*.js",
+    "limit": "25 KB",
     "gzip": true
   },
   {
@@ -54,6 +70,12 @@
       "public/fonts/mono-ligandry-bold.woff2"
     ],
     "limit": "67 KB",
+    "gzip": false
+  },
+  {
+    "name": "Newsreader display subset (8.5: 36.4 KB)",
+    "path": "public/fonts/display-ligandry.woff2",
+    "limit": "40 KB",
     "gzip": false
   }
 ]

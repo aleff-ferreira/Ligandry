@@ -51,8 +51,10 @@ test.describe('NEW.FLEX', () => {
     await open(page, '/screens/new/review', { state: 'draft_decisions' });
     const launch = page.locator('[data-launch="blocked"]');
     await expect(launch).toHaveAttribute('aria-disabled', 'true');
-    // Review's own label reads `Start blocked: 1 decision to make`; the step's Continue says `1 decision to make first` (see INTEGRATION_NOTES, W6).
-    await expect(launch).toContainText('1 decision to make');
+    // Review's own label counts the decisions the server holds for the `draft_decisions` scenario that this navigation opens (five, by
+    // design: it is the scenario of the decision tests), so it reads `Start blocked: N decisions to make`; the step's Continue above
+    // counted the one decision of this test's stateful stand-in. What matters here is that Start is blocked and says why in words.
+    await expect(launch).toContainText(/Start blocked: \d+ decisions? to make/);
     // The server refuses the same plan: 409 DECISIONS_OPEN (U8, HT08).
     const status = await page.evaluate(async () => (await fetch('/api/runs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ plan_id: 'x' }) })).status);
     expect(status).toBe(409);

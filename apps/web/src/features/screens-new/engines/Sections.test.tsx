@@ -49,10 +49,10 @@ describe('Repeatability: a concrete seed that is recorded, and replicates gated 
   it('can be reached with the keyboard alone: Tab lands on the checked replicate and the arrows move the choice', async () => {
     const patch = vi.fn();
     wrap(<Repeatability draft={f.draftDoc()} plan={null} patch={patch} replicatesEnabled replicatesReason={undefined} />);
-    await userEvent.tab();
-    await userEvent.tab();
-    await userEvent.tab();
-    expect(document.activeElement).toBe(screen.getByRole('radio', { name: '1' }));
+    // The seed and the replicates each have a small help button before their controls (the glossary's one plain sentence): Tab passes them on its way.
+    const checked = screen.getByRole('radio', { name: '1' });
+    for (let i = 0; i < 8 && document.activeElement !== checked; i += 1) await userEvent.tab();
+    expect(document.activeElement).toBe(checked);
     await userEvent.keyboard('{ArrowRight}');
     expect(patch).toHaveBeenCalledTimes(1);
   });

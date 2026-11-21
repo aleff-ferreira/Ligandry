@@ -3,13 +3,15 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useMemo, useState } from 'react';
-import { asAppError, fetchText, posesQuery, resultQuery, runQuery } from '../../shared/api';
+import { asAppError, fetchText, poseMetaQuery, posesQuery, resultQuery, runQuery } from '../../shared/api';
 import { FlexAuditPanel, type FlexAudit } from '../../shared/chem';
 import { formatCount, formatDecimal } from '../../shared/lib';
 import { copy, copyCode } from '../../shared/messages';
 import { useBreadcrumb } from '../../shared/shell';
 import { Banner, Button, EngineChip, ErrorPanel, Figure, RigidStamp, Skeleton, Tabs, Tag, type FigureProps } from '../../shared/ui';
 import { ViewerShell } from '../../shared/viewer';
+import { poseRolesForViewer } from './poseRoles';
+import { ValidityPanel } from './ValidityPanel';
 
 type FigureLike = FigureProps['figure'];
 
@@ -32,40 +34,27 @@ interface NormalizedPose {
   url?: string;
 }
 
-/** Converts SDF V2000 atom lines to minimal HETATM records when an engine serves SDF so ViewerShell plots the pose. */
-function sdfFirstModelToHetatm(text: string): string {
+/**
+ * The pose as the viewer reads it. An SDF is passed as it is, bond block and all: the server builds its bond orders from the
+ * molecule's own template (UX_SPEC 6.5), and the viewer draws them. Only the first record is kept; PDB and PDBQT poses are
+ * passed through (their bonds are then drawn from distances, as single, and the viewer says so).
+ */
+function poseForViewer(text: string): string {
   if (text.includes('ATOM  ') || text.includes('HETATM')) return text;
-  const firstModel = text.split('$$$$')[0] ?? '';
-  const lines = firstModel.split(/\r?\n/);
-  const out: string[] = [];
-  let idx = 1;
-  for (let i = 4; i < lines.length; i += 1) {
-    const line = lines[i] ?? '';
-    if (line.startsWith('M  END')) break;
-    const parts = line.trim().split(/\s+/);
-    if (parts.length >= 4) {
-      const x = Number(parts[0]);
-      const y = Number(parts[1]);
-      const z = Number(parts[2]);
-      const el = parts[3] ?? 'C';
-      if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) && /^[A-Za-z]{1,2}$/.test(el)) {
-        const serial = String(idx).padStart(5, ' ');
-        const atomName = el.padEnd(4, ' ');
-        const xs = formatDecimal(x, 3).replace(/−/g, '-').padStart(8, ' ');
-        const ys = formatDecimal(y, 3).replace(/−/g, '-').padStart(8, ' ');
-        const zs = formatDecimal(z, 3).replace(/−/g, '-').padStart(8, ' ');
-        out.push(`HETATM${serial} ${atomName} LIG L   1    ${xs}${ys}${zs}  1.00  0.00          ${el.padStart(2, ' ')}`);
-        idx += 1;
-      }
-    }
-  }
-  return out.join('\n');
+  return text.split('$$$$')[0] ?? text;
 }
 
 export function MoleculePage() {
   const { id = 'run-finished', ligand = 'benznidazole' } = useParams({ strict: false }) as { id?: string; ligand?: string };
   const [activeTab, setActiveTab] = useState('pose');
-  const [selectedPoseId, setSelectedPoseId] = useState<string | null>(null);
+  // The pose on show is part of the page's address (`?pose=`), so a link copied from the viewer opens the same pose.
+  const [selectedPoseId, setSelectedPoseId] = useState<string | null>(() => new URLSearchParams(window.location.search).get('pose'));
+  const selectPose = (poseId: string) => {
+    setSelectedPoseId(poseId);
+    const params = new URLSearchParams(window.location.search);
+    params.set('pose', poseId);
+    window.history.replaceState(window.history.state, '', `${window.location.pathname}?${params.toString()}${window.location.hash}`);
+  };
   const [receptorText, setReceptorText] = useState<string | null>(null);
   const [poseText, setPoseText] = useState<string | null>(null);
   const [structureLoading, setStructureLoading] = useState(false);
@@ -104,19 +93,24 @@ export function MoleculePage() {
     [poseList, selectedPoseId],
   );
 
+  // Which of the molecule's bonds the audit left free, held or cut, placed on this pose's atoms by the server (never copied by index).
+  const poseUrl = effectivePose ? (effectivePose.url ?? `/api/runs/${encodeURIComponent(id)}/poses/${encodeURIComponent(effectivePose.pose_id)}`) : '';
+  const poseMeta = useQuery({ ...poseMetaQuery(id, effectivePose?.pose_id ?? '', poseUrl), enabled: Boolean(effectivePose), retry: false });
+  const { roles: rolesInput, movedBonds } = poseRolesForViewer(poseMeta.isPending, poseMeta.data?.bond_roles ?? null);
+
   useEffect(() => {
     const recUrl = rawPoses?.receptor_url ?? `/api/runs/${encodeURIComponent(id)}/receptor`;
-    const poseUrl = effectivePose?.url ?? (effectivePose ? `/api/runs/${encodeURIComponent(id)}/poses/${encodeURIComponent(effectivePose.pose_id)}` : null);
+    const fileUrl = effectivePose ? poseUrl : null;
     let active = true;
     setStructureLoading(true);
     void Promise.all([
       fetchText(recUrl).catch(() => null),
-      poseUrl ? fetchText(poseUrl).catch(() => null) : Promise.resolve(null),
+      fileUrl ? fetchText(fileUrl).catch(() => null) : Promise.resolve(null),
     ])
       .then(([rec, pose]) => {
         if (!active) return;
         setReceptorText(rec);
-        setPoseText(pose ? sdfFirstModelToHetatm(pose) : null);
+        setPoseText(pose ? poseForViewer(pose) : null);
       })
       .finally(() => {
         if (active) setStructureLoading(false);
@@ -124,7 +118,7 @@ export function MoleculePage() {
     return () => {
       active = false;
     };
-  }, [id, rawPoses?.receptor_url, effectivePose]);
+  }, [id, rawPoses?.receptor_url, effectivePose, poseUrl]);
 
   const combinedPdbText = useMemo(() => {
     if (!receptorText && !poseText) return null;
@@ -182,15 +176,16 @@ export function MoleculePage() {
           structureText={receptorText ?? combinedPdbText}
           poses={
             receptorText && poseText && effectivePose
-              ? [{ id: effectivePose.pose_id, label: effectivePose.pose_id, structureText: poseText }]
+              ? [{ id: effectivePose.pose_id, label: effectivePose.pose_id, structureText: poseText, engine: effectivePose.engine, roles: rolesInput }]
               : undefined
           }
           loading={structureLoading}
+          movedBonds={movedBonds}
         />
       ) : (
         <Banner kind="info" title={copy('results.molecule.pose_unavailable')} />
       )}
-      <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5">
+      <section className="space-y-3 panel p-5">
         <h2 className="text-base font-[600] text-ink">{copy('ui.molecule_page.poses')}</h2>
         {poseList.length === 0 ? (
           <p className="text-sm text-ink-2">{copy('results.molecule.pose_unavailable')}</p>
@@ -199,7 +194,7 @@ export function MoleculePage() {
             <table className="w-full border-collapse text-sm">
               <caption className="sr-only">{copy('ui.molecule_page.poses')}</caption>
               <thead>
-                <tr className="border-b border-line-2 text-left text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">
+                <tr className="border-b border-line-2 text-left legend">
                   <th scope="col" className="py-2 pr-3">{copy('ui.molecule_page.col.pose_rank')}</th>
                   <th scope="col" className="py-2 pr-3">{copy('ui.molecule_page.col.pose_engine')}</th>
                   <th scope="col" className="py-2 pr-3 text-right">{copy('ui.molecule_page.col.pose_score')}</th>
@@ -229,7 +224,7 @@ export function MoleculePage() {
                         {typeof p.cluster_size === 'number' ? formatCount(p.cluster_size) : null}
                       </td>
                       <td className="py-2 text-right">
-                        <Button size="sm" variant={isCurrent ? 'primary' : 'secondary'} onClick={() => setSelectedPoseId(p.pose_id)}>
+                        <Button size="sm" variant={isCurrent ? 'primary' : 'secondary'} onClick={() => selectPose(p.pose_id)}>
                           {copy('results.molecule.pose_select')}
                         </Button>
                       </td>
@@ -246,10 +241,10 @@ export function MoleculePage() {
 
   const energyTabContent =
     data.energy_terms && data.energy_terms.length > 0 ? (
-      <section className="rounded-3 border border-line-2 bg-surface-1 p-5">
+      <section className="panel p-5">
         <table className="w-full border-collapse text-sm">
           <thead>
-            <tr className="border-b border-line-2 text-left text-xs uppercase tracking-[0.02em] text-ink-3">
+            <tr className="border-b border-line-2 text-left legend">
               <th scope="col" className="py-2 pr-3">{copy('results.molecule.col_term')}</th>
               <th scope="col" className="py-2 text-right">{copy('results.molecule.col_value')}</th>
             </tr>
@@ -274,10 +269,10 @@ export function MoleculePage() {
     <div className="space-y-3">
       <Banner kind="info" title={copy('results.molecule.contacts_honesty')} />
       {data.contacts && data.contacts.length > 0 ? (
-        <section className="rounded-3 border border-line-2 bg-surface-1 p-5">
+        <section className="panel p-5">
           <table className="w-full border-collapse text-sm">
             <thead>
-              <tr className="border-b border-line-2 text-left text-xs uppercase tracking-[0.02em] text-ink-3">
+              <tr className="border-b border-line-2 text-left legend">
                 <th scope="col" className="py-2 pr-3">{copy('results.molecule.col_residue')}</th>
                 <th scope="col" className="py-2 pr-3">{copy('results.molecule.col_atom')}</th>
                 <th scope="col" className="py-2 text-right">{copy('results.molecule.col_distance')}</th>
@@ -295,7 +290,7 @@ export function MoleculePage() {
           </table>
         </section>
       ) : (
-        <p className="rounded-3 border border-line-2 bg-surface-1 p-5 text-sm text-ink-2">
+        <p className="panel p-5 text-sm text-ink-2">
           {copy('results.molecule.contacts_unavailable')}
         </p>
       )}
@@ -303,7 +298,7 @@ export function MoleculePage() {
   );
 
   const flexTabContent = audit ? (
-    <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5" data-flex-audit={audit.ligand}>
+    <section className="space-y-3 panel p-5" data-flex-audit={audit.ligand}>
       {hasFullAudit ? (
         <FlexAuditPanel audit={audit} readOnly />
       ) : (
@@ -317,7 +312,7 @@ export function MoleculePage() {
               <table className="w-full border-collapse text-sm">
                 <caption className="sr-only">{copy('ui.molecule_page.bonds', { count: formatCount(bonds.length) })}</caption>
                 <thead>
-                  <tr className="border-b border-line-2 text-left text-xs font-[500] uppercase tracking-[0.02em] text-ink-3">
+                  <tr className="border-b border-line-2 text-left legend">
                     <th scope="col" className="py-2 pr-3">{copy('ui.molecule_page.col.atoms')}</th>
                     <th scope="col" className="py-2 pr-3">{copy('ui.molecule_page.col.state')}</th>
                     <th scope="col" className="py-2 pr-3">{copy('ui.molecule_page.col.reason')}</th>
@@ -358,7 +353,7 @@ export function MoleculePage() {
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-xl font-[600] text-ink">{data.ligand}</h1>
+          <h1 className="page-title">{data.ligand}</h1>
           {data.control ? <Tag tone="strong">{copy('ui.results_page.control', { kind: data.control })}</Tag> : null}
           {data.stamp === 'rigid_body' || data.flex?.mode === 'rigid' ? <RigidStamp /> : null}
         </div>
@@ -367,7 +362,7 @@ export function MoleculePage() {
         </Link>
       </div>
 
-      <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-5">
+      <section className="space-y-3 panel p-5">
         <h2 className="text-base font-[600] text-ink">{copy('ui.molecule_page.scores')}</h2>
         <dl className="grid gap-4 sm:grid-cols-3">
           {Object.entries(scoreMap).map(([colId, fig]) => (
@@ -392,6 +387,7 @@ export function MoleculePage() {
         onChange={setActiveTab}
         tabs={[
           { value: 'pose', label: copy('results.molecule.tab_pose'), content: poseTabContent },
+          { value: 'checks', label: copy('results.validity.tab'), content: <ValidityPanel id={id} ligand={ligand} selectedPoseId={effectivePose?.pose_id} /> },
           { value: 'energy', label: copy('results.molecule.tab_energy'), content: energyTabContent },
           { value: 'contacts', label: copy('results.molecule.tab_contacts'), content: contactsTabContent },
           { value: 'flex', label: copy('results.molecule.tab_flex'), content: flexTabContent },

@@ -51,7 +51,7 @@ export function NewOverviewPage() {
               const state = states[step];
               const label = copyCode('ui', 'new_wizard.step', step);
               return (
-                <li key={step} className="flex flex-col justify-between gap-3 rounded-3 border border-line-2 bg-surface-1 p-4" data-overview-card={step} data-step-status={state.status}>
+                <li key={step} className="flex flex-col justify-between gap-3 panel p-4" data-overview-card={step} data-step-status={state.status}>
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h2 className="text-md font-[600] text-ink">{label}</h2>

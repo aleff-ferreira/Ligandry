@@ -1,0 +1,299 @@
+/* Spectral bench: the identity layer (docs/design/GUI_REDESIGN_2026-11-21.md). Display type, legends, panels, the graticule,
+   the spectrum band, reticles and gauges. Colours come from the tokens only; nothing here carries meaning that is not also
+   in words or shapes. The spectrum band is a brand signature: it is never data and never an isolated engine colour. */
+@layer components {
+  /* ---- Typography ---- */
+  .page-title {
+    font-family: var(--font-display);
+    font-size: var(--text-display);
+    line-height: var(--leading-display);
+    font-weight: var(--weight-display);
+    letter-spacing: var(--tracking-display);
+    font-optical-sizing: auto;
+    text-wrap: balance;
+    color: var(--ink-1);
+  }
+  .display-lg {
+    font-family: var(--font-display);
+    font-size: var(--text-display-lg);
+    line-height: var(--leading-display-lg);
+    font-weight: var(--weight-display);
+    letter-spacing: var(--tracking-display-lg);
+    font-optical-sizing: auto;
+    text-wrap: balance;
+    color: var(--ink-1);
+  }
+  .legend {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--weight-body);
+    letter-spacing: var(--tracking-legend);
+    text-transform: uppercase;
+    color: var(--ink-3);
+  }
+  /* A unit is never capitalised: nM is not NM, mM is not MM. */
+  .legend .unit,
+  .legend .quantity .unit {
+    text-transform: none;
+    letter-spacing: 0;
+  }
+  /* Table heads stay in the sans: mono capitals are too wide for column headings. */
+  tr.legend,
+  thead .legend,
+  th.legend {
+    font-family: var(--font-sans);
+    font-weight: var(--weight-label);
+    letter-spacing: 0.05em;
+  }
+  /* A measured quantity: the number is tabular, the unit dimmed and never wrapped. */
+  .quantity {
+    font-variant-numeric: tabular-nums slashed-zero;
+    white-space: nowrap;
+  }
+  .quantity .unit {
+    margin-inline-start: 0.2em;
+    font-size: 0.82em;
+    letter-spacing: 0.01em;
+  }
+  .kpi {
+    font-family: var(--font-display);
+    font-size: var(--text-kpi);
+    line-height: var(--leading-kpi);
+    font-weight: var(--weight-display);
+    letter-spacing: -0.015em;
+    font-variant-numeric: tabular-nums lining-nums;
+    font-optical-sizing: auto;
+    color: var(--ink-1);
+    white-space: nowrap;
+  }
+  .kpi .unit {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    letter-spacing: 0;
+    margin-inline-start: 0.35em;
+  }
+  .readout {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums slashed-zero;
+    letter-spacing: 0;
+  }
+
+  /* ---- Surfaces ---- */
+  .panel {
+    position: relative;
+    background: var(--bg-1);
+    border: 1px solid color-mix(in srgb, var(--line-2) 55%, var(--line-1));
+    border-radius: var(--r-3);
+    box-shadow: var(--shadow-panel);
+  }
+  .panel-well {
+    background: var(--bg-inset);
+    border: 1px solid var(--line-1);
+    border-radius: var(--r-2);
+  }
+  /* The graticule: an engineering-paper grid across the head of the page that fades out below the fold, so it frames
+     the title and never runs behind a form or a table. Fainter than any text; it scrolls away with the content. */
+  .graticule {
+    position: relative;
+    isolation: isolate;
+  }
+  .graticule::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: min(100%, 620px);
+    z-index: -1;
+    pointer-events: none;
+    background-image:
+      linear-gradient(var(--grid-major) 1px, transparent 1px),
+      linear-gradient(90deg, var(--grid-major) 1px, transparent 1px),
+      linear-gradient(var(--grid-minor) 1px, transparent 1px),
+      linear-gradient(90deg, var(--grid-minor) 1px, transparent 1px);
+    background-size: 160px 160px, 160px 160px, 32px 32px, 32px 32px;
+    background-position: -1px -1px;
+    -webkit-mask-image: linear-gradient(to bottom, black 0%, black 18%, transparent 100%);
+    mask-image: linear-gradient(to bottom, black 0%, black 18%, transparent 100%);
+  }
+  /* More contrast (Settings) removes the grid: a quiet texture is the first thing to go. */
+  :root[data-contrast="more"] .graticule::before {
+    display: none;
+  }
+  /* Reticle: two corner brackets, like the frame of a viewfinder. Used on stages (the 3D view, the charts). */
+  .reticle {
+    position: relative;
+  }
+  .reticle::before,
+  .reticle::after {
+    content: "";
+    position: absolute;
+    width: 14px;
+    height: 14px;
+    border: 0 solid var(--ink-3);
+    opacity: 0.75;
+    pointer-events: none;
+  }
+  .reticle::before {
+    top: 8px;
+    left: 8px;
+    border-top-width: 1px;
+    border-left-width: 1px;
+  }
+  .reticle::after {
+    bottom: 8px;
+    right: 8px;
+    border-bottom-width: 1px;
+    border-right-width: 1px;
+  }
+
+  /* ---- The spectrum band: five lines, one signature ---- */
+  .spectrum-rule {
+    height: 2px;
+    border-radius: 1px;
+    background: var(--spectrum);
+  }
+  .spectrum-v {
+    width: 2px;
+    border-radius: 1px;
+    background: linear-gradient(to bottom in oklab, var(--eng-gn), var(--eng-ad), var(--eng-vg), var(--eng-b2), var(--eng-db));
+  }
+  .topbar {
+    position: relative;
+  }
+  .topbar::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 1px;
+    background: var(--spectrum);
+    opacity: 0.6;
+    pointer-events: none;
+  }
+  .brand-mark {
+    display: inline-grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    flex: none;
+    border-radius: 9px;
+    border: 1.5px solid transparent;
+    background:
+      linear-gradient(var(--bg-2), var(--bg-2)) padding-box,
+      var(--spectrum) border-box;
+    color: var(--ink-1);
+    box-shadow: 0 0 20px -8px var(--glow);
+  }
+  .wordmark {
+    font-family: var(--font-display);
+    font-size: 21px;
+    line-height: 1;
+    font-weight: 500;
+    letter-spacing: -0.012em;
+    color: var(--ink-1);
+  }
+
+  /* ---- Instruments ---- */
+  .gauge-bar {
+    display: inline-block;
+    width: 36px;
+    height: 4px;
+    border-radius: 2px;
+    background: linear-gradient(to right, var(--ink-2) calc(var(--fill, 0) * 100%), var(--line-2) 0);
+    vertical-align: middle;
+  }
+  /* Instrument cell: a legend over a readout. */
+  .cell-instrument {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+    min-width: 0;
+  }
+  /* ---- Motion that explains change (8.8: transform and opacity only, each at most 400 ms) ---- */
+  /* Text containers rise by a few pixels and never change opacity (a half-transparent label would fail contrast
+     mid-animation); only decorative art fades. */
+  .rise {
+    animation: rise var(--dur-3) var(--ease-out) both;
+    animation-delay: calc(var(--i, 0) * 45ms);
+  }
+  .fade-in {
+    animation: fade-in var(--dur-3) var(--ease-out) both;
+    animation-delay: calc(var(--i, 0) * 60ms);
+  }
+  /* A value that just changed: one wash, then static. React re-keys the element when the value changes. */
+  .changed {
+    position: relative;
+    isolation: isolate;
+  }
+  .changed::after {
+    content: "";
+    position: absolute;
+    inset: -2px -5px;
+    z-index: -1;
+    border-radius: 4px;
+    background: var(--glow);
+    opacity: 0;
+    animation: change-wash 600ms var(--ease-out) both;
+    pointer-events: none;
+  }
+  /* The twin under reduced motion: a static underline for the 3 s the wash would have lasted. */
+  @media (prefers-reduced-motion: reduce) {
+    :root:not([data-motion="full"]) .changed::after {
+      animation: none;
+      opacity: 1;
+      inset: auto 0 -2px 0;
+      height: 2px;
+      border-radius: 1px;
+    }
+  }
+  :root[data-motion="reduce"] .changed::after {
+    animation: none;
+    opacity: 1;
+    inset: auto 0 -2px 0;
+    height: 2px;
+    border-radius: 1px;
+  }
+  /* Primary buttons carry the spectrum on hover and focus: a 2 px line that grows from the centre. */
+  button[data-variant="primary"] {
+    position: relative;
+    overflow: hidden;
+  }
+  button[data-variant="primary"]:not([data-disabled="true"])::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2px;
+    background: var(--spectrum);
+    transform: scaleX(0);
+    transition: transform var(--dur-3) var(--ease-expo);
+  }
+  button[data-variant="primary"]:not([data-disabled="true"]):hover::after,
+  button[data-variant="primary"]:not([data-disabled="true"]):focus-visible::after {
+    transform: scaleX(1);
+  }
+  button[data-variant="secondary"] {
+    box-shadow: inset 0 1px 0 var(--sheen);
+  }
+}
+
+@keyframes rise {
+  from {
+    transform: translateY(6px);
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes change-wash {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
