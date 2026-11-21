@@ -374,13 +374,14 @@ def test_gnina_handed_the_prepared_pdbqt_is_measured_in_its_own_atom_order_and_a
     assert check["free"]["checked"] == 5 and check["free"]["turned"] == 5 and meta["bond_roles"]["available"] is True
 
 
-def seed_vina(rid: str) -> str:
-    """Adds a `vina-gpu` result to the seeded run whose pose file is the real output of AutoDock Vina 1.2.7 (tests/data/vina_benznidazole_out.README.md)."""
+def seed_vina(rid: str, output: str = "vina_benznidazole_out.pdbqt.gz", score: float = -5.136) -> str:
+    """Adds a `vina-gpu` result to the seeded run whose pose file is real output: AutoDock Vina 1.2.7 (tests/data/vina_benznidazole_out.README.md) or,
+    with `vina_gpu_benznidazole_out.pdbqt.gz`, Vina-GPU 2.1 itself (tests/data/vina_gpu_benznidazole_out.README.md)."""
     folder = run_dir(rid) / "vina-gpu" / "benznidazole"
     folder.mkdir(parents=True)
     pose_file = folder / "benznidazole_out.pdbqt"
-    pose_file.write_text(gzip.open(DATA / "vina_benznidazole_out.pdbqt.gz", "rt").read())
-    store().save_result(rid, Result("benznidazole", "vina-gpu", score=-5.136, pose_path=pose_file), flex={"free_bonds": 5, "valid": True, "flags": []})
+    pose_file.write_text(gzip.open(DATA / output, "rt").read())
+    store().save_result(rid, Result("benznidazole", "vina-gpu", score=score, pose_path=pose_file), flex={"free_bonds": 5, "valid": True, "flags": []})
     return result_key(rid, "vina-gpu", "benznidazole")
 
 
@@ -407,6 +408,28 @@ def test_real_vina_output_goes_through_the_whole_pose_route_and_its_frozen_bonds
     assert [r.status_code for r in (sdf, pdbqt, pdb)] == [200, 200, 200] and sdf.headers["X-Ligandry-Frame"] == "receptor"
     assert served_bonds(sdf.text) and sdf.text.splitlines()[3][:3].strip() == "33"                               # the template's hydrogens and bond orders
     assert pdbqt.text.count("ATOM") == 21 and "REMARK VINA RESULT:    -5.136" in pdbqt.text and pdb.text.count("HETATM") == 21
+    verdict = c.get(f"/api/runs/{rid}/results/benznidazole/flex").json()["frozen_verified"]
+    assert verdict["by_engine"]["vina-gpu"]["poses"] == 9 and verdict["by_engine"]["vina-gpu"]["ok"] is True
+
+
+def test_real_vina_gpu_output_goes_through_the_whole_pose_route_and_its_frozen_bonds_are_verified(client):
+    """Vina-GPU 2.1's own output (run on an RTX 5070 Laptop GPU through PoCL's CUDA backend): listed, converted by the real worker through the `REMARK SMILES`
+    lines it kept, its bond roles placed and its frozen bonds measured against the prepared file, exactly as for AutoDock-GPU, GNINA and plain Vina."""
+    c, home = client
+    if not has_worker(home):
+        pytest.skip("the rdkit-meeko worker is not installed on this machine")
+    rid = seeded_run(home)
+    key = seed_vina(rid, "vina_gpu_benznidazole_out.pdbqt.gz", -4.8)
+    write_prepared(rid, (DATA / "benznidazole_prepared.pdbqt").read_text())
+    listing = c.get(f"/api/runs/{rid}/results/benznidazole/poses?engine=vina-gpu").json()["engines"]["vina-gpu"]
+    assert [p["scores"]["vina"]["value"] for p in listing["poses"]] == [-4.8, -4.7, -4.7, -4.6, -4.6, -4.5, -4.5, -4.5, -4.5]
+    models = pose_layer.pdbqt_models(gzip.open(DATA / "vina_gpu_benznidazole_out.pdbqt.gz", "rt").read())
+    for n in range(1, 10):
+        meta = c.get(f"/api/runs/{rid}/poses/{key}-{n}?meta=1").json()
+        roles, check = meta["bond_roles"], meta["frozen_check"]
+        assert roles["available"] is True and roles["atoms"] == 33
+        assert {(b["a"], b["b"]) for b in roles["bonds"] if b["state"] == "free"} == engine_free_bonds(models[n - 1])
+        assert check["state"] == "verified" and check["checked"] == 12 and check["max_change_deg"] < 0.2 and check["free"]["turned"] == 5
     verdict = c.get(f"/api/runs/{rid}/results/benznidazole/flex").json()["frozen_verified"]
     assert verdict["by_engine"]["vina-gpu"]["poses"] == 9 and verdict["by_engine"]["vina-gpu"]["ok"] is True
 

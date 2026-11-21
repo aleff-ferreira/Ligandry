@@ -509,6 +509,12 @@ def check_p15(ctx: Context) -> dict:
                 "unresolved": ", ".join(i.get("file", "") for i in icds if not i.get("resolves"))}
     needs_opencl = [c for c in ctx.resolvable() if "opencl" in c.needs or any("libOpenCL.so.1" in (st.get("needs_libs") or []) for st in c.applicable_steps(ctx.caps))]
     if s.gpus:
+        # A part that needs OpenCL and carries a runtime of its own for this case (Vina-GPU: PoCL, which runs on the card through CUDA) says so.
+        own = [c for c in needs_opencl if any("pocl" in " ".join(map(str, st.get("cmd", []))) for st in c.applicable_steps(ctx.caps))]
+        if own and not platforms:
+            return _check("P15", "ok", "OpenCL: Ligandry adds its own",
+                          f"{', '.join(c.title or c.name for c in own)} needs OpenCL and this computer has none. With an NVIDIA GPU Ligandry installs an OpenCL runtime inside that part "
+                          "(PoCL, which runs on the card through CUDA).", measured=measured, how=how, evidence="unverified")
         return _check("P15", "ok", "OpenCL not needed", "An NVIDIA GPU is present; the CUDA programs are used.", measured=measured, how=how)
     if ctx.gpu_unknown:
         return _check("P15", "ok", "OpenCL not evaluated", "The NVIDIA driver is installed but not working (see the graphics card row); OpenCL is not considered until that is settled.",

@@ -4,9 +4,11 @@ Never run on a Ligandry host (this WSL2 machine has no OpenCL runtime), so every
 tagged unverified and no time is shown (UX_SPEC 0.3). The `variant` parameter is marked ignored: `build_command`
 runs whichever variant `detect()` found, and the schema says so rather than promising a choice it does not honour.
 
-What *has* been seen is the output format of plain AutoDock Vina 1.2.7 on the CPU (2026-11-21, `tests/data/vina_benznidazole_out.README.md`): the
-`REMARK VINA RESULT` lines this adapter reads, the Meeko `REMARK` lines kept in every model and the atoms in the order of the file it was given.
-Whether Vina-GPU 2.1 writes the same is not shown by that, so the pose conversion and the frozen-bond check are unverified for its poses.
+It ran for the first time on 2026-11-21, on this WSL2 host's NVIDIA GeForce RTX 5070 Laptop GPU through PoCL's CUDA backend (the NVIDIA driver for WSL
+has no OpenCL of its own), built by this project's own component into a scratch prefix (`tests/data/vina_gpu_benznidazole_out.README.md`). That run showed what
+the adapter below had only assumed and fixed it: the output folder option is for virtual screening only (a single ligand is written next to its input unless
+`--out` is given), the program reads its kernels from `./OpenCL` of its working directory and saves what it builds there, and it needs its Boost libraries and,
+here, an OpenCL ICD and libdevice for PoCL. Its output keeps the Meeko `REMARK` lines and the atoms in the order of the file it was given, as plain Vina's does.
 """
 
 from __future__ import annotations
@@ -90,8 +92,9 @@ class VinaGPU(Engine):
             raise ValueError("vina-gpu requires a prepared PDBQT ligand")
         p = job.params
         (cx, cy, cz), (sx, sy, sz) = job.box.center, job.box.size
-        cmd = [str(executable), "--receptor", str(job.receptor), "--ligand", str(job.ligand.path),
-               "--output_directory", str(job.workdir),
+        # `--output_directory` only applies to virtual screening (`--ligand_directory`): with one ligand the program writes next to the input file, in
+        # the folder of the prepared molecules, so the output is named here and `parse` reads exactly that file.
+        cmd = [str(executable), "--receptor", str(job.receptor), "--ligand", str(job.ligand.path), "--out", str(self.output_file(job)),
                "--center_x", str(cx), "--center_y", str(cy), "--center_z", str(cz),
                "--size_x", str(sx), "--size_y", str(sy), "--size_z", str(sz),
                "--thread", str(p.get("thread", 8000)), "--num_modes", str(p.get("num_modes", 9))]
@@ -103,8 +106,35 @@ class VinaGPU(Engine):
             cmd += ["--seed", str(int(p["seed"]))]
         return cmd
 
+    @staticmethod
+    def output_file(job: JobSpec) -> Path:
+        return job.workdir / f"{job.ligand.path.stem}_out.pdbqt"        # type: ignore[union-attr]
+
+    def working_directory(self, job: JobSpec, executable: Path) -> Optional[Path]:
+        """The folder the program runs in. It reads its OpenCL kernels from `./OpenCL` and saves the binaries it builds from them (`Kernel1_Opt.bin`,
+        `Kernel2_Opt.bin`) in its working directory, so two jobs sharing the program's own folder would overwrite each other's: every job runs in its
+        own folder, which holds a link to the kernels."""
+        link, source = job.workdir / "OpenCL", executable.parent / "OpenCL"
+        if source.is_dir() and not link.exists():
+            job.workdir.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(source, target_is_directory=True)
+        return job.workdir
+
+    def brings_opencl(self, prefix: Path) -> bool:
+        return (Path(prefix) / "envs" / self.component / "etc" / "OpenCL" / "vendors" / "pocl.icd").is_file()
+
+    def environment(self, prefix: Path) -> Dict[str, str]:
+        """What the program needs to find an OpenCL device when the component brought its own runtime (PoCL, on a host with an NVIDIA card and no OpenCL, WSL2
+        for one): its ICD folder, the CUDA toolkit folder PoCL reads `libdevice` from, and a kernel cache inside the prefix. Nothing is set when the host has
+        an OpenCL runtime of its own."""
+        if not self.brings_opencl(prefix):
+            return {}
+        env_dir = Path(prefix) / "envs" / self.component
+        vendors = env_dir / "etc" / "OpenCL" / "vendors"
+        return {"OCL_ICD_VENDORS": str(vendors), "POCL_CUDA_TOOLKIT_PATH": str(env_dir), "POCL_CACHE_DIR": str(Path(prefix) / "cache" / "pocl")}
+
     def parse(self, job: JobSpec, stdout: str) -> Result:
-        out = job.workdir / f"{job.ligand.path.stem}_out.pdbqt"        # type: ignore[union-attr]
+        out = self.output_file(job)
         if not out.exists():
             return Result(job.ligand.name, self.id, error=f"missing output {out.name}")
         energies = [float(v) for v in _VINA.findall(out.read_text(errors="ignore"))]

@@ -125,6 +125,8 @@ def test_the_wheel_carries_the_interface_the_manifests_and_no_test_hooks(wheels)
     assert "ligandry/web/assets/app-abc123.js" in names and 'name="ligandry-placeholder"' in index
     manifests = {n for n in names if n.startswith("ligandry/components/") and n.endswith(".toml")}
     assert manifests == {f"ligandry/components/{p.name}" for p in (ROOT / "ligandry" / "components").glob("*.toml")}
+    patches = {n for n in names if n.startswith("ligandry/components/patches/")}               # the installer copies these into a component (Vina-GPU's two)
+    assert patches == {f"ligandry/components/patches/{p.name}" for p in (ROOT / "ligandry" / "components" / "patches").glob("*.patch")} and len(patches) == 2
     assert not [n for n in names if "_testing" in n]                                       # SEC-9
     assert "Provides-Extra: server" in meta
     assert re.search(r'Requires-Dist: uvicorn\[standard\][^\n]*extra == "server"', meta)

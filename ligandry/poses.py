@@ -1487,10 +1487,9 @@ def bond_roles(result: Dict[str, Any], n: int, prefix: Optional[Path], audit: Op
 
 
 # ---- the measured check (UX_SPEC I11; API_CONTRACT 9.2 `frozen_check`) -------------------------------------------------
-# How the prepared PDBQT's atoms are tied to the pose SDF's: AutoDock-GPU and Vina write the file they were handed in its order, keep its
-# `REMARK` lines, and the SDF follows the template SMILES (`REMARK SMILES IDX`); GNINA, handed the PDBQT, writes the PDBQT's atoms in its
-# order. Checked on real output of AutoDock-GPU, AutoDock Vina 1.2.7 (CPU) and GNINA; Vina-GPU, which has never run here, is taken the
-# same way as Vina (unverified for it).
+# How the prepared PDBQT's atoms are tied to the pose SDF's: AutoDock-GPU, Vina and Vina-GPU write the file they were handed in its order, keep its
+# `REMARK` lines, and the SDF follows the template SMILES (`REMARK SMILES IDX`); GNINA, handed the PDBQT, writes the PDBQT's atoms in its order. Checked
+# on real output of all four (AutoDock Vina 1.2.7 on the CPU, Vina-GPU 2.1 on an RTX 5070 through PoCL's CUDA backend).
 _TIE = {"autodock-gpu": "template", "vina-gpu": "template", "gnina": "order"}
 
 

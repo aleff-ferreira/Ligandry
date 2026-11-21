@@ -2,13 +2,13 @@ id = "vina-gpu"
 name = "AutoDock-Vina-GPU 2.1"
 title = "Vina-GPU 2.1"
 group = "engine"
-description = "OpenCL-accelerated Vina (also the QuickVina2-GPU and QuickVina-W-GPU variants), built from source. Never run by this project: Not verified."
+description = "OpenCL-accelerated Vina (also the QuickVina2-GPU and QuickVina-W-GPU variants), built from source. It ran once on this project's WSL2 host (2026-11-21, an RTX 5070 Laptop GPU through PoCL), and that run found and fixed what is below; everything else about it is Not verified."
 why = "Docks molecules with the Vina scoring function on an OpenCL device."
 version = "2.1"
 verified = false
-size_mb = 900
-download_mb = 200      # [I] Boost source 140 MB plus conda toolchain; not measured
-disk_mb = 900          # [I]
+size_mb = 2800
+download_mb = 520      # [I] Boost source 140 MB, the repository 30 MB, the conda-forge toolchain, and on an NVIDIA card with no OpenCL runtime PoCL 130 MB and the libdevice package 67 MB; the toolchain's own size is not measured
+disk_mb = 2800         # measured on one install: the environment 1.8 GB, Boost 0.9 GB, the source 0.05 GB
 relocatable = false
 rebuild_on = ["prefix_moved", "glibc"]
 hosts = ["conda.anaconda.org", "github.com", "archives.boost.io"]
@@ -20,9 +20,9 @@ requires = ["core"]
 os = ["linux"]
 needs = ["opencl"]
 [caveats]
-opencl = "No OpenCL runtime detected here. The build still works; run it on a computer with OpenCL, or use it there later."
+opencl = "No OpenCL runtime detected here. With an NVIDIA graphics card Ligandry installs one of its own (PoCL, which runs on the card through CUDA); with no NVIDIA card the build still works, but run it on a computer with OpenCL, or use it there later."
 [info]
-"wsl" = "NVIDIA drivers for WSL2 expose CUDA only, not OpenCL, so Vina-GPU cannot use the GPU inside WSL."
+"wsl" = "NVIDIA's driver for WSL2 has CUDA but no OpenCL of its own, so Ligandry gives Vina-GPU an OpenCL runtime that runs on the card through CUDA (PoCL). Measured once, on an RTX 5070 Laptop GPU: the first run of a build takes 13 s (it compiles the two kernels for the card) and later runs about 3 s for one small molecule."
 
 [[install]]
 type = "conda_env"
@@ -30,6 +30,16 @@ title = "Install the build toolchain (compiler, OpenCL headers)"
 why = "Vina-GPU is compiled here; the compiler and OpenCL headers come from conda-forge."
 packages = ["cxx-compiler", "make", "ocl-icd", "opencl-headers"]
 est_seconds = [60, 600]
+
+[[install]]
+type = "run"
+title = "Add an OpenCL runtime that uses the NVIDIA card (PoCL with its CUDA backend)"
+why = "This computer has an NVIDIA card but no OpenCL runtime (WSL2, for one, has CUDA only). PoCL turns OpenCL into CUDA, and its CUDA backend needs NVIDIA's libdevice, which the second package carries."
+cmd = ["{prefix}/bin/micromamba", "install", "-y", "--no-rc", "--override-channels", "-c", "conda-forge", "-p", "{env_dir}", "pocl", "cuda-nvcc-tools"]
+when = ["gpu:nvidia"]
+unless = ["opencl"]
+download_mb = 200
+est_seconds = [30, 300]
 
 [[install]]
 type = "git"
@@ -69,9 +79,39 @@ indeterminate = true
 
 [[install]]
 type = "run"
+title = "Restore the OpenCL sources to the pinned commit"
+why = "So the changes below apply cleanly whether this is the first install or a repeat."
+cmd = ["git", "checkout", "-q", "--", "AutoDock-Vina-GPU-2.1/OpenCL"]
+cwd = "{component_dir}/Vina-GPU-2.1"
+
+[[install]]
+type = "copy_bundled"
+title = "Copy the small changes Ligandry makes to the Vina-GPU source"
+why = "Two patches, each explained at its top, that ship with Ligandry."
+src = "components/patches"
+dest = "{component_dir}/patches"
+
+[[install]]
+type = "run"
+title = "Let Vina-GPU use any OpenCL platform that has a GPU"
+why = "The program only accepts a platform whose name says NVIDIA, AMD or Intel; PoCL's does not. A platform it knows by name is chosen exactly as before."
+cmd = ["git", "apply", "{component_dir}/patches/vina-gpu-2.1-any-gpu-platform.patch"]
+cwd = "{component_dir}/Vina-GPU-2.1"
+
+[[install]]
+type = "run"
+title = "Pass the big tables to the kernels as global memory"
+why = "PoCL's CUDA backend copies constant-memory arguments into CUDA's 64 KiB constant memory, and Vina-GPU's tables are larger; the same read-only data as global memory runs. NVIDIA's own OpenCL does not need this, so it is only applied with PoCL."
+cmd = ["git", "apply", "{component_dir}/patches/vina-gpu-2.1-pocl-global-buffers.patch"]
+cwd = "{component_dir}/Vina-GPU-2.1"
+when = ["gpu:nvidia"]
+unless = ["opencl"]
+
+[[install]]
+type = "run"
 title = "Compile Vina-GPU"
-why = "Builds the docking program against Boost and the OpenCL headers."
-cmd = ["make", "source", "WORK_DIR={component_dir}/Vina-GPU-2.1/AutoDock-Vina-GPU-2.1", "BOOST_LIB_PATH={component_dir}/boost_1_84_0", "OPENCL_LIB_PATH={env_dir}", "OPENCL_VERSION=-DOPENCL_3_0", "LIB_PATH=-L{component_dir}/boost_1_84_0/stage/lib -L{env_dir}/lib"]
+why = "Builds the docking program against Boost and the OpenCL headers. The library paths are baked into the program (rpath), so it starts without any environment set; the vendor macro is left empty so the platform is chosen by the code above."
+cmd = ["make", "source", "WORK_DIR={component_dir}/Vina-GPU-2.1/AutoDock-Vina-GPU-2.1", "BOOST_LIB_PATH={component_dir}/boost_1_84_0", "OPENCL_LIB_PATH={env_dir}", "OPENCL_VERSION=-DOPENCL_3_0", "GPU_PLATFORM=", "LIB_PATH=-L{component_dir}/boost_1_84_0/stage/lib -Wl,-rpath,{component_dir}/boost_1_84_0/stage/lib -L{env_dir}/lib"]
 cwd = "{component_dir}/Vina-GPU-2.1/AutoDock-Vina-GPU-2.1"
 env = { PATH = "{env_dir}/bin:/usr/local/bin:/usr/bin:/bin", CC = "{env_dir}/bin/gcc" }
 indeterminate = true
