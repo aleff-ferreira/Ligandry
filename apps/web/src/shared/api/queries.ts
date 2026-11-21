@@ -389,6 +389,7 @@ export const posesQuery = (id: string, ligand: string) =>
 
 export type PoseMeta = Schemas['PoseMeta'];
 export type BondRoles = Schemas['BondRoles'];
+export type FrozenCheck = Schemas['FrozenCheck'];
 
 /**
  * One pose's metadata (API_CONTRACT 9.2, `?meta=1`), above all `bond_roles`: the audit's plan for the molecule's bonds placed on

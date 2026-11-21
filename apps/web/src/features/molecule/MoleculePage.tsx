@@ -33,6 +33,8 @@ import {
   type FigureProps,
 } from "../../shared/ui";
 import { ViewerShell } from "../../shared/viewer";
+import { FrozenCheckLine } from "./FrozenCheckLine";
+import { frozenCheckView } from "./frozenCheck";
 import { poseRolesForViewer } from "./poseRoles";
 import { ValidityPanel } from "./ValidityPanel";
 
@@ -388,6 +390,8 @@ export function MoleculePage() {
     poseMeta.isPending,
     poseMeta.data?.bond_roles ?? null,
   );
+  // What the engine did with the plan on this pose, measured by the server (I11); nothing is said while it is still loading.
+  const frozenCheck = effectivePose ? frozenCheckView(poseMeta.isPending, poseMeta.data?.frozen_check ?? null) : null;
 
   useEffect(() => {
     const recUrl =
@@ -587,6 +591,7 @@ export function MoleculePage() {
       ) : (
         <Banner kind="info" title={copy("results.molecule.pose_unavailable")} />
       )}
+      {frozenCheck ? <FrozenCheckLine view={frozenCheck} /> : null}
       <section className="space-y-3 panel p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-[600] text-ink">
