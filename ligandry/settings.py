@@ -141,11 +141,20 @@ def normalise_etag(value: Optional[str]) -> Optional[str]:
     return '"' + text.strip('"') + '"'
 
 
+def usable_cpus() -> int:
+    """The CPUs this process may use: `taskset`, a container's or a cgroup's cpuset and a scheduler's allocation lower it below what the machine has,
+    and the machine's count is only the answer where the platform cannot say. (`/api/defaults` and `/api/system` already count this way.)"""
+    try:
+        return len(os.sched_getaffinity(0)) or 1
+    except AttributeError:                                   # not on this platform
+        return os.cpu_count() or 2
+
+
 def effective() -> Dict[str, Any]:
     """Defaults merged with the stored values: what every setting is right now (no derived parts, no secrets)."""
     doc = _deep_merge(DEFAULTS, stored())
     if doc["computer"].get("cpu_thread_limit") is None:
-        doc["computer"]["cpu_thread_limit"] = max(1, (os.cpu_count() or 2) - 1)
+        doc["computer"]["cpu_thread_limit"] = max(1, usable_cpus() - 1)
     return doc
 
 
