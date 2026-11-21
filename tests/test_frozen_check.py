@@ -18,6 +18,8 @@ from pose_tools import rotate_side
 DATA = Path(__file__).parent / "data"
 REAL = json.loads(gzip.open(DATA / "atom_map" / "real_molecules.json.gz", "rt").read())["molecules"]
 AD = json.loads(gzip.open(DATA / "atom_map" / "ad_poses.json.gz", "rt").read())
+VINA_ALL = json.loads(gzip.open(DATA / "atom_map" / "vina_poses.json.gz", "rt").read())["molecules"]     # real AutoDock Vina 1.2.7 output (see vina_benznidazole_out.README.md)
+VINA = VINA_ALL["benznidazole"]["poses"]
 DRAWING = REAL["benznidazole_other_order"]["drawing"]               # the molecule's audit (the roles are placed by structure, whatever the numbering)
 
 
@@ -34,10 +36,16 @@ def tied(pdbqt, via, sdf):
     return fc.input_coordinates(pdbqt, via, elements_of(sdf))
 
 
-def measured(prepared, sdf):
-    found = atom_map.match_roles(DRAWING, sdf)
+def measured(prepared, sdf, drawing=None):
+    found = atom_map.match_roles(drawing or DRAWING, sdf)
     assert found["available"], found
     return fc.measure(prepared, sdf, found["every"])
+
+
+def vina_check(name, pose):
+    """A real Vina pose of one of the real Meeko-prepared molecules held to that molecule's own audit drawing and prepared file."""
+    prepared = tied(REAL[name]["pdbqt"], "template", pose["sdf"])
+    return prepared, (measured(prepared, pose["sdf"], REAL[name]["drawing"]) if prepared else None)
 
 
 # ---- the geometry ------------------------------------------------------------------------------------------------
@@ -96,6 +104,60 @@ def test_autodock_gpu_holds_every_frozen_bond_to_a_tenth_of_a_degree_and_turns_e
     assert result["free"]["checked"] == 5 and result["free"]["turned"] == 5 and result["free"]["max_change_deg"] > 100
     assert {r["declared"] for r in result["rows"]} == {"free", "frozen"}
     assert any(r["reason"] == "amide" and r["declared"] == "frozen" and r["dihedral_change_deg"] < 0.2 for r in result["rows"])
+
+
+@pytest.mark.parametrize("pose", VINA, ids=lambda p: f"mode{p['n']}")
+def test_vina_holds_every_frozen_bond_to_a_tenth_of_a_degree_and_turns_every_free_one(pose):
+    """Real AutoDock Vina 1.2.7 (CPU) on the same prepared molecule: its nine poses are tied to the prepared file through the `REMARK SMILES IDX`
+    lines Vina kept, as an AutoDock-GPU DLG's are."""
+    prepared = tied((DATA / "benznidazole_prepared.pdbqt").read_text(), "template", pose["sdf"])
+    result = measured(prepared, pose["sdf"])
+    assert result["state"] == "verified" and result["moved_frozen"] == 0
+    assert result["checked"] == 12 and result["max_change_deg"] < 0.2
+    assert result["free"]["checked"] == 5 and result["free"]["turned"] == 5 and result["free"]["max_change_deg"] > 40
+
+
+def test_vina_keeps_the_meeko_remarks_and_the_order_of_the_atoms_it_was_given():
+    """The two facts the tie rests on, as real Vina output shows them (they were assumptions until it ran)."""
+    handed = (DATA / "benznidazole_prepared.pdbqt").read_text()
+    assert fc.smiles_index(handed) and all("REMARK SMILES IDX" in pose["pdbqt"] and "REMARK H PARENT" in pose["pdbqt"] for pose in VINA)
+    for pose in VINA:
+        assert fc.smiles_index(pose["pdbqt"]) == fc.smiles_index(handed)                                       # the same tie, in the output as in the input
+        assert [(n, e) for n, e, _ in fc.pdbqt_atoms(pose["pdbqt"])] == [(n, e) for n, e, _ in fc.pdbqt_atoms(handed)]    # the same atoms, in the same order
+
+
+@pytest.mark.parametrize("name", ["estradiol", "pep9_KLVFFAEDV"])
+def test_vina_poses_of_a_steroid_and_a_peptide_hold_their_frozen_bonds_too(name):
+    """Real Vina output for two more real preparations: a rigid-ish steroid (two free bonds, both to hydroxyl hydrogens, so no free angle can be read)
+    and a 9-mer peptide with 39 free bonds, of which 34 have heavy neighbours on both sides and all of those turn."""
+    for pose in VINA_ALL[name]["poses"]:
+        prepared, result = vina_check(name, pose)
+        assert prepared and result["state"] == "verified" and result["checked"] == 20 and result["max_change_deg"] < 0.2
+        if name == "pep9_KLVFFAEDV":
+            assert result["free"]["checked"] == 34 and result["free"]["turned"] >= 33
+        else:
+            assert result["free"]["checked"] == 0
+
+
+def test_a_macrocycles_glue_atom_types_are_read_whole_and_nothing_is_claimed_when_no_frozen_bond_can_be_read():
+    """The first real Vina run of muscone (a ring opened at one bond, its carbon typed `CG0` and a glue pseudo-atom `G0`) was refused as untied: the type
+    column was read two characters wide, so the carbon became a "Cg". Its two frozen bonds are terminal ones, so what is true to say is: tied, not measured."""
+    handed = REAL["muscone"]["pdbqt"]
+    atoms = fc.pdbqt_atoms(handed)
+    assert {e for _, e, _ in atoms} == {"C", "O"} and fc.AD_ELEMENT["CG0"] == "C" and fc.AD_ELEMENT["G0"] == "C"     # no "Cg", no "G"
+    for pose in VINA_ALL["muscone"]["poses"]:
+        prepared, result = vina_check("muscone", pose)
+        assert prepared and len(prepared) == 17                                                                 # the 17 heavy atoms, glue atoms left out
+        assert result["state"] == "not_measured" and result["checked"] == 0 and result["max_change_deg"] is None
+
+
+def test_a_frozen_bond_turned_in_a_vina_pose_is_caught_too():
+    sdf = VINA[0]["sdf"]
+    prepared = tied((DATA / "benznidazole_prepared.pdbqt").read_text(), "template", sdf)
+    amide = next(r for r in measured(prepared, sdf)["rows"] if r["reason"] == "amide")
+    result = measured(prepared, rotate_side(sdf, (amide["a"], amide["b"]), 25.0))
+    assert result["state"] == "violated" and (result["worst"]["a"], result["worst"]["b"]) == (amide["a"], amide["b"])
+    assert result["worst"]["dihedral_change_deg"] == pytest.approx(25.0, abs=1.0)
 
 
 def test_gnina_given_the_pdbqt_holds_the_frozen_bonds_too_in_every_one_of_its_poses():

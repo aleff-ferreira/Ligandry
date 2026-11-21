@@ -1165,10 +1165,7 @@ def convert_poses(source: Path, out: Path, name: str, prefix: Optional[Path], is
 # ---- format conversion without a toolkit --------------------------------------------------------
 # AutoDock atom type -> element where the first letter is not the element: aromatic carbon, polar hydrogens, acceptor types,
 # glue pseudo-atoms and the two-letter types (halogens and the metals AutoDock knows). Any other type keeps its first letter.
-_AD_ELEMENT = {"A": "C", "HD": "H", "HS": "H", "NA": "N", "NS": "N", "OA": "O", "OS": "O", "SA": "S",
-               "CG0": "C", "G0": "C", "CG1": "C", "G1": "C", "Cl": "Cl", "CL": "Cl", "Br": "Br", "BR": "Br",
-               "Mg": "Mg", "MG": "Mg", "Mn": "Mn", "MN": "Mn", "Fe": "Fe", "FE": "Fe", "Zn": "Zn", "ZN": "Zn",
-               "Ca": "Ca", "CA": "Ca"}
+_AD_ELEMENT = frozen_check_module.AD_ELEMENT                                  # one table, shared with the measured frozen-bond check
 
 
 def pdbqt_to_pdb(text: str, name: str = "LIG", hetatm: bool = False) -> str:
@@ -1490,8 +1487,10 @@ def bond_roles(result: Dict[str, Any], n: int, prefix: Optional[Path], audit: Op
 
 
 # ---- the measured check (UX_SPEC I11; API_CONTRACT 9.2 `frozen_check`) -------------------------------------------------
-# How the prepared PDBQT's atoms are tied to the pose SDF's: AutoDock-GPU and Vina-GPU write the file they were handed in its order and
-# the SDF follows the template SMILES (`REMARK SMILES IDX`); GNINA, handed the PDBQT, writes the PDBQT's atoms in its order.
+# How the prepared PDBQT's atoms are tied to the pose SDF's: AutoDock-GPU and Vina write the file they were handed in its order, keep its
+# `REMARK` lines, and the SDF follows the template SMILES (`REMARK SMILES IDX`); GNINA, handed the PDBQT, writes the PDBQT's atoms in its
+# order. Checked on real output of AutoDock-GPU, AutoDock Vina 1.2.7 (CPU) and GNINA; Vina-GPU, which has never run here, is taken the
+# same way as Vina (unverified for it).
 _TIE = {"autodock-gpu": "template", "vina-gpu": "template", "gnina": "order"}
 
 
