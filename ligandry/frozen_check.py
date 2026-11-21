@@ -17,10 +17,10 @@ a bond the preparation cut to open a macrocycle joins two atoms the torsion tree
 bond the audit could not give a role (an identical twin has another one) is of unknown kind, so no angle is read through either.
 
 The molecule the engine was handed is the prepared PDBQT; the atoms of the two files are tied by the engine's own record, never
-by a guess: AutoDock-GPU writes the atoms of the file it was given in its order (checked on real output), and the pose SDF is made
-from the PDBQT through `REMARK SMILES IDX`; Vina and Vina-GPU are taken the same way and have never run on this host, so that is
-unverified for them; GNINA, given the PDBQT, writes the PDBQT's atoms in its order (checked on real output). Nothing here needs a
-chemistry toolkit.
+by a guess: AutoDock-GPU and AutoDock Vina 1.2.7 write the atoms of the file they were given in its order and keep its `REMARK` lines
+(both checked on real output), and the pose SDF is made from the PDBQT through `REMARK SMILES IDX`; Vina-GPU, the engine Ligandry
+drives, is taken the same way and has never run on this host (no OpenCL), so that is unverified for it; GNINA, given the PDBQT, writes
+the PDBQT's atoms in its order (checked on real output). Nothing here needs a chemistry toolkit.
 """
 
 from __future__ import annotations
@@ -41,8 +41,14 @@ TOLERANCE_DEG = 1.0
 # `results.frozen_check.no_pose_graph.text`; the code is named here once so the places that read it agree.
 NO_POSE_GRAPH = "NO_POSE_GRAPH"
 
-# AutoDock atom types whose first letter is not the element: aromatic carbon and the hetero acceptor and polar-hydrogen types.
-_AD_ELEMENT = {"A": "C", "NA": "N", "NS": "N", "OA": "O", "OS": "O", "SA": "S", "HD": "H", "HS": "H"}
+# AutoDock atom type -> element where the first letter is not the element: aromatic carbon, the acceptor and polar-hydrogen types, the
+# macrocycle glue types (`CG0`, `G0`, ... : a carbon bonded to a glue pseudo-atom, and the pseudo-atom) and the two-letter types. Any other
+# type is its first letter. The type column is read whole (three characters for `CG0`): reading two of them made the carbon of a
+# macrocycle's cut bond a "Cg", and a real AutoDock Vina run of muscone was refused as untied for it.
+AD_ELEMENT = {"A": "C", "HD": "H", "HS": "H", "NA": "N", "NS": "N", "OA": "O", "OS": "O", "SA": "S",
+              "CG0": "C", "G0": "C", "CG1": "C", "G1": "C", "Cl": "Cl", "CL": "Cl", "Br": "Br", "BR": "Br",
+              "Mg": "Mg", "MG": "Mg", "Mn": "Mn", "MN": "Mn", "Fe": "Fe", "FE": "Fe", "Zn": "Zn", "ZN": "Zn",
+              "Ca": "Ca", "CA": "Ca"}
 
 
 # ---- geometry ----------------------------------------------------------------------------------------------------
@@ -91,9 +97,8 @@ def pdbqt_atoms(text: str) -> List[Tuple[int, str, Vec]]:
             xyz = (float(line[30:38]), float(line[38:46]), float(line[46:54]))
         except ValueError:
             continue
-        kind = line[77:79].strip() or line[12:16].strip()
-        element = _AD_ELEMENT.get(kind, kind)
-        atoms.append((serial, element[:1].upper() + element[1:2].lower(), xyz))
+        kind = line[77:].strip() or line[12:16].strip()
+        atoms.append((serial, AD_ELEMENT.get(kind, kind[:1].upper()), xyz))
     return atoms
 
 

@@ -131,6 +131,14 @@ def test_vina_gpu_command_and_parse(tmp_path, receptor):
         eng.build_command(JobSpec(receptor, Ligand("l", path=Path("l.pdbqt")), tmp_path), Path("v"))
 
 
+def test_vina_gpu_adapter_reads_real_vina_output(tmp_path, receptor):
+    """The adapter's reader on a file real AutoDock Vina 1.2.7 (CPU) wrote: the best of nine modes, and the count of them. Vina-GPU itself has never run here."""
+    out = tmp_path / "benznidazole_out.pdbqt"
+    out.write_text(gzip.open(Path(__file__).parent / "data" / "vina_benznidazole_out.pdbqt.gz", "rt").read())
+    res = REGISTRY["vina-gpu"].parse(JobSpec(receptor, Ligand("benznidazole", path=tmp_path / "benznidazole.pdbqt"), tmp_path, BOX), "")
+    assert res.error is None and res.score == -5.136 and res.pose_path == out and res.extras["n_poses"] == 9.0
+
+
 # ---- Boltz-2 ---------------------------------------------------------------------------------
 def boltz_job(tmp_path, receptor, **params):
     return JobSpec(receptor, Ligand("lig", smiles="CC(=O)O#[N+]"), tmp_path, params=params)

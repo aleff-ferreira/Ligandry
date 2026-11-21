@@ -3,6 +3,10 @@
 Never run on a Ligandry host (this WSL2 machine has no OpenCL runtime), so every claim the card makes about it is
 tagged unverified and no time is shown (UX_SPEC 0.3). The `variant` parameter is marked ignored: `build_command`
 runs whichever variant `detect()` found, and the schema says so rather than promising a choice it does not honour.
+
+What *has* been seen is the output format of plain AutoDock Vina 1.2.7 on the CPU (2026-11-21, `tests/data/vina_benznidazole_out.README.md`): the
+`REMARK VINA RESULT` lines this adapter reads, the Meeko `REMARK` lines kept in every model and the atoms in the order of the file it was given.
+Whether Vina-GPU 2.1 writes the same is not shown by that, so the pose conversion and the frozen-bond check are unverified for its poses.
 """
 
 from __future__ import annotations
