@@ -5,8 +5,11 @@
 # (see apps/web/INTEGRATION_NOTES.md).
 name: web
 
+# A push to a branch that has a pull request used to start every job twice (the `push` run and the `pull_request` run of the same commit),
+# and the 25-minute browser job with them; `push` now means `main`, and a new push to a pull request cancels the run it makes obsolete.
 on:
   push:
+    branches: [main]
     paths:
       - 'apps/web/**'
       - 'packages/api-client/**'
@@ -19,6 +22,10 @@ on:
       - 'ligandry/messages/**'
       - '.github/workflows/web.yml'
   workflow_dispatch:
+
+concurrency:
+  group: web-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -71,6 +78,7 @@ jobs:
   e2e:
     name: e2e (smoke, honesty, axe, gallery)
     runs-on: ubuntu-24.04
+    timeout-minutes: 90                  # about 25 on a quick runner, 40 on a slow one; a hang should not hold the runner for six hours
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
