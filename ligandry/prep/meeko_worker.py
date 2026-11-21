@@ -762,7 +762,7 @@ def prepare(item, job, versions_):
     flex_json = outdir / f"{name}.flex.json"
     if job.get("reuse") and not job.get("dry_run") and flex_json.is_file():
         reused = _reuse(flex_json, outdir / f"{name}.pdbqt", ohash)
-        if reused is not None:
+        if reused is not None and ("sdf" not in formats or reused["sdf"] is not None):
             return {**reused, "name": item["name"], "seconds": round(time.monotonic() - t0, 3)}
     mol, conformer = build(item, seed, optimize)
     mol.SetProp("_Name", name)

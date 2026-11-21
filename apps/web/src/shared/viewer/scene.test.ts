@@ -87,6 +87,14 @@ describe('selectPocket', () => {
     expect(selectPocket(receptor, { ligand: new Float32Array(0), box: null }).residues).toEqual([]);
   });
 
+  it('takes the residues near the molecule and not those inside the box once a molecule is shown: the box is an outline then', () => {
+    const near = selectPocket(receptor, { ligand: ligand.xyz, box: null }, 4.5, 400).residues;
+    const withBox = selectPocket(receptor, { ligand: ligand.xyz, box: DEMO_BOX }, 4.5, 400).residues;
+    const boxOnly = selectPocket(receptor, { ligand: new Float32Array(0), box: DEMO_BOX }, 4.5, 400).residues;
+    expect(withBox).toEqual(near);
+    expect(boxOnly.length).toBeGreaterThan(near.length);                  // with no molecule the box does choose the pocket
+  });
+
   it('never selects the hetero groups: they are drawn as cofactors', () => {
     const picked = selectPocket(receptor, { ligand: ligand.xyz, box: DEMO_BOX }, 20, 400);
     for (const ri of picked.residues) expect(receptor.residues[ri]!.hetero).toBe(false);
@@ -263,5 +271,38 @@ describe("buildPose with the audit's bond roles", () => {
     const built = buildPose(parseStructure(sdf()), 'p', LAYER.POSE, SLOT.CARBON_POSE, { atoms: 4, bonds: [{ a: 0, b: 3, state: 'free', reason: null }, { a: 2, b: 9, state: 'free', reason: null }] });
     expect(built.roles).toEqual({ free: 0, frozen: 0, user: 0, cut: 0, mismatch: false });
     expect(built.part.cylinderCount).toBe(3);
+  });
+});
+
+
+describe('buildPose with a protein riding on the pose (a model\'s own, induced-fit backbone)', () => {
+  // A Boltz-2 or DynamicBind model comes with its protein: the file holds polymer residues and the ligand together.
+  const complex = parseStructure(`${demoReceptorPdb()}\n${demoLigandPdb()}`);
+
+  it('draws the protein as a thin dashed trace of its own ink and never as sticks, so only the ligand has atoms', () => {
+    const built = buildPose(complex, 'model', LAYER.POSE, SLOT.CARBON_B2);
+    expect(built.induced).toEqual({ chains: 1, residues: 48 });
+    const tubeSlots = new Set(Array.from({ length: built.part.tubeCount }, (_, i) => built.part.tube[i * CYLINDER_FLOATS + 7]!));
+    expect(tubeSlots).toEqual(new Set([SLOT.INDUCED]));
+    expect(built.part.tubeCount).toBeGreaterThan(20);
+    for (let i = 0; i < built.part.tubeCount; i += 1) expect(built.part.tube[i * CYLINDER_FLOATS + 6]).toBeLessThan(0.3);        // thin
+    // the ligand and the zinc that came with the model: 15 + 1 atoms, none of the 48 residues' atoms
+    expect(built.part.picks.count).toBeLessThan(20);
+    expect(built.ligandXyz.length / 3).toBe(built.part.picks.count + built.hydrogensHidden);
+  });
+
+  it('is dashed: segments are drawn in runs with gaps between them, so it cannot be mistaken for the receptor\'s solid tube', () => {
+    const solid = buildReceptor(complex).part.tubeCount;
+    const dashed = buildPose(complex, 'model', LAYER.POSE, SLOT.CARBON_B2).part.tubeCount;
+    expect(dashed).toBeGreaterThan(0);
+    expect(dashed).toBeLessThan(solid);
+  });
+
+  it('keeps the bounds of the pose on the ligand, so the camera frames the molecule and not the protein', () => {
+    const withProtein = buildPose(complex, 'model', LAYER.POSE, SLOT.CARBON_B2);
+    const alone = buildPose(parseStructure(demoLigandPdb()), 'alone', LAYER.POSE, SLOT.CARBON_B2);
+    expect(withProtein.part.radius).toBeLessThan(alone.part.radius + 3);
+    expect(withProtein.induced).not.toBeNull();
+    expect(alone.induced).toBeNull();
   });
 });

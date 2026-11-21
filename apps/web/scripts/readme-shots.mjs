@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The six screenshots of the README (docs/screenshots/*.png), taken against the built interface and the fake API so they can be
+// The nine screenshots of the README (docs/screenshots/*.png), taken against the built interface and the fake API so they can be
 // regenerated after any visual change: same states, same routes, 1440 x 920 at device pixel ratio 2 (2880 x 1840), dark, reduced motion
 // (nothing is caught mid-animation). The data is the Example screen of the fake API, as in every earlier set.
 //
@@ -67,6 +67,22 @@ const SHOTS = {
       await page.evaluate(() => globalThis.document.querySelectorAll('[data-viewer-software]').forEach((el) => el.remove()));
     },
   },
+  'pose-3d-contacts': {
+    route: '/screens/run-finished/results/benznidazole',
+    state: 'screens',
+    wait: 1200,
+    before: async (page) => {
+      await page.route('**/api/runs/*/receptor', (r) => r.fulfill({ status: 200, contentType: 'chemical/x-pdb', body: tr }));
+    },
+    act: async (page) => {
+      await page.locator('[data-viewer-stage]').first().waitFor({ timeout: 20000 });
+      await page.waitForFunction(() => globalThis.document.querySelector('[data-viewer-stage]')?.getAttribute('data-gl') === 'ready', null, { timeout: 30000 }).catch(() => undefined);
+      await page.waitForTimeout(2500);
+      await page.evaluate(() => globalThis.document.querySelectorAll('[data-viewer-software]').forEach((el) => el.remove()));
+    },
+  },
+  'live-telemetry': { route: '/screens/run-running', state: 'running', wait: 1800 },
+  'compare-concordance': { route: '/compare?a=run-finished&b=run-paused&mode=screens', state: 'screens', wait: 1800 },
   'engines-hub': { route: '/engines', state: 'screens', wait: 1500 },
   'record-provenance': { route: '/screens/run-finished/record', state: 'screens', wait: 1500 },
 };
@@ -82,7 +98,9 @@ for (const [name, shot] of Object.entries(SHOTS)) {
   if (only && !only.includes(name)) continue;
   await page.unrouteAll({ behavior: 'ignoreErrors' });
   await shot.before?.(page);
-  await page.goto(`${base}${shot.route}?state=${shot.state}`);
+  // The scenario is selected on the fake API itself, so the address of the page carries no parameter the product would report as unknown.
+  await page.request.post(`${base}/__fake/select?state=${shot.state}`, { data: { state: shot.state } });
+  await page.goto(`${base}${shot.route}`);
   await page.waitForSelector('main#main', { timeout: 20000 }).catch(() => undefined);
   await page.waitForLoadState('networkidle').catch(() => undefined);
   await page.waitForTimeout(shot.wait);

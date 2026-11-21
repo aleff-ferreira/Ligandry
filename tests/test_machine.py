@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from ligandry import settings as store
+from ligandry import __version__, settings as store
 from ligandry.api import capabilities, machine
 from ligandry.api.app import app
 from ligandry.api.session import make_client
@@ -55,7 +55,7 @@ def test_system_keeps_every_existing_field_and_adds_the_contract_fields_with_sou
     assert body["network"] == {"online": None, "checked_at": None, "work_offline": False}   # no probe ran: null, not a guess
     assert body["fingerprint"]["arch"] == body["arch"] and body["fingerprint_at_install"] is None
     assert body["machine_changed"] is None and body["simulated"] is None
-    assert body["version"] == "0.1.0" and body["detected_at"].endswith("Z") and body["detect_seconds"] >= 0
+    assert body["version"] == __version__ and body["detected_at"].endswith("Z") and body["detect_seconds"] >= 0
     assert body["nvidia"]["source"] and body["opencl"]["source"]
     if body["nvidia"]["smi"]:
         gpu = body["gpus"][0]
@@ -88,6 +88,8 @@ def test_supported_follows_the_states_of_ux_spec_3_7():
     assert s04["status"] == "unsupported" and s04["state_id"] == "S04" and s04["reason"]
     mint = machine.supported(info(distro="linuxmint", distro_like="ubuntu debian", distro_version="22"))
     assert mint["status"] == "untested_derivative" and "linuxmint" in mint["reason"]
+    deb = machine.supported(info(distro="debian", distro_like="", distro_version="12"))
+    assert deb["status"] == "untested_derivative" and "Debian" in deb["reason"]
     assert machine.supported(info(os="macos", distro="macos"))["status"] == "unsupported"
     assert machine.supported(info(jetson=True))["state_id"] == "S41"
 
@@ -132,7 +134,7 @@ def test_status_is_cheap_and_complete(client, monkeypatch):
     assert detections == []
     assert set(body) == {"api", "gpus", "gpus_unavailable_reason", "needs_you", "install", "disk", "engines", "runs",
                          "attention", "sampled_at"}
-    assert body["api"]["version"] == "0.1.0" and body["api"]["pid"] == os.getpid() and body["api"]["uptime_s"] >= 0
+    assert body["api"]["version"] == __version__ and body["api"]["pid"] == os.getpid() and body["api"]["uptime_s"] >= 0
     assert body["needs_you"] == 0 and body["install"] is None and body["runs"] == {"running": 0, "paused": 0}
     assert body["disk"]["data_total_bytes"] > 0 and body["disk"]["warning"] is None
     assert [e["id"] for e in body["engines"]] == [e for e in machine.ENGINE_ORDER if e in REGISTRY] + \

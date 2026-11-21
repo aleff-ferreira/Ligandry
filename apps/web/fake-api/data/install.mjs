@@ -2,6 +2,7 @@
 // Five timelines, chosen by the injected fault: a clean run, a failed build (S29), a full disk (S47), a checksum
 // mismatch (S22) and a cancel after the current part (3.10.1). Every step says what it is for and what it will not
 // touch; nothing here needs sudo (L10).
+import { PKG_VERSION } from './system.mjs';
 const iso = (offsetMs = 0) => new Date(Date.now() + offsetMs).toISOString();
 const GB = 1024 ** 3;
 
@@ -77,7 +78,7 @@ export function installPlan(sc, body = {}) {
     blockers,
     notices: [],
     equivalent_command: `ligandry install --profile ${body.profile ?? 'starter'}`,
-    lock: { version: 1, created_at: iso(), host: { arch: 'x86_64', gpus: ['RTX 5070'], prefix: '~/.ligandry' }, components: [], ligandry: '0.1.0' },
+    lock: { version: 1, created_at: iso(), host: { arch: 'x86_64', gpus: ['RTX 5070'], prefix: '~/.ligandry' }, components: [], ligandry: PKG_VERSION },
   };
 }
 

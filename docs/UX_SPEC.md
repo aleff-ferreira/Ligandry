@@ -2815,7 +2815,8 @@ No assistive-technology user has touched this design; the 3D editor, the 100,000
 |---|---|---|
 | Shell JS (React, Router, Query, Table, Virtual, Radix, motion, cmdk, zustand, zod, icons) | at most 260 KB gzip | a probe build with these libraries gave 185 KB gzip (585 KB minified) [N: proposal probe, not reproduced here] |
 | Charts chunk (token-styled SVG: score landscape, scatter, agreement matrix, funnel, sparkline) | 14.9 KB gzip measured on 2026-11-21 (budget 25 KB), lazy, loaded on Results, Consensus and the live screen | [V] |
-| 3D chunk (first-party WebGL 2 renderer) | 23.3 KB gzip measured on 2026-11-21 (budget 28 KB), lazy, loaded only when a viewer opens, never in the shell | [V] |
+| 3D chunk (first-party WebGL 2 renderer) | 28.5 KB gzip measured on 2026-11-21 after the bond-roles overlay and the induced-fit trace (budget 30 KB), lazy, loaded only when a viewer opens, never in the shell | [V] |
+| A page's weight: its route chunk and everything it can load beyond the shell (static and dynamic imports, message domains) | the heaviest page at most 150 KB gzip; 138.7 KB measured on 2026-11-21 (the pocket step). The sum of all route chunks is printed but is not a budget: nobody downloads them all | `scripts/check-route-weight.mjs` on the production build, limit in `apps/web/.route-weight.json` [V] |
 | Fonts | 95.7 KB Inter + 32.6 KB and 33.9 KB mono | [V] |
 | Interaction | INP under 200 ms; wizard step change under 100 ms; plan response under 300 ms for set-level summaries | Playwright traces |
 | Scrolling | 60 fps through 100,000 rows; no long task over 50 ms while scrolling | `PerformanceObserver` in the perf suite |

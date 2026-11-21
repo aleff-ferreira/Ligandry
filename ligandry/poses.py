@@ -10,10 +10,13 @@ environment once per molecule and caches the file next to the engine output.
 from __future__ import annotations
 
 import gzip
+import itertools
 import json
 import math
+import os
 import re
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -60,6 +63,239 @@ def heavy_rmsd(a: Sequence[Dict[str, Any]], b: Sequence[Dict[str, Any]]) -> Opti
                                for p, q in zip(ha, hb)) / len(ha)), 3)
 
 
+_LONG_BOND_ELEMENTS = {"S", "P", "Cl", "Br", "I", "Si", "Se"}
+
+
+def _dist_sq(p: Dict[str, Any], q: Dict[str, Any]) -> float:
+    return (p["x"] - q["x"]) ** 2 + (p["y"] - q["y"]) ** 2 + (p["z"] - q["z"]) ** 2
+
+
+def _build_heavy_graph(atoms: Sequence[Dict[str, Any]]) -> Tuple[List[int], Dict[int, List[int]], Dict[int, Dict[str, List[int]]], Dict[int, Any]]:
+    """Decompose heavy atoms into core vertices, core adjacency, leaf groups per core vertex, and 3-round WL colors."""
+    m = len(atoms)
+    adj: List[List[int]] = [[] for _ in range(m)]
+    for i in range(m):
+        ei = atoms[i]["element"]
+        for j in range(i + 1, m):
+            cutoff = 2.25 if (ei in _LONG_BOND_ELEMENTS or atoms[j]["element"] in _LONG_BOND_ELEMENTS) else 1.95
+            d2 = _dist_sq(atoms[i], atoms[j])
+            if 0.16 <= d2 <= cutoff * cutoff:
+                adj[i].append(j)
+                adj[j].append(i)
+    is_leaf = [len(adj[i]) == 1 and len(adj[adj[i][0]]) > 1 for i in range(m)]
+    core = [i for i in range(m) if not is_leaf[i]]
+    core_adj = {u: [v for v in adj[u] if not is_leaf[v]] for u in core}
+    leaves: Dict[int, Dict[str, List[int]]] = {u: {} for u in core}
+    for i in range(m):
+        if is_leaf[i]:
+            parent = adj[i][0]
+            leaves[parent].setdefault(atoms[i]["element"], []).append(i)
+    color: Dict[int, Any] = {
+        u: (atoms[u]["element"], len(core_adj[u]), tuple(sorted((el, len(ix)) for el, ix in leaves[u].items())))
+        for u in core
+    }
+    for _ in range(3):
+        color = {u: (color[u], tuple(sorted(color[v] for v in core_adj[u]))) for u in core}
+    return core, core_adj, leaves, color
+
+
+def _leaf_match_cost(atoms_a: Sequence[Dict[str, Any]], leaves_u: Dict[str, List[int]],
+                     atoms_b: Sequence[Dict[str, Any]], leaves_v: Dict[str, List[int]]) -> float:
+    total = 0.0
+    for el, idxs_a in leaves_u.items():
+        idxs_b = leaves_v[el]
+        k = len(idxs_a)
+        if k == 1:
+            total += _dist_sq(atoms_a[idxs_a[0]], atoms_b[idxs_b[0]])
+        elif k <= 4:
+            total += min(
+                sum(_dist_sq(atoms_a[idxs_a[r]], atoms_b[perm[r]]) for r in range(k))
+                for perm in itertools.permutations(idxs_b)
+            )
+        else:
+            rem = list(idxs_b)
+            for ia in idxs_a:
+                best_j = min(rem, key=lambda jb: _dist_sq(atoms_a[ia], atoms_b[jb]))
+                total += _dist_sq(atoms_a[ia], atoms_b[best_j])
+                rem.remove(best_j)
+    return total
+
+
+def _largest_component(atoms: Sequence[Dict[str, Any]]) -> Tuple[List[int], int]:
+    """Indices of the largest connected heavy-atom component and total component count."""
+    m = len(atoms)
+    adj: List[List[int]] = [[] for _ in range(m)]
+    for i in range(m):
+        ei = atoms[i]["element"]
+        for j in range(i + 1, m):
+            cutoff = 2.25 if (ei in _LONG_BOND_ELEMENTS or atoms[j]["element"] in _LONG_BOND_ELEMENTS) else 1.95
+            d2 = _dist_sq(atoms[i], atoms[j])
+            if 0.16 <= d2 <= cutoff * cutoff:
+                adj[i].append(j)
+                adj[j].append(i)
+    seen = [False] * m
+    comps: List[List[int]] = []
+    for start in range(m):
+        if seen[start]:
+            continue
+        comp: List[int] = []
+        stack = [start]
+        seen[start] = True
+        while stack:
+            u = stack.pop()
+            comp.append(u)
+            for nb in adj[u]:
+                if not seen[nb]:
+                    seen[nb] = True
+                    stack.append(nb)
+        comp.sort()
+        comps.append(comp)
+    best = max(comps, key=lambda c: (len(c), -c[0])) if comps else []
+    return best, len(comps)
+
+
+def _chiral_signatures(
+    atoms: Sequence[Dict[str, Any]],
+    core: Sequence[int],
+    core_adj: Dict[int, List[int]],
+    leaves: Dict[int, Dict[str, List[int]]],
+    color: Dict[int, Any],
+) -> Dict[int, Optional[float]]:
+    """Signed normalized triple-product volume for tetrahedral stereocenters with distinct neighbor colors."""
+    sigs: Dict[int, Optional[float]] = {}
+    for u in core:
+        if any(len(ix) >= 2 for ix in leaves[u].values()):
+            sigs[u] = None
+            continue
+        deg = len(core_adj[u]) + len(leaves[u])
+        el = atoms[u]["element"]
+        if not ((deg == 3 and el == "C") or (deg == 4 and el in {"C", "Si", "P", "S"})):
+            sigs[u] = None
+            continue
+        keyed: List[Tuple[Any, int]] = [((0, color[nb]), nb) for nb in core_adj[u]]
+        keyed.extend(((1, kel), ix[0]) for kel, ix in leaves[u].items())
+        if len({k for k, _ in keyed}) != deg:
+            sigs[u] = None
+            continue
+        keyed.sort(key=lambda pair: pair[0])
+        p = atoms[u]
+        vecs: List[Tuple[float, float, float]] = []
+        valid = True
+        for _, nb in keyed[:3]:
+            dx = atoms[nb]["x"] - p["x"]
+            dy = atoms[nb]["y"] - p["y"]
+            dz = atoms[nb]["z"] - p["z"]
+            norm = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if norm < 1e-6:
+                valid = False
+                break
+            vecs.append((dx / norm, dy / norm, dz / norm))
+        if not valid:
+            sigs[u] = None
+            continue
+        (x0, y0, z0), (x1, y1, z1), (x2, y2, z2) = vecs
+        sigs[u] = x0 * (y1 * z2 - z1 * y2) - y0 * (x1 * z2 - z1 * x2) + z0 * (x1 * y2 - y1 * x2)
+    return sigs
+
+
+def symmetry_rmsd(a: Sequence[Dict[str, Any]], b: Sequence[Dict[str, Any]]) -> Optional[float]:
+    """Symmetry-corrected heavy-atom RMSD via WL-colored core graph isomorphism + chiral parity + leaf matching."""
+    ha = [x for x in a if x["element"] != "H"]
+    hb = [x for x in b if x["element"] != "H"]
+    m = len(ha)
+    if not m or m != len(hb):
+        return None
+    if sorted(x["element"] for x in ha) != sorted(x["element"] for x in hb):
+        return None
+    comp_a, ncomp_a = _largest_component(ha)
+    comp_b, ncomp_b = _largest_component(hb)
+    if (
+        ncomp_a > 1
+        and ncomp_b > 1
+        and 1 < len(comp_a) < m
+        and len(comp_a) == len(comp_b)
+        and sorted(ha[i]["element"] for i in comp_a) == sorted(hb[j]["element"] for j in comp_b)
+    ):
+        ha = [ha[i] for i in comp_a]
+        hb = [hb[j] for j in comp_b]
+        m = len(ha)
+    file_order_sq = sum(_dist_sq(ha[i], hb[i]) for i in range(m)) if [x["element"] for x in ha] == [x["element"] for x in hb] else float("inf")
+    core_a, cadj_a, leaves_a, col_a = _build_heavy_graph(ha)
+    core_b, cadj_b, leaves_b, col_b = _build_heavy_graph(hb)
+    if len(core_a) != len(core_b) or sorted(col_a.values()) != sorted(col_b.values()):
+        return round(math.sqrt(file_order_sq / m), 3) if math.isfinite(file_order_sq) else None
+    chiral_a = _chiral_signatures(ha, core_a, cadj_a, leaves_a, col_a)
+    chiral_b = _chiral_signatures(hb, core_b, cadj_b, leaves_b, col_b)
+
+    def chiral_ok(u: int, v: int) -> bool:
+        sa, sb = chiral_a.get(u), chiral_b.get(v)
+        return not (sa is not None and sb is not None and abs(sa) > 0.35 and abs(sb) > 0.35 and sa * sb < 0.0)
+
+    cset_b = {v: set(cadj_b[v]) for v in core_b}
+    by_col_b: Dict[Any, List[int]] = {}
+    for v in core_b:
+        by_col_b.setdefault(col_b[v], []).append(v)
+    order_a: List[int] = []
+    remaining = set(core_a)
+    while remaining:
+        nxt = min(
+            remaining,
+            key=lambda u: (
+                0 if any(nb in order_a for nb in cadj_a[u]) else 1,
+                len(by_col_b[col_a[u]]),
+                -len(cadj_a[u]),
+                u,
+            ),
+        )
+        order_a.append(nxt)
+        remaining.remove(nxt)
+    placed_nbs = {u: [nb for nb in cadj_a[u] if order_a.index(nb) < order_a.index(u)] for u in order_a}
+    cost_cache: Dict[Tuple[int, int], float] = {}
+
+    def node_cost(u: int, v: int) -> float:
+        res = cost_cache.get((u, v))
+        if res is None:
+            res = _dist_sq(ha[u], hb[v]) + _leaf_match_cost(ha, leaves_a[u], hb, leaves_b[v])
+            cost_cache[(u, v)] = res
+        return res
+
+    best_sq = float("inf")
+    if core_a == core_b and all(
+        col_a[u] == col_b[u] and set(cadj_a[u]) == cset_b[u] and chiral_ok(u, u)
+        for u in core_a
+    ):
+        best_sq = sum(node_cost(u, u) for u in core_a)
+
+    mapping: Dict[int, int] = {}
+    used_b: set[int] = set()
+    states = 0
+
+    def backtrack(idx: int, acc_sq: float) -> None:
+        nonlocal best_sq, states
+        if acc_sq >= best_sq or states >= 2048:
+            return
+        if idx == len(order_a):
+            best_sq = acc_sq
+            return
+        states += 1
+        u = order_a[idx]
+        req_b = [mapping[nb] for nb in placed_nbs[u]]
+        cands = [v for v in by_col_b[col_a[u]] if v not in used_b and chiral_ok(u, v) and all(rb in cset_b[v] for rb in req_b)]
+        cands.sort(key=lambda v: node_cost(u, v))
+        for v in cands:
+            nc = acc_sq + node_cost(u, v)
+            if nc >= best_sq:
+                break
+            mapping[u] = v
+            used_b.add(v)
+            backtrack(idx + 1, nc)
+            used_b.remove(v)
+            del mapping[u]
+
+    backtrack(0, 0.0)
+    return round(math.sqrt(best_sq / m), 3) if math.isfinite(best_sq) else None
+
+
 # ---- AutoDock-GPU --------------------------------------------------------------------------------
 def _dlg_path(result: Dict[str, Any]) -> Optional[Path]:
     pose_path = result.get("pose_path")
@@ -93,6 +329,7 @@ def adg_poses(result: Dict[str, Any]) -> Dict[str, Any]:
                       "cluster_rmsd_angstrom": row.cluster_rmsd if row else None,
                       "reference_rmsd_angstrom": row.reference_rmsd if row else None,
                       "rmsd_to_best_angstrom": heavy_rmsd(atoms, best_atoms) if run != parsed.best_run else 0.0,
+                      "rmsd_symmetry_angstrom": symmetry_rmsd(atoms, best_atoms) if run != parsed.best_run else 0.0,
                       "breakdown": parsed.breakdowns.get(run, {}), "cluster_size": cluster.size if cluster else None})
     clusters = [{"rank": c.rank, "lowest_energy_kcal_mol": c.lowest_energy, "run": c.run, "mean_energy_kcal_mol": c.mean_energy,
                  "size": c.size} for c in parsed.clusters]
@@ -142,11 +379,13 @@ def gnina_poses(result: Dict[str, Any]) -> Dict[str, Any]:
     atoms_best = _sdf_atoms(scored[best_vina - 1][0])
     poses = []
     for i, (rec, tags) in enumerate(scored, 1):
+        atoms_i = _sdf_atoms(rec)
         poses.append({"n": i, "minimized_affinity_kcal_mol": float(tags["minimizedAffinity"]),
                       "cnn_score": _float(tags.get("CNNscore")), "cnn_affinity": _float(tags.get("CNNaffinity")),
                       "cnn_vs": _float(tags.get("CNN_VS")), "cnn_variance": _float(tags.get("CNNaffinity_variance")),
                       "is_best_vina": i == best_vina, "is_gnina_favourite": i == 1,
-                      "rmsd_to_best_angstrom": heavy_rmsd(_sdf_atoms(rec), atoms_best) if i != best_vina else 0.0})
+                      "rmsd_to_best_angstrom": heavy_rmsd(atoms_i, atoms_best) if i != best_vina else 0.0,
+                      "rmsd_symmetry_angstrom": symmetry_rmsd(atoms_i, atoms_best) if i != best_vina else 0.0})
     return {"available": True, "engine": "gnina", "n_poses": len(poses), "best": best_vina, "poses": poses,
             "pose_choice": {"shown": "best_vina", "pose": best_vina, "gnina_favourite": 1, "id": "GN-RANK",
                             "text": f"These numbers are for pose {best_vina} of {len(poses)}, the pose with the best Vina score. "
@@ -207,15 +446,510 @@ def vina_poses(result: Dict[str, Any]) -> Dict[str, Any]:
     if path is None or not path.is_file():
         return {"available": False, "reason": "the output file is not on disk any more", "poses": []}
     blocks = pdbqt_models(path.read_text(errors="ignore"))
+    best_atoms = parse_atoms(blocks[0]) if blocks else []
     poses = []
     for i, block in enumerate(blocks, 1):
-        m = re.search(r"REMARK VINA RESULT:\s+(-?\d+\.\d+)", block)
-        poses.append({"n": i, "vina_kcal_mol": float(m.group(1)) if m else None, "is_best": i == 1})
-    return {"available": True, "engine": result["engine"], "n_poses": len(poses), "best": 1, "poses": poses}
+        m = re.search(r"REMARK VINA RESULT:\s+([+-]?\d+\.\d+)", block)
+        atoms = parse_atoms(block)
+        poses.append({"n": i, "vina_kcal_mol": float(m.group(1)) if m else None, "is_best": i == 1,
+                      "rmsd_to_best_angstrom": heavy_rmsd(atoms, best_atoms) if i != 1 else 0.0,
+                      "rmsd_symmetry_angstrom": symmetry_rmsd(atoms, best_atoms) if i != 1 else 0.0})
+    return {"available": True, "engine": result["engine"], "n_poses": len(poses), "best": 1, "poses": poses,
+            "rmsd_note": "RMSD to the best pose: heavy atoms in file order, no symmetry correction"}
+
+
+# ---- Kabsch 3D superposition & unified coordinate frame (Boltz-2 & DynamicBind) -----------------
+_STD_AA = {
+    "ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE",
+    "LEU", "LYS", "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL",
+    "MSE", "HID", "HIE", "HIP", "CYX", "ASH", "GLH", "LYN",
+}
+
+
+def _extract_ca_atoms(pdb_text: str) -> List[Dict[str, Any]]:
+    """Extract ordered C-alpha atoms from ATOM records of a PDB string (deduplicating altlocs per residue)."""
+    ca: List[Dict[str, Any]] = []
+    seen: set[Tuple[str, str]] = set()
+    for line in pdb_text.splitlines():
+        if not line.startswith("ATOM") or len(line) < 54:
+            continue
+        aname = line[12:16].strip()
+        if aname != "CA":
+            continue
+        resname = line[17:20].strip()
+        chain = line[21:22].strip() or "A"
+        resnum = line[22:27].strip()
+        if (chain, resnum) in seen:
+            continue
+        try:
+            x, y, z = float(line[30:38]), float(line[38:46]), float(line[46:54])
+        except ValueError:
+            continue
+        bfac = _float(line[60:66].strip()) if len(line) >= 66 else None
+        seen.add((chain, resnum))
+        ca.append({"chain": chain, "resnum": resnum, "resname": resname, "x": x, "y": y, "z": z, "bfactor": bfac})
+    return ca
+
+
+def _match_ca_pairs(
+    mobile_ca: Sequence[Dict[str, Any]],
+    target_ca: Sequence[Dict[str, Any]],
+) -> Tuple[List[Tuple[float, float, float]], List[Tuple[float, float, float]]]:
+    """Match C-alpha coordinates between predicted protein (mobile) and reference receptor (target)."""
+    if len(mobile_ca) < 3 or len(target_ca) < 3:
+        return [], []
+    min_req = max(3, int(0.5 * min(len(mobile_ca), len(target_ca))))
+
+    # Tier 1: Exact (chain, resnum, resname) or (chain, resnum) match
+    tgt_by_cr = {(a["chain"], a["resnum"]): a for a in target_ca}
+    m1, t1 = [], []
+    for a in mobile_ca:
+        b = tgt_by_cr.get((a["chain"], a["resnum"]))
+        if b is not None and (a["resname"] == b["resname"] or not a["resname"] or not b["resname"]):
+            m1.append((a["x"], a["y"], a["z"]))
+            t1.append((b["x"], b["y"], b["z"]))
+    if len(m1) >= min_req:
+        return m1, t1
+
+    # Tier 2: Chain-agnostic (resnum, resname) match (e.g., Boltz-2 chain A vs receptor chain B)
+    tgt_by_r: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for a in target_ca:
+        tgt_by_r.setdefault((a["resnum"], a["resname"]), a)
+    m2, t2 = [], []
+    for a in mobile_ca:
+        b = tgt_by_r.get((a["resnum"], a["resname"]))
+        if b is not None:
+            m2.append((a["x"], a["y"], a["z"]))
+            t2.append((b["x"], b["y"], b["z"]))
+    if len(m2) >= min_req:
+        return m2, t2
+
+    # Tier 3: 1-to-1 ordered sequence match when C-alpha counts are identical (Boltz-2 renumbered 1..N)
+    if len(mobile_ca) == len(target_ca):
+        return (
+            [(a["x"], a["y"], a["z"]) for a in mobile_ca],
+            [(b["x"], b["y"], b["z"]) for b in target_ca],
+        )
+
+    # Tier 4: Dynamic programming LCS alignment on residue names when lengths differ slightly
+    n_m, n_t = len(mobile_ca), len(target_ca)
+    if n_m <= 2500 and n_t <= 2500:
+        dp = [[0] * (n_t + 1) for _ in range(n_m + 1)]
+        for i in range(n_m - 1, -1, -1):
+            ri = mobile_ca[i]["resname"]
+            row_i = dp[i]
+            row_next = dp[i + 1]
+            for j in range(n_t - 1, -1, -1):
+                if ri == target_ca[j]["resname"]:
+                    row_i[j] = 1 + row_next[j + 1]
+                else:
+                    row_i[j] = row_next[j] if row_next[j] >= row_i[j + 1] else row_i[j + 1]
+        m4, t4 = [], []
+        i, j = 0, 0
+        while i < n_m and j < n_t:
+            if mobile_ca[i]["resname"] == target_ca[j]["resname"]:
+                m4.append((mobile_ca[i]["x"], mobile_ca[i]["y"], mobile_ca[i]["z"]))
+                t4.append((target_ca[j]["x"], target_ca[j]["y"], target_ca[j]["z"]))
+                i += 1
+                j += 1
+            elif dp[i + 1][j] >= dp[i][j + 1]:
+                i += 1
+            else:
+                j += 1
+        if len(m4) >= 3:
+            return m4, t4
+
+    return [], []
+
+
+def kabsch_transform(
+    mobile_pts: Sequence[Tuple[float, float, float]],
+    target_pts: Sequence[Tuple[float, float, float]],
+) -> Optional[Tuple[List[List[float]], List[float], float]]:
+    """Optimal proper rigid-body rotation R (3x3 row-vector form) and translation t (3,) superposing mobile onto target.
+
+    Minimizes RMSD over matched 3D points `p_aligned = p @ R + t` with det(R) = +1.
+    Returns `(R, t, rmsd_A)` or None when fewer than 3 non-degenerate points are given.
+    """
+    if len(mobile_pts) < 3 or len(mobile_pts) != len(target_pts):
+        return None
+    import numpy as np
+
+    P = np.asarray(mobile_pts, dtype=np.float64)
+    Q = np.asarray(target_pts, dtype=np.float64)
+    p_bar = P.mean(axis=0)
+    q_bar = Q.mean(axis=0)
+    Pc = P - p_bar
+    Qc = Q - q_bar
+    H = Pc.T @ Qc
+    U, _, Vt = np.linalg.svd(H)
+    det_sign = 1.0 if float(np.linalg.det(U @ Vt)) >= 0.0 else -1.0
+    D = np.diag([1.0, 1.0, det_sign])
+    R_row = U @ D @ Vt
+    t = q_bar - (p_bar @ R_row)
+    aligned = (P @ R_row) + t
+    rmsd = float(np.sqrt(np.mean(np.sum((aligned - Q) ** 2, axis=1))))
+    return R_row.tolist(), t.tolist(), round(rmsd, 3)
+
+
+def _apply_point(x: float, y: float, z: float, rot: Sequence[Sequence[float]], trans: Sequence[float]) -> Tuple[float, float, float]:
+    nx = x * rot[0][0] + y * rot[1][0] + z * rot[2][0] + trans[0]
+    ny = x * rot[0][1] + y * rot[1][1] + z * rot[2][1] + trans[1]
+    nz = x * rot[0][2] + y * rot[1][2] + z * rot[2][2] + trans[2]
+    return nx, ny, nz
+
+
+def _apply_transform_pdb(pdb_text: str, rot: Sequence[Sequence[float]], trans: Sequence[float]) -> str:
+    """Transform all ATOM/HETATM coordinates in a PDB string by `p' = p @ rot + trans`."""
+    out: List[str] = []
+    for line in pdb_text.splitlines():
+        if line.startswith(("ATOM", "HETATM")) and len(line) >= 54:
+            try:
+                x, y, z = float(line[30:38]), float(line[38:46]), float(line[46:54])
+                nx, ny, nz = _apply_point(x, y, z, rot, trans)
+                line = f"{line[:30]}{nx:8.3f}{ny:8.3f}{nz:8.3f}{line[54:]}"
+            except ValueError:
+                pass
+        out.append(line)
+    return "\n".join(out) + ("\n" if pdb_text.endswith("\n") else "")
+
+
+def _apply_transform_sdf(sdf_text: str, rot: Sequence[Sequence[float]], trans: Sequence[float]) -> str:
+    """Transform all atom coordinates in a V2000 SDF record by `p' = p @ rot + trans`."""
+    lines = sdf_text.splitlines()
+    if len(lines) < 4:
+        return sdf_text
+    try:
+        n_atoms = int(lines[3][:3])
+    except ValueError:
+        return sdf_text
+    for idx in range(4, min(4 + n_atoms, len(lines))):
+        line = lines[idx]
+        if len(line) >= 30:
+            try:
+                x, y, z = float(line[0:10]), float(line[10:20]), float(line[20:30])
+                nx, ny, nz = _apply_point(x, y, z, rot, trans)
+                lines[idx] = f"{nx:10.4f}{ny:10.4f}{nz:10.4f}{line[30:]}"
+            except ValueError:
+                pass
+    return "\n".join(lines) + "\n"
+
+
+def _split_complex_pdb(pdb_text: str, name: str = "LIG") -> Tuple[str, str, Optional[float]]:
+    """Split a co-folded/induced-fit PDB into `(protein_pdb, ligand_pdb, plddt_mean)`.
+
+    `HETATM` records (or non-standard amino acid records on chain B when chain A is protein) become `ligand_pdb`.
+    If the file contains only ligand atoms (or no protein C-alpha records), `ligand_pdb` keeps all atom records.
+    """
+    protein_lines: List[str] = []
+    ligand_lines: List[str] = []
+    conect_lines: List[str] = []
+    bfactors: List[float] = []
+
+    for line in pdb_text.splitlines():
+        if line.startswith("CONECT"):
+            conect_lines.append(line)
+            continue
+        if not line.startswith(("ATOM", "HETATM")) or len(line) < 54:
+            continue
+        resname = line[17:20].strip()
+        chain = line[21:22].strip()
+        is_het = line.startswith("HETATM") or (resname not in _STD_AA and chain != "A")
+        if is_het:
+            lig_line = ("HETATM" + line[6:]) if line.startswith("ATOM") else line
+            ligand_lines.append(lig_line)
+        else:
+            protein_lines.append(line)
+            if len(line) >= 66:
+                bf = _float(line[60:66].strip())
+                if bf is not None and bf > 0.0:
+                    bfactors.append(bf)
+
+    if not ligand_lines and protein_lines:
+        # Fallback if a test fixture wrote ligand atoms as ATOM records with no protein CA trace
+        has_ca = any(l[12:16].strip() == "CA" and l[17:20].strip() in _STD_AA for l in protein_lines)
+        if not has_ca:
+            ligand_lines = [("HETATM" + l[6:]) for l in protein_lines]
+            protein_lines = []
+
+    plddt_mean = round(sum(bfactors) / len(bfactors), 2) if bfactors else None
+    prot_str = ("\n".join([f"COMPND    {name}_protein", *protein_lines, "END"]) + "\n") if protein_lines else ""
+    lig_str = ("\n".join([f"COMPND    {name}", *ligand_lines, *conect_lines, "END"]) + "\n") if ligand_lines else ""
+    return prot_str, lig_str, plddt_mean
+
+
+def pdb_to_sdf(pdb_text: str, name: str = "LIG") -> str:
+    """Convert ligand PDB atom records into a V2000 SDF block with covalent bonds inferred from interatomic distances."""
+    atoms = parse_atoms(pdb_text)
+    n = len(atoms)
+    bonds: List[Tuple[int, int]] = []
+    for i in range(n):
+        ei = atoms[i]["element"]
+        for j in range(i + 1, n):
+            ej = atoms[j]["element"]
+            if ei == "H" and ej == "H":
+                continue
+            if ei == "H" or ej == "H":
+                cutoff = 1.25
+            elif ei in _LONG_BOND_ELEMENTS or ej in _LONG_BOND_ELEMENTS:
+                cutoff = 2.25
+            else:
+                cutoff = 1.90
+            d2 = _dist_sq(atoms[i], atoms[j])
+            if 0.16 <= d2 <= cutoff * cutoff:
+                bonds.append((i + 1, j + 1))
+    out = [name or "LIG", "  Ligandry          3D", "", f"{n:3d}{len(bonds):3d}  0  0  0  0  0  0  0  0999 V2000"]
+    for a in atoms:
+        el = (a.get("element") or "C")[:2]
+        out.append(f"{a['x']:10.4f}{a['y']:10.4f}{a['z']:10.4f} {el:<3} 0  0  0  0  0  0  0  0  0  0  0  0")
+    for a1, a2 in bonds:
+        out.append(f"{a1:3d}{a2:3d}  1  0  0  0  0")
+    out.append("M  END")
+    out.append("$$$$")
+    return "\n".join(out) + "\n"
+
+
+def _discover_receptor_text(result: Dict[str, Any], receptor_text: Optional[str] = None) -> Optional[str]:
+    """Return `receptor_text` if provided, or auto-discover the run's receptor from `result` or `pose_path` ancestors."""
+    if receptor_text:
+        return receptor_text
+    if result.get("receptor_text"):
+        return str(result["receptor_text"])
+    if result.get("receptor_path") and Path(result["receptor_path"]).is_file():
+        rp = Path(result["receptor_path"])
+        raw = rp.read_text(errors="ignore")
+        return pdbqt_to_pdb(raw, rp.stem) if rp.suffix.lower() == ".pdbqt" else raw
+    pose_path = result.get("pose_path")
+    if not pose_path:
+        return None
+    cur = Path(pose_path).resolve().parent
+    for _ in range(7):
+        prep = cur / "prep" / "receptor"
+        if prep.is_dir():
+            pdbqt = next(iter(sorted(prep.glob("*.pdbqt"))), None)
+            if pdbqt is not None:
+                return pdbqt_to_pdb(pdbqt.read_text(errors="ignore"), pdbqt.stem)
+            pdb = next(iter(sorted(prep.glob("*.pdb"))), None)
+            if pdb is not None:
+                return pdb.read_text(errors="ignore")
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return None
+
+
+def _pocket_backbone_rmsd(
+    mobile_ca: Sequence[Dict[str, Any]],
+    target_ca: Sequence[Dict[str, Any]],
+    rot: Sequence[Sequence[float]],
+    trans: Sequence[float],
+    ligand_atoms: Sequence[Dict[str, Any]],
+    pocket_cutoff_A: float = 8.0,
+) -> Optional[float]:
+    """C-alpha RMSD (in Å) after global Kabsch superposition restricted to receptor residues within `pocket_cutoff_A` of the ligand."""
+    heavy = [a for a in ligand_atoms if a.get("element") != "H"]
+    if not heavy:
+        return None
+    m_pts, t_pts = _match_ca_pairs(mobile_ca, target_ca)
+    if not m_pts:
+        return None
+    c2 = pocket_cutoff_A * pocket_cutoff_A
+    sq_dists: List[float] = []
+    for (mx, my, mz), (tx, ty, tz) in zip(m_pts, t_pts):
+        if any((tx - a["x"]) ** 2 + (ty - a["y"]) ** 2 + (tz - a["z"]) ** 2 <= c2 for a in heavy):
+            ax, ay, az = _apply_point(mx, my, mz, rot, trans)
+            sq_dists.append((ax - tx) ** 2 + (ay - ty) ** 2 + (az - tz) ** 2)
+    if not sq_dists:
+        return None
+    return round(math.sqrt(sum(sq_dists) / len(sq_dists)), 3)
+
+
+def _boltz_model_files(pose_path: Path) -> List[Path]:
+    """All `*_model_*.pdb` files belonging to the same Boltz-2 prediction directory, ordered by model index."""
+    if not pose_path.is_file():
+        return []
+    parent = pose_path.parent
+    siblings = sorted(
+        parent.glob("*_model_*.pdb"),
+        key=lambda p: int(re.search(r"_model_(\d+)", p.stem).group(1)) if re.search(r"_model_(\d+)", p.stem) else 0,
+    )
+    return siblings if siblings else [pose_path]
+
+
+def boltz_poses(result: Dict[str, Any], receptor_text: Optional[str] = None) -> Dict[str, Any]:
+    pose_path = Path(result["pose_path"]) if result.get("pose_path") else None
+    if pose_path is None or not pose_path.is_file():
+        return {"available": False, "engine": "boltz2", "n_poses": 0, "best": None, "poses": [],
+                "reason": "the predicted structure is not on disk any more"}
+    files = _boltz_model_files(pose_path)
+    ref_rec = _discover_receptor_text(result, receptor_text)
+    target_ca = _extract_ca_atoms(ref_rec) if ref_rec else []
+    best_atoms: List[Dict[str, Any]] = []
+    poses: List[Dict[str, Any]] = []
+    aligned_any = False
+
+    for i, fpath in enumerate(files, 1):
+        raw = fpath.read_text(errors="ignore")
+        prot_pdb, lig_pdb, plddt_mean = _split_complex_pdb(raw, result.get("ligand", "LIG"))
+        mobile_ca = _extract_ca_atoms(prot_pdb) if prot_pdb else []
+        m_pts, t_pts = _match_ca_pairs(mobile_ca, target_ca) if (mobile_ca and target_ca) else ([], [])
+        kabsch = kabsch_transform(m_pts, t_pts) if len(m_pts) >= 3 else None
+        backbone_rmsd: Optional[float] = None
+        pocket_rmsd: Optional[float] = None
+        if kabsch is not None and lig_pdb:
+            rot, trans, backbone_rmsd = kabsch
+            lig_pdb = _apply_transform_pdb(lig_pdb, rot, trans)
+            atoms_i = parse_atoms(lig_pdb)
+            pocket_rmsd = _pocket_backbone_rmsd(mobile_ca, target_ca, rot, trans, atoms_i)
+            frame_label = "receptor"
+            aligned_any = True
+        else:
+            atoms_i = parse_atoms(lig_pdb or raw)
+            frame_label = "prediction frame: not superposed on the receptor"
+
+        if i == 1:
+            best_atoms = atoms_i
+
+        # Check for per-model confidence JSON alongside the PDB
+        m_idx = re.search(r"_model_(\d+)", fpath.stem)
+        model_num = int(m_idx.group(1)) if m_idx else i - 1
+        conf_files = list(fpath.parent.glob(f"confidence_*_model_{model_num}.json"))
+        conf: Dict[str, Any] = {}
+        if conf_files:
+            try:
+                conf = json.loads(conf_files[0].read_text(errors="ignore"))
+            except ValueError:
+                conf = {}
+
+        poses.append({
+            "n": i,
+            "is_best": i == 1,
+            "frame": frame_label,
+            "backbone_rmsd_angstrom": backbone_rmsd,
+            "pocket_backbone_rmsd_angstrom": pocket_rmsd,
+            "plddt_mean": plddt_mean if plddt_mean is not None else _float(str(conf.get("complex_plddt"))) if conf.get("complex_plddt") is not None else None,
+            "confidence_score": _float(str(conf.get("confidence_score"))) if conf.get("confidence_score") is not None else None,
+            "iptm": _float(str(conf.get("iptm"))) if conf.get("iptm") is not None else None,
+            "has_induced_receptor": bool(prot_pdb),
+            "rmsd_to_best_angstrom": heavy_rmsd(atoms_i, best_atoms) if (i != 1 and best_atoms and atoms_i) else (0.0 if atoms_i else None),
+            "rmsd_symmetry_angstrom": symmetry_rmsd(atoms_i, best_atoms) if (i != 1 and best_atoms and atoms_i) else (0.0 if atoms_i else None),
+        })
+
+    return {
+        "available": True,
+        "engine": "boltz2",
+        "n_poses": len(poses),
+        "best": 1,
+        "frame": "receptor" if aligned_any else "prediction",
+        "poses": poses,
+        "reason": None,
+        "rmsd_note": "Predicted complex Kabsch-superposed onto reference receptor C-alpha atoms" if aligned_any else None,
+    }
+
+
+_DB_RANK = re.compile(r"rank(\d+)_ligand(?:_lddt([0-9.]+))?(?:_affinity([0-9.+-]+))?", re.I)
+
+
+def _dynamicbind_pose_files(pose_path: Path) -> List[Tuple[Path, Optional[Path], Optional[float], Optional[float]]]:
+    """Discover `(ligand_sdf, receptor_pdb, lddt, affinity)` tuples for DynamicBind output."""
+    folder = pose_path if pose_path.is_dir() else pose_path.parent
+    if not folder.is_dir():
+        return []
+    sdfs = sorted(
+        folder.glob("rank*_ligand*.sdf"),
+        key=lambda p: int(_DB_RANK.search(p.stem).group(1)) if _DB_RANK.search(p.stem) else 999,
+    )
+    if not sdfs:
+        if pose_path.is_file() and pose_path.suffix.lower() in (".sdf", ".gz"):
+            sdfs = [pose_path]
+        else:
+            sdfs = sorted(folder.glob("*.sdf"))
+    out: List[Tuple[Path, Optional[Path], Optional[float], Optional[float]]] = []
+    for idx, sdf_file in enumerate(sdfs, 1):
+        m = _DB_RANK.search(sdf_file.stem)
+        rank_num = int(m.group(1)) if m else idx
+        lddt = _float(m.group(2)) if (m and m.group(2)) else None
+        aff = _float(m.group(3)) if (m and m.group(3)) else None
+        rec_candidates = sorted(folder.glob(f"rank{rank_num}_receptor*.pdb"))
+        if not rec_candidates:
+            rec_candidates = sorted(folder.glob("*receptor*.pdb"))
+        rec_file = rec_candidates[0] if rec_candidates else None
+        out.append((sdf_file, rec_file, lddt, aff))
+    return out
+
+
+def dynamicbind_poses(result: Dict[str, Any], receptor_text: Optional[str] = None) -> Dict[str, Any]:
+    pose_path = Path(result["pose_path"]) if result.get("pose_path") else None
+    if pose_path is None or not pose_path.exists():
+        return {"available": False, "reason": "This engine's poses are not saved yet.", "code": "DB-POSES-LOST", "poses": []}
+    discovered = _dynamicbind_pose_files(pose_path)
+    if not discovered:
+        return {"available": False, "reason": "This engine's poses are not saved yet.", "code": "DB-POSES-LOST", "poses": []}
+    ref_rec = _discover_receptor_text(result, receptor_text)
+    target_ca = _extract_ca_atoms(ref_rec) if ref_rec else []
+    extras = result.get("extras") or {}
+    best_atoms: List[Dict[str, Any]] = []
+    poses: List[Dict[str, Any]] = []
+    aligned_any = False
+
+    for i, (sdf_file, rec_file, lddt, aff) in enumerate(discovered, 1):
+        recs = sdf_records(_read_text(sdf_file))
+        if not recs:
+            continue
+        sdf_block, tags = recs[0]
+        if lddt is None:
+            lddt = _float(tags.get("lddt")) or ( _float(str(extras.get("lddt"))) if i == 1 else None)
+        if aff is None:
+            aff = _float(tags.get("affinity")) or (_float(str(extras.get("affinity_best_pose"))) if i == 1 else _float(str(result.get("score"))))
+        backbone_rmsd: Optional[float] = None
+        pocket_rmsd: Optional[float] = None
+        if rec_file is not None and rec_file.is_file() and target_ca:
+            pred_rec = rec_file.read_text(errors="ignore")
+            mobile_ca = _extract_ca_atoms(pred_rec)
+            m_pts, t_pts = _match_ca_pairs(mobile_ca, target_ca)
+            kabsch = kabsch_transform(m_pts, t_pts) if len(m_pts) >= 3 else None
+            if kabsch is not None:
+                rot, trans, backbone_rmsd = kabsch
+                sdf_block = _apply_transform_sdf(sdf_block, rot, trans)
+                atoms_i = _sdf_atoms(sdf_block)
+                pocket_rmsd = _pocket_backbone_rmsd(mobile_ca, target_ca, rot, trans, atoms_i)
+                aligned_any = True
+            else:
+                atoms_i = _sdf_atoms(sdf_block)
+        else:
+            atoms_i = _sdf_atoms(sdf_block)
+
+        if i == 1:
+            best_atoms = atoms_i
+
+        poses.append({
+            "n": i,
+            "is_best": i == 1,
+            "lddt": lddt,
+            "affinity_pkd": aff,
+            "backbone_rmsd_angstrom": backbone_rmsd,
+            "pocket_backbone_rmsd_angstrom": pocket_rmsd,
+            "has_induced_receptor": bool(rec_file and rec_file.is_file()),
+            "rmsd_to_best_angstrom": heavy_rmsd(atoms_i, best_atoms) if (i != 1 and best_atoms and atoms_i) else (0.0 if atoms_i else None),
+            "rmsd_symmetry_angstrom": symmetry_rmsd(atoms_i, best_atoms) if (i != 1 and best_atoms and atoms_i) else (0.0 if atoms_i else None),
+        })
+
+    if not poses:
+        return {"available": False, "reason": "This engine's poses are not saved yet.", "code": "DB-POSES-LOST", "poses": []}
+    return {
+        "available": True,
+        "engine": "dynamicbind",
+        "n_poses": len(poses),
+        "best": 1,
+        "frame": "receptor" if aligned_any else "prediction",
+        "poses": poses,
+        "reason": None,
+        "rmsd_note": "Induced-fit complex Kabsch-superposed onto reference receptor C-alpha atoms" if aligned_any else None,
+    }
 
 
 # ---- generic -------------------------------------------------------------------------------------
-def list_poses(result: Dict[str, Any]) -> Dict[str, Any]:
+def list_poses(result: Dict[str, Any], receptor_text: Optional[str] = None) -> Dict[str, Any]:
     engine = result["engine"]
     if result["status"] != "done":
         return {"available": False, "reason": f"this molecule has no result from {engine}: {result.get('error') or result['status']}", "poses": []}
@@ -226,26 +960,122 @@ def list_poses(result: Dict[str, Any]) -> Dict[str, Any]:
     if engine == "vina-gpu":
         return vina_poses(result)
     if engine == "boltz2":
-        ok = bool(result.get("pose_path")) and Path(result["pose_path"]).is_file()
-        return {"available": ok, "engine": engine, "n_poses": 1 if ok else 0, "best": 1 if ok else None,
-                "poses": [{"n": 1, "is_best": True, "frame": "prediction frame: not superposed on the receptor"}] if ok else [],
-                "reason": None if ok else "the predicted structure is not on disk any more"}
+        return boltz_poses(result, receptor_text=receptor_text)
     if engine == "dynamicbind":
-        return {"available": False, "reason": "This engine's poses are not saved yet.", "code": "DB-POSES-LOST", "poses": []}
+        return dynamicbind_poses(result, receptor_text=receptor_text)
     return {"available": False, "reason": f"{engine} does not provide poses", "poses": []}
 
 
-def pose_text(result: Dict[str, Any], n: int, fmt: str, prefix: Optional[Path] = None) -> Tuple[str, str]:
+def _boltz_pose_text(
+    result: Dict[str, Any],
+    n: int,
+    fmt: str,
+    receptor_text: Optional[str] = None,
+    part: str = "ligand",
+) -> Tuple[str, str]:
+    files = _boltz_model_files(Path(result["pose_path"]))
+    if not 1 <= n <= len(files):
+        raise PoseError("E_POSE_NOT_FOUND", "That pose does not exist.", cause=f"{result['ligand']} has no pose {n}.")
+    raw = files[n - 1].read_text(errors="ignore")
+    prot_pdb, lig_pdb, _ = _split_complex_pdb(raw, result.get("ligand", "LIG"))
+    ref_rec = _discover_receptor_text(result, receptor_text)
+    if prot_pdb and ref_rec:
+        m_pts, t_pts = _match_ca_pairs(_extract_ca_atoms(prot_pdb), _extract_ca_atoms(ref_rec))
+        kabsch = kabsch_transform(m_pts, t_pts) if len(m_pts) >= 3 else None
+        if kabsch is not None:
+            rot, trans, _ = kabsch
+            raw = _apply_transform_pdb(raw, rot, trans)
+            prot_pdb = _apply_transform_pdb(prot_pdb, rot, trans)
+            if lig_pdb:
+                lig_pdb = _apply_transform_pdb(lig_pdb, rot, trans)
+    if part == "protein":
+        if not prot_pdb:
+            raise PoseError("E_POSE_UNAVAILABLE", "No predicted protein backbone in this pose.", status=404)
+        if fmt != "pdb":
+            raise PoseError("E_POSE_FORMAT", "Predicted protein structures are served as PDB (format=pdb).", status=422)
+        return prot_pdb, "chemical/x-pdb"
+    if part == "complex":
+        if fmt != "pdb":
+            raise PoseError("E_POSE_FORMAT", "Complex structures are served as PDB (format=pdb).", status=422)
+        return raw, "chemical/x-pdb"
+    target_pdb = lig_pdb if lig_pdb else raw
+    if fmt == "pdb":
+        return target_pdb, "chemical/x-pdb"
+    if fmt == "sdf":
+        return pdb_to_sdf(target_pdb, result.get("ligand", "LIG")), "chemical/x-mdl-sdfile"
+    raise PoseError("E_POSE_FORMAT", f"boltz2 poses are PDB/SDF files; {fmt} is not available for them.", status=422)
+
+
+def _dynamicbind_pose_text(
+    result: Dict[str, Any],
+    n: int,
+    fmt: str,
+    receptor_text: Optional[str] = None,
+    part: str = "ligand",
+) -> Tuple[str, str]:
+    discovered = _dynamicbind_pose_files(Path(result["pose_path"]))
+    if not 1 <= n <= len(discovered):
+        raise PoseError("E_POSE_NOT_FOUND", "That pose does not exist.", cause=f"{result['ligand']} has no pose {n}.")
+    sdf_file, rec_file, _, _ = discovered[n - 1]
+    recs = sdf_records(_read_text(sdf_file))
+    if not recs:
+        raise PoseError("E_POSE_UNAVAILABLE", "This pose is not available.", cause="DynamicBind's SDF file is empty.")
+    sdf_block = recs[0][0]
+    pred_rec = rec_file.read_text(errors="ignore") if (rec_file and rec_file.is_file()) else ""
+    ref_rec = _discover_receptor_text(result, receptor_text)
+    if pred_rec and ref_rec:
+        m_pts, t_pts = _match_ca_pairs(_extract_ca_atoms(pred_rec), _extract_ca_atoms(ref_rec))
+        kabsch = kabsch_transform(m_pts, t_pts) if len(m_pts) >= 3 else None
+        if kabsch is not None:
+            rot, trans, _ = kabsch
+            sdf_block = _apply_transform_sdf(sdf_block, rot, trans)
+            pred_rec = _apply_transform_pdb(pred_rec, rot, trans)
+    if part == "protein":
+        if not pred_rec:
+            raise PoseError("E_POSE_UNAVAILABLE", "No induced-fit receptor structure was saved for this pose.", status=404)
+        if fmt != "pdb":
+            raise PoseError("E_POSE_FORMAT", "Induced-fit receptor structures are served as PDB (format=pdb).", status=422)
+        return pred_rec, "chemical/x-pdb"
+    if part == "complex":
+        if not pred_rec:
+            raise PoseError("E_POSE_UNAVAILABLE", "No induced-fit receptor structure was saved for this pose.", status=404)
+        if fmt != "pdb":
+            raise PoseError("E_POSE_FORMAT", "Complex structures are served as PDB (format=pdb).", status=422)
+        lig_pdb = sdf_to_pdb(sdf_block, result.get("ligand", "LIG"))
+        prot_lines = [l for l in pred_rec.splitlines() if not l.startswith("END")]
+        lig_lines = [l for l in lig_pdb.splitlines() if l.startswith("HETATM")]
+        return "\n".join([*prot_lines, *lig_lines, "END"]) + "\n", "chemical/x-pdb"
+    if fmt == "sdf":
+        return sdf_block, "chemical/x-mdl-sdfile"
+    if fmt == "pdb":
+        return sdf_to_pdb(sdf_block, result.get("ligand", "LIG")), "chemical/x-pdb"
+    raise PoseError("E_POSE_FORMAT", "DynamicBind poses are SDF/PDB; a PDBQT of this pose does not exist.", status=422)
+
+
+def pose_text(
+    result: Dict[str, Any],
+    n: int,
+    fmt: str,
+    prefix: Optional[Path] = None,
+    receptor_text: Optional[str] = None,
+    part: str = "ligand",
+) -> Tuple[str, str]:
     """(text, media type) of pose `n` of a result in `fmt` (sdf, pdbqt, pdb). Raises PoseError when it cannot."""
     if fmt not in POSE_FORMATS:
         raise PoseError("E_POSE_FORMAT", f"Poses are served as {', '.join(POSE_FORMATS)}, not '{fmt}'.",
                         cause="mmCIF output is not available in this version.", status=422)
-    listing = list_poses(result)
+    listing = list_poses(result, receptor_text=receptor_text)
     if not listing["available"]:
         raise PoseError("E_POSE_UNAVAILABLE", "This pose is not available.", cause=listing.get("reason"))
     if not any(p["n"] == n for p in listing["poses"]):
         raise PoseError("E_POSE_NOT_FOUND", "That pose does not exist.", cause=f"{result['ligand']} has no pose {n}.")
     engine = result["engine"]
+    if engine == "boltz2":
+        return _boltz_pose_text(result, n, fmt, receptor_text=receptor_text, part=part)
+    if engine == "dynamicbind":
+        return _dynamicbind_pose_text(result, n, fmt, receptor_text=receptor_text, part=part)
+    if part in ("protein", "complex"):
+        raise PoseError("E_POSE_FORMAT", f"{engine} holds the receptor rigid; fetch /api/runs/<run_id>/receptor for the protein structure.", status=422)
     if engine == "gnina":
         sdf = gnina_pose_sdf(result, n)
         if sdf is None:
@@ -260,11 +1090,8 @@ def pose_text(result: Dict[str, Any], n: int, fmt: str, prefix: Optional[Path] =
     elif engine == "vina-gpu":
         blocks = pdbqt_models(Path(result["pose_path"]).read_text(errors="ignore"))
         pdbqt = blocks[n - 1]
-    else:                                                     # boltz2: a PDB as written by the engine
-        text = Path(result["pose_path"]).read_text(errors="ignore")
-        if fmt == "pdb":
-            return text, "chemical/x-pdb"
-        raise PoseError("E_POSE_FORMAT", f"{engine} poses are PDB files; {fmt} is not available for them.", status=422)
+    else:
+        pdbqt = None
     if pdbqt is None:
         raise PoseError("E_POSE_UNAVAILABLE", "This pose is not available.", cause="the engine output is gone from disk.")
     if fmt == "pdbqt":
@@ -294,6 +1121,8 @@ def sdf_for(result: Dict[str, Any], n: int, prefix: Optional[Path]) -> str:
 
 
 def convert_poses(source: Path, out: Path, name: str, prefix: Optional[Path], is_dlg: bool) -> None:
+    if out.is_file() and out.stat().st_size > 0:
+        return
     try:
         python = find_tool(prefix or Path.home() / ".ligandry", "meeko-python")
     except PrepError as exc:
@@ -304,18 +1133,24 @@ def convert_poses(source: Path, out: Path, name: str, prefix: Optional[Path], is
         parsed = parse_dlg(source)
         if parsed:
             properties = adg_pose_properties(parsed)
-    job = out.with_suffix(".job.json")
-    job.write_text(json.dumps({"source": str(source), "is_dlg": is_dlg, "out": str(out), "name": name, "properties": properties}))
-    proc = subprocess.run([str(python), str(WORKER), str(job)], capture_output=True, text=True, timeout=300,
-                          stdin=subprocess.DEVNULL)
-    job.unlink(missing_ok=True)
+    tag = f"{os.getpid()}.{threading.get_ident()}"
+    job = out.with_name(f".{out.name}.{tag}.job.json")
+    tmp_out = out.with_name(f".{out.name}.{tag}.tmp.sdf")
     try:
-        answer = json.loads(proc.stdout.strip().splitlines()[-1]) if proc.stdout.strip() else {}
-    except ValueError:
-        answer = {}
-    if proc.returncode != 0 or not answer.get("ok"):
-        raise PoseError("E_POSE_CONVERSION_FAILED", "The pose could not be converted to SDF.",
-                        cause=answer.get("error") or proc.stderr.strip()[-500:] or "the converter printed nothing", status=500)
+        job.write_text(json.dumps({"source": str(source), "is_dlg": is_dlg, "out": str(tmp_out), "name": name, "properties": properties}))
+        proc = subprocess.run([str(python), str(WORKER), str(job)], capture_output=True, text=True, timeout=300,
+                              stdin=subprocess.DEVNULL)
+        try:
+            answer = json.loads(proc.stdout.strip().splitlines()[-1]) if proc.stdout.strip() else {}
+        except ValueError:
+            answer = {}
+        if proc.returncode != 0 or not answer.get("ok") or not tmp_out.is_file():
+            tmp_out.unlink(missing_ok=True)
+            raise PoseError("E_POSE_CONVERSION_FAILED", "The pose could not be converted to SDF.",
+                            cause=answer.get("error") or proc.stderr.strip()[-500:] or "the converter printed nothing", status=500)
+        os.replace(tmp_out, out)
+    finally:
+        job.unlink(missing_ok=True)
 
 
 # ---- format conversion without a toolkit --------------------------------------------------------
@@ -348,7 +1183,8 @@ def sdf_to_pdb(sdf: str, name: str = "LIG") -> str:
     atoms = _sdf_atoms(sdf)
     out = [f"COMPND    {name}"]
     for i, a in enumerate(atoms, 1):
-        out.append(f"HETATM{i:5d} {a['element']:<4} LIG L   1    {a['x']:8.3f}{a['y']:8.3f}{a['z']:8.3f}  1.00  0.00          {a['element']:>2}")
+        aname = f"{a['element']}{i}"[:4]
+        out.append(f"HETATM{i:5d} {aname:<4} LIG L   1    {a['x']:8.3f}{a['y']:8.3f}{a['z']:8.3f}  1.00  0.00          {a['element']:>2}")
     out.append("END")
     return "\n".join(out) + "\n"
 
@@ -405,31 +1241,34 @@ def in_box(centroid: Optional[Sequence[float]], box: Optional[Dict[str, Any]]) -
 
 def _rmsd_figure(value: Optional[float], basis: str) -> Dict[str, Any]:
     if value is None:
-        return missing("atom lists differ: no RMSD", basis=basis)
+        return figure(None, basis, unit="Å", direction="lower_better", reason="atom lists differ: no RMSD")
     return figure(value, basis, unit="Å", direction="lower_better")
 
 
-def _pose_atoms(result: Dict[str, Any], n: int) -> List[Dict[str, Any]]:
+def _pose_atoms(result: Dict[str, Any], n: int, receptor_text: Optional[str] = None) -> List[Dict[str, Any]]:
     try:
-        text, _ = pose_text(result, n, "pdb")
+        text, _ = pose_text(result, n, "pdb", receptor_text=receptor_text, part="ligand")
     except PoseError:
         return []
     return parse_atoms(text)
 
 
 def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[Dict[str, Any]] = None,
-                  engine: Optional[str] = None) -> Dict[str, Any]:
+                  engine: Optional[str] = None, receptor_text: Optional[str] = None) -> Dict[str, Any]:
     """`PoseListDoc` (API_CONTRACT 9.1) for one molecule from its stored result rows (one per engine)."""
     engines: Dict[str, Any] = {}
+    best_atoms_by_engine: Dict[str, List[Dict[str, Any]]] = {}
     ligand = results[0]["ligand"] if results else ""
+    ref_rec_for_checks = _discover_receptor_text(results[0], receptor_text) if results else receptor_text
+    rec_atoms_for_checks = parse_atoms(ref_rec_for_checks) if ref_rec_for_checks else []
     for result in results:
         eid = result["engine"]
         if engine and eid != engine:
             continue
-        listing = list_poses(result)
+        listing = list_poses(result, receptor_text=receptor_text)
         key = result.get("key") or ""
-        native = NATIVE_FORMAT.get(eid, "none")
-        frame = FRAME.get(eid, "receptor")
+        native = "sdf" if (eid == "dynamicbind" and listing.get("available")) else NATIVE_FORMAT.get(eid, "none")
+        frame = listing.get("frame") or FRAME.get(eid, "receptor")
         doc: Dict[str, Any] = {"available": bool(listing.get("available")), "reason": listing.get("reason"),
                                "code": listing.get("code"), "native_format": native, "frame": frame,
                                "best_pose_id": None, "engine_top_pose_id": None, "poses": [], "note": listing.get("rmsd_note"),
@@ -438,13 +1277,15 @@ def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[
             engines[eid] = doc
             continue
         best = listing.get("best")
-        engine_top = {"autodock-gpu": best, "gnina": 1, "vina-gpu": 1, "boltz2": 1}.get(eid, best)
+        engine_top = {"autodock-gpu": best, "gnina": 1, "vina-gpu": 1, "boltz2": 1, "dynamicbind": 1}.get(eid, best)
         dlg = _dlg_path(result) if eid == "autodock-gpu" else None
         source = dlg.name if dlg is not None else Path(result.get("pose_path") or "").name
         poses = []
         for p in listing["poses"]:
             n = int(p["n"])
-            atoms = _pose_atoms(result, n)
+            atoms = _pose_atoms(result, n, receptor_text=receptor_text)
+            if n == best and frame == "receptor" and atoms:
+                best_atoms_by_engine[eid] = atoms
             centroid = _centroid(atoms)
             basis = f"{'dlg' if eid == 'autodock-gpu' else 'engine'}:{source}#pose {n}"
             scores: Dict[str, Any] = {}
@@ -469,22 +1310,74 @@ def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[
             elif eid == "vina-gpu":
                 scores["vina"] = figure(p.get("vina_kcal_mol"), basis, unit="kcal/mol", direction="lower_better")
                 cluster, ref = None, None
+            elif eid == "dynamicbind":
+                scores["affinity"] = figure(p.get("affinity_pkd") if p.get("affinity_pkd") is not None else result.get("score"),
+                                            basis, unit="pKd", direction="higher_better")
+                if p.get("lddt") is not None:
+                    scores["lddt"] = figure(p.get("lddt"), basis, unit="0 to 1", direction="higher_better")
+                cluster, ref = None, None
             else:
                 scores["score"] = figure(result.get("score"), basis, unit=SCORE_META.get(eid, {}).get("unit"),
                                          direction=SCORE_META.get(eid, {}).get("direction"))
+                if p.get("confidence_score") is not None:
+                    scores["confidence_score"] = figure(p.get("confidence_score"), basis, unit="0 to 1", direction="higher_better")
+                if p.get("iptm") is not None:
+                    scores["iptm"] = figure(p.get("iptm"), basis, unit="0 to 1", direction="higher_better")
                 cluster, ref = None, None
             rmsd_best = p.get("rmsd_to_best_angstrom")
-            poses.append({"pose_id": pose_id(key, n), "index": n, "run": n if eid == "autodock-gpu" else None, "cluster": cluster,
-                          "scores": scores, "rmsd_to_best_A": _rmsd_figure(rmsd_best, basis),
-                          "rmsd_to_reference_A": figure(ref, basis, unit="Å", direction="lower_better") if ref is not None else None,
-                          "rmsd_to_control_A": None, "is_best": n == best, "is_engine_top": n == engine_top,
-                          "in_box": in_box(centroid, box) if frame == "receptor" else None, "centroid": centroid,
-                          "atoms": len(atoms) or None, "url": f"/api/runs/{run_id}/poses/{pose_id(key, n)}"})
+            rmsd_sym = p.get("rmsd_symmetry_angstrom")
+            in_box_val = in_box(centroid, box) if frame == "receptor" else None
+            pose_entry: Dict[str, Any] = {
+                "pose_id": pose_id(key, n), "index": n, "run": n if eid == "autodock-gpu" else None, "cluster": cluster,
+                "scores": scores, "rmsd_to_best_A": _rmsd_figure(rmsd_best, basis),
+                "rmsd_symmetry_to_best_A": _rmsd_figure(rmsd_sym, f"derived:symmetry_rmsd:{basis}"),
+                "rmsd_to_reference_A": figure(ref, basis, unit="Å", direction="lower_better") if ref is not None else None,
+                "rmsd_to_control_A": None, "is_best": n == best, "is_engine_top": n == engine_top,
+                "in_box": in_box_val, "centroid": centroid,
+                "atoms": len(atoms) or None, "url": f"/api/runs/{run_id}/poses/{pose_id(key, n)}",
+                "checks": pose_plausibility_checks(atoms, rec_atoms_for_checks if frame == "receptor" else None, in_box_val) if atoms else None,
+            }
+            if p.get("backbone_rmsd_angstrom") is not None:
+                pose_entry["backbone_rmsd_A"] = _rmsd_figure(p["backbone_rmsd_angstrom"], f"derived:kabsch_ca_rmsd:{basis}")
+            if p.get("pocket_backbone_rmsd_angstrom") is not None:
+                pose_entry["pocket_backbone_rmsd_A"] = _rmsd_figure(p["pocket_backbone_rmsd_angstrom"], f"derived:kabsch_pocket_ca_rmsd:{basis}")
+            if p.get("plddt_mean") is not None:
+                pose_entry["plddt_mean"] = p["plddt_mean"]
+            if p.get("has_induced_receptor"):
+                pose_entry["protein_url"] = f"/api/runs/{run_id}/poses/{pose_id(key, n)}?format=pdb&part=protein"
+                pose_entry["complex_url"] = f"/api/runs/{run_id}/poses/{pose_id(key, n)}?format=pdb&part=complex"
+            poses.append(pose_entry)
         doc.update({"poses": poses, "best_pose_id": pose_id(key, best) if best is not None else None,
                     "engine_top_pose_id": pose_id(key, engine_top) if engine_top is not None else None,
                     "clusters": listing.get("clusters"), "n_runs": listing.get("n_runs")})
         engines[eid] = doc
-    return {"ligand": ligand, "engines": engines}
+    for eid, doc in engines.items():
+        if doc.get("available") and eid in best_atoms_by_engine:
+            doc["cross_engine_rmsd_A"] = {
+                other_eid: _rmsd_figure(
+                    symmetry_rmsd(best_atoms_by_engine[eid], other_atoms),
+                    f"derived:symmetry_rmsd:{eid}_vs_{other_eid}",
+                )
+                for other_eid, other_atoms in best_atoms_by_engine.items()
+                if other_eid != eid
+            }
+    top_cross_rmsd: Dict[str, Any] = {}
+    sorted_eids = sorted(best_atoms_by_engine)
+    for idx_a, eid_a in enumerate(sorted_eids):
+        for eid_b in sorted_eids[idx_a + 1:]:
+            top_cross_rmsd[f"{eid_a}:{eid_b}"] = _rmsd_figure(
+                symmetry_rmsd(best_atoms_by_engine[eid_a], best_atoms_by_engine[eid_b]),
+                f"derived:symmetry_rmsd:{eid_a}_vs_{eid_b}",
+            )
+    interaction_consensus = (
+        pocket_interaction_consensus(best_atoms_by_engine, rec_atoms_for_checks)
+        if best_atoms_by_engine and rec_atoms_for_checks
+        else None
+    )
+    out_doc: Dict[str, Any] = {"ligand": ligand, "engines": engines, "cross_engine_rmsd_A": top_cross_rmsd}
+    if interaction_consensus is not None:
+        out_doc["interaction_consensus"] = interaction_consensus
+    return out_doc
 
 
 # ---- serving one pose (API_CONTRACT 9.2) ------------------------------------------------------------------
@@ -512,13 +1405,21 @@ def _with_sdf_properties(record: str, properties: Dict[str, Any]) -> str:
     return body + extra + "\n$$$$\n"
 
 
-def pose_file(result: Dict[str, Any], n: int, fmt: str, prefix: Optional[Path], hydrogens: bool = True,
-              properties: Optional[Dict[str, Any]] = None) -> Tuple[str, str]:
+def pose_file(
+    result: Dict[str, Any],
+    n: int,
+    fmt: str,
+    prefix: Optional[Path],
+    hydrogens: bool = True,
+    properties: Optional[Dict[str, Any]] = None,
+    receptor_text: Optional[str] = None,
+    part: str = "ligand",
+) -> Tuple[str, str]:
     """(text, media type) of pose `n`; SDF records carry `properties` (scores, flexibility, seed, plan hash)."""
     if fmt == "cif":
         raise PoseError("E_POSE_FORMAT", "mmCIF output is not available in this version.", status=422)
-    text, media = pose_text(result, n, fmt, prefix)
-    if fmt == "sdf" and properties:
+    text, media = pose_text(result, n, fmt, prefix, receptor_text=receptor_text, part=part)
+    if fmt == "sdf" and properties and part == "ligand":
         text = _with_sdf_properties(text, properties)
     if not hydrogens:
         text = _strip_hydrogens(text, fmt)
@@ -569,21 +1470,36 @@ def bond_roles(result: Dict[str, Any], n: int, prefix: Optional[Path], audit: Op
     return {**found, "measured": False, "basis": "audit", "code": None, "reason": None}
 
 
-def pose_meta(run_id: str, result: Dict[str, Any], n: int, fmt: str, prefix: Optional[Path], box: Optional[Dict[str, Any]],
-              audit: Optional[Dict[str, Any]] = None, config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    text, _ = pose_text(result, n, fmt if fmt in ("sdf", "pdbqt", "pdb") else "pdb", prefix)
-    atoms = _pose_atoms(result, n)
-    listing = list_poses(result)
+def pose_meta(
+    run_id: str,
+    result: Dict[str, Any],
+    n: int,
+    fmt: str,
+    prefix: Optional[Path],
+    box: Optional[Dict[str, Any]],
+    receptor_text: Optional[str] = None,
+    audit: Optional[Dict[str, Any]] = None,
+    config: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    text, _ = pose_text(result, n, fmt if fmt in ("sdf", "pdbqt", "pdb") else "pdb", prefix, receptor_text=receptor_text)
+    atoms = _pose_atoms(result, n, receptor_text=receptor_text)
+    listing = list_poses(result, receptor_text=receptor_text)
     pose = next((p for p in listing.get("poses", []) if int(p["n"]) == n), {})
     eid = result["engine"]
     scores = {k: v for k, v in pose.items() if isinstance(v, (int, float)) and k not in ("n", "run", "cluster", "cluster_size")}
     source = Path(result.get("pose_path") or "").name
+    frame = listing.get("frame") or FRAME.get(eid, "receptor")
+    native = "sdf" if (eid == "dynamicbind" and listing.get("available")) else NATIVE_FORMAT.get(eid, "none")
     return {"pose_id": pose_id(result.get("key") or "", n), "ligand": result["ligand"], "engine": eid, "index": n,
-            "format_native": NATIVE_FORMAT.get(eid, "none"), "frame": FRAME.get(eid, "receptor"), "scores": scores,
+            "format_native": native, "frame": frame, "scores": scores,
             "atoms": len(atoms), "sha256": hashlib.sha256(text.encode()).hexdigest(),
             "source": {"file": source, "model": n if eid in ("autodock-gpu", "vina-gpu") else None},
-            "centroid": _centroid(atoms), "in_box": in_box(_centroid(atoms), box), "moved_bonds": None,
+            "centroid": _centroid(atoms), "in_box": in_box(_centroid(atoms), box) if frame == "receptor" else None,
+            "moved_bonds": None,
             "bond_roles": bond_roles(result, n, prefix, audit, config),
+            "backbone_rmsd_A": pose.get("backbone_rmsd_angstrom"),
+            "pocket_backbone_rmsd_A": pose.get("pocket_backbone_rmsd_angstrom"),
+            "plddt_mean": pose.get("plddt_mean"),
             "url": f"/api/runs/{run_id}/poses/{pose_id(result.get('key') or '', n)}"}
 
 
@@ -621,14 +1537,278 @@ def energy_doc(result: Dict[str, Any], n: Optional[int], per_bond_kcal: float) -
             "source": {"file": dlg.name, "run": run}}
 
 
-# ---- contacts (API_CONTRACT 9.5) ------------------------------------------------------------------------
-def contacts_doc(result: Dict[str, Any], n: int, receptor_text: str, cutoff: float, prefix: Optional[Path]) -> Dict[str, Any]:
-    """Residues within `cutoff` of the pose: a distance-only observation, never a hydrogen-bond claim (UX_SPEC 6.4)."""
-    text, _ = pose_text(result, n, "pdb", prefix)
+# ---- contacts & geometry-aware typed interactions (API_CONTRACT 9.5) ----------------------------------
+_CHARGED_REC_ATOMS = {
+    ("ASP", "OD1"): "neg", ("ASP", "OD2"): "neg",
+    ("GLU", "OE1"): "neg", ("GLU", "OE2"): "neg",
+    ("LYS", "NZ"): "pos",
+    ("ARG", "NH1"): "pos", ("ARG", "NH2"): "pos", ("ARG", "NE"): "pos",
+    ("HIS", "ND1"): "pos", ("HIS", "NE2"): "pos",
+}
+_AROMATIC_REC_RES = {"PHE", "TYR", "TRP", "HIS"}
+_HYDROPHOBIC_REC_RES = {"ALA", "VAL", "LEU", "ILE", "MET", "PHE", "TRP", "PRO", "TYR"}
+
+
+def typed_interactions(receptor_atoms: Sequence[Dict[str, Any]], ligand_atoms: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Geometry-aware non-covalent interaction classification (H-bond, salt bridge, halogen bond, pi-stacking,
+    cation-pi, hydrophobic contact, and steric clash telemetry) between receptor and ligand heavy atoms."""
+    rec_heavy = [a for a in receptor_atoms if a.get("element") != "H"]
+    lig_heavy = [a for a in ligand_atoms if a.get("element") != "H"]
+    if not rec_heavy or not lig_heavy:
+        return []
+
+    # Build ligand heavy-atom covalent neighbor map for angle and polarity checks
+    n_lig = len(lig_heavy)
+    lig_nbs: Dict[int, List[int]] = {i: [] for i in range(n_lig)}
+    for i in range(n_lig):
+        ei = lig_heavy[i]["element"]
+        for j in range(i + 1, n_lig):
+            ej = lig_heavy[j]["element"]
+            cutoff = 2.25 if (ei in _LONG_BOND_ELEMENTS or ej in _LONG_BOND_ELEMENTS) else 1.90
+            if 0.16 <= _dist_sq(lig_heavy[i], lig_heavy[j]) <= cutoff * cutoff:
+                lig_nbs[i].append(j)
+                lig_nbs[j].append(i)
+
+    # Identify nonpolar ligand carbons (C bonded only to C or H)
+    nonpolar_lig_c = {
+        i for i, a in enumerate(lig_heavy)
+        if a["element"] == "C" and all(lig_heavy[nb]["element"] == "C" for nb in lig_nbs[i])
+    }
+
+    interactions: List[Dict[str, Any]] = []
+    seen_res_kind: set[Tuple[str, str, str, str]] = set()
+
+    for r in rec_heavy:
+        r_el = r.get("element", "")
+        r_name = r.get("name", "")
+        r_res = r.get("resname", "")
+        r_chain = r.get("chain", "A")
+        r_num = str(r.get("resnum", ""))
+        r_charge = _CHARGED_REC_ATOMS.get((r_res, r_name))
+
+        for li, l in enumerate(lig_heavy):
+            l_el = l.get("element", "")
+            l_name = l.get("name", "")
+            l_idx = l.get("index", li)
+            d2 = _dist_sq(r, l)
+            if d2 > 20.25:  # 4.5 A cutoff for atom-atom typed contacts
+                continue
+            dist = round(math.sqrt(d2), 2)
+
+            # 1. Steric clash (< 2.10 A between heavy atoms)
+            if dist < 2.10:
+                interactions.append({
+                    "kind": "steric_clash", "chain": r_chain, "resnum": r_num, "resname": r_res,
+                    "receptor_atom": r_name, "ligand_atom": l_name, "ligand_atom_index": l_idx,
+                    "distance_A": dist, "angle_deg": None,
+                })
+                continue
+
+            # 2. Salt bridge (charged side chain <-> N/O on ligand, 2.5 - 4.0 A)
+            if r_charge and l_el in ("N", "O") and 2.40 <= dist <= 4.00:
+                if (r_charge == "neg" and l_el == "N") or (r_charge == "pos" and l_el == "O"):
+                    key = (r_chain, r_num, r_res, "salt_bridge")
+                    if key not in seen_res_kind:
+                        seen_res_kind.add(key)
+                        interactions.append({
+                            "kind": "salt_bridge", "chain": r_chain, "resnum": r_num, "resname": r_res,
+                            "receptor_atom": r_name, "ligand_atom": l_name, "ligand_atom_index": l_idx,
+                            "distance_A": dist, "angle_deg": None,
+                        })
+                        continue
+
+            # 3. Halogen bond (C-X ... O/N/S, X in Cl/Br/I, 2.6 - 3.8 A, angle >= 135 deg)
+            if l_el in ("Cl", "Br", "I") and r_el in ("O", "N", "S") and 2.50 <= dist <= 3.80 and lig_nbs[li]:
+                nb = lig_heavy[lig_nbs[li][0]]
+                v1 = (nb["x"] - l["x"], nb["y"] - l["y"], nb["z"] - l["z"])
+                v2 = (r["x"] - l["x"], r["y"] - l["y"], r["z"] - l["z"])
+                n1 = math.sqrt(sum(c * c for c in v1))
+                n2 = math.sqrt(sum(c * c for c in v2))
+                if n1 > 1e-4 and n2 > 1e-4:
+                    cos_a = max(-1.0, min(1.0, sum(a * b for a, b in zip(v1, v2)) / (n1 * n2)))
+                    ang = round(math.degrees(math.acos(cos_a)), 1)
+                    if ang >= 135.0:
+                        interactions.append({
+                            "kind": "halogen_bond", "chain": r_chain, "resnum": r_num, "resname": r_res,
+                            "receptor_atom": r_name, "ligand_atom": l_name, "ligand_atom_index": l_idx,
+                            "distance_A": dist, "angle_deg": ang,
+                        })
+                        continue
+
+            # 4. Hydrogen bond candidate (N/O/S/F <-> N/O/S, 2.4 - 3.5 A, neighbor angle >= 100 deg)
+            if r_el in ("N", "O", "S") and l_el in ("N", "O", "S", "F") and 2.40 <= dist <= 3.50:
+                ang_ok = True
+                ang_val: Optional[float] = None
+                if lig_nbs[li]:
+                    nb = lig_heavy[lig_nbs[li][0]]
+                    v1 = (nb["x"] - l["x"], nb["y"] - l["y"], nb["z"] - l["z"])
+                    v2 = (r["x"] - l["x"], r["y"] - l["y"], r["z"] - l["z"])
+                    n1 = math.sqrt(sum(c * c for c in v1))
+                    n2 = math.sqrt(sum(c * c for c in v2))
+                    if n1 > 1e-4 and n2 > 1e-4:
+                        cos_a = max(-1.0, min(1.0, sum(a * b for a, b in zip(v1, v2)) / (n1 * n2)))
+                        ang_val = round(math.degrees(math.acos(cos_a)), 1)
+                        ang_ok = ang_val >= 100.0
+                if ang_ok:
+                    key = (r_chain, r_num, r_res, f"hbond:{r_name}:{l_name}")
+                    if key not in seen_res_kind:
+                        seen_res_kind.add(key)
+                        interactions.append({
+                            "kind": "hbond", "chain": r_chain, "resnum": r_num, "resname": r_res,
+                            "receptor_atom": r_name, "ligand_atom": l_name, "ligand_atom_index": l_idx,
+                            "distance_A": dist, "angle_deg": ang_val,
+                        })
+                        continue
+
+            # 5. Pi-stacking / aromatic contact (aromatic side-chain ring atom <-> planar/ring ligand atom, 3.3 - 4.2 A)
+            if r_res in _AROMATIC_REC_RES and r_name not in ("N", "CA", "C", "O", "CB") and len(lig_nbs[li]) >= 2 and 3.30 <= dist <= 4.20:
+                key = (r_chain, r_num, r_res, "pi_stacking")
+                if key not in seen_res_kind:
+                    seen_res_kind.add(key)
+                    interactions.append({
+                        "kind": "pi_stacking", "chain": r_chain, "resnum": r_num, "resname": r_res,
+                        "receptor_atom": r_name, "ligand_atom": l_name, "ligand_atom_index": l_idx,
+                        "distance_A": dist, "angle_deg": None,
+                    })
+                    continue
+
+            # 6. Hydrophobic contact (nonpolar C <-> hydrophobic side chain C, 3.2 - 4.1 A)
+            if li in nonpolar_lig_c and r_el == "C" and r_res in _HYDROPHOBIC_REC_RES and r_name not in ("CA", "C") and 3.20 <= dist <= 4.10:
+                key = (r_chain, r_num, r_res, "hydrophobic")
+                if key not in seen_res_kind:
+                    seen_res_kind.add(key)
+                    interactions.append({
+                        "kind": "hydrophobic", "chain": r_chain, "resnum": r_num, "resname": r_res,
+                        "receptor_atom": r_name, "ligand_atom": l_name, "ligand_atom_index": l_idx,
+                        "distance_A": dist, "angle_deg": None,
+                    })
+
+    interactions.sort(key=lambda x: x["distance_A"])
+    return interactions
+
+
+def pose_plausibility_checks(
+    ligand_atoms: Sequence[Dict[str, Any]],
+    receptor_atoms: Optional[Sequence[Dict[str, Any]]] = None,
+    in_box_val: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Non-blocking PoseBusters-inspired geometric plausibility telemetry for a 3D ligand pose.
+
+    Evaluates:
+    1. `bond_lengths_ok`: Covalent heavy-atom bond lengths are within [0.95 A, cutoff] and no heavy atom is isolated when N >= 2.
+    2. `intramolecular_clash_free`: Non-1,2 and non-1,3 heavy-atom pairs maintain >= 1.85 A separation.
+    3. `intermolecular_clash_free`: Receptor-ligand heavy-atom pairs maintain >= 2.10 A separation (when receptor is present).
+    4. `in_box`: Centroid sits inside the docking search box (when applicable).
+    """
+    lig_heavy = [a for a in ligand_atoms if a.get("element") != "H"]
+    n = len(lig_heavy)
+    if n == 0:
+        return {
+            "passed": False,
+            "passed_count": 0,
+            "total_checks": 1,
+            "bond_lengths_ok": False,
+            "intramolecular_clash_free": True,
+            "intramolecular_clashes": 0,
+            "min_intra_distance_A": None,
+            "intermolecular_clash_free": None,
+            "intermolecular_clashes": 0,
+            "min_inter_distance_A": None,
+            "in_box": in_box_val,
+        }
+
+    adj: Dict[int, set[int]] = {i: set() for i in range(n)}
+    compressed_bond = False
+    for i in range(n):
+        ei = lig_heavy[i].get("element", "C")
+        for j in range(i + 1, n):
+            ej = lig_heavy[j].get("element", "C")
+            cutoff = 2.25 if (ei in _LONG_BOND_ELEMENTS or ej in _LONG_BOND_ELEMENTS) else 1.90
+            d = math.sqrt(_dist_sq(lig_heavy[i], lig_heavy[j]))
+            if d <= cutoff:
+                adj[i].add(j)
+                adj[j].add(i)
+                if d < 0.95:
+                    compressed_bond = True
+
+    bond_lengths_ok = (not compressed_bond) and (n == 1 or all(len(adj[i]) >= 1 for i in range(n)))
+
+    # Exclude 1,2 (bonded) and 1,3 (geminal) heavy-atom pairs from intramolecular clash checks
+    excl: set[Tuple[int, int]] = set()
+    for i in range(n):
+        for nb in adj[i]:
+            excl.add((min(i, nb), max(i, nb)))
+            for nb2 in adj[nb]:
+                if nb2 != i:
+                    excl.add((min(i, nb2), max(i, nb2)))
+
+    intra_clashes = 0
+    min_intra: Optional[float] = None
+    for i in range(n):
+        for j in range(i + 1, n):
+            if (i, j) in excl:
+                continue
+            d = math.sqrt(_dist_sq(lig_heavy[i], lig_heavy[j]))
+            if min_intra is None or d < min_intra:
+                min_intra = d
+            if d < 1.85:
+                intra_clashes += 1
+    intra_ok = intra_clashes == 0
+
+    inter_clashes = 0
+    min_inter: Optional[float] = None
+    inter_ok: Optional[bool] = None
+    if receptor_atoms:
+        rec_heavy = [a for a in receptor_atoms if a.get("element") != "H"]
+        if rec_heavy:
+            for r in rec_heavy:
+                for l in lig_heavy:
+                    d2 = _dist_sq(r, l)
+                    if min_inter is None or d2 < min_inter * min_inter:
+                        min_inter = math.sqrt(d2)
+                    if d2 < 4.41:  # 2.10^2
+                        inter_clashes += 1
+            inter_ok = inter_clashes == 0
+
+    check_booleans = [bond_lengths_ok, intra_ok]
+    if inter_ok is not None:
+        check_booleans.append(inter_ok)
+    if in_box_val is not None:
+        check_booleans.append(bool(in_box_val))
+
+    passed_count = sum(1 for c in check_booleans if c)
+    total_checks = len(check_booleans)
+    return {
+        "passed": passed_count == total_checks,
+        "passed_count": passed_count,
+        "total_checks": total_checks,
+        "bond_lengths_ok": bond_lengths_ok,
+        "intramolecular_clash_free": intra_ok,
+        "intramolecular_clashes": intra_clashes,
+        "min_intra_distance_A": round(min_intra, 2) if min_intra is not None else None,
+        "intermolecular_clash_free": inter_ok,
+        "intermolecular_clashes": inter_clashes,
+        "min_inter_distance_A": round(min_inter, 2) if min_inter is not None else None,
+        "in_box": in_box_val,
+    }
+
+
+def contacts_doc(
+    result: Dict[str, Any],
+    n: int,
+    receptor_text: str,
+    cutoff: float,
+    prefix: Optional[Path],
+    include_typed: bool = False,
+) -> Dict[str, Any]:
+    """Residues within `cutoff` of the pose: distance-only by default (UX_SPEC 6.4), plus geometry-aware typed
+    interactions when `include_typed=True` (`?typed=1`)."""
+    text, _ = pose_text(result, n, "pdb", prefix, receptor_text=receptor_text)
     ligand_atoms = parse_atoms(text)
     for i, atom in enumerate(ligand_atoms):
         atom["index"] = i
-    found = distance_contacts(parse_atoms(receptor_text), ligand_atoms, cutoff=cutoff)
+    rec_atoms = parse_atoms(receptor_text)
+    found = distance_contacts(rec_atoms, ligand_atoms, cutoff=cutoff)
     by_res: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
     name_index = {a["name"]: a["index"] for a in ligand_atoms}
     for pair in found["pairs"]:
@@ -644,5 +1824,162 @@ def contacts_doc(result: Dict[str, Any], n: int, receptor_text: str, cutoff: flo
                          "resname": resname, "min_distance_A": entry["min"], "atoms_within": len(entry["atoms"]),
                          "ligand_atoms": sorted(i for i in entry["ligand"] if i >= 0)})
     residues.sort(key=lambda r: r["min_distance_A"])
-    return {"method": "distance_only", "cutoff_A": cutoff, "pose_id": pose_id(result.get("key") or "", n), "residues": residues,
-            "typed": None, "note": "distance only: not a hydrogen-bond claim", "pairs": found["pairs"][:500]}
+    typed_list = typed_interactions(rec_atoms, ligand_atoms) if include_typed else None
+    checks = pose_plausibility_checks(ligand_atoms, rec_atoms) if include_typed else None
+    return {
+        "method": "distance_and_geometry" if include_typed else "distance_only",
+        "cutoff_A": cutoff,
+        "pose_id": pose_id(result.get("key") or "", n),
+        "residues": residues,
+        "typed": typed_list,
+        "checks": checks,
+        "note": (
+            "geometric heuristic interactions (H-bond, salt bridge, pi-stacking, halogen bond, hydrophobic, clash)"
+            if include_typed
+            else "distance only: not a hydrogen-bond claim"
+        ),
+        "pairs": found["pairs"][:500],
+    }
+
+
+_INTERACTION_PRIORITY = {
+    "salt_bridge": 1,
+    "hbond": 2,
+    "halogen_bond": 3,
+    "pi_stacking": 4,
+    "hydrophobic": 5,
+    "proximity": 6,
+    "steric_clash": 7,
+}
+
+
+def pocket_interaction_consensus(
+    best_atoms_by_engine: Dict[str, List[Dict[str, Any]]],
+    receptor_atoms: Sequence[Dict[str, Any]],
+    cutoff: float = 4.0,
+) -> Optional[Dict[str, Any]]:
+    """Cross-Engine Protein-Ligand Interaction Fingerprint (PLIF / IFP) & Binding-Mode Consensus Matrix.
+
+    Computes residue-level interaction profiles across all engines with receptor-frame poses, ranks active-site
+    residues by engine consensus count, and computes pairwise PLIF Tanimoto agreement (`ifp_tanimoto`).
+    """
+    if not best_atoms_by_engine or not receptor_atoms:
+        return None
+    sorted_eids = sorted(best_atoms_by_engine)
+    by_residue: Dict[str, Dict[str, Any]] = {}
+    ifp_bits: Dict[str, set[str]] = {eid: set() for eid in sorted_eids}
+
+    for eid in sorted_eids:
+        lig_atoms = [dict(a, index=i) for i, a in enumerate(best_atoms_by_engine[eid])]
+        if not lig_atoms:
+            continue
+        typed = typed_interactions(receptor_atoms, lig_atoms)
+        prox = distance_contacts(receptor_atoms, lig_atoms, cutoff=cutoff)
+
+        per_res_kinds: Dict[str, List[str]] = {}
+        per_res_min_d: Dict[str, float] = {}
+        per_res_meta: Dict[str, Tuple[str, str, str]] = {}
+
+        for item in typed:
+            chain = str(item.get("chain") or "A")
+            resnum = str(item.get("resnum") or "")
+            resname = str(item.get("resname") or "")
+            label = f"{chain}:{resname}{resnum}"
+            kind = str(item.get("kind") or "proximity")
+            d = float(item.get("distance_A") or cutoff)
+            per_res_meta[label] = (chain, resnum, resname)
+            if kind not in per_res_kinds.setdefault(label, []):
+                per_res_kinds[label].append(kind)
+            if label not in per_res_min_d or d < per_res_min_d[label]:
+                per_res_min_d[label] = d
+            if kind != "steric_clash":
+                ifp_bits[eid].add(f"{label}:{kind}")
+                ifp_bits[eid].add(f"{label}:any")
+
+        for pair in prox.get("pairs", []):
+            chain = str(pair.get("chain") or "A")
+            resnum = str(pair.get("resnum") or "")
+            resname = str(pair.get("resname") or "")
+            label = f"{chain}:{resname}{resnum}"
+            d = float(pair.get("distance_angstrom") or cutoff)
+            per_res_meta[label] = (chain, resnum, resname)
+            if label not in per_res_kinds:
+                per_res_kinds[label] = ["proximity"]
+            if label not in per_res_min_d or d < per_res_min_d[label]:
+                per_res_min_d[label] = d
+            ifp_bits[eid].add(f"{label}:any")
+
+        for label, kinds in per_res_kinds.items():
+            kinds_sorted = sorted(kinds, key=lambda k: _INTERACTION_PRIORITY.get(k, 99))
+            chain, resnum, resname = per_res_meta[label]
+            entry = by_residue.setdefault(
+                label,
+                {
+                    "residue": label,
+                    "chain": chain,
+                    "resnum": resnum,
+                    "resname": resname,
+                    "by_engine": {},
+                    "min_distance_A": per_res_min_d[label],
+                },
+            )
+            entry["min_distance_A"] = round(min(entry["min_distance_A"], per_res_min_d[label]), 2)
+            entry["by_engine"][eid] = {
+                "primary": kinds_sorted[0],
+                "kinds": kinds_sorted,
+                "min_distance_A": round(per_res_min_d[label], 2),
+            }
+
+    residues_list: List[Dict[str, Any]] = []
+    for label, entry in by_residue.items():
+        by_eng = entry["by_engine"]
+        all_kinds = sorted(
+            {k for cell in by_eng.values() for k in cell["kinds"]},
+            key=lambda k: _INTERACTION_PRIORITY.get(k, 99),
+        )
+        residues_list.append({
+            "residue": label,
+            "chain": entry["chain"],
+            "resnum": entry["resnum"],
+            "resname": entry["resname"],
+            "engines_count": len(by_eng),
+            "total_engines": len(sorted_eids),
+            "primary_interaction": all_kinds[0] if all_kinds else "proximity",
+            "min_distance_A": entry["min_distance_A"],
+            "by_engine": by_eng,
+        })
+
+    residues_list.sort(
+        key=lambda r: (
+            -r["engines_count"],
+            _INTERACTION_PRIORITY.get(r["primary_interaction"], 99),
+            r["min_distance_A"],
+            r["residue"],
+        )
+    )
+
+    ifp_tanimoto: Dict[str, Any] = {}
+    for idx_a, eid_a in enumerate(sorted_eids):
+        for eid_b in sorted_eids[idx_a + 1:]:
+            bits_a = ifp_bits[eid_a]
+            bits_b = ifp_bits[eid_b]
+            union = len(bits_a | bits_b)
+            sim = round(len(bits_a & bits_b) / union, 3) if union > 0 else 0.0
+            ifp_tanimoto[f"{eid_a}:{eid_b}"] = figure(
+                sim,
+                f"derived:plif_tanimoto:{eid_a}_vs_{eid_b}",
+                unit="0 to 1",
+                direction="higher_better",
+                evidence="estimate",
+            )
+
+    conserved = sum(1 for r in residues_list if r["engines_count"] >= 2) if len(sorted_eids) >= 2 else len(residues_list)
+    return {
+        "engines": sorted_eids,
+        "cutoff_A": cutoff,
+        "conserved_residues": conserved,
+        "residues": residues_list[:30],
+        "ifp_tanimoto": ifp_tanimoto,
+    }
+
+

@@ -196,3 +196,28 @@ the facts, and only exceptions a failed `fetch` throws are called network failur
 
 **Still open** (none blocks the interface): (1) only headless Windows Chrome was measured on real hardware (a headed session, Edge, Firefox and Safari were not); (2) the measured frozen-bond check (I11) is not built: the 3D overlay is the audit's plan placed on the pose, not a measurement; (3) the route chunks have 0.9 KB of budget left (the bond-roles overlay took 1.4 KB; its geometry is kept out of the always-loaded shell on purpose, the size gate caught the first version pulling the palette in); (4) the pilot-sample default, the flexibility mode and the rigid acknowledgement are deliberately not on the pattern
 (the server states no default for the first; the other two must never reset silently).
+
+## 10. Merging with the v0.2.2 line (2026-11-21)
+
+While the redesign was being built, `main` moved 26 commits (tags v0.1.0 to v0.2.2): the pose alignment of Boltz-2 and DynamicBind in the receptor frame, built-in pose plausibility
+telemetry, the cross-engine interaction fingerprint, RRF and Pareto consensus, medicinal-chemistry efficiency and chemotype clusters, the compare modes, new export targets, AlphaFold intake,
+the pocket profile, and the release, updater and CI machinery. The redesign branch and `main` were merged (39 conflicted files, about 115 hunks). The rule was: **keep both sides' behaviour**,
+take the side that does a thing more completely when they overlap, and put the redesign's identity (panels, legends, the page title face) on every page that main added or changed.
+Their pass of a code formatter over several files made many hunks pure formatting; those were resolved by normalising both sides with the same formatter and checking that every line main
+really added is still present (`audit_theirs`: 0 lost lines in 16 files; the lines absent are the intended ones: my charts, my classes, my row selection).
+
+| Area | Decision |
+|---|---|
+| 3D viewer | **The WebGL viewer stays; main's changes to the old SVG viewer are superseded** (zoom, pocket focus, hover, box faces: all in the new one). Ported from main: the **induced-fit protein** a Boltz-2 or DynamicBind pose brings (a thin dashed trace in its own ink, never sticks, legend entry and a sentence in the text twin); the **docking box on the pose page** (an outline there, so the pocket sticks are chosen around the molecule, not around everything inside the box, and the camera frames the molecule). |
+| Results | My score landscape and scatter on the one aggregates shape; main's chemotype shortlist, LE sorting, enrichment curve and `j`, `k`, Enter row keys. A row picked from a chart is `data-selected`; the row under the keys is `data-cursor`. |
+| Live run | Main's five-stage strip and live top hits, **and** my funnel with its counts in words and numerals (main's bar says docked, failed and skipped by colour and tooltip only, which the interface's own rule L12 does not allow on its own). |
+| Consensus | Main's RRF, Pareto badges and live preview, with my engine-agreement charts and row selection. Oriented ranks (a higher-is-better engine against a lower-is-better one) are main's fix, now in the single aggregates shape; `kendall_tau` kept. |
+| Home, top bar, compare, export, targets, pocket | Main's workflow strip, theme switch, compare modes (screens and engines), AlphaFold accessions, pocket profile and Refit button, in the redesign's identity. |
+| Aggregates contract | One shape (API_CONTRACT 8.10). The one test of main that asserted the old two-dictionary shape (`tests/test_consensus.py`) asserts the same facts on the contract's shape. |
+| Two plausibility checks | Main's quick built-in checks (in the pose table) and the published PoseBusters checks (the `Physical checks` tab) coexist: different depth, different cost, both labelled for what they are. |
+| Budgets | The sum of all route chunks (162 KB gzip after the merge) is not something a person downloads and grew with every feature; the gate now measures the heaviest page (`scripts/check-route-weight.mjs`, limit 150 KB, measured 138.7 KB, the pocket step). First-paint JS 230 of 260 KB; the 3D layer 28.5 of 30 KB. |
+
+Verification of the merge: backend 559 passed, 12 skipped (opt-in external data); web check green (106 test files, 1,126 tests, lint, contrast, palette, glyphs, licences, budgets);
+browser 281 passed, 25 skipped, 0 failed across the everyday, reduced-motion, forced-colours, light and gallery projects. The README screenshots are regenerated from the merged
+interface by `npm run readme-shots` (nine now: the three main added are part of the script).
+

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,6 +35,25 @@ CITATIONS = {
     "gnina": {"engine": "GNINA", "text": "McNutt A. T. et al. GNINA 1.0: molecular docking with deep learning. J. Cheminform. 13, 43 (2021).",
               "bibtex": "@article{mcnutt2021gnina, title={GNINA 1.0: molecular docking with deep learning}, author={McNutt, Andrew T. and others}, "
                         "journal={J. Cheminform.}, volume={13}, pages={43}, year={2021}}"},
+    "vina-gpu": {"engine": "AutoDock-Vina-GPU 2.1", "text": "Ding J. et al. Vina-GPU 2.0: further accelerating AutoDock Vina and its derivatives with graphics processing units. "
+                 "J. Chem. Inf. Model. 63, 1982-1998 (2023).",
+                 "bibtex": "@article{ding2023vinagpu2, title={Vina-GPU 2.0: Further Accelerating AutoDock Vina and Its Derivatives with Graphics Processing Units}, "
+                           "author={Ding, Jiaying and Tang, Shidi and Mei, Zheming and Wang, Lingyue and Huang, Qinqin and Hu, Haifeng and Ling, Ming and Wu, Jiansheng}, "
+                           "journal={J. Chem. Inf. Model.}, volume={63}, pages={1982--1998}, year={2023}}"},
+    "boltz2": {"engine": "Boltz-2", "text": "Passaro S. et al. Boltz-2: towards accurate and efficient binding affinity prediction. bioRxiv (2025).",
+               "bibtex": "@article{passaro2025boltz2, title={Boltz-2: Towards Accurate and Efficient Binding Affinity Prediction}, "
+                         "author={Passaro, Saro and Wohlwend, Jeremy and Corso, Gabriele and others}, journal={bioRxiv}, year={2025}}"},
+    "dynamicbind": {"engine": "DynamicBind", "text": "Lu W. et al. DynamicBind: predicting ligand-specific protein-ligand complex structure with a deep equivariant generative model. "
+                    "Nat. Commun. 15, 1071 (2024).",
+                    "bibtex": "@article{lu2024dynamicbind, title={DynamicBind: predicting ligand-specific protein-ligand complex structure with a deep equivariant generative model}, "
+                              "author={Lu, Wei and Zhang, Jixian and Huang, Weifeng and others}, journal={Nat. Commun.}, volume={15}, pages={1071}, year={2024}}"},
+    "autogrid4": {"engine": "AutoGrid4", "text": "Morris G. M. et al. AutoDock4 and AutoDockTools4: automated docking with selective receptor flexibility. "
+                  "J. Comput. Chem. 30, 2785-2791 (2009).",
+                  "bibtex": "@article{morris2009autodock4, title={AutoDock4 and AutoDockTools4: Automated Docking with Selective Receptor Flexibility}, "
+                            "author={Morris, Garrett M. and Huey, Ruth and Lindstrom, William and others}, journal={J. Comput. Chem.}, volume={30}, pages={2785--2791}, year={2009}}"},
+    "pdb2pqr": {"engine": "PDB2PQR", "text": "Jurrus E. et al. Improvements to the APBS biomolecular solvation software suite. Protein Sci. 27, 112-128 (2018).",
+                "bibtex": "@article{jurrus2018pdb2pqr, title={Improvements to the APBS Biomolecular Solvation Software Suite}, "
+                          "author={Jurrus, Elizabeth and Engel, Dave and Star, Keith and others}, journal={Protein Sci.}, volume={27}, pages={112--128}, year={2018}}"},
     "meeko": {"engine": "Meeko", "text": "Forli Lab. Meeko: preparation of small molecules for AutoDock. https://github.com/forlilab/Meeko",
               "bibtex": "@misc{meeko, title={Meeko}, author={{Forli Lab}}, howpublished={https://github.com/forlilab/Meeko}}"},
     "rdkit": {"engine": "RDKit", "text": "RDKit: Open-source cheminformatics. https://www.rdkit.org",
@@ -56,6 +76,31 @@ def run_dir(run_id: str) -> Path:
 
 def record_path(run_id: str) -> Path:
     return run_dir(run_id) / "record.json"
+
+
+def write_record_file(path: Path, record: Dict[str, Any]) -> None:
+    """Atomically write `record.json` so readers never observe truncated JSON on crash."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".tmp.{os.getpid()}")
+    data = json.dumps(record, default=str).encode("utf-8")
+    with tmp.open("wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+def _file_sha256(path: Optional[Path]) -> Optional[str]:
+    if path is None or not path.is_file():
+        return None
+    try:
+        h = hashlib.sha256()
+        with path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
 
 
 def _redact(value: Any, roots: List[Tuple[str, str]]) -> Any:
@@ -101,28 +146,47 @@ def _environment(plan: Dict[str, Any]) -> Dict[str, Any]:
     except Exception:                                              # noqa: BLE001  the host card is a convenience
         host = {}
     prefix = get_home()
+    components_lock: Dict[str, Any] = {}
+    state_file = prefix / "state.json"
+    if state_file.is_file():
+        try:
+            raw_state = json.loads(state_file.read_text(errors="ignore"))
+            if isinstance(raw_state, dict):
+                components_lock = redact(raw_state.get("components") if isinstance(raw_state.get("components"), dict) else raw_state)
+        except ValueError:
+            components_lock = {}
+    versions = (plan.get("reproducibility") or {}).get("versions") or {}
     engines = []
     components = []
     for ep in plan.get("engines", []):
         reg = REGISTRY.get(ep["id"])
         version = None
+        exe_sha = None
         if reg is not None:
             try:
-                version = reg.detect(prefix).version
+                det = reg.detect(prefix)
+                version = det.version
+                exe_sha = _file_sha256(det.executable)
             except Exception:                                      # noqa: BLE001
                 version = None
-        engines.append({"id": ep["id"], "version": version or (plan.get("reproducibility") or {}).get("versions", {}).get(f"engine:{ep['id']}"),
-                        "limits": ep.get("limits")})
-        components.append({"id": getattr(reg, "component", ep["id"]), "version": version, "sha256": None, "source": "installed"})
-    versions = (plan.get("reproducibility") or {}).get("versions") or {}
-    for tool in ("meeko", "rdkit"):
+        version = version or versions.get(f"engine:{ep['id']}")
+        comp_id = getattr(reg, "component", ep["id"])
+        locked = components_lock.get(comp_id) if isinstance(components_lock, dict) else None
+        if exe_sha is None and isinstance(locked, dict):
+            exe_sha = locked.get("sha256")
+        if version is None and isinstance(locked, dict):
+            version = locked.get("version")
+        engines.append({"id": ep["id"], "version": version, "limits": ep.get("limits")})
+        components.append({"id": comp_id, "version": version, "sha256": exe_sha, "source": "installed"})
+    for tool in ("meeko", "rdkit", "autogrid4", "pdb2pqr"):
         if versions.get(tool):
-            components.append({"id": tool, "version": versions[tool], "sha256": None, "source": "rdkit-meeko environment"})
+            components.append({"id": tool, "version": versions[tool], "sha256": None,
+                               "source": "rdkit-meeko environment" if tool in ("meeko", "rdkit") else "installed"})
     return {"host": {**{k: v for k, v in host.items() if k != "gpus_detail"}, "os": host.get("os", "linux"),
                      "distro_version": host.get("distro"), "wsl_kind": host.get("wsl_kind") or ("wsl2" if host.get("wsl") else None),
                      "glibc": host.get("glibc"), "arch": host.get("arch", "x86_64"), "gpus": host.get("gpus", []), "driver": host.get("driver"),
                      "prefix": "<ligandry>"},
-            "components": components, "engines": engines, "components_lock": {}}
+            "components": components, "engines": engines, "components_lock": components_lock}
 
 
 def seal(plan: Optional[Dict[str, Any]], run_id: str, config: Dict[str, Any], run_folder: Optional[Path] = None) -> Dict[str, Any]:
@@ -173,8 +237,7 @@ def seal(plan: Optional[Dict[str, Any]], run_id: str, config: Dict[str, Any], ru
     }
     folder = Path(run_folder) if run_folder else run_dir(run_id)
     try:
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / "record.json").write_text(json.dumps(record, default=str))
+        write_record_file(folder / "record.json", record)
     except OSError:
         pass                                                       # the database copy is the one the API reads
     return record
@@ -182,13 +245,20 @@ def seal(plan: Optional[Dict[str, Any]], run_id: str, config: Dict[str, Any], ru
 
 def _citations(plan: Dict[str, Any]) -> List[Dict[str, str]]:
     out = []
+    seen = set()
     for ep in plan.get("engines", []):
-        if ep["id"] in CITATIONS:
-            out.append(CITATIONS[ep["id"]])
+        eid = ep["id"]
+        if eid in CITATIONS and eid not in seen:
+            out.append(CITATIONS[eid])
+            seen.add(eid)
+        if eid == "autodock-gpu" and "autogrid4" not in seen:
+            out.append(CITATIONS["autogrid4"])
+            seen.add("autogrid4")
     versions = (plan.get("reproducibility") or {}).get("versions") or {}
-    for tool in ("meeko", "rdkit"):
-        if versions.get(tool):
+    for tool in ("meeko", "rdkit", "pdb2pqr"):
+        if versions.get(tool) and tool not in seen:
             out.append(CITATIONS[tool])
+            seen.add(tool)
     return out
 
 
@@ -200,7 +270,7 @@ def hash_of(record: Dict[str, Any]) -> str:
 
 def finish(record: Dict[str, Any], run: Dict[str, Any], results: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
     """Grow the Record with what the run observed and, when the run is over, seal the hash (API_CONTRACT 7.11)."""
-    rows = list(results)
+    rows = sorted(results, key=lambda r: (str(r.get("engine") or ""), str(r.get("ligand") or "")))
     meta = run.get("meta") or {}
     record = dict(record)
     record["effective_seeds"] = {eid: [s.get("value")] if isinstance(s, dict) and s.get("value") is not None else []

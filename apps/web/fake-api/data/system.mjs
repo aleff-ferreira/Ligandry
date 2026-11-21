@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const here = resolve(fileURLToPath(import.meta.url), '..');
 const hostsDir = resolve(here, '../../e2e/fixtures/hosts');
+export const PKG_VERSION = JSON.parse(readFileSync(resolve(here, '../../package.json'), 'utf8')).version;
 const GB = 1024 ** 3;
 
 const cache = new Map();
@@ -75,7 +76,7 @@ export function statusDoc(sc) {
   const host = hostFixture(sc.host).system;
   const data = host.disks.find((d) => d.role === 'data') ?? host.disks[0];
   return {
-    api: { version: '0.1.0', uptime_s: 42, pid: 4242 },
+    api: { version: PKG_VERSION, uptime_s: 42, pid: 4242 },
     gpus: host.gpus.map((g) => ({
       id: g.id,
       name: g.name,
@@ -289,12 +290,66 @@ export function profilesDoc(sc) {
 }
 
 const COMPONENTS = [
-  { id: 'autodock-gpu', name: 'AutoDock-GPU', group: 'engine', engine_id: 'autodock-gpu', size_mb: 410, requires: ['cuda-core'] },
-  { id: 'gnina', name: 'GNINA', group: 'engine', engine_id: 'gnina', size_mb: 2048, requires: ['cuda-dnn'] },
-  { id: 'cuda-core', name: 'GPU libraries (cuda-core)', group: 'core', engine_id: null, size_mb: 720, requires: [] },
-  { id: 'cuda-dnn', name: 'GPU libraries (cuda-dnn)', group: 'core', engine_id: null, size_mb: 3500, requires: ['cuda-core'] },
-  { id: 'prep-tools', name: 'Preparation tools', group: 'prep', engine_id: null, size_mb: 620, requires: [] },
-  { id: 'sample-data', name: 'Example data', group: 'extra', engine_id: null, size_mb: 39, requires: [] },
+  {
+    id: 'autodock-gpu',
+    name: 'AutoDock-GPU',
+    group: 'engine',
+    engine_id: 'autodock-gpu',
+    size_mb: 410,
+    requires: ['cuda-core'],
+    why: 'Docks molecules on your GPU using physics-based affinity maps (AutoGrid4 + Solis-Wets search).',
+    description: 'Fast GPU physics docking engine compiled for this graphics card, with DLG cluster and torsion verification.',
+  },
+  {
+    id: 'gnina',
+    name: 'GNINA',
+    group: 'engine',
+    engine_id: 'gnina',
+    size_mb: 2048,
+    requires: ['cuda-dnn'],
+    why: 'Docks and re-scores poses with 3D convolutional neural networks (CNNscore and CNNaffinity).',
+    description: 'Deep-learning molecular docking and rescoring binary paired with CUDA and cuDNN runtime libraries.',
+  },
+  {
+    id: 'cuda-core',
+    name: 'GPU libraries (cuda-core)',
+    group: 'core',
+    engine_id: null,
+    size_mb: 720,
+    requires: [],
+    why: 'CUDA runtime and math libraries needed by GPU docking engines.',
+    description: 'Self-contained CUDA runtime, cuBLAS and cuRAND libraries isolated inside Ligandry.',
+  },
+  {
+    id: 'cuda-dnn',
+    name: 'GPU libraries (cuda-dnn)',
+    group: 'core',
+    engine_id: null,
+    size_mb: 3500,
+    requires: ['cuda-core'],
+    why: 'Deep neural network (cuDNN) libraries required by GNINA 3D CNN scoring.',
+    description: 'cuDNN neural inference libraries used for 3D convolutional pose scoring on NVIDIA GPUs.',
+  },
+  {
+    id: 'prep-tools',
+    name: 'Preparation tools',
+    group: 'prep',
+    engine_id: null,
+    size_mb: 620,
+    requires: [],
+    why: 'Builds 3D conformers with torsion trees (RDKit + Meeko) and protonates proteins at target pH.',
+    description: 'RDKit, Meeko, Gemmi and PDB2PQR/PROPKA for deterministic ligand and receptor preparation.',
+  },
+  {
+    id: 'sample-data',
+    name: 'Example data',
+    group: 'extra',
+    engine_id: null,
+    size_mb: 39,
+    requires: [],
+    why: 'Trypanothione reductase structure, thesis pocket and 6-molecule library for the Example screen.',
+    description: 'Curated protein target and reference antiparasitic ligands ready to run offline in minutes.',
+  },
 ];
 
 export function componentsDoc(sc) {
@@ -307,7 +362,7 @@ export function componentsDoc(sc) {
       id: c.id,
       name: c.name,
       group: c.group,
-      description: `${c.name} as the fake API describes it.`,
+      description: c.description,
       size_mb: c.size_mb,
       requires: c.requires,
       installed,
@@ -315,7 +370,7 @@ export function componentsDoc(sc) {
       reasons: blockedBy.map((row) => row.detail),
       remote_possible: false,
       title: c.name,
-      why: `Needed for ${c.engine_id ?? 'the parts that use it'}.`,
+      why: c.why,
       state: engine ? engine.state : installed ? 'ready' : 'not_installed',
       rating: blockedBy.length > 0 ? 'not_here' : 'ok',
       dependencies: c.requires,
@@ -361,7 +416,7 @@ export function doctorReport(sc) {
       { id: 'record', group: 'record', status: 'ok', title: 'Install record', detail: 'consistent', fixes: [] },
     ],
     support_report: [
-      'Ligandry 0.1.0 support report (fake API)',
+      `Ligandry ${PKG_VERSION} support report (fake API)`,
       `host fixture: ${sc.host}`,
       `prefix: ${host.prefix.path}`,
       'nothing is ever sent anywhere',

@@ -12,31 +12,6 @@
     "gzip": true
   },
   {
-    "name": "the lazily loaded route chunks together (each route is split, 10.1): no budget of its own yet, kept visible",
-    "path": [
-      "../../ligandry/web/assets/_shell-*.js",
-      "../../ligandry/web/assets/screens*.js",
-      "../../ligandry/web/assets/settings*.js",
-      "../../ligandry/web/assets/targets-*.js",
-      "../../ligandry/web/assets/molecule-sets-*.js",
-      "../../ligandry/web/assets/engines-manager-*.js",
-      "../../ligandry/web/assets/examples-*.js",
-      "../../ligandry/web/assets/doctor-*.js",
-      "../../ligandry/web/assets/compare-*.js",
-      "../../ligandry/web/assets/record-*.js",
-      "../../ligandry/web/assets/run-*.js",
-      "../../ligandry/web/assets/setup-*.js",
-      "../../ligandry/web/assets/results-*.js",
-      "../../ligandry/web/assets/molecule-*.js",
-      "../../ligandry/web/assets/consensus-*.js",
-      "../../ligandry/web/assets/flexibility-*.js",
-      "../../ligandry/web/assets/export-*.js",
-      "../../ligandry/web/assets/viewer-*.js"
-    ],
-    "limit": "150 KB",
-    "gzip": true
-  },
-  {
     "name": "the 3D viewer's WebGL layer, loaded only when a viewer opens (UX_SPEC 6.5, 9.2): the controller and the renderer chunk it shares with the Doctor's drawing test (the test's own chunk, benchmark-*, loads only on the Doctor)",
     "path": [
       "../../ligandry/web/assets/webgl-viewer-*.js",

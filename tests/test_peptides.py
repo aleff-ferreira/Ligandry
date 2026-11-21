@@ -3,7 +3,7 @@ import pytest
 from ligandry.library import ingest
 from ligandry.peptides import estimate_charge, estimate_mw, generate_kmers
 
-PROTEIN = "MNVFFMFSKPGGKLADDDRNPLEEECFREETDYEEEFLEIAAKNGLSSTTSNPKRVVI"        # VS_UI's demo sequence (58 residues)
+PROTEIN = "MNVFFMFSKPGGKLADDDRNPLEEECFREETDYEEEFLEIAAKNGLSSTTSNPKRVVI"        # Reference demo sequence (58 residues)
 
 
 def brute_force(seq, lo, hi, step=1):

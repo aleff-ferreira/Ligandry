@@ -59,11 +59,16 @@ export function MoleculeSetsPage() {
         <Skeleton lines={4} label={copy('ui.state.loading')} />
       ) : (data?.length ?? 0) === 0 ? (
         <EmptyState
-          illustration="no-results"
+          illustration="no-molecules"
           sentence={copy('ui.molsets.empty')}
           action={
             <Link to="/screens/new/molecules" className="no-underline">
               <Button variant="primary">{copy('ui.molsets.add')}</Button>
+            </Link>
+          }
+          secondary={
+            <Link to="/examples" className="no-underline">
+              <Button>{copy('ui.empty.try_example')}</Button>
             </Link>
           }
         />

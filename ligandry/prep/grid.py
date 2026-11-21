@@ -1,9 +1,8 @@
 """AutoGrid4 affinity maps for AutoDock-GPU: GPF writing, running AutoGrid and a content-addressed cache.
 
-Ported from VS_UI's `prepare_receptor_and_grid_maps` with its hard-coded pieces removed: the box comes from
-the caller, ligand atom types come from the library being screened, and the cache key covers everything that
-changes the maps. Sizes are in angstrom here; AutoGrid's own `npts` counts grid *intervals* (a map has npts+1
-points per axis), which is why VS_UI's "80x70x70" box is really 30 x 26.25 x 26.25 angstrom at 0.375 spacing.
+The box comes from the caller, ligand atom types come from the library being screened, and the cache key covers
+everything that changes the maps. Sizes are in angstrom here; AutoGrid's own `npts` counts grid *intervals* (a map has
+npts+1 points per axis, so an 80x70x70-interval box corresponds to 30 x 26.25 x 26.25 angstrom at 0.375 spacing).
 """
 
 from __future__ import annotations

@@ -284,6 +284,7 @@ describe('ViewerShell with WebGL 2', () => {
       hasBox: false,
       poseBondOrders: null,
       roles: null,
+      inducedBackbone: null,
     };
     act(() => options.hooks.onInfo(info));
     const summary = document.querySelector('[data-viewer-summary]')!;
@@ -299,10 +300,22 @@ describe('ViewerShell with WebGL 2', () => {
     expect(screen.getByRole('region', { name: /3D view of the structure/ }).getAttribute('aria-describedby')).toContain(summary.id);
   });
 
+  it('says in the legend and the caption when a pose brings its own protein trace, and says nothing otherwise', async () => {
+    render(<ViewerShell webgl2Available structureText={SAMPLE_PDB} poses={[{ id: 'p1', label: 'pose 1', structureText: POSE, engine: 'boltz2' }]} />);
+    const { options } = await controller();
+    const info = (inducedBackbone: SceneInfo['inducedBackbone']): SceneInfo => ({ chains: 1, residues: 3, atoms: 41, hydrogensHidden: 0, waters: 0, poseCount: 1, cofactors: [], pocketResidues: [], pocketResidueCount: 0, pocketCapped: false, pocketCap: 400, hasBox: false, poseBondOrders: null, roles: null, inducedBackbone });
+    act(() => options.hooks.onInfo(info(null)));
+    expect(document.querySelector('[data-induced-backbone]')).toBeNull();
+    act(() => options.hooks.onInfo(info({ chains: 1, residues: 212 })));
+    expect(document.querySelector('[data-viewer-legend] [data-induced-backbone]')).not.toBeNull();
+    expect(document.querySelector('[data-viewer-legend]')!.textContent).toContain('Predicted protein trace');
+    expect(document.querySelector('[data-viewer-summary]')!.textContent).toContain('The dashed trace is the protein as the model predicted it together with the molecule. It is not the receptor file.');
+  });
+
   it('says one chain and leaves out the hydrogens it has none of', async () => {
     render(<ViewerShell webgl2Available structureText={SAMPLE_PDB} />);
     const { options } = await controller();
-    act(() => options.hooks.onInfo({ chains: 1, residues: 3, atoms: 41, hydrogensHidden: 0, waters: 0, poseCount: 0, cofactors: [], pocketResidues: [], pocketResidueCount: 0, pocketCapped: false, pocketCap: 400, hasBox: false, poseBondOrders: null, roles: null }));
+    act(() => options.hooks.onInfo({ chains: 1, residues: 3, atoms: 41, hydrogensHidden: 0, waters: 0, poseCount: 0, cofactors: [], pocketResidues: [], pocketResidueCount: 0, pocketCapped: false, pocketCap: 400, hasBox: false, poseBondOrders: null, roles: null, inducedBackbone: null }));
     expect(document.querySelector('[data-viewer-summary]')!.textContent).toBe('1 chain, 41 atoms.');
   });
 
@@ -310,7 +323,7 @@ describe('ViewerShell with WebGL 2', () => {
     render(<ViewerShell webgl2Available structureText={SAMPLE_PDB} box={BOX} />);
     const { options } = await controller();
     act(() =>
-      options.hooks.onInfo({ chains: 1, residues: 10, atoms: 80, hydrogensHidden: 0, waters: 0, poseCount: 0, cofactors: [], pocketResidues: ['ALA 1 A'], pocketResidueCount: 612, pocketCapped: true, pocketCap: 400, hasBox: true, poseBondOrders: null, roles: null }),
+      options.hooks.onInfo({ chains: 1, residues: 10, atoms: 80, hydrogensHidden: 0, waters: 0, poseCount: 0, cofactors: [], pocketResidues: ['ALA 1 A'], pocketResidueCount: 612, pocketCapped: true, pocketCap: 400, hasBox: true, poseBondOrders: null, roles: null, inducedBackbone: null }),
     );
     expect(document.querySelector('[data-viewer-summary]')!.textContent).toContain('Showing the nearest 400 of 612 residues as sticks.');
   });
@@ -345,6 +358,7 @@ describe('ViewerShell tools (measure, images, link, full screen, renderer, bond 
     hasBox: false,
     poseBondOrders: null,
     roles: null,
+    inducedBackbone: null,
     ...extra,
   });
 

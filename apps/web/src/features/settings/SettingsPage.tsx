@@ -612,6 +612,12 @@ function Advanced({ doc }: { doc: SettingsDoc }) {
 
 function About({ doc }: { doc: SettingsDoc }) {
   const system = useQuery(systemQuery());
+  const updateCheck = useMutation({
+    mutationFn: async () => {
+      const r = await api.POST('/api/system/update-check');
+      return r.data;
+    },
+  });
   return (
     <div>
       <Row>
@@ -622,6 +628,37 @@ function About({ doc }: { doc: SettingsDoc }) {
           <dt className="text-ink-3">{copy('ui.settings.about.server')}</dt>
           <dd className="mono text-ink-2">{doc.about.version || system.data?.version}</dd>
         </dl>
+      </Row>
+      <Row>
+        <h2 className="mb-1 text-sm font-[500] text-ink">{copy('ui.settings.about.updates')}</h2>
+        <p className="mb-3 text-sm text-ink-2">{copy('ui.settings.about.updates_help')}</p>
+        <Button
+          onClick={() => updateCheck.mutate()}
+          loading={updateCheck.isPending}
+          disabledReason={doc.network.work_offline ? copy('ui.settings.network.offline_help') : undefined}
+        >
+          {copy('ui.settings.about.check_updates')}
+        </Button>
+        {updateCheck.data ? (
+          <div className="mt-3 space-y-2 text-sm text-ink" data-update-check-result="">
+            {updateCheck.data.latest_version === null ? (
+              <p>{copy('ui.settings.about.no_releases', { current: updateCheck.data.current_version })}</p>
+            ) : updateCheck.data.update_available ? (
+              <>
+                <p className="font-[500]">
+                  {copy('ui.settings.about.update_available', {
+                    latest: updateCheck.data.latest_version,
+                    current: updateCheck.data.current_version,
+                  })}
+                </p>
+                <CopyField what={copy('ui.settings.about.upgrade_command')} value="ligandry update --yes" />
+              </>
+            ) : (
+              <p>{copy('ui.settings.about.up_to_date', { version: updateCheck.data.current_version })}</p>
+            )}
+          </div>
+        ) : null}
+        {updateCheck.error ? <ErrorPanel className="mt-3" error={asAppError(updateCheck.error)} /> : null}
       </Row>
       <Row>
         <h2 className="mb-2 text-sm font-[500] text-ink">{copy('ui.settings.about.licences')}</h2>

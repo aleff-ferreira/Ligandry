@@ -213,6 +213,47 @@ function Bridge({ home }: { home: HomeDoc }) {
   );
 }
 
+const WORKFLOW_STEPS = [
+  { step: '1', title: () => copy('ui.home.workflow.1.title'), body: () => copy('ui.home.workflow.1.body'), action: () => copy('ui.home.workflow.1.action'), to: '/targets' },
+  { step: '2', title: () => copy('ui.home.workflow.2.title'), body: () => copy('ui.home.workflow.2.body'), action: () => copy('ui.home.workflow.2.action'), to: '/molecules' },
+  { step: '3', title: () => copy('ui.home.workflow.3.title'), body: () => copy('ui.home.workflow.3.body'), action: () => copy('ui.home.workflow.3.action'), to: '/engines' },
+  { step: '4', title: () => copy('ui.home.workflow.4.title'), body: () => copy('ui.home.workflow.4.body'), action: () => copy('ui.home.workflow.4.action'), to: '/screens/new' },
+] as const;
+
+function WorkflowStrip() {
+  return (
+    <section aria-labelledby="home-workflow-title" className="space-y-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 id="home-workflow-title" className="legend">
+          {copy('ui.home.workflow_title')}
+        </h2>
+        <p className="text-xs text-ink-3">{copy('ui.home.workflow_subtitle')}</p>
+      </div>
+      <ol className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {WORKFLOW_STEPS.map((s) => (
+          <li key={s.step} className="panel rise flex flex-col justify-between p-4" style={{ ['--i' as string]: 3 + Number(s.step) }}>
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2">
+                <span className="num inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-pill border border-line-2 bg-surface-2 text-xs font-[600] text-ink-2">
+                  {s.step}
+                </span>
+                <span className="text-sm font-[600] text-ink">{s.title()}</span>
+              </div>
+              <p className="text-xs text-ink-2">{s.body()}</p>
+            </div>
+            <div className="mt-3 pt-1">
+              <Link to={s.to as never} className="inline-flex items-center gap-1 text-xs font-[500] text-ink hover:underline">
+                <span>{s.action()}</span>
+                <span aria-hidden="true">→</span>
+              </Link>
+            </div>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
 export function HomePage() {
   useBreadcrumb([{ label: copy('ui.home.title') }]);
   const layout = useUiStore((s) => s.appearance.layout);
@@ -266,6 +307,7 @@ export function HomePage() {
       ) : (
         <>
           <PrimaryCard home={data} />
+          <WorkflowStrip />
           <section aria-label={copy('ui.home.this_computer')} className="panel-well rise flex flex-wrap items-baseline gap-x-4 gap-y-1 px-4 py-3 text-sm" style={{ ['--i' as string]: 2 }}>
             <span className="legend">{copy('ui.home.this_computer')}</span>
             <span className="readout text-xs text-ink-2">{data.computer.line}</span>

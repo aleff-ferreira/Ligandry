@@ -77,6 +77,9 @@ interface PoseEntry {
   /** What the pose was last built with, so it is rebuilt when the roles asked for change and never for the same ones. */
   rolesKey: string;
   roles: PoseBuild['roles'];
+  /** The ligand's own atoms (the pocket is chosen around these) and the protein trace that rides on the pose, if any. */
+  ligandXyz: Float32Array;
+  induced: PoseBuild['induced'];
 }
 
 interface Pick {
@@ -130,6 +133,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   const SWATCHES: [string, number][] = [
     ['--viewer-protein', SLOT.CHAIN0],
     ['--viewer-cofactor', SLOT.CARBON_COFACTOR],
+    ['--viewer-induced', SLOT.INDUCED],
     ['--viewer-box', SLOT.BOX],
     ['--viewer-pose', SLOT.CARBON_POSE],
     ['--viewer-pose-alt', SLOT.CARBON_POSE_ALT],
@@ -186,12 +190,14 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   };
 
   const pocketSphere = (): BoundingSphere | null => {
-    if (boxShown) return { center: boxShown.center, radius: vlength(boxShown.size) / 2 + 6 };
+    // A molecule on show is what the person looks at: the pocket is framed around it, and the box (an outline then) may reach
+    // past the edge. With no molecule the box is the pocket.
     const live = poses.filter((p) => !p.leaving && p.part.sphereCount > 0);
     if (live.length > 0) {
       const sphere = enclose(live.map((p) => ({ center: p.part.center, radius: p.part.radius })));
       return { center: sphere.center, radius: sphere.radius + 8 };
     }
+    if (boxShown) return { center: boxShown.center, radius: vlength(boxShown.size) / 2 + 6 };
     return null;
   };
 
@@ -444,6 +450,8 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
         existing.statesOrders = built.statesOrders;
         existing.rolesKey = key;
         existing.roles = built.roles;
+        existing.ligandXyz = built.ligandXyz;
+        existing.induced = built.induced;
         renderer?.setPart(`pose:${overlay.id}`, built.part);
         if (sameFile) rolesOnly = true;
         else changed = true;
@@ -455,7 +463,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       const built = buildPose(structure, overlay.id, layer, poseSlot(overlay, ordinal), roles);
       const fade = new Fade(animate ? 0 : 1);
       fade.to(1, !animate);
-      poses.push({ id: overlay.id, label: overlay.label, text: overlay.structureText, structure, part: built.part, layer, fade, leaving: false, hydrogensHidden: built.hydrogensHidden, statesOrders: built.statesOrders, rolesKey: key, roles: built.roles });
+      poses.push({ id: overlay.id, label: overlay.label, text: overlay.structureText, structure, part: built.part, layer, fade, leaving: false, hydrogensHidden: built.hydrogensHidden, statesOrders: built.statesOrders, rolesKey: key, roles: built.roles, ligandXyz: built.ligandXyz, induced: built.induced });
       layerAlpha[layer] = fade.opacity;
       renderer?.setPart(`pose:${overlay.id}`, built.part);
       changed = true;
@@ -478,12 +486,12 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     renderer?.setPart('pocket', null);
     if (!receptorStructure || receptorStructure.count === 0) return;
     const live = poses.filter((p) => !p.leaving);
-    const total = live.reduce((n, p) => n + p.structure.count, 0);
+    const total = live.reduce((n, p) => n + p.ligandXyz.length / 3, 0);
     const ligand = new Float32Array(total * 3);
     let offset = 0;
     for (const p of live) {
-      ligand.set(p.structure.xyz.subarray(0, p.structure.count * 3), offset);
-      offset += p.structure.count * 3;
+      ligand.set(p.ligandXyz, offset);
+      offset += p.ligandXyz.length;
     }
     const box = input?.box ?? null;
     if (total === 0 && !box) return;
@@ -526,6 +534,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       hasBox: boxShown !== null,
       poseBondOrders: shown.length === 0 ? null : shown.every((p) => p.statesOrders) ? 'stated' : 'single',
       roles: shown.some((p) => p.roles) ? tallyRoles(shown) : null,
+      inducedBackbone: shown.some((p) => p.induced) ? shown.reduce((sum, p) => ({ chains: sum.chains + (p.induced?.chains ?? 0), residues: sum.residues + (p.induced?.residues ?? 0) }), { chains: 0, residues: 0 }) : null,
     };
     hooks.onInfo(info);
   }

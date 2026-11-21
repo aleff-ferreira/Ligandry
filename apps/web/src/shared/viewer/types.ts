@@ -91,6 +91,8 @@ export interface SceneInfo {
    * `mismatch` counts poses whose file has another number of atoms than the roles were made for: nothing is drawn on those.
    */
   roles: { free: number; frozen: number; user: number; cut: number; mismatch: number } | null;
+  /** A protein that came with a pose (a model's own, induced-fit), drawn as a dashed trace; null when no pose carries one. */
+  inducedBackbone: { chains: number; residues: number } | null;
 }
 
 export interface PickInfo {

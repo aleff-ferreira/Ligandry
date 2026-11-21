@@ -1,7 +1,6 @@
 """AutoDock-GPU DLG parsing: best energy, Ki, clusters, energy terms, the RMSD table, seeds, budgets and docked poses.
 
-Ported from VS_UI's `dlg_parser` and rewritten around line-based parsing. The thesis-specific parts
-(the ts2 control, "top 135", a hard-coded fallback energy) are now parameters. Formats verified against
+Line-based parser parameterised for arbitrary controls and ranking cutoffs. Formats verified against
 real AutoDock-GPU v1.5.3 and v1.6 output (see tests/data/dlg and the budget-capped fixture).
 
 Nothing here rewrites what the engine said: the stop reason is derived from the engine's own counters and

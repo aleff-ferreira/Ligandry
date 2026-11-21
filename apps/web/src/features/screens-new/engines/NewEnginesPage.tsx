@@ -83,7 +83,12 @@ export function NewEnginesPage() {
   }, [plan, readyIds.join('|'), usedIds.join('|'), draft?.id]);
 
   return (
-    <StepFrame step="engines" title={copy('plan.engines.title')} notes={notes}>
+    <StepFrame
+      step="engines"
+      title={copy('plan.engines.title')}
+      notes={notes}
+      continueDisabledReason={draft && shownUsed.length === 0 ? copy('plan.engines.none_selected') : undefined}
+    >
       <div className="space-y-6" data-new-engines="">
         {!draft ? <p className="text-sm text-ink-2">{copy('plan.engines.no_draft')}</p> : null}
 

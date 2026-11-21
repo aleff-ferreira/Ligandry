@@ -1,7 +1,7 @@
 {
   "name": "ligandry-web",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.2",
   "type": "module",
   "description": "The Ligandry web interface (builds into ligandry/web, served by the Python server)",
   "engines": {
@@ -29,7 +29,7 @@
     "lint": "eslint .",
     "lint:css": "stylelint \"src/**/*.css\" \"gallery/**/*.css\"",
     "preview": "vite preview",
-    "size": "size-limit",
+    "size": "size-limit && node scripts/check-route-weight.mjs",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "test:e2e:all": "playwright test --project=mock --project=mock-reduced-motion --project=mock-forced-colors --project=mock-light --project=gallery",

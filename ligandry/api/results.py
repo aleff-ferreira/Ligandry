@@ -21,13 +21,14 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .. import consensus
 from .. import results as shaped
+from ..chem import medchem_profile, sar_neighbors
 from ..consensus import Term
 from ..poses import pose_id as make_pose_id
 from .errors import ErrorBody, LigandryError, Subject
 from .runstate import get_run, redact, store
 
 router = APIRouter(tags=["results"])
-METHODS = ("minmax", "rank")
+METHODS = ("minmax", "rank", "rrf")
 MAX_LIMIT = 1000
 DEFAULT_LIMIT = 200
 
@@ -118,6 +119,8 @@ class EngineCell(BaseModel):
     status: str
     score: Figure
     extras: Dict[str, Figure] = Field(default_factory=dict)
+    ligand_efficiency: Optional[Figure] = None
+    lle: Optional[Figure] = None
     code: Optional[str] = None
     message: Optional[str] = None
     notices: List[str] = Field(default_factory=list)
@@ -140,6 +143,10 @@ class LigandResultRow(BaseModel):
     flags: List[str] = Field(default_factory=list)
     flex: Optional[Dict[str, Any]] = None
     smiles: Optional[str] = None
+    heavy_atoms: Optional[int] = None
+    ligand_efficiency: Optional[Figure] = None
+    lle: Optional[Figure] = None
+    chemotype: Optional[Dict[str, Any]] = None
     status: str
     problems: int = 0
     engines: Dict[str, EngineCell] = Field(default_factory=dict)
@@ -201,6 +208,8 @@ class ResultsSummary(BaseModel):
     how_sure: HowSure
     counts: Dict[str, Any]
     per_engine: Dict[str, EngineSummary]
+    enrichment: Optional[Dict[str, Any]] = None
+    diversity: Optional[Dict[str, Any]] = None
     rule: Optional[Dict[str, Any]] = None
     hits: Optional[int] = None
     hit_names: Optional[List[str]] = None
@@ -294,6 +303,12 @@ class LigandDetail(BaseModel):
     model_config = ConfigDict(extra="allow")
     ligand: str
     smiles: Optional[str] = None
+    heavy_atoms: Optional[int] = None
+    ligand_efficiency: Optional[Figure] = None
+    lle: Optional[Figure] = None
+    chemotype: Optional[Dict[str, Any]] = None
+    medchem: Optional[Dict[str, Any]] = None
+    sar_neighbors: List[Dict[str, Any]] = Field(default_factory=list)
     rank: Optional[RankPosition] = None
     control: Optional[Control] = None
     flags: List[str] = Field(default_factory=list)
@@ -329,7 +344,7 @@ class TermAvailable(BaseModel):
 class SavedRanking(BaseModel):
     model_config = ConfigDict(extra="allow")
     terms: List[Dict[str, Any]]
-    method: Literal["minmax", "rank"]
+    method: Literal["minmax", "rank", "rrf"]
     saved_at: Optional[str] = None
 
 
@@ -337,6 +352,7 @@ class NormalisedColumns(BaseModel):
     model_config = ConfigDict(extra="allow")
     ligands: List[str]
     columns: Dict[str, List[Optional[float]]]
+    pareto: Optional[List[str]] = None
 
 
 class RankingRow(BaseModel):
@@ -345,6 +361,7 @@ class RankingRow(BaseModel):
     combined: Optional[float] = None
     complete: bool
     rank: Optional[int] = None
+    pareto: Optional[bool] = None
 
 
 class Fingerprints(BaseModel):
@@ -380,7 +397,7 @@ class ConsensusPreset(BaseModel):
     title: str
     formula: str
     terms: List[PresetTerm]
-    method: Literal["minmax", "rank"]
+    method: Literal["minmax", "rank", "rrf"]
     compatibility: bool = False
     warning: Optional[str] = None
     engines: List[str] = Field(default_factory=list)
@@ -423,8 +440,37 @@ def _invalid(code: str, title: str, cause: Optional[str] = None) -> LigandryErro
 
 def _ligand_info(run: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     """name -> {smiles, ...} for the molecules the run was started with, when it kept them."""
-    return {l["name"]: {k: v for k, v in l.items() if k != "name"}
-            for l in (run.get("config") or {}).get("ligands", []) if isinstance(l, dict) and l.get("name")}
+    cfg = run.get("config") or {}
+    out: Dict[str, Dict[str, Any]] = {}
+    lib_id = cfg.get("library_id")
+    if isinstance(lib_id, str) and lib_id:
+        try:
+            from . import libraries
+            cols = ("name", "smiles", "tags", "role", "heavy_atoms", "mw", "logp")
+            for name, smiles, raw_tags, role, heavy_atoms, mw, logp in libraries._store(libraries._dir(lib_id)).iter_columns(cols):
+                if name:
+                    tags = json.loads(raw_tags) if isinstance(raw_tags, str) else list(raw_tags or [])
+                    entry: Dict[str, Any] = {
+                        "smiles": smiles,
+                        "tags": tags,
+                        "role": role,
+                        "control": role == "control_binder",
+                    }
+                    if heavy_atoms is not None:
+                        entry["heavy_atoms"] = int(heavy_atoms)
+                    if mw is not None:
+                        entry["mw"] = float(mw)
+                    if logp is not None:
+                        entry["logp"] = float(logp)
+                    out[name] = entry
+        except Exception:
+            pass
+    for l in cfg.get("ligands", []):
+        if isinstance(l, dict) and l.get("name"):
+            merged = dict(out.get(l["name"], {}))
+            merged.update({k: v for k, v in l.items() if k != "name"})
+            out[l["name"]] = merged
+    return out
 
 
 def table_for(run_id: str) -> shaped.ResultsTable:
@@ -451,7 +497,7 @@ def _preset_terms(preset: str) -> List[Term]:
 
 def _check_method(method: str) -> None:
     if method not in METHODS:
-        raise _invalid("E_METHOD", "method must be 'minmax' or 'rank'", cause=f"Got '{method}'.")
+        raise _invalid("E_METHOD", "method must be 'minmax', 'rank', or 'rrf'", cause=f"Got '{method}'.")
 
 
 def _parse_weights(text: str) -> List[Term]:
@@ -497,7 +543,7 @@ def _decorate(row: Dict[str, Any]) -> Dict[str, Any]:
                 "seeds": meta.get("seeds"), "flex": row.get("flex") or None, "notices": [],
                 "invalid": "ENGINE_DISAGREES" if (row.get("flex") or {}).get("valid") is False else None,
                 "pose": ({"best_pose_id": best, "n_poses": int(n_poses) if n_poses else None, "engine_top_pose_id": best, "in_box": None,
-                          "format": {"autodock-gpu": "pdbqt", "gnina": "sdf", "vina-gpu": "pdbqt", "boltz2": "pdb"}.get(row["engine"])}
+                          "format": {"autodock-gpu": "pdbqt", "gnina": "sdf", "vina-gpu": "pdbqt", "boltz2": "pdb", "dynamicbind": "sdf"}.get(row["engine"])}
                          if cell["has_pose"] else None),
                 "poses_url": f"/api/runs/{run_id}/results/{ligand}/poses" if cell["has_pose"] else None,
                 "replicate": None, "control": None})
@@ -506,16 +552,31 @@ def _decorate(row: Dict[str, Any]) -> Dict[str, Any]:
 
 def _page_row(row: Dict[str, Any], ranked: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     entry = ranked.get(row["ligand"])
-    return {"ligand": row["ligand"], "rank": row["rank"],
-            "combined": shaped.figure(entry["combined_score"], "consensus") if entry and entry["combined_score"] is not None
-            else (None if not entry else shaped.missing("a term of this ranking is missing", basis="consensus")),
-            "complete": entry["complete"] if entry else None, "control": "binder" if row["control"] else None,
-            "flags": row["flags"], "flex": row["flex"] or None, "smiles": row.get("smiles"), "status": row["status"],
-            "problems": row["problems"], "thumbnail_url": None,
-            "engines": {e: {"status": c["status"], "score": c["score"], "extras": c["extras"], "code": c["code"],
-                            "message": c["error"], "notices": c["notices"], "seeds": c["seeds"],
-                            "best_pose_id": c["pose_id"], "in_box": None, "spread": None, "invalid": None}
-                        for e, c in row["engines"].items()}}
+    engines: Dict[str, Dict[str, Any]] = {}
+    for e, c in row["engines"].items():
+        cell_out: Dict[str, Any] = {
+            "status": c["status"], "score": c["score"], "extras": c["extras"], "code": c["code"],
+            "message": c["error"], "notices": c["notices"], "seeds": c["seeds"],
+            "best_pose_id": c["pose_id"], "in_box": None, "spread": None, "invalid": None,
+        }
+        if c.get("ligand_efficiency") is not None:
+            cell_out["ligand_efficiency"] = c["ligand_efficiency"]
+        if c.get("lle") is not None:
+            cell_out["lle"] = c["lle"]
+        engines[e] = cell_out
+    out: Dict[str, Any] = {
+        "ligand": row["ligand"], "rank": row["rank"],
+        "combined": shaped.figure(entry["combined_score"], "consensus") if entry and entry["combined_score"] is not None
+        else (None if not entry else shaped.missing("a term of this ranking is missing", basis="consensus")),
+        "complete": entry["complete"] if entry else None, "control": "binder" if row["control"] else None,
+        "flags": row["flags"], "flex": row["flex"] or None, "smiles": row.get("smiles"), "status": row["status"],
+        "problems": row["problems"], "thumbnail_url": None,
+        "engines": engines,
+    }
+    for k in ("heavy_atoms", "ligand_efficiency", "lle", "chemotype"):
+        if row.get(k) is not None:
+            out[k] = row[k]
+    return out
 
 
 # ---- GET /runs/{id}/results --------------------------------------------------------------------
@@ -653,13 +714,73 @@ def result_detail(run_id: str, ligand: str) -> Dict[str, Any]:
     rank = ({"position": row["rank"], "of": scored, "top_pct": round(100.0 * row["rank"] / scored, 2)}
             if row["rank"] else None)
     meta = run.get("meta") or {}
-    return {"ligand": ligand, "smiles": row.get("smiles"), "rank": rank, "control": "binder" if row["control"] else None,
-            "flags": row["flags"], "flex": row["flex"] or None, "status": row["status"], "problems": row["problems"],
-            "engines": row["engines"],
-            "provenance": {"versions": meta.get("versions", {}), "seeds": meta.get("seeds", {}), "box": meta.get("box"),
-                           "plan_id": run.get("plan_id")},
-            "urls": {"poses": f"{base}/poses", "flex": f"{base}/flex", "energy": f"{base}/energy",
-                     "contacts": f"{base}/contacts", "log": f"/api/runs/{run_id}/log"}}
+    out: Dict[str, Any] = {
+        "ligand": ligand, "smiles": row.get("smiles"), "rank": rank, "control": "binder" if row["control"] else None,
+        "flags": row["flags"], "flex": row["flex"] or None, "status": row["status"], "problems": row["problems"],
+        "engines": row["engines"],
+        "provenance": {"versions": meta.get("versions", {}), "seeds": meta.get("seeds", {}), "box": meta.get("box"),
+                       "plan_id": run.get("plan_id")},
+        "urls": {"poses": f"{base}/poses", "flex": f"{base}/flex", "energy": f"{base}/energy",
+                 "contacts": f"{base}/contacts", "log": f"/api/runs/{run_id}/log"},
+    }
+    for k in ("heavy_atoms", "ligand_efficiency", "lle", "chemotype"):
+        if row.get(k) is not None:
+            out[k] = row[k]
+    mc = medchem_profile(row.get("smiles"))
+    if mc is not None:
+        out["medchem"] = {
+            **mc,
+            "qed_figure": shaped.figure(
+                mc["qed_estimate"],
+                "derived:smiles_qed",
+                unit=None,
+                direction="higher_better",
+                evidence="estimate",
+            ),
+        }
+        main_eng = table.main_engine
+        main_meta = shaped.SCORE_META.get(main_eng or "", {})
+        unit = main_meta.get("unit")
+        direction = main_meta.get("direction", "lower_better")
+        target_cell = row["engines"].get(main_eng or "") if main_eng else None
+        target_valid = (target_cell.get("flex") or {}).get("valid", True) if target_cell else False
+        target_score = target_cell.get("score_value") if (target_cell and target_valid) else None
+        candidates = []
+        for cand_row in table.rows:
+            c_cell = cand_row["engines"].get(main_eng or "") if main_eng else None
+            c_valid = (c_cell.get("flex") or {}).get("valid", True) if c_cell else False
+            c_score = c_cell.get("score_value") if (c_cell and c_valid) else None
+            candidates.append({
+                "ligand": cand_row["ligand"],
+                "smiles": cand_row.get("smiles"),
+                "rank": cand_row.get("rank"),
+                "score": c_score,
+            })
+        raw_neighbors = sar_neighbors(
+            ligand,
+            row.get("smiles"),
+            target_score,
+            candidates,
+            unit=unit,
+            direction=direction,
+        )
+        shaped_neighbors = []
+        for nb in raw_neighbors:
+            nb_out = dict(nb)
+            nb_out["engine"] = main_eng
+            nb_out["score_figure"] = (
+                shaped.figure(nb["score"], f"results:{main_eng}", unit=unit, direction=direction)
+                if nb.get("score") is not None
+                else shaped.missing("not scored yet", basis="results")
+            )
+            nb_out["delta_figure"] = (
+                shaped.figure(nb["delta_score"], f"derived:sar_delta:{main_eng}", unit=unit, direction=direction)
+                if nb.get("delta_score") is not None
+                else None
+            )
+            shaped_neighbors.append(nb_out)
+        out["sar_neighbors"] = shaped_neighbors
+    return out
 
 
 @router.get("/runs/{run_id}/results/{ligand}/explain", response_model=ExplainDoc, response_model_exclude_unset=True,
@@ -674,7 +795,12 @@ def result_explain(run_id: str, ligand: str, field: str = Query(..., description
                        cause=f"Use <engine>.<key> with one of: {', '.join(table.engines)}.")
     out = shaped.explain(key, cell, engine, row, table.run)
     out["field"] = field
-    fig = cell["score"] if key == "score" else cell["extras"].get(key)
+    if key == "score":
+        fig = cell["score"]
+    elif key in ("ligand_efficiency", "lle"):
+        fig = cell.get(key)
+    else:
+        fig = cell["extras"].get(key)
     out["figure"] = fig if fig is not None else shaped.missing(f"{engine} did not report {key}")
     return out
 
@@ -712,14 +838,14 @@ def _ranking_doc(run_id: str) -> Dict[str, Any]:
                                           else meta.get("direction")})
     terms = _terms_of(saved) if saved else []
     method = (saved or {}).get("method", "minmax")
-    normalised = consensus.normalised_columns(table, terms, method) if terms else {"ligands": [], "columns": {}}
+    normalised = consensus.normalised_columns(table, terms, method) if terms else {"ligands": [], "columns": {}, "pareto": []}
     ranked = consensus.combine(table, terms, method) if terms else []
     rank_of = {r["ligand"]: i for i, r in enumerate((r for r in ranked if r["complete"]), 1)}
     return {"saved": ({"terms": saved["terms"], "method": method, "saved_at": _iso(saved.get("updated"))} if saved else None),
             "terms_available": sorted(available.values(), key=lambda t: t["source"]),
-            "normalised": {"ligands": normalised["ligands"], "columns": normalised["columns"]},
+            "normalised": {"ligands": normalised["ligands"], "columns": normalised["columns"], "pareto": normalised.get("pareto", [])},
             "ranking": [{"ligand": r["ligand"], "combined": r["combined_score"], "complete": r["complete"],
-                         "rank": rank_of.get(r["ligand"])} for r in ranked],
+                         "rank": rank_of.get(r["ligand"]), "pareto": bool(r.get("pareto", False))} for r in ranked],
             "fingerprints": _fingerprints(run_id)}
 
 

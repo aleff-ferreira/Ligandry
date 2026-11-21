@@ -3,12 +3,12 @@
 // to Why; it never opens documentation).
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { HelpCircle, Search } from 'lucide-react';
+import { HelpCircle, Moon, Search, Sun } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { installCurrentQuery, statusQuery, type StatusDoc } from '../../shared/api';
 import { formatBytes, formatPercent } from '../../shared/lib';
 import { copy } from '../../shared/messages';
-import { useShellSlots } from '../../shared/shell';
+import { effectiveTheme, useAppearanceWriter, useShellSlots, useUiStore } from '../../shared/shell';
 import { BrandMark, Breadcrumb, Button, IconButton, Kbd, MiniBar, StatusPill, cn } from '../../shared/ui';
 import { NoticesBell } from '../notices/NoticesBell';
 
@@ -65,11 +65,14 @@ function InstallPill({ enabled }: { enabled: boolean }) {
 
 export function TopBar({ onPalette, onWhy, signedIn }: { onPalette: () => void; onWhy: () => void; signedIn: boolean }) {
   const crumbs = useShellSlots((s) => s.breadcrumb);
+  const theme = useUiStore((s) => s.appearance.theme);
+  const writeAppearance = useAppearanceWriter();
+  const isLight = effectiveTheme(theme) === 'light';
   const status = useStatusPoll(signedIn);
   const needs = status?.needs_you ?? 0;
   return (
     <header className="app-top topbar flex items-center gap-1.5 border-b border-line bg-surface-1 px-[var(--gutter)] sm:gap-3">
-      <Link to="/" className="flex items-center gap-2.5 no-underline" aria-label={copy('ui.app.name')}>
+      <Link to="/" className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-2.5 no-underline sm:justify-start" aria-label={copy('ui.app.name')}>
         <BrandMark />
         <span className="wordmark hidden sm:inline">{copy('ui.app.name')}</span>
       </Link>
@@ -94,6 +97,13 @@ export function TopBar({ onPalette, onWhy, signedIn }: { onPalette: () => void; 
       </Link>
       <NoticesBell enabled={signedIn} />
       <InstallPill enabled={signedIn} />
+      <IconButton
+        label={isLight ? copy('ui.topbar.theme_to_dark') : copy('ui.topbar.theme_to_light')}
+        variant="ghost"
+        onClick={() => writeAppearance({ theme: isLight ? 'dark' : 'light' })}
+      >
+        {isLight ? <Moon size={18} /> : <Sun size={18} />}
+      </IconButton>
       <IconButton label={copy('ui.topbar.why_label')} variant="ghost" onClick={onWhy}>
         <HelpCircle size={18} />
       </IconButton>

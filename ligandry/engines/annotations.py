@@ -281,6 +281,7 @@ ANNOTATIONS: Dict[str, Dict[str, Dict[str, Any]]] = {
         "search_depth": _p("advanced", "search_effort", None, cost=(_TIME, ENGINE_DOCS)),
         "num_modes": _p("advanced", "results", 9),
         "opencl_binary_path": _p("managed", "hardware", kind="file"),
+        "seed": _p("basic", "reproducibility", None, kind="seed"),
     },
     "boltz2": {
         "protein_chain": _p("basic", "protein", None, warnings=["B2-CHAINS"]),

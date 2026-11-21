@@ -26,11 +26,11 @@ import { samplesDoc, receptorsPage, receptorDoc, librariesPage, libraryDoc, libr
 import { validityDoc, validityReference } from './data/validity.mjs';
 import { aggregatesDoc } from './data/aggregates.mjs';
 import { defaultsDoc } from './data/defaults.mjs';
-import { runsPage, runDoc, runTimeline, resultsPage, resultSummary, moleculeDoc, posesDoc, poseMeta, poseFile, receptorFile, recordDoc, receiptsDoc, ledgerPage, compareDoc, exportJob, runLog } from './data/runs.mjs';
+import { runsPage, runDoc, runTimeline, resultsPage, resultSummary, moleculeDoc, posesDoc, poseMeta, poseFile, receptorFile, recordDoc, receiptsDoc, ledgerPage, compareDoc, exportJob, exportPreviewDoc, exportScriptText, runLog } from './data/runs.mjs';
 
 const here = resolve(fileURLToPath(import.meta.url), '..');
 const repoRoot = resolve(here, '../../..');
-const VERSION = '0.1.0';
+const VERSION = JSON.parse(readFileSync(resolve(here, '../package.json'), 'utf8')).version;
 
 // ---- arguments ---------------------------------------------------------------------------------------------------
 const argv = process.argv.slice(2);
@@ -277,6 +277,21 @@ async function api(req, res, url, sel) {
     return fail(res, 401, 'E_NOT_SIGNED_IN', { title: 'This window is not signed in.' });
   }
   if (is('GET', '/api/system')) return send(res, 200, systemDoc(sc, VERSION));
+  if (is('POST', '/api/system/update-check')) {
+    if (sc.faults.includes('net_down')) return fail(res, 409, 'E_OFFLINE', { title: 'GitHub Releases could not be reached to check for updates.' });
+    return send(res, 200, {
+      current_version: VERSION,
+      latest_version: VERSION,
+      tag_name: `v${VERSION}`,
+      update_available: false,
+      published_at: '2026-11-11T00:00:00Z',
+      html_url: 'https://github.com/aleff-ferreira/Ligandry/releases',
+      wheel_url: null,
+      sha256_url: null,
+      checked_at: new Date().toISOString(),
+      note: null,
+    });
+  }
   if (is('GET', '/api/status')) return send(res, 200, statusDoc(sc));
   if (is('GET', '/api/devices')) return send(res, 200, devicesDoc(sc));
   if (is('GET', '/api/network')) return send(res, 200, networkDoc(sc));
@@ -388,11 +403,12 @@ async function api(req, res, url, sel) {
   }
   if (is('GET', '/api/receptors')) return send(res, 200, receptorsPage(sc));
   {
-    // The structure of a target (API_CONTRACT 5.x): the repository's own sample files, so the 3D view has a real protein to draw.
     const m = is('GET', '/api/receptors/{id}/structure');
     if (m) {
-      const file = m.id.includes('cofactor') ? 'cofactor_fixture.pdb' : 'tr.pdb';
-      return send(res, 200, readFileSync(join(repoRoot, 'ligandry', 'samples', file), 'utf8'), { 'content-type': 'chemical/x-pdb' });
+      const doc = receptorDoc(sc, m.id);
+      if (!doc) return fail(res, 404, 'E_NOT_FOUND', { title: 'This target is not here.' });
+      const pdbPath = m.id === 'tgt-cofactor' ? 'ligandry/samples/cofactor_fixture.pdb' : 'ligandry/samples/tr.pdb';
+      return repoFile(res, pdbPath, 'chemical/x-pdb');
     }
   }
   {
@@ -568,10 +584,24 @@ async function api(req, res, url, sel) {
     const m = is('GET', '/api/runs/{id}/log');
     if (m) return send(res, 200, runLog(sc, m.id));
   }
-  if (is('GET', '/api/compare')) return send(res, 200, compareDoc(sc, q.get('a'), q.get('b')));
+  if (is('GET', '/api/compare')) return send(res, 200, compareDoc(sc, q.get('a'), q.get('b'), q.get('mode') ?? 'screens', q.get('x'), q.get('y')));
+  {
+    const m = is('POST', '/api/runs/{id}/exports/preview');
+    if (m) {
+      const body = await readJson(req);
+      return send(res, 200, exportPreviewDoc(sc, m.id, body));
+    }
+  }
   {
     const m = is('POST', '/api/runs/{id}/exports');
-    if (m) return send(res, 202, exportJob(sc, m.id));
+    if (m) {
+      const body = await readJson(req);
+      return send(res, 202, { ...exportJob(sc, m.id), preview: exportPreviewDoc(sc, m.id, body) });
+    }
+  }
+  if (is('POST', '/api/export/script')) {
+    const body = await readJson(req);
+    return send(res, 200, exportScriptText(body), { 'content-type': MIME['.txt'] });
   }
   {
     const m = is('GET', '/api/exports/{id}');

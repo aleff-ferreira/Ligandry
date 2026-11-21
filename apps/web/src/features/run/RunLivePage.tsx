@@ -15,7 +15,7 @@ import {
   type StreamHandle,
   type StreamState,
 } from '../../shared/api';
-import { Funnel, Sparkline, engineStyle } from '../../shared/charts';
+import { Funnel, RunPipelineStrip, Sparkline, engineStyle } from '../../shared/charts';
 import { formatCount, formatDecimal, formatDuration } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { useBreadcrumb, useFeature, usePageShortcut, useRunBanner } from '../../shared/shell';
@@ -26,14 +26,19 @@ import {
   EngineChip,
   ErrorPanel,
   EvidenceChip,
+  Figure,
   Progress,
   RigidStamp,
   Sheet,
   Skeleton,
   StatusPill,
   Tag,
+  TextField,
+  type FigureProps,
   type StateKind,
 } from '../../shared/ui';
+
+type FigureLike = FigureProps['figure'];
 
 const RUN_STATE: Record<string, StateKind> = {
   queued: 'queued',
@@ -57,6 +62,13 @@ interface LiveLaneHint {
   eta_s?: number | null;
 }
 
+interface LiveScoredHit {
+  ligand: string;
+  engine: string;
+  score: number;
+  scoreFigure?: FigureLike;
+}
+
 export function RunLivePage() {
   const { id = 'run-finished' } = useParams({ strict: false }) as { id?: string };
   const queryClient = useQueryClient();
@@ -68,9 +80,12 @@ export function RunLivePage() {
   // The last samples of each engine's speed, for its sparkline: at most four a second (8.8), never invented for a finished run.
   const [rateHistory, setRateHistory] = useState<Record<string, number[]>>({});
   const lastSample = useRef<Record<string, number>>({});
+  const [liveHits, setLiveHits] = useState<LiveScoredHit[]>([]);
   const [logOpen, setLogOpen] = useState(false);
+  const [logFilter, setLogFilter] = useState('');
   const [serverLogLines, setServerLogLines] = useState<string[]>([]);
   const [logTick, setLogTick] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const streamRef = useRef<StreamHandle | null>(null);
   const logParentRef = useRef<HTMLDivElement>(null);
 
@@ -98,6 +113,13 @@ export function RunLivePage() {
   const isLiveStatus = data?.status === 'running' || data?.status === 'queued';
 
   useEffect(() => {
+    if (!isLiveStatus) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [isLiveStatus]);
+
+  useEffect(() => {
     if (!isLiveStatus || !data) {
       streamRef.current?.close();
       streamRef.current = null;
@@ -114,6 +136,7 @@ export function RunLivePage() {
       onEvents: (batch: StreamEvent[]) => {
         let shouldRefetch = false;
         const updates: Record<string, LiveLaneHint> = {};
+        const incomingHits: LiveScoredHit[] = [];
         let sawLog = false;
         for (const ev of batch) {
           if (
@@ -135,10 +158,32 @@ export function RunLivePage() {
               setRateHistory((prev) => ({ ...prev, [p.engine]: [...(prev[p.engine] ?? []).slice(-(SPARK_CAPACITY - 1)), rate] }));
             }
           }
+          if (ev.type === 'result' && 'ligand' in ev && 'score' in ev) {
+            const r = ev as unknown as {
+              ligand?: string;
+              engine?: string;
+              status?: string;
+              score?: number | null;
+              invalid?: string | null;
+              score_figure?: FigureLike;
+            };
+            if (r.status === 'done' && !r.invalid && typeof r.ligand === 'string' && typeof r.engine === 'string' && typeof r.score === 'number' && Number.isFinite(r.score)) {
+              incomingHits.push({ ligand: r.ligand, engine: r.engine, score: r.score, scoreFigure: r.score_figure });
+            }
+          }
           if (ev.type === 'log.batch') sawLog = true;
         }
         if (Object.keys(updates).length > 0) {
           setLaneHints((prev) => ({ ...prev, ...updates }));
+        }
+        if (incomingHits.length > 0) {
+          setLiveHits((prev) => {
+            const merged = new Map<string, LiveScoredHit>();
+            for (const item of [...prev, ...incomingHits]) {
+              merged.set(`${item.engine}:${item.ligand}`, item);
+            }
+            return [...merged.values()].sort((a, b) => a.score - b.score).slice(0, 5);
+          });
         }
         if (sawLog) setLogTick((n) => n + 1);
         if (shouldRefetch) void refetch();
@@ -217,8 +262,13 @@ export function RunLivePage() {
     return [...serverLogLines, ...ringLines.filter((l) => !seen.has(l))];
   }, [serverLogLines, logTick]);
 
+  const filteredLogLines = useMemo(() => {
+    const q = logFilter.trim().toLowerCase();
+    return q ? combinedLogLines.filter((l) => l.toLowerCase().includes(q)) : combinedLogLines;
+  }, [combinedLogLines, logFilter]);
+
   const logVirtualizer = useVirtualizer({
-    count: combinedLogLines.length,
+    count: filteredLogLines.length,
     getScrollElement: () => logParentRef.current,
     estimateSize: () => 22,
     overscan: 12,
@@ -254,6 +304,21 @@ export function RunLivePage() {
   const droppedLogs = streamRef.current?.log.droppedCount ?? 0;
   const vLogs = logVirtualizer.getVirtualItems();
 
+  const rawTiming = data as typeof data & {
+    started_at?: string | null;
+    created_at?: string | null;
+    finished_at?: string | null;
+    stage?: string | null;
+    record_hash?: string | null;
+  };
+  const startIso = rawTiming.started_at ?? rawTiming.created_at ?? null;
+  const endIso = rawTiming.finished_at ?? null;
+  const startMs = startIso ? Date.parse(startIso) : NaN;
+  const endMs = endIso ? Date.parse(endIso) : NaN;
+  const elapsedSec = Number.isFinite(startMs)
+    ? Math.max(0, Math.round(((Number.isFinite(endMs) ? endMs : nowMs) - startMs) / 1000))
+    : null;
+
   return (
     <div className="content-gutter mx-auto w-full max-w-[var(--layout-content-max)] space-y-6 py-6" data-run-live={data.id}>
       <span className="sr-only">RUN.LIVE</span>
@@ -265,6 +330,7 @@ export function RunLivePage() {
           {data.is_example ? <Tag>{copy('ui.breadcrumb.state.example')}</Tag> : null}
           {data.banner?.stamp === 'rigid_body' ? <RigidStamp /> : null}
           {isLiveStatus ? <Tag>{copy('results.live.stream_state', { state: streamState })}</Tag> : null}
+          {elapsedSec !== null ? <Tag>{copy('results.live.elapsed', { duration: formatDuration(elapsedSec) })}</Tag> : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" onClick={() => setLogOpen(true)}>
@@ -337,12 +403,59 @@ export function RunLivePage() {
       {data.summary ? <p className="text-base text-ink">{data.summary}</p> : null}
       {data.sentence_plain ? <p className="text-sm text-ink-2">{data.sentence_plain}</p> : null}
 
+      <RunPipelineStrip
+        status={data.status}
+        stage={rawTiming.stage}
+        paused={data.paused}
+        recordHash={rawTiming.record_hash}
+        funnel={data.funnel ?? null}
+        engines={data.engines ?? []}
+      />
+
       {data.funnel ? (
         <section className="panel space-y-4 p-5" aria-labelledby="run-funnel-title">
           <h2 id="run-funnel-title" className="legend">
             {copy('ui.run.live.funnel')}
           </h2>
           <Funnel counts={{ input: data.funnel.input, prepared: data.funnel.prepared, docked: data.funnel.docked, failed: data.funnel.failed, skipped: data.funnel.skipped }} />
+        </section>
+      ) : null}
+
+      {liveHits.length > 0 ? (
+        <section className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-4" data-live-top-hits="">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-sm font-[600] text-ink">{copy('results.live.top_so_far')}</h2>
+            <p className="text-xs text-ink-3">{copy('results.live.top_honesty')}</p>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-5">
+            {liveHits.map((hit) => (
+              <Link
+                key={`${hit.engine}:${hit.ligand}`}
+                to="/screens/$id/results/$ligand"
+                params={{ id, ligand: hit.ligand }}
+                className="flex flex-col justify-between gap-1 rounded-2 border border-line bg-surface-2 p-2.5 no-underline hover:bg-hover"
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="truncate text-xs font-[600] text-ink">{hit.ligand}</span>
+                  <EngineChip engine={hit.engine} />
+                </div>
+                <div className="text-xs font-[600] text-ink">
+                  <Figure
+                    figure={
+                      hit.scoreFigure ?? {
+                        state: 'value',
+                        value: hit.score,
+                        unit: 'kcal/mol',
+                        basis: `live:${hit.engine}:${hit.ligand}`,
+                      }
+                    }
+                    basis={`live:${hit.engine}:${hit.ligand}`}
+                    kind="energy"
+                  />
+                </div>
+              </Link>
+            ))}
+          </div>
         </section>
       ) : null}
 
@@ -412,11 +525,23 @@ export function RunLivePage() {
 
       <Sheet open={logOpen} onOpenChange={setLogOpen} title={copy('results.live.log_title')}>
         <div className="space-y-3">
+          {combinedLogLines.length > 0 ? (
+            <TextField
+              label={copy('results.live.log_filter')}
+              labelHidden
+              placeholder={copy('results.live.log_filter')}
+              value={logFilter}
+              onChange={(e) => setLogFilter(e.target.value)}
+              type="search"
+            />
+          ) : null}
           {droppedLogs > 0 ? (
             <p className="text-xs text-ink-3">{copy('results.live.log_dropped', { count: formatCount(droppedLogs) })}</p>
           ) : null}
           {combinedLogLines.length === 0 ? (
             <p className="text-sm text-ink-2">{copy('results.live.log_empty')}</p>
+          ) : filteredLogLines.length === 0 ? (
+            <p className="text-sm text-ink-2">{copy('results.live.log_no_matches')}</p>
           ) : (
             <div ref={logParentRef} tabIndex={0} role="region" aria-label={copy('results.live.log_title')} className="max-h-[65vh] overflow-auto rounded-2 border border-line bg-inset p-3">
               {vLogs.length > 0 ? (
@@ -427,12 +552,12 @@ export function RunLivePage() {
                       style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${vi.start}px)` }}
                       className="mono truncate text-xs text-ink-2"
                     >
-                      {combinedLogLines[vi.index]}
+                      {filteredLogLines[vi.index]}
                     </div>
                   ))}
                 </div>
               ) : (
-                <pre className="mono whitespace-pre-wrap text-xs text-ink-2">{combinedLogLines.slice(0, 100).join('\n')}</pre>
+                <pre className="mono whitespace-pre-wrap text-xs text-ink-2">{filteredLogLines.slice(0, 100).join('\n')}</pre>
               )}
             </div>
           )}

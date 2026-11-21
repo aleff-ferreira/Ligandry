@@ -13,6 +13,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import re
 import subprocess
 import threading
 import time
@@ -35,6 +36,12 @@ from .problem import Decision, Notice, api_error
 
 router = APIRouter(prefix="/api/receptors", tags=["receptors"])
 RCSB_URL = "https://files.rcsb.org/download/{pdb_id}.{ext}"
+ALPHAFOLD_URL = "https://alphafold.ebi.ac.uk/files/{af_id}-model_v4.{ext}"
+_ACCESSION_PATTERN = (
+    r"^(?:[0-9][A-Za-z0-9]{3}|(?:[Aa][Ff]-)?"
+    r"(?:[OPQopq][0-9][A-Za-z0-9]{3}[0-9]|[A-NR-Za-nr-z][0-9](?:[A-Za-z][A-Za-z0-9]{2}[0-9]){1,2})"
+    r"(?:-[Ff][0-9]+(?:-model_v[0-9]+)?)?)$"
+)
 PAGE_DEFAULT, PAGE_LIMIT = 200, 1000
 METALS = {"Zn", "Mg", "Mn", "Fe", "Ca", "Cu", "Ni", "Co", "Cd", "Hg", "Na", "K", "Au", "Pt", "Ag", "Mo", "W", "V", "Al", "Li", "Cs", "Rb", "Sr", "Ba"}
 PER_ENGINE = [{"engine": "autodock-gpu", "treatment": "part_of_receptor", "text": "AutoDock-GPU: part of the receptor"},
@@ -229,6 +236,7 @@ class PocketDoc(BaseModel):
     verified: Literal[False] = False
     note: str
     extent: List[float]
+    profile: Optional[Dict[str, Any]] = None
 
 
 class PocketsDoc(BaseModel):
@@ -509,7 +517,7 @@ class ReceptorPage(BaseModel):
 
 
 class FetchIn(BaseModel):
-    pdb_id: str = Field(min_length=4, max_length=4, pattern=r"^[0-9][A-Za-z0-9]{3}$")
+    pdb_id: str = Field(min_length=4, max_length=28, pattern=_ACCESSION_PATTERN)
     name: Optional[str] = None
 
 
@@ -841,7 +849,7 @@ def _pocket_scan(doc: Dict[str, Any], table: pocket.AtomTable, max_pockets: int 
         pid = "pocket_" + hashlib.sha256(json.dumps([doc["sha256"], p["center"], p["extent"]]).encode()).hexdigest()[:8]
         pockets_out.append({"id": pid, "rank": p["rank"], "center": p["center"], "size": p["extent"], "extent": p["extent"],
                             "volume_A3": p["volume_angstrom3"], "residues": p["residues"], "score": p["buriedness"], "method": SCAN_METHOD,
-                            "verified": False, "note": NOT_VERIFIED})
+                            "verified": False, "note": NOT_VERIFIED, "profile": p.get("profile")})
     out = {"pockets_full": [{**p, "id": q["id"]} for p, q in zip(found, pockets_out)], "pockets": pockets_out, "method": SCAN_METHOD,
            "seconds": round(time.time() - t0, 2), "at": at, "scanned": True}
     (targets.root() / doc["id"] / "pockets.json").write_text(json.dumps(out))
@@ -866,7 +874,7 @@ capabilities.enable("receptor_upload", "box_suggest", "pocket_scan")
     "application/json": {"schema": FetchIn.model_json_schema()}}}})
 async def create_target(request: Request) -> Dict[str, Any]:
     """Upload a structure (`.pdb .ent .cif .mmcif .pdbqt`, optionally gzipped) as multipart `file`, or fetch one from
-    the PDB with a JSON body `{pdb_id}` (online only). The analysis report comes back with the document; a file that
+    the PDB or AlphaFold DB with a JSON body `{pdb_id}` (online only). The analysis report comes back with the document; a file that
     cannot be a target is refused with its `T-*` code (415 unreadable, 422 empty, small molecule, no protein, backbone only)."""
     content_type = request.headers.get("content-type", "")
     if content_type.startswith("multipart/form-data"):
@@ -885,15 +893,33 @@ async def create_target(request: Request) -> Dict[str, Any]:
     try:
         body = FetchIn.model_validate(await request.json())
     except (ValueError, ValidationError) as exc:
-        raise api_error(422, "E_VALIDATION", "Send a structure file as `file`, or a JSON body with a 4-character `pdb_id`.",
+        raise api_error(422, "E_VALIDATION", "Send a structure file as `file`, or a JSON body with a 4-character `pdb_id` or AlphaFold/UniProt accession.",
                         raw=str(exc)[:300])
-    pdb_id = body.pdb_id.lower()
-    data, ext = _fetch_pdb(pdb_id)
+    raw_id = body.pdb_id.strip()
+    if len(raw_id) == 4 and raw_id[0].isdigit():
+        pdb_id = raw_id.lower()
+        data, ext = _fetch_pdb(pdb_id)
+        canonical_id = pdb_id.upper()
+        fname = f"{pdb_id}.{ext}"
+    else:
+        canonical_id = _normalize_alphafold_id(raw_id)
+        data, ext = _fetch_alphafold(canonical_id)
+        fname = f"{canonical_id}.{ext}"
     try:
-        doc = targets.create(f"{pdb_id}.{ext}", data, {"kind": "pdb_fetch", "pdb_id": pdb_id.upper()}, name=body.name or pdb_id.upper())
+        doc = targets.create(fname, data, {"kind": "pdb_fetch", "pdb_id": canonical_id}, name=body.name or canonical_id)
     except targets.TargetError as exc:
         _raise(exc)
     return _public(doc)
+
+
+def _normalize_alphafold_id(raw_id: str) -> str:
+    """Normalize `P28593`, `AF-P28593-F1`, or `AF-P28593-F1-model_v4` into canonical `AF-P28593-F1`."""
+    cleaned = re.sub(r"-model_v[0-9]+$", "", raw_id.strip(), flags=re.IGNORECASE).upper()
+    if cleaned.startswith("AF-"):
+        cleaned = cleaned[3:]
+    if not re.search(r"-F[0-9]+$", cleaned):
+        cleaned = f"{cleaned}-F1"
+    return f"AF-{cleaned}"
 
 
 def _fetch_pdb(pdb_id: str) -> tuple:
@@ -914,6 +940,25 @@ def _fetch_pdb(pdb_id: str) -> tuple:
                             cause=str(getattr(exc, "reason", exc)), effect="Nothing was fetched.",
                             fixes=[Fix(id="upload", label="Upload the file instead", kind="navigate", to="target")])
     raise api_error(404, "E_NOT_FOUND", f"No entry {pdb_id.upper()} was found at the PDB.", cause=last or None)
+
+
+def _fetch_alphafold(af_id: str) -> tuple:
+    """Fetch `{af_id}-model_v4.pdb` from AlphaFold DB (EBI)."""
+    exts = ["pdb"] + (["cif"] if targets._worker_python(None) else [])
+    last = ""
+    for ext in exts:
+        try:
+            with urllib.request.urlopen(ALPHAFOLD_URL.format(af_id=af_id, ext=ext), timeout=30) as resp:  # noqa: S310  fixed host
+                return resp.read(), ext
+        except urllib.error.HTTPError as exc:
+            last = f"AlphaFold DB answered {exc.code} for {af_id}.{ext}"
+            if exc.code != 404:
+                break
+        except (urllib.error.URLError, OSError) as exc:
+            raise api_error(409, "E_OFFLINE", "Needs the internet. AlphaFold DB could not be reached.",
+                            cause=str(getattr(exc, "reason", exc)), effect="Nothing was fetched.",
+                            fixes=[Fix(id="upload", label="Upload the file instead", kind="navigate", to="target")])
+    raise api_error(404, "E_NOT_FOUND", f"No entry {af_id} was found at AlphaFold DB.", cause=last or None)
 
 
 def receptor_from_file(path: Path, source: Dict[str, Any], name: Optional[str] = None) -> Dict[str, Any]:

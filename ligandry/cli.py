@@ -374,22 +374,49 @@ def _headless() -> bool:
     return not _is_wsl() and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
 
+def _win_exe(name: str, system32_rel: str) -> str:
+    found = shutil.which(name)
+    if found:
+        return found
+    fallback = Path("/mnt/c/Windows/System32") / system32_rel
+    if fallback.is_file() and os.access(fallback, os.X_OK):
+        return str(fallback)
+    return name
+
+
+def _wsl_browser_candidates(url: str) -> List[List[str]]:
+    """WSL2 browser launchers in priority order. Never invoke explorer.exe on HTTP URLs with '#t=...' fragments:
+    Windows 10/11 File Explorer fails to parse URL fragments (especially from \\\\wsl.localhost UNC working dirs),
+    opens a 'Documents' folder window instead of the browser, and exits 1."""
+    safe_url = url.replace("'", "''")
+    ps_exe = _win_exe("powershell.exe", "WindowsPowerShell/v1.0/powershell.exe")
+    cmd_exe = _win_exe("cmd.exe", "cmd.exe")
+    return [
+        ["wslview", url],
+        [ps_exe, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", f"Start-Process '{safe_url}'"],
+        [cmd_exe, "/c", "start", "", url],
+    ]
+
+
 def _open_browser(url: str) -> bool:
-    """WSL2 tries wslview, explorer.exe, cmd.exe /c start; elsewhere xdg-open. True when a launcher took the URL."""
+    """WSL2 tries wslview, powershell.exe Start-Process, cmd.exe /c start; elsewhere xdg-open. True when launched."""
     if _headless():
         return False
-    candidates = ([["wslview", url], ["explorer.exe", url], ["cmd.exe", "/c", "start", "", url]] if _is_wsl()
-                  else [["xdg-open", url]])
+    wsl = _is_wsl()
+    win_cwd = "/mnt/c" if wsl and Path("/mnt/c").is_dir() else None
+    candidates = _wsl_browser_candidates(url) if wsl else [["xdg-open", url]]
     for cmd in candidates:
+        cwd = win_cwd if wsl and cmd[0].lower().endswith(".exe") else None
         try:
-            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    cwd=cwd)
         except OSError:
             continue
         try:
-            code = proc.wait(timeout=5)
+            code = proc.wait(timeout=8)
         except subprocess.TimeoutExpired:
             return True                                  # xdg-open can block until the browser exits: it was launched
-        if code == 0 or cmd[0] == "explorer.exe":        # explorer.exe reports 1 even when it opened the page
+        if code == 0:
             return True
     return False
 
@@ -406,6 +433,7 @@ def _print_link(port: int, url: str, opened: bool, *, setup: bool, can_wait: boo
     print()
     if opened:
         print(f"  {lead}   {bare}     (opened for you)")
+        print(f"  Direct sign-in link (paste if another browser opened):   {url}")
     elif _headless():
         print(f"  {lead.rstrip(':')}, on any computer with a browser:   {url}")
     elif no_browser:                                                   # asked not to open one: nothing failed
@@ -442,8 +470,7 @@ def _wait_for_enter(stream: TextIO, info: dict, opener=_open_browser) -> None:
             if not url:
                 print(f"  {NOT_RUNNING}")
                 return
-            bare = f"http://127.0.0.1:{info['port']}"
-            print(f"  New link:   {bare}     (opened for you)" if opener(url) else f"  New link, open it yourself:   {url}")
+            print(f"  New link:   {url}     (opened for you)" if opener(url) else f"  New link, open it yourself:   {url}")
     except KeyboardInterrupt:
         print()
 
@@ -487,8 +514,13 @@ def _auto_web_from_checkout(prefix_root: Path) -> Optional[Path]:
 
 
 def _bring_up(args, *, setup: bool) -> int:
-    from .api.app import NO_INTERFACE, web_dir, web_state
-    from .api.session import link_for
+    try:
+        from .api.app import NO_INTERFACE, web_dir, web_state
+        from .api.session import link_for
+    except ModuleNotFoundError as exc:
+        say("bad", f"Ligandry {__version__}", f"server package '{exc.name}' is not installed in this Python environment")
+        note('Install the server dependencies with:  pip install "ligandry[server]"  (or run ligandry-installer.sh)')
+        return 1
 
     if _as_root(args):
         return 2
@@ -513,6 +545,10 @@ def _bring_up(args, *, setup: bool) -> int:
         major, minor = platform.python_version_tuple()[:2]
         say("ok", f"Ligandry {__version__}", f"ready (Python {major}.{minor})")
     info = _read_registration()
+    if info and _alive(info) and info.get("version") and info.get("version") != __version__:
+        say("busy", "Restarting", f"replacing running Ligandry {info['version']} with {__version__}")
+        cmd_stop(args)
+        info = None
     if info and _alive(info):
         url = _fresh_link(info)
         if not url:
@@ -652,7 +688,93 @@ def build_parser() -> argparse.ArgumentParser:
         q.add_argument("--allow-root", action="store_true", help="run as the administrator anyway")
         q.set_defaults(fn=fn)
     sub.add_parser("stop", parents=[common], help="stop the running Ligandry").set_defaults(fn=cmd_stop)
+    up = sub.add_parser("update", parents=[common], help="check GitHub Releases for a newer Ligandry or install it")
+    up.add_argument("--check", action="store_true", help="only check for a newer release without installing (default)")
+    up.add_argument("-y", "--yes", action="store_true", help="download, verify SHA-256, and install the latest release wheel")
+    up.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    up.add_argument("--allow-root", action="store_true", help="run as the administrator anyway")
+    up.set_defaults(fn=cmd_update)
     return p
+
+
+def cmd_update(args) -> int:
+    """`ligandry update` (manual update control): checks GitHub Releases on request; installs only with `--yes`."""
+    from . import updater
+
+    if _as_root(args):
+        return 2
+    if args.prefix:
+        os.environ["LIGANDRY_HOME"] = str(Path(args.prefix).expanduser())
+    try:
+        report = updater.check_latest_release()
+    except updater.UpdateError as exc:
+        if getattr(args, "json", False):
+            print(json.dumps({"ok": False, "code": exc.code, "title": exc.title, "cause": exc.cause}))
+        else:
+            say("bad", "Update check", exc.title)
+            if exc.cause:
+                note(exc.cause)
+        return 1
+
+    if not getattr(args, "yes", False):
+        if getattr(args, "json", False):
+            print(json.dumps(report, indent=2))
+            return 0
+        if report["latest_version"] is None:
+            say("ok", f"Ligandry {__version__}", report.get("note") or "no published releases found")
+            return 0
+        if report["update_available"]:
+            say("busy", "Update available", f"Ligandry {report['latest_version']} is available (installed: {report['current_version']})")
+            note(f"Release page: {report['html_url']}")
+            note("Install it with:  ligandry update --yes")
+        else:
+            say("ok", f"Ligandry {__version__}", f"up to date (latest release: {report['latest_version']})")
+        return 0
+
+    if not report["update_available"]:
+        if getattr(args, "json", False):
+            print(json.dumps({**report, "updated": False}, indent=2))
+        else:
+            say("ok", f"Ligandry {__version__}", "already on the latest release")
+        return 0
+
+    if not report.get("wheel_url") or not report.get("sha256_url"):
+        msg = f"Release {report.get('tag_name')} does not publish both a wheel and .sha256 checksum asset."
+        if getattr(args, "json", False):
+            print(json.dumps({"ok": False, "code": "E_ASSETS_MISSING", "title": msg}))
+        else:
+            say("bad", "Update", msg)
+            note(f"See {report['html_url']}")
+        return 1
+
+    info = _read_registration()
+    was_running = bool(info and _pid_alive(int(info.get("pid", 0))))
+    if was_running:
+        cmd_stop(args)
+
+    try:
+        installed = updater.perform_self_update(
+            _prefix(args).root,
+            wheel_url=report["wheel_url"],
+            sha256_url=report["sha256_url"],
+            target_version=report["latest_version"],
+        )
+    except updater.UpdateError as exc:
+        if getattr(args, "json", False):
+            print(json.dumps({"ok": False, "code": exc.code, "title": exc.title, "cause": exc.cause}))
+        else:
+            say("bad", "Update", exc.title)
+            if exc.cause:
+                note(exc.cause)
+        return 1
+
+    if getattr(args, "json", False):
+        print(json.dumps({**report, "updated": True, **installed}, indent=2))
+    else:
+        say("ok", f"Ligandry {installed['installed_version']}", f"updated from {installed['previous_version']} (SHA-256 verified)")
+        if was_running:
+            note("Start Ligandry again with:  ligandry open")
+    return 0
 
 
 def main(argv: Optional[List[str]] = None) -> int:

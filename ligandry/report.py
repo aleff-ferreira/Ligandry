@@ -105,7 +105,17 @@ def _methods(doc: Dict[str, Any], table: ResultsTable, run: Dict[str, Any]) -> s
     box = (run.get("config") or {}).get("box")
     box_text = (f"The search box was centred at ({', '.join(f'{c:g}' for c in box['center'])}) Å with edges "
                 f"{' × '.join(f'{s:g}' for s in box['size'])} Å." if box else "No search box was recorded.")
-    return f"{doc.get('sentence_plain', '')} Engines: {engines}. {prep} {box_text} Random seeds: {seed_text}. The protein was held rigid."
+    flex_engines = [e for e in table.engines if e in ("boltz2", "dynamicbind")]
+    rigid_engines = [e for e in table.engines if e not in ("boltz2", "dynamicbind")]
+    if flex_engines and rigid_engines:
+        receptor_note = ("The protein was held rigid for classical/CNN engines, while co-folded/induced-fit complexes "
+                         f"({', '.join(flex_engines)}) were Kabsch-superposed onto the reference receptor Cα frame.")
+    elif flex_engines:
+        receptor_note = (f"Receptor flexibility was modelled by {', '.join(flex_engines)} and complexes were "
+                         "Kabsch-superposed onto the reference receptor Cα frame.")
+    else:
+        receptor_note = "The protein was held rigid."
+    return f"{doc.get('sentence_plain', '')} Engines: {engines}. {prep} {box_text} Random seeds: {seed_text}. {receptor_note}"
 
 
 def render(run: Dict[str, Any], doc: Dict[str, Any], table: ResultsTable, top: int = 20, names: Optional[Sequence[str]] = None) -> str:

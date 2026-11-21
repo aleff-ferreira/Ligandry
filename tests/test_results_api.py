@@ -500,3 +500,228 @@ def test_plan_door_starts_from_a_stored_plan_and_refuses_stale_or_open_plans(cli
     assert script.status_code == 200 and "nrun = 3" in script.text and "SEED=7" in script.text and 'GRID_CENTER="1 2 3"' in script.text
     assert c.post("/api/export/script", json={"plan_id": "ffffffffffff"}).status_code == 404
     assert c.post("/api/export/script", json={"run_id": created["id"]}).status_code == 200
+
+
+def test_medicinal_chemistry_efficiencies_and_chemotype_clustering(client):
+    from ligandry.chem import circular_fp, cluster_chemotypes, compute_efficiencies, parse_smiles_graph, tanimoto
+    from ligandry.results import ResultsTable, explain, summary
+
+    # Graph-isomorphism invariance of circular fingerprint across non-canonical SMILES spellings
+    fp_a = circular_fp("c1ccccc1C(=O)O")
+    fp_b = circular_fp("OC(=O)c1ccccc1")
+    assert fp_a is not None and fp_b is not None
+    assert tanimoto(fp_a, fp_b) == 1.0
+
+    # Salt stripping picks the largest heavy-atom fragment
+    salted = parse_smiles_graph("CC(=O)[O-].[Na+]")
+    assert salted is not None and salted.heavy_atoms == 4
+
+    # LE & LLE computation for kcal/mol and pKd
+    le_kcal, lle_kcal = compute_efficiencies(-8.4, "kcal/mol", 20, 2.0)
+    assert le_kcal is not None and abs(le_kcal[0] - 0.42) < 1e-3
+    assert lle_kcal is not None and abs(lle_kcal[0] - ((8.4 / 1.36429) - 2.0)) < 1e-2
+
+    le_pkd, lle_pkd = compute_efficiencies(7.0, "pKd", 20, 2.5)
+    assert le_pkd is not None and abs(le_pkd[0] - (7.0 * 1.36429 / 20)) < 1e-3
+    assert lle_pkd is not None and abs(lle_pkd[0] - 4.5) < 1e-3
+
+    # Rank-ordered sphere exclusion chemotype clustering groups close analogs while keeping distinct scaffolds separate
+    clusters = cluster_chemotypes([
+        ("lead_a", "c1ccc(cc1)C(=O)NCC(=O)Nc2ccccc2"),
+        ("analog_a", "c1ccc(cc1)C(=O)NCC(=O)Nc2ccc(F)cc2"),
+        ("scaffold_b", "C1CCCCC1N2CCOCC2"),
+    ], cutoff=0.60)
+    assert clusters["lead_a"]["is_rep"] is True and clusters["lead_a"]["cluster_size"] == 2
+    assert clusters["analog_a"]["is_rep"] is False and clusters["analog_a"]["representative"] == "lead_a"
+    assert clusters["scaffold_b"]["is_rep"] is True and clusters["scaffold_b"]["cluster_id"] == 2
+
+    # ResultsTable populates LE, LLE, heavy_atoms, and chemotype and supports sorting/filtering
+    run_doc = {"id": "run-chem", "status": "done", "config": {"engines": ["autodock-gpu"]}}
+    raw_results = [
+        {"run_id": "run-chem", "ligand": "lead_a", "engine": "autodock-gpu", "status": "done", "score": -9.0, "key": "k1"},
+        {"run_id": "run-chem", "ligand": "analog_a", "engine": "autodock-gpu", "status": "done", "score": -8.5, "key": "k2"},
+        {"run_id": "run-chem", "ligand": "compact_b", "engine": "autodock-gpu", "status": "done", "score": -6.5, "key": "k3"},
+    ]
+    lig_info = {
+        "lead_a": {"smiles": "c1ccc(cc1)C(=O)NCC(=O)Nc2ccccc2"},
+        "analog_a": {"smiles": "c1ccc(cc1)C(=O)NCC(=O)Nc2ccc(F)cc2"},
+        "compact_b": {"smiles": "C1CCCCC1O"},
+    }
+    table = ResultsTable(run_doc, raw_results, (), lig_info)
+    by_le = table.sort(table.rows, "ligand_efficiency:best")
+    assert by_le[0]["ligand"] == "compact_b"
+    reps = table.filter(table.rows, ["chemotype.is_rep=true"])
+    assert [r["ligand"] for r in reps] == ["lead_a", "compact_b"]
+    sum_doc = summary(table)
+    assert sum_doc["diversity"]["clusters"] == 2 and sum_doc["diversity"]["clustered"] == 3
+    exp_le = explain("ligand_efficiency", by_le[0]["engines"]["autodock-gpu"], "autodock-gpu", by_le[0], run_doc)
+    assert "Ligand Efficiency" in exp_le["what"]
+
+    # End-to-end API route verification with SMILES ligands
+    c, tmp = client
+    rid = start(c, tmp, ligands=[
+        {"name": "aa", "smiles": "c1ccccc1O"},
+        {"name": "bbbb", "smiles": "c1ccc(cc1)C(=O)NCC(=O)Nc2ccccc2"},
+    ])["id"]
+    wait_done(c, rid)
+    paged = c.get(f"/api/runs/{rid}/results?limit=10").json()
+    row_by_name = {r["ligand"]: r for r in paged["rows"]}
+    assert row_by_name["aa"]["heavy_atoms"] == 7
+    assert row_by_name["aa"]["ligand_efficiency"]["value"] > 0
+    assert row_by_name["aa"]["chemotype"]["is_rep"] is True
+    detail = c.get(f"/api/runs/{rid}/results/aa").json()
+    assert detail["heavy_atoms"] == 7 and detail["ligand_efficiency"]["unit"] == "kcal/(mol·atom)"
+    exp = c.get(f"/api/runs/{rid}/results/aa/explain?field=apifake.ligand_efficiency")
+    assert exp.status_code == 200 and exp.json()["figure"]["state"] == "value"
+
+
+def test_medchem_profile_motifs_and_sar_neighbors(client):
+    from ligandry.chem import medchem_profile, sar_neighbors
+
+    assert medchem_profile(None) is None
+    assert medchem_profile("   ") is None
+
+    # Benznidazole: nitroheterocycle antiparasitic, Lipinski 4/4, Veber compliant, non-blocking nitro_aromatic motif
+    bz = medchem_profile("O=C(Cc1ncc([N+](=O)[O-])n1)NCc2ccccc2")
+    assert bz is not None
+    assert bz["heavy_atoms"] == 19
+    assert bz["aromatic_rings"] == 2
+    assert bz["lipinski_passes"] == 4
+    assert bz["veber_ok"] is True
+    assert 0.3 < bz["qed_estimate"] < 0.9
+    assert any(a["id"] == "nitro_aromatic" for a in bz["alerts"])
+
+    # Biphenyl: inter-ring C-C single bond is non-ring and rotatable; zero TPSA; zero sp3 carbons
+    biph = medchem_profile("c1ccccc1c2ccccc2")
+    assert biph is not None
+    assert biph["aromatic_rings"] == 2
+    assert biph["rotatable_bonds"] == 1
+    assert biph["tpsa"] == 0.0
+    assert biph["fsp3"] == 0.0
+    assert biph["alerts"] == []
+
+    # N-phenylacrylamide: covalent Michael acceptor motif; secondary amide C(=O)-N excluded from rotatable count
+    warhead = medchem_profile("C=CC(=O)Nc1ccccc1")
+    assert warhead is not None
+    assert any(a["id"] == "michael_acceptor" for a in warhead["alerts"])
+
+    # Styrene oxide: 3-membered epoxide ring motif
+    epox = medchem_profile("C1OC1c2ccccc2")
+    assert epox is not None
+    assert any(a["id"] == "epoxide_or_aziridine" for a in epox["alerts"])
+
+    # Local SAR neighborhood & SALI score-cliff detection
+    nbs = sar_neighbors(
+        "lead",
+        "c1ccc(cc1)C(=O)NCC(=O)Nc2ccccc2",
+        -9.2,
+        [
+            {"ligand": "lead", "smiles": "c1ccc(cc1)C(=O)NCC(=O)Nc2ccccc2", "rank": 1, "score": -9.2},
+            {"ligand": "fluoro_cliff", "smiles": "c1ccc(cc1)C(=O)NCC(=O)Nc2ccc(F)cc2", "rank": 3, "score": -6.1},
+            {"ligand": "methyl_close", "smiles": "c1ccc(cc1)C(=O)NCC(=O)Nc2ccc(C)cc2", "rank": 2, "score": -8.9},
+            {"ligand": "unrelated", "smiles": "CCCCCCCCCCO", "rank": 4, "score": -4.0},
+        ],
+        unit="kcal/mol",
+        direction="lower_better",
+    )
+    names = [n["ligand"] for n in nbs]
+    assert "unrelated" not in names and "lead" not in names
+    by_lig = {n["ligand"]: n for n in nbs}
+    assert by_lig["fluoro_cliff"]["tanimoto"] >= 0.5
+    assert by_lig["fluoro_cliff"]["delta_score"] == pytest.approx(3.1)
+    assert by_lig["fluoro_cliff"]["is_cliff"] is True
+    assert by_lig["fluoro_cliff"]["favorable_vs_current"] is False
+
+    # End-to-end API verification on GET /api/runs/{rid}/results/{ligand}
+    c, tmp = client
+    rid = start(c, tmp, ligands=[
+        {"name": "lead", "smiles": "c1ccc(cc1)C(=O)NCC(=O)Nc2ccccc2"},
+        {"name": "analogf", "smiles": "c1ccc(cc1)C(=O)NCC(=O)Nc2ccc(F)cc2"},
+        {"name": "aliph", "smiles": "CCCCCCCCCCO"},
+    ])["id"]
+    wait_done(c, rid)
+    detail = c.get(f"/api/runs/{rid}/results/lead").json()
+    assert detail["medchem"]["qed_figure"]["state"] == "value"
+    assert detail["medchem"]["lipinski_passes"] == 4
+    assert len(detail["sar_neighbors"]) >= 1
+    first_nb = detail["sar_neighbors"][0]
+    assert first_nb["ligand"] == "analogf"
+    assert first_nb["score_figure"]["state"] == "value"
+    assert first_nb["delta_figure"]["state"] == "value"
+
+
+def test_compare_kendall_tau_selectivity_and_per_engine_ranks(client):
+    from ligandry.api.runs import _classify_selectivity
+    from ligandry.results import kendall_tau
+
+    # Identical rank order -> tau = +1.0; exact inverse -> tau = -1.0
+    assert kendall_tau([-9.0, -8.0, -7.0, -6.0], [-9.0, -8.0, -7.0, -6.0]) == 1.0
+    assert kendall_tau([-9.0, -8.0, -7.0, -6.0], [-6.0, -7.0, -8.0, -9.0]) == -1.0
+    # Opposite score directions (kcal/mol lower_better vs pKd higher_better) align to +1.0
+    assert kendall_tau([-9.0, -8.0, -7.0], [9.0, 8.0, 7.0], "lower_better", "higher_better") == 1.0
+
+    # Selectivity classification distinguishes selective_a, selective_b, and shared_top
+    assert _classify_selectivity(1, 9, 10, 10)[2] == "selective_a"
+    assert _classify_selectivity(9, 1, 10, 10)[2] == "selective_b"
+    assert _classify_selectivity(1, 2, 10, 10)[2] == "shared_top"
+
+    c, tmp = client
+    ligs = [{"name": "aa"}, {"name": "bbbb"}, {"name": "cccccc"}, {"name": "dddddddd"}]
+    a = start(c, tmp, name="wt", ligands=ligs)["id"]
+    b = start(c, tmp, name="mut", ligands=ligs, engines=[{"engine_id": "apifake"}, {"engine_id": "apibroken"}])["id"]
+    wait_done(c, a)
+    wait_done(c, b)
+
+    doc = c.get(f"/api/compare?a={a}&b={b}").json()
+    assert doc["summary"]["kendall_tau"] == 1.0
+    assert doc["summary"]["top20_jaccard"] == 1.0
+    assert doc["available_engines"] == {"a": ["apifake"], "b": ["apifake", "apibroken"]}
+
+    # Failed engine in mode=engines must get rank_b = None rather than copying main_engine's rank
+    eng_cmp = c.get(f"/api/compare?a={b}&b={b}&mode=engines&x=apifake&y=apibroken").json()
+    assert eng_cmp["rows"]["rows"][0]["rank_a"] == 1
+    assert eng_cmp["rows"]["rows"][0]["rank_b"] is None
+
+
+def test_export_preview_endpoint_pymol_chimerax_and_slurm_script(client):
+    c, tmp = client
+    rid = start(c, tmp, box={"center": [1, 2, 3], "size": [20, 20, 20]}, engines=[{"engine_id": "apifake", "params": {"nrun": 5}}])["id"]
+    doc = wait_done(c, rid)
+
+    prev = c.post(
+        f"/api/runs/{rid}/exports/preview",
+        json={
+            "what": {"kind": "all"},
+            "include": {
+                "table_csv": True,
+                "record_json": True,
+                "best_pose_sdf": True,
+                "complexes_pdb": True,
+                "viewer_script": "pymol",
+                "script": {"format": "slurm", "flavor": "ligandry"},
+                "citations_bibtex": True,
+                "report_html": False,
+                "flex_audit_json": True,
+            },
+            "csv": {"header_comments": True},
+        },
+    )
+    assert prev.status_code == 200, prev.text
+    pdoc = prev.json()
+    paths = [f["path"] for f in pdoc["files"]]
+    assert "ligandry_t/complexes/" in paths
+    assert "ligandry_t/run.sbatch" in paths
+    assert "ligandry_t/citations.bib" in paths
+    assert pdoc["molecules"] == 2
+    assert pdoc["total_bytes_estimate"] > 0
+    # Read-only preview never creates an export directory on disk
+    assert not (tmp / "runs" / rid / "exports").exists()
+
+    slurm = c.post("/api/export/script", json={"run_id": rid, "format": "slurm", "flavor": "ligandry"})
+    assert slurm.status_code == 200
+    assert "#SBATCH" in slurm.text
+    assert f"# plan_hash {doc['plan_hash']}" in slurm.text
+
+
+
+

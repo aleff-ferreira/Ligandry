@@ -566,33 +566,43 @@ def clean_atoms(atoms: List[Atom], choices: Dict[str, Any]) -> Tuple[List[str], 
 
 
 def _resolve_altlocs(ratoms: Sequence[Atom], policy: str, changes: Dict[str, Any]) -> List[Atom]:
-    """One position per atom name: the highest occupancy (A on a tie) or the named altloc when it exists."""
+    """One position per atom name: coherent per-residue conformer by summed occupancy (A on a tie) or named altloc."""
     if not any(a.altloc for a in ratoms):
         return list(ratoms)
     by_name: "OrderedDict[str, List[Atom]]" = OrderedDict()
+    occ_by_alt: Dict[str, float] = {}
     for a in ratoms:
         by_name.setdefault(a.name, []).append(a)
+        if a.altloc:
+            occ_by_alt[a.altloc] = occ_by_alt.get(a.altloc, 0.0) + a.occ
+    chosen_alt = ""
+    if policy != "highest_occupancy" and policy in occ_by_alt:
+        chosen_alt = policy
+    elif occ_by_alt:
+        chosen_alt = max(occ_by_alt, key=lambda alt: (round(occ_by_alt[alt], 6), -ord(alt[:1] or "Z")))
     out: List[Atom] = []
     for name, alts in by_name.items():
         if len(alts) == 1:
-            out.append(alts[0])
-            continue
-        changes["altloc_atoms_resolved"] += len(alts) - 1
-        if policy != "highest_occupancy":
-            named = [a for a in alts if a.altloc == policy]
-            if named:
-                out.append(named[0])
-                continue
-        best = max(alts, key=lambda a: (a.occ, -ord(a.altloc[:1] or "Z")))
-        out.append(best)
-    for a in out:
-        a.altloc = ""
+            picked = alts[0]
+        else:
+            changes["altloc_atoms_resolved"] += len(alts) - 1
+            matched = [a for a in alts if a.altloc == chosen_alt] if chosen_alt else []
+            picked = matched[0] if matched else max(alts, key=lambda a: (a.occ, -ord(a.altloc[:1] or "Z")))
+        if picked.altloc:
+            picked = Atom(
+                picked.record, picked.serial, picked.name, "", picked.resname,
+                picked.chain, picked.resseq, picked.icode, picked.x, picked.y, picked.z,
+                picked.occ, picked.element, picked.model, picked.line,
+            )
+        out.append(picked)
     return out
 
 
 def clean_file(path: Path, choices: Dict[str, Any], out: Path) -> Dict[str, Any]:
     atoms, _, _, _ = read_structure(path)
     lines, changes = clean_atoms(atoms, choices)
+    if changes.get("atoms_out", 0) == 0:
+        raise Unreadable("no atoms remain after applying cleaning choices")
     Path(out).write_text("\n".join(lines) + "\n")
     return changes
 

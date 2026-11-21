@@ -161,19 +161,17 @@ const SUBDIVISIONS = [
   { upTo: Infinity, sub: 2 },
 ];
 
-export interface ReceptorBuild {
-  part: PartData;
-  chains: number;
-  cofactors: string[];
+interface PolymerTraces {
+  /** Per chain: the anchor atom (C-alpha, or C4' for nucleic acids) of every polymer residue, in order. */
+  traces: Map<string, { idx: number[]; nucleic: boolean }>;
+  /** The residues (indices into `s.residues`) that belong to a polymer chain and have an anchor. */
+  residues: Set<number>;
 }
 
-/** The receptor as the viewer draws it by default: a thin backbone tube per chain, and the hetero groups as sticks. */
-export function buildReceptor(s: Structure): ReceptorBuild {
-  const b = new Builder();
-  // Pickable spheres: one per C-alpha (kind residue), then one per hetero atom (kind atom). `refs` index `picked`.
-  const picked: { kind: 'residue' | 'atom'; atom: number }[] = [];
-
+/** The polymer chains of a structure as traces. Hetero groups that are not polymer residues (a ligand, a cofactor) have none. */
+function polymerTraces(s: Structure): PolymerTraces {
   const traces = new Map<string, { idx: number[]; nucleic: boolean }>();
+  const residues = new Set<number>();
   for (let ri = 0; ri < s.residues.length; ri += 1) {
     const res = s.residues[ri]!;
     if (res.hetero && !isPolymerResidue(res.name)) continue;
@@ -195,7 +193,24 @@ export function buildReceptor(s: Structure): ReceptorBuild {
     const entry = traces.get(res.chain) ?? { idx: [], nucleic };
     entry.idx.push(anchor);
     traces.set(res.chain, entry);
+    residues.add(ri);
   }
+  return { traces, residues };
+}
+
+export interface ReceptorBuild {
+  part: PartData;
+  chains: number;
+  cofactors: string[];
+}
+
+/** The receptor as the viewer draws it by default: a thin backbone tube per chain, and the hetero groups as sticks. */
+export function buildReceptor(s: Structure): ReceptorBuild {
+  const b = new Builder();
+  // Pickable spheres: one per C-alpha (kind residue), then one per hetero atom (kind atom). `refs` index `picked`.
+  const picked: { kind: 'residue' | 'atom'; atom: number }[] = [];
+
+  const { traces } = polymerTraces(s);
   const total = [...traces.values()].reduce((n, t) => n + t.idx.length, 0);
   const sub = SUBDIVISIONS.find((t) => total <= t.upTo)!.sub;
 
@@ -345,8 +360,9 @@ export interface PocketSelection {
 }
 
 /**
- * The residues drawn as sticks: those with a heavy atom within `cutoff` of a ligand atom, plus those with a heavy atom
- * inside the search box. If more than `cap` qualify, the nearest to the focus point are kept.
+ * The residues drawn as sticks: those with a heavy atom within `cutoff` of a ligand atom. With no ligand (the pocket step) the
+ * residues with a heavy atom inside the search box instead: once a molecule is shown the box is only an outline, because every
+ * residue inside it would bury the molecule. If more than `cap` qualify, the nearest to the focus point are kept.
  */
 export function selectPocket(s: Structure, seeds: PocketSeeds, cutoff = POCKET_CUTOFF, cap = STICK_RESIDUES): PocketSelection {
   const ligandCount = seeds.ligand.length / 3;
@@ -380,7 +396,7 @@ export function selectPocket(s: Structure, seeds: PocketSeeds, cutoff = POCKET_C
       const z = s.xyz[3 * a + 2]!;
       nearest = Math.min(nearest, (x - focus[0]) ** 2 + (y - focus[1]) ** 2 + (z - focus[2]) ** 2);
       if (qualifies) continue;
-      if (seeds.box && insideBox(seeds.box, x, y, z)) {
+      if (!ligandCount && seeds.box && insideBox(seeds.box, x, y, z)) {
         qualifies = true;
         continue;
       }
@@ -431,9 +447,44 @@ export interface PoseBuild {
    * atoms than the roles were made for, in which case nothing is drawn (an index into another file is not a bond).
    */
   roles: (RoleCounts & { mismatch: boolean }) | null;
+  /** The ligand's own atoms, x, y, z each (the pocket is chosen around these, never around a protein riding on the pose). */
+  ligandXyz: Float32Array;
+  /**
+   * A protein in the pose's file (a Boltz-2 or DynamicBind model carries its own, induced-fit): drawn as a thin dashed backbone
+   * in its own ink, never as sticks; null when the file holds only the ligand.
+   */
+  induced: { chains: number; residues: number } | null;
 }
 
+/** Thin and dashed: the model's own protein must never be mistaken for the receptor file. Segments drawn, then segments skipped. */
+const INDUCED_RADIUS = 0.2;
+const INDUCED_DASH = { drawn: 4, skipped: 2 };
+
 export const ballRadius = (z: number): number => (isHydrogen(z) ? 0.26 : Math.max(0.3, BALL_SCALE * vdwRadius(z)));
+
+/** A protein riding on a pose as a thin dashed trace (capsules only: it adds no sphere, so it never moves the pose's bounds). */
+function emitInducedBackbone(b: Builder, s: Structure, polymer: PolymerTraces, layer: number): PoseBuild['induced'] {
+  if (polymer.residues.size === 0) return null;
+  const total = [...polymer.traces.values()].reduce((n, t) => n + t.idx.length, 0);
+  const sub = SUBDIVISIONS.find((t) => total <= t.upTo)!.sub;
+  let chains = 0;
+  for (const [, trace] of polymer.traces) {
+    const xyz = new Float32Array(trace.idx.length * 3);
+    trace.idx.forEach((a, i) => xyz.set([s.xyz[3 * a]!, s.xyz[3 * a + 1]!, s.xyz[3 * a + 2]!], 3 * i));
+    let count = 0;
+    for (const { samples } of sampleTubes(xyz, trace.idx.length, trace.nucleic ? NUCLEIC_BREAK : PROTEIN_BREAK, sub)) {
+      const d = samples.data;
+      for (let i = 1; i < samples.count; i += 1) {
+        const phase = count % (INDUCED_DASH.drawn + INDUCED_DASH.skipped);
+        count += 1;
+        if (phase >= INDUCED_DASH.drawn) continue;
+        b.tubeSegment([d[4 * i - 4]!, d[4 * i - 3]!, d[4 * i - 2]!], [d[4 * i]!, d[4 * i + 1]!, d[4 * i + 2]!], INDUCED_RADIUS, SLOT.INDUCED, layer);
+      }
+    }
+    chains += 1;
+  }
+  return { chains, residues: polymer.residues.size };
+}
 
 /**
  * A docked molecule as ball-and-stick. Carbons take `carbonSlot` (the engine's accent). Hydrogens on carbon are hidden;
@@ -441,7 +492,9 @@ export const ballRadius = (z: number): number => (isHydrogen(z) ? 0.26 : Math.ma
  */
 export function buildPose(s: Structure, id: string, layer: number, carbonSlot: number, roles: PoseRolesInput | null = null): PoseBuild {
   const b = new Builder();
-  const all = Array.from({ length: s.count }, (_, i) => i);
+  const polymer = polymerTraces(s);
+  const inPolymer = (a: number): boolean => polymer.residues.has(s.residueOf[a]!);
+  const all = Array.from({ length: s.count }, (_, i) => i).filter((a) => !inPolymer(a));
   const bonds = bondsAmong(s, all);
   const partner = new Map<number, number>();
   for (let i = 0; i < bonds.pairs.length; i += 2) {
@@ -453,7 +506,7 @@ export function buildPose(s: Structure, id: string, layer: number, carbonSlot: n
   const hidden = new Set<number>();
   for (const [h, other] of partner) if (s.z[other] === 6) hidden.add(h);
   const slotOf = (z: number) => (z === 6 ? carbonSlot : elementSlot(z));
-  for (let a = 0; a < s.count; a += 1) {
+  for (const a of all) {
     if (hidden.has(a)) continue;
     const z = s.z[a]!;
     const r = ballRadius(z);
@@ -485,10 +538,13 @@ export function buildPose(s: Structure, id: string, layer: number, carbonSlot: n
     }
     drawn = { ...countRoles(placed), mismatch: !fits };
   }
+  const induced = emitInducedBackbone(b, s, polymer, layer);
   const part = b.finish(id, (ref) => describeAtom(s, ref, id));
   // Orders are drawn only where the file states them: an SDF's bond block (or CONECT records). Otherwise every bond is single.
   const statesOrders = s.statedBonds !== null && s.bondOrders !== null;
-  return { part, heavyAtoms: s.count - s.stats.hydrogens, hydrogensHidden: hidden.size, statesOrders, roles: drawn };
+  const ligandXyz = new Float32Array(all.length * 3);
+  all.forEach((a, i) => ligandXyz.set([s.xyz[3 * a]!, s.xyz[3 * a + 1]!, s.xyz[3 * a + 2]!], 3 * i));
+  return { part, heavyAtoms: all.length - s.stats.hydrogens, hydrogensHidden: hidden.size, statesOrders, roles: drawn, ligandXyz, induced };
 }
 
 /** Residue names for the text twin, nearest first, capped for a sentence. */

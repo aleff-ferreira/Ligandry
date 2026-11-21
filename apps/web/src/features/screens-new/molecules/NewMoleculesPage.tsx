@@ -3,7 +3,7 @@
 // notice, preview-before-apply optional filters, recorded-seed random subset, 3D shape choice, and virtualised table.
 // Owner: W5, milestone M2.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   API_ORIGIN,
   AppError,
@@ -80,9 +80,16 @@ export function NewMoleculesPage() {
   const activeLibraryId = draft?.molecules?.library_id ?? null;
 
   const [source, setSource] = useState<MoleculeSourceKind>('saved');
+  const userPickedSource = useRef(false);
   const [uploadFiles, setUploadFiles] = useState<File[]>([]);
   const [pasteName, setPasteName] = useState<string>('');
   const [smilesText, setSmilesText] = useState<string>('');
+
+  useEffect(() => {
+    if (!userPickedSource.current && libraries.data && libraries.data.length === 0 && !activeLibraryId) {
+      setSource('upload');
+    }
+  }, [libraries.data, activeLibraryId]);
 
   // Peptide k-mer builder state:
   const [fastaText, setFastaText] = useState<string>('');
@@ -514,6 +521,7 @@ export function NewMoleculesPage() {
             legend={copy('plan.molecules.source_legend')}
             value={source}
             onChange={(v) => {
+              userPickedSource.current = true;
               const next = v as MoleculeSourceKind;
               setSource(next);
               if (next === 'example' && exampleLib) {
@@ -674,6 +682,11 @@ export function NewMoleculesPage() {
                 <EvidenceChip evidence="estimate" showAll />
                 <span>{copy('plan.molecules.kmers.foresight')}</span>
               </div>
+              {minLen !== null && maxLen !== null && minLen > maxLen ? (
+                <p className="text-xs text-danger" role="status">
+                  {copy('plan.molecules.kmers.min_gt_max')}
+                </p>
+              ) : null}
               <div className="flex flex-wrap items-center gap-3">
                 <Button
                   loading={kmerPreviewMutation.isPending}
@@ -682,7 +695,9 @@ export function NewMoleculesPage() {
                       ? copy('plan.molecules.kmers.previewing')
                       : !fastaText.trim()
                         ? copy('plan.molecules.kmers.fasta_help')
-                        : undefined
+                        : minLen !== null && maxLen !== null && minLen > maxLen
+                          ? copy('plan.molecules.kmers.min_gt_max')
+                          : undefined
                   }
                   onClick={() => kmerPreviewMutation.mutate()}
                 >
@@ -696,7 +711,9 @@ export function NewMoleculesPage() {
                       ? copy('plan.molecules.kmers.building')
                       : !fastaText.trim()
                         ? copy('plan.molecules.kmers.fasta_help')
-                        : undefined
+                        : minLen !== null && maxLen !== null && minLen > maxLen
+                          ? copy('plan.molecules.kmers.min_gt_max')
+                          : undefined
                   }
                   onClick={() => kmerBuildMutation.mutate()}
                 >
@@ -815,7 +832,7 @@ export function NewMoleculesPage() {
               decisions={moleculeDecisions}
               onAnswer={(d, opt) => answer(d, opt)}
               engineName={engineName}
-              policiesHref="/settings"
+              policiesHref="/settings/policies"
             />
           </section>
         ) : null}
@@ -976,6 +993,26 @@ export function NewMoleculesPage() {
             <div className="space-y-3 border-t border-line pt-4" data-optional-filters="">
               <h3 className="text-sm font-[600] text-ink">{copy('plan.molecules.filters.heading')}</h3>
               <p className="text-xs text-ink-2">{copy('plan.molecules.filters.help')}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-[500] text-ink-3">{copy('plan.molecules.filters.presets_label')}:</span>
+                {[
+                  { label: copy('plan.molecules.filters.preset_druglike'), expr: 'mw<=500;rotatable_bonds<=10;hbd<=5;hba<=10' },
+                  { label: copy('plan.molecules.filters.preset_fragment'), expr: 'mw<=300;heavy_atoms<=22;rotatable_bonds<=3' },
+                  { label: copy('plan.molecules.filters.preset_leadlike'), expr: 'mw 250..350;logp<=3.5;rotatable_bonds<=7' },
+                ].map((preset) => (
+                  <Button
+                    key={preset.expr}
+                    size="sm"
+                    disabledReason={filterPreviewMutation.isPending ? copy('plan.molecules.filters.previewing') : undefined}
+                    onClick={() => {
+                      setFilterExpr(preset.expr);
+                      filterPreviewMutation.mutate(preset.expr);
+                    }}
+                  >
+                    {preset.label}
+                  </Button>
+                ))}
+              </div>
               <TextField
                 label={copy('plan.molecules.filters.expr')}
                 value={filterExpr}
