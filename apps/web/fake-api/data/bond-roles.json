@@ -83,5 +83,196 @@
   "unmarked": 0,
   "hydrogens": null,
   "reason": "Boltz-2 decides how the molecule moves, so the audit's free and frozen bonds do not describe this pose."
+ },
+ "frozen": {
+  "verified": {
+   "check": {
+    "state": "verified",
+    "tolerance_deg": 1.0,
+    "checked": 12,
+    "max_change_deg": 0.11,
+    "moved_frozen": 0,
+    "worst": {
+     "a": 3,
+     "b": 4,
+     "reason": "order",
+     "dihedral_change_deg": 0.11
+    },
+    "free": {
+     "checked": 5,
+     "turned": 5,
+     "max_change_deg": 166.38
+    },
+    "basis": "measured",
+    "atoms": 33,
+    "code": null,
+    "reason": null
+   },
+   "moved": [
+    {
+     "a": 4,
+     "b": 5,
+     "declared": "free",
+     "reason": "skeleton",
+     "dihedral_change_deg": 51.74
+    },
+    {
+     "a": 5,
+     "b": 6,
+     "declared": "free",
+     "reason": "skeleton",
+     "dihedral_change_deg": 17.1
+    },
+    {
+     "a": 7,
+     "b": 9,
+     "declared": "free",
+     "reason": "skeleton",
+     "dihedral_change_deg": 58.63
+    },
+    {
+     "a": 9,
+     "b": 10,
+     "declared": "free",
+     "reason": "skeleton",
+     "dihedral_change_deg": 126.64
+    },
+    {
+     "a": 13,
+     "b": 14,
+     "declared": "free",
+     "reason": "skeleton",
+     "dihedral_change_deg": 166.38
+    }
+   ]
+  },
+  "violated": {
+   "check": {
+    "state": "violated",
+    "tolerance_deg": 1.0,
+    "checked": 12,
+    "max_change_deg": 38.01,
+    "moved_frozen": 1,
+    "worst": {
+     "a": 6,
+     "b": 7,
+     "reason": "amide",
+     "dihedral_change_deg": 38.01
+    },
+    "free": {
+     "checked": 5,
+     "turned": 5,
+     "max_change_deg": 166.38
+    },
+    "basis": "measured",
+    "atoms": 33,
+    "code": null,
+    "reason": null
+   },
+   "moved": [
+    {
+     "a": 4,
+     "b": 5,
+     "declared": "free",
+     "reason": "skeleton",
+     "dihedral_change_deg": 51.74
+    },
+    {
+     "a": 5,
+     "b": 6,
+     "declared": "free",
+     "reason": "skeleton",
+     "dihedral_change_deg": 17.1
+    },
+    {
+     "a": 6,
+     "b": 7,
+     "declared": "frozen",
+     "reason": "amide",
+     "dihedral_change_deg": 38.01
+    },
+    {
+     "a": 7,
+     "b": 9,
+     "declared": "free",
+     "reason": "skeleton",
+     "dihedral_change_deg": 58.63
+    },
+    {
+     "a": 9,
+     "b": 10,
+     "declared": "free",
+     "reason": "skeleton",
+     "dihedral_change_deg": 126.64
+    },
+    {
+     "a": 13,
+     "b": 14,
+     "declared": "free",
+     "reason": "skeleton",
+     "dihedral_change_deg": 166.38
+    }
+   ]
+  },
+  "NO_PREPARED": {
+   "check": {
+    "state": "not_measured",
+    "basis": "measured",
+    "tolerance_deg": 1.0,
+    "checked": 0,
+    "max_change_deg": null,
+    "moved_frozen": 0,
+    "worst": null,
+    "free": {
+     "checked": 0,
+     "turned": 0,
+     "max_change_deg": null
+    },
+    "atoms": null,
+    "code": "NO_PREPARED",
+    "reason": "The prepared file AutoDock-GPU was handed for this molecule is not on this computer any more, so its bonds cannot be measured against the pose."
+   },
+   "moved": null
+  },
+  "NO_AUDIT": {
+   "check": {
+    "state": "not_measured",
+    "basis": "measured",
+    "tolerance_deg": 1.0,
+    "checked": 0,
+    "max_change_deg": null,
+    "moved_frozen": 0,
+    "worst": null,
+    "free": {
+     "checked": 0,
+     "turned": 0,
+     "max_change_deg": null
+    },
+    "atoms": null,
+    "code": "NO_AUDIT",
+    "reason": "This molecule came as a PDBQT file from you, so Ligandry has no record of which of its bonds were free. The Flexibility audit tab says what is known."
+   },
+   "moved": null
+  },
+  "ENGINE_CHOSE": {
+   "check": {
+    "state": "not_measured",
+    "basis": "measured",
+    "tolerance_deg": 1.0,
+    "checked": 0,
+    "max_change_deg": null,
+    "moved_frozen": 0,
+    "worst": null,
+    "free": {
+     "checked": 0,
+     "turned": 0,
+     "max_change_deg": null
+    },
+    "atoms": null,
+    "code": "ENGINE_CHOSE",
+    "reason": "GNINA read this molecule as an SDF and chose its own turning bonds, so the audit's free and frozen bonds do not describe this pose. Use the prepared PDBQT for GNINA to dock with the audited bonds."
+   },
+   "moved": null
+  }
  }
 }
