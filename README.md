@@ -92,7 +92,7 @@ ligandry stop     # Stops the local background server
 ## Workbench Tour
 
 ### 1. Zero-Silent-Rigid Flexibility & 2D Torsion Audit
-Every ligand's torsion tree is cross-checked between **RDKit**, **Meeko**, and the selected engines' hard torsion and atom ceilings. Click any molecule to inspect free, frozen, and macrocycle-cut bonds in 2D, see the torsional entropy penalty (`+0.2983 kcal/mol` per free bond in AutoDock 4), and override individual bonds when needed. On a docked pose the same roles can be switched on in 3D (free, frozen, fixed-by-you and cut bonds, each a shape of its own): they are the audit's plan placed on the pose's atoms, checked against the bonds AutoDock's own output lists as turning, and never a measurement of the pose.
+Every ligand's torsion tree is cross-checked between **RDKit**, **Meeko**, and the selected engines' hard torsion and atom ceilings. Click any molecule to inspect free, frozen, and macrocycle-cut bonds in 2D, see the torsional entropy penalty (`+0.2983 kcal/mol` per free bond in AutoDock 4), and override individual bonds when needed. On a docked pose the same roles can be switched on in 3D (free, frozen, fixed-by-you and cut bonds, each a shape of its own): they are the audit's plan placed on the pose's atoms, checked against the bonds AutoDock's own output lists as turning, and never a measurement of the pose. The plan is then held to what the engine did: under the viewer a chip reports whether every bond the audit declared frozen kept its dihedral angle within 1° between the molecule the engine was handed and the pose it returned (a bond that moved is named, with its angle); when the two files cannot be tied atom for atom the chip says `not measured` and why, never `verified`. It is measured on real **AutoDock-GPU**, **GNINA** (handed the PDBQT) and **Vina-GPU 2.1** output, for the pose or the molecule you open, not for a whole screen at once.
 
 <p align="center">
   <img src="docs/screenshots/flexibility-audit.png" alt="2D Molecular Flexibility and Torsion Audit Drawer" width="100%" />
@@ -260,7 +260,8 @@ cd apps/web && npm ci && npm run check
 npm run build && node fake-api/server.mjs --port 8441 --static ../../ligandry/web &
 npm run shoot -- --base http://127.0.0.1:8441 --out /tmp/shots --scheme both --routes / /screens/run-finished/results
 
-# From WSL2: measure the 3D view in the Windows Chrome, on its real graphics card (needs the fake API above; prints one JSON object)
+# From WSL2: measure the 3D view in the Windows Chrome, on its real graphics card (needs the fake API above; prints one JSON object;
+# add -Headed to show the window, -Chrome msedge.exe for Edge)
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w scripts/gpu-check-windows.ps1)" -Discrete
 ```
 
