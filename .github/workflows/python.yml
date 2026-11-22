@@ -1,8 +1,10 @@
 # Backend & packaging CI: version parity across manifests + Python unit/API/contract test suite.
 name: python
 
+# `push` means `main`: a push to a branch with a pull request used to run everything twice (the `push` run and the `pull_request` run).
 on:
   push:
+    branches: [main]
     paths:
       - 'ligandry/**'
       - 'tests/**'
@@ -21,6 +23,10 @@ on:
       - 'CITATION.cff'
       - '.github/workflows/python.yml'
   workflow_dispatch:
+
+concurrency:
+  group: python-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   pytest:

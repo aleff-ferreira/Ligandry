@@ -232,11 +232,14 @@ test.describe('the 3D viewer', () => {
     const frames = async () => Number((await region.getAttribute('data-frame')) ?? '0');
     const start = await frames();
     await page.keyboard.press('ArrowRight');
-    await settle(page);
+    // A software frame on a loaded two-core runner can take longer than the usual quiet period, which would end the wait in the middle of the glide
+    // (the replay of CI's conditions saw 7 frames at the first count and 10 after it): wait for a quiet that is long next to a frame there.
+    const quiet = process.env.CI ? 5_000 : 1_500;
+    await settle(page, quiet);
     const used = (await frames()) - start;
     expect(used, 'a glide draws several frames').toBeGreaterThan(3);
     const rested = await frames();
-    await page.waitForTimeout(1500);
+    await page.waitForTimeout(quiet);
     expect(await frames(), 'an idle viewer draws nothing').toBe(rested);
   });
 
