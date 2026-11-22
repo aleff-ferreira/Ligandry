@@ -14,12 +14,13 @@ import random
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
 from fastapi import APIRouter, Header, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
+from .. import poses as pose_layer
 from .. import record as record_module
 from ..engines import REGISTRY, Ligand
 from ..paths import get_home
@@ -743,16 +744,28 @@ def receipts(run_id: str, verdict: Optional[str] = None, claim: Optional[str] = 
                         total=len(rows), total_is_estimate=False, applied={"sort": "claim", "filter": view, "q": ""}, summary=summary)
 
 
-def audit_of_run(run_id: str, run: Dict[str, Any], ligand: str) -> Optional[dict]:
-    """The audit file of one molecule of a run as the preparation wrote it: in the run's own folder, else where the plan it was
-    started from kept its prepared files. None for a molecule that came as a PDBQT and was never audited."""
+def audit_and_prepared_of_run(run_id: str, run: Dict[str, Any], ligand: str) -> Tuple[Optional[dict], Optional[str]]:
+    """The audit file of one molecule of a run as the preparation wrote it, and the prepared PDBQT written beside it (the molecule
+    the engine was handed), both from the run's own folder, else from where the plan it was started from kept its prepared files.
+    (None, None) for a molecule that came as a PDBQT and was never audited; the text is None when the file is gone. Whether the file
+    is the one the audit describes is checked where it is used (the audit holds its checksum)."""
     from .runstate import run_dir
-    audit = read_audit(run_dir(run_id) / "prep" / "ligands", ligand)
-    if audit is None and run.get("plan_id"):
-        private = plans().private(run["plan_id"]) if plans().exists(run["plan_id"]) else {}
+    directories = [run_dir(run_id) / "prep" / "ligands"]
+    if run.get("plan_id") and plans().exists(run["plan_id"]):
+        private = plans().private(run["plan_id"])
         if private.get("ligand_dir"):
-            audit = read_audit(Path(private["ligand_dir"]), ligand)
-    return audit
+            directories.append(Path(private["ligand_dir"]))
+    for directory in directories:
+        audit = read_audit(directory, ligand)
+        if audit is not None:
+            path = Path(directory) / f"{safe_name(ligand)}.pdbqt"
+            return audit, (path.read_text(errors="ignore") if path.is_file() else None)
+    return None, None
+
+
+def audit_of_run(run_id: str, run: Dict[str, Any], ligand: str) -> Optional[dict]:
+    """The audit file of one molecule of a run as the preparation wrote it. None for a molecule that came as a PDBQT and was never audited."""
+    return audit_and_prepared_of_run(run_id, run, ligand)[0]
 
 
 @router.get("/runs/{run_id}/results/{ligand}/flex", response_model=AuditOut)
@@ -764,8 +777,10 @@ def flex_after_run(run_id: str, ligand: str, drawing: int = Query(1)) -> AuditOu
     if ligand not in names and not rows:
         raise LigandryError(404, "E_NOT_FOUND", "That molecule is not in this screen.", cause=f"No molecule named '{ligand}' was docked here.",
                             subject=Subject(kind="ligand", id=ligand))
-    audit = audit_of_run(run_id, run, ligand)
-    doc = record_module.flex_after_run(run, ligand, rows, audit)
+    from .runstate import prefix_dir, redact
+    audit, prepared = audit_and_prepared_of_run(run_id, run, ligand)
+    verdict = redact(pose_layer.frozen_verified(rows, audit, prefix_dir(), run.get("config"), prepared)) if audit is not None else None
+    doc = record_module.flex_after_run(run, ligand, rows, audit, frozen_verified=verdict)
     if doc is None:
         raise LigandryError(404, "E_NOT_FOUND", "This molecule has no audit.", subject=Subject(kind="ligand", id=ligand))
     if not drawing:

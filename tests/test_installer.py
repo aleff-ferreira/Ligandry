@@ -97,3 +97,21 @@ def test_a_progress_parser_may_name_the_phase_it_saw_without_crashing_the_output
             phase="running", parse=_parse_uv)
     phases = [(e["phase"], e.get("item") or e.get("items_done")) for e in seen]
     assert ("downloading", "rdkit") in phases and ("resolving", 4) in phases, phases
+
+
+def test_the_opencl_row_says_the_vina_gpu_component_brings_its_own_runtime_on_an_nvidia_host_with_none(tmp_path):
+    """HF02 is WSL2 with an NVIDIA card and no OpenCL (the NVIDIA driver there has CUDA only): Vina-GPU's component installs PoCL, which runs on the card through
+    CUDA, and the row says so instead of claiming OpenCL is not needed. A host with an OpenCL platform of its own reads as before."""
+    from ligandry._testing.simulate import simulated_probes, simulated_system
+    from ligandry.components import Catalog
+    from ligandry.installer.preflight import Context, check_p15
+    from ligandry.installer.state import Prefix
+
+    def row(host: str, ids):
+        system = simulated_system(host, tmp_path / host)
+        return check_p15(Context(system, simulated_probes(host, system), Prefix(tmp_path / host), Catalog.load(), for_ids=ids))
+
+    own = row("HF02", ["vina-gpu"])
+    assert own["status"] == "ok" and own["title"] == "OpenCL: Ligandry adds its own" and "PoCL" in own["detail"]
+    assert row("HF02", ["gnina"])["title"] == "OpenCL not needed"                                    # a part that does not need OpenCL is not told it does
+    assert row("HF14", ["vina-gpu"])["title"].startswith("OpenCL: ") and "adds its own" not in row("HF14", ["vina-gpu"])["title"]

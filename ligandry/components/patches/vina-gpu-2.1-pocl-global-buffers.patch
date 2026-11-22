@@ -1,0 +1,170 @@
+Vina-GPU 2.1 (commit 180272b): pass the big read-only tables to its kernels as global memory, not constant memory, so PoCL's CUDA backend can run them.
+
+kernel2 takes the precalculated tables (`pre`, `grids`, `random_maps`, the random number tables) as `__constant` arguments. CUDA's constant memory is 64 KiB,
+PoCL's CUDA backend copies such arguments into it with cuMemcpyDtoDAsync, and the tables are larger, so on PoCL-CUDA the first launch fails with
+CUDA_ERROR_INVALID_VALUE (measured on an RTX 5070 Laptop GPU, 2026-11-21). `__global const` is the same read-only data in the global address space. NVIDIA's own
+OpenCL runtime does not need this, so Ligandry applies it only where it installs PoCL.
+
+Apply from the root of the repository: git apply vina-gpu-2.1-pocl-global-buffers.patch
+diff --git a/AutoDock-Vina-GPU-2.1/OpenCL/src/kernels/kernel2.cl b/AutoDock-Vina-GPU-2.1/OpenCL/src/kernels/kernel2.cl
+index 69820a3..71ed025 100644
+--- a/AutoDock-Vina-GPU-2.1/OpenCL/src/kernels/kernel2.cl
++++ b/AutoDock-Vina-GPU-2.1/OpenCL/src/kernels/kernel2.cl
+@@ -17,7 +17,7 @@ void get_heavy_atom_movable_coords(output_type_cl* tmp, const m_cl* m, ligand_at
+ 
+ 
+ //Generate a random number according to step
+-float generate_n(__constant float* pi_map, const int step) {
++float generate_n(__global const float* pi_map, const int step) {
+ 	return fabs(pi_map[step]) / M_PI;
+ }
+ 
+@@ -32,9 +32,9 @@ __kernel
+ void kernel2(
+ 				const		__global		output_type_cl*			ric,
+ 							__global		m_cl*					mg,
+-							__constant		pre_cl*					pre,
+-							__constant		grids_cl*				grids,
+-							__constant		random_maps*			random_maps,
++							__global const		pre_cl*					pre,
++							__global const		grids_cl*				grids,
++							__global const		random_maps*			random_maps,
+ 							__global		ligand_atom_coords_cl*	coords,
+ 							__global		output_type_cl*			results,
+ 				const		__global		mis_cl*					mis,
+diff --git a/AutoDock-Vina-GPU-2.1/OpenCL/src/kernels/mutate_conf.cl b/AutoDock-Vina-GPU-2.1/OpenCL/src/kernels/mutate_conf.cl
+index db41ba0..4ffe4c6 100644
+--- a/AutoDock-Vina-GPU-2.1/OpenCL/src/kernels/mutate_conf.cl
++++ b/AutoDock-Vina-GPU-2.1/OpenCL/src/kernels/mutate_conf.cl
+@@ -124,9 +124,9 @@ float gyration_radius(				int				m_lig_begin,
+ 
+ void mutate_conf_cl(const					int				step,
+ 											output_type_cl*	c,
+-							__constant		int*			random_int_map,
+-							__constant		float			random_inside_sphere_map[][3],
+-							__constant		float*			random_fl_pi_map,
++							__global const		int*			random_int_map,
++							__global const		float			random_inside_sphere_map[][3],
++							__global const		float*			random_fl_pi_map,
+ 					const					int				m_lig_begin,
+ 					const					int				m_lig_end,
+ 					const					atom_cl*		atoms,
+diff --git a/AutoDock-Vina-GPU-2.1/OpenCL/src/kernels/quasi_newton.cl b/AutoDock-Vina-GPU-2.1/OpenCL/src/kernels/quasi_newton.cl
+index edbc911..97d10d8 100644
+--- a/AutoDock-Vina-GPU-2.1/OpenCL/src/kernels/quasi_newton.cl
++++ b/AutoDock-Vina-GPU-2.1/OpenCL/src/kernels/quasi_newton.cl
+@@ -23,7 +23,7 @@ inline float elementwise_product_sum(const float* a, const float* b) {
+ 	return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+ }
+ 
+-inline float access_m_data(__constant float* m_data, int m_i, int m_j, int i, int j, int k) {
++inline float access_m_data(__global const float* m_data, int m_i, int m_j, int i, int j, int k) {
+ 	return m_data[i + m_i * (j + m_j * k)];
+ }
+ 
+@@ -46,7 +46,7 @@ inline void curl_without_deriv(float* e, float v, const float epsilon_fl) {
+ 	}
+ }
+ 
+-float g_evaluate(			__constant	grid_cl*	g,
++float g_evaluate(			__global const	grid_cl*	g,
+ 					const				float*		m_coords,			// double[3]
+ 					const				float		slope,				// double
+ 					const				float		v,					// double
+@@ -113,7 +113,7 @@ float g_evaluate(			__constant	grid_cl*	g,
+ 	//const float f111 = access_m_data(g->m_data, m_i, m_j, x1, y1, z1);
+ 
+ 	int base = (x0 + m_i * (y0 + m_j * z0)) * 8;
+-	__constant float* base_ptr = &g->m_data[base];
++	__global const float* base_ptr = &g->m_data[base];
+ 
+ 	const float f000 = *base_ptr;
+ 	const float f100 = *(base_ptr + 1);
+@@ -198,7 +198,7 @@ float g_evaluate(			__constant	grid_cl*	g,
+ float ig_eval_deriv(						output_type_cl*		x,
+ 											change_cl*			g, 
+ 						const				float				v,
+-								__constant	grids_cl*			grids,
++								__global const	grids_cl*			grids,
+ 											m_cl*				m,
+ 						const				float				epsilon_fl
+ ) {
+@@ -366,12 +366,12 @@ void set(	const				output_type_cl* x,
+ void p_eval_deriv(						float*		out,
+ 										int			type_pair_index,
+ 										float		r2,
+-							__constant	pre_cl*		pre,
++							__global const	pre_cl*		pre,
+ 					const				float		epsilon_fl
+ ) {
+ 	const float cutoff_sqr = pre->m_cutoff_sqr;
+ 	if(r2 > cutoff_sqr) printf("\nkernel2: p_eval_deriv() ERROR!");
+-	__constant p_m_data_cl* tmp = &pre->m_data[type_pair_index];
++	__global const p_m_data_cl* tmp = &pre->m_data[type_pair_index];
+ 	float r2_factored = tmp->factor * r2;
+ 	if (r2_factored + 1 >= SMOOTH_SIZE) printf("\nkernel2: p_eval_deriv() ERROR!");
+ 	int i1 = (int)(r2_factored);
+@@ -397,7 +397,7 @@ inline void curl(float* e, float* deriv, float v, const float epsilon_fl) {
+ 	}
+ }
+ 
+-float eval_interacting_pairs_deriv(			__constant	pre_cl*			pre,
++float eval_interacting_pairs_deriv(			__global const	pre_cl*			pre,
+ 									const				float			v,
+ 									const				lig_pairs_cl*   pairs,
+ 									const			 	m_coords_cl*	m_coords,
+@@ -509,8 +509,8 @@ void POT_deriv(	const					m_minus_forces* minus_forces,
+ float m_eval_deriv(						output_type_cl*		c,
+ 										change_cl*			g,
+ 										m_cl*				m,
+-							__constant	pre_cl*				pre,
+-							__constant	grids_cl*			grids,
++							__global const	pre_cl*				pre,
++							__global const	grids_cl*			grids,
+ 					const	__global	float*				v,
+ 					const				float				epsilon_fl
+ ) {
+@@ -614,8 +614,8 @@ inline float to_norm(const change_cl* in, const int n, const int torsion_size)
+ 
+ 
+ inline int line_search_lewisoverton(					m_cl* 			m_cl_gpu,
+-											__constant 	pre_cl* 		p_cl_gpu,
+-											__constant 	grids_cl* 		ig_cl_gpu,
++											__global const 	pre_cl* 		p_cl_gpu,
++											__global const 	grids_cl* 		ig_cl_gpu,
+ 														int 			n,
+ 														float* 			stp,
+ 														output_type_cl* x,
+@@ -700,8 +700,8 @@ inline int line_search_lewisoverton(					m_cl* 			m_cl_gpu,
+ }
+ 
+ float line_search(					 	m_cl*				m,
+-							__constant	pre_cl*				pre,
+-							__constant	grids_cl*			grids,
++							__global const	pre_cl*				pre,
++							__global const	grids_cl*			grids,
+ 										int					n,
+ 					const				output_type_cl*		x,
+ 					const				change_cl*			g,
+@@ -783,8 +783,8 @@ bool bfgs_update(			matrix*			h,
+ void rilc_bfgs(				output_type_cl* 	x,
+ 						change_cl* 			g,
+ 						m_cl* 				m_cl_gpu,
+-			__constant	pre_cl* 			p_cl_gpu,
+-			__constant	grids_cl* 			ig_cl_gpu,
++			__global const	pre_cl* 			p_cl_gpu,
++			__global const	grids_cl* 			ig_cl_gpu,
+ 	const	__global	mis_cl*				mis,
+ 	const				int					torsion_size,
+ 	const				int					max_steps
+@@ -970,8 +970,8 @@ void rilc_bfgs(				output_type_cl* 	x,
+ void bfgs(					output_type_cl*			x,
+ 								change_cl*			g,
+ 								m_cl*				m,
+-					__constant	pre_cl*				pre,
+-					__constant	grids_cl*			grids,
++					__global const	pre_cl*				pre,
++					__global const	grids_cl*			grids,
+ 			const	__global	mis_cl*				mis,
+ 			const				int					torsion_size,
+ 			const				int					max_bfgs_steps

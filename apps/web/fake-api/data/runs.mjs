@@ -1287,19 +1287,29 @@ export function posesDoc(sc, id, ligand) {
 
 /**
  * `GET /api/runs/{id}/poses/{poseId}?meta=1` (contract 9.2). `bond-roles.json` holds the answers the real server gives, made by
- * `ligandry.poses.bond_roles` and held to it by tests/test_poses.py. The fake serves one pose file for every molecule (the
- * repository's GNINA benznidazole), so only benznidazole's pose has a drawing that fits it: AutoDock-GPU's pose gets the roles the
- * matcher places; GNINA, which read the SDF in this example, is told it chose its own bonds; any other molecule has no audit here.
+ * `ligandry.poses.bond_roles` and `ligandry.poses.frozen_check` and held to them by tests/test_poses.py. The fake serves one pose file
+ * for every molecule (the repository's GNINA benznidazole), so only benznidazole's pose has a drawing that fits it: AutoDock-GPU's pose
+ * gets the roles the matcher places and the measured check of the repository's real AutoDock-GPU run (the numbers are that run's: the
+ * chip prints no atom numbers, so they need not index the served file; with the `frozen_moved` fault the amide is turned 38 degrees, the
+ * case of an engine that ignored a freeze); GNINA, which read the SDF in this example, is told it chose its own bonds; any other
+ * molecule has no audit here.
  */
 const BOND_ROLES = JSON.parse(readFileSync(fileURLToPath(new URL('./bond-roles.json', import.meta.url)), 'utf8'));
 export function poseMeta(sc, id, poseId) {
   const ligand = poseId.replace(/-\d+$/, '');
   const engine = poseId.endsWith('-2') ? 'gnina' : 'autodock-gpu';
+  const placed = ligand === 'benznidazole' && engine !== 'gnina';
   const roles = ligand !== 'benznidazole' ? BOND_ROLES.NO_AUDIT : engine === 'gnina' ? BOND_ROLES.ENGINE_CHOSE : BOND_ROLES.placed;
+  const measured = !placed
+    ? BOND_ROLES.frozen[ligand !== 'benznidazole' ? 'NO_AUDIT' : 'ENGINE_CHOSE']
+    : sc.faults.includes('frozen_moved') ? BOND_ROLES.frozen.violated
+    : sc.faults.includes('frozen_unmeasured') ? BOND_ROLES.frozen.NO_PREPARED
+    : BOND_ROLES.frozen.verified;
   return {
     pose_id: poseId, ligand, engine, index: 1, format_native: engine === 'gnina' ? 'sdf' : 'pdbqt', frame: 'receptor', scores: {},
     atoms: 21, sha256: 'e3b0c442'.repeat(8), source: { file: `${ligand}.sdf.gz`, model: null }, centroid: [0, 0, 0], in_box: true,
-    moved_bonds: null, bond_roles: structuredClone(roles), url: `/api/runs/${id}/poses/${poseId}`,
+    moved_bonds: structuredClone(measured.moved), bond_roles: structuredClone(roles), frozen_check: structuredClone(measured.check),
+    url: `/api/runs/${id}/poses/${poseId}`,
   };
 }
 

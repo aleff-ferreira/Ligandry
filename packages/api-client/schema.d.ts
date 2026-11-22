@@ -3478,14 +3478,30 @@ export type components = {
                 sha256: string | null;
             };
             flags: components["schemas"]["AuditFlag"][];
+            /** @description I11 for the molecule after its run: every pose of every engine whose poses carry the audit's torsion tree is measured (`ok`: no frozen bond of any measured pose changed by more than `tolerance_deg`); `not_verifiable` with the reason when none could be. */
             frozen_verified: {
+                by_engine?: {
+                    [key: string]: {
+                        max_change_deg: number | null;
+                        /** @description Pose numbers with a frozen bond that moved. */
+                        moved: number[];
+                        of: number;
+                        /** @description Null when none of the engine's poses could be measured. */
+                        ok: boolean | null;
+                        poses: number;
+                    };
+                };
                 max_change_deg: number;
+                /** @description Poses of the audit's engines there were (the measured ones are `poses`; a pose is left out when it could not be read or the limit was reached). */
+                of?: number;
                 ok: boolean;
+                /** @description Poses measured. */
                 poses: number;
+                tolerance_deg?: number;
             } | {
                 reason: string;
                 /** @enum {string} */
-                state: "not_verifiable" | "not_implemented";
+                state: "not_verifiable";
             } | null;
             ligand: string;
             limits: {
@@ -3640,6 +3656,40 @@ export type components = {
             /** @enum {string} */
             kind: "pair";
             ligand: string;
+        };
+        /** @description The audit's plan held to this pose, measured (API_CONTRACT 9.2, I11): the dihedral around every bond the audit declared free or frozen is read on the molecule the engine was handed (the prepared PDBQT) and on the pose. `verified`: every frozen bond that could be read kept its dihedral to within `tolerance_deg`; `violated`: at least one did not (`worst` says which); `not_measured`: nothing was verified, and `reason` says why in words. */
+        FrozenCheck: {
+            /** @description Atoms of the SDF the bond numbers of `moved_bonds` count (the same as `bond_roles.atoms`). */
+            atoms: number | null;
+            /** @enum {string} */
+            basis: "measured";
+            /** @description Frozen bonds measured. */
+            checked: number;
+            /** @description Why nothing was measured: `NO_PREPARED`, `PREPARED_CHANGED`, `NO_TIE`, `NO_FROZEN`, or the code of `bond_roles` when it is unavailable. */
+            code: string | null;
+            free: {
+                /** @description Free bonds whose angle could be read on both molecules. */
+                checked: number;
+                max_change_deg: number | null;
+                /** @description Of those, the ones that changed by more than the tolerance. */
+                turned: number;
+            };
+            /** @description The largest change among the frozen bonds measured. */
+            max_change_deg: number | null;
+            /** @description Frozen bonds that changed by more than the tolerance. */
+            moved_frozen: number;
+            /** @description Why not, in words, when `state` is `not_measured`. */
+            reason: string | null;
+            /** @enum {string} */
+            state: "verified" | "violated" | "not_measured";
+            tolerance_deg: number;
+            /** @description The frozen bond that changed most. */
+            worst: {
+                a: number;
+                b: number;
+                dihedral_change_deg: number;
+                reason: string | null;
+            } | null;
         };
         Funnel: {
             duplicates: number | null;
@@ -4525,6 +4575,16 @@ export type components = {
             };
             version: string;
         };
+        /** @description A bond whose dihedral angle differs between the molecule the engine was handed and this pose by more than the tolerance: a free bond the engine turned (expected), or a frozen one it should not have (`declared: frozen`: the plan was not kept). */
+        MovedBond: {
+            a: number;
+            b: number;
+            /** @enum {string} */
+            declared: "free" | "frozen";
+            dihedral_change_deg: number;
+            /** @description The audit's reason code for the bond (`user` for a bond frozen by you). */
+            reason: string | null;
+        };
         NetworkDoc: {
             /** Format: date-time */
             checked_at: string | null;
@@ -5134,16 +5194,11 @@ export type components = {
             format_native: string;
             /** @enum {string} */
             frame: "receptor" | "prediction";
+            frozen_check: components["schemas"]["FrozenCheck"];
             index: number;
             ligand: string;
-            /** @description Reserved for the measured frozen-bond check (I11, not built): always null in this version. `bond_roles` carries the audit's plan. */
-            moved_bonds: {
-                a: number;
-                b: number;
-                /** @enum {string} */
-                declared: "free" | "frozen";
-                dihedral_change_deg: number;
-            }[] | null;
+            /** @description The bonds that moved between the molecule the engine was handed and this pose, by more than the tolerance (the free bonds it turned, and any frozen bond it should not have); null when nothing was measured, empty when nothing moved. `frozen_check` says what was held. */
+            moved_bonds: components["schemas"]["MovedBond"][] | null;
             pose_id: string;
             scores: {
                 [key: string]: components["schemas"]["Figure"];

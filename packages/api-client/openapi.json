@@ -20562,7 +20562,56 @@
                     "type": "number"
                   },
                   "poses": {
-                    "type": "integer"
+                    "type": "integer",
+                    "description": "Poses measured."
+                  },
+                  "of": {
+                    "type": "integer",
+                    "description": "Poses of the audit's engines there were (the measured ones are `poses`; a pose is left out when it could not be read or the limit was reached)."
+                  },
+                  "tolerance_deg": {
+                    "type": "number"
+                  },
+                  "by_engine": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "object",
+                      "properties": {
+                        "poses": {
+                          "type": "integer"
+                        },
+                        "of": {
+                          "type": "integer"
+                        },
+                        "ok": {
+                          "type": [
+                            "boolean",
+                            "null"
+                          ],
+                          "description": "Null when none of the engine's poses could be measured."
+                        },
+                        "max_change_deg": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "moved": {
+                          "type": "array",
+                          "items": {
+                            "type": "integer"
+                          },
+                          "description": "Pose numbers with a frozen bond that moved."
+                        }
+                      },
+                      "required": [
+                        "poses",
+                        "of",
+                        "ok",
+                        "max_change_deg",
+                        "moved"
+                      ]
+                    }
                   }
                 },
                 "required": [
@@ -20577,8 +20626,7 @@
                   "state": {
                     "type": "string",
                     "enum": [
-                      "not_verifiable",
-                      "not_implemented"
+                      "not_verifiable"
                     ]
                   },
                   "reason": {
@@ -20593,7 +20641,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "I11 for the molecule after its run: every pose of every engine whose poses carry the audit's torsion tree is measured (`ok`: no frozen bond of any measured pose changed by more than `tolerance_deg`); `not_verifiable` with the reason when none could be."
           }
         },
         "required": [
@@ -38345,36 +38394,15 @@
               "null"
             ],
             "items": {
-              "type": "object",
-              "properties": {
-                "a": {
-                  "type": "integer"
-                },
-                "b": {
-                  "type": "integer"
-                },
-                "dihedral_change_deg": {
-                  "type": "number"
-                },
-                "declared": {
-                  "type": "string",
-                  "enum": [
-                    "free",
-                    "frozen"
-                  ]
-                }
-              },
-              "required": [
-                "a",
-                "b",
-                "dihedral_change_deg",
-                "declared"
-              ]
+              "$ref": "#/components/schemas/MovedBond"
             },
-            "description": "Reserved for the measured frozen-bond check (I11, not built): always null in this version. `bond_roles` carries the audit's plan."
+            "description": "The bonds that moved between the molecule the engine was handed and this pose, by more than the tolerance (the free bonds it turned, and any frozen bond it should not have); null when nothing was measured, empty when nothing moved. `frozen_check` says what was held."
           },
           "bond_roles": {
             "$ref": "#/components/schemas/BondRoles"
+          },
+          "frozen_check": {
+            "$ref": "#/components/schemas/FrozenCheck"
           }
         },
         "required": [
@@ -38389,7 +38417,8 @@
           "sha256",
           "source",
           "moved_bonds",
-          "bond_roles"
+          "bond_roles",
+          "frozen_check"
         ]
       },
       "EnergyDoc": {
@@ -40265,6 +40294,176 @@
           "sha256_url",
           "checked_at",
           "note"
+        ]
+      },
+      "MovedBond": {
+        "type": "object",
+        "description": "A bond whose dihedral angle differs between the molecule the engine was handed and this pose by more than the tolerance: a free bond the engine turned (expected), or a frozen one it should not have (`declared: frozen`: the plan was not kept).",
+        "properties": {
+          "a": {
+            "type": "integer"
+          },
+          "b": {
+            "type": "integer"
+          },
+          "declared": {
+            "type": "string",
+            "enum": [
+              "free",
+              "frozen"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The audit's reason code for the bond (`user` for a bond frozen by you)."
+          },
+          "dihedral_change_deg": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "a",
+          "b",
+          "declared",
+          "reason",
+          "dihedral_change_deg"
+        ]
+      },
+      "FrozenCheck": {
+        "type": "object",
+        "description": "The audit's plan held to this pose, measured (API_CONTRACT 9.2, I11): the dihedral around every bond the audit declared free or frozen is read on the molecule the engine was handed (the prepared PDBQT) and on the pose. `verified`: every frozen bond that could be read kept its dihedral to within `tolerance_deg`; `violated`: at least one did not (`worst` says which); `not_measured`: nothing was verified, and `reason` says why in words.",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "violated",
+              "not_measured"
+            ]
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "measured"
+            ]
+          },
+          "tolerance_deg": {
+            "type": "number"
+          },
+          "checked": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Frozen bonds measured."
+          },
+          "max_change_deg": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "The largest change among the frozen bonds measured."
+          },
+          "moved_frozen": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Frozen bonds that changed by more than the tolerance."
+          },
+          "worst": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "a": {
+                    "type": "integer"
+                  },
+                  "b": {
+                    "type": "integer"
+                  },
+                  "reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "dihedral_change_deg": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "a",
+                  "b",
+                  "reason",
+                  "dihedral_change_deg"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The frozen bond that changed most."
+          },
+          "free": {
+            "type": "object",
+            "properties": {
+              "checked": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Free bonds whose angle could be read on both molecules."
+              },
+              "turned": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Of those, the ones that changed by more than the tolerance."
+              },
+              "max_change_deg": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "checked",
+              "turned",
+              "max_change_deg"
+            ]
+          },
+          "atoms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Atoms of the SDF the bond numbers of `moved_bonds` count (the same as `bond_roles.atoms`)."
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why nothing was measured: `NO_PREPARED`, `PREPARED_CHANGED`, `NO_TIE`, `NO_FROZEN`, or the code of `bond_roles` when it is unavailable."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why not, in words, when `state` is `not_measured`."
+          }
+        },
+        "required": [
+          "state",
+          "basis",
+          "tolerance_deg",
+          "checked",
+          "max_change_deg",
+          "moved_frozen",
+          "worst",
+          "free",
+          "atoms",
+          "code",
+          "reason"
         ]
       }
     },

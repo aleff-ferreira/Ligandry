@@ -13,6 +13,8 @@ The interface is served by the fake API or by `ligandry serve` on this computer;
   -Route     the page whose viewer is exercised (default /targets/tgt-tr, the example protein of 14,938 atoms)
   -Discrete  ask Chrome for the high-performance (discrete) graphics card; without it a laptop's integrated card is what Chrome picks
   -Chrome    the browser (default: Google Chrome; Edge's msedge.exe works the same)
+  -Headed    show the browser window (a real desktop session, with the window composited and presented); without it the browser runs headless. A window
+             opens on this desktop for the few seconds the check takes, then is closed
   -Screenshot where the screenshot goes (default: the Windows temp folder)
 Recorded numbers: docs/design/viewer/VIEWER_NOTES.md, "Measured on real hardware".
 #>
@@ -20,6 +22,7 @@ param(
   [string]$Base = 'http://127.0.0.1:8441',
   [string]$Route = '/targets/tgt-tr',
   [switch]$Discrete,
+  [switch]$Headed,
   [string]$Chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe',
   [string]$Screenshot = (Join-Path $env:TEMP 'ligandry-gpu-check.png')
 )
@@ -27,7 +30,8 @@ $ErrorActionPreference = 'Stop'
 $chrome = $Chrome
 $prof = Join-Path $env:TEMP ('ligandry-gpu-' + [guid]::NewGuid().ToString('N'))
 $port = 9344
-$chromeArgs = @('--headless=new', "--remote-debugging-port=$port", "--user-data-dir=$prof", '--no-first-run', '--no-default-browser-check', '--window-size=1440,900', '--ignore-gpu-blocklist')
+$chromeArgs = @("--remote-debugging-port=$port", "--user-data-dir=$prof", '--no-first-run', '--no-default-browser-check', '--window-size=1440,900', '--ignore-gpu-blocklist')
+if (-not $Headed) { $chromeArgs = @('--headless=new') + $chromeArgs }
 if ($Discrete) { $chromeArgs += '--force-high-performance-gpu' }
 $p = Start-Process -FilePath $chrome -ArgumentList ($chromeArgs + 'about:blank') -PassThru
 $out = [ordered]@{}

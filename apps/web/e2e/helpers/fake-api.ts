@@ -18,7 +18,7 @@ export type ScenarioName =
 export type FaultName =
   | 'disk_full' | 'net_down' | 'build_fail' | 'checksum' | 'glibc_old' | 'driver_old' | 'no_git' | 'slow_net'
   | 'host_down' | 'state_corrupt' | 'stale_lock' | 'step_killed' | 'gpu_changed' | 'port_busy' | 'cancel'
-  | 'no_session' | 'token_used' | 'home_down' | 'validity_missing';
+  | 'no_session' | 'token_used' | 'home_down' | 'validity_missing' | 'frozen_moved' | 'frozen_unmeasured';
 
 export interface Scenario {
   host?: HostFixture;

@@ -168,6 +168,26 @@ def test_missing_system_packages_block_install_with_the_system_step_card(host):
     assert r.status_code == 409 and r.json()["error"]["code"] == "E_SUDO_NEEDED"
 
 
+def test_vina_gpu_brings_its_own_opencl_loader_so_a_host_without_one_is_not_sent_to_an_administrator(host):
+    """The Vina-GPU program is linked against the loader of its own environment (conda-forge `ocl-icd`, the first install step) and finds it through its rpath:
+    on the WSL2 host that has no system `libOpenCL.so.1` at all (2026-11-21), `ldd` with no LD_LIBRARY_PATH resolves it to the environment and every real run
+    used it. The manifest used to ask for the system loader anyway, so installing Vina-GPU there stopped at `E_SUDO_NEEDED` and a root-only `apt-get install`."""
+    from ligandry.components import Catalog
+
+    comp = Catalog.load().get("vina-gpu")
+    first = comp.install[0]
+    assert first["type"] == "conda_env" and "ocl-icd" in first["packages"]
+    assert "libOpenCL.so.1" not in comp.libs_needed(set()) and "libOpenCL.so.1" not in comp.apt
+
+    c = host("HF01")                                                                  # a host whose library table has no libOpenCL.so.1
+    doc = plan(c, {**STARTER, "profile": None, "with": ["vina-gpu"]})
+    card = doc["prerequisites"]["system_step"]
+    assert not card or "ocl-icd-libopencl1" not in card["command"]["text"]
+    assert not any(b["code"] == "E_SUDO_NEEDED" and "ocl-icd-libopencl1" in json.dumps(b) for b in doc["blockers"])
+    vg = next(x for x in doc["components"] if x["id"] == "vina-gpu")
+    assert vg["status"] == "planned"
+
+
 def test_not_enough_disk_is_a_422_before_anything_starts(host):
     c = host("HF12")
     doc = plan(c)
