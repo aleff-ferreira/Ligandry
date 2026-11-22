@@ -12,9 +12,10 @@ disk_mb = 2800         # measured on one install: the environment 1.8 GB, Boost 
 relocatable = false
 rebuild_on = ["prefix_moved", "glibc"]
 hosts = ["conda.anaconda.org", "github.com", "archives.boost.io"]
-needs_libs = ["libOpenCL.so.1"]
-apt = { "libOpenCL.so.1" = "ocl-icd-libopencl1" }
-check = ["{component_dir}/Vina-GPU-2.1/AutoDock-Vina-GPU-2.1/AutoDock-Vina-GPU-2-1", "--version"]
+# No system libOpenCL.so.1 is asked for (it used to be, with the administrator's `ocl-icd-libopencl1`): the program is linked against the loader of this
+# component's own environment (conda-forge `ocl-icd`, the first install step) and finds it through its rpath. Measured on a host with no system loader at
+# all (WSL2: no OpenCL package was ever installed): `ldd` with no LD_LIBRARY_PATH resolves libOpenCL.so.1 to the environment, and every run of 2026-11-21 used it.
+check =["{component_dir}/Vina-GPU-2.1/AutoDock-Vina-GPU-2.1/AutoDock-Vina-GPU-2-1", "--version"]
 requires = ["core"]
 [platform]
 os = ["linux"]

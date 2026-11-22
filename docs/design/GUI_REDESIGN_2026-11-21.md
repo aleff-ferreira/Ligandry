@@ -237,8 +237,15 @@ RTX 5070 Laptop GPU, with what the run found fixed. The installer was pointed at
 | The adapter looked for `<run folder>/<ligand>_out.pdbqt` | `--output_directory` is for virtual screening only: with one ligand the program writes next to the input file, in the folder of the prepared molecules | The command names its output (`--out`) |
 | Kernel sources and binaries | The program reads `./OpenCL` and saves `Kernel1_Opt.bin` in its working directory, so parallel jobs would overwrite each other's | Each job runs in its own folder with a link to the kernels; PoCL's kernel cache is inside the prefix (`POCL_CACHE_DIR`) |
 | The engine card would say `Vina-GPU needs OpenCL` | The rule read the host's OpenCL only | An engine whose component carries its own runtime (`Engine.brings_opencl`) is not blocked |
+| The install into the real prefix stopped at `E_SUDO_NEEDED` (`sudo apt-get install ocl-icd-libopencl1`) | The manifest asked for a system `libOpenCL.so.1` that the program does not use: it is linked against the loader of its own environment (conda-forge `ocl-icd`, the first install step) and finds it through its rpath. This host has never had a system loader (no OpenCL package in its `apt` history), `ldd` with no `LD_LIBRARY_PATH` resolves it to the environment, and every run above used it | The manifest no longer asks for it (`needs_libs` and `apt` removed); a test covers the manifest and the plan on a host with no loader, and fails on the old manifest |
 
 Result: nine modes for benznidazole in 3 s after a first run of 6 to 13 s that compiles the two kernels for the card, scores to one decimal (best -4.8 kcal/mol), byte-identical output from two
 builds with the same seed. **Vina-GPU keeps the Meeko `REMARK` lines and writes the atoms in the order of the file it was given**, so the pose converts, the audit's free bonds are placed on it
 (equal to the BRANCH bonds), and the measured frozen-bond check (5.10) holds its frozen bonds to 0.09 degrees. **Not shown:** NVIDIA's own OpenCL runtime (there is none under WSL2), any timing
 on a real screen, the variants QuickVina2-GPU and QuickVina-W-GPU, and the engine's limits; the card's other claims stay `Not verified`, and the one install was measured at 2.8 GB on disk.
+
+**Installed into the real prefix (2026-11-22)**, with the owner's go-ahead: `ligandry --prefix ~/.ligandry install --with vina-gpu -y` run from this repository (the dry run planned `vina-gpu` alone, `core`
+already installed, 388 MB to download and 2.8 GB on disk), 3 min 36 s, `vina-gpu ready (AutoDockVina-GPU 2.1)`; `ligandry status` and `ligandry doctor` list it and its engine check as ok, and the opt-in campaign
+of `tests/test_e2e_real.py` passes against that prefix (`LIGANDRY_TEST_PREFIX=~/.ligandry`, 13 s). **The installed app is another matter:** the launcher environment of that prefix still runs the released v0.2.2
+code (the old adapter and the old engine card, which says `VG-NO-OPENCL`), so the app shows Vina-GPU as blocked until a release carrying this change reaches it with `ligandry update`, or the app is run from
+this repository with the web interface built.
