@@ -1370,6 +1370,23 @@
     "other": "{count} frozen bonds"
   },
   "ui.viewer.roles_none": "Nothing in this molecule can twist, so there is no bond to mark.",
+  "ui.viewer.frozen_label": "Frozen bonds, measured",
+  "ui.viewer.frozen_verified": "Frozen bonds stayed frozen (largest change {max} degrees)",
+  "ui.viewer.frozen_violated": "A frozen bond changed by {max} degrees on this pose",
+  "ui.viewer.frozen_violated_note": {
+    "one": "{count} frozen bond moved by more than the limit, so the engine did not keep to the audit's plan for this pose. Do not rely on its score.",
+    "other": "{count} frozen bonds moved by more than the limit, so the engine did not keep to the audit's plan for this pose. Do not rely on its score."
+  },
+  "ui.viewer.frozen_not_measured": "Frozen bonds were not measured for this pose",
+  "ui.viewer.frozen_failed": "The measurement could not be loaded for this pose.",
+  "ui.viewer.frozen_free": {
+    "one": "{turned} of {count} free bond turned (largest change {max} degrees).",
+    "other": "{turned} of {count} free bonds turned (largest change {max} degrees)."
+  },
+  "ui.viewer.frozen_how": {
+    "one": "Measured, not planned: the angle around each bond on the molecule the engine was handed, against this pose, held to {limit} degree.",
+    "other": "Measured, not planned: the angle around each bond on the molecule the engine was handed, against this pose, held to {limit} degrees."
+  },
   "ui.settings.about.updates": "Release updates",
   "ui.settings.about.updates_help": "Checks GitHub Releases only when you ask.",
   "ui.settings.about.check_updates": "Check for updates",

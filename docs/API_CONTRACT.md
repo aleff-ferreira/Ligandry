@@ -398,7 +398,9 @@ interface FlexAudit {
   prep: { seconds: number; worker: string; warnings: string[]; ok: boolean; error: string | null }
   file: { format: 'pdbqt' | 'sdf' | null; sha256: string | null; head: string[] | null; audit_url: string }   // head: ROOT ... first BRANCH lines, TORSDOF
   engine_confirmed: Record<EngineId, { value: number | null; basis: 'engine' | 'estimated' | 'n/a'; source: string | null }> | null   // after the run
-  frozen_verified: { ok: boolean; max_change_deg: number; poses: number } | { state: 'not_verifiable' | 'not_implemented'; reason: string } | null   // I11, after the run
+  frozen_verified: { ok: boolean; max_change_deg: number; poses: number; of: number; tolerance_deg: number
+                     by_engine: Record<EngineId, { poses: number; of: number; ok: boolean | null; max_change_deg: number | null; moved: number[] }> }
+                   | { state: 'not_verifiable'; reason: string } | null   // I11, after the run: measured over the molecule's poses (7.13)
 }
 interface AuditBond {
   a: number; b: number; atoms: string             // "N11-C12"
@@ -1629,10 +1631,14 @@ bonds', stop reason as printed, the budget warning), `ligandry/engines/gnina.py`
 
 ### 7.13 `GET /api/runs/{id}/results/{ligand}/flex`
 
-The molecule's `FlexAudit` after the run, with `engine_confirmed` and `frozen_verified` filled (I11; for AutoDock-GPU
-PDBQT poses `frozen_verified` is `{ state: 'not_implemented', reason }` until the atom map exists). Query: `drawing=0`.
-Errors: 404 (unknown run or a ligand not in the run: never another molecule's audit).
-Files: `ligandry/prep/audit.py`, `ligandry/runstore.py` (`ligands` table), `ligandry/prep/chem_worker.py` (dihedral check on GNINA SDF poses).
+The molecule's `FlexAudit` after the run, with `engine_confirmed` and `frozen_verified` filled. `frozen_verified` is **measured** (I11):
+every pose of every engine whose poses carry the audit's torsion tree (AutoDock-GPU, Vina-GPU, GNINA handed the PDBQT) is held to the
+audit with the check of 9.2 (`frozen_check`), up to 200 poses per molecule. `ok` is true when no frozen bond of any measured pose changed
+by more than `tolerance_deg` (1 degree); `poses` counts the poses measured and `of` those there were, so a pose that could not be measured
+is visible; `by_engine` repeats it per engine (`ok: null` when none of that engine's poses could be measured; `moved` lists the pose numbers
+with a frozen bond that moved). When nothing could be measured the field is `{ state: 'not_verifiable', reason }` with the reason in words,
+never `ok`. Query: `drawing=0`. Errors: 404 (unknown run or a ligand not in the run: never another molecule's audit).
+Files: `ligandry/prep/audit.py`, `ligandry/runstore.py` (`ligands` table), `ligandry/poses.py` (`frozen_verified`), `ligandry/frozen_check.py`.
 
 ---
 
@@ -1982,10 +1988,10 @@ file), `download=1`. Response **200** `chemical/x-mdl-sdfile`, `chemical/x-pdb`,
 headers `X-Ligandry-Frame: receptor|prediction`, `X-Ligandry-Pose-Id`, `X-Ligandry-Ligand`, `X-Ligandry-Engine`,
 `ETag`. SDF properties carry the pose scores, `flex_free_bonds`, `flex_options_hash`, `seed`, `plan_hash`.
 `meta=1` → `{ pose_id; ligand; engine; index; format_native; frame; scores; atoms; sha256; source: { file: string; model: number | null };
-moved_bonds: null; bond_roles: BondRoles; centroid; in_box; url }`.
+moved_bonds: MovedBond[] | null; bond_roles: BondRoles; frozen_check: FrozenCheck; centroid; in_box; url }`.
 
-`bond_roles` is **the audit's plan drawn on this pose, never a measurement of it** (`measured` is always `false`; the measured
-check, I11, is not built, and `moved_bonds` stays `null` for it):
+`bond_roles` is **the audit's plan drawn on this pose, never a measurement of it** (`measured` is always `false`); what the engine
+did with the plan is `frozen_check` and `moved_bonds`, below:
 
 ```ts
 interface BondRoles {
@@ -2010,6 +2016,39 @@ Available for AutoDock-GPU, Vina-GPU and GNINA when GNINA was handed the prepare
 from plain defaults, a chosen PDBQT, no cut ring); `ENGINE_CHOSE` when GNINA read the SDF and chose its own bonds,
 `ENGINE_DECIDES` for Boltz-2 and DynamicBind, `NO_AUDIT` for a molecule that came as a PDBQT. The roles are the same for every
 pose of a molecule; the indices are per pose because the file is.
+**`frozen_check` is the plan held to the pose, measured** (UX_SPEC I11):
+
+```ts
+interface FrozenCheck {
+  state: 'verified' | 'violated' | 'not_measured'
+  basis: 'measured'
+  tolerance_deg: number                  // 1: three coordinate decimals are worth about a tenth of a degree on a bond; real runs hold frozen bonds to 0.11 degrees or less
+  checked: number                        // frozen bonds whose angle could be read on both molecules
+  max_change_deg: number | null          // the largest change among them
+  moved_frozen: number                   // how many changed by more than the tolerance
+  worst: { a: number; b: number; reason: BondReason | null; dihedral_change_deg: number } | null   // the frozen bond that changed most
+  free: { checked: number; turned: number; max_change_deg: number | null }   // what the engine did with the bonds it was allowed to turn
+  atoms: number | null                   // the atoms of the SDF the bond numbers of `moved_bonds` count (as `bond_roles.atoms`)
+  code: 'NO_PREPARED' | 'PREPARED_CHANGED' | 'NO_TIE' | 'NO_FROZEN' | BondRoles['code'] | null   // why nothing was measured
+  reason: string | null                  // in words (catalogue `results.frozen_check.*`, or the reason `bond_roles` gave), when `not_measured`
+}
+interface MovedBond { a: number; b: number; declared: 'free' | 'frozen'; reason: BondReason | null; dihedral_change_deg: number }
+```
+The dihedral angle around each bond declared free or frozen is read on the molecule the engine was handed (the prepared PDBQT, found
+beside the audit and accepted only when its SHA-256 is the audit's `file.sha256`) and on the pose, over every pair of heavy neighbours
+of its two ends, never through a bond the preparation cut (a macrocycle's opened ring bond joins atoms the torsion tree does not hold
+together) or the audit could not give a role (an identical twin has another one). For a frozen bond this angle is unchanged by everything
+an engine may do (the neighbours across a free bond lie on its axis), so any change is the engine not keeping to the plan. `violated` is a frozen bond that changed by more than `tolerance_deg`;
+`verified` is none did **and at least one frozen bond could be read**; with none readable the answer is `not_measured` and says why,
+never `verified`. The two files' atoms are tied by the engine's own record, never by a guess: AutoDock-GPU and Vina write the atoms
+of the file they were handed in its order and keep its `REMARK` lines, and the pose SDF follows the template SMILES (`REMARK SMILES IDX`); GNINA handed the PDBQT
+writes the PDBQT's atoms in its order. All were checked on real output (AutoDock-GPU, AutoDock Vina 1.2.7 on the CPU, Vina-GPU 2.1 on this host's RTX 5070 through PoCL's CUDA backend, GNINA). The tie is refused (`NO_TIE`) unless every tied atom is the same element in both files, so a file
+that is not the one the pose was made from measures nothing instead of reporting a bond that moved. `moved_bonds` lists the bonds that
+changed by more than the tolerance (the free bonds the engine turned, and any frozen bond it should not have): `null` when nothing was
+measured, `[]` when nothing moved. Measured on real output: five AutoDock-GPU poses, nine GNINA poses (handed the PDBQT) and nine AutoDock Vina 1.2.7
+poses keep every frozen bond to 0.11 degrees or less while every free bond turns by up to 179 degrees (`tests/test_frozen_check.py`, `tests/test_poses.py`).
+The measurement is made when a pose's metadata or a molecule's audit is asked for; it is not run for every molecule of a screen.
+
 Errors: **404** unknown run, pose id that decodes to nothing in this run, or a ligand not in the run: never another
 molecule's pose (AC-MOLECULE-01); 409 `NOT_COLLECTED` (DynamicBind); 503 `E_WORKER_UNAVAILABLE` for a conversion that
 needs the chem worker (PDBQT to SDF needs the template molecule from the prepared SDF or the SMILES).
@@ -2320,11 +2359,15 @@ Open items the implementation must settle (each is a line in `docs/CONTRACTS_CHA
    the same torsion tree is unverified **[N]**, so the audit uses the production embedding until measured.
 2. **Per-bond freezing** relies on Meeko's private `_bond_typer` (verified on 0.8.0 only **[N]**); `bond_freeze` is
    false whenever the pinned Meeko is not the one installed.
-3. **Frozen-bond verification (I11)** for AutoDock-GPU PDBQT poses needs the atom map from the prepared file's
-   `REMARK` lines; the field exists (`frozen_verified.state = 'not_implemented'`) and the receipt says `not verifiable`
-   until it is built.
-4. **Vina-GPU, Boltz-2 and DynamicBind** have never run on this host; their `EngineDoc.verified` is false, their timing
-   fields are `null` with `evidence: 'unverified'`, and their limits have `source: 'unknown'` until a probe exists.
+3. **Frozen-bond verification (I11)** is built (2026-11-21): measured per pose (9.2 `frozen_check`) and per molecule (7.13
+   `frozen_verified`) from the prepared PDBQT, tied to the pose by the engine's own record. What remains open: it is measured when a
+   pose or a molecule's audit is asked for, not for every molecule of a screen, so the Record's `frozen_bonds_held` receipt is still
+   `not_verifiable` (with that reason) and `FROZEN_MOVED` is not raised in the results table; and it was demonstrated on real
+   AutoDock-GPU, AutoDock Vina 1.2.7 (CPU), Vina-GPU 2.1 and GNINA output.
+4. **Boltz-2 and DynamicBind** have never run on this host, and **Vina-GPU ran once** (2026-11-21, one small molecule on this host's RTX 5070 Laptop GPU
+   through PoCL's CUDA backend: `tests/data/vina_gpu_benznidazole_out.README.md`). Their `EngineDoc.verified` is false, their timing fields are `null`
+   with `evidence: 'unverified'`, and their limits have `source: 'unknown'` until a probe exists. Vina-GPU's output keeps the Meeko `REMARK` lines and the
+   order of the atoms, as plain AutoDock Vina 1.2.7's does (run on the CPU the same day, `tests/data/vina_benznidazole_out.README.md`).
 5. **The receptor worker's hetero-group lookup** (role labels, the additive list of OD14) is a bundled table the owner
    reviews; entries not in it are `role_source: 'guess'`.
 6. **The PDB fetch URL** and the exact set of CSV column names inferred at intake are marked **[I]** above.

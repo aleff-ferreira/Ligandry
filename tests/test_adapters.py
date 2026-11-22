@@ -131,6 +131,55 @@ def test_vina_gpu_command_and_parse(tmp_path, receptor):
         eng.build_command(JobSpec(receptor, Ligand("l", path=Path("l.pdbqt")), tmp_path), Path("v"))
 
 
+def test_vina_gpu_names_its_output_because_the_folder_option_is_for_virtual_screening_only(tmp_path, receptor):
+    """Real Vina-GPU 2.1 on 2026-11-21: with one ligand it ignores `--output_directory` and writes next to the input file, in the folder of the prepared
+    molecules, so the adapter used to look in the run folder for a file that was never there."""
+    eng = REGISTRY["vina-gpu"]
+    job = JobSpec(receptor, Ligand("l1", path=tmp_path / "prepared" / "l1.pdbqt"), tmp_path / "run", BOX, {})
+    cmd = eng.build_command(job, Path("/x/vina"))
+    assert "--output_directory" not in cmd and cmd[cmd.index("--out") + 1] == str(tmp_path / "run" / "l1_out.pdbqt")
+    assert eng.output_file(job) == tmp_path / "run" / "l1_out.pdbqt"
+
+
+def test_vina_gpu_runs_each_job_in_its_own_folder_that_links_the_kernels_it_reads_and_writes_beside(tmp_path, receptor):
+    """The program reads `./OpenCL` and saves `Kernel1_Opt.bin` in its working directory: a folder per job keeps parallel jobs from overwriting each other's."""
+    eng = REGISTRY["vina-gpu"]
+    program = tmp_path / "component" / "AutoDock-Vina-GPU-2.1"
+    (program / "OpenCL" / "src").mkdir(parents=True)
+    exe = program / "AutoDock-Vina-GPU-2-1"
+    job = JobSpec(receptor, Ligand("l1", path=tmp_path / "l1.pdbqt"), tmp_path / "run" / "l1", BOX, {})
+    assert eng.working_directory(job, exe) == job.workdir and (job.workdir / "OpenCL").resolve() == (program / "OpenCL").resolve()
+    assert eng.working_directory(job, exe) == job.workdir                                     # asking again changes nothing
+    bare = JobSpec(receptor, Ligand("l2", path=tmp_path / "l2.pdbqt"), tmp_path / "run" / "l2", BOX, {})
+    assert eng.working_directory(bare, tmp_path / "elsewhere" / "AutoDock-Vina-GPU-2-1") == bare.workdir and not (bare.workdir / "OpenCL").exists()
+
+
+def test_vina_gpu_environment_is_pocls_only_when_the_component_brought_its_own_opencl_runtime(tmp_path):
+    eng = REGISTRY["vina-gpu"]
+    assert eng.environment(tmp_path) == {}                                                       # a host with an OpenCL runtime of its own: nothing is set
+    vendors = tmp_path / "envs" / "vina-gpu" / "etc" / "OpenCL" / "vendors"
+    vendors.mkdir(parents=True)
+    (vendors / "pocl.icd").write_text("libpocl.so\n")
+    assert eng.environment(tmp_path) == {"OCL_ICD_VENDORS": str(vendors), "POCL_CUDA_TOOLKIT_PATH": str(tmp_path / "envs" / "vina-gpu"),
+                                         "POCL_CACHE_DIR": str(tmp_path / "cache" / "pocl")}      # the kernel cache stays inside the prefix
+
+
+def test_vina_gpu_adapter_reads_real_vina_gpu_output(tmp_path, receptor):
+    """Vina-GPU 2.1 on an RTX 5070 Laptop GPU (PoCL CUDA), the first time it ran here: one `REMARK VINA RESULT` per model, to one decimal."""
+    out = tmp_path / "benznidazole_prepared_out.pdbqt"
+    out.write_text(gzip.open(Path(__file__).parent / "data" / "vina_gpu_benznidazole_out.pdbqt.gz", "rt").read())
+    res = REGISTRY["vina-gpu"].parse(JobSpec(receptor, Ligand("benznidazole", path=tmp_path / "benznidazole_prepared.pdbqt"), tmp_path, BOX), "")
+    assert res.error is None and res.score == -4.8 and res.pose_path == out and res.extras["n_poses"] == 9.0
+
+
+def test_vina_gpu_adapter_reads_real_vina_output(tmp_path, receptor):
+    """The adapter's reader on a file real AutoDock Vina 1.2.7 (CPU) wrote: the best of nine modes, and the count of them. Vina-GPU itself has never run here."""
+    out = tmp_path / "benznidazole_out.pdbqt"
+    out.write_text(gzip.open(Path(__file__).parent / "data" / "vina_benznidazole_out.pdbqt.gz", "rt").read())
+    res = REGISTRY["vina-gpu"].parse(JobSpec(receptor, Ligand("benznidazole", path=tmp_path / "benznidazole.pdbqt"), tmp_path, BOX), "")
+    assert res.error is None and res.score == -5.136 and res.pose_path == out and res.extras["n_poses"] == 9.0
+
+
 # ---- Boltz-2 ---------------------------------------------------------------------------------
 def boltz_job(tmp_path, receptor, **params):
     return JobSpec(receptor, Ligand("lig", smiles="CC(=O)O#[N+]"), tmp_path, params=params)

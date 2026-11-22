@@ -430,7 +430,7 @@ def receipts_for(run: Dict[str, Any], results: Iterable[Dict[str, Any]], record:
         out.append(_receipt("device", None, eid, (ep.get("device") or {}).get("id"), None, "not_verifiable",
                             "the engine log is not parsed for the device in this version"))
         out.append(_receipt("frozen_bonds_held", None, eid, "declared frozen bonds stay within 1 degree", None, "not_verifiable",
-                            "pose-level dihedral verification (I11) is not implemented in this version"))
+                            "the Record holds no measurement of the poses: each molecule's poses are measured against its audit when its page is opened (I11)"))
         out.append(_receipt("pose_inside_box", None, eid, "poses inside the box", None, "not_verifiable", "pose centroids are not checked in this version"))
         done_rows = [r for r in rows if r["engine"] == eid]
         if done_rows:
@@ -459,8 +459,10 @@ def receipts_for(run: Dict[str, Any], results: Iterable[Dict[str, Any]], record:
 
 
 # ---- the molecule's audit after the run (API_CONTRACT 7.13) --------------------------------------------------------------------
-def flex_after_run(run: Dict[str, Any], ligand: str, results: Iterable[Dict[str, Any]], audit: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """The FlexAudit with `engine_confirmed` and `frozen_verified` filled from the results (I11 honestly unbuilt)."""
+def flex_after_run(run: Dict[str, Any], ligand: str, results: Iterable[Dict[str, Any]], audit: Optional[Dict[str, Any]],
+                   frozen_verified: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """The FlexAudit with `engine_confirmed` and `frozen_verified` filled from the results. `frozen_verified` is the measured verdict
+    over the molecule's poses (`poses.frozen_verified`, I11); without one the field says it was not measured."""
     rows = [r for r in results if r["ligand"] == ligand]
     if audit is None and not rows:
         return None
@@ -473,7 +475,7 @@ def flex_after_run(run: Dict[str, Any], ligand: str, results: Iterable[Dict[str,
         confirmed[r["engine"]] = {"value": ec.get("value"), "basis": basis if basis in ("engine", "estimated") else "n/a",
                                   "source": "dlg:Number of rotatable bonds" if basis == "engine" else (ec.get("reason") or None)}
     doc["engine_confirmed"] = confirmed
-    doc["frozen_verified"] = {"state": "not_implemented", "reason": "pose-level dihedral verification (I11) is not built in this version"}
+    doc["frozen_verified"] = frozen_verified or {"state": "not_verifiable", "reason": "the poses of this molecule were not measured against its audit"}
     doc["results"] = [{"engine": r["engine"], "status": r.get("status"), "flags": list((r.get("flex") or {}).get("flags") or []),
                        "valid": (r.get("flex") or {}).get("valid")} for r in rows]
     return doc

@@ -153,6 +153,10 @@ class Engine(ABC):
         """Optional: environment variables the process needs (e.g. LD_LIBRARY_PATH for bundled CUDA libs)."""
         return {}
 
+    def brings_opencl(self, prefix: Path) -> bool:
+        """Whether the installed component carries an OpenCL runtime of its own, so the host does not need one (Vina-GPU on an NVIDIA card with no OpenCL)."""
+        return False
+
     def probe_command(self, executable: Path) -> List[str]:
         """Command `health` runs to see whether the executable starts; override when it is not runnable itself."""
         return [str(executable), "--version"]

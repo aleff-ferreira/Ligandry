@@ -2,9 +2,14 @@
 
 Skipped unless AutoDock-GPU, GNINA, Meeko/PDB2PQR and AutoGrid4 are all installed and start. It checks plumbing on a
 10-residue receptor fragment, not science: the box is not a binding site.
+
+`LIGANDRY_TEST_PREFIX` points the tests at another prefix (a scratch one with the components linked or installed), so an engine installed
+for the test alone, such as Vina-GPU built into a scratch prefix, is exercised without touching ~/.ligandry.
 """
 
+import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -15,7 +20,7 @@ from ligandry.prep.tools import PrepError, find_tool
 from ligandry.runner import Campaign, EngineRun
 from ligandry.runstore import RunStore
 
-REAL = Path.home() / ".ligandry"
+REAL = Path(os.environ.get("LIGANDRY_TEST_PREFIX") or Path.home() / ".ligandry")
 FRAGMENT = Path(__file__).parent / "data" / "receptor_fragment.pdb"      # heavy atoms only: exercises PDB2PQR + Meeko
 
 
@@ -101,3 +106,47 @@ def test_exported_bash_script_runs_the_same_pipeline_without_ligandry(prefix, tm
     assert sorted(r["ligand"] for r in rows) == ["benznidazole", "fluoro_amide"]
     assert all(float(r["best_energy_kcal_mol"]) < 0 and int(r["rotatable_bonds"]) >= 1 and int(r["runs"]) == 5 for r in rows)
     assert "Prepared 2" in proc.stdout or "prepared 2 ligand(s)" in proc.stdout
+
+
+@pytest.fixture
+def vina_prefix(tmp_path):
+    for tool in ("meeko-python", "mk_prepare_receptor", "pdb2pqr"):
+        try:
+            find_tool(REAL, tool)
+        except PrepError as exc:
+            pytest.skip(str(exc))
+    health = REGISTRY["vina-gpu"].health(REAL)
+    if not health.ok:
+        pytest.skip(f"vina-gpu is not runnable here: {health.message}")
+    return linked_prefix(tmp_path)
+
+
+def test_vina_gpu_runs_a_whole_campaign_and_its_poses_keep_the_audits_frozen_bonds(vina_prefix, tmp_path):
+    """Vina-GPU 2.1 through the project's own installer, on a device OpenCL gives it (on the WSL2 host this was written on, the RTX 5070 through PoCL's CUDA backend):
+    raw receptor and SMILES to docked poses, then the pose layer's bond roles and the measured frozen-bond check on a pose, against the audit the preparation wrote."""
+    from ligandry import poses as pose_layer
+    from ligandry.plan.audit import read_audit
+
+    ligands = [Ligand("benznidazole", smiles="Cc1ccc(CNC(=O)Cn2cnc([N+](=O)[O-])n2)cc1"), Ligand("fluoro_amide", smiles="O=C(NCc1ccccc1)c1ccc(F)cc1"),
+               Ligand("broken", smiles="C1CC((")]
+    store = RunStore(tmp_path / "db.sqlite")
+    rid = store.create_run("vina-gpu", {})
+    events = []
+    camp = Campaign(store, rid, FRAGMENT, ligands, [EngineRun("vina-gpu", {"seed": 1, "thread": 8000, "num_modes": 9})], vina_prefix, tmp_path / "work",
+                    box=Box((67.36, 82.44, 109.1), (22.5, 22.5, 22.5)), on_event=events.append)
+    assert camp.run() == "done"
+    rows = {r["ligand"]: r for r in store.results(rid)}
+    assert rows["benznidazole"]["status"] == "done" and rows["fluoro_amide"]["status"] == "done"
+    assert rows["benznidazole"]["score"] < 0 and rows["fluoro_amide"]["score"] < 0
+    assert rows["broken"]["status"] == "failed" and "invalid SMILES" in rows["broken"]["error"]                     # one bad ligand, no collateral
+    row = rows["benznidazole"]
+    listing = pose_layer.list_poses(row)
+    assert listing["available"] and listing["n_poses"] == 9 and all(p["vina_kcal_mol"] < 0 for p in listing["poses"])
+    audit_dir = next((tmp_path / "work").rglob("benznidazole.flex.json")).parent
+    audit = read_audit(audit_dir, "benznidazole")
+    prepared = (audit_dir / "benznidazole.pdbqt").read_text()
+    assert hashlib.sha256(prepared.encode()).hexdigest() == audit["file"]["sha256"]                                  # the file the engine was handed is the audit's
+    placed, sdf = pose_layer._place_roles(row, 1, vina_prefix, audit, None)
+    assert placed["available"] and sum(1 for b in placed["bonds"] if b["state"] == "free") == 5
+    check, moved = pose_layer.frozen_check(placed, sdf, prepared, audit, "vina-gpu")
+    assert check["state"] == "verified" and check["checked"] >= 10 and check["max_change_deg"] < 0.5 and check["free"]["turned"] == 5

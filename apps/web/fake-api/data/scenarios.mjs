@@ -23,6 +23,8 @@ export const FAULTS = [
   'token_used',
   'home_down',
   'validity_missing', // the optional pose-validity component is not installed (API_CONTRACT 9.6)
+  'frozen_moved', // the measured check finds a frozen bond that moved on the AutoDock-GPU pose (API_CONTRACT 9.2, I11)
+  'frozen_unmeasured', // the prepared file is gone, so the frozen bonds cannot be measured
 ];
 
 const ENGINE_IDS = ['autodock-gpu', 'gnina', 'vina-gpu', 'boltz2', 'dynamicbind'];

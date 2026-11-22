@@ -18,6 +18,7 @@ measurement of the pose (the measured check is I11, unbuilt). The module needs n
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
@@ -70,23 +71,37 @@ def _subgraph(elements: Sequence[str], pairs: Sequence[Tuple[int, int]], ids: Se
     return Graph(tuple(element[ident] for ident in order), tuple(sorted(edges)), tuple(order))
 
 
+def _molfile(record: str) -> Optional[Tuple[List[str], int, int, int]]:
+    """(lines, first atom line, atoms, bonds) of the first record of an SDF (V2000), or None when it is not one this reader understands.
+
+    The counts line is the fourth line, but the title may be empty and a reader upstream may have lost it: the line that says
+    which molfile version this is (one of the first six) is looked for instead of a position being trusted."""
+    lines = record.splitlines()
+    counts = next((i for i in range(min(len(lines), 6)) if re.search(r"V[23]000\s*$", lines[i])), None)
+    if counts is None or "V3000" in lines[counts]:
+        return None
+    try:
+        n_atoms, n_bonds = int(lines[counts][0:3]), int(lines[counts][3:6])
+    except ValueError:
+        return None
+    first = counts + 1
+    if len(lines) < first + n_atoms + n_bonds:
+        return None
+    return lines, first, n_atoms, n_bonds
+
+
 def sdf_molecule(record: str) -> Optional[Tuple[List[str], List[Tuple[int, int]]]]:
     """The atoms (element symbols, in file order) and bonds (0-based atom pairs) of the first record of an SDF (V2000), or None
     when the record is not one this reader understands."""
-    lines = record.lstrip("\n").splitlines()
-    if len(lines) < 4 or "V3000" in lines[3]:
+    molfile = _molfile(record)
+    if molfile is None:
         return None
-    try:
-        n_atoms, n_bonds = int(lines[3][0:3]), int(lines[3][3:6])
-    except ValueError:
-        return None
-    if len(lines) < 4 + n_atoms + n_bonds:
-        return None
-    elements = [line[31:34].strip() for line in lines[4:4 + n_atoms]]
+    lines, first, n_atoms, n_bonds = molfile
+    elements = [line[31:34].strip() for line in lines[first:first + n_atoms]]
     if not all(elements):
         return None
     pairs = []
-    for line in lines[4 + n_atoms:4 + n_atoms + n_bonds]:
+    for line in lines[first + n_atoms:first + n_atoms + n_bonds]:
         try:
             pairs.append((int(line[0:3]) - 1, int(line[3:6]) - 1))
         except ValueError:
@@ -94,6 +109,18 @@ def sdf_molecule(record: str) -> Optional[Tuple[List[str], List[Tuple[int, int]]
     if any(not (0 <= a < n_atoms and 0 <= b < n_atoms) for a, b in pairs):
         return None
     return elements, pairs
+
+
+def sdf_coordinates(record: str) -> Optional[List[Tuple[float, float, float]]]:
+    """The x, y, z of every atom of the first record of an SDF (V2000), in file order, or None when it cannot be read."""
+    molfile = _molfile(record)
+    if molfile is None:
+        return None
+    lines, first, n_atoms, _ = molfile
+    try:
+        return [(float(line[0:10]), float(line[10:20]), float(line[20:30])) for line in lines[first:first + n_atoms]]
+    except ValueError:
+        return None
 
 
 def sdf_graph(record: str, polar: bool = False) -> Optional[Tuple[Graph, int]]:
@@ -287,6 +314,7 @@ def match_roles(drawing: Optional[Mapping[str, Any]], record: str, limit: int = 
         classes.setdefault(key, []).append(((a, b), row))
 
     bonds: List[Dict[str, Any]] = []
+    every: List[Dict[str, Any]] = []
     ambiguous = unmarked = 0
     for members in classes.values():
         roles = {_role(row) for _, row in members}
@@ -294,13 +322,18 @@ def match_roles(drawing: Optional[Mapping[str, Any]], record: str, limit: int = 
             ambiguous += len(members)                                # twins with different roles: which is which is unknowable here
             continue
         role = next(iter(roles))
-        if role is None:
-            unmarked += len(members)
-            continue
         reasons = {row.get("reason") for _, row in members}
         reason = next(iter(reasons)) if len(reasons) == 1 else None
-        for (a, b), _ in members:
+        if role is None:
+            unmarked += len(members)
+        for (a, b), row in members:
             i, j = sorted((pose.ids[mapping[a]], pose.ids[mapping[b]]))
-            bonds.append({"a": i, "b": j, "state": role[0], "reason": reason})
+            # `every` has all the bonds whose role is determinate (a bond that cannot twist is frozen there, with its reason):
+            # what the measured check holds the pose to. `bonds` has the ones worth drawing.
+            every.append({"a": i, "b": j, "state": row.get("state") or "plain", "reason": reason})
+            if role is not None:
+                bonds.append({"a": i, "b": j, "state": role[0], "reason": reason})
     bonds.sort(key=lambda x: (x["a"], x["b"]))
-    return {"available": True, "atoms": len(molecule[0]), "bonds": bonds, "ambiguous": ambiguous, "unmarked": unmarked, "hydrogens": polar}
+    every.sort(key=lambda x: (x["a"], x["b"]))
+    return {"available": True, "atoms": len(molecule[0]), "bonds": bonds, "ambiguous": ambiguous, "unmarked": unmarked, "hydrogens": polar,
+            "every": every}

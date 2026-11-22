@@ -188,7 +188,7 @@ def gn_rank(ctx: Context) -> Optional[Dict[str, Any]]:
 def vg_no_opencl(ctx: Context) -> Optional[Dict[str, Any]]:
     if ctx.opencl_available is False:
         return notice("VG-NO-OPENCL", "blocker", subject=_subject("vina-gpu"), evidence=ESTIMATE, persistent=True,
-                      wsl=" On WSL2 the NVIDIA driver offers CUDA only." if ctx.wsl else "")
+                      wsl=" On WSL2 the NVIDIA driver offers CUDA only. Installing Vina-GPU from Ligandry adds an OpenCL runtime that runs on the card through CUDA." if ctx.wsl else "")
     return None
 
 

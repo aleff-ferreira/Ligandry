@@ -163,7 +163,7 @@ ligandry install --with pose-validity     # RDKit + PoseBusters 0.6.5 in an isol
 |---|---|---|---|
 | **AutoDock-GPU** | `autodock-gpu`, `autogrid4` | Physics-based Lamarckian GA + ADADELTA local search (ΔG, kcal/mol) | Batch mode (maps loaded once per batch); prebuilt CUDA 12 / OpenCL binaries up to `sm_90`, **auto-compiled from source with CUDA 12.9 on NVIDIA Blackwell (`sm_120`)** |
 | **GNINA** | `gnina` | 3D Convolutional Neural Network pose scoring & rescoring (`CNNscore`, `CNNaffinity`) | Official CUDA 12.8 binary wired to isolated `cuda-core` + `cuda-dnn` (cuDNN 9) runtimes |
-| **AutoDock-Vina-GPU 2.1** | `vina-gpu` | OpenCL-accelerated empirical Vina / QuickVina2-GPU / QuickVina-W-GPU | Built from source in an isolated Conda C++/OpenCL toolchain with deterministic `--seed` support |
+| **AutoDock-Vina-GPU 2.1** | `vina-gpu` | OpenCL-accelerated empirical Vina / QuickVina2-GPU / QuickVina-W-GPU | Built from source in an isolated Conda C++/OpenCL toolchain with deterministic `--seed` support; on an NVIDIA card with no OpenCL runtime (WSL2) the build adds PoCL, which runs it on the card through CUDA |
 | **Boltz-2** | `boltz2` | Biomolecular structure co-folding + binding affinity prediction (`*_model_*.pdb` superposed to receptor frame) | Isolated Python 3.12 + PyTorch CUDA environment with Kabsch Cα alignment, pocket RMSD, and mean pLDDT extraction |
 | **DynamicBind** | `dynamicbind` | Equivariant-diffusion **flexible-protein** induced-fit docking (`rank*_ligand*.sdf` + `rank*_receptor*.pdb` superposed to receptor frame) | Pinned inference + Amber relaxation environments with Zenodo v2 checkpoints and Kabsch Cα alignment |
 
