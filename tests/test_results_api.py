@@ -370,7 +370,9 @@ def test_report_is_html_with_print_css(client):
     wait_done(c, rid)
     r = c.get(f"/api/runs/{rid}/report?top=1")
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
-    assert "@media print" in r.text and "<svg" in r.text and "Docked 2 molecules" in r.text and "bbbb" in r.text and "aa</td>" not in r.text
+    # The molecule's name opens its cell and is followed by a space; a bare "aa</td>" also matches the end of any hash that happens to finish in "aa" (the
+    # plan hash did, once, on CI: 280a5958fbaa), so the check is on the cell, which a hash never is.
+    assert "@media print" in r.text and "<svg" in r.text and "Docked 2 molecules" in r.text and "<td>bbbb " in r.text and "<td>aa " not in r.text
     assert "Protein held rigid" in r.text and "Methods" in r.text and "Provenance" in r.text
     assert c.get("/api/runs/000000000000/report").status_code == 404
 
