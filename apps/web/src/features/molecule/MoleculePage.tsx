@@ -33,7 +33,8 @@ import {
   Tag,
   type FigureProps,
 } from "../../shared/ui";
-import { ViewerShell } from "../../shared/viewer";
+import { ViewerShell, type ViewerPoseOverlay } from "../../shared/viewer";
+import { ReferenceLigandOverlay, type ReferenceLigand } from "./ReferenceLigandOverlay";
 import { FrozenCheckLine } from "./FrozenCheckLine";
 import { frozenCheckView } from "./frozenCheck";
 import { poseRolesForViewer } from "./poseRoles";
@@ -225,6 +226,8 @@ export function MoleculePage() {
     );
   };
   const [comparePoseId, setComparePoseId] = useState<string | null>(null);
+  const [reference, setReference] = useState<{ runId: string; ligand: string; input: ReferenceLigand | null } | null>(null);
+  const referenceInput = reference?.runId === id && reference.ligand === ligand ? reference.input : null;
   const [showInducedBackbone, setShowInducedBackbone] = useState(true);
   const [contactCutoff, setContactCutoff] = useState<number>(4.0);
   const [selectedContactResidue, setSelectedContactResidue] = useState<
@@ -571,12 +574,12 @@ export function MoleculePage() {
     );
 
   const overlayStructure = rawPoseModel ?? poseText;
-  const viewerPoses = [
+  const viewerPoses: ViewerPoseOverlay[] = [
     ...(receptorText && overlayStructure && effectivePose
       ? [
           {
             id: effectivePose.pose_id,
-            label: effectivePose.pose_id,
+            label: copy("results.molecule.reference_rank", { rank: formatCount(effectivePose.rank) }),
             structureText: inducedProteinText
               ? `${inducedProteinText}\n${overlayStructure}`
               : overlayStructure,
@@ -589,13 +592,18 @@ export function MoleculePage() {
       ? [
           {
             id: comparePose.pose_id,
-            label: comparePose.pose_id,
+            label: copy("results.molecule.reference_rank", { rank: formatCount(comparePose.rank) }),
             structureText: comparePoseModel,
             engine: comparePose.engine,
+            tint: comparePose.engine === effectivePose?.engine ? "comparison" as const : undefined,
           },
         ]
       : []),
   ];
+  if (receptorText && referenceInput) {
+    viewerPoses.push({ id: "local-reference-ligand", label: referenceInput.name,
+      structureText: referenceInput.model, tint: "reference" });
+  }
   const crossRmsdEntries = Object.entries(rawPoses?.cross_engine_rmsd_A ?? {});
 
   const poseTabContent = (
@@ -612,6 +620,10 @@ export function MoleculePage() {
         />
       ) : (
         <Banner kind="info" title={copy("results.molecule.pose_unavailable")} />
+      )}
+      {receptorText && effectivePose && (
+        <ReferenceLigandOverlay key={JSON.stringify([id, ligand])} reference={referenceInput}
+          onChange={(input) => setReference({ runId: id, ligand, input })} />
       )}
       {frozenCheck ? <FrozenCheckLine view={frozenCheck} /> : null}
       <section className="space-y-3 panel p-5">

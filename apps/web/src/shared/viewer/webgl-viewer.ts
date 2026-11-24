@@ -60,7 +60,6 @@ const ORBIT_PER_PIXEL = 0.0085;
 const KEY_ORBIT = 0.13;
 const KEY_PAN = 28;
 const SELECTION_ALPHA = 0.5;
-const POSE_SLOTS_ALT = SLOT.CARBON_POSE_ALT;
 
 interface PoseEntry {
   id: string;
@@ -69,6 +68,7 @@ interface PoseEntry {
   structure: Structure;
   part: PartData;
   layer: number;
+  colorSlot: number;
   fade: Fade;
   leaving: boolean;
   hydrogensHidden: number;
@@ -137,6 +137,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     ['--viewer-box', SLOT.BOX],
     ['--viewer-pose', SLOT.CARBON_POSE],
     ['--viewer-pose-alt', SLOT.CARBON_POSE_ALT],
+    ['--viewer-pose-reference', SLOT.CARBON_POSE_REFERENCE],
   ];
   const publishSwatches = (): void => {
     for (const [name, slot] of SWATCHES) {
@@ -405,9 +406,11 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
 
   // ---- building the scene from the input --------------------------------------------------------------------------
   const poseSlot = (overlay: ViewerPoseOverlay, ordinal: number): number => {
+    if (overlay.tint === 'reference') return SLOT.CARBON_POSE_REFERENCE;
+    if (overlay.tint === 'comparison') return SLOT.CARBON_POSE_ALT;
     const key = overlay.engine ? engineKey(overlay.engine) : null;
     if (key && ENGINE_SLOT[key]) return ENGINE_SLOT[key]!;
-    return ordinal === 0 ? SLOT.CARBON_POSE : POSE_SLOTS_ALT;
+    return ordinal === 0 ? SLOT.CARBON_POSE : SLOT.CARBON_POSE_ALT;
   };
 
   function allocateLayer(): number {
@@ -436,13 +439,16 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     next.forEach((overlay, ordinal) => {
       const roles = showRoles ? (overlay.roles ?? null) : null;
       const key = rolesKey(roles);
+      const colorSlot = poseSlot(overlay, ordinal);
       const existing = poses.find((p) => p.id === overlay.id && !p.leaving);
       if (existing) {
-        if (existing.text === overlay.structureText && existing.rolesKey === key) return;
+        existing.label = overlay.label;
+        if (existing.text === overlay.structureText && existing.rolesKey === key && existing.colorSlot === colorSlot) return;
         // Same pose id, new coordinates or other roles: replace in place.
         const sameFile = existing.text === overlay.structureText;
         const structure = sameFile ? existing.structure : parseStructure(overlay.structureText);
-        const built = buildPose(structure, overlay.id, existing.layer, poseSlot(overlay, ordinal), roles);
+        const built = buildPose(structure, overlay.id, existing.layer, colorSlot, roles);
+        existing.colorSlot = colorSlot;
         existing.structure = structure;
         existing.part = built.part;
         existing.text = overlay.structureText;
@@ -460,10 +466,10 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       const structure = parseStructure(overlay.structureText);
       if (structure.count === 0) return;
       const layer = allocateLayer();
-      const built = buildPose(structure, overlay.id, layer, poseSlot(overlay, ordinal), roles);
+      const built = buildPose(structure, overlay.id, layer, colorSlot, roles);
       const fade = new Fade(animate ? 0 : 1);
       fade.to(1, !animate);
-      poses.push({ id: overlay.id, label: overlay.label, text: overlay.structureText, structure, part: built.part, layer, fade, leaving: false, hydrogensHidden: built.hydrogensHidden, statesOrders: built.statesOrders, rolesKey: key, roles: built.roles, ligandXyz: built.ligandXyz, induced: built.induced });
+      poses.push({ id: overlay.id, label: overlay.label, text: overlay.structureText, structure, part: built.part, layer, colorSlot, fade, leaving: false, hydrogensHidden: built.hydrogensHidden, statesOrders: built.statesOrders, rolesKey: key, roles: built.roles, ligandXyz: built.ligandXyz, induced: built.induced });
       layerAlpha[layer] = fade.opacity;
       renderer?.setPart(`pose:${overlay.id}`, built.part);
       changed = true;
