@@ -640,6 +640,22 @@ def test_symmetry_rmsd_handles_flipped_phenyl_and_carboxylate_and_cross_engine_r
     assert adg["cross_engine_rmsd_A"]["gnina"]["unit"] == "Å"
 
 
+def test_dynamicbind_uses_the_derived_paired_receptor_when_a_frame_was_repaired(tmp_path):
+    from ligandry.poses import _dynamicbind_pose_files
+
+    ligand = tmp_path / "rank1_ligand_lddt0.9.sdf"
+    original = tmp_path / "rank1_receptor_lddt0.9.pdb"
+    ligand.write_text("$$$$\n")
+    original.write_text("END\n")
+    assert _dynamicbind_pose_files(ligand)[0][1] == original
+    corrected_dir = tmp_path / "frame-corrected"
+    corrected_dir.mkdir()
+    corrected = corrected_dir / original.name
+    corrected.write_text("END\n")
+    assert _dynamicbind_pose_files(ligand)[0][1] == corrected
+    assert original.is_file()
+
+
 def test_kabsch_superposition_and_unified_boltz2_dynamicbind_receptor_frame(client, tmp_path):
     """Boltz-2 co-folded PDBs and DynamicBind induced-fit SDF+PDB pairs in arbitrary prediction frames are Kabsch-aligned
     onto the reference receptor C-alpha trace so in_box, contacts, and cross_engine_rmsd_A work in a unified 3D frame."""
