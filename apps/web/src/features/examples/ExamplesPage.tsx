@@ -18,7 +18,7 @@ function SampleCard({ sample }: { sample: SampleDoc }) {
       return r.data;
     },
     onSuccess: (data) => {
-      if (data?.draft_id) void navigate({ to: '/screens/new' });
+      if (data?.draft_id) void navigate({ to: '/screens/new', search: { draft: data.draft_id } as never });
     },
   });
   const duration = sample.duration ? formatDurationRange(sample.duration.seconds) : null;

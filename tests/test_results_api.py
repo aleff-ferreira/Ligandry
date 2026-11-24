@@ -452,7 +452,8 @@ def test_plan_door_starts_from_a_stored_plan_and_refuses_stale_or_open_plans(cli
     library_doc = home / "libraries" / lib / "library.json"
     receptor = tmp / "rec.pdb"
     private = {"receptor_path": str(receptor), "library_id": lib, "left_out": ["cccccc"], "flexibility": None, "overrides": {},
-               "reads_file": {"apifake": "smiles"}, "ligand_dir": None}
+               "reads_file": {"apifake": "smiles"}, "ligand_dir": None,
+               "ligands": [{"name": name} for name in ("aa", "bbbb", "cccccc")]}
     write_plan(home, "aaaaaaaaaaaa", plan_doc(receptor, library_doc), private,
                ledger=[{"name": "bbbb", "engines": {"apifake": {"status": "skipped", "text": "over the limit for F"}}}])
     r = c.post("/api/runs", json={"plan_id": "aaaaaaaaaaaa"})

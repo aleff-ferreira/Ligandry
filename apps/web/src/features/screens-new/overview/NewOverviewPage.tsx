@@ -1,12 +1,14 @@
 // NEW.OVERVIEW (UX_SPEC 4.0, route /screens/new): six cards, one per step, each with its status, a one-line summary of what is
 // chosen, and Open. Nothing is gated: an expert can open Review with nothing chosen and see what is missing. **Guide me** walks the
 // first step that is not done; `Run the Example instead` leads to the Examples. The summaries are the Plan's own readiness lines. Owner: W6.
+import { useMutation } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useMemo } from 'react';
+import { asAppError } from '../../../shared/api';
 import { copy, copyCode } from '../../../shared/messages';
-import { SoftLink, StepFrame, firstIncompleteStep, needsYouCount, stepHref, stepStates, useWizard, type StepStatus, type WizardStepId } from '../../../shared/plan';
+import { SoftLink, StepFrame, apiTransport, firstIncompleteStep, needsYouCount, stepHref, stepStates, useGo, useWizard, type StepStatus, type WizardStepId } from '../../../shared/plan';
 import { usePrimaryAction, type MarginNotes } from '../../../shared/shell';
-import { Button, Skeleton, StatusPill, type StateKind } from '../../../shared/ui';
+import { Button, ErrorPanel, Skeleton, StatusPill, type StateKind } from '../../../shared/ui';
 
 const CARDS = ['target', 'pocket', 'molecules', 'engines', 'flexibility', 'review'] as const;
 
@@ -21,13 +23,18 @@ const WORD: Record<StepStatus, () => string> = {
 
 export function NewOverviewPage() {
   const navigate = useNavigate();
-  const { draft, loading, planApi } = useWizard();
+  const go = useGo();
+  const { draft, loading, planApi, unsaved } = useWizard();
+  const newBlank = useMutation({
+    mutationFn: () => apiTransport.createDraft({}),
+    onSuccess: (created) => void navigate({ to: '/screens/new/target', search: { draft: created.id } as never }),
+  });
   const { plan } = planApi;
   const states = useMemo(() => stepStates(plan), [plan]);
   const notes = useMemo<MarginNotes>(() => ({ about: copy('plan.overview.about'), noticed: [], unsure: null }), []);
   const count = needsYouCount(plan, draft);
 
-  const open = (step: WizardStepId) => void navigate({ to: stepHref(step) as never });
+  const open = (step: WizardStepId) => go(stepHref(step));
   const guide = () => open(firstIncompleteStep(plan));
   usePrimaryAction(guide);
   const summary = (step: (typeof CARDS)[number]): string => {
@@ -70,9 +77,15 @@ export function NewOverviewPage() {
             })}
           </ul>
         )}
-        <p>
+        <div className="flex flex-wrap items-center gap-4">
+          {draft ? (
+            <Button onClick={() => newBlank.mutate()} loading={newBlank.isPending} disabledReason={unsaved ? copy('plan.overview.finish_saving') : undefined}>
+              {copy('plan.overview.new_blank')}
+            </Button>
+          ) : null}
           <SoftLink href="/examples">{copy('plan.overview.example')}</SoftLink>
-        </p>
+        </div>
+        {newBlank.error ? <ErrorPanel error={asAppError(newBlank.error)} /> : null}
       </div>
     </StepFrame>
   );

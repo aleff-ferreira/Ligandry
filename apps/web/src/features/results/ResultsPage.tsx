@@ -1073,7 +1073,7 @@ export function ResultsPage() {
                         <span className="inline-flex flex-wrap gap-1">
                           {row.flags.map((f: string) => (
                             <Tag key={f}>
-                              <span className="mono">{f}</span>
+                              {f === "SUPPLIED_FILE_UNAUDITED" ? copy("results.flag.supplied_torsions") : <span className="mono">{f}</span>}
                             </Tag>
                           ))}
                         </span>

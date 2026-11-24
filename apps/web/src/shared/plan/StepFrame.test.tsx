@@ -84,7 +84,8 @@ describe('StepFrame', () => {
     await waitFor(() => expect(within(nav).getByRole('link', { name: /Protein.*Done/ })).not.toBeNull());
     const links = within(nav).getAllByRole('link');
     expect(links).toHaveLength(6);
-    expect(links.map((l) => l.getAttribute('href'))).toEqual(['/screens/new/target', '/screens/new/pocket', '/screens/new/molecules', '/screens/new/engines', '/screens/new/flexibility', '/screens/new/review']);
+    const paths = ['/screens/new/target', '/screens/new/pocket', '/screens/new/molecules', '/screens/new/engines', '/screens/new/flexibility', '/screens/new/review'];
+    expect(links.map((l) => l.getAttribute('href'))).toEqual(paths.map((path) => path + '?draft=' + f.draftDoc().id));
     expect(links[1]?.getAttribute('aria-current')).toBe('step');
     expect(within(nav).getByRole('link', { name: /Pocket.*Ready/ })).not.toBeNull();
     expect(within(nav).getByRole('link', { name: /Molecules.*Not started/ })).not.toBeNull();
@@ -98,6 +99,7 @@ describe('StepFrame', () => {
     const { router } = await renderPage(<StepFrame step="pocket" title="Where?">content</StepFrame>, { path: '/screens/new/pocket' });
     await userEvent.click(await screen.findByRole('link', { name: /Review and start/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/screens/new/review'));
+    expect(router.state.location.search).toMatchObject({ draft: f.draftDoc().id });
     expect(wizard.getState().effective?.name).toBe('Kept');
   });
 
