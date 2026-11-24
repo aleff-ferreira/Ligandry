@@ -2593,6 +2593,7 @@ export type components = {
             installed: boolean;
             limits?: components["schemas"]["Limits"] | null;
             name: string;
+            provided_by?: string | null;
             rating?: {
                 caveats: string[];
                 notes: string[];

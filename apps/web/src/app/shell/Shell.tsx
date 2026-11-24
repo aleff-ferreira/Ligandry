@@ -148,7 +148,8 @@ function StatusStrip({ status, connected }: { status: StatusDoc | undefined; con
 function RunBanner({ facts }: { facts: RunBannerFacts }) {
   const moleculesText = /^molecules:/i.test(facts.molecules) ? facts.molecules : copy('ui.run_banner.molecules', { headline: facts.molecules });
   const planRef = /^[0-9a-f]{8,}$/i.test(facts.plan_short) ? formatHash(facts.plan_short) : facts.plan_short;
-  const parts = [facts.protein || copy('ui.run_banner.protein_rigid'), moleculesText, copy('ui.run_banner.seed', { seed: facts.seed }), facts.skipped, ...facts.policies, copy('ui.run_banner.plan', { hash: planRef })].filter(Boolean);
+  const seedText = /^\d/.test(facts.seed) ? copy('ui.run_banner.seed', { seed: facts.seed }) : facts.seed;
+  const parts = [facts.protein || copy('ui.run_banner.protein_rigid'), moleculesText, seedText, facts.skipped, ...facts.policies, copy('ui.run_banner.plan', { hash: planRef })].filter(Boolean);
   return (
     <section className="sticky top-0 z-[var(--z-sticky)] flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-surface-2 px-[var(--gutter)] py-2 text-sm" aria-label={copy('ui.run_banner.label')} data-run-banner="">
       {facts.stamp === 'rigid_body' ? <RigidStamp /> : null}

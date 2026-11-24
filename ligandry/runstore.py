@@ -247,7 +247,7 @@ class RunStore:
         d["epoch"] = int(d.get("epoch") or 0)
         return d
 
-    def reconcile_interrupted(self, active: Iterable[str]) -> List[str]:
+    def reconcile_interrupted(self, active: Iterable[str], *, recover_exports: bool = True) -> List[str]:
         """Runs left `running` or `queued` by a process that no longer exists become `interrupted` (UX_SPEC 6.1 and
         Home rule 4: the status the page shows with Continue), with the `interrupted` flag set and `meta.reconciled`
         (API_CONTRACT 8.3: `{at, from, to, reason}`), so a snapshot never claims work that no process is doing."""
@@ -261,10 +261,11 @@ class RunStore:
                 self.update_meta(row["id"], reconciled={"at": now, "from": row["status"], "to": "interrupted",
                                                         "reason": RECONCILE_REASON}, stopping=False)
                 changed.append(row["id"])
-        for exp in self._rows("SELECT id FROM exports WHERE status='building'"):
-            now = time.time()
-            self._exec("UPDATE exports SET status='failed', result=?, finished=COALESCE(finished, ?) WHERE id=?",
-                       (json.dumps({"error": RECONCILE_REASON}), now, exp["id"]))
+        if recover_exports:
+            for exp in self._rows("SELECT id FROM exports WHERE status='building'"):
+                now = time.time()
+                self._exec("UPDATE exports SET status='failed', result=?, finished=COALESCE(finished, ?) WHERE id=?",
+                           (json.dumps({"error": RECONCILE_REASON}), now, exp["id"]))
         return changed
 
     # ---- results -------------------------------------------------------------------------------

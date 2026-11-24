@@ -2,30 +2,32 @@ id = "dynamicbind"
 name = "DynamicBind"
 title = "DynamicBind"
 group = "engine"
-description = "Flexible-protein docking via equivariant diffusion. Two conda envs plus the v2 model checkpoints. Never run by this project: Not verified."
+version = "v2"
+description = "Flexible-protein docking with a single PyTorch CUDA environment. Setup includes the docking checkpoint and the protein embedding model."
 why = "Docks with a flexible protein using a diffusion model."
 verified = false
-size_mb = 9000
-download_mb = 4000     # [I] not measured
-disk_mb = 9000         # [I]
-vram_min_mb = 8000     # [I]
+size_mb = 13800
+download_mb = 7000
+disk_mb = 13800
+vram_min_mb = 8000
+gpu_min_cc = "7.0"
+cuda_min = "12.8"
 relocatable = false
 rebuild_on = ["prefix_moved"]
-hosts = ["github.com", "conda.anaconda.org", "zenodo.org"]
-check = ["{env_dir}/bin/python", "-c", "import torch; print('torch', torch.__version__)"]
+hosts = ["github.com", "pypi.org", "files.pythonhosted.org", "data.pyg.org", "zenodo.org", "dl.fbaipublicfiles.com"]
+check = ["{env_dir}/bin/python", "-c", "import torch, torch_cluster, torch_scatter; a=torch.ones(4,device='cuda'); print('DynamicBind v2 · Torch', torch.__version__, a.sum().item())"]
 requires = ["core"]
 [platform]
 os = ["linux"]
+arch = ["x86_64"]
 needs = ["gpu:nvidia"]
 [caveats]
-"gpu:nvidia" = "DynamicBind needs a CUDA GPU; without one it can only be installed for use on another computer."
-[blocked_when]
-"gpu:blackwell" = "DynamicBind's pinned PyTorch 2.0 / CUDA 11.7 stack predates this GPU generation, so it cannot run here (owner decision OD5)."
+"gpu:nvidia" = "DynamicBind requires an NVIDIA GPU for inference."
 
 [[install]]
 type = "git"
 title = "Get the DynamicBind source"
-why = "The source code and its environment specification, pinned to a known commit."
+why = "The upstream inference code at a pinned commit."
 url = "https://github.com/luwei0917/DynamicBind.git"
 commit = "817f565c70be95a53bc5ce9ee6125ffc9aeb6555"
 dest = "{component_dir}/DynamicBind"
@@ -33,32 +35,63 @@ download_mb = 20
 est_seconds = [5, 120]
 
 [[install]]
-type = "conda_env"
-title = "Create the inference environment"
-why = "DynamicBind's own environment file: PyTorch 2.0 with CUDA 11.7 and the geometric libraries."
-env_file = "{component_dir}/DynamicBind/environment.yml"
-download_mb = 3000
-est_seconds = [600, 3600]
+type = "copy_bundled"
+title = "Stage the pose recording patch"
+src = "components/patches/dynamicbind-save-poses.patch"
+dest = "{component_dir}/dynamicbind-save-poses.patch"
 
 [[install]]
-type = "conda_env"
-name = "relax"
-title = "Create the relaxation environment"
-why = "A second environment (OpenMM, AmberTools) that relaxes the predicted complexes."
-python = "3.8"
-channels = ["conda-forge"]
-packages = ["openmm", "pdbfixer", "libstdcxx-ng", "openmmforcefields", "openff-toolkit", "ambertools=22", "compilers", "biopython"]
-download_mb = 900
-est_seconds = [300, 3600]
+type = "run"
+title = "Enable paired pose output"
+why = "Saves the ligand and receptor coordinates for each selected prediction."
+cmd = ["{python}", "-c", "import subprocess,sys; cmd=['git','apply','--unidiff-zero']; patch=sys.argv[1]; r=subprocess.run(cmd+['--reverse','--check',patch],capture_output=True); r.returncode and subprocess.run(cmd+[patch],check=True)", "{component_dir}/dynamicbind-save-poses.patch"]
+cwd = "{component_dir}/DynamicBind"
+
+[[install]]
+type = "venv"
+title = "Install PyTorch with CUDA 12.8 and the geometry packages"
+why = "Uses matching PyTorch and geometric GPU kernels, including support for Blackwell."
+python = "3.12"
+pre_args = ["--find-links", "https://data.pyg.org/whl/torch-2.8.0%2Bcu128.html"]
+packages = ["torch==2.8.0", "torch-cluster==1.6.3+pt28cu128", "torch-scatter==2.1.2+pt28cu128", "torch-geometric==2.6.1", "e3nn==0.5.8", "numpy==1.26.4", "scipy==1.13.1", "pandas>=2.2.2,<3", "biopython==1.84", "rdkit>=2024.9.6", "spyrmsd==0.9.0", "tqdm", "pyyaml", "matplotlib"]
+download_mb = 3900
+est_seconds = [300, 7200]
 
 [[install]]
 type = "download"
-title = "Download the model weights (Zenodo)"
-why = "The trained v2 checkpoints; Zenodo answered 504 during research, so this step may need a retry."
+title = "Download the DynamicBind v2 checkpoints"
+why = "The trained docking parameters and model configuration."
 url = "https://zenodo.org/api/records/10183369/files/workdir.zip/content"
+sha256 = "21ef07dfaa5e9f3f94e0b51e9a8670214937625f6d4221bb763bde039a960e7e"
+size = 472586939
 name = "workdir.zip"
-unverified = true      # Zenodo publishes an md5 only; no sha256 is known for this archive
 extract = true
 dest = "{component_dir}/DynamicBind"
-download_mb = 300
 est_seconds = [60, 1800]
+
+[[install]]
+type = "download"
+title = "Download ESM-2 protein embeddings model"
+why = "Embeddings are computed locally from the submitted receptor sequence."
+url = "https://dl.fbaipublicfiles.com/fair-esm/models/esm2_t33_650M_UR50D.pt"
+sha256 = "ea9d0522b335a8778dea6535a65301f10208dece28cd5865482b0b1fc446168c"
+size = 2604537549
+dest = "{component_dir}/models"
+est_seconds = [120, 7200]
+
+[[install]]
+type = "download"
+title = "Download the matching ESM-2 contact checkpoint"
+url = "https://dl.fbaipublicfiles.com/fair-esm/regression/esm2_t33_650M_UR50D-contact-regression.pt"
+sha256 = "8ffe6edbd4173dc8d45c2cd5cb27d43aad77ec26b4c768200c58ae1f96693575"
+size = 3687
+dest = "{component_dir}/models"
+est_seconds = [1, 120]
+
+[[install]]
+type = "run"
+title = "Prepare the diffusion lookup tables"
+why = "Builds the upstream lookup tables once, before the first screen."
+cmd = ["{env_dir}/bin/python", "-c", "from utils import so3, torus"]
+cwd = "{component_dir}/DynamicBind"
+est_seconds = [90, 900]

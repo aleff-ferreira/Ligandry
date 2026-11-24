@@ -22733,6 +22733,7 @@
       "ComponentDoc": {
         "type": "object",
         "properties": {
+          "provided_by": { "type": ["string", "null"] },
           "id": {
             "type": "string"
           },

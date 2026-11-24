@@ -222,6 +222,7 @@ export function SetupInstallPage() {
   const err = snapshot.error ? asAppError(snapshot.error) : null;
   const total = install?.components.length ?? 0;
   const done = install?.components.filter((c) => c.status === 'installed').length ?? 0;
+  const fraction = install?.progress.indeterminate ? null : (install?.progress.fraction ?? null);
   const runningIndex = install ? install.components.findIndex((c) => c.status === 'running' || c.status === 'paused') : -1;
   const failed = install?.components.filter((c) => c.status === 'failed') ?? [];
   const runningStep = install?.components.flatMap((c) => c.steps).find((s) => s.status === 'running');
@@ -372,11 +373,11 @@ export function SetupInstallPage() {
             </div>
             <Progress
               label={copy('ui.setup.install.bar_label')}
-              fraction={install.progress.fraction}
-              elapsedSeconds={install.progress.fraction === null ? elapsedSinceStart : undefined}
-              estimate={install.progress.indeterminate || install.progress.eta_s !== null}
+              fraction={fraction}
+              elapsedSeconds={fraction === null ? elapsedSinceStart : undefined}
+              estimate={fraction !== null && install.progress.eta_s !== null}
               detail={
-                install.progress.eta_s !== null
+                fraction !== null && install.progress.eta_s !== null
                   ? runningStep?.progress.rate_bps != null
                     ? copy('ui.setup.install.bar_detail', { eta: formatDuration(install.progress.eta_s), rate: formatRate(runningStep.progress.rate_bps) })
                     : copy('ui.setup.install.bar_detail_eta', { eta: formatDuration(install.progress.eta_s) })
@@ -425,7 +426,7 @@ export function SetupInstallPage() {
                   onLeaveOut={(component) => act.mutate({ kind: 'skip', component })}
                 />
               ) : null}
-              {c.id === stalledPart?.id || c.error?.code === 'E_NET_HOST' ? (
+              {c.error?.code === 'E_NET_HOST' ? (
                 <StateCard
                   stateId="S22"
                   kind="heads_up"

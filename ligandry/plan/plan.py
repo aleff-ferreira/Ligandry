@@ -1119,9 +1119,18 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         if answer:
             remainder = "Molecules found over a limit while preparing: " + {"skip_and_list": "skipped and listed", "fail_visibly": "failed visibly",
                                                                             "pause_and_ask": "the screen pauses and asks you"}[answer.option] + "."
-    facts = {"n": len(active), "flex_clause": clause, "chains": f"chains {join_names(receptor.chains)}" if receptor and receptor.chains else None,
+    protein_modes = {getattr(e, "protein_treatment", "rigid") for e, _, _, _ in engine_rows}
+    if protein_modes == {"predicted"}:
+        protein_treatment = "The protein is predicted together with each ligand."
+    elif protein_modes == {"moves"}:
+        protein_treatment = "The protein can move during coordinate prediction."
+    elif protein_modes & {"predicted", "moves"}:
+        protein_treatment = "Protein treatment varies by engine."
+    else:
+        protein_treatment = copy.PROTEIN_RIGID
+    facts = {"n": len(active), "flex_clause": clause, "needs_box": needs_box_any, "chains": f"chains {join_names(receptor.chains)}" if receptor and receptor.chains else None,
              "receptor": receptor.name if receptor else None, "box": (box.size, box.center) if box else None, "engines": facts_engines,
-             "protein": copy.PROTEIN_RIGID, "removed": removed_phrases, "kept": kept, "seed": shared_seed,
+             "protein": protein_treatment, "removed": removed_phrases, "kept": kept, "seed": shared_seed,
              "seed_status": "chosen" if any(ed.seed is not None for ed in draft.engines) else "default",
              "estimate": (total_high, "estimate") if total_known and engine_plans else None, "policies": policy_texts, "remainder": remainder,
              "engines_status": "chosen" if any_chosen_engine else "default", "rigid_ack": ack_ok and rigid_requested,
