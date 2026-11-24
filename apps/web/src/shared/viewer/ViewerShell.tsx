@@ -255,12 +255,13 @@ function Legend({ info, hasBox, poses }: { info: SceneInfo | null; hasBox: boole
             <span
               className={cn('block size-2.5 rounded-pill border border-canvas forced-color-adjust-none',
                 pose.tint === 'reference' && 'bg-[var(--viewer-pose-reference,var(--ink-2))]',
+                pose.tint === 'peptide' && 'bg-[var(--viewer-peptide-reference,var(--ink-2))]',
                 (pose.tint === 'comparison' || (!pose.tint && ordinal > 0)) && 'bg-[var(--viewer-pose-alt,var(--ink-2))]',
                 !pose.tint && ordinal === 0 && 'bg-[var(--viewer-pose,var(--ink-1))]')}
               aria-hidden="true"
             />
           )}
-          {pose.tint === 'reference' ? pose.label : <>{copy('ui.viewer.legend_pose')}: {pose.label}</>}
+          {pose.tint === 'reference' || pose.tint === 'peptide' ? pose.label : <>{copy('ui.viewer.legend_pose')}: {pose.label}</>}
         </>
       ),
     });

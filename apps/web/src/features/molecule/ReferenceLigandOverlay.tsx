@@ -16,10 +16,34 @@ export function readReferenceLigand(source: string, fileName: string): Reference
   return { name: record.split(/\r?\n/, 1)[0]?.trim() || fileName, model: record };
 }
 
-export function ReferenceLigandOverlay({ reference, onChange }: {
+export function readReferencePeptide(source: string, fileName: string): ReferenceLigand | null {
+  const lines = source.split(/\r?\n/);
+  if (lines.filter((line) => line.startsWith("MODEL ")).length > 1) return null;
+  const parsed = parseStructureText(source);
+  if (parsed.chainCount === 0 || parsed.atomCount === 0) return null;
+  const title = lines.filter((line) => line.startsWith("TITLE ")).map((line) => line.slice(10).trim()).join(" ");
+  return { name: title || fileName, model: source };
+}
+
+const referenceOptions = {
+  ligand: {
+    accept: ".sdf,.mol", read: readReferenceLigand,
+    add: "results.molecule.reference_add", frame: "results.molecule.reference_frame",
+    invalid: "results.molecule.reference_invalid", remove: "results.molecule.reference_remove",
+  },
+  peptide: {
+    accept: ".pdb,.ent", read: readReferencePeptide,
+    add: "results.molecule.peptide_add", frame: "results.molecule.peptide_frame",
+    invalid: "results.molecule.peptide_invalid", remove: "results.molecule.peptide_remove",
+  },
+} as const;
+
+export function ReferenceLigandOverlay({ kind = "ligand", reference, onChange }: {
+  kind?: keyof typeof referenceOptions;
   reference: ReferenceLigand | null;
   onChange: (reference: ReferenceLigand | null) => void;
 }) {
+  const options = referenceOptions[kind];
   const input = useRef<HTMLInputElement>(null);
   const frameHelp = useId();
   const [busy, setBusy] = useState(false);
@@ -28,9 +52,9 @@ export function ReferenceLigandOverlay({ reference, onChange }: {
     setError(null);
     setBusy(true);
     try {
-      const ligand = readReferenceLigand(await file.text(), file.name);
+      const ligand = options.read(await file.text(), file.name);
       if (ligand) onChange(ligand);
-      else setError(copy("results.molecule.reference_invalid"));
+      else setError(copy(options.invalid));
     } catch {
       setError(copy("results.molecule.reference_read_error"));
     } finally {
@@ -40,7 +64,7 @@ export function ReferenceLigandOverlay({ reference, onChange }: {
 
   return (
     <section className="panel space-y-2 p-4">
-      <input ref={input} type="file" accept=".sdf,.mol" className="sr-only" tabIndex={-1} aria-hidden="true"
+      <input ref={input} type="file" accept={options.accept} className="sr-only" tabIndex={-1} aria-hidden="true"
         onChange={(event) => {
           const file = event.currentTarget.files?.[0];
           event.currentTarget.value = "";
@@ -48,18 +72,18 @@ export function ReferenceLigandOverlay({ reference, onChange }: {
         }} />
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" loading={busy} aria-describedby={frameHelp} onClick={() => input.current?.click()}>
-          {copy("results.molecule.reference_add")}
+          {copy(options.add)}
         </Button>
         {reference ? (
           <>
             <span className="text-sm text-ink" role="status">{reference.name}</span>
             <Button size="sm" variant="ghost" onClick={() => { setError(null); onChange(null); }}>
-              {copy("results.molecule.reference_remove")}
+              {copy(options.remove)}
             </Button>
           </>
         ) : null}
       </div>
-      <p id={frameHelp} className="text-sm text-ink-2">{copy("results.molecule.reference_frame")}</p>
+      <p id={frameHelp} className="text-sm text-ink-2">{copy(options.frame)}</p>
       {error ? <p role="alert" className="text-sm text-ink">{error}</p> : null}
     </section>
   );

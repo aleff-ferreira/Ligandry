@@ -49,9 +49,10 @@ export const SLOT = {
   // A protein that rides on a pose (a model's own, induced-fit): a thin dashed trace in a quiet ink of its own.
   INDUCED: 39,
   CARBON_POSE_REFERENCE: 40,
+  CARBON_PEPTIDE_REFERENCE: 41,
 } as const;
 
-export const SLOT_COUNT = 41;
+export const SLOT_COUNT = 42;
 
 
 export const ENGINE_SLOT: Record<string, number> = {
@@ -151,6 +152,7 @@ export function buildPalette(read: CssReader['read'], forced: boolean, readAlpha
   put(SLOT.CARBON_POSE, ink);
   put(SLOT.CARBON_POSE_ALT, forced ? ink2 : oklch(lightness, 0.11, 195));
   put(SLOT.CARBON_POSE_REFERENCE, forced ? ink2 : oklch(lightness, 0.14, 58));
+  put(SLOT.CARBON_PEPTIDE_REFERENCE, forced ? ink2 : oklch(lightness, 0.13, 320));
 
   // Engine accents come from the engine tokens. Where one is too dark to read on the stage it is lifted toward ink.
   for (const [key, slot] of Object.entries(ENGINE_SLOT)) {

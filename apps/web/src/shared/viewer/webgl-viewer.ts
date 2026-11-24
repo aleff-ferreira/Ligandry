@@ -138,6 +138,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     ['--viewer-pose', SLOT.CARBON_POSE],
     ['--viewer-pose-alt', SLOT.CARBON_POSE_ALT],
     ['--viewer-pose-reference', SLOT.CARBON_POSE_REFERENCE],
+    ['--viewer-peptide-reference', SLOT.CARBON_PEPTIDE_REFERENCE],
   ];
   const publishSwatches = (): void => {
     for (const [name, slot] of SWATCHES) {
@@ -407,6 +408,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   // ---- building the scene from the input --------------------------------------------------------------------------
   const poseSlot = (overlay: ViewerPoseOverlay, ordinal: number): number => {
     if (overlay.tint === 'reference') return SLOT.CARBON_POSE_REFERENCE;
+    if (overlay.tint === 'peptide') return SLOT.CARBON_PEPTIDE_REFERENCE;
     if (overlay.tint === 'comparison') return SLOT.CARBON_POSE_ALT;
     const key = overlay.engine ? engineKey(overlay.engine) : null;
     if (key && ENGINE_SLOT[key]) return ENGINE_SLOT[key]!;
@@ -447,7 +449,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
         // Same pose id, new coordinates or other roles: replace in place.
         const sameFile = existing.text === overlay.structureText;
         const structure = sameFile ? existing.structure : parseStructure(overlay.structureText);
-        const built = buildPose(structure, overlay.id, existing.layer, colorSlot, roles);
+        const built = buildPose(structure, overlay.id, existing.layer, colorSlot, roles, overlay.tint === 'peptide');
         existing.colorSlot = colorSlot;
         existing.structure = structure;
         existing.part = built.part;
@@ -466,7 +468,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       const structure = parseStructure(overlay.structureText);
       if (structure.count === 0) return;
       const layer = allocateLayer();
-      const built = buildPose(structure, overlay.id, layer, colorSlot, roles);
+      const built = buildPose(structure, overlay.id, layer, colorSlot, roles, overlay.tint === 'peptide');
       const fade = new Fade(animate ? 0 : 1);
       fade.to(1, !animate);
       poses.push({ id: overlay.id, label: overlay.label, text: overlay.structureText, structure, part: built.part, layer, colorSlot, fade, leaving: false, hydrogensHidden: built.hydrogensHidden, statesOrders: built.statesOrders, rolesKey: key, roles: built.roles, ligandXyz: built.ligandXyz, induced: built.induced });

@@ -137,7 +137,7 @@ describe('buildPalette', () => {
       });
 
       it('gives every element hue 3:1 against the stage (a mark must be seen)', () => {
-        for (const slot of [SLOT.N, SLOT.O, SLOT.S, SLOT.P, SLOT.F, SLOT.CL, SLOT.BR, SLOT.I, SLOT.METAL, SLOT.OTHER, SLOT.CARBON_COFACTOR, SLOT.CARBON_POSE_ALT, SLOT.CARBON_POSE_REFERENCE]) {
+        for (const slot of [SLOT.N, SLOT.O, SLOT.S, SLOT.P, SLOT.F, SLOT.CL, SLOT.BR, SLOT.I, SLOT.METAL, SLOT.OTHER, SLOT.CARBON_COFACTOR, SLOT.CARBON_POSE_ALT, SLOT.CARBON_POSE_REFERENCE, SLOT.CARBON_PEPTIDE_REFERENCE]) {
           expect(contrast(slotColor(palette, slot), palette.bg), `slot ${slot}`).toBeGreaterThanOrEqual(3);
         }
       });
