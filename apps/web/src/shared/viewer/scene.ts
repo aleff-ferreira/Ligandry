@@ -490,10 +490,10 @@ function emitInducedBackbone(b: Builder, s: Structure, polymer: PolymerTraces, l
  * A docked molecule as ball-and-stick. Carbons take `carbonSlot` (the engine's accent). Hydrogens on carbon are hidden;
  * polar hydrogens stay, because those are the ones a reader looks for.
  */
-export function buildPose(s: Structure, id: string, layer: number, carbonSlot: number, roles: PoseRolesInput | null = null): PoseBuild {
+export function buildPose(s: Structure, id: string, layer: number, carbonSlot: number, roles: PoseRolesInput | null = null, referencePeptide = false): PoseBuild {
   const b = new Builder();
-  const polymer = polymerTraces(s);
-  const inPolymer = (a: number): boolean => polymer.residues.has(s.residueOf[a]!);
+  const polymer = referencePeptide ? null : polymerTraces(s);
+  const inPolymer = (a: number): boolean => polymer?.residues.has(s.residueOf[a]!) ?? false;
   const all = Array.from({ length: s.count }, (_, i) => i).filter((a) => !inPolymer(a));
   const bonds = bondsAmong(s, all);
   const partner = new Map<number, number>();
@@ -538,12 +538,13 @@ export function buildPose(s: Structure, id: string, layer: number, carbonSlot: n
     }
     drawn = { ...countRoles(placed), mismatch: !fits };
   }
-  const induced = emitInducedBackbone(b, s, polymer, layer);
+  const induced = polymer ? emitInducedBackbone(b, s, polymer, layer) : null;
   const part = b.finish(id, (ref) => describeAtom(s, ref, id));
   // Orders are drawn only where the file states them: an SDF's bond block (or CONECT records). Otherwise every bond is single.
   const statesOrders = s.statedBonds !== null && s.bondOrders !== null;
-  const ligandXyz = new Float32Array(all.length * 3);
-  all.forEach((a, i) => ligandXyz.set([s.xyz[3 * a]!, s.xyz[3 * a + 1]!, s.xyz[3 * a + 2]!], 3 * i));
+  // The docking pocket stays centred on the docked molecules when a long peptide is attached.
+  const ligandXyz = new Float32Array(referencePeptide ? 0 : all.length * 3);
+  if (!referencePeptide) all.forEach((a, i) => ligandXyz.set([s.xyz[3 * a]!, s.xyz[3 * a + 1]!, s.xyz[3 * a + 2]!], 3 * i));
   return { part, heavyAtoms: all.length - s.stats.hydrogens, hydrogensHidden: hidden.size, statesOrders, roles: drawn, ligandXyz, induced };
 }
 

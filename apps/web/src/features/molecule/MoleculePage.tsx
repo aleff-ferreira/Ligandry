@@ -228,6 +228,8 @@ export function MoleculePage() {
   const [comparePoseId, setComparePoseId] = useState<string | null>(null);
   const [reference, setReference] = useState<{ runId: string; ligand: string; input: ReferenceLigand | null } | null>(null);
   const referenceInput = reference?.runId === id && reference.ligand === ligand ? reference.input : null;
+  const [peptide, setPeptide] = useState<{ runId: string; ligand: string; input: ReferenceLigand | null } | null>(null);
+  const peptideInput = peptide?.runId === id && peptide.ligand === ligand ? peptide.input : null;
   const [showInducedBackbone, setShowInducedBackbone] = useState(true);
   const [contactCutoff, setContactCutoff] = useState<number>(4.0);
   const [selectedContactResidue, setSelectedContactResidue] = useState<
@@ -604,6 +606,10 @@ export function MoleculePage() {
     viewerPoses.push({ id: "local-reference-ligand", label: referenceInput.name,
       structureText: referenceInput.model, tint: "reference" });
   }
+  if (receptorText && peptideInput) {
+    viewerPoses.push({ id: "local-reference-peptide", label: peptideInput.name,
+      structureText: peptideInput.model, tint: "peptide" });
+  }
   const crossRmsdEntries = Object.entries(rawPoses?.cross_engine_rmsd_A ?? {});
 
   const poseTabContent = (
@@ -622,8 +628,12 @@ export function MoleculePage() {
         <Banner kind="info" title={copy("results.molecule.pose_unavailable")} />
       )}
       {receptorText && effectivePose && (
-        <ReferenceLigandOverlay key={JSON.stringify([id, ligand])} reference={referenceInput}
-          onChange={(input) => setReference({ runId: id, ligand, input })} />
+        <div className="grid gap-3 lg:grid-cols-2" key={JSON.stringify([id, ligand])}>
+          <ReferenceLigandOverlay reference={referenceInput}
+            onChange={(input) => setReference({ runId: id, ligand, input })} />
+          <ReferenceLigandOverlay kind="peptide" reference={peptideInput}
+            onChange={(input) => setPeptide({ runId: id, ligand, input })} />
+        </div>
       )}
       {frozenCheck ? <FrozenCheckLine view={frozenCheck} /> : null}
       <section className="space-y-3 panel p-5">

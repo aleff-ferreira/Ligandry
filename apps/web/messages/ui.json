@@ -1262,7 +1262,7 @@
   "ui.viewer.pocket_summary": "Sticks show the {count} residues within {cutoff} Å of the ligand, nearest first: {names}.",
   "ui.viewer.pocket_summary_box": "Sticks show the {count} residues inside the box, nearest the centre first: {names}.",
   "ui.viewer.sticks_capped": "Showing the nearest {cap} of {count} residues as sticks.",
-  "ui.viewer.pose_count": "{count} docked poses are shown.",
+  "ui.viewer.pose_count": "{count} structures are shown together.",
   "ui.viewer.loading_over": "Loading the structure...",
   "ui.viewer.fullscreen": "Full screen",
   "ui.viewer.snapshot_menu": "Image to save",
