@@ -85,12 +85,13 @@ def _draft_model(doc: Dict[str, Any]) -> Draft:
                             fields=[f.model_dump() for f in error.fields or []])
 
 
-def _store_plan(plan: Plan, ledger: List[Dict[str, Any]], private: Dict[str, Any], draft: Draft, draft_id: Optional[str]) -> Dict[str, Any]:
+def _store_plan(plan: Plan, ledger: List[Dict[str, Any]], private: Dict[str, Any], draft: Draft,
+                draft_id: Optional[str], draft_etag: Optional[str] = None) -> Dict[str, Any]:
     doc = plan.model_dump()
     plans().save(doc, ledger, draft.model_dump(), private)
     if draft_id:
         try:
-            drafts().set_plan_link(draft_id, plan.plan_id, plan.plan_hash)
+            drafts().set_plan_link(draft_id, plan.plan_id, plan.plan_hash, draft_etag)
         except NotFound:
             pass
     return doc
@@ -133,9 +134,10 @@ def post_plan(body: PlanRequest) -> Dict[str, Any]:
     the per-molecule audit is a job attached to the Plan (`flexibility.audit`, `GET /api/plan/{id}/events`). A draft that
     names a file by its path is refused with 403 `E_SERVER_PATHS_OFF` while server paths are off (SEC-8). With `preview: true`
     (what Compare in the settings asks) nothing is stored and no job starts."""
+    draft_etag = None
     if body.draft_id:
         try:
-            doc, _ = drafts().get(body.draft_id)
+            doc, draft_etag = drafts().get(body.draft_id)
         except NotFound:
             raise _not_found("draft", body.draft_id, "draft")
         draft = _draft_model(doc)
@@ -152,7 +154,7 @@ def post_plan(body: PlanRequest) -> Dict[str, Any]:
         plan, _ledger, _private = compute_plan(draft, context(wait=False, start_jobs=False))
         return plan.model_dump()
     plan, ledger, private = compute_plan(draft, context(wait=body.wait))
-    return _store_plan(plan, ledger, private, draft, body.draft_id)
+    return _store_plan(plan, ledger, private, draft, body.draft_id, draft_etag)
 
 
 @router.get("/plan/{plan_id}", response_model=Plan)

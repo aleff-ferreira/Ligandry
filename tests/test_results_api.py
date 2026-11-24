@@ -386,6 +386,8 @@ def test_duplicate_applies_changes_and_followups_prefill_drafts(client):
     dup = c.post(f"/api/runs/{rid}/duplicate", json={"changes": [{"op": "replace", "path": "/name", "value": "again"}]}).json()
     assert dup["draft"]["name"] == "again" and dup["draft"]["derived_from"]["kind"] == "duplicate" and dup["draft"]["molecules"]["library_id"] == lib
     assert dup["stored"] is True and len(dup["draft_id"]) == 12 and dup["etag"]
+    edited = c.patch(f"/api/drafts/{dup['draft_id']}", json={"name": "one more"}, headers={"If-Match": dup["etag"]})
+    assert edited.status_code == 200 and edited.json()["name"] == "one more", edited.json()
     bad = c.post(f"/api/runs/{rid}/duplicate", json={"changes": [{"op": "nope", "path": "/name"}]})
     assert bad.status_code == 422
     rep = c.post(f"/api/runs/{rid}/followup", json={"action": "repeat_3_seeds", "selection": {"kind": "names", "names": ["aa", "bbbb"]}}).json()

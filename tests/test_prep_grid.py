@@ -7,7 +7,7 @@ import pytest
 
 from ligandry.engines.base import Box
 from ligandry.prep.grid import (BSI_PARAMS, DEFAULT_LIGAND_TYPES, GridSpec, build_grid, ensure_grid, grid_key,
-                                pdbqt_atom_types, write_gpf)
+                                pdbqt_atom_types, supplied_grid_hash, write_gpf)
 from ligandry.prep.tools import PrepError, find_tool
 
 DATA = Path(__file__).parent / "data"
@@ -36,6 +36,25 @@ def test_grid_spec_uses_even_point_counts():
 
 def test_pdbqt_atom_types():
     assert pdbqt_atom_types(RECEPTOR) == ["A", "C", "HD", "N", "OA", "SA"]
+
+
+
+def test_supplied_grid_fingerprint_covers_coordinates_and_affinity_maps(tmp_path):
+    fld = tmp_path / "test.maps.fld"
+    fld.write_text("#CENTER 1 2 3\n#NELEMENTS 16 16 16\n#SPACING 0.5\n"
+                   "coord 1 file=test.xyz\nvariable 1 file=test.C.map\n")
+    affinity = tmp_path / "test.C.map"
+    affinity.write_text("original")
+    (tmp_path / "test.xyz").write_text("coordinates")
+    grid = GridSpec((1, 2, 3), (16, 16, 16), 0.5)
+    original = supplied_grid_hash(fld, grid)
+    affinity.write_text("changed")
+    assert supplied_grid_hash(fld, grid) != original
+    with pytest.raises(PrepError, match="must match the selected pocket"):
+        supplied_grid_hash(fld, GridSpec((1, 2, 4), grid.npts, grid.spacing))
+    fld.write_text(fld.read_text().replace("test.xyz", "../test.xyz"))
+    with pytest.raises(PrepError, match="next to the descriptor"):
+        supplied_grid_hash(fld, grid)
 
 
 def test_gpf_follows_the_thesis_layout(tmp_path):

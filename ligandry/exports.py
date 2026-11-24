@@ -173,20 +173,28 @@ def _engine_outputs(table: ResultsTable, names: Sequence[str]) -> List[tuple]:
     run_id = table.run["id"]
     for ligand, engine, _cell in _done_cells(table, names):
         row = _result_row(run_id, ligand, engine)
-        if row and row.get("pose_path"):
-            out.append((ligand, engine, Path(row["pose_path"])))
+        if not row or not row.get("pose_path"):
+            continue
+        pose = Path(row["pose_path"])
+        artifacts = [pose]
+        if engine == "autodock-gpu":
+            dlg = pose_layer._dlg_path(row)
+            if dlg is not None:
+                artifacts.extend((dlg, dlg.with_suffix(".xml")))
+        out.extend((ligand, engine, path) for path in dict.fromkeys(artifacts) if path.is_file())
     return out
 
 
 def _map_files(run: Dict[str, Any]) -> List[Path]:
-    for e in (run.get("config") or {}).get("engines", []):
-        fld = (e.get("params") or {}).get("maps_fld") if isinstance(e, dict) else None
-        if fld and Path(fld).is_file():
-            return [p for p in Path(fld).parent.iterdir() if p.is_file()]
     from .api.runstate import run_dir
-    for batch in sorted((run_dir(run["id"]) / "autodock-gpu").glob("batch_*/maps")) if (run_dir(run["id"]) / "autodock-gpu").is_dir() else []:
-        return [p for p in batch.iterdir() if p.is_file()]
-    return []
+    from .engines.autodock_gpu import fld_map_files
+
+    staged = sorted((run_dir(run["id"]) / "autodock-gpu").glob("batch_*/maps/*.maps.fld"))
+    if not staged:
+        return []
+    fld = staged[0]
+    files = [fld] + [fld.parent / name for name in fld_map_files(fld) if Path(name).name == name]
+    return [path for path in files if path.is_file()]
 
 
 def _complex_pdb(receptor_text: str, pose_pdb: str, ligand: str, engine: str, plan_hash: str) -> str:
@@ -422,13 +430,8 @@ def build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path,
         if include.get("citations_bibtex"):
             add_text(zf, "citations.bib", f"% Ligandry export, plan_hash {plan_hash}\n" + _citations(table.engines))
         if include.get("engine_outputs"):
-            for ligand, engine, path in _engine_outputs(table, names):
-                if path.is_file():
-                    add_file(zf, f"engine_outputs/{engine}/{path.name}", path)
-                    if engine == "autodock-gpu":
-                        dlg = pose_layer._dlg_path({"pose_path": str(path)})
-                        if dlg is not None and dlg != path:
-                            add_file(zf, f"engine_outputs/{engine}/{dlg.name}", dlg)
+            for _, engine, path in _engine_outputs(table, names):
+                add_file(zf, f"engine_outputs/{engine}/{path.name}", path)
         if include.get("maps"):
             for path in _map_files(run):
                 add_file(zf, f"maps/{path.name}", path)

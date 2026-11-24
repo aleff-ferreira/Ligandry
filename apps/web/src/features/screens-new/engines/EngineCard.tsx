@@ -9,7 +9,7 @@ import { NBSP, formatAbsolute, formatCount, formatDecimal, formatRelative } from
 import { copy, copyCode, hasCopy } from '../../../shared/messages';
 import { Disclosure, NoticeRow, PriceTag, QuantityFigure, SoftLink, WhatIfCompare, WhyNot, formatSettingValue, planField, readEffectiveParams, settingMeta, type PatchMeta, type Plain } from '../../../shared/plan';
 import { useUiStore } from '../../../shared/shell';
-import { AdvancedPanel, Button, Checkbox, CodeBlock, EngineChip, EvidenceChip, Popover, StatusPill, Tag, cn, type ChangedItem, type ProvenanceKind, type StateKind } from '../../../shared/ui';
+import { AdvancedPanel, Button, Checkbox, CodeBlock, EngineChip, EvidenceChip, Popover, StatusPill, Tag, TextField, cn, type ChangedItem, type ProvenanceKind, type StateKind } from '../../../shared/ui';
 import { applyCustom, applyPreset, blockedOf, cardText, catalogueKey, editEngine, effectiveValues, isReady, isUsed, presetState, shellJoin, stateWord, type DraftEngine, type PlanEngine } from './engineModel';
 
 const STATE_KIND: Record<string, StateKind> = {
@@ -252,7 +252,8 @@ export function EngineCard({ engine, draftEngine, planEngine, planCurrent, schem
     );
   }
 
-  const unhealthy = !ready && engine.installed;
+  const needsSelfTest = engine.state === 'check_again';
+  const unhealthy = engine.state === 'needs_repair' || engine.state === 'needs_rebuild';
   const reason = unhealthy ? (engine.health?.message || engine.message || '') : '';
 
   return (
@@ -298,9 +299,11 @@ export function EngineCard({ engine, draftEngine, planEngine, planCurrent, schem
           ) : null}
           <div className="flex flex-wrap items-center gap-3">
             <SoftLink href={`/engines/${engine.id}`} className="no-underline" data-install-link={engine.id}>
-              <Button variant={unhealthy ? 'secondary' : 'primary'}>{unhealthy ? copy('engines.card.repair') : copy('engines.card.install')}</Button>
+              <Button variant={unhealthy ? 'secondary' : 'primary'}>
+                {needsSelfTest ? copy('engines.card.check') : unhealthy || engine.installed ? copy('engines.card.repair') : copy('engines.card.install')}
+              </Button>
             </SoftLink>
-            <WhyNot id={`${uid}-why`} reason={unhealthy ? copy('plan.engines.cannot_use_unhealthy', { name: engine.name }) : copy('plan.engines.cannot_use_missing', { name: engine.name })} />
+            <WhyNot id={`${uid}-why`} reason={needsSelfTest ? copy('engines.card.check_reason') : unhealthy ? copy('plan.engines.cannot_use_unhealthy', { name: engine.name }) : copy('plan.engines.cannot_use_missing', { name: engine.name })} />
           </div>
         </div>
       ) : (
@@ -389,6 +392,21 @@ export function EngineCard({ engine, draftEngine, planEngine, planCurrent, schem
 
               {schema && schema.fields.length > 0 ? (
                 <AdvancedPanel persistKey={`engines:${engine.id}`} title={copy('plan.engines.fine_tuning')} changed={changedItems} rowCount={asked.length} query={query} onQuery={setQuery} defaultOpen={workbench}>
+                  {fieldOf('maps_fld') ? (
+                    <TextField
+                      label={copy('engines.card.supplied_maps')}
+                      help={copy('engines.card.supplied_maps_help')}
+                      value={typeof params.maps_fld === 'string' ? params.maps_fld : ''}
+                      onChange={(event) => {
+                        const path = event.currentTarget.value;
+                        if (path) setParam('maps_fld', path);
+                        else resetParam('maps_fld');
+                      }}
+                      placeholder="/home/user/my-grid/receptor.maps.fld"
+                      spellCheck={false}
+                      mono
+                    />
+                  ) : null}
                   <SchemaForm
                     idPrefix={`${uid}-form`}
                     schema={schema}

@@ -341,10 +341,17 @@ export function MoleculePage() {
   const poseList: NormalizedPose[] = useMemo(
     () =>
       rawPoses?.poses ??
-      Object.entries(rawPoses?.engines ?? {}).flatMap(([engId, grp]) =>
-        ((grp.poses ?? []) as RawBackendPose[]).map((p) => ({
+      Object.entries(rawPoses?.engines ?? {}).flatMap(([engId, grp]) => {
+        const rows = (grp.poses ?? []) as RawBackendPose[];
+        const energy = (p: RawBackendPose) => p.scores?.energy?.value ?? Infinity;
+        const byRank = engId === "autodock-gpu"
+          ? [...rows].sort((a, b) =>
+            Number(b.pose_id === grp.best_pose_id) - Number(a.pose_id === grp.best_pose_id) ||
+            energy(a) - energy(b) || a.index - b.index)
+          : rows;
+        return byRank.map((p, index) => ({
           pose_id: p.pose_id,
-          rank: p.index,
+          rank: engId === "autodock-gpu" ? index + 1 : p.index,
           engine: engId,
           score: Object.values(p.scores ?? {})[0] ?? {
             state: "missing" as const,
@@ -358,16 +365,16 @@ export function MoleculePage() {
           plddt_mean: p.plddt_mean ?? null,
           protein_url: p.protein_url ?? null,
           checks: p.checks ?? null,
-        })),
-      ),
+        }));
+      }),
     [rawPoses, id],
   );
 
-  const effectivePose = useMemo(
-    () =>
-      poseList.find((p) => p.pose_id === selectedPoseId) ?? poseList[0] ?? null,
-    [poseList, selectedPoseId],
-  );
+  const defaultPoseId = Object.values(rawPoses?.engines ?? {}).find((engine) => engine.best_pose_id)?.best_pose_id;
+  const effectivePose =
+    poseList.find((p) => p.pose_id === selectedPoseId) ??
+    poseList.find((p) => p.pose_id === defaultPoseId) ??
+    poseList[0] ?? null;
 
   const comparePose = useMemo(
     () =>
@@ -580,7 +587,9 @@ export function MoleculePage() {
 
   const poseTabContent = (
     <div className="space-y-4">
-      {effectivePose || combinedPdbText ? (
+      {poses.isPending ? (
+        <Skeleton lines={3} label={copy("results.molecule.pose_loading")} />
+      ) : effectivePose || combinedPdbText ? (
         <ViewerShell
           structureText={receptorText ?? rawPoseModel ?? combinedPdbText}
           box={rawPoses?.box ?? null}
@@ -668,7 +677,13 @@ export function MoleculePage() {
             ) : null}
           </div>
         </div>
-        {poseList.length === 0 ? (
+        {poses.isPending ? (
+          <p role="status" className="text-sm text-ink-2">{copy("results.molecule.pose_loading")}</p>
+        ) : poses.error ? (
+          <ErrorPanel error={asAppError(poses.error)} actions={
+            <Button size="sm" onClick={() => void poses.refetch()}>{copy("ui.action.try_again")}</Button>
+          } />
+        ) : poseList.length === 0 ? (
           <p className="text-sm text-ink-2">
             {copy("results.molecule.pose_unavailable")}
           </p>

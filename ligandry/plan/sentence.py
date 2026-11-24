@@ -144,11 +144,10 @@ def methods(facts: Dict[str, Any]) -> str:
     """The copyable Methods paragraph (4.6), from the same facts; unmeasured engines are named without claims."""
     parts = []
     tools = facts.get("tools") or {}
-    if tools.get("meeko") and tools.get("rdkit"):
-        parts.append(f"Molecules were prepared with Meeko {tools['meeko']} and RDKit {tools['rdkit']} "
-                     f"({facts.get('conformer', 'one 3D conformer per molecule')}; flexibility: {facts.get('flex_text', 'default')}).")
-    else:
-        parts.append("Molecules were prepared with Meeko and RDKit (versions recorded at start).")
+    if facts.get("supplied_ligands"):
+        parts.append(f"{facts['supplied_ligands']} ligand PDBQT files used the charges and torsions supplied at intake.")
+    if not facts.get("supplied_ligands") or facts.get("n", 0) > facts["supplied_ligands"]:
+        parts.append(_ligand_preparation(facts, tools))
     if facts.get("receptor"):
         parts.append(f"The protein {facts['receptor']} was held rigid" + (f" ({facts['protein_prep']})" if facts.get("protein_prep") else "") + ".")
     if facts.get("box"):
@@ -156,6 +155,15 @@ def methods(facts: Dict[str, Any]) -> str:
         parts.append(f"The search box was {fmt_box(size, center)} ({facts.get('spacing', 0.375)} Å grid spacing).")
     for name, detail in facts.get("engine_methods") or []:
         parts.append(f"Docking used {name} ({detail}).")
+    for engine, sha in (facts.get("supplied_grids") or {}).items():
+        parts.append(f"{engine} used supplied AutoGrid maps (SHA-256 {sha}).")
     if facts.get("seed") is not None:
         parts.append(f"Random seed {facts['seed']}.")
     return " ".join(parts)
+
+
+def _ligand_preparation(facts: Dict[str, Any], tools: Dict[str, Any]) -> str:
+    if tools.get("meeko") and tools.get("rdkit"):
+        return (f"Molecules were prepared with Meeko {tools['meeko']} and RDKit {tools['rdkit']} "
+                     f"({facts.get('conformer', 'one 3D conformer per molecule')}; flexibility: {facts.get('flex_text', 'default')}).")
+    return "Molecules were prepared with Meeko and RDKit (versions recorded at start)."

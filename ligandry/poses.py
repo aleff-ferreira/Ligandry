@@ -1068,12 +1068,14 @@ def pose_text(
     prefix: Optional[Path] = None,
     receptor_text: Optional[str] = None,
     part: str = "ligand",
+    listing: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, str]:
     """(text, media type) of pose `n` of a result in `fmt` (sdf, pdbqt, pdb). Raises PoseError when it cannot."""
     if fmt not in POSE_FORMATS:
         raise PoseError("E_POSE_FORMAT", f"Poses are served as {', '.join(POSE_FORMATS)}, not '{fmt}'.",
                         cause="mmCIF output is not available in this version.", status=422)
-    listing = list_poses(result, receptor_text=receptor_text)
+    if listing is None:
+        listing = list_poses(result, receptor_text=receptor_text)
     if not listing["available"]:
         raise PoseError("E_POSE_UNAVAILABLE", "This pose is not available.", cause=listing.get("reason"))
     if not any(p["n"] == n for p in listing["poses"]):
@@ -1251,9 +1253,10 @@ def _rmsd_figure(value: Optional[float], basis: str) -> Dict[str, Any]:
     return figure(value, basis, unit="Å", direction="lower_better")
 
 
-def _pose_atoms(result: Dict[str, Any], n: int, receptor_text: Optional[str] = None) -> List[Dict[str, Any]]:
+def _pose_atoms(result: Dict[str, Any], n: int, receptor_text: Optional[str] = None,
+                listing: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     try:
-        text, _ = pose_text(result, n, "pdb", receptor_text=receptor_text, part="ligand")
+        text, _ = pose_text(result, n, "pdb", receptor_text=receptor_text, part="ligand", listing=listing)
     except PoseError:
         return []
     return parse_atoms(text)
@@ -1289,7 +1292,7 @@ def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[
         poses = []
         for p in listing["poses"]:
             n = int(p["n"])
-            atoms = _pose_atoms(result, n, receptor_text=receptor_text)
+            atoms = _pose_atoms(result, n, receptor_text=receptor_text, listing=listing)
             if n == best and frame == "receptor" and atoms:
                 best_atoms_by_engine[eid] = atoms
             centroid = _centroid(atoms)

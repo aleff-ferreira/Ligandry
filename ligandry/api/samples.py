@@ -223,6 +223,12 @@ def _installed(sample: Dict[str, Any], manifest: Dict[str, Dict[str, Any]]) -> b
     return all(_file_ok(name, manifest) for name in _files_of(sample))
 
 
+def bundled_samples_ok() -> bool:
+    """Check the data shipped in the package for every workbench sample."""
+    manifest = _manifest()
+    return all(_installed(sample, manifest) for sample in CATALOGUE.values())
+
+
 def _analysis(name: str) -> Dict[str, Any]:
     with _CACHE_LOCK:
         if name not in _ANALYSIS:

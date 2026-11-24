@@ -209,6 +209,7 @@ class RunOut(BaseModel):
     plan_id: Optional[str] = None
     plan_hash: Optional[str] = None
     record_hash: Optional[str] = None
+    script_unavailable_reason: Optional[str] = None
     draft_id: Optional[str] = None
     is_example: bool = False
     is_trust_check: bool = False
@@ -663,6 +664,9 @@ def _plan_door(body: RunIn) -> Dict[str, Any]:
     except ValueError:
         raise LigandryError(404, "E_NOT_FOUND", "That plan does not exist.", subject=Subject(kind="plan", id=plan_id))
     private = plan_gate.load_private(plans.root / plan_id)
+    if any(params.get("maps_fld") for params in private.get("engine_params", {}).values()):
+        from . import serverpaths
+        serverpaths.require("the supplied AutoGrid maps", to="engines")
     library_doc = None
     if private.get("library_id"):
         from .libraries import _root as libraries_root
@@ -703,6 +707,7 @@ def _refuse_server_paths(body: RunIn) -> None:
     except Exception:                                                   # noqa: BLE001  the defaults stand
         return
     named = (["receptor"] if body.receptor else []) + [f"ligands[{i}].path" for i, l in enumerate(body.ligands) if l.path]
+    named += [f"engines[{i}].params.maps_fld" for i, e in enumerate(body.engines) if e.params.get("maps_fld")]
     cause = ("Settings, Advanced: allow_server_paths is off. Paths were given in " + ", ".join(named[:5])
              + (f" and {len(named) - 5} more" if len(named) > 5 else "") + ".")
     raise LigandryError(403, "E_SERVER_PATHS_OFF", "Server paths are not accepted.", cause=cause,
@@ -714,7 +719,7 @@ def _through_gate(body: RunIn) -> Dict[str, Any]:
     """What the gate allows: the configuration to launch, the plan, the audits and what the gate said."""
     if body.plan_id:
         return _plan_door(body)
-    if body.receptor or any(l.path for l in body.ligands):
+    if body.receptor or any(l.path for l in body.ligands) or any(e.params.get("maps_fld") for e in body.engines):
         _refuse_server_paths(body)
     ligands = _ligands_of(body)
     receptor = _receptor_path(body)
@@ -916,6 +921,7 @@ def _flex_facts(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def run_document(run: Dict[str, Any]) -> Dict[str, Any]:
+    from ..export import script_unavailable_reason
     meta = run.get("meta") or {}
     rid = run["id"]
     st = store()
@@ -991,7 +997,8 @@ def run_document(run: Dict[str, Any]) -> Dict[str, Any]:
             "created": run.get("created"), "finished": run.get("finished"), "created_at": _iso(run.get("created")),
             "started_at": _iso(run.get("started") or meta.get("started")), "finished_at": _iso(run.get("finished")),
             "updated_at": _iso(run.get("updated")), "plan_id": run.get("plan_id"), "plan_hash": run.get("plan_hash") or record.get("plan_hash"),
-            "record_hash": run.get("record_hash"), "draft_id": run.get("draft_id"), "is_example": bool(run.get("is_example")),
+            "record_hash": run.get("record_hash"), "script_unavailable_reason": script_unavailable_reason(run),
+            "draft_id": run.get("draft_id"), "is_example": bool(run.get("is_example")),
             "is_trust_check": bool(run.get("is_trust_check")), "replicate_group": run.get("replicate_group"),
             "starred": bool(run.get("starred")), "tags": run.get("tags") or [], "notes": run.get("notes"),
             "config": redact({k: v for k, v in config.items() if k not in ("overrides", "ligand_dir")}), "counts": counts,
@@ -1425,15 +1432,30 @@ def _draft_from(run: Dict[str, Any], name: str, changes: List[str], engines: Opt
         draft_engines.append({"id": e.get("engine_id") or e.get("id"), "use": True, "preset": e.get("preset") or e.get("effort") or "custom",
                               "params": params, "workers": e.get("workers"), "batch_size": e.get("batch_size"),
                               "timeout_s": e.get("timeout"), "seeds": seeds, "replicates": replicates if replicates in (1, 3, 5) else 1})
+    from .drafts import draft_flexibility
+    # An exact repeat preserves the scientific choices of the parent plan.
+    from ..plan.store import NotFound, PlanStore
+    repeat = {}
+    if kind == "duplicate" and run.get("plan_id"):
+        try:
+            repeat = PlanStore(data_dir()).draft(run["plan_id"]) or {}
+        except NotFound:
+            pass  # Legacy screens may not have an archived draft.
+    if repeat.get("engines"):
+        effective = {entry["id"]: entry for entry in draft_engines}
+        draft_engines = [{**entry, "seeds": effective.get(entry["id"], {}).get("seeds") or entry.get("seeds") or []}
+                         for entry in repeat["engines"]]
     box = config.get("box")
     inline = [l for l in config.get("ligands", []) if isinstance(l, dict) and (not ligands or l.get("name") in set(ligands))]
     return {"name": name, "derived_from": {"kind": kind, "run_id": run["id"], "plan_id": run.get("plan_id"), "changes": changes},
-            "target": {"receptor_id": config.get("target_id"), "path": None, "ph": config.get("ph", 7.4)},
-            "pocket": {"box": box, "spacing": config.get("grid_spacing", 0.375)},
-            "molecules": {"library_id": config.get("library_id"), "ligands": inline,
+            "target": repeat.get("target") or {"receptor_id": config.get("target_id"), "path": None, "ph": config.get("ph", 7.4)},
+            "pocket": repeat.get("pocket") or {"box": box, "spacing": config.get("grid_spacing", 0.375)},
+            "molecules": repeat.get("molecules") or {"library_id": config.get("library_id"), "ligands": inline,
                           "selection": {"names": ligands} if ligands else None, "controls": config.get("controls", [])},
-            "engines": draft_engines, "flexibility": config.get("flexibility") or (record.get("flexibility") if isinstance(record.get("flexibility"), dict) else None) or {},
-            "decisions": {}, "seeds_of_origin": (run.get("meta") or {}).get("seeds", {}), "from_run": run["id"],
+            "engines": draft_engines,
+            "flexibility": repeat.get("flexibility") or draft_flexibility(config.get("flexibility") or record.get("flexibility") or {}),
+            "decisions": repeat.get("decisions") or {}, "acks": repeat.get("acks") or [],
+            "seeds_of_origin": (run.get("meta") or {}).get("seeds", {}), "from_run": run["id"],
             "receptor": redact(config.get("receptor")), "changes": changes}
 
 
@@ -1472,9 +1494,11 @@ def _store_draft(draft: Dict[str, Any]) -> tuple:
         from ..plan.store import DraftStore
     except ImportError:
         return None, None
+    from .drafts import DUPLICATE_RESPONSE_FIELDS
     try:
-        doc, etag = DraftStore(data_dir()).create(draft)
-    except Exception:                                               # noqa: BLE001  the draft store refused: the draft is still returned inline
+        editable = {key: value for key, value in draft.items() if key not in DUPLICATE_RESPONSE_FIELDS}
+        doc, etag = DraftStore(data_dir()).create(editable)
+    except OSError:
         return None, None
     return doc.get("id"), etag
 
@@ -1972,6 +1996,10 @@ def _preview_for_run(run_id: str, body: Optional[ExportIn]) -> Tuple[Dict[str, A
     if body.include.table_parquet:
         raise LigandryError(422, "E_VALIDATION", "Parquet tables need the `parquet` component, which is not installed.",
                             fixes=[{"id": "install", "label": "Install the component", "kind": "install", "component": "parquet"}])
+    if request["include"].get("script"):
+        from ..export import script_unavailable_reason
+        if reason := script_unavailable_reason(run):
+            raise LigandryError(422, "E_VALIDATION", reason, severity="invalid")
     table = results_api.table_for(run_id)
     names = zipper.selected_names(table, request["what"])
     preview = zipper.preview(run, table, names, request)
@@ -1995,6 +2023,8 @@ def create_export(run_id: str, body: Optional[ExportIn] = None) -> Dict[str, Any
     out = _export_dir(run_id) / f"{export_id}.zip"
 
     def work(ctx) -> str:
+        # The worker owns transitions so a fast completion cannot be overwritten.
+        store().update_export(export_id, "building", {"job_id": ctx.id, "preview": preview})
         try:
             result = zipper.build(run_id, request, names, out, ctx)
             store().update_export(export_id, "ready", {**result, "job_id": ctx.id})
@@ -2004,7 +2034,6 @@ def create_export(run_id: str, body: Optional[ExportIn] = None) -> Dict[str, Any
         return f"/api/exports/{export_id}"
 
     job = jobs_api.start("export", work, title=f"Export of {run['name']}")
-    store().update_export(export_id, "building", {"job_id": job.id, "preview": preview})
     return {"export_id": export_id, "job": jobs_api.ref_of(job), "preview": preview, "status_url": f"/api/exports/{export_id}"}
 
 

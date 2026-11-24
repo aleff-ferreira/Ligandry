@@ -1,4 +1,11 @@
 {
+  "plan.E_SUPPLIED_MAPS.title": "Check the supplied AutoGrid maps.",
+  "plan.E_ZINC_MAPS_REQUIRED.title": "This receptor needs zinc-specific AutoGrid maps.",
+  "plan.engines.repeat_via_record": "For another seed, open the completed screen’s Record, choose Duplicate as draft, and change the seed under Engines.",
+  "plan.target.as_supplied.title": "Prepared PDBQT used as supplied",
+  "plan.target.as_supplied.help": "Ligandry keeps the coordinates, charges and atom types in this file. To change its contents, prepare and upload a new receptor.",
+  "plan.target.as_supplied.contents": "Retained waters: {waters}. Retained groups: {groups}.",
+  "plan.target.as_supplied.none": "none",
   "plan.ADG-BOX-BIG.title": "Large box: building maps takes minutes and uses hundreds of MB. Scores from a large box are not comparable with scores from a pocket box.",
   "plan.ADG-BOX-MAX.title": "This box is {edge} Å wide. AutoDock-GPU supports at most {points} grid points per side, which is {max} Å at {spacing} Å spacing. Make the box smaller or the spacing coarser.",
   "plan.ADG-BOX-SMALL.title": "{n} of {total} molecules are longer than this box.",
