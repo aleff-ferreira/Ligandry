@@ -6206,6 +6206,7 @@ export type components = {
             } | null;
             record_hash?: string | null;
             replicate_group?: string | null;
+            script_unavailable_reason?: string | null;
             sentence?: components["schemas"]["SentenceToken"][];
             sentence_plain?: string;
             /** @enum {string} */

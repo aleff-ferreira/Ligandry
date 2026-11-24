@@ -362,7 +362,10 @@ export const planLigandAuditQuery = (id: string, name: string) =>
 export const resultsQuery = (id: string, query: { cursor?: string; limit?: number; sort?: string; filter?: string; q?: string } = {}) =>
   queryOptions({
     queryKey: keys.results(id, query, query.sort),
-    queryFn: async () => unwrap(await api.GET('/api/runs/{id}/results', { params: { path: { id }, query } })),
+    // Without a limit the server returns the legacy flat result list.
+    queryFn: async () => unwrap(await api.GET('/api/runs/{id}/results', {
+      params: { path: { id }, query: { ...query, limit: query.limit ?? 1000 } },
+    })),
     staleTime: STALE.live,
   });
 

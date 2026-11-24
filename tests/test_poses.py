@@ -128,10 +128,20 @@ def test_the_typed_result_routes_take_real_engine_output_and_name_no_server_path
     assert c.get(f"{base}/results/nobody").status_code == 404 and c.get(f"{base}/results/nobody/explain?field=gnina.score").status_code == 404
 
 
-def test_pose_listing_from_real_dlg_and_gnina_output(client):
+def test_pose_listing_from_real_dlg_and_gnina_output(client, monkeypatch):
+    from ligandry import poses
     c, home = client
     rid = seeded_run(home)
+    engines_listed = []
+    list_poses = poses.list_poses
+
+    def count_listing(result, **kwargs):
+        engines_listed.append(result["engine"])
+        return list_poses(result, **kwargs)
+
+    monkeypatch.setattr(poses, "list_poses", count_listing)
     doc = c.get(f"/api/runs/{rid}/results/benznidazole/poses").json()
+    assert sorted(engines_listed) == ["autodock-gpu", "gnina"]
     assert doc["ligand"] == "benznidazole" and set(doc["engines"]) == {"autodock-gpu", "gnina"}
     adg = doc["engines"]["autodock-gpu"]
     assert adg["available"] and adg["native_format"] == "pdbqt" and adg["frame"] == "receptor" and len(adg["poses"]) == 5

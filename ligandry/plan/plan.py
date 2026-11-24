@@ -23,7 +23,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..engines import REGISTRY, BatchEngine, BatchSpec, Box, Engine, JobSpec, Ligand
 from ..paths import get_data, get_home
-from ..prep.grid import DEFAULT_LIGAND_TYPES, GridSpec, grid_key
+from ..prep.grid import DEFAULT_LIGAND_TYPES, GridSpec, grid_key, pdbqt_atom_types, supplied_grid_hash
 from ..prep.ligands import tool_versions, worker_python, worker_script
 from ..prep.meeko_worker import (AD4_TORSIONAL_KCAL_PER_BOND, DEFAULT_FLEXIBILITY, effective_flexibility, is_default_flexibility,
                                  safe_name)
@@ -92,6 +92,8 @@ class ReceptorInfo:
     hydrogens: str = "auto"                                      # kept | added | auto
     ph: Optional[float] = None
     hetero_choices: Dict[str, str] = field(default_factory=dict)  # resname -> keep | remove, from the target's choices
+    as_supplied: bool = False
+    water_choice: str = "remove"
 
 
 def file_sha(path: Path) -> str:
@@ -107,8 +109,9 @@ def default_receptor_resolver(target) -> Optional[ReceptorInfo]:
         except Exception:                                          # noqa: BLE001  unknown id, or the package is absent
             return None
         d = targets.root() / doc["id"]
+        as_supplied = doc["format"] == "pdbqt"
         try:
-            path, _ = targets.cleaned_pdb(doc)
+            path = targets.supplied_pdbqt(doc) if as_supplied else targets.cleaned_pdb(doc)[0]
         except Exception:                                          # noqa: BLE001  cleaning needs the worker: fall back to the file
             path = targets.original_path(doc)
         analysis = doc.get("analysis") or {}
@@ -118,15 +121,22 @@ def default_receptor_resolver(target) -> Optional[ReceptorInfo]:
         hetero = [{"id": g["resname"], "count": g.get("count", 1), "role": (g.get("role") or {}).get("label") if isinstance(g.get("role"), dict) else g.get("role")}
                   for g in list(analysis.get("hetero_groups", [])) + list(analysis.get("ions", [])) if not g.get("additive")]
         hydrogens = "auto"
-        if prepared.get("state") == "done":
+        if as_supplied:
+            hydrogens = "kept"
+            prepared_path = path
+        elif prepared.get("state") == "done":
             hydrogens = "added" if prepared.get("hydrogens_added") else "kept"
         return ReceptorInfo(Path(path), doc.get("name") or Path(doc["filename"]).name, doc["sha256"], doc["id"],
                             list(choices.get("chains") or []), hetero,
                             [{"id": r["resname"], "count": r.get("count", 1), "standard": r.get("standard")} for r in analysis.get("nonstandard_residues", [])],
                             int((analysis.get("waters") or {}).get("count", 0)) if isinstance(analysis.get("waters"), dict) else 0,
                             [g["resname"] for g in analysis.get("hetero_groups", []) if g.get("additive")],
-                            list(doc.get("decisions") or []), prepared_path, prepared.get("sha256"), hydrogens,
-                            choices.get("ph"), {k: v for k, v in (choices.get("hetero") or {}).items() if v})
+                            [] if as_supplied else list(doc.get("decisions") or []),
+                            prepared_path, file_sha(path) if as_supplied else prepared.get("sha256"), hydrogens,
+                            choices.get("ph"),
+                            {g["id"]: "keep" for g in hetero} if as_supplied else
+                            {k: v for k, v in (choices.get("hetero") or {}).items() if v},
+                            as_supplied=as_supplied, water_choice="keep" if as_supplied else choices.get("waters", "remove"))
     if target.path and Path(target.path).is_file():
         return ReceptorInfo(Path(target.path), Path(target.path).name, file_sha(Path(target.path)))
     return None
@@ -427,7 +437,7 @@ def _target_doc(receptor: ReceptorInfo, draft: Draft) -> PlanTarget:
             actions.append({"key": key, "action": choice, "by": "you"})
     for name in receptor.additives:
         if name not in {a["key"] for a in actions}:
-            actions.append({"key": name, "action": draft.target.additives, "by": "default"})
+            actions.append({"key": name, "action": "keep" if receptor.as_supplied else draft.target.additives, "by": "default"})
     hydrogens = receptor.hydrogens if receptor.hydrogens != "auto" else ({"keep": "kept", "add": "added"}.get(draft.target.hydrogens, "auto"))
     return PlanTarget(receptor_id=receptor.id, name=receptor.name, sha256=receptor.sha256,
                       prepared={"sha256": receptor.prepared_sha, "state": "done"} if receptor.prepared_sha else None,
@@ -590,11 +600,33 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                                    fixes=[Fix(id="install:rdkit-meeko", label="Install RDKit and Meeko", kind="install", component="rdkit-meeko")]))
         audit_message = str(exc)
 
+    # Supplied maps are a scientific input and their contents can change in place.
+    supplied_grids = {}
+    for engine, ed, _, _ in engine_rows:
+        path = ed.params.get("maps_fld")
+        if "needs_grid_maps" not in engine.capabilities or box is None:
+            continue
+        if not path:
+            if receptor and receptor.as_supplied and "TZ" in pdbqt_atom_types(receptor.path):
+                notices.append(_notice("E_ZINC_MAPS_REQUIRED", "blocker", "This receptor needs zinc-specific AutoGrid maps.",
+                                       cause="The prepared receptor contains TZ atoms. Supply the matching .maps.fld under Engines.",
+                                       subject=Subject(kind="engine", id=engine.id),
+                                       fixes=[Fix(id="maps", label="Open engine settings", kind="navigate", to="engines")]))
+            continue
+        try:
+            spec = GridSpec.from_box(box, draft.pocket.spacing)
+            supplied_grids[engine.id] = supplied_grid_hash(Path(str(path)), spec)
+        except PrepError as exc:
+            notices.append(_notice("E_SUPPLIED_MAPS", "blocker", "Check the supplied AutoGrid maps.",
+                                   cause=str(exc), subject=Subject(kind="engine", id=engine.id),
+                                   fixes=[Fix(id="maps", label="Open engine settings", kind="navigate", to="engines")]))
+
     # ---- the plan's identity: its inputs ------------------------------------------------------------
     plan_hash = content_hash({"draft": dhash, "receptor": receptor.sha256 if receptor else None,
                               "prepared": receptor.prepared_sha if receptor else None, "library": mol_ref.sha256,
                               "versions": versions, "limits": {eid: (_limits_identity(lim) if lim else None) for eid, lim in limits_by_engine.items()},
-                              "installed": {e.id: inst for e, _, inst, _ in engine_rows}, "legacy": ctx.legacy})
+                              "installed": {e.id: inst for e, _, inst, _ in engine_rows}, "legacy": ctx.legacy,
+                              **({"supplied_grids": supplied_grids} if supplied_grids else {})})
     plan_id = plan_hash[:12]
 
     set_key = set_hash(active) if active else "empty"
@@ -1004,12 +1036,19 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     disk_mb = 0.0
     if receptor is not None:
         reused_receptor = receptor.prepared_sha is not None
-        steps.append(Step(id="prepare_receptor", title="Prepare the protein", seconds=Range(low=0 if reused_receptor else 5, high=1 if reused_receptor else 90),
+        protein_detail = ("Coordinates, charges and atom types kept from the supplied PDBQT." if receptor.as_supplied
+                          else f"hydrogens {'kept' if draft.target.hydrogens == 'keep' else 'added at pH ' + str(draft.target.ph) if draft.target.hydrogens == 'add' else 'kept when the file has them, else added at pH ' + str(draft.target.ph)}")
+        steps.append(Step(id="prepare_receptor", title="Use prepared protein" if receptor.as_supplied else "Prepare the protein",
+                          seconds=Range(low=0 if reused_receptor else 5, high=1 if reused_receptor else 90),
                           evidence="estimate", reuse="already prepared: reused" if reused_receptor else None,
-                          detail=f"hydrogens {'kept' if draft.target.hydrogens == 'keep' else 'added at pH ' + str(draft.target.ph) if draft.target.hydrogens == 'add' else 'kept when the file has them, else added at pH ' + str(draft.target.ph)}"))
+                          detail=protein_detail))
         total_low, total_high = total_low + (0 if reused_receptor else 5), total_high + (1 if reused_receptor else 90)
-    maps_engines = [e for e, _, _, _ in engine_rows if "needs_grid_maps" in e.capabilities]
+    maps_engines = [e for e, ed, _, _ in engine_rows if "needs_grid_maps" in e.capabilities and not ed.params.get("maps_fld")]
     reuse: Dict[str, Any] = {"prepared_ligands": len(cached), "maps": {"cached": False, "key": None}}
+    for eid, sha in supplied_grids.items():
+        steps.append(Step(id="supplied_maps", engine=eid, title="Use supplied AutoGrid maps",
+                          seconds=Range(low=0, high=0), evidence="measured_here",
+                          detail=f"SHA-256 of the field and its referenced files · {sha}"))
     if maps_engines and box is not None:
         spec = GridSpec.from_box(box, draft.pocket.spacing)
         volume = spec.size[0] * spec.size[1] * spec.size[2]
@@ -1055,13 +1094,14 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     removed_phrases: List[str] = []
     kept: List[str] = []
     if receptor is not None:
-        if draft.target.waters == "remove":
-            removed_phrases.append("waters")
-        if receptor.additives and draft.target.additives == "remove":
-            removed_phrases.append(join_names(receptor.additives))
-        hetero_answers = {**receptor.hetero_choices, **draft.target.hetero}
+        water_choice = receptor.water_choice if receptor.id else draft.target.waters
+        hetero_answers = receptor.hetero_choices if receptor.as_supplied else {**receptor.hetero_choices, **draft.target.hetero}
         removed_groups = [g for g, choice in sorted(hetero_answers.items()) if choice == "remove"]
         kept = [g for g, choice in sorted(hetero_answers.items()) if choice == "keep"]
+        if receptor.waters:
+            (kept if water_choice == "keep" else removed_phrases).append("waters")
+        if receptor.additives:
+            (kept if receptor.as_supplied or draft.target.additives == "keep" else removed_phrases).extend(receptor.additives)
         if removed_groups:
             removed_phrases.append(", ".join(removed_groups))
     seed_values = {ep.seed for ep in engine_plans if ep.seed is not None}
@@ -1087,7 +1127,9 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
              "engines_status": "chosen" if any_chosen_engine else "default", "rigid_ack": ack_ok and rigid_requested,
              "hetero_status": "decision" if any(d.kind == "hetero_group" for d in open_) else ("chosen" if (draft.target.hetero or (receptor and receptor.hetero_choices)) else "default"),
              "tools": versions, "conformer": conformer_text, "flex_text": _flex_text(flex), "spacing": draft.pocket.spacing,
-             "engine_methods": engine_methods}
+             "protein_prep": "prepared PDBQT used as supplied" if receptor and receptor.as_supplied else None,
+             "supplied_ligands": len(supplied_all) if supplied_answer and supplied_answer.option == "dock_as_is" else 0,
+             "supplied_grids": supplied_grids, "engine_methods": engine_methods}
     tokens, sentence_plain = sentence(facts, "future")
     _, sentence_past = sentence(facts, "past")
 
@@ -1144,7 +1186,8 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         reproducibility=Reproducibility(versions={**(versions or {}), **{f"engine:{e.id}": (e.detect(ctx.prefix).version or "unknown") for e, _, inst, _ in engine_rows if inst}},
                                         limits={eid: _limits_model(lim) for eid, lim in limits_by_engine.items() if lim},
                                         hashes={"receptor": receptor.sha256 if receptor else None, "prepared_receptor": receptor.prepared_sha if receptor else None,
-                                                "library": mol_ref.sha256, "options": okey}, seeds=seeds,
+                                                "library": mol_ref.sha256, "options": okey,
+                                                **{f"supplied_maps:{eid}": sha for eid, sha in supplied_grids.items()}}, seeds=seeds,
                                         device={"id": d, "name": d} if (d := next((ed.device for _, ed, _, _ in engine_rows if ed.device), None)) else None),
         policies_applied=policies_applied, commands=commands, methods=methods(facts),
         trust_checks=TrustChecksDoc(redock={"available": False, "seconds": None, "reason": "No reference molecule in this plan."},
@@ -1165,7 +1208,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                "skips": {ep.id: {r.name: r.cells[ep.id][1] for r in rows if r.cells.get(ep.id, ("", ""))[0] in ("skipped", "left_out")} for ep in engine_plans},
                "engine_params": {ep.id: ep.params for ep in engine_plans}, "box": {"center": list(box.center), "size": list(box.size)} if box else None,
                "ph": draft.target.ph, "spacing": draft.pocket.spacing, "controls": list(draft.molecules.controls),
-               "needs_audit": needs_audit, "versions": versions}
+               "needs_audit": needs_audit, "versions": versions, "supplied_grids": supplied_grids}
     return plan, ledger, private
 
 

@@ -41,6 +41,26 @@ def test_create_read_patch_with_etag(client):
     assert r.status_code == 404 and r.json()["error"]["code"] == "E_NOT_FOUND"
 
 
+
+def test_save_during_background_review_and_discard_obsolete_plan(client):
+    before = client.post("/api/drafts", json={"name": "first"})
+    draft_id = before.json()["id"]
+    etag = before.headers["etag"]
+    drafts = DraftStore(data_dir())
+    drafts.set_plan_link(draft_id, "aaaa", "old", expected_etag=etag)
+    assert client.get(f"/api/drafts/{draft_id}").headers["etag"] == etag
+    updated = client.patch(f"/api/drafts/{draft_id}", json={"name": "next"}, headers={"If-Match": etag})
+    assert updated.status_code == 200 and updated.json()["name"] == "next"
+    drafts.set_plan_link(draft_id, "bbbb", "stale", expected_etag=etag)
+    assert (client.get(f"/api/drafts/{draft_id}").json().get("plan") or {}).get("plan_id") != "bbbb"
+
+
+def test_existing_duplicate_documents_can_still_be_edited(client):
+    drafts = DraftStore(data_dir())
+    draft, etag = drafts.create({"name": "old", "from_run": "legacy", "changes": [], "seeds_of_origin": {}})
+    saved = client.patch(f"/api/drafts/{draft['id']}", json={"name": "new"}, headers={"If-Match": etag})
+    assert saved.status_code == 200 and saved.json()["name"] == "new"
+
 def test_rigid_needs_the_acknowledgement_record(client):
     r = client.post("/api/drafts", json={"flexibility": {"mode": "rigid"}})
     assert r.status_code == 422 and r.json()["error"]["code"] == "RIGID_ACK_REQUIRED"

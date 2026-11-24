@@ -16,7 +16,7 @@ type Patch = (change: (draft: Draft) => Plain, meta?: PatchMeta) => void;
 
 // ---- Repeatability ---------------------------------------------------------------------------------------------------------------------
 
-export function Repeatability({ draft, plan, patch, replicatesEnabled, replicatesReason }: { draft: Draft; plan: Plan | null; patch: Patch; replicatesEnabled: boolean; replicatesReason: string | undefined }) {
+export function Repeatability({ draft, plan, patch, replicatesEnabled }: { draft: Draft; plan: Plan | null; patch: Patch; replicatesEnabled: boolean; replicatesReason: string | undefined }) {
   const seed = seedOf(draft.engines ?? [], plan?.engines ?? []);
   const used = (draft.engines ?? []).filter(isUsed);
   const replicates = used[0]?.replicates ?? 1;
@@ -48,9 +48,10 @@ export function Repeatability({ draft, plan, patch, replicatesEnabled, replicate
           valueKey={seed.value}
           resetLabel={copy('ui.setting.reset_named', { label: copy('ui.seed.label') })}
           resetTo={copy('ui.setting.reset_to', { value: copy('plan.settings.seed_chosen') })}
-          onReset={() => patch((d) => editAllEngines(d, (e) => ({ ...e, seeds: [] }), isUsed), settingMeta({ step: 'engines', id: 'engines:seed', label: copy('ui.seed.label'), from: formatInteger(seed.value ?? 0), to: copy('plan.settings.seed_chosen'), reset: true }))}
+          onReset={() => patch((d) => editAllEngines(d, (e) => ({ ...e, seed: null, seeds: [] }), isUsed), settingMeta({ step: 'engines', id: 'engines:seed', label: copy('ui.seed.label'), from: formatInteger(seed.value ?? 0), to: copy('plan.settings.seed_chosen'), reset: true }))}
         />
       ) : null}
+      {replicatesEnabled ? (
       <fieldset className="min-w-0 space-y-1 border-0 p-0" data-replicates="">
         <legend className="mb-1 text-sm font-[500] text-ink">
           <span className="inline-flex items-center gap-2">
@@ -60,14 +61,12 @@ export function Repeatability({ draft, plan, patch, replicatesEnabled, replicate
         </legend>
         <div className="flex flex-wrap items-center gap-4">
           {([1, 3, 5] as const).map((n) => (
-            <label key={n} className={cn('flex items-center gap-2', replicatesEnabled ? 'cursor-pointer' : 'cursor-not-allowed text-ink-disabled')}>
+            <label key={n} className="flex cursor-pointer items-center gap-2">
               <input
                 type="radio"
                 name={`${reasonId}-replicates`}
                 value={n}
                 checked={replicates === n}
-                disabled={!replicatesEnabled}
-                aria-describedby={replicatesEnabled ? undefined : reasonId}
                 onChange={() => patch((d) => editAllEngines(d, (e) => ({ ...e, replicates: n }), isUsed), settingMeta({ step: 'engines', id: 'engines:replicates', label: copy('plan.engines.replicates'), from: String(replicates), to: String(n) }))}
                 className="h-5 w-5 accent-[var(--ink-1)]"
               />
@@ -75,8 +74,7 @@ export function Repeatability({ draft, plan, patch, replicatesEnabled, replicate
             </label>
           ))}
         </div>
-        {replicatesEnabled ? <p className="text-sm text-ink-2">{copy('plan.engines.replicates_help', { n: String(Math.max(1, replicates)) })}</p> : <WhyNot id={reasonId} reason={replicatesReason ?? ''} />}
-        {replicatesEnabled ? (
+        <p className="text-sm text-ink-2">{copy('plan.engines.replicates_help', { n: String(Math.max(1, replicates)) })}</p>
           <SettingMeta
             defaultText="1"
             changed={replicates !== 1}
@@ -87,8 +85,10 @@ export function Repeatability({ draft, plan, patch, replicatesEnabled, replicate
             compare={<WhatIfCompare label={copy('plan.engines.replicates')} yoursText={String(replicates)} defaultText="1" toDefault={(d) => editAllEngines(d, (e) => ({ ...e, replicates: 1 }), isUsed)} onUseDefault={() => patch((d) => editAllEngines(d, (e) => ({ ...e, replicates: 1 }), isUsed), settingMeta({ step: 'engines', id: 'engines:replicates', label: copy('plan.engines.replicates'), from: String(replicates), to: '1', reset: true }))} />}
             compareLabel={copy('plan.engines.replicates')}
           />
-        ) : null}
       </fieldset>
+      ) : (
+        <p className="text-sm text-ink-2">{copy('plan.engines.repeat_via_record')}</p>
+      )}
     </section>
   );
 }

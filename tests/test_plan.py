@@ -566,3 +566,23 @@ def test_a_preview_computes_a_plan_but_stores_nothing_starts_no_job_and_links_no
     # the same request without `preview` still stores a Plan the way it always did
     stored = client.post("/api/plan", json={"draft_id": created["id"], "wait": True}).json()
     assert client.get(f"/api/plan/{stored['plan_id']}").status_code == 200
+
+
+def test_matching_supplied_maps_have_a_review_step_and_input_fingerprint(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(FakePdbqt, "capabilities", frozenset({"needs_grid_maps"}))
+    fld = tmp_path / "test.maps.fld"
+    fld.write_text("#CENTER 1 2 3\n#NELEMENTS 64 64 64\n#SPACING 0.375\nvariable 1 file=test.C.map\n")
+    affinity = tmp_path / "test.C.map"
+    affinity.write_text("grid")
+    draft = draft_doc(tmp_path, supplied(tmp_path, {"molecule": 4}),
+                      pocket={"box": {"center": [1, 2, 3], "size": [24, 24, 24]}})
+    draft["engines"][0]["params"] = {"maps_fld": str(fld)}
+    good = plan_of(client, draft)
+    assert any(step["id"] == "supplied_maps" and step["evidence"] == "measured_here" for step in good["steps"])
+    affinity.write_text("different values")
+    updated = plan_of(client, draft)
+    assert updated["plan_hash"] != good["plan_hash"]
+    draft["pocket"]["box"]["center"] = [4, 5, 6]
+    mismatch = plan_of(client, draft)
+    assert any(notice["code"] == "E_SUPPLIED_MAPS" for notice in mismatch["blockers"])
+    assert not mismatch["can_start"]

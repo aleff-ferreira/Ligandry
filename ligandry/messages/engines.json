@@ -1,4 +1,8 @@
 {
+  "engines.card.check": "Check this engine",
+  "engines.card.check_reason": "Open the engine page and run its self-test. Return here once the test passes.",
+  "engines.card.supplied_maps": "Use existing AutoGrid maps (optional)",
+  "engines.card.supplied_maps_help": "Enter the absolute path to the .maps.fld file on the Ligandry computer. Keep the referenced maps in the same folder and use the matching pocket coordinates. Leave this empty to build maps.",
   "engines.adg.name": "AutoDock-GPU",
   "engines.adg.card.what": "Tries many positions and shapes of each molecule in your pocket and scores them (AutoDock 4 scoring).",
   "engines.adg.card.protein": "The protein is held rigid.",

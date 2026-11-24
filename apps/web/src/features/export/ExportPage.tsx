@@ -3,8 +3,8 @@
 // pipeline scripts, pre-build archive manifest preview, bundle polling, and zero host paths.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useState } from 'react';
-import { api, asAppError, exportJobQuery, fetchText, runQuery, unwrap, type ExportIn } from '../../shared/api';
+import { useEffect, useState } from 'react';
+import { api, asAppError, exportJobQuery, fetchText, openStream, runQuery, unwrap, type ExportIn } from '../../shared/api';
 import { formatBytes, formatCount } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { useBreadcrumb } from '../../shared/shell';
@@ -18,6 +18,7 @@ import {
   RigidStamp,
   SegmentedControl,
   StatusPill,
+  TextField,
 } from '../../shared/ui';
 
 type ExportWhatMode = 'all' | 'filter' | 'top';
@@ -28,7 +29,11 @@ export function ExportPage() {
   const { id = 'run-finished' } = useParams({ strict: false }) as { id?: string };
   const run = useQuery(runQuery(id));
 
+  const scriptReason = run.data?.script_unavailable_reason;
+  const canExportScript = Boolean(run.data) && !scriptReason;
+
   const [whatMode, setWhatMode] = useState<ExportWhatMode>('all');
+  const [search, setSearch] = useState('');
   const [topN, setTopN] = useState<number | null>(50);
   const [incCsv, setIncCsv] = useState(true);
   const [incPoses, setIncPoses] = useState(true);
@@ -38,6 +43,8 @@ export function ExportPage() {
   const [incScript, setIncScript] = useState(true);
   const [incComplexes, setIncComplexes] = useState(false);
   const [incBibtex, setIncBibtex] = useState(false);
+  const [incMaps, setIncMaps] = useState(false);
+  const [incEngineOutputs, setIncEngineOutputs] = useState(false);
   const [viewerScript, setViewerScript] = useState<ViewerScriptMode>('none');
   const [scriptFormat, setScriptFormat] = useState<ScriptFormatMode>('bash');
 
@@ -48,14 +55,18 @@ export function ExportPage() {
   ]);
 
   const anySelected =
-    incCsv || incPoses || incRecord || incAudit || incReport || incScript || incComplexes || incBibtex;
+    incCsv || incPoses || incRecord || incAudit || incReport || (canExportScript && incScript) || incComplexes || incBibtex || incMaps || incEngineOutputs;
+
+  const disabledReason = whatMode === 'filter' && !search.trim()
+    ? copy('results.export.filter_required')
+    : !anySelected ? copy('results.export.none_selected') : undefined;
 
   const buildExportBody = (): ExportIn => ({
     what:
       whatMode === 'top'
         ? { kind: 'top', n: Math.max(1, topN ?? 50) }
         : whatMode === 'filter'
-          ? { kind: 'filter', filter: '' }
+          ? { kind: 'filter', filter: '', q: search.trim() }
           : { kind: 'all' },
     include: {
       table_csv: incCsv,
@@ -69,9 +80,9 @@ export function ExportPage() {
       report_html: incReport,
       citations_bibtex: incBibtex,
       figures: false,
-      maps: false,
-      engine_outputs: false,
-      script: incScript ? { format: scriptFormat, flavor: 'ligandry' } : null,
+      maps: incMaps,
+      engine_outputs: incEngineOutputs,
+      script: canExportScript && incScript ? { format: scriptFormat, flavor: 'ligandry' } : null,
       viewer_script: incComplexes && viewerScript !== 'none' ? viewerScript : null,
     },
     csv: { header_comments: true },
@@ -95,11 +106,26 @@ export function ExportPage() {
   const polledExport = useQuery({
     ...exportJobQuery(exportId ?? ''),
     enabled: Boolean(exportId),
+    refetchIntervalInBackground: true,
     refetchInterval: (q) => {
       const st = (q.state.data as { status?: string } | undefined)?.status;
       return st === 'finished' || st === 'done' || st === 'ready' || st === 'failed' ? false : 1500;
     },
   });
+
+  const exportEvents = createExport.data?.job?.events_url;
+  const refreshExport = polledExport.refetch;
+  useEffect(() => {
+    if (!exportEvents || !exportId || typeof EventSource === 'undefined') return;
+    const stream = openStream({
+      url: exportEvents,
+      scope: 'export',
+      onEvents: () => {},
+      onState: (state) => { if (state === 'ended') void refreshExport(); },
+      onResync: () => { void refreshExport(); },
+    });
+    return () => stream.close();
+  }, [exportEvents, exportId, refreshExport]);
 
   const scriptPreview = useMutation({
     mutationFn: async () =>
@@ -111,7 +137,7 @@ export function ExportPage() {
   });
 
   const isRigid = run.data?.banner?.stamp === 'rigid_body' || run.data?.flexibility?.mode === 'rigid';
-  const polledDoc = polledExport.data as { status?: string; download_url?: string } | undefined;
+  const polledDoc = polledExport.data as { status?: string; download_url?: string; error?: string | null } | undefined;
   const bundleStatus = polledDoc?.status ?? (exportRes as { status?: string } | undefined)?.status ?? 'running';
   const bundleReady = bundleStatus === 'finished' || bundleStatus === 'done' || bundleStatus === 'ready';
   const downloadHref =
@@ -120,6 +146,8 @@ export function ExportPage() {
     (exportId ? `/api/exports/${encodeURIComponent(exportId)}/download` : null);
   const scriptText = scriptPreview.data ?? null;
   const manifestDoc = manifestPreview.data ?? exportRes?.preview ?? null;
+  const bundleFailed = bundleStatus === 'failed';
+
 
   return (
     <div className="content-gutter mx-auto w-full max-w-[var(--layout-wizard-column)] space-y-6 py-6" data-export-page={id}>
@@ -148,6 +176,9 @@ export function ExportPage() {
             { value: 'top', label: copy('results.export.what_top_n') },
           ]}
         />
+        {whatMode === 'filter' ? (
+          <TextField label={copy('results.export.filter_label')} value={search} onChange={(event) => setSearch(event.currentTarget.value)} />
+        ) : null}
         {whatMode === 'top' ? (
           <div className="w-40">
             <NumberField
@@ -169,7 +200,9 @@ export function ExportPage() {
             <Checkbox label={copy('results.export.file.record_json')} checked={incRecord} onChange={setIncRecord} />
             <Checkbox label={copy('results.export.file.flex_audit_json')} checked={incAudit} onChange={setIncAudit} />
             <Checkbox label={copy('results.export.file.report_html')} checked={incReport} onChange={setIncReport} />
-            <Checkbox label={copy('results.export.file.script')} checked={incScript} onChange={setIncScript} />
+            {canExportScript ? <Checkbox label={copy('results.export.file.script')} checked={incScript} onChange={setIncScript} /> : null}
+            <Checkbox label={copy('results.export.file.maps')} checked={incMaps} onChange={setIncMaps} />
+            <Checkbox label={copy('results.export.file.engine_outputs')} checked={incEngineOutputs} onChange={setIncEngineOutputs} />
             <Checkbox
               label={copy('results.export.file.complexes_pdb')}
               checked={incComplexes}
@@ -197,7 +230,7 @@ export function ExportPage() {
               { value: 'chimerax', label: copy('results.export.viewer_chimerax') },
             ]}
           />
-          <SegmentedControl
+          {canExportScript ? <SegmentedControl
             label={copy('results.export.script_format_label')}
             value={scriptFormat}
             onChange={(v) => setScriptFormat(v as ScriptFormatMode)}
@@ -205,39 +238,46 @@ export function ExportPage() {
               { value: 'bash', label: copy('results.export.script_bash') },
               { value: 'slurm', label: copy('results.export.script_slurm') },
             ]}
-          />
+          /> : null}
         </div>
 
+        {scriptReason ? <p className="text-sm text-ink-2">{scriptReason}</p> : null}
         <p className="text-xs text-ink-3">{copy('results.export.no_paths_note')}</p>
 
         <div className="flex flex-wrap items-center gap-3 pt-2">
           <Button
             variant="primary"
-            onClick={() => createExport.mutate()}
+            onClick={() => {
+              manifestPreview.reset();
+              createExport.mutate();
+            }}
             loading={createExport.isPending}
-            disabledReason={!anySelected ? copy('results.export.none_selected') : undefined}
+            disabledReason={disabledReason}
           >
             {copy('ui.export_page.create')}
           </Button>
           <Button
             onClick={() => manifestPreview.mutate()}
             loading={manifestPreview.isPending}
-            disabledReason={!anySelected ? copy('results.export.none_selected') : undefined}
+            disabledReason={disabledReason}
           >
             {copy('results.export.preview_btn')}
           </Button>
           <a href={`/api/runs/${encodeURIComponent(id)}/results.csv`} download className="no-underline">
             <Button>{copy('ui.export_page.download')}</Button>
           </a>
-          <Button onClick={() => scriptPreview.mutate()} loading={scriptPreview.isPending}>
-            {scriptFormat === 'slurm' ? copy('results.export.script_generate_slurm') : copy('results.export.script_generate')}
-          </Button>
+          {canExportScript ? (
+            <Button onClick={() => scriptPreview.mutate()} loading={scriptPreview.isPending}>
+              {scriptFormat === 'slurm' ? copy('results.export.script_generate_slurm') : copy('results.export.script_generate')}
+            </Button>
+          ) : null}
         </div>
 
         {manifestDoc ? (
           <div className="space-y-3 rounded-2 border border-line bg-surface-2 p-4" data-export-manifest="">
             <div className="text-sm font-[600] text-ink">
               {copy('results.export.preview_title', {
+                count: manifestDoc.molecules ?? 0,
                 molecules: formatCount(manifestDoc.molecules ?? 0),
                 size: formatBytes(manifestDoc.total_bytes_estimate),
               })}
@@ -274,8 +314,8 @@ export function ExportPage() {
         {exportId ? (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2 border border-line p-3 text-sm text-ink-2">
             <div className="flex items-center gap-2">
-              <StatusPill kind={bundleReady ? 'done' : 'running'} />
-              <span>{bundleReady ? copy('results.export.ready') : exportId}</span>
+              <StatusPill kind={bundleFailed ? 'failure' : bundleReady ? 'done' : 'running'} />
+              <span role="status">{bundleFailed ? copy('results.export.failed') : bundleReady ? copy('results.export.ready') : exportId}</span>
             </div>
             {bundleReady && downloadHref ? (
               <a href={downloadHref} download className="no-underline">
@@ -283,10 +323,16 @@ export function ExportPage() {
                   {copy('results.export.download_bundle')}
                 </Button>
               </a>
+            ) : !bundleFailed ? (
+              <Button size="sm" onClick={() => void refreshExport()} loading={polledExport.isFetching}>
+                {copy('results.export.refresh_status')}
+              </Button>
             ) : null}
           </div>
         ) : null}
 
+        {bundleFailed && polledDoc?.error ? <Banner kind="failure" title={polledDoc.error} /> : null}
+        {polledExport.error ? <ErrorPanel error={asAppError(polledExport.error)} /> : null}
         {createExport.error ? <ErrorPanel error={asAppError(createExport.error)} /> : null}
         {manifestPreview.error ? <ErrorPanel error={asAppError(manifestPreview.error)} /> : null}
         {scriptPreview.error ? <ErrorPanel error={asAppError(scriptPreview.error)} /> : null}

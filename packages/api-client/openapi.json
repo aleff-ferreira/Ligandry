@@ -34776,6 +34776,7 @@
               "null"
             ]
           },
+          "script_unavailable_reason": { "type": ["string", "null"] },
           "record_hash": {
             "type": [
               "string",
