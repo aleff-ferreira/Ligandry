@@ -892,6 +892,10 @@ def _dynamicbind_pose_files(pose_path: Path) -> List[Tuple[Path, Optional[Path],
         if not rec_candidates:
             rec_candidates = sorted(folder.glob("*receptor*.pdb"))
         rec_file = rec_candidates[0] if rec_candidates else None
+        if rec_file is not None:
+            corrected = folder / "frame-corrected" / rec_file.name
+            if corrected.is_file():
+                rec_file = corrected
         out.append((sdf_file, rec_file, lddt, aff))
     return out
 
