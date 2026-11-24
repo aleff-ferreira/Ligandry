@@ -353,3 +353,16 @@ def test_a_pose_number_the_engine_never_wrote_is_404_and_needs_no_tool(bare):
     key = listing[0]["pose_id"].rsplit("-", 1)[0]
     assert c.get(url(rid, f"poses/{key}-99/validity")).status_code == 404
     assert c.get(url(rid, f"poses/{key}-0/validity")).status_code == 404
+
+
+def test_docking_frame_pdb_keeps_zinc_and_water_but_omits_zinc_scoring_point():
+    """Receptor viewers and geometry checks operate on physical atoms."""
+    records = []
+    for serial, (name, residue, kind) in enumerate(
+        [("ZN", "ZN", "Zn"), ("TZ", "ZN", "TZ"), ("O", "HOH", "OA")], 1
+    ):
+        atoms = f"HETATM{serial:5d} {name:>4s} {residue:>3s} M{301:4d}    {serial:8.3f}{0:8.3f}{0:8.3f}"
+        records.append(atoms.ljust(77) + kind)
+    pdb = pdbqt_to_pdb("\n".join(records))
+    result = [(line[12:16].strip(), line[76:78].strip().upper()) for line in pdb.splitlines() if line.startswith("HETATM")]
+    assert result == [("ZN", "ZN"), ("O", "O")]

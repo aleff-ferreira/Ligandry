@@ -879,7 +879,8 @@ def contacts(receptor_atoms: Sequence[Dict[str, Any]], ligand_atoms: Sequence[Di
             d = math.sqrt((r["x"] - a["x"]) ** 2 + (r["y"] - a["y"]) ** 2 + (r["z"] - a["z"]) ** 2)
             if d <= cutoff:
                 pairs.append({"chain": r["chain"], "resnum": r["resnum"], "resname": r["resname"], "receptor_atom": r["name"],
-                              "ligand_atom": a["name"], "distance_angstrom": round(d, 2)})
+                              "receptor_element": r["element"], "ligand_atom": a["name"], "ligand_element": a["element"],
+                              "ligand_atom_index": a.get("index"), "distance_angstrom": round(d, 2)})
     residues: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
     for p in pairs:
         key = (p["chain"], p["resnum"], p["resname"])

@@ -1192,6 +1192,8 @@ def pdbqt_to_pdb(text: str, name: str = "LIG", hetatm: bool = False) -> str:
                 out.append(line)
             continue
         atype = line[77:].strip() if len(line) > 77 else ""
+        if atype.upper() == "TZ":
+            continue  # AutoDock4Zn directional scoring point, not a physical receptor atom.
         element = _AD_ELEMENT.get(atype, atype[:1] if atype else line[12:16].strip()[:1])
         record = "HETATM" if hetatm else line[:6]
         body = line[6:54].ljust(48)
@@ -1940,15 +1942,16 @@ def contacts_doc(
     ligand_atoms = parse_atoms(text)
     for i, atom in enumerate(ligand_atoms):
         atom["index"] = i
+    if result["engine"] in ("boltz2", "dynamicbind"):
+        receptor_text, _ = pose_text(result, n, "pdb", prefix, receptor_text=receptor_text, part="protein")
     rec_atoms = parse_atoms(receptor_text)
     found = distance_contacts(rec_atoms, ligand_atoms, cutoff=cutoff)
     by_res: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
-    name_index = {a["name"]: a["index"] for a in ligand_atoms}
     for pair in found["pairs"]:
         key = (pair["chain"], pair["resnum"], pair["resname"])
         entry = by_res.setdefault(key, {"atoms": set(), "ligand": set(), "min": pair["distance_angstrom"]})
         entry["atoms"].add(pair["receptor_atom"])
-        entry["ligand"].add(name_index.get(pair["ligand_atom"], -1))
+        entry["ligand"].add(pair["ligand_atom_index"])
         entry["min"] = min(entry["min"], pair["distance_angstrom"])
     residues = []
     for (chain, resnum, resname), entry in by_res.items():

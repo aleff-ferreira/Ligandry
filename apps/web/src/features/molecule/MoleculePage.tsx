@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   asAppError,
   fetchText,
+  poseContactsQuery,
   poseMetaQuery,
   posesQuery,
   resultQuery,
@@ -36,6 +37,7 @@ import { ViewerShell } from "../../shared/viewer";
 import { FrozenCheckLine } from "./FrozenCheckLine";
 import { frozenCheckView } from "./frozenCheck";
 import { poseRolesForViewer } from "./poseRoles";
+import { selectedPoseContacts } from "./poseContacts";
 import { ValidityPanel } from "./ValidityPanel";
 
 type FigureLike = FigureProps["figure"];
@@ -393,6 +395,17 @@ export function MoleculePage() {
     enabled: Boolean(effectivePose),
     retry: false,
   });
+  const poseContacts = useQuery({
+    ...poseContactsQuery(id, ligand, effectivePose?.pose_id ?? "", contactCutoff),
+    enabled: Boolean(effectivePose && activeTab === "contacts"),
+  });
+  const measured = useMemo(
+    () => effectivePose && poseContacts.data?.pose_id === effectivePose.pose_id
+      ? selectedPoseContacts(poseContacts.data)
+      : null,
+    [effectivePose, poseContacts.data],
+  );
+
   const { roles: rolesInput, movedBonds } = poseRolesForViewer(
     poseMeta.isPending,
     poseMeta.data?.bond_roles ?? null,
@@ -873,9 +886,9 @@ export function MoleculePage() {
       />
     );
 
-  const filteredContacts = (data.contacts ?? []).filter(
-    (c) => c.distance_A <= contactCutoff,
-  );
+  const filteredContacts = effectivePose
+    ? measured?.residues ?? []
+    : (data.contacts ?? []).filter((c) => c.distance_A <= contactCutoff);
   const plif = rawPoses?.interaction_consensus ?? null;
   const plifEngines = plif?.engines ?? [];
   const plifResidues = plif?.residues ?? [];
@@ -897,10 +910,10 @@ export function MoleculePage() {
         <div className="flex-1">
           <Banner
             kind="info"
-            title={copy("results.molecule.contacts_honesty")}
+            title={copy("results.molecule.contacts_honesty", { cutoff: formatDecimal(contactCutoff, 1) })}
           />
         </div>
-        {data.contacts && data.contacts.length > 0 ? (
+        {effectivePose || data.contacts?.length ? (
           <div className="flex items-center gap-1.5 text-xs text-ink-2">
             <span>{copy("results.molecule.cutoff_label")}</span>
             {CONTACT_CUTOFFS.map((opt) => (
@@ -916,6 +929,22 @@ export function MoleculePage() {
           </div>
         ) : null}
       </div>
+      {effectivePose ? (
+        <h2 className="text-md font-[600] text-ink">{copy("results.molecule.contacts_for_pose", { rank: effectivePose.rank })}</h2>
+      ) : null}
+      {measured?.zinc.length ? (
+        <section className="panel space-y-2 p-5">
+          <h3 className="text-sm font-[600] text-ink">{copy("results.molecule.zinc_distances")}</h3>
+          <dl className="space-y-2 text-sm">
+            {measured.zinc.map(({ site, atoms }) => (
+              <div key={site} className="flex flex-wrap items-baseline gap-2">
+                <dt className="mono text-ink">{site}</dt>
+                <dd className="num text-ink-2">{atoms.map(({ label, distance }) => label + " " + formatDecimal(distance, 2) + " Å").join(" · ")}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      ) : null}
       {filteredContacts.length > 0 ? (
         <PocketDiagram2D
           ligandName={data.ligand}
@@ -1038,7 +1067,11 @@ export function MoleculePage() {
           </div>
         </section>
       ) : null}
-      {displayedContacts.length > 0 ? (
+      {effectivePose && poseContacts.isPending ? (
+        <Skeleton lines={3} label={copy("ui.state.loading")} />
+      ) : effectivePose && poseContacts.error ? (
+        <ErrorPanel error={asAppError(poseContacts.error)} />
+      ) : displayedContacts.length > 0 ? (
         <section className="panel p-5">
           <table className="w-full border-collapse text-sm">
             <thead>

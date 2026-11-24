@@ -753,6 +753,8 @@
   "plan.overview.open": "Open",
   "plan.overview.open_named": "Open {step}",
   "plan.overview.example": "Run the Example instead",
+  "plan.overview.new_blank": "New blank screen",
+  "plan.overview.finish_saving": "Finish saving this draft first.",
   "plan.overview.step_empty": "Nothing chosen yet.",
   "plan.overview.review_empty": "Nothing to review yet.",
   "plan.overview.review_ready": "Everything needed is chosen. Review it, then start.",
