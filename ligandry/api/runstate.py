@@ -25,7 +25,7 @@ _ACTIVE: Dict[str, Campaign] = {}
 _EVENTS: Dict[str, EventBuffer] = {}
 _LOGS: Dict[str, LogStore] = {}
 _JOURNALS: Dict[str, EventJournal] = {}
-LAUNCH_LOCK = threading.Lock()              # check-then-launch is atomic under it (11.2 restart)
+LAUNCH_LOCK = threading.RLock()              # check-then-launch is atomic under it (11.2 restart)
 _RUN_ID = re.compile(r"[0-9a-f]{12}")
 
 
@@ -63,6 +63,14 @@ def not_found(run_id: str) -> LigandryError:
                          subject=Subject(kind="run", id=run_id))
 
 
+def reconcile_running() -> RunStore:
+    """Check ownership after any launch in progress has registered its campaign."""
+    with LAUNCH_LOCK:
+        db = store()
+        db.reconcile_interrupted(active=list(_ACTIVE), recover_exports=False)
+        return db
+
+
 def get_run(run_id: str) -> Dict[str, Any]:
     """The run row, or a 404 error object. A `running` row without a process in this one is reconciled first."""
     if not _RUN_ID.fullmatch(run_id):
@@ -71,8 +79,7 @@ def get_run(run_id: str) -> Dict[str, Any]:
     if run is None:
         raise not_found(run_id)
     if run["status"] in ("running", "queued") and run_id not in _ACTIVE:
-        store().reconcile_interrupted(active=list(_ACTIVE))
-        run = store().get_run(run_id) or run
+        run = reconcile_running().get_run(run_id) or run
     return run
 
 

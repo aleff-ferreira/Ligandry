@@ -54,10 +54,16 @@ function InstallPill({ enabled }: { enabled: boolean }) {
   const { data } = useQuery({ ...installCurrentQuery(), enabled, refetchInterval: POLL_INSTALL_MS });
   const install = data?.install;
   if (!install || (install.status !== 'running' && install.status !== 'needs_input' && install.status !== 'paused')) return null;
-  const percent = install.progress.fraction === null ? copy('ui.install_pill.waiting_build') : formatPercent(install.progress.fraction);
-  const text = install.status === 'needs_input' ? copy('ui.install_pill.needs_input') : copy('ui.install_pill.progress', { percent });
+  const fraction = install.progress.indeterminate ? null : install.progress.fraction;
+  const text = install.status === 'needs_input'
+    ? copy('ui.install_pill.needs_input')
+    : install.status === 'paused'
+      ? copy('ui.install_pill.paused')
+      : fraction === null
+        ? copy('ui.install_pill.working')
+        : copy('ui.install_pill.progress', { percent: formatPercent(fraction) });
   return (
-    <Link to={`/setup/install/${install.id}` as never} className="inline-flex h-8 items-center gap-2 rounded-pill border border-line-2 bg-surface-2 px-3 text-xs no-underline text-ink" aria-label={copy('ui.install_pill.label', { percent })} data-install-pill="">
+    <Link to={`/setup/install/${install.id}` as never} className="inline-flex h-8 items-center gap-2 rounded-pill border border-line-2 bg-surface-2 px-3 text-xs no-underline text-ink" aria-label={copy('ui.install_pill.label', { status: text })} data-install-pill="">
       <StatusPill kind={install.status === 'needs_input' ? 'decision' : 'running'} word={text} />
     </Link>
   );

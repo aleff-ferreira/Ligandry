@@ -18,10 +18,12 @@ export function cardFor(c: ComponentDoc, engine: EngineDoc | null, titles: Recor
     id: c.id,
     title: titleOf(c),
     state,
-    why: state === 'needs_rebuild' && machine?.text ? machine.text : (c.why ?? c.description),
+    why: c.provided_by
+      ? copy('engines.manage.provided_by', { title: titles[c.provided_by] ?? c.provided_by })
+      : state === 'needs_rebuild' && machine?.text ? machine.text : (c.why ?? c.description),
     engine: c.engine_id ? { id: c.engine_id, verified: engine?.verified } : null,
     version: versionOf(c, engine),
-    sizeText: installed
+    sizeText: c.provided_by ? null : installed
       ? fillNodes(copy('engines.manage.sizes_installed'), { disk: <Measure kind="disk" text={facts.onDisk ?? facts.disk} basis={`component:${c.id}:size_on_disk`} evidence={c.sizes?.evidence} /> })
       : fillNodes(copy('ui.setup.choose.row_sizes'), {
           download: <Measure kind="download" text={facts.download} basis={`component:${c.id}:download_bytes`} evidence={c.sizes?.evidence} />,

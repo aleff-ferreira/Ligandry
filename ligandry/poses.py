@@ -365,12 +365,21 @@ def sdf_records(text: str) -> List[Tuple[str, Dict[str, str]]]:
     A record starts at its title line, and the title may be empty (OpenBabel writes GNINA's poses with an empty one): the line is
     part of the record, so only the terminator of the previous record is removed from the front, never every newline, or the
     counts line would move up by one and the pose could not be read."""
-    out = []
+    bodies: List[str] = []
     for record in _SDF_TERMINATOR.split(text):
-        if not record.strip():
+        stripped = record.strip()
+        if not stripped:
             continue
-        tags = {k.strip(): v.strip() for k, v in _SDF_TAG.findall(record)}
-        out.append((record.rstrip("\n") + "\n$$$$\n", tags))
+        if bodies and _SDF_TAG.match(stripped) and not re.search(r"^M  END\s*$", record, re.MULTILINE):
+            # GNINA can copy an SDF input terminator and then append its scores after it.
+            bodies[-1] = f"{bodies[-1].rstrip()}\n\n{stripped}"
+        else:
+            bodies.append(record)
+    out = []
+    for body in bodies:
+        tags = {k.strip(): v.strip() for k, v in _SDF_TAG.findall(body)}
+        ending = "\n\n$$$$\n" if tags else "\n$$$$\n"
+        out.append((body.rstrip("\n") + ending, tags))
     return out
 
 

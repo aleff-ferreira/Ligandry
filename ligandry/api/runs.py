@@ -614,6 +614,7 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
             config["grid_spacing"] = float(box["spacing"])
     if private.get("library_id"):
         config["library_id"] = private["library_id"]
+        config["planned_ligand_names"] = [ligand["name"] for ligand in private.get("ligands", [])]
     else:                                                           # inline molecules live in private.json or the draft the plan came from
         inline = [{k: l.get(k) for k in ("name", "smiles", "sequence", "path")} for l in (private.get("ligands") or []) if l.get("name")]
         config["ligands"] = inline or _draft_ligands(plan.get("draft_id"), plan_id)
@@ -830,8 +831,21 @@ def _engine_runs(config: Dict[str, Any]) -> List[EngineRun]:
     return out
 
 
+def _launch_ligands(config: Dict[str, Any]) -> List[Ligand]:
+    body = RunIn(**{k: v for k, v in config.items() if k in RunIn.model_fields})
+    ligands = _ligands_of(body)
+    planned = config.get("planned_ligand_names")
+    if planned is None:
+        return ligands
+    by_name = {ligand.name: ligand for ligand in ligands}
+    if not planned or any(name not in by_name for name in planned):
+        raise _refused("PLAN_STALE", "The planned molecule selection is no longer available.",
+                       "Open the draft to review its molecule set.", plan_id=config.get("plan_id"))
+    return [by_name[name] for name in planned]
+
+
 def _launch(run_id: str, config: Dict[str, Any], audits: Optional[Dict[str, Any]] = None, epoch_reason: str = "start",
-            plan: Optional[Dict[str, Any]] = None) -> None:
+            plan: Optional[Dict[str, Any]] = None, ligands: Optional[List[Ligand]] = None) -> None:
     """Start the campaign thread. Atomic: a second launch of the same run is refused under the lock (11.2 restart)."""
     with LAUNCH_LOCK:
         if run_id in active():
@@ -841,8 +855,8 @@ def _launch(run_id: str, config: Dict[str, Any], audits: Optional[Dict[str, Any]
             else:
                 raise LigandryError(409, "RUN_ACTIVE", "This screen is already running.", effect="Nothing was changed.",
                                     subject=Subject(kind="run", id=run_id))
-        body = RunIn(**{k: v for k, v in config.items() if k in RunIn.model_fields})
-        ligands = _ligands_of(body)
+        if ligands is None:
+            ligands = _launch_ligands(config)
         receptor = Path(config["receptor"])
         if not receptor.is_file():
             raise LigandryError(409 if epoch_reason != "start" else 422, "PLAN_STALE" if epoch_reason != "start" else "E_RECEPTOR_NOT_FOUND",
@@ -970,7 +984,12 @@ def run_document(run: Dict[str, Any]) -> Dict[str, Any]:
                         "headline_plain": flex_facts["text"], "options_hash": sha256_of(config.get("flexibility") or {})}
                        if config.get("flexibility") or rows else None)
     skipped_n = counts.get("skipped", 0)
-    banner = {"protein": "Protein held rigid", "molecules": flex_facts["text"],
+    protein_modes = {getattr(REGISTRY.get(eid), "protein_treatment", "rigid") for eid in engine_ids}
+    protein = ("Protein predicted with the ligand" if protein_modes == {"predicted"}
+               else "Protein can move" if protein_modes == {"moves"}
+               else "Protein treatment varies by engine" if protein_modes & {"predicted", "moves"}
+               else "Protein held rigid")
+    banner = {"protein": protein, "molecules": flex_facts["text"],
               "seed": (f"Seed {seed_values[0]}" if len(seed_values) == 1 else f"Seeds {', '.join(str(s) for s in seed_values)}") if seed_values
               else ("No seed parameter" if seeds else "Seed not recorded yet"),
               "skipped": f"{skipped_n} skipped" if skipped_n else None, "policies": [],
@@ -1038,18 +1057,20 @@ def start_run(body: RunIn) -> RunCreated:
     plan = passed["plan"]
     name = body.name or config.get("name") or (plan or {}).get("name") or f"screen {int(time.time())}"
     config["name"] = name
-    run_id = store().create_run(name, config, plan_id=config.get("plan_id"),
-                                plan_hash=(plan or {}).get("plan_hash") or config.get("plan_hash"), tags=body.tags,
-                                draft_id=(plan or {}).get("draft_id"), is_example=bool((plan or {}).get("is_example")),
-                                meta={"gate": passed["gate"], "decisions": {k: {"answers": v, "at": _iso(time.time())}
-                                                                             for k, v in body.decisions.items()}})
-    if body.notes:
-        store().patch_run(run_id, notes=body.notes)
-    record = _seal(plan, run_id, {**config, "decisions": body.decisions, "gate": passed["gate"]})
-    store().set_record(run_id, record, plan_id=config.get("plan_id"), plan_hash=record.get("plan_hash"))
-    if plan is not None:
-        _mark_draft_started(plan.get("draft_id"), run_id)
-    _launch(run_id, config, passed["audits"], plan=plan)
+    ligands = _launch_ligands(config)
+    with LAUNCH_LOCK:
+        run_id = store().create_run(name, config, plan_id=config.get("plan_id"),
+                                    plan_hash=(plan or {}).get("plan_hash") or config.get("plan_hash"), tags=body.tags,
+                                    draft_id=(plan or {}).get("draft_id"), is_example=bool((plan or {}).get("is_example")),
+                                    meta={"gate": passed["gate"], "decisions": {k: {"answers": v, "at": _iso(time.time())}
+                                                                                 for k, v in body.decisions.items()}})
+        if body.notes:
+            store().patch_run(run_id, notes=body.notes)
+        record = _seal(plan, run_id, {**config, "decisions": body.decisions, "gate": passed["gate"]})
+        store().set_record(run_id, record, plan_id=config.get("plan_id"), plan_hash=record.get("plan_hash"))
+        if plan is not None:
+            _mark_draft_started(plan.get("draft_id"), run_id)
+        _launch(run_id, config, passed["audits"], plan=plan, ligands=ligands)
     return RunCreated(id=run_id, status="running", plan_id=config.get("plan_id"), gate=passed["gate"],
                       record_url=f"/api/runs/{run_id}/record", events_url=f"/api/runs/{run_id}/events?v=2")
 

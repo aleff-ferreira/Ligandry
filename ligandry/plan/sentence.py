@@ -94,13 +94,15 @@ def sentence(facts: Dict[str, Any], tense: str = "future") -> Tuple[Tokens, str]
     tokens.append(_tok(")"))
     if facts.get("receptor"):
         where = f" into the pocket of {facts['chains']} of " if facts.get("chains") else " into the pocket of "
+        if not facts.get("box") and not facts.get("needs_box", True):
+            where = " using "
         tokens.append(_tok(where))
         tokens.append(_tok(facts["receptor"], facts.get("target_status", "chosen"), "target", "receptor"))
         if facts.get("box"):
             tokens.append(_tok(" ("))
             tokens.append(_tok(fmt_box(*facts["box"]), "chosen", "pocket", "box"))
             tokens.append(_tok(")"))
-        else:
+        elif facts.get("needs_box", True):
             tokens.append(_tok(" (pocket not chosen)", "decision", "pocket", "box"))
     else:
         tokens.append(_tok(" into a protein not chosen yet", "decision", "target", "receptor"))
@@ -149,7 +151,12 @@ def methods(facts: Dict[str, Any]) -> str:
     if not facts.get("supplied_ligands") or facts.get("n", 0) > facts["supplied_ligands"]:
         parts.append(_ligand_preparation(facts, tools))
     if facts.get("receptor"):
-        parts.append(f"The protein {facts['receptor']} was held rigid" + (f" ({facts['protein_prep']})" if facts.get("protein_prep") else "") + ".")
+        treatment = facts.get("protein") or "The protein is held rigid."
+        if treatment == "The protein is held rigid.":
+            parts.append(f"The protein {facts['receptor']} was held rigid" + (f" ({facts['protein_prep']})" if facts.get("protein_prep") else "") + ".")
+        else:
+            parts.append(f"The input protein was {facts['receptor']}.")
+            parts.append(treatment.replace(" is ", " was "))
     if facts.get("box"):
         size, center = facts["box"]
         parts.append(f"The search box was {fmt_box(size, center)} ({facts.get('spacing', 0.375)} Å grid spacing).")

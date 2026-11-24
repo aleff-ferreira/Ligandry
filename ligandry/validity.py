@@ -9,7 +9,7 @@ study shows that reporting them improves enrichment or hit rate.
 The checks run in the optional `pose-validity` environment (RDKit + PoseBusters), in `validity_worker.py`, once per request for
 every pose that has no fresh answer; answers are cached per pose under the run's `validity/` folder and keyed by everything they
 depend on (the pose, the receptor, the planned molecule, the tool versions), so a stale answer is never served.
-Boltz-2 (the pose lives in its own prediction frame) and DynamicBind (poses not saved) are reported as not applicable, with the reason.
+Boltz-2 and DynamicBind predictions are reported as not applicable to the fixed-receptor protocol.
 """
 
 from __future__ import annotations
@@ -111,10 +111,13 @@ def _remark_smiles(text: str) -> Optional[str]:
 def planned_for(run: Dict[str, Any], ligand: str, run_directory: Path) -> Dict[str, Any]:
     """The molecule that was meant to be docked: the prepared 3D file (exactly what the engine was given), else the SMILES Meeko wrote
     into the prepared PDBQT, else the SMILES the screen was started with. `source` says which."""
+    config = run.get("config") or {}
     prepared = Path(run_directory) / "prep" / "ligands"
     sdf, pdbqt = prepared / f"{ligand}.sdf", prepared / f"{ligand}.pdbqt"
+    if not pdbqt.is_file() and config.get("ligand_dir") and Path(ligand).name == ligand:
+        pdbqt = Path(config["ligand_dir"]) / f"{ligand}.pdbqt"
     meeko = _remark_smiles(pdbqt.read_text(errors="ignore")) if pdbqt.is_file() else None
-    given = next((item.get("smiles") for item in ((run.get("config") or {}).get("ligands") or [])
+    given = next((item.get("smiles") for item in (config.get("ligands") or [])
                   if isinstance(item, dict) and item.get("name") == ligand and item.get("smiles")), None)
     if sdf.is_file():
         return {"source": "prepared_sdf", "sdf": str(sdf), "smiles": meeko or given, "sha": _sha(sdf.read_bytes())}
@@ -134,7 +137,7 @@ def _record(sdf_text: str) -> str:
     body = sdf_text.rstrip("\n")
     if body.endswith("$$$$"):
         body = body[:-4].rstrip("\n")
-    return body + "\n$$$$\n"
+    return body + "\n\n$$$$\n"
 
 
 # ---- cache ----------------------------------------------------------------------------------------
@@ -333,7 +336,7 @@ def _engine_doc(row: Dict[str, Any], listing: Dict[str, Any]) -> Optional[Dict[s
                 "reason": "Boltz-2 predicts the protein and the molecule together in its own frame. The published checks were not validated for such structures, so none is reported."}
     if engine not in RECEPTOR_FRAME_ENGINES:
         return {"state": "not_applicable", "frame": frame, "code": listing.get("code") or "VAL-ENGINE", "poses": [],
-                "reason": listing.get("reason") or f"{engine} poses are not checked"}
+                "reason": listing.get("reason") or f"{engine} uses a predicted receptor. These checks use the fixed docking receptor."}
     if not listing.get("available"):
         return {"state": "not_applicable", "frame": frame, "code": listing.get("code") or "VAL-NO-POSES", "poses": [],
                 "reason": listing.get("reason") or "this engine's poses are not saved"}

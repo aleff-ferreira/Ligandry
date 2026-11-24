@@ -1,7 +1,9 @@
 """A run left `running` by a process that no longer exists is `interrupted`, never `stopped` (UX_SPEC 6.1, Home rule 4;
 API_CONTRACT 8.3 `reconciled`), its stream ends at once, and it can continue from its stored configuration."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
+import threading
 import time
 
 import pytest
@@ -59,3 +61,52 @@ def test_queued_run_without_a_process_is_interrupted_too(client):
     assert st.get_run(rid)["status"] == "queued"
     assert c.get(f"/api/runs/{rid}").json()["status"] == "interrupted"
     assert st.get_run(rid)["meta"]["reconciled"]["from"] == "queued"
+
+
+def test_status_does_not_fail_an_active_export(client):
+    from ligandry.api.machine import _runs
+
+    _, tmp = client
+    db = store()
+    rid = db.create_run("finished", body(tmp))
+    db.set_status(rid, "done")
+    export_id = db.create_export(rid, {"include": {}})
+    _runs()
+    assert db.get_export(export_id)["status"] == "building"
+
+
+def test_run_reads_wait_for_the_launch_to_register_ownership(client, monkeypatch):
+    from ligandry.api import runstate
+
+    c, tmp = client
+    db = store()
+    ready = threading.Event()
+    reading = threading.Event()
+    resume = threading.Event()
+    run_ids = []
+    original_record = db.set_record
+    original_reconcile = runstate.reconcile_running
+
+    def pause_launch(run_id, *args, **kwargs):
+        run_ids.append(run_id)
+        ready.set()
+        assert resume.wait(5)
+        return original_record(run_id, *args, **kwargs)
+
+    def watch_read():
+        reading.set()
+        return original_reconcile()
+
+    monkeypatch.setattr(db, "set_record", pause_launch)
+    monkeypatch.setattr(runstate, "reconcile_running", watch_read)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        started = pool.submit(c.post, "/api/runs", json=body(tmp))
+        try:
+            assert ready.wait(5)
+            observed = pool.submit(c.get, f"/api/runs/{run_ids[0]}")
+            assert reading.wait(5)
+        finally:
+            resume.set()
+        assert started.result().status_code == 201
+        assert observed.result().json()["reconciled"] is None
+    assert wait_done(c, run_ids[0])["status"] == "done"
