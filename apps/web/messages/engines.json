@@ -351,7 +351,7 @@
   "engines.card.limits_none": "Limits: not probed yet",
   "engines.card.speed": "Speed here: {low} to {high} s per molecule",
   "engines.card.speed_none": "No estimate yet",
-  "engines.card.no_estimate": "No estimate: this engine was never run on a Ligandry computer.",
+  "engines.card.no_estimate": "No measured timing estimate for this engine.",
   "engines.card.selftest_basis": "the self-test docking on this computer",
   "engines.card.use": "Use this engine",
   "engines.card.install": "Install this engine",
