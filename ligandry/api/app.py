@@ -10,6 +10,8 @@ router, and the built interface is mounted last so API routes take precedence. A
 
 from __future__ import annotations
 
+import hashlib
+
 import importlib
 import os
 import pkgutil
@@ -22,7 +24,9 @@ from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.datastructures import Headers
 from starlette.responses import HTMLResponse
+from starlette.staticfiles import NotModifiedResponse
 
 from .. import __version__
 from ..components import Catalog, rate
@@ -64,6 +68,17 @@ class SPAFiles(StaticFiles):
     """Static files with the single-page-app fallback: unknown non-API paths get index.html so client-side routes
     survive a reload. index.html is never cached (``no-cache``); hashed assets under ``assets/`` never change
     (``immutable``), which is how the page updates on the next load without a stale shell (10.9)."""
+
+    def file_response(self, full_path, stat_result, scope, status_code=200):
+        if Path(full_path).name != "index.html":
+            return super().file_response(full_path, stat_result, scope, status_code)
+        # A packaged shell can change content while retaining its byte length and install timestamp.
+        body = Path(full_path).read_bytes()
+        etag = '"' + hashlib.sha256(body).hexdigest() + '"'
+        page = HTMLResponse(body, status_code=status_code, headers={"ETag": etag})
+        if self.is_not_modified(page.headers, Headers(scope=scope)):
+            return NotModifiedResponse(page.headers)
+        return page
 
     async def get_response(self, path, scope):
         try:

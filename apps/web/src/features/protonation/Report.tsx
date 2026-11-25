@@ -66,6 +66,8 @@ export function Report({
   const [error, setError] = useState('');
   const [saved, setSaved] = useState<Saved | null>(null);
   const [copied, setCopied] = useState(false);
+  const illustration = useRef<HTMLElement>(null);
+  const stateTable = useRef<HTMLElement>(null);
   const requests = useRef(new Map<string, string>());
   const ranked = ordered(doc, index);
   const major = ranked.find((s) => s.populations[index] != null);
@@ -223,7 +225,12 @@ export function Report({
         </p>
       )}
       <div className="grid gap-4 lg:grid-cols-2">
-        <section className="panel min-w-0 space-y-3 p-4">
+        <section
+          ref={illustration}
+          tabIndex={-1}
+          aria-label={stateName(shown)}
+          className="panel min-w-0 scroll-mt-20 space-y-3 p-4"
+        >
           <p className="text-sm text-ink-2">{label(shown.id === major?.id ? 'major' : 'inspected', { ph })}</p>
           <h2 className="text-lg font-semibold">{stateName(shown)}</h2>
           <p className="text-sm">
@@ -261,6 +268,18 @@ export function Report({
             <button type="button" className="underline" onClick={() => act.mutate('edit')}>
               {label('edit_drawing')}
             </button>
+            {focus && (
+              <button
+                type="button"
+                className="underline"
+                onClick={() => {
+                  stateTable.current?.focus({ preventScroll: true });
+                  stateTable.current?.scrollIntoView?.({ block: 'start' });
+                }}
+              >
+                {label('back_to_states')}
+              </button>
+            )}
           </div>
           <details className="text-sm">
             <summary className="cursor-pointer">{label('identity')}</summary>
@@ -296,11 +315,14 @@ export function Report({
         <p className="mt-3 text-sm text-ink-2">{label('conditional')}</p>
         <div className="grid items-start gap-3 md:grid-cols-2">
           {doc.site_pkas.length > 0 && (
-            <img
-              className="max-h-48 w-full rounded-2 bg-white object-contain"
-              src={root + '/sites.png'}
-              alt={label('numbered_sites')}
-            />
+            <a className="block text-sm" href={root + '/sites.png'} target="_blank" rel="noreferrer">
+              <img
+                className="max-h-80 w-full rounded-2 bg-white object-contain"
+                src={root + '/sites.png'}
+                alt={label('numbered_sites')}
+              />
+              <span className="underline">{label('full_size_sites')}</span>
+            </a>
           )}
           <div>
             {doc.site_pkas.length ? (
@@ -344,7 +366,12 @@ export function Report({
           <p className="text-sm">{label('no_macro')}</p>
         )}
       </details>
-      <section className="panel space-y-3 p-4">
+      <section
+        ref={stateTable}
+        tabIndex={-1}
+        aria-label={label('choose_states')}
+        className="panel scroll-mt-20 space-y-3 p-4"
+      >
         <h2 className="font-semibold">{label('choose_states')}</h2>
         <p className="text-sm text-ink-2">{label('pin_hint')}</p>
         <div className="flex flex-wrap items-center gap-3 text-sm">
@@ -424,6 +451,8 @@ export function Report({
                       onClick={() => {
                         setChoice((c) => ({ ...c, focus: s.id }));
                         setCopied(false);
+                        illustration.current?.focus({ preventScroll: true });
+                        illustration.current?.scrollIntoView?.({ block: 'start' });
                       }}
                     >
                       {stateName(s)}
@@ -465,6 +494,17 @@ export function Report({
       </section>
       <section className="panel space-y-3 p-4">
         <h2 className="font-semibold">{label('use', { n: selected.length })}</h2>
+        {selected.length > 0 && (
+          <ul aria-label={label('selected_list')} className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-ink-2">
+            {doc.states
+              .filter((s) => selected.includes(s.id))
+              .map((s) => (
+                <li key={s.id}>
+                  {stateName(s)} · {label('charge', { q: charge(s.charge) })}
+                </li>
+              ))}
+          </ul>
+        )}
         <label className="block max-w-lg text-sm">
           {label('set_name')}
           <input
