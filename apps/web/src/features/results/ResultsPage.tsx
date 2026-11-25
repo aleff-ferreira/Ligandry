@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { asAppError, resultSummaryQuery, resultsQuery, runQuery, type Figure as FigureDoc } from '../../shared/api';
 import { EnrichmentCurve, ScatterChart, ScoreLandscape, resultAggregatesQuery, seriesFromStarts, type EnrichmentData, type LandscapeSeries, type ScatterPoint } from '../../shared/charts';
 import { FlexBadge, type FlexSummary } from '../../shared/chem';
-import { decodeFilters, decodeSearch, encodeFilters, encodeSearch, formatCount, formatDecimal } from '../../shared/lib';
+import { additionalUnit, decodeFilters, decodeSearch, encodeFilters, encodeSearch, formatCount, formatDecimal } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { useBreadcrumb, usePageShortcut, useRunBanner, useSearchFocus } from '../../shared/shell';
 import {
@@ -913,7 +913,7 @@ export function ResultsPage() {
                               />
                             ) : null}
                             <span>{col.label}</span>
-                            {col.unit ? (
+                            {additionalUnit(col.label, col.unit) ? (
                               <span className="unit normal-case">
                                 ({col.unit})
                               </span>
