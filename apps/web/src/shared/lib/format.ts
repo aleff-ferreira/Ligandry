@@ -150,8 +150,9 @@ export function formatRate(bytesPerSecond: number): string {
 }
 
 /** Whole percent: `38%`. */
-export function formatPercent(fraction: number): string {
-  return `${formatDecimal(Math.max(0, Math.min(1, fraction)) * 100, 0)}%`;
+export function formatPercent(fraction: number, maximumDecimals = 0): string {
+  const percent = Math.max(0, Math.min(1, fraction)) * 100;
+  return nf({ maximumFractionDigits: maximumDecimals, useGrouping: false }).format(percent) + '%';
 }
 
 /** Short hashes are 6 hex characters; the full hash belongs in the popover. Never grouped. */

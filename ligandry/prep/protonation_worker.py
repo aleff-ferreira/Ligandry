@@ -79,7 +79,7 @@ def render_structure(parent, mol, folder, key, changes):
     mol.RemoveAllConformers()
     mol.AddConformer(Chem.Conformer(parent.GetConformer()), assignId=True)
     for change in changes:
-        mol.GetAtomWithIdx(change["atom"] - 1).SetProp("atomNote", str(change["atom"]))
+        mol.GetAtomWithIdx(change["atom"] - 1).SetProp("atomNote", change.get("note", str(change["atom"])))
     width, height = 520, 300
     drawer = rdMolDraw2D.MolDraw2DCairo(width, height)
     drawer.drawOptions().padding = 0.12
@@ -155,7 +155,9 @@ def analyze(request, folder):
     # The displayed range can change without changing the reference for a reported macroscopic pKa.
     macro_grid = [i / 2 for i in range(29)]
     scan = scan_pH(parent_smiles, pHs=sorted(set(points) | set(macro_grid)), **method)
-    macro_values = combine_pkas_macro(macro_grid, [scan.microstate_distributions[ph].freqs_macro for ph in macro_grid])
+    macro_values = combine_pkas_macro(
+        macro_grid, [scan.microstate_distributions[ph].freqs_macro for ph in macro_grid]
+    )
 
     states, ignored = {}, set()
     supplied = state_key(parent_smiles)
@@ -227,8 +229,16 @@ def analyze(request, folder):
         key=lambda item: item["pka"],
     )
     site_pkas = site_estimates(parent, sites)
-    draw_sites = sorted({s["atom"] for s in site_pkas})
-    render_structure(parent, parent, folder, "sites", [{"atom": a} for a in draw_sites])
+    annotations = {}
+    for site in site_pkas:
+        annotations.setdefault(site["atom"], []).append(f"{site['pka']:.2f}")
+    render_structure(
+        parent,
+        parent,
+        folder,
+        "sites",
+        [{"atom": atom, "note": " / ".join(values)} for atom, values in annotations.items()],
+    )
     return dict(
         schema=1,
         site_pkas=site_pkas,

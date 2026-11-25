@@ -93,3 +93,18 @@ def test_exports_use_selected_ph_and_identity(client, example):
     assert "CC(=O)O,0,True,7,,MolGpKa" in client.get(route + "/populations.csv").text
     for states, ph in [([ids[0], ids[0]], 7.5), (["wrong"], 7.5), (ids, 7.2)]:
         assert client.post(route + "/sdf", json={"states": states, "ph": ph}).status_code == 422
+
+
+def test_recent_reads_earlier_summaries_and_prefers_latest_identical_input(client, example):
+    key, _ = example
+    directory = protonation._root() / key
+    doc = json.loads((directory / "result.json").read_text())
+    (directory / "summary.json").write_text(json.dumps({"id": key}))
+    other = dict(doc, id="cd" * 12)
+    sibling = directory.parent / other["id"]
+    sibling.mkdir()
+    (sibling / "result.json").write_text(json.dumps(other))
+    (sibling / "summary.json").write_text(json.dumps(protonation._summary(other)))
+    rows = client.get("/api/protonation/analyses").json()
+    assert len(rows) == 1 and rows[0]["parent"] == doc["parent_smiles"] and rows[0]["charge"] == 0
+    assert client.get("/api/protonation/analyses/" + key).status_code == 200

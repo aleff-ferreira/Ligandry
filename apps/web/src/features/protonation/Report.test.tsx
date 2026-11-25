@@ -1,0 +1,66 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { expect, it, vi } from 'vitest';
+import { Report } from './Report';
+import type { Analysis, State } from './model';
+
+it('keeps an explicitly selected minor state while exploring pH and distinguishes a missing population from zero', async () => {
+  const state = (id: string, charge: number, populations: (number | null)[], site?: string): State => ({
+    id,
+    charge,
+    populations,
+    supplied: !site,
+    smiles: '',
+    changes: site
+      ? [{ atom: site === '3-O' ? 3 : 5, site, element: 'O', before_h: 1, after_h: 0, before_q: 0, after_q: -1 }]
+      : [],
+  });
+  const doc: Analysis = {
+    id: 'quantitative-regression',
+    name: 'Model compound',
+    parent_smiles: '',
+    supplied_id: 'parent',
+    ph: 7,
+    points: [3, 7],
+    range: { lower: 3, upper: 7, step: 1 },
+    states: [
+      state('parent', 0, [1, 0.01]),
+      state('main', -1, [null, 0.988], '5-O'),
+      state('minor', -1, [null, 0.002], '3-O'),
+    ],
+    coverage: [1, 1],
+    returned: [1, 3],
+    rejected: 0,
+    state_cap: 128,
+    site_pkas: [],
+    macro: [],
+    method: { predictor: 'pKasso', version: 'test', model: 'MolGpKa', rdkit: 'test', torch: 'test' },
+  };
+  const root = createRootRoute({ component: () => <Report doc={doc} onEdit={vi.fn()} /> });
+  const router = createRouter({ routeTree: root, history: createMemoryHistory() });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  await router.load();
+  const includeMinor = await screen.findByRole('checkbox', { name: 'Keep 3-O loses H' });
+  await userEvent.click(includeMinor);
+  await userEvent.click(screen.getByRole('button', { name: '3-O loses H' }));
+  expect(screen.getByText(/0.2% predicted solution population/)).toBeTruthy();
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Compare with supplied structure' }));
+  expect(screen.getByRole('img', { name: /structure of the supplied molecule/i })).toBeTruthy();
+  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Group curves' }), 'charge');
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Log scale' }));
+  expect(screen.getByText('0.0001%')).toBeTruthy();
+  await userEvent.click(screen.getByText('Show plotted values'));
+  const firstPh = within(screen.getByRole('columnheader', { name: 'pH' }).closest('table')!)
+    .getByRole('rowheader', { name: '3' })
+    .closest('tr')!;
+  expect(firstPh.textContent).toMatch(/unreported|not reported/i);
+  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Selected pH' }), '0');
+  expect((includeMinor as HTMLInputElement).checked).toBe(true);
+  expect(screen.getByText(/Use selected structures \(3\)/)).toBeTruthy();
+});

@@ -122,10 +122,36 @@ def status():
     }
 
 
+def _summary(doc):
+    parent = next(state for state in doc["states"] if state["supplied"])
+    return dict(
+        id=doc["id"],
+        name=doc["name"],
+        ph=doc["ph"],
+        states=len(doc["states"]),
+        parent=doc["parent_smiles"],
+        charge=parent["charge"],
+        range=doc["range"],
+        source=doc["source"],
+    )
+
+
 @router.get("/analyses")
 def recent():
     paths = sorted(_root().glob("*/summary.json"), key=lambda p: p.stat().st_mtime, reverse=True)
-    return [json.loads(p.read_text(encoding="utf-8")) for p in paths[:8]]
+    seen = set()
+    rows = []
+    for path in paths:
+        summary = json.loads(path.read_text(encoding="utf-8"))
+        if "parent" not in summary:
+            summary = _summary(_result(summary["id"]))
+        inputs = json.dumps([summary[k] for k in ("name", "parent", "ph", "range", "source")], sort_keys=True)
+        if inputs not in seen:
+            seen.add(inputs)
+            rows.append(summary)
+            if len(rows) == 8:
+                break
+    return rows
 
 
 @router.post("/analyses")
@@ -206,7 +232,7 @@ def calculate(body: Analyze):
             )
             (folder / "result.json").write_text(json.dumps(result, allow_nan=False), encoding="utf-8")
             (folder / "summary.json").write_text(
-                json.dumps({"id": key, "name": name, "ph": body.ph, "states": len(result["states"])}),
+                json.dumps(_summary(result)),
                 encoding="utf-8",
             )
             try:
@@ -369,7 +395,9 @@ def save_set(key: str, body: Save):
     def existing():
         marker = target / "protonation-save.json"
         if not marker.is_file() or json.loads(marker.read_text()).get("fingerprint") != fingerprint:
-            raise api_error(409, "E_PROTONATION_SAVE", "This save request already belongs to a different selection.")
+            raise api_error(
+                409, "E_PROTONATION_SAVE", "This save request already belongs to a different selection."
+            )
         return {"id": library_id, "name": body.name.strip()}
 
     with SAVE_LOCK:

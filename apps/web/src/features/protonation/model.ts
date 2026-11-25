@@ -1,9 +1,9 @@
-import '../../shared/messages/domains/plan';
+import { formatPercent } from '../../shared/lib';
 import { API_ORIGIN, toAppError } from '../../shared/api';
-import { copy } from '../../shared/messages';
+import { copyCode } from '../../shared/messages';
 
 export const label = (key: string, values?: Record<string, string | number>) =>
-  copy('plan.protonation.' + key, values);
+  copyCode('plan', 'protonation', key, values);
 export const apiRoot = API_ORIGIN + '/api/protonation';
 export const quercetin = 'O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12';
 export type Search = { analysis?: string; library?: string; draft?: string };
@@ -82,7 +82,7 @@ export async function request<T>(url: string, payload?: unknown, signal?: AbortS
 export function percent(value: number | null) {
   if (value == null) return label('unreported');
   if (value > 0 && value < 0.0001) return '<0.01%';
-  return new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 2 }).format(value);
+  return formatPercent(value, 2);
 }
 export function charge(q: number) {
   return q > 0 ? '+' + q : String(q).replace('-', '−');

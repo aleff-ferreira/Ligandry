@@ -1,4 +1,5 @@
 """Opt-in integration checks using the pinned local predictor component."""
+
 import json
 import os
 import subprocess
@@ -7,7 +8,9 @@ from pathlib import Path
 import pytest
 
 PYTHON = os.getenv("LIGANDRY_TEST_PROTONATION_PYTHON")
-pytestmark = pytest.mark.skipif(not PYTHON, reason="Set LIGANDRY_TEST_PROTONATION_PYTHON to the component interpreter.")
+pytestmark = pytest.mark.skipif(
+    not PYTHON, reason="Set LIGANDRY_TEST_PROTONATION_PYTHON to the component interpreter."
+)
 WORKER = Path(__file__).parents[1] / "ligandry/prep/protonation_worker.py"
 
 
@@ -15,7 +18,9 @@ def predict(tmp_path, smiles, points):
     target = tmp_path / ("case_" + str(len(list(tmp_path.iterdir()))))
     target.mkdir()
     payload = json.dumps({"structure": smiles, "format": "smiles", "points": points})
-    subprocess.run([PYTHON, "-B", str(WORKER), str(target)], input=payload, text=True, check=True, timeout=150)
+    subprocess.run(
+        [PYTHON, "-B", str(WORKER), str(target)], input=payload, text=True, check=True, timeout=150
+    )
     return json.loads((target / "result.json").read_text())
 
 

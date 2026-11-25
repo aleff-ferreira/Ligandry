@@ -1,6 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { ProtonationPage } from '../../features/protonation/ProtonationPage';
-import type { Search } from '../../features/protonation/model';
+import { ProtonationPage, type Search } from '../../features/protonation';
 
 export const Route = createFileRoute('/_shell/protonation')({
   validateSearch: (raw: Record<string, unknown>): Search => ({
