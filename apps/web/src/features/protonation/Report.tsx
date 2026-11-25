@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { API_ORIGIN, api, keys, toAppError, unwrap } from '../../shared/api';
 import { apiTransport } from '../../shared/plan';
-import { Button } from '../../shared/ui';
+import { Banner, Button } from '../../shared/ui';
 import { formatDecimal } from '../../shared/lib';
 import { Distribution } from './Distribution';
 import { PopulationSelection } from './PopulationSelection';
@@ -11,6 +11,7 @@ import {
   apiRoot,
   charge,
   defaultIds,
+  hbondCaution,
   inputClass,
   label,
   ordered,
@@ -110,6 +111,7 @@ export function Report({
     : [];
   const missingAlternatives = referenceAlternatives.filter((s) => !selected.includes(s.id));
   const rawFirst = (basis?.raw_macro ?? doc.macro).find((m) => m.from_charge === 0 && m.to_charge === -1);
+  const caution = hbondCaution(doc, index);
   const changeBasis = useMutation({
     mutationFn: async (next: { id: Basis; ph: number }) => {
       let input: { library_id: string; ligand: string } | { structure: string; format: string };
@@ -323,6 +325,13 @@ export function Report({
           )}
         </aside>
       )}
+      {caution && (
+        <div data-site-caution="">
+          <Banner kind="heads_up" title={label('hbond_title', { site: caution.site })}>
+            {label('hbond_caution', { site: caution.site, share: percent(caution.share) })}
+          </Banner>
+        </div>
+      )}
       {(doc.rejected > 0 || doc.returned[index]! >= doc.state_cap || doc.coverage[index]! < 0.99) && (
         <p role="status" className="panel p-3 text-sm">
           {label('coverage', { n: doc.rejected, cap: doc.state_cap, coverage: percent(doc.coverage[index]!) })}
@@ -441,6 +450,7 @@ export function Report({
                       <td>
                         {siteName(x)}
                         {x.site ? ' · ' + x.atom : ''}
+                        {x.hbond && <span className="ml-2 text-xs text-ink-3">{label('hbond_tag')}</span>}
                       </td>
                       <td>{label(x.kind)}</td>
                       <td>{formatDecimal(x.pka, 2)}</td>
