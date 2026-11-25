@@ -62,8 +62,8 @@ describe('ChemistryPanel', () => {
     ];
     render(<ChemistryPanel plan={plan({ notices })} />);
     expect(screen.getByText('Ring shapes, cis or trans amides and stereochemistry stay as they are in the starting shape. Ligandry makes one starting shape per molecule.')).toBeTruthy();
-    expect(screen.getByText('Ligandry docks each molecule in the charge state written in your file. It does not predict protonation or tautomers.')).toBeTruthy();
-    expect(screen.getByText('A pH-based option is not available yet in this version.')).toBeTruthy();
+    expect(screen.getByText('Docking keeps the charge specified for each molecule in the selected set.')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Review ligand states at assay pH' })).toBeTruthy();
     expect(screen.getByText('3 molecules have an acid or amine drawn neutral. They will be docked neutral.')).toBeTruthy();
     expect(screen.getByText('Extra maps are built for F, Cl found in your molecules.')).toBeTruthy();
   });
