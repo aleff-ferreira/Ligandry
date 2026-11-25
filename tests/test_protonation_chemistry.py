@@ -14,10 +14,11 @@ pytestmark = pytest.mark.skipif(
 WORKER = Path(__file__).parents[1] / "ligandry/prep/protonation_worker.py"
 
 
-def predict(tmp_path, smiles, points, basis="auto"):
+def predict(tmp_path, smiles, points, basis="auto", conditional_ph=7.5):
     target = tmp_path / ("case_" + str(len(list(tmp_path.iterdir()))))
     target.mkdir()
-    payload = json.dumps({"structure": smiles, "format": "smiles", "points": points, "population_basis": basis})
+    payload = json.dumps({"structure": smiles, "format": "smiles", "points": points,
+                          "population_basis": basis, "conditional_ph": conditional_ph})
     subprocess.run(
         [PYTHON, "-B", str(WORKER), str(target)], input=payload, text=True, check=True, timeout=150
     )
@@ -73,3 +74,16 @@ def test_reference_does_not_match_a_related_graph(tmp_path):
         doc = predict(tmp_path, smiles, [7.5])
         assert doc["reference"] is None
         assert doc["method"]["population_basis"]["id"] == "model"
+
+
+def test_site_sensitivity_preserves_measured_charge_totals(tmp_path):
+    neutral = "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12"
+    main, alternative = [predict(tmp_path, neutral, [7.5], conditional_ph=ph) for ph in (7.5, 7.08)]
+    assert alternative["method"]["population_basis"]["conditional_ph"] == 7.08
+    for charge in range(-5, 1):
+        totals = [sum(s["populations"][0] for s in d["states"] if s["charge"] == charge)
+                  for d in (main, alternative)]
+        assert totals[0] == pytest.approx(totals[1], abs=1e-10)
+    fractional = [next(s["populations"][0] for s in d["states"] if
+                       {c["site"] for c in s["changes"]} == {"3-O", "3′-O"}) for d in (main, alternative)]
+    assert fractional[0] < 0.01 < fractional[1]

@@ -24,7 +24,7 @@ export function ProtonationPage() {
     queryKey: ['protonation-recent'],
     enabled: !search.analysis,
     queryFn: () =>
-      request<{ id: string; name: string; ph: number; states: number; charge: number; parent: string; basis?: string }[]>(
+      request<{ id: string; name: string; ph: number; states: number; charge: number; parent: string; basis?: string; conditional_ph?: number | null }[]>(
         apiRoot + '/analyses',
       ),
   });
@@ -89,6 +89,7 @@ export function ProtonationPage() {
                 >
                   {item.name} · {label('supplied_charge', { q: charge(item.charge) })} · pH {item.ph} ·{' '}
                   {label('states_count', { n: item.states })} · {label('basis_short_' + (item.basis ?? 'model'))}
+                  {item.conditional_ph != null && item.conditional_ph !== 7.5 && ' · ' + label('site_reference', { ph: item.conditional_ph })}
                 </button>
               </li>
             ))}

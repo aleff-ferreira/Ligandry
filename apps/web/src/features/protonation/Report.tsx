@@ -94,7 +94,12 @@ export function Report({
     : filtered.filter((s, i) => i < 5 || s.supplied || selected.includes(s.id) || s.id === shown.id);
   const basis = doc.method.population_basis;
   const basisId = basis?.id ?? 'model';
-  const targetName = setName.trim() || [doc.name, 'pH ' + ph, ...(doc.reference ? [label('basis_short_' + basisId)] : [])].join(' · ').slice(0, 120);
+  const activeAnchor = basis?.conditional_ph ?? 7.5;
+  const [anchorText, setAnchorText] = useState(String(activeAnchor));
+  const anchor = Number(anchorText);
+  const validAnchor = anchorText.trim() !== '' && Number.isFinite(anchor) && anchor >= 0 && anchor <= 14;
+  const targetName = setName.trim() || [doc.name, 'pH ' + ph, ...(doc.reference ? [label('basis_short_' + basisId)] : []),
+    ...(basisId !== 'model' && activeAnchor !== 7.5 ? [label('site_reference', { ph: activeAnchor })] : [])].join(' · ').slice(0, 120);
   const payload = { ph, states: selectedStates.map((s) => s.id) };
   const known = doc.reference;
   const computed = known
@@ -106,7 +111,7 @@ export function Report({
   const missingAlternatives = referenceAlternatives.filter((s) => !selected.includes(s.id));
   const rawFirst = (basis?.raw_macro ?? doc.macro).find((m) => m.from_charge === 0 && m.to_charge === -1);
   const changeBasis = useMutation({
-    mutationFn: async (next: Basis) => {
+    mutationFn: async (next: { id: Basis; ph: number }) => {
       let input: { library_id: string; ligand: string } | { structure: string; format: string };
       if (doc.source) {
         input = doc.source;
@@ -117,7 +122,7 @@ export function Report({
       }
       return request<Analysis>(apiRoot + '/analyses', {
         ...input, ...doc.range, name: doc.name, ph: doc.ph,
-        population_basis: next === 'reference37' ? 'auto' : next,
+        population_basis: next.id === 'reference37' ? 'auto' : next.id, conditional_ph: next.ph,
       });
     },
     onSuccess: (next) => {
@@ -262,10 +267,10 @@ export function Report({
               <h2 className="font-semibold">{label('basis')}</h2>
               <p className="mt-1 text-base">{label('first_transition', { pka: formatDecimal(computed.pka, 2) })}</p>
             </div>
-            <select aria-label={label('basis')} value={changeBasis.isPending ? changeBasis.variables : basisId}
+            <select aria-label={label('basis')} value={changeBasis.isPending ? changeBasis.variables.id : basisId}
               className="max-w-full rounded-2 border border-line bg-surface px-3 py-2"
               disabled={locked || !onCalculated}
-              onChange={(e) => changeBasis.mutate(e.target.value as Basis)}>
+              onChange={(e) => changeBasis.mutate({ id: e.target.value as Basis, ph: activeAnchor })}>
               {(['reference37', 'titration25', 'model'] as const).map((id) =>
                 <option key={id} value={id}>{label('basis_' + id)}</option>)}
             </select>
@@ -274,6 +279,20 @@ export function Report({
           {changeBasis.error && <p role="alert">{changeBasis.error.message}</p>}
           <p>{label('basis_note_' + basisId, { raw: formatDecimal(rawFirst?.pka ?? computed.pka, 2) })}</p>
           {basisId !== 'model' && <p>{label('positional_note')}</p>}
+          {basisId !== 'model' && <details open={activeAnchor !== 7.5 || undefined} className="text-sm">
+            <summary className="cursor-pointer text-ink-2">{label('positional_sensitivity')}</summary>
+            <p className="my-2">{label('anchor_help', { ph: activeAnchor })}</p>
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="grid gap-1">{label('anchor_input')}
+                <input className="w-28 rounded-2 border border-line bg-surface px-2 py-1" type="number"
+                  min="0" max="14" step="any" value={anchorText} aria-invalid={!validAnchor}
+                  disabled={locked} onChange={(e) => setAnchorText(e.target.value)}/>
+              </label>
+              <Button disabledReason={locked ? label('basis_updating') : !validAnchor ? label('anchor_range')
+                : anchor === activeAnchor ? label('anchor_current') : undefined}
+                onClick={() => changeBasis.mutate({ id: basisId, ph: anchor })}>{label('anchor_apply')}</Button>
+            </div>
+          </details>}
           <p className="text-ink-2">
             {known.pka} ± {known.sd} · {known.conditions}.{' '}
             <a className="underline" href={known.url} target="_blank" rel="noreferrer">{label('measurement')}</a>
@@ -435,7 +454,7 @@ export function Report({
           </div>
         </div>
         <h3 className="mt-4 text-sm font-semibold">{label('macro_title')}</h3>
-        <p className="text-sm text-ink-2">{label(basisId === 'model' ? 'macro_note' : 'macro_measured_note')}</p>
+        <p className="text-sm text-ink-2">{label(basisId === 'model' ? 'macro_note' : 'macro_measured_note', { ph: activeAnchor })}</p>
         {doc.macro.length ? (
           <ul className="flex flex-wrap gap-x-5 text-sm">
             {doc.macro.map((m) => (

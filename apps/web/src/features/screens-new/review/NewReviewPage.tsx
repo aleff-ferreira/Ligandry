@@ -26,7 +26,7 @@ import {
 } from '../../../shared/plan';
 import { useFixRunner, usePrimaryAction, type MarginNotes } from '../../../shared/shell';
 import { Banner, Button, ErrorPanel, Skeleton, SplitButton, StatusPill, useToast } from '../../../shared/ui';
-import { useExportScript, useStartRun, useTrial } from './actions';
+import { TRIAL_MOLECULES, useExportScript, useStartRun, useTrial } from './actions';
 import { LaunchButton, REASONS_ID } from './LaunchBar';
 import { buildLaunch, remainderOpen } from './launch';
 import { CostTable, EffectiveParameters, ExactCommands, GoodToKnow, HeadsUps, MethodsParagraph, Problems, ReadinessList, RemainderRadio, Reproducibility, TrustChecks, WhatStaysFixed, WhatWillHappen } from './sections';
@@ -264,14 +264,14 @@ export function NewReviewPage() {
               >
                 {copy('plan.review.export_script')}
               </SplitButton>
-              <span className="inline-flex flex-wrap items-center gap-2">
+              {(plan.molecules?.selected ?? 0) > TRIAL_MOLECULES && <span className="inline-flex flex-wrap items-center gap-2">
                 <Button onClick={() => trial.run(copy('plan.review.trial_name', { name: draft.name }))} loading={trial.running} disabledReason={trial.running ? copy('plan.review.trial_starting') : phase === 'updating' ? copy('plan.review.launch_computing_note') : undefined} data-trial="">
                   {copy('plan.review.try_first')}
                 </Button>
-                {(plan.molecules?.selected ?? 0) > 0 && (plan as { trial_recommended?: boolean }).trial_recommended ? (
+                {(plan as { trial_recommended?: boolean }).trial_recommended ? (
                   <StatusPill kind="info" word={copy('plan.review.try_recommended', { n: formatCount(plan.molecules?.selected ?? 0) })} />
                 ) : null}
-              </span>
+              </span>}
             </div>
             {script.error ? <ErrorPanel error={script.error} /> : null}
             {trial.error ? <ErrorPanel error={trial.error} /> : null}
