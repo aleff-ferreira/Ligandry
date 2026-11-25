@@ -4,9 +4,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useMemo, useRef, useState } from 'react';
-import { api, asAppError, keys, libraryProblemsQuery, libraryQuery, unwrap, type LigandRow } from '../../shared/api';
+import { api, asAppError, keys, libraryProblemsQuery, libraryQuery, unwrap } from '../../shared/api';
 import { formatCount, formatDecimal } from '../../shared/lib';
 import { copy } from '../../shared/messages';
+import { apiTransport } from '../../shared/plan';
+import { normalizeLigandPage } from '../screens-new/molecules/model';
 import { useBreadcrumb } from '../../shared/shell';
 import { Banner, Button, ErrorPanel, Skeleton, Tag, TextField, useToast } from '../../shared/ui';
 
@@ -25,6 +27,11 @@ export function MoleculeSetDetailPage() {
   const lib = data && 'name' in data ? data : null;
   useBreadcrumb([{ label: copy('ui.molsets.title'), href: '/molecules' }, { label: lib?.name ?? id }]);
 
+  const startScreen = useMutation({
+    mutationFn: () => apiTransport.createDraft({ molecules: { library_id: id } }),
+    onSuccess: (draft) => void navigate({ to: '/screens/new/molecules', search: { draft: draft.id } as never }),
+  });
+
   const remove = useMutation({
     mutationFn: async () => unwrap(await api.DELETE('/api/libraries/{id}', { params: { path: { id } } })),
     onSuccess: () => {
@@ -35,22 +42,24 @@ export function MoleculeSetDetailPage() {
   });
 
   const allItems = useMemo(() => {
-    const rawRows: LigandRow[] = data && 'rows' in data && Array.isArray(data.rows) ? data.rows : [];
+    const { rows: rawRows } = normalizeLigandPage(data);
     if (rawRows.length > 0) {
       return rawRows.map((r) => ({
         name: r.name,
-        smiles: r.canonical_smiles ?? null,
+        smiles: r.canonical_smiles ?? r.smiles ?? null,
+        charge: r.descriptors?.charge ?? null,
         mw: r.descriptors?.mw ?? null,
         heavy: r.descriptors?.heavy_atoms ?? null,
         control: r.role ?? null,
       }));
     }
     return (lib?.preview ?? []).map((item) => {
-      if (typeof item === 'string') return { name: item, smiles: null, mw: null, heavy: null, control: null };
-      const obj = item as { name?: string; smiles?: string | null; mw?: number | null; heavy_atoms?: number | null; control?: string | null };
+      if (typeof item === 'string') return { name: item, smiles: null, charge: null, mw: null, heavy: null, control: null };
+      const obj = item as { name?: string; smiles?: string | null; descriptors?: { charge?: number | null }; mw?: number | null; heavy_atoms?: number | null; control?: string | null };
       return {
         name: String(obj?.name ?? ''),
         smiles: obj?.smiles ?? null,
+        charge: obj.descriptors?.charge ?? null,
         mw: obj?.mw ?? null,
         heavy: obj?.heavy_atoms ?? null,
         control: obj?.control ?? null,
@@ -119,11 +128,9 @@ export function MoleculeSetDetailPage() {
           <span className="num text-sm text-ink-2">{formatCount(data.total)}</span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Link to="/screens/new/molecules" className="no-underline">
-            <Button variant="primary" size="sm">
-              {copy('plan.molecules.detail.start_screen')}
-            </Button>
-          </Link>
+          <Button variant="primary" size="sm" loading={startScreen.isPending} onClick={() => startScreen.mutate()}>
+            {copy('plan.molecules.detail.start_screen')}
+          </Button>
           <Button
             variant="danger"
             size="sm"
@@ -136,6 +143,7 @@ export function MoleculeSetDetailPage() {
         </div>
       </div>
 
+      {startScreen.error ? <ErrorPanel error={asAppError(startScreen.error)} /> : null}
       {remove.error ? <ErrorPanel error={asAppError(remove.error)} /> : null}
 
       {suppliedCount > 0 ? (
@@ -216,6 +224,7 @@ export function MoleculeSetDetailPage() {
                 >
                   <span className="mono font-[500] text-ink">{item.name}</span>
                   <span className="num flex items-center gap-3 text-xs text-ink-2">
+                    {item.charge != null ? <span>{copy('plan.molecules.detail.formal_charge', { charge: item.charge })}</span> : null}
                     {item.control ? <Tag tone="strong">{item.control}</Tag> : null}
                     {typeof item.mw === 'number' ? <span>{formatDecimal(item.mw, 1)}</span> : null}
                     {typeof item.heavy === 'number' ? <span>{formatCount(item.heavy)}</span> : null}
@@ -228,6 +237,7 @@ export function MoleculeSetDetailPage() {
               {renderedRows.map(({ item }) => (
                 <li key={item.name} className="flex items-center justify-between border-b border-line py-1 last:border-0">
                   <span>{item.name}</span>
+                  {item.charge != null ? <span>{copy('plan.molecules.detail.formal_charge', { charge: item.charge })}</span> : null}
                   {item.control ? <Tag tone="strong">{item.control}</Tag> : null}
                 </li>
               ))}

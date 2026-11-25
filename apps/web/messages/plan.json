@@ -1057,6 +1057,7 @@
   "plan.target.detail.deleting": "Deleting target...",
   "plan.target.detail.deleted": "Target deleted.",
   "plan.target.detail.in_use_reason": "Used by {count} screens; delete those screens first.",
+  "plan.molecules.detail.formal_charge": "Formal charge {charge}",
   "plan.molecules.detail.start_screen": "Start screen with this set",
   "plan.molecules.detail.delete": "Delete set",
   "plan.molecules.detail.deleting": "Deleting molecule set...",
