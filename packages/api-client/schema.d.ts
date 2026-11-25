@@ -2593,6 +2593,7 @@ export type components = {
             installed: boolean;
             limits?: components["schemas"]["Limits"] | null;
             name: string;
+            provided_by?: string | null;
             rating?: {
                 caveats: string[];
                 notes: string[];
@@ -6206,6 +6207,7 @@ export type components = {
             } | null;
             record_hash?: string | null;
             replicate_group?: string | null;
+            script_unavailable_reason?: string | null;
             sentence?: components["schemas"]["SentenceToken"][];
             sentence_plain?: string;
             /** @enum {string} */

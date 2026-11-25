@@ -353,6 +353,33 @@ def test_home_names_the_rule_that_fired(client, tmp_path):
     assert client.get("/api/home").json()["rule_id"] == 8
 
 
+def test_boltz_preserves_a_reviewed_state_set_by_default_and_honours_an_explicit_affinity_choice(home, tmp_path):
+    from ligandry.engines.base import Ligand
+
+    library = "0123456789ab"
+    document = draft_doc(tmp_path, [], ("boltz2",), molecules={"library_id": library})
+    ctx = PlanContext(prefix=home, data_dir=home, start_jobs=False,
+                      load_library=lambda _: ([Ligand("phenolate", "[O-]c1ccccc1")], "sha", "State panel"))
+    draft = Draft(**document)
+    original, _, _ = compute_plan(draft, ctx)
+    assert original.engines[0].params.get("predict_affinity", True)
+    directory = home / "libraries" / library
+    directory.mkdir(parents=True)
+    (directory / "protonation.json").write_text(json.dumps({"kind": "protonation", "selected": [{"charge": -1}]}))
+    reviewed, _, _ = compute_plan(draft, ctx)
+    assert reviewed.plan_hash != original.plan_hash
+    assert reviewed.engines[0].params["predict_affinity"] is False
+    assert reviewed.engines[0].effective_params["predict_affinity"].provenance == "derived"
+    assert any(n.code == "B2-STATE-POSE" for n in reviewed.notices)
+    assert "predict_affinity" not in draft.engines[0].params
+    for requested in (True, False):
+        draft.engines[0].params["predict_affinity"] = requested
+        explicit, _, _ = compute_plan(draft, ctx)
+        assert explicit.engines[0].params["predict_affinity"] is requested
+        assert explicit.engines[0].effective_params["predict_affinity"].provenance == "chosen"
+        assert any(n.code == ("B2-STATE-AFFINITY" if requested else "B2-STATE-POSE") for n in explicit.notices)
+
+
 def test_every_plan_route_has_a_response_model():
     from ligandry.api import drafts as drafts_module, plan as plan_module
     for module in (plan_module, drafts_module):
@@ -566,3 +593,23 @@ def test_a_preview_computes_a_plan_but_stores_nothing_starts_no_job_and_links_no
     # the same request without `preview` still stores a Plan the way it always did
     stored = client.post("/api/plan", json={"draft_id": created["id"], "wait": True}).json()
     assert client.get(f"/api/plan/{stored['plan_id']}").status_code == 200
+
+
+def test_matching_supplied_maps_have_a_review_step_and_input_fingerprint(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(FakePdbqt, "capabilities", frozenset({"needs_grid_maps"}))
+    fld = tmp_path / "test.maps.fld"
+    fld.write_text("#CENTER 1 2 3\n#NELEMENTS 64 64 64\n#SPACING 0.375\nvariable 1 file=test.C.map\n")
+    affinity = tmp_path / "test.C.map"
+    affinity.write_text("grid")
+    draft = draft_doc(tmp_path, supplied(tmp_path, {"molecule": 4}),
+                      pocket={"box": {"center": [1, 2, 3], "size": [24, 24, 24]}})
+    draft["engines"][0]["params"] = {"maps_fld": str(fld)}
+    good = plan_of(client, draft)
+    assert any(step["id"] == "supplied_maps" and step["evidence"] == "measured_here" for step in good["steps"])
+    affinity.write_text("different values")
+    updated = plan_of(client, draft)
+    assert updated["plan_hash"] != good["plan_hash"]
+    draft["pocket"]["box"]["center"] = [4, 5, 6]
+    mismatch = plan_of(client, draft)
+    assert any(notice["code"] == "E_SUPPLIED_MAPS" for notice in mismatch["blockers"])
+    assert not mismatch["can_start"]

@@ -117,17 +117,18 @@ def run_streaming(cmd: List[str], *, cwd: Optional[str], env: Dict[str, str], on
                threading.Thread(target=pump, args=(proc.stderr, "stderr"), daemon=True)]
     for t in threads:
         t.start()
-    cancelled = False
-    while proc.poll() is None:
-        if cancel.is_set():
-            cancelled = True
-            terminate_group(proc)
-            break
-        time.sleep(0.05)
-    for t in threads:
-        t.join(timeout=5)
-    if cancelled:
-        raise InstallError("cancelled", "E_CANCELLED")
+    try:
+        while proc.poll() is None:
+            if cancel.is_set():
+                terminate_group(proc)
+                raise InstallError("cancelled", "E_CANCELLED")
+            time.sleep(0.05)
+    except KeyboardInterrupt:
+        terminate_group(proc)
+        raise
+    finally:
+        for t in threads:
+            t.join(timeout=5)
     return proc.returncode, list(tail)
 
 

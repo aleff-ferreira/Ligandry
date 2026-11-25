@@ -3,6 +3,7 @@
 // notice, preview-before-apply optional filters, recorded-seed random subset, 3D shape choice, and virtualised table.
 // Owner: W5, milestone M2.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link as RouterLink } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   API_ORIGIN,
@@ -515,6 +516,10 @@ export function NewMoleculesPage() {
       <div className="space-y-6" data-new-molecules="">
         <span className="sr-only">NEW.MOLECULES</span>
 
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2 border border-line px-4 py-3">
+          <p className="text-sm text-ink-2">{copy('ui.protonation.hint')}</p>
+          <RouterLink to="/protonation" search={{library:activeLibraryId ?? undefined,draft:draft?.id}} className="text-sm font-semibold underline">{copy('ui.protonation.open')}</RouterLink>
+        </div>
         {/* Combinable Intake Sources */}
         <section className="space-y-4 panel p-5" {...planField('molecules', 'library_id')}>
           <ChoiceCardGroup

@@ -2,7 +2,7 @@
 // Copy details and Open Doctor; stack traces stay in the console. Also the not-signed-in page and the server-down banner.
 import { useNavigate, useRouter } from '@tanstack/react-router';
 import { useEffect } from 'react';
-import { AppError, asAppError } from '../../shared/api';
+import { API_ORIGIN, AppError, asAppError } from '../../shared/api';
 import { copy } from '../../shared/messages';
 import { Banner, Button, CodeBlock, ErrorPanel } from '../../shared/ui';
 
@@ -73,6 +73,31 @@ export function NotFound() {
 
 /** The whole page when the browser has no session (2.9, SEC-6). */
 export function NotSignedIn() {
+  useEffect(() => {
+    let active = true;
+    let checking = false;
+    async function recheck() {
+      if (checking || document.visibilityState === 'hidden') return;
+      checking = true;
+      try {
+        const response = await fetch(API_ORIGIN + '/api/session', { cache: 'no-store' });
+        if (response.ok && (await response.json()).signed_in === true && active) {
+          window.location.reload();
+        }
+      } catch {
+        // Another focus event can retry when the local server is available again.
+      } finally {
+        checking = false;
+      }
+    }
+    window.addEventListener('focus', recheck);
+    document.addEventListener('visibilitychange', recheck);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', recheck);
+      document.removeEventListener('visibilitychange', recheck);
+    };
+  }, []);
   return (
     <main className="content-gutter mx-auto flex min-h-full max-w-[var(--layout-wizard-column)] flex-col justify-center gap-4 py-16" data-state="not-signed-in">
       <h1 className="page-title">{copy('ui.state.not_signed_in')}</h1>

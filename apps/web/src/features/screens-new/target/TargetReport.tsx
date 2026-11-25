@@ -69,6 +69,17 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
         </span>
       </header>
 
+      {receptor.format === 'pdbqt' ? (
+        <div className="space-y-2 border-b border-line pb-4">
+          <h3 className="text-sm font-[600] text-ink">{copy('plan.target.as_supplied.title')}</h3>
+          <p className="text-sm text-ink-2">{copy('plan.target.as_supplied.help')}</p>
+          <p className="text-sm text-ink-2">{copy('plan.target.as_supplied.contents', {
+            waters: formatCount(receptor.waterCount),
+            groups: receptor.otherHetero.concat(receptor.additives).map((g) => g.resname).join(', ') || copy('plan.target.as_supplied.none'),
+          })}</p>
+        </div>
+      ) : (
+        <>
       {/* Chains */}
       <div className="space-y-2 border-b border-line pb-4" {...planField('target', 'chains')}>
         <h3 className="text-sm font-[600] text-ink">{copy('plan.target.report.chains')}</h3>
@@ -302,6 +313,9 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
           </div>
         </div>
       ) : null}
+
+        </>
+      )}
 
       {/* Gaps & Disulfides */}
       <div className="grid gap-4 border-b border-line pb-4 text-sm sm:grid-cols-2">

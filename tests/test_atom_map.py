@@ -202,6 +202,18 @@ def test_an_sdf_whose_title_line_is_empty_keeps_it_and_so_keeps_its_counts_line(
     assert sdf_records("TITLE\n prog\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n$$$$\n\n prog\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n$$$$\n")[1][0].startswith("\n prog")
 
 
+def test_gnina_copies_an_sdf_terminator_before_the_scores():
+    sd = "name\n program\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n"
+    gnina = f"{sd}> <Formal charge>\n0\n$$$$\n\n> <minimizedAffinity>\n-9.8\n\n$$$$\n"
+    records = sdf_records(gnina + gnina.replace("-9.8", "-8.2"))
+    assert len(records) == 2
+    for (molecule, tags), affinity in zip(records, ("-9.8", "-8.2")):
+        assert molecule.startswith(sd)
+        assert molecule.count("$$$$") == 1
+        assert molecule.endswith("\n\n$$$$\n")
+        assert tags == {"Formal charge": "0", "minimizedAffinity": affinity}
+
+
 def test_gnina_given_the_pdbqt_keeps_the_pdbqts_atom_order_so_the_roles_placed_equal_its_branch_bonds():
     pdbqt = (DATA / "benznidazole_prepared.pdbqt").read_text()
     serials = [line for line in pdbqt.splitlines() if line.startswith(("ATOM", "HETATM"))]

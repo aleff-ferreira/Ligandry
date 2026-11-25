@@ -1,6 +1,6 @@
 // Tolerant readers for NEW.MOLECULES (UX_SPEC 4.3, owner W5).
 // Normalises both the full FastAPI LibrarySummary / LibraryEnvelope / Page<LigandRow> and simplified fake-api shapes.
-import type { LibrarySummary, LigandRow } from '../../../shared/api';
+import type { LibrarySummary } from '../../../shared/api';
 
 export type MoleculeSourceKind = 'upload' | 'paste' | 'kmers' | 'example' | 'saved' | 'picker';
 
@@ -31,12 +31,6 @@ export interface NormalizedLibrarySummary {
   needsMapping: NormalizedMappingNeed[];
   collisions: NormalizedCollision[];
   isExample: boolean;
-}
-
-export interface NormalizedLigandPage {
-  rows: LigandRow[];
-  nextCursor: string | null;
-  totalRows: number;
 }
 
 export function normalizeLibrarySummary(rawLib: LibrarySummary | Record<string, unknown> | null | undefined): NormalizedLibrarySummary | null {
@@ -109,24 +103,4 @@ export function normalizeLibrarySummary(rawLib: LibrarySummary | Record<string, 
   };
 }
 
-export function normalizeLigandPage(rawDoc: unknown): NormalizedLigandPage {
-  if (!rawDoc || typeof rawDoc !== 'object') {
-    return { rows: [], nextCursor: null, totalRows: 0 };
-  }
-  const obj = rawDoc as Record<string, unknown>;
-  if (Array.isArray(obj.rows)) {
-    return {
-      rows: obj.rows as LigandRow[],
-      nextCursor: typeof obj.next_cursor === 'string' ? obj.next_cursor : null,
-      totalRows: typeof obj.total === 'number' ? obj.total : obj.rows.length,
-    };
-  }
-  if (Array.isArray(obj.ligands)) {
-    return {
-      rows: obj.ligands as LigandRow[],
-      nextCursor: null,
-      totalRows: typeof obj.total === 'number' ? obj.total : obj.ligands.length,
-    };
-  }
-  return { rows: [], nextCursor: null, totalRows: 0 };
-}
+export { normalizeLigandPage, type NormalizedLigandPage } from '../../../shared/api';

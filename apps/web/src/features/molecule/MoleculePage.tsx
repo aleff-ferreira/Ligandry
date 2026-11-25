@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   asAppError,
   fetchText,
+  poseContactsQuery,
   poseMetaQuery,
   posesQuery,
   resultQuery,
@@ -32,10 +33,12 @@ import {
   Tag,
   type FigureProps,
 } from "../../shared/ui";
-import { ViewerShell } from "../../shared/viewer";
+import { ViewerShell, type ViewerPoseOverlay } from "../../shared/viewer";
+import { ReferenceLigandOverlay, type ReferenceLigand } from "./ReferenceLigandOverlay";
 import { FrozenCheckLine } from "./FrozenCheckLine";
 import { frozenCheckView } from "./frozenCheck";
 import { poseRolesForViewer } from "./poseRoles";
+import { selectedPoseContacts } from "./poseContacts";
 import { ValidityPanel } from "./ValidityPanel";
 
 type FigureLike = FigureProps["figure"];
@@ -223,6 +226,10 @@ export function MoleculePage() {
     );
   };
   const [comparePoseId, setComparePoseId] = useState<string | null>(null);
+  const [reference, setReference] = useState<{ runId: string; ligand: string; input: ReferenceLigand | null } | null>(null);
+  const referenceInput = reference?.runId === id && reference.ligand === ligand ? reference.input : null;
+  const [peptide, setPeptide] = useState<{ runId: string; ligand: string; input: ReferenceLigand | null } | null>(null);
+  const peptideInput = peptide?.runId === id && peptide.ligand === ligand ? peptide.input : null;
   const [showInducedBackbone, setShowInducedBackbone] = useState(true);
   const [contactCutoff, setContactCutoff] = useState<number>(4.0);
   const [selectedContactResidue, setSelectedContactResidue] = useState<
@@ -341,10 +348,17 @@ export function MoleculePage() {
   const poseList: NormalizedPose[] = useMemo(
     () =>
       rawPoses?.poses ??
-      Object.entries(rawPoses?.engines ?? {}).flatMap(([engId, grp]) =>
-        ((grp.poses ?? []) as RawBackendPose[]).map((p) => ({
+      Object.entries(rawPoses?.engines ?? {}).flatMap(([engId, grp]) => {
+        const rows = (grp.poses ?? []) as RawBackendPose[];
+        const energy = (p: RawBackendPose) => p.scores?.energy?.value ?? Infinity;
+        const byRank = engId === "autodock-gpu"
+          ? [...rows].sort((a, b) =>
+            Number(b.pose_id === grp.best_pose_id) - Number(a.pose_id === grp.best_pose_id) ||
+            energy(a) - energy(b) || a.index - b.index)
+          : rows;
+        return byRank.map((p, index) => ({
           pose_id: p.pose_id,
-          rank: p.index,
+          rank: engId === "autodock-gpu" ? index + 1 : p.index,
           engine: engId,
           score: Object.values(p.scores ?? {})[0] ?? {
             state: "missing" as const,
@@ -358,16 +372,16 @@ export function MoleculePage() {
           plddt_mean: p.plddt_mean ?? null,
           protein_url: p.protein_url ?? null,
           checks: p.checks ?? null,
-        })),
-      ),
+        }));
+      }),
     [rawPoses, id],
   );
 
-  const effectivePose = useMemo(
-    () =>
-      poseList.find((p) => p.pose_id === selectedPoseId) ?? poseList[0] ?? null,
-    [poseList, selectedPoseId],
-  );
+  const defaultPoseId = Object.values(rawPoses?.engines ?? {}).find((engine) => engine.best_pose_id)?.best_pose_id;
+  const effectivePose =
+    poseList.find((p) => p.pose_id === selectedPoseId) ??
+    poseList.find((p) => p.pose_id === defaultPoseId) ??
+    poseList[0] ?? null;
 
   const comparePose = useMemo(
     () =>
@@ -386,6 +400,17 @@ export function MoleculePage() {
     enabled: Boolean(effectivePose),
     retry: false,
   });
+  const poseContacts = useQuery({
+    ...poseContactsQuery(id, ligand, effectivePose?.pose_id ?? "", contactCutoff),
+    enabled: Boolean(effectivePose && activeTab === "contacts"),
+  });
+  const measured = useMemo(
+    () => effectivePose && poseContacts.data?.pose_id === effectivePose.pose_id
+      ? selectedPoseContacts(poseContacts.data)
+      : null,
+    [effectivePose, poseContacts.data],
+  );
+
   const { roles: rolesInput, movedBonds } = poseRolesForViewer(
     poseMeta.isPending,
     poseMeta.data?.bond_roles ?? null,
@@ -551,12 +576,12 @@ export function MoleculePage() {
     );
 
   const overlayStructure = rawPoseModel ?? poseText;
-  const viewerPoses = [
+  const viewerPoses: ViewerPoseOverlay[] = [
     ...(receptorText && overlayStructure && effectivePose
       ? [
           {
             id: effectivePose.pose_id,
-            label: effectivePose.pose_id,
+            label: copy("results.molecule.reference_rank", { rank: formatCount(effectivePose.rank) }),
             structureText: inducedProteinText
               ? `${inducedProteinText}\n${overlayStructure}`
               : overlayStructure,
@@ -569,18 +594,29 @@ export function MoleculePage() {
       ? [
           {
             id: comparePose.pose_id,
-            label: comparePose.pose_id,
+            label: copy("results.molecule.reference_rank", { rank: formatCount(comparePose.rank) }),
             structureText: comparePoseModel,
             engine: comparePose.engine,
+            tint: comparePose.engine === effectivePose?.engine ? "comparison" as const : undefined,
           },
         ]
       : []),
   ];
+  if (receptorText && referenceInput) {
+    viewerPoses.push({ id: "local-reference-ligand", label: referenceInput.name,
+      structureText: referenceInput.model, tint: "reference" });
+  }
+  if (receptorText && peptideInput) {
+    viewerPoses.push({ id: "local-reference-peptide", label: peptideInput.name,
+      structureText: peptideInput.model, tint: "peptide" });
+  }
   const crossRmsdEntries = Object.entries(rawPoses?.cross_engine_rmsd_A ?? {});
 
   const poseTabContent = (
     <div className="space-y-4">
-      {effectivePose || combinedPdbText ? (
+      {poses.isPending ? (
+        <Skeleton lines={3} label={copy("results.molecule.pose_loading")} />
+      ) : effectivePose || combinedPdbText ? (
         <ViewerShell
           structureText={receptorText ?? rawPoseModel ?? combinedPdbText}
           box={rawPoses?.box ?? null}
@@ -590,6 +626,14 @@ export function MoleculePage() {
         />
       ) : (
         <Banner kind="info" title={copy("results.molecule.pose_unavailable")} />
+      )}
+      {receptorText && effectivePose && (
+        <div className="grid gap-3 lg:grid-cols-2" key={JSON.stringify([id, ligand])}>
+          <ReferenceLigandOverlay reference={referenceInput}
+            onChange={(input) => setReference({ runId: id, ligand, input })} />
+          <ReferenceLigandOverlay kind="peptide" reference={peptideInput}
+            onChange={(input) => setPeptide({ runId: id, ligand, input })} />
+        </div>
       )}
       {frozenCheck ? <FrozenCheckLine view={frozenCheck} /> : null}
       <section className="space-y-3 panel p-5">
@@ -668,7 +712,13 @@ export function MoleculePage() {
             ) : null}
           </div>
         </div>
-        {poseList.length === 0 ? (
+        {poses.isPending ? (
+          <p role="status" className="text-sm text-ink-2">{copy("results.molecule.pose_loading")}</p>
+        ) : poses.error ? (
+          <ErrorPanel error={asAppError(poses.error)} actions={
+            <Button size="sm" onClick={() => void poses.refetch()}>{copy("ui.action.try_again")}</Button>
+          } />
+        ) : poseList.length === 0 ? (
           <p className="text-sm text-ink-2">
             {copy("results.molecule.pose_unavailable")}
           </p>
@@ -858,9 +908,9 @@ export function MoleculePage() {
       />
     );
 
-  const filteredContacts = (data.contacts ?? []).filter(
-    (c) => c.distance_A <= contactCutoff,
-  );
+  const filteredContacts = effectivePose
+    ? measured?.residues ?? []
+    : (data.contacts ?? []).filter((c) => c.distance_A <= contactCutoff);
   const plif = rawPoses?.interaction_consensus ?? null;
   const plifEngines = plif?.engines ?? [];
   const plifResidues = plif?.residues ?? [];
@@ -882,10 +932,10 @@ export function MoleculePage() {
         <div className="flex-1">
           <Banner
             kind="info"
-            title={copy("results.molecule.contacts_honesty")}
+            title={copy("results.molecule.contacts_honesty", { cutoff: formatDecimal(contactCutoff, 1) })}
           />
         </div>
-        {data.contacts && data.contacts.length > 0 ? (
+        {effectivePose || data.contacts?.length ? (
           <div className="flex items-center gap-1.5 text-xs text-ink-2">
             <span>{copy("results.molecule.cutoff_label")}</span>
             {CONTACT_CUTOFFS.map((opt) => (
@@ -901,6 +951,22 @@ export function MoleculePage() {
           </div>
         ) : null}
       </div>
+      {effectivePose ? (
+        <h2 className="text-md font-[600] text-ink">{copy("results.molecule.contacts_for_pose", { rank: effectivePose.rank })}</h2>
+      ) : null}
+      {measured?.zinc.length ? (
+        <section className="panel space-y-2 p-5">
+          <h3 className="text-sm font-[600] text-ink">{copy("results.molecule.zinc_distances")}</h3>
+          <dl className="space-y-2 text-sm">
+            {measured.zinc.map(({ site, atoms }) => (
+              <div key={site} className="flex flex-wrap items-baseline gap-2">
+                <dt className="mono text-ink">{site}</dt>
+                <dd className="num text-ink-2">{atoms.map(({ label, distance }) => label + " " + formatDecimal(distance, 2) + " Å").join(" · ")}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      ) : null}
       {filteredContacts.length > 0 ? (
         <PocketDiagram2D
           ligandName={data.ligand}
@@ -1023,7 +1089,11 @@ export function MoleculePage() {
           </div>
         </section>
       ) : null}
-      {displayedContacts.length > 0 ? (
+      {effectivePose && poseContacts.isPending ? (
+        <Skeleton lines={3} label={copy("ui.state.loading")} />
+      ) : effectivePose && poseContacts.error ? (
+        <ErrorPanel error={asAppError(poseContacts.error)} />
+      ) : displayedContacts.length > 0 ? (
         <section className="panel p-5">
           <table className="w-full border-collapse text-sm">
             <thead>

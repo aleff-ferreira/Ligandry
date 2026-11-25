@@ -1,0 +1,46 @@
+diff --git a/screening.py b/screening.py
+index 0e47ec5..f4f7385 100644
+--- a/screening.py
++++ b/screening.py
+@@ -195 +194,0 @@ for idx, orig_complex_graph in tqdm(enumerate(test_loader)):
+-        pdb_or_cif = receptor_pdb.get_full_id()[0]
+@@ -209,0 +209 @@ for idx, orig_complex_graph in tqdm(enumerate(test_loader)):
++                final_data_list.extend(outputs[0])
+@@ -217,18 +216,0 @@ for idx, orig_complex_graph in tqdm(enumerate(test_loader)):
+-        ligand_pos = np.asarray([complex_graph['ligand'].pos.cpu().numpy() + orig_complex_graph.original_center.cpu().numpy() for complex_graph in final_data_list])
+-        final_receptor_pdbs = []
+-
+-        # with Timer('modify pdb'):
+-        #     final_receptor_pdbs = pool.map(modify_pdb, zip([copy.deepcopy(receptor_pdb) for _ in range(len(data_list))], data_list))
+-        # run_times.append(time.time() - start_time)
+-
+-        # sample_ligand_path_list = []
+-        # sample_protein_path_list = []
+-        # for rank, pos in enumerate(ligand_pos):
+-        #     mol_pred = copy.deepcopy(lig)
+-        #     if rank == 0: write_mol_with_coords(mol_pred, pos, os.path.join(write_dir, f'rank{rank+1}.sdf'))
+-        #     write_mol_with_coords(mol_pred, pos, os.path.join(write_dir, f'rank{rank+1}_ligand.sdf'))
+-        #     save_protein(final_receptor_pdbs[rank],os.path.join(write_dir, f'rank{rank+1}_receptor.pdb'))
+-        #     sample_ligand_path_list.append(os.path.join(write_dir, f'rank{rank+1}_ligand.sdf'))
+-        #     sample_protein_path_list.append(os.path.join(write_dir, f'rank{rank+1}_receptor.pdb'))
+-
+-
+@@ -239,0 +222,18 @@ for idx, orig_complex_graph in tqdm(enumerate(test_loader)):
++        if args.savings_per_complex > 0:
++            write_dir = os.path.join(args.out_dir, f"index{orig_complex_graph.name[0].removeprefix('idx_')}_{orig_complex_graph.name[0]}")
++            os.makedirs(write_dir, exist_ok=True)
++            order = np.argsort(-all_lddt_pred, kind="stable")[:args.savings_per_complex]
++            for rank, pose_index in enumerate(order, 1):
++                graph = final_data_list[pose_index]
++                coords = (graph["ligand"].pos.cpu().numpy() + orig_complex_graph.original_center.cpu().numpy())
++                suffix = f"lddt{all_lddt_pred[pose_index]:.4f}_affinity{all_affinity_pred[pose_index]:.4f}"
++                write_mol_with_coords(copy.deepcopy(lig), coords, os.path.join(write_dir, f"rank{rank}_ligand_{suffix}.sdf"))
++                receptor = copy.deepcopy(receptor_pdb)
++                if args.protein_dynamic:
++                    # PDBBindScoring leaves the backbone frames in the input coordinate system.
++                    # The exporter expects centered frames and adds original_center itself.
++                    graph["receptor"].lf_3pts = graph["receptor"].lf_3pts - graph.original_center
++                    modify_pdb(receptor, graph)
++                save_protein(receptor, os.path.join(write_dir, f"rank{rank}_receptor_{suffix}.pdb"))
++
++

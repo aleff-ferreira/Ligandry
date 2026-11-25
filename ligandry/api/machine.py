@@ -720,9 +720,7 @@ def open_decisions() -> int:
 def _runs() -> List[Dict[str, Any]]:
     """Every run row, after the rows that claim to run without a process in this server were reconciled (B5's rule)."""
     from . import runstate
-    db = runstate.store()
-    db.reconcile_interrupted(active=list(runstate.active()))
-    return db.list_runs()
+    return runstate.reconcile_running().list_runs()
 
 
 def run_counts(runs: List[Dict[str, Any]]) -> RunsStatus:

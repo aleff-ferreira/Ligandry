@@ -5,6 +5,7 @@ import { useId, useState, type ReactNode } from 'react';
 import type { Draft, Fix, Notice, Plan } from '../../../shared/api';
 import { formatBox, formatBytes, formatCoordinates, formatCount, formatHash, formatList } from '../../../shared/lib';
 import { copy, copyCode } from '../../../shared/messages';
+import { TRIAL_MOLECULES } from './actions';
 import {
   Disclosure,
   NoticeRow,
@@ -367,13 +368,13 @@ export function TrustChecks({ plan, draft, patch }: { plan: Plan; draft: Draft; 
         onChange={(on) => patch({ trust_checks: { controls_first: on } }, meta('controls_first', controlsLabel, on))}
         disabledReason={controlsReason}
       />
-      <Checkbox
+      {(checks.pilot || (plan.molecules?.selected ?? 0) > TRIAL_MOLECULES) && <Checkbox
         label={checks.pilot ? copy('plan.review.trust.pilot', { n: formatCount(checks.pilot.n), seed: String(checks.pilot.seed) }) : pilotLabel}
         checked={Boolean(selected.pilot)}
         onChange={(on) => patch({ trust_checks: { pilot: on && checks.pilot ? { n: checks.pilot.n, seed: checks.pilot.seed } : null } }, meta('pilot', pilotLabel, on))}
         disabledReason={pilotReason}
         help={checks.pilot?.seconds ? copy('plan.review.trust.pilot_time', { duration: durationText(checks.pilot.seconds) }) : undefined}
-      />
+      />}
       <SettingMeta
         {...(known ? { defaultText: groupDefault, defaultWhy: redockDefault.reason ?? undefined, defaultBasis: redockDefault.basis ?? undefined } : { unavailableReason: defaults.whyNot('draft', 'trust_checks.redock') ?? undefined })}
         changed={anyOn}

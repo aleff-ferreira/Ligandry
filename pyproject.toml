@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ligandry"
-version = "0.2.2"
+version = "0.3.5"
 description = "Local-first multi-engine molecular docking and virtual screening workbench for AutoDock-GPU, GNINA, Vina-GPU, Boltz-2, and DynamicBind."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -56,7 +56,7 @@ exclude = ["ligandry._testing", "ligandry._testing.*"]
 [tool.setuptools.package-data]
 # The built web interface (apps/web writes it to ligandry/web), the component manifests (and the source patches some of them apply) and the
 # message catalogue (UX_SPEC 9.4: the one copy, served by GET /api/messages) travel in the wheel.
-ligandry = ["components/*.toml", "components/patches/*.patch", "messages/*.json", "reference/*.json", "web/**", "web/**/*"]
+ligandry = ["components/*.toml", "components/patches/*.patch", "messages/*.json", "reference/*.json", "engines/selftest/*.pdbqt", "engines/selftest/*.sdf", "samples/*", "samples/*/*", "shortcut.ico", "web/**", "web/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

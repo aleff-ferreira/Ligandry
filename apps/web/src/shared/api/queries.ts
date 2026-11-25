@@ -362,7 +362,10 @@ export const planLigandAuditQuery = (id: string, name: string) =>
 export const resultsQuery = (id: string, query: { cursor?: string; limit?: number; sort?: string; filter?: string; q?: string } = {}) =>
   queryOptions({
     queryKey: keys.results(id, query, query.sort),
-    queryFn: async () => unwrap(await api.GET('/api/runs/{id}/results', { params: { path: { id }, query } })),
+    // Without a limit the server returns the legacy flat result list.
+    queryFn: async () => unwrap(await api.GET('/api/runs/{id}/results', {
+      params: { path: { id }, query: { ...query, limit: query.limit ?? 1000 } },
+    })),
     staleTime: STALE.live,
   });
 
@@ -385,6 +388,22 @@ export const posesQuery = (id: string, ligand: string) =>
     queryKey: keys.poses(id, ligand),
     queryFn: async () => unwrap(await api.GET('/api/runs/{id}/results/{ligand}/poses', { params: { path: { id, ligand } } })),
     staleTime: STALE.live,
+  });
+
+export type PoseContactsDoc = Pick<Schemas['ContactsDoc'], 'pose_id' | 'cutoff_A' | 'residues'> & {
+  pairs?: Array<Record<string, unknown>>;
+};
+
+export const poseContactsQuery = (runId: string, ligand: string, poseId: string, cutoff: number) =>
+  queryOptions({
+    queryKey: keys.poseContacts(runId, ligand, poseId, cutoff),
+    queryFn: async (): Promise<PoseContactsDoc> => {
+      const path = '/api/runs/' + encodeURIComponent(runId) + '/results/' + encodeURIComponent(ligand) + '/contacts';
+      const query = new URLSearchParams({ pose_id: poseId, cutoff_A: String(cutoff) });
+      return JSON.parse(await fetchText(path + '?' + query)) as PoseContactsDoc;
+    },
+    staleTime: STALE.catalogue,
+    retry: false,
   });
 
 export type PoseMeta = Schemas['PoseMeta'];

@@ -55,8 +55,9 @@ def content_hash(doc: Any) -> str:
 
 
 def etag_of(doc: Dict[str, Any]) -> str:
-    """A strong ETag: content plus version, so even a no-op save changes it."""
-    return '"' + content_hash(doc)[:16] + '"'
+    """The draft edit revision. A computed plan is derived metadata."""
+    editable_revision = {key: value for key, value in doc.items() if key != "plan"}
+    return '"' + content_hash(editable_revision)[:16] + '"'
 
 
 def normalise_etag(value: Optional[str]) -> Optional[str]:
@@ -139,10 +140,12 @@ class DraftStore:
         return out
 
 
-    def set_plan_link(self, draft_id: str, plan_id: str, plan_hash: str) -> None:
+    def set_plan_link(self, draft_id: str, plan_id: str, plan_hash: str, expected_etag: Optional[str] = None) -> None:
         """Record the last Plan computed for a draft (`Draft.plan`, API_CONTRACT 7.1) without touching the ETag check."""
         with _LOCK:
-            current, _ = self.get(draft_id)
+            current, current_etag = self.get(draft_id)
+            if current.get("status") == "started" or (expected_etag is not None and current_etag != expected_etag):
+                return  # A newer edit or a sealed screen owns the draft now.
             current["plan"] = {"plan_id": plan_id, "plan_hash": plan_hash, "at": now()}
             _write_json_atomic(self._path(draft_id), current)
 

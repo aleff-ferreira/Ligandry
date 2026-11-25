@@ -97,6 +97,45 @@ def write_gpf(path: Path, stem: str, grid: GridSpec, receptor_types: Sequence[st
     path.write_text("\n".join(lines) + "\n")
 
 
+def supplied_grid_hash(path: Path, expected: Optional[GridSpec] = None) -> str:
+    """Check an AutoGrid field and fingerprint the descriptor and the files it names."""
+    path = Path(path)
+    try:
+        if not path.is_absolute() or not path.name.endswith(".maps.fld"):
+            raise ValueError("enter an absolute path to a .maps.fld file")
+        body = path.read_bytes()
+        text = body.decode("ascii")
+        if expected is not None:
+            header = dict(line[1:].split(maxsplit=1) for line in text.splitlines()
+                          if line.startswith(("#CENTER ", "#NELEMENTS ", "#SPACING ")))
+            center = tuple(map(float, header["CENTER"].split()))
+            intervals = tuple(map(int, header["NELEMENTS"].split()))
+            spacing = float(header["SPACING"])
+            if (len(center) != 3 or any(not math.isclose(a, b, abs_tol=0.001) for a, b in zip(center, expected.center))
+                    or intervals != expected.npts or not math.isclose(spacing, expected.spacing, abs_tol=0.00001)):
+                raise ValueError("the map centre, grid dimensions and spacing must match the selected pocket")
+        files = sorted(set(_FILE.findall(text)))
+        if not any(name.endswith(".map") for name in files):
+            raise ValueError("the field descriptor contains no affinity maps")
+        parent = path.parent.resolve()
+        hash_ = hashlib.sha256(body)
+        for name in files:
+            member = path.parent / name
+            if Path(name).name != name or member.resolve().parent != parent or member.suffix not in (".map", ".xyz"):
+                raise ValueError("referenced files must be maps or coordinates next to the descriptor")
+            if not member.is_file() or member.stat().st_size == 0:
+                raise ValueError(f"missing or empty {member.name}")
+            digest = hashlib.sha256()
+            with member.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            sha = digest.digest()
+            hash_.update(name.encode("utf-8") + b"\0" + sha)
+        return hash_.hexdigest()
+    except (KeyError, OSError, TypeError, ValueError) as exc:
+        raise PrepError(f"Cannot use supplied maps: {exc}") from exc
+
+
 def _safe_stem(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]", "_", name) or "receptor"
 

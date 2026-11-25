@@ -272,13 +272,31 @@ describe('the wizard store: draft autosave and the Plan loop (UX_SPEC 2.8)', () 
     expect(store.getState().draftId).toBe('mine00000000');
   });
 
-  it('adopts a draft that is new to this tab, the way the Examples make one', async () => {
+  it('keeps a selected draft when another tab creates one and only switches on an explicit link', async () => {
     await open([f.draftDoc({ id: 'mine00000000', updated_at: '2026-10-13T10:00:00.000Z' })]);
-    expect(store.getState().draftId).toBe('mine00000000');
     server.docs.set('example00000', f.draftDoc({ id: 'example00000', is_example: true, updated_at: '2026-10-13T11:00:00.000Z' }));
     await store.resolveActive({ force: true });
-    expect(store.getState().draftId).toBe('example00000');
-    expect(store.getState().plan).toBeNull();
+    expect(store.getState().draftId).toBe('mine00000000');
+
+    window.history.replaceState(null, '', '/screens/new?draft=example00000');
+    try {
+      await store.resolveActive({ force: true });
+      expect(store.getState().draftId).toBe('example00000');
+      expect(store.getState().plan).toBeNull();
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
+  it('does not substitute another draft for an unavailable draft in an explicit link', async () => {
+    window.history.replaceState(null, '', '/screens/new/review?draft=missing00000');
+    try {
+      await open([f.draftDoc({ id: 'mine00000000' })]);
+      expect(store.getState().draftId).toBeNull();
+      expect(store.getState().plan).toBeNull();
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
   });
 
   it('opens the draft the address names', async () => {
@@ -286,6 +304,16 @@ describe('the wizard store: draft autosave and the Plan loop (UX_SPEC 2.8)', () 
     try {
       await open([f.draftDoc({ id: 'older0000000', updated_at: '2026-10-13T10:00:00.000Z' }), f.draftDoc({ id: 'newer0000000', updated_at: '2026-10-13T11:00:00.000Z' })]);
       expect(store.getState().draftId).toBe('older0000000');
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
+  it.each(['688639574442', '123456789e12'])('retains numeric-looking draft %s on router navigation', async (id) => {
+    window.history.replaceState(null, '', '/screens/new/review?draft=' + encodeURIComponent(JSON.stringify(id)));
+    try {
+      await open([f.draftDoc({ id })]);
+      expect(store.getState().draftId).toBe(id);
     } finally {
       window.history.replaceState(null, '', '/');
     }

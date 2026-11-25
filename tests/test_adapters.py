@@ -219,6 +219,23 @@ def test_boltz_missing_affinity_reports_error(tmp_path, receptor):
     assert "no affinity output" in REGISTRY["boltz2"].parse(boltz_job(tmp_path, receptor), "").error
 
 
+def test_boltz_batch_associates_each_prediction_with_its_input(tmp_path, receptor):
+    engine = REGISTRY["boltz2"]
+    ligands = [Ligand("first", smiles="CCO"), Ligand("second", smiles="CCN")]
+    batch = BatchSpec(receptor, ligands, tmp_path, params={"msa":"empty", "seed":7})
+    engine.prepare_batch(batch)
+    assert {p.name for p in (tmp_path / "inputs").glob("*.yaml")} == {"first.yaml","second.yaml"}
+    cmd = engine.build_batch_command(batch, Path("/x/boltz"))
+    assert cmd[2] == str(tmp_path / "inputs") and "--use_msa_server" not in cmd
+    prediction = tmp_path / "boltz_results_inputs" / "predictions" / "second"
+    prediction.mkdir(parents=True)
+    (prediction / "affinity_second.json").write_text('{"affinity_probability_binary": 0.37}')
+    (prediction / "second_model_0.pdb").write_text("END\n")
+    first, second = engine.parse_batch(batch, "")
+    assert first.error and first.pose_path is None
+    assert second.score == 0.37 and second.pose_path.name == "second_model_0.pdb"
+
+
 # ---- DynamicBind -----------------------------------------------------------------------------
 def test_dynamicbind_batch_end_to_end(tmp_path, receptor):
     eng = REGISTRY["dynamicbind"]

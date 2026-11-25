@@ -147,7 +147,7 @@
   "install.phase.linking": "Linking",
   "install.phase.compiling": "Compiling for your {gpu} – this step has no percentage – {elapsed} so far",
   "install.phase.checking": "Checking",
-  "install.stall.body": "No data for {seconds} s. Still trying (attempt {attempt} of {of}, next retry in {delay} s).",
+  "install.stall.body": "No progress update for {seconds} s. The current step is still running.",
   "install.waiting_for.title": "Waiting for {component}",
   "install.component.done": "done {elapsed}",
   "install.component.waiting_needs": "waiting – needs {component} first",

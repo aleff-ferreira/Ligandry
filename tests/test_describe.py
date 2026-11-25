@@ -107,12 +107,12 @@ def test_reads_file_needs_box_pose_and_runtime_model(scratch):
     assert [docs[e]["reads_file"] for e in ENGINE_IDS] == ["pdbqt", "sdf", "pdbqt", "smiles", "smiles"]
     assert docs["gnina"]["reads_file_rule"].startswith("auto: the SDF on plain defaults; the prepared PDBQT when the flexibility settings differ")
     assert [docs[e]["needs_box"] for e in ENGINE_IDS] == ["required", "box_or_reference", "required", "optional_hint", "none"]
-    assert [docs[e]["runtime_model"] for e in ENGINE_IDS] == ["batch", "per_ligand", "per_ligand", "per_ligand", "batch"]
-    assert docs["dynamicbind"]["pose"] == {"format": "none", "collected": False, "frame": "prediction",
-                                          "note": "Poses are not collected yet: the adapter returns scores only."}
+    assert [docs[e]["runtime_model"] for e in ENGINE_IDS] == ["batch", "per_ligand", "per_ligand", "batch", "batch"]
+    assert docs["dynamicbind"]["pose"] == {"format": "sdf", "collected": True, "frame": "prediction",
+                                          "note": "The ligand pose and its predicted receptor are saved together."}
     assert docs["boltz2"]["pose"]["frame"] == "prediction" and docs["autodock-gpu"]["pose"] == {
         "format": "pdbqt", "collected": True, "frame": "receptor", "note": "The best pose of the best run, in the frame of your protein."}
-    assert {n["code"] for n in docs["dynamicbind"]["notices"]} >= {"DB-BLIND", "DB-POSES-LOST", "DB-NO-RELAX", "DB-SCORE-DIR"}
+    assert {n["code"] for n in docs["dynamicbind"]["notices"]} >= {"DB-BLIND", "DB-NO-RELAX", "DB-SCORE-DIR"}
     assert {n["code"] for n in docs["gnina"]["notices"]} >= {"GN-RANK", "X-REC-RIGID"}
     assert {n["code"] for n in docs["boltz2"]["notices"]} == {"B2-NOT-DOCKING"}
 
@@ -137,7 +137,7 @@ def test_blocked_engines_on_a_blackwell_wsl_host(scratch):
     db = build_doc(REGISTRY["dynamicbind"], scratch.prefix, system, scratch.data)
     assert vg["state"] == "not_available" and vg["blocked"]["code"] == "VG-NO-OPENCL"
     assert vg["notices"][0]["code"] == "VG-NO-OPENCL" and "On WSL2 the NVIDIA driver offers CUDA only." in vg["notices"][0]["cause"]
-    assert db["state"] == "not_available" and db["blocked"]["code"] == "DB-BLACKWELL" and "12.0" in db["notices"][0]["cause"]
+    assert db["state"] == "not_installed" and db["blocked"] is None
     older = fake_system(cc="8.9", opencl=True, wsl=False)
     assert build_doc(REGISTRY["vina-gpu"], scratch.prefix, older, scratch.data)["blocked"] is None
     assert build_doc(REGISTRY["dynamicbind"], scratch.prefix, older, scratch.data)["blocked"] is None
@@ -310,7 +310,7 @@ def test_every_rule_notice_carries_an_id_and_a_code():
     assert fired["ADG-RUNS-LOW"]["fixes"][0]["patch"] == [{"op": "replace", "path": "/nrun", "value": 50}]
     assert fired["GN-EXH-BOX"]["fixes"][0]["patch"] == [{"op": "replace", "path": "/exhaustiveness", "value": 16}]
     assert fired["VG-BOX"]["severity"] == "blocker" and fired["B2-LIG-SIZE"]["severity"] == "blocker"
-    assert fired["GN-FLEX-PAIR"]["id"] == "GN-FLEX-PAIR:gnina" and fired["DB-BLACKWELL"]["persistent"] is True
+    assert fired["GN-FLEX-PAIR"]["id"] == "GN-FLEX-PAIR:gnina"
     assert fired["GN-RANK"]["persistent"] is True and fired["DB-SCORE-DIR"]["severity"] == "info"
 
 
@@ -440,4 +440,4 @@ def test_vina_gpu_is_not_blocked_on_a_host_with_no_opencl_when_its_component_bro
     (vendors / "pocl.icd").write_text("libpocl.so\n")
     doc = build_doc(REGISTRY["vina-gpu"], scratch.prefix, system, scratch.data)
     assert doc["blocked"] is None and all(n["code"] != "VG-NO-OPENCL" for n in doc["notices"])
-    assert build_doc(REGISTRY["dynamicbind"], scratch.prefix, system, scratch.data)["blocked"]["code"] == "DB-BLACKWELL"      # nothing else changes
+    assert build_doc(REGISTRY["dynamicbind"], scratch.prefix, system, scratch.data)["blocked"] is None

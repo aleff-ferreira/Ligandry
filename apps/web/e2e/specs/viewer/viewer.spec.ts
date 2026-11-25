@@ -521,7 +521,7 @@ test.describe('the 3D viewer: what it says about the file and the browser', () =
     await signIn(page, '/screens/run-finished/results/benznidazole?pose=benznidazole-2', SCENARIO);
     await ready(page);
     expect(new URL(page.url()).searchParams.get('pose'), 'the address keeps the pose, whatever else is on it').toBe('benznidazole-2');
-    await expect(page.locator('[data-viewer-legend]')).toContainText('benznidazole-2');
+    await expect(page.locator('[data-viewer-legend]')).toContainText('Docked ligand: rank 2');
   });
 });
 

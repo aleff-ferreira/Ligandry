@@ -1,0 +1,40 @@
+id = "p2rank"
+name = "P2Rank"
+title = "P2Rank pocket prediction"
+group = "prep"
+description = "Ranks possible small-molecule binding sites from the selected protein chains. Runs locally on the CPU with its own Java runtime."
+why = "Suggests where to dock when a reference ligand is unavailable."
+version = "2.5.1"
+size_mb = 449
+download_mb = 313
+disk_mb = 449
+relocatable = true
+hosts = ["github.com", "release-assets.githubusercontent.com"]
+check = ["{component_dir}/jdk-21.0.13.1+2-jre/bin/java", "-cp", "{component_dir}/p2rank_2.5.1/bin/p2rank.jar:{component_dir}/p2rank_2.5.1/bin/lib/*", "cz.siret.prank.program.Main", "version"]
+requires = ["core"]
+[platform]
+os = ["linux"]
+arch = ["x86_64"]
+
+[[install]]
+type = "github_release"
+title = "Download P2Rank 2.5.1"
+repo = "rdk/p2rank"
+tag = "2.5.1"
+asset = "p2rank_2.5.1.tar.gz"
+sha256 = "d243f2d9036ac053fefb9407b5fe1c85f4fe077c519fd975ac585e995feab274"
+size = 275625956
+extract = true
+est_seconds = [5, 120]
+
+[[install]]
+type = "github_release"
+title = "Install the private Java 21 runtime"
+why = "Runs P2Rank without requiring a system Java installation."
+repo = "adoptium/temurin21-binaries"
+tag = "jdk-21.0.13.1+2"
+asset = "OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz"
+sha256 = "18f44fab9065217f3ba61d0eef8a7b5f3c3713aa7293001b0d4ac10ede3850f0"
+size = 52190567
+extract = true
+est_seconds = [5, 75]

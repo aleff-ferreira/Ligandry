@@ -48,7 +48,7 @@ test.describe('NEW.ENGINES', () => {
     for (const id of ['vina-gpu', 'boltz2', 'dynamicbind']) {
       const card = page.locator(`[data-engine-card="${id}"]`);
       await expect(card.getByText('Not verified').first()).toBeVisible();
-      await expect(card.getByText('No estimate: this engine was never run on a Ligandry computer.')).toBeVisible();
+      await expect(card.getByText('No measured timing estimate for this engine.')).toBeVisible();
       await expect(card.locator('[data-engine-speed], [data-price-tag]')).toHaveCount(0);
       await expect(card.getByRole('link', { name: 'Install this engine' })).toHaveAttribute('href', `/engines/${id}`);
       await expect(card.getByRole('checkbox')).toHaveCount(0);
@@ -105,18 +105,11 @@ test.describe('NEW.ENGINES', () => {
     await expect.poll(async () => Number(await section.getByRole('textbox', { name: 'Random seed' }).inputValue())).not.toBe(123);
   });
 
-  test('replicates are 1, 3 or 5, and say what they cost', async ({ page }) => {
-    // The fake API has no `replicate_runs` flag: the control is shown, disabled, with its reason (0.6).
+  test('an installation without replicate runs shows how to repeat a screen with another seed', async ({ page }) => {
     await open(page);
     const section = page.locator('[data-section="repeatability"]');
-    await expect(section.getByRole('group', { name: 'Replicates' })).toBeVisible();
-    for (const n of ['1', '3', '5']) {
-      const radio = section.getByRole('radio', { name: n, exact: true });
-      await expect(radio).toBeDisabled();
-      // AC-NEW-04: each disabled radio is described by the reason, which is text on the page.
-      await expect(radio).toHaveAccessibleDescription(/Not available yet in this version/);
-    }
-    await expect(section.getByText('Not available yet in this version')).toBeVisible();
+    await expect(section.getByRole('group', { name: 'Replicates' })).toHaveCount(0);
+    await expect(section.getByText(/choose Duplicate as draft, and change the seed under Engines/)).toBeVisible();
   });
 
   test('AC-NEW.ENGINES-06: Boltz-2 selected with no alignment choice leaves the decision open, and the server refuses to start with 409', async ({ page }) => {
@@ -215,8 +208,7 @@ test.describe('NEW.ENGINES', () => {
       await page.locator(AD).getByText('Ligandry sets these (managed)').click();
       await expect(page.locator(AD).locator('[data-managed-list]')).toBeVisible({ timeout: 8000 });
       await expectNoSeriousAxeViolations(page);
-      // AC-NEW-04: the replicates are disabled here (the fake API has no flag for them), and every disabled control says why.
-      expect(await page.locator('[data-replicates] input:disabled').count()).toBe(3);
+      // AC-NEW-04: a disabled control still needs an explanation.
       expect(await unexplainedDisabled(page)).toEqual([]);
     });
   }

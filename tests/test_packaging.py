@@ -14,6 +14,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -125,8 +126,11 @@ def test_the_wheel_carries_the_interface_the_manifests_and_no_test_hooks(wheels)
     assert "ligandry/web/assets/app-abc123.js" in names and 'name="ligandry-placeholder"' in index
     manifests = {n for n in names if n.startswith("ligandry/components/") and n.endswith(".toml")}
     assert manifests == {f"ligandry/components/{p.name}" for p in (ROOT / "ligandry" / "components").glob("*.toml")}
-    patches = {n for n in names if n.startswith("ligandry/components/patches/")}               # the installer copies these into a component (Vina-GPU's two)
-    assert patches == {f"ligandry/components/patches/{p.name}" for p in (ROOT / "ligandry" / "components" / "patches").glob("*.patch")} and len(patches) == 2
+    patches = {n for n in names if n.startswith("ligandry/components/patches/")}
+    assert patches == {f"ligandry/components/patches/{p.name}" for p in (ROOT / "ligandry" / "components" / "patches").glob("*.patch")}
+    assert "ligandry/components/patches/dynamicbind-save-poses.patch" in patches
+    assert "ligandry/engines/dynamicbind_worker.py" in names
+    assert "ligandry/shortcut.ico" in names
     assert not [n for n in names if "_testing" in n]                                       # SEC-9
     assert "Provides-Extra: server" in meta
     assert re.search(r'Requires-Dist: uvicorn\[standard\][^\n]*extra == "server"', meta)
@@ -345,13 +349,21 @@ def test_an_existing_installation_is_only_read_and_opened(tmp_path, release):
     launcher = prefix / "envs" / "launcher" / "bin" / "ligandry"
     launcher.write_text(f"#!/bin/sh\necho \"launcher: $*\" > '{tmp_path}/launcher.log'\n")
     launcher.chmod(0o755)
-    proc = bootstrap(tmp_path, environment(tmp_path, release), "--no-browser", "--port", "8123")
+    desktop = tmp_path / "home" / "Desktop"
+    desktop.mkdir(parents=True)
+    env = environment(tmp_path, release)
+    proc = bootstrap(tmp_path, env, "--no-browser", "--port", "8123")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "Found an existing Ligandry in" in proc.stdout and "2 parts" in proc.stdout
     assert "We will only read it unless you ask for changes." in proc.stdout
     assert (tmp_path / "launcher.log").read_text().strip() == "launcher: open --no-browser --port 8123"
     assert release.seen == [] and not (tmp_path / "uv.log").exists()      # nothing fetched, nothing run
     assert json.loads((prefix / "state.json").read_text())["gnina"] == {"name": "GNINA"}
+    shortcut = desktop / "Ligandry.desktop"
+    assert shortcut.stat().st_mode & 0o100
+    exec_line = next(line.removeprefix("Exec=") for line in shortcut.read_text().splitlines() if line.startswith("Exec="))
+    assert shlex.split(exec_line) == ["/usr/bin/env", f"LIGANDRY_DATA={env['LIGANDRY_DATA']}",
+                                      str(launcher), "open", "--no-wait", "--prefix", str(prefix)]
 
 
 def test_an_existing_installation_without_a_launcher_gets_only_the_launcher(tmp_path, release):
@@ -482,6 +494,12 @@ def test_self_contained_installer_unpacks_embedded_wheel_without_release_url(tmp
     # Point LIGANDRY_WHEEL_URL at a non-existent path to prove zero network wheel download occurs.
     env = environment(tmp_path, release, LIGANDRY_WHEEL_URL=f"{release.url}/wheel/missing/{WHEEL_NAME}")
     (tmp_path / "home").mkdir(exist_ok=True)
+    if mode == "file":
+        (tmp_path / "home" / "Work Desktop").mkdir()
+        xdg_tool = tmp_path / "xdg-user-dir"
+        xdg_tool.write_text('#!/bin/sh\nprintf "%s\\n" "$HOME/Work Desktop"\n')
+        xdg_tool.chmod(0o755)
+        env["PATH"] = str(tmp_path) + os.pathsep + env["PATH"]
     sh = shutil.which("sh") or "/bin/sh"
     try:
         if mode == "file":
@@ -500,7 +518,11 @@ def test_self_contained_installer_unpacks_embedded_wheel_without_release_url(tmp
         assert not any("/wheel/" in s for s in release.seen)
         desktop = tmp_path / "home" / ".local" / "share" / "applications" / "ligandry.desktop"
         assert desktop.is_file() and "Name=Ligandry" in desktop.read_text()
-        assert sorted(p.name for p in (tmp_path / "home").iterdir()) == [".local"]
+        if mode == "file":
+            link = tmp_path / "home" / "Work Desktop" / "Ligandry.desktop"
+            assert link.read_text() == desktop.read_text() and link.stat().st_mode & 0o100
+        else:
+            assert sorted(p.name for p in (tmp_path / "home").iterdir()) == [".local"]
     finally:
         kill_leftover(tmp_path)
 

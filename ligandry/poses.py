@@ -28,7 +28,7 @@ from . import frozen_check as frozen_check_module
 from .dlg import DlgResult, extract_pose, parse_dlg
 from .messages import load as _catalogue
 from .prep.tools import PrepError, find_tool
-from .results import EXTRA_META, SCORE_META, contacts as distance_contacts, figure, missing, not_applicable, parse_atoms
+from .results import EXTRA_META, score_metadata, contacts as distance_contacts, figure, missing, not_applicable, parse_atoms
 
 WORKER = Path(__file__).parent / "pose_worker.py"
 _SDF_TAG = re.compile(r">\s*<([^>]+)>[^\n]*\n([^\n]*)")
@@ -365,12 +365,21 @@ def sdf_records(text: str) -> List[Tuple[str, Dict[str, str]]]:
     A record starts at its title line, and the title may be empty (OpenBabel writes GNINA's poses with an empty one): the line is
     part of the record, so only the terminator of the previous record is removed from the front, never every newline, or the
     counts line would move up by one and the pose could not be read."""
-    out = []
+    bodies: List[str] = []
     for record in _SDF_TERMINATOR.split(text):
-        if not record.strip():
+        stripped = record.strip()
+        if not stripped:
             continue
-        tags = {k.strip(): v.strip() for k, v in _SDF_TAG.findall(record)}
-        out.append((record.rstrip("\n") + "\n$$$$\n", tags))
+        if bodies and _SDF_TAG.match(stripped) and not re.search(r"^M  END\s*$", record, re.MULTILINE):
+            # GNINA can copy an SDF input terminator and then append its scores after it.
+            bodies[-1] = f"{bodies[-1].rstrip()}\n\n{stripped}"
+        else:
+            bodies.append(record)
+    out = []
+    for body in bodies:
+        tags = {k.strip(): v.strip() for k, v in _SDF_TAG.findall(body)}
+        ending = "\n\n$$$$\n" if tags else "\n$$$$\n"
+        out.append((body.rstrip("\n") + ending, tags))
     return out
 
 
@@ -883,6 +892,10 @@ def _dynamicbind_pose_files(pose_path: Path) -> List[Tuple[Path, Optional[Path],
         if not rec_candidates:
             rec_candidates = sorted(folder.glob("*receptor*.pdb"))
         rec_file = rec_candidates[0] if rec_candidates else None
+        if rec_file is not None:
+            corrected = folder / "frame-corrected" / rec_file.name
+            if corrected.is_file():
+                rec_file = corrected
         out.append((sdf_file, rec_file, lddt, aff))
     return out
 
@@ -1068,12 +1081,14 @@ def pose_text(
     prefix: Optional[Path] = None,
     receptor_text: Optional[str] = None,
     part: str = "ligand",
+    listing: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, str]:
     """(text, media type) of pose `n` of a result in `fmt` (sdf, pdbqt, pdb). Raises PoseError when it cannot."""
     if fmt not in POSE_FORMATS:
         raise PoseError("E_POSE_FORMAT", f"Poses are served as {', '.join(POSE_FORMATS)}, not '{fmt}'.",
                         cause="mmCIF output is not available in this version.", status=422)
-    listing = list_poses(result, receptor_text=receptor_text)
+    if listing is None:
+        listing = list_poses(result, receptor_text=receptor_text)
     if not listing["available"]:
         raise PoseError("E_POSE_UNAVAILABLE", "This pose is not available.", cause=listing.get("reason"))
     if not any(p["n"] == n for p in listing["poses"]):
@@ -1177,6 +1192,8 @@ def pdbqt_to_pdb(text: str, name: str = "LIG", hetatm: bool = False) -> str:
                 out.append(line)
             continue
         atype = line[77:].strip() if len(line) > 77 else ""
+        if atype.upper() == "TZ":
+            continue  # AutoDock4Zn directional scoring point, not a physical receptor atom.
         element = _AD_ELEMENT.get(atype, atype[:1] if atype else line[12:16].strip()[:1])
         record = "HETATM" if hetatm else line[:6]
         body = line[6:54].ljust(48)
@@ -1251,9 +1268,10 @@ def _rmsd_figure(value: Optional[float], basis: str) -> Dict[str, Any]:
     return figure(value, basis, unit="Å", direction="lower_better")
 
 
-def _pose_atoms(result: Dict[str, Any], n: int, receptor_text: Optional[str] = None) -> List[Dict[str, Any]]:
+def _pose_atoms(result: Dict[str, Any], n: int, receptor_text: Optional[str] = None,
+                listing: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     try:
-        text, _ = pose_text(result, n, "pdb", receptor_text=receptor_text, part="ligand")
+        text, _ = pose_text(result, n, "pdb", receptor_text=receptor_text, part="ligand", listing=listing)
     except PoseError:
         return []
     return parse_atoms(text)
@@ -1289,7 +1307,7 @@ def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[
         poses = []
         for p in listing["poses"]:
             n = int(p["n"])
-            atoms = _pose_atoms(result, n, receptor_text=receptor_text)
+            atoms = _pose_atoms(result, n, receptor_text=receptor_text, listing=listing)
             if n == best and frame == "receptor" and atoms:
                 best_atoms_by_engine[eid] = atoms
             centroid = _centroid(atoms)
@@ -1323,8 +1341,8 @@ def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[
                     scores["lddt"] = figure(p.get("lddt"), basis, unit="0 to 1", direction="higher_better")
                 cluster, ref = None, None
             else:
-                scores["score"] = figure(result.get("score"), basis, unit=SCORE_META.get(eid, {}).get("unit"),
-                                         direction=SCORE_META.get(eid, {}).get("direction"))
+                metric = score_metadata(eid, row=result)
+                scores["score"] = figure(result.get("score"), basis, unit=metric.get("unit"), direction=metric.get("direction"))
                 if p.get("confidence_score") is not None:
                     scores["confidence_score"] = figure(p.get("confidence_score"), basis, unit="0 to 1", direction="higher_better")
                 if p.get("iptm") is not None:
@@ -1924,15 +1942,16 @@ def contacts_doc(
     ligand_atoms = parse_atoms(text)
     for i, atom in enumerate(ligand_atoms):
         atom["index"] = i
+    if result["engine"] in ("boltz2", "dynamicbind"):
+        receptor_text, _ = pose_text(result, n, "pdb", prefix, receptor_text=receptor_text, part="protein")
     rec_atoms = parse_atoms(receptor_text)
     found = distance_contacts(rec_atoms, ligand_atoms, cutoff=cutoff)
     by_res: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
-    name_index = {a["name"]: a["index"] for a in ligand_atoms}
     for pair in found["pairs"]:
         key = (pair["chain"], pair["resnum"], pair["resname"])
         entry = by_res.setdefault(key, {"atoms": set(), "ligand": set(), "min": pair["distance_angstrom"]})
         entry["atoms"].add(pair["receptor_atom"])
-        entry["ligand"].add(name_index.get(pair["ligand_atom"], -1))
+        entry["ligand"].add(pair["ligand_atom_index"])
         entry["min"] = min(entry["min"], pair["distance_angstrom"])
     residues = []
     for (chain, resnum, resname), entry in by_res.items():

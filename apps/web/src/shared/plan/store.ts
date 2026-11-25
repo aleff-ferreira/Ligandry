@@ -116,7 +116,9 @@ const byUpdatedDesc = (a: Draft, b: Draft) => (a.updated_at < b.updated_at ? 1 :
 
 function urlDraftId(): string | null {
   try {
-    return new URLSearchParams(window.location.search).get('draft');
+    const raw = new URLSearchParams(window.location.search).get('draft');
+    // TanStack quotes identifiers that look like JSON numbers to preserve their string type.
+    return raw?.match(/^"([0-9a-f]{12})"$/)?.[1] ?? raw;
   } catch {
     return null;
   }
@@ -157,7 +159,6 @@ export class WizardStore {
   private attempt = 0;
   private resolving: Promise<void> | null = null;
   /** The drafts this tab has seen in a list: one that is not here yet was made elsewhere (the Examples, another tab). */
-  private known = new Set<string>();
   private streamingAudit = false;
   private history: HistoryState = EMPTY_HISTORY;
   private historyId = 0;
@@ -224,7 +225,7 @@ export class WizardStore {
   // ---- which draft is active -----------------------------------------------------------------------------------------------------
 
   /**
-   * Finds the draft this visit is about: the one named by `?draft=`, else the most recently updated unfinished draft. A
+   * Opens the draft named in the URL or keeps the active draft. The latest unfinished draft is the initial default. A
    * draft with unsent changes in this tab is never replaced. Called when a step page mounts.
    */
   resolveActive(options: { force?: boolean } = {}): Promise<void> {
@@ -238,12 +239,11 @@ export class WizardStore {
       try {
         const rows = (await this.transport.listDrafts()).filter((d) => d.status === 'draft').sort(byUpdatedDesc);
         const wanted = urlDraftId();
-        // The one named in the address; else the one this tab is on, unless a draft that is new to this tab exists (the Examples
-        // made one, or another tab did); else the most recently updated. Moving between steps never changes the draft.
-        let pick = wanted ? rows.find((d) => d.id === wanted) : undefined;
-        if (!pick && this.state.draftId && !rows.some((d) => !this.known.has(d.id))) pick = rows.find((d) => d.id === this.state.draftId);
-        pick = pick ?? rows[0];
-        this.known = new Set(rows.map((d) => d.id));
+        // An explicitly named draft is the only valid selection for that link. During a visit, new drafts in
+        // other tabs must never replace the draft being edited or reviewed here.
+        const pick = wanted
+          ? rows.find((draft) => draft.id === wanted)
+          : rows.find((draft) => draft.id === this.state.draftId) ?? rows[0];
         if (!pick) {
           this.set({ resolved: true, draftId: null, server: null, plan: null, planPhase: 'idle', sync: emptySync() });
           return;

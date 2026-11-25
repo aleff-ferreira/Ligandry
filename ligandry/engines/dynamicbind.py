@@ -8,9 +8,8 @@ confidence (higher = better). `affinity_prediction.csv` holds the official per-l
 (lddt-weighted mean over poses, capped at 15); `complete_affinity_prediction.csv` has one row per pose.
 
 In `--hts` mode there is no relaxation step, so `no_relax` and `num_workers` do nothing (engine-params 3.5):
-the schema hides them (managed, ignored) and the command no longer carries them, so the Record shows only values
-that act. Never run on a Ligandry host: the card tags every claim unverified and shows no time; on a Blackwell GPU
-the engine is blocked until verified (DB-BLACKWELL, owner decision OD5).
+the schema hides them. Recent installs use isolated batches and a local ESM checkpoint. The older launcher
+remains available for existing installations.
 """
 
 from __future__ import annotations
@@ -22,7 +21,7 @@ from typing import Any, Dict, List, Optional
 
 from .annotations import annotate
 from .base import BatchEngine, BatchSpec, EngineStatus, JobSpec, Ligand, Result, register
-from .evidence import ENGINE_DOCS, UNVERIFIED
+from .evidence import ENGINE_DOCS
 
 _IDX = re.compile(r"idx_(\d+)")
 SCRIPT = "run_single_protein_inference.py"
@@ -47,7 +46,7 @@ class DynamicBind(BatchEngine):
     needs_box = "none"                            # blind: the whole protein is searched
     protein_treatment = "moves"
     molecule_treatment = "generated"
-    pose_format, pose_collected, pose_frame = "none", False, "prediction"    # DB-POSES-LOST
+    pose_format, pose_collected, pose_frame = "sdf", True, "prediction"
 
     def detect(self, prefix: Path) -> EngineStatus:
         script = prefix / "components" / self.component / "DynamicBind" / SCRIPT
@@ -66,8 +65,8 @@ class DynamicBind(BatchEngine):
     def constraints(self) -> List[Dict[str, Any]]:
         return [{"id": "box", "max": None, "source": "engine_docs", "evidence": ENGINE_DOCS,
                  "basis": "blind docking: the whole protein is searched and the box is not used (engine-params 3.5)"},
-                {"id": "poses", "collected": False, "source": "adapter", "evidence": UNVERIFIED,
-                 "basis": "the adapter returns scores but no pose files yet (DB-POSES-LOST)"}]
+                {"id": "poses", "collected": True, "source": "adapter", "evidence": ENGINE_DOCS,
+                 "basis": "saved ligand conformations and their paired predicted receptors"}]
 
     def schema(self) -> Dict[str, Any]:
         return annotate(self.id, {"type": "object", "properties": {
@@ -109,6 +108,17 @@ class DynamicBind(BatchEngine):
         p = batch.params
         prefix = executable.parents[3]
         python = p.get("python") or str(prefix / "envs" / "dynamicbind" / "bin" / "python")
+        esm = executable.parent.parent / "models" / "esm2_t33_650M_UR50D.pt"
+        if esm.is_file():
+            cmd = [python, str(Path(__file__).with_name("dynamicbind_worker.py")), "--source", str(executable.parent),
+                   "--receptor", str(batch.receptor), "--ligands", str((batch.workdir / "ligands.csv").resolve()),
+                   "--workdir", str(batch.workdir.resolve()), "--esm", str(esm), "--header", self._header(batch),
+                   "--poses", str(p.get("savings_per_complex", 3)), "--samples", str(p.get("samples_per_complex", 10)),
+                   "--steps", str(p.get("inference_steps", 20)), "--device", str(p.get("device", 0)),
+                   "--seed", str(p.get("seed", 42))]
+            if p.get("rigid_protein"):
+                cmd.append("--rigid-protein")
+            return cmd
         relax = p.get("relax_python") or str(prefix / "envs" / "dynamicbind-relax" / "bin" / "python")
         cmd = [python, str(executable), str(batch.receptor), str((batch.workdir / "ligands.csv").resolve()),
                "--hts", "--header", self._header(batch), "--results", str((batch.workdir / "results").resolve()),
@@ -123,33 +133,37 @@ class DynamicBind(BatchEngine):
         return cmd
 
     def parse_batch(self, batch: BatchSpec, stdout: str) -> List[Result]:
-        import pandas as pd
         out_dir = batch.workdir / "results" / self._header(batch)
         official = out_dir / "affinity_prediction.csv"
         complete = out_dir / "complete_affinity_prediction.csv"
         if not official.exists() or not complete.exists():
             return [Result(l.name, self.id, error=f"missing DynamicBind output in {out_dir}") for l in batch.ligands]
-        off = pd.read_csv(official)
-        com = pd.read_csv(complete)
-        for df in (off, com):
-            df["_row"] = df["name"].astype(str).str.extract(_IDX)[0].astype("Int64")
+        def by_ligand(path: Path) -> Dict[int, List[Dict[str, str]]]:
+            indexed: Dict[int, List[Dict[str, str]]] = {}
+            with path.open(newline="") as handle:
+                for row in csv.DictReader(handle):
+                    match = _IDX.search(row["name"])
+                    if match:
+                        indexed.setdefault(int(match[1]), []).append(row)
+            return indexed
+
+        off, com = by_ligand(official), by_ligand(complete)
         results: List[Result] = []
         for i, lig in enumerate(batch.ligands):
-            o = off[off["_row"] == i]
-            c = com[com["_row"] == i]
-            if o.empty or c.empty:
+            o, c = off.get(i), com.get(i)
+            if not o or not c:
                 results.append(Result(lig.name, self.id, error="no prediction for this ligand"))
                 continue
-            best = c.loc[c["lddt"].idxmax()]
+            best = max(c, key=lambda row: float(row["lddt"]))
             lig_dir = out_dir / f"index{i}_idx_{i}"
             sdfs = sorted(lig_dir.glob("rank*_ligand*.sdf")) if lig_dir.is_dir() else []
             if not sdfs and lig_dir.is_dir():
                 sdfs = sorted(lig_dir.glob("*.sdf"))
             pose_path = sdfs[0] if sdfs else None
             results.append(Result(
-                lig.name, self.id, score=float(o["affinity"].iloc[0]), score_direction="higher_better",
+                lig.name, self.id, score=float(o[0]["affinity"]), score_direction="higher_better",
                 pose_path=pose_path,
-                extras={"lddt": float(c["lddt"].max()), "lddt_mean": float(c["lddt"].mean()),
+                extras={"lddt": float(best["lddt"]), "lddt_mean": sum(float(row["lddt"]) for row in c) / len(c),
                         "affinity_best_pose": float(best["affinity"]), "n_poses": float(len(c))}))
         return results
 

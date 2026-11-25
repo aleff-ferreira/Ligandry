@@ -480,6 +480,7 @@ class ComponentDoc(BaseModel):
     size_on_disk_bytes: Optional[int] = None
     variant: VariantOut
     engine_id: Optional[str] = None
+    provided_by: Optional[str] = None
 
 
 class PlanOptions(BaseModel):
@@ -1132,7 +1133,13 @@ def component_doc(comp: Component, *, catalog: Catalog, system: SystemInfo, pref
     caps = system.capabilities
     compat = rate(comp, system)
     entry = state.get(comp.id)
-    satisfied = catalog.satisfied(comp.id, state)
+    provider = None
+    if entry is None:
+        provider = next((part for part in catalog.components.values()
+                         if part.id in state and comp.id in part.provides), None)
+        if provider is not None:
+            entry = state[provider.id]
+    satisfied = entry is not None
     health_entry = (entry or {}).get("health") or {}
     smoke = (entry or {}).get("smoke_test")
     health = {"ok": None if not entry else health_entry.get("state") != "cannot_start", "code": health_entry.get("code"),
@@ -1155,7 +1162,7 @@ def component_doc(comp: Component, *, catalog: Catalog, system: SystemInfo, pref
         sizes.update(download_bytes=plan_component["download_bytes"], disk_bytes=plan_component["disk_bytes"], peak_bytes=plan_component["peak_bytes"],
                      evidence=plan_component["evidence"] if plan_component.get("seconds") else "estimate")
         seconds, evidence = plan_component.get("seconds"), plan_component.get("evidence", "unverified")
-    on_disk = _size_on_disk(prefix, comp) if satisfied else None
+    on_disk = _size_on_disk(prefix, comp) if satisfied and provider is None else None
     if on_disk is not None:
         sizes["measured_here"] = on_disk
     limits = None
@@ -1172,12 +1179,16 @@ def component_doc(comp: Component, *, catalog: Catalog, system: SystemInfo, pref
         bound = {"targets": system.cuda_targets, "built_for": contract_fingerprint((entry or {}).get("host")) if entry else None}
     pinned_version = comp.version or None
     installed_version = (entry or {}).get("version")
-    update = pinned_version if installed_version and pinned_version and installed_version != pinned_version and comp.group != "core" else None
+    # Some tools print their name and a leading v in the version banner.
+    observed = (installed_version or "").casefold().removeprefix(comp.name.casefold() + " ").removeprefix("v")
+    update = pinned_version if installed_version and pinned_version and observed != pinned_version.casefold().removeprefix("v") and comp.group != "core" else None
     reason_codes = list(dict.fromkeys(compat.states))
     return {"id": comp.id, "name": comp.name, "group": comp.group, "description": comp.description, "size_mb": comp.size_mb, "requires": comp.requires,
             "installed": satisfied, "status": compat.status, "reasons": compat.reasons, "remote_possible": compat.remote_possible,
             "title": comp.display_title, "why": comp.why,
-            "state": _component_state(comp, entry, compat, installing, system, prefix, health, changed),
+            "state": ("needs_repair" if provider and not any(p.exists() for p in component_paths(prefix, provider))
+                      else _component_state(provider or comp, entry, compat, installing, system, prefix, health, changed)),
+            "provided_by": provider.id if provider else None,
             "rating": {"status": compat.status, "notes": compat.notes, "caveats": compat.caveats, "reason_codes": reason_codes},
             "dependencies": deps, "dependants": [d for d in catalog.dependents(comp.id) if catalog.satisfied(d, state)],
             "requirements": {"min_glibc": comp.min_glibc, "cuda_min": comp.cuda_min,

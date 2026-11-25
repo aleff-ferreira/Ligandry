@@ -18,6 +18,7 @@ from __future__ import annotations
 import csv
 import gzip
 import io
+import json
 import re
 import shutil
 import tarfile
@@ -27,6 +28,27 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .engines.base import Ligand
+
+
+def with_selection_coverage(receipt: dict) -> dict:
+    """Label the full enumeration and the saved selection separately, including missing predictions."""
+    if receipt.get("kind") != "protonation" or "selected" not in receipt:
+        return receipt
+    values = [state.get("probability") for state in receipt["selected"]]
+    reported = sum(value for value in values if value is not None)
+    missing = values.count(None)
+    return {**receipt, "enumerated_population": receipt.get("retained_population"),
+            "selected_population": None if missing else reported,
+            "selected_reported_population": reported, "selected_unreported_count": missing}
+
+
+def protonation_receipt(data_dir: Path, library_id: Optional[str]) -> Optional[dict]:
+    """Read the workbench's saved state selection for this molecule set."""
+    if not isinstance(library_id, str) or not re.fullmatch(r"[0-9a-f]{12}", library_id):
+        return None
+    path = data_dir / "libraries" / library_id / "protonation.json"
+    return with_selection_coverage(json.loads(path.read_text(encoding="utf-8"))) if path.is_file() else None
+
 
 AMINO_ACIDS = frozenset("ACDEFGHIKLMNPQRSTVWY")
 EXTENSIONS = {

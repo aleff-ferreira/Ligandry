@@ -78,6 +78,22 @@ def test_receipts_confirm_differ_and_say_not_verifiable(tmp_path):
     assert R.hash_of(finished) == finished["record_hash"]
 
 
+@pytest.mark.parametrize("expected,measured,observed,verdict", [
+    ("unknown", None, ["v1.6"], "not_verifiable"),
+    ("unknown", "v1.6", ["v1.6"], "confirmed"),
+    ("1.6", None, ["v1.6"], "confirmed"),
+    ("v1.6", None, ["v1.60"], "differs"),
+    ("v1.6", None, ["v1.6", "v1.7"], "differs"),
+])
+def test_version_receipt_uses_only_concrete_sealed_evidence(expected, measured, observed, verdict):
+    limits = {"verified": bool(measured), "source": "probe", "engine_version": measured}
+    record = {"environment": {"engines": [{"id": "autodock-gpu", "version": expected, "limits": limits}]}}
+    rows = [result(str(i), "autodock-gpu", 2, 2, engine_version=v) for i, v in enumerate(observed)]
+    receipts, _ = R.receipts_for({"id": "r", "status": "done"}, rows, record)
+    version = next(r for r in receipts if r["claim"] == "engine_version")
+    assert version["verdict"] == verdict
+
+
 def test_flex_after_run_fills_engine_confirmed_and_takes_the_measured_verdict_of_the_poses():
     audit = {"schema": 1, "ligand": "a", "safe_name": "a", "counts": {"free": 5}, "bonds": [], "flags": [], "source": {"kind": "smiles"}}
     doc = R.flex_after_run({"id": "r"}, "a", [result("a", "autodock-gpu", 5, 5), result("a", "gnina", 5, 5, basis="estimated")], audit)

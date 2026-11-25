@@ -26,7 +26,7 @@ import { samplesDoc, receptorsPage, receptorDoc, librariesPage, libraryDoc, libr
 import { validityDoc, validityReference } from './data/validity.mjs';
 import { aggregatesDoc } from './data/aggregates.mjs';
 import { defaultsDoc } from './data/defaults.mjs';
-import { runsPage, runDoc, runTimeline, resultsPage, resultSummary, moleculeDoc, posesDoc, poseMeta, poseFile, receptorFile, recordDoc, receiptsDoc, ledgerPage, compareDoc, exportJob, exportPreviewDoc, exportScriptText, runLog } from './data/runs.mjs';
+import { runsPage, runDoc, runTimeline, resultsPage, resultSummary, moleculeDoc, posesDoc, poseContactsDoc, poseMeta, poseFile, receptorFile, recordDoc, receiptsDoc, ledgerPage, compareDoc, exportJob, exportPreviewDoc, exportScriptText, runLog } from './data/runs.mjs';
 
 const here = resolve(fileURLToPath(import.meta.url), '..');
 const repoRoot = resolve(here, '../../..');
@@ -521,6 +521,13 @@ async function api(req, res, url, sel) {
   {
     const m = is('GET', '/api/runs/{id}/results/{ligand}/poses');
     if (m) return send(res, 200, posesDoc(sc, m.id, m.ligand));
+  }
+  {
+    const m = is('GET', '/api/runs/{id}/results/{ligand}/contacts');
+    if (m) {
+      const contacts = poseContactsDoc(sc, m.id, m.ligand, q.get('pose_id'), Number(q.get('cutoff_A') ?? 4));
+      return contacts ? send(res, 200, contacts) : fail(res, 404, 'E_NOT_FOUND', { title: 'The requested pose was not found.' });
+    }
   }
   {
     const m = is('GET', '/api/runs/{id}/results/{ligand}/validity');

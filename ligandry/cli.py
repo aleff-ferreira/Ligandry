@@ -189,7 +189,15 @@ def cmd_doctor(args) -> int:
     bad = 0
     for cid in installed:
         comp = catalog.components.get(cid)
-        missing = [p for p in (prefix.component_dir(cid),) if not p.exists()]
+        if cid == "sample-data" and comp is not None:
+            from .api.samples import bundled_samples_ok
+            if bundled_samples_ok():
+                print(f"  [ok] {cid}")
+            else:
+                bad += 1
+                print("  [!!] sample-data: bundled sample files failed validation; reinstall the Ligandry package")
+            continue
+        missing = comp and comp.install and not (prefix.component_dir(cid).exists() or prefix.env_dir(cid).exists())
         if comp is None or missing:
             bad += 1
             print(f"  [!!] {cid}: files missing - reinstall with `ligandry uninstall {cid} && ligandry install --with {cid}`")
@@ -319,6 +327,8 @@ def _free_port(start: int) -> int:
     """The requested port or the next free one (3.4.4: a busy port is skipped and the real one printed)."""
     for port in range(start, start + 100):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            if os.name != "nt":
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 probe.bind(("127.0.0.1", port))
                 return port
@@ -639,6 +649,7 @@ def cmd_serve(args) -> int:
         return 2
     if os.environ.get("LIGANDRY_NO_AUTH"):
         print("LIGANDRY_NO_AUTH is not supported and is ignored: every request needs a session.", file=sys.stderr)
+    session.persist_to(get_data() / "sessions.json")
     if args.launcher:                                # the launcher's handshake: one JSON line on stdin
         handshake = json.loads(sys.stdin.readline() or "{}")
         session.add_token(handshake["token"])

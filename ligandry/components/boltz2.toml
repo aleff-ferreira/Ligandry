@@ -2,12 +2,13 @@ id = "boltz2"
 name = "Boltz-2"
 title = "Boltz-2"
 group = "engine"
-description = "Biomolecular co-folding with binding-affinity prediction (affinity_pred_value, binder probability). Never run by this project: Not verified."
-why = "Predicts how a molecule and a protein bind together, with an affinity estimate."
+description = "Biomolecular co-folding with binding-affinity prediction (affinity_pred_value, binder probability)."
+why = "Predicts how a molecule and a protein bind together, with an affinity estimate. Setup includes the model files and chemical dictionary."
+version = "2.2.1"
 verified = false
-size_mb = 6000
-download_mb = 2500     # [I] torch 555 MB plus about 1.5 GB of NVIDIA wheels plus boltz [N PyPI]; not measured
-disk_mb = 6000         # [I]
+size_mb = 19000
+download_mb = 12000    # Model payload: 6,204,362,719 bytes. Python and CUDA wheels vary by platform.
+disk_mb = 19000        # Includes the chemical dictionary archive and unpacked copy.
 gpu_min_cc = "7.0"     # [I] current PyTorch wheels no longer include Maxwell/Pascal kernels
 vram_min_mb = 8000     # [I]
 relocatable = true
@@ -21,8 +22,49 @@ needs = ["gpu:nvidia"]
 
 [[install]]
 type = "venv"
-title = "Install Boltz-2 and PyTorch (about 2.5 GB)"
-why = "Boltz-2 is a PyTorch model; its weights are fetched from Hugging Face the first time it runs."
+title = "Install Boltz-2 and PyTorch"
+why = "Installs the Python model runtime and GPU libraries for this computer."
 python = "3.12"
-packages = ["boltz[cuda]"]
+packages = ["boltz[cuda]==2.2.1"]
+download_mb = 5800
 est_seconds = [300, 7200]
+
+[[install]]
+type = "download"
+title = "Download the structure model"
+why = "Used to predict protein and ligand coordinates."
+url = "https://huggingface.co/boltz-community/boltz-2/resolve/6fdef46d763fee7fbb83ca5501ccceff43b85607/boltz2_conf.ckpt"
+name = "boltz2_conf.ckpt"
+size = 2286561469
+sha256 = "090e82ac8c92f5e943fa1b39e7410a44027bea7243c0bbb3caa67a77fc1428e1"
+dest = "{component_dir}/models"
+est_seconds = [60, 7200]
+
+[[install]]
+type = "download"
+title = "Download the affinity model"
+why = "Used to estimate binder probability and affinity."
+url = "https://huggingface.co/boltz-community/boltz-2/resolve/6fdef46d763fee7fbb83ca5501ccceff43b85607/boltz2_aff.ckpt"
+name = "boltz2_aff.ckpt"
+size = 2062139170
+sha256 = "dcc5cd3722b1c9eaa34267e4ae32f55cbbf1963f4c19319381ccfa30fdd2ca9e"
+dest = "{component_dir}/models"
+est_seconds = [60, 7200]
+
+[[install]]
+type = "download"
+title = "Download the chemical dictionary"
+why = "Supplies the molecular structures used by both prediction heads."
+url = "https://huggingface.co/boltz-community/boltz-2/resolve/6fdef46d763fee7fbb83ca5501ccceff43b85607/mols.tar"
+name = "mols.tar"
+size = 1855662080
+sha256 = "39e076d96dbec6b4e86982bbda16f3a53a2a60c9bdc17828d88f6f9a0c7d1fd7"
+dest = "{component_dir}/models"
+est_seconds = [60, 7200]
+
+[[install]]
+type = "run"
+title = "Unpack the chemical dictionary"
+why = "Extracts the verified molecular data before the first screen."
+cmd = ["{env_dir}/bin/python", "-m", "tarfile", "-e", "{component_dir}/models/mols.tar", "{component_dir}/models", "--filter", "data"]
+est_seconds = [10, 180]

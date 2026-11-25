@@ -94,7 +94,7 @@ describe('AC-NEW.ENGINES-03: Vina-GPU, Boltz-2 and DynamicBind show Not verified
     const card = document.querySelector(`[data-engine-card="${id}"]`) as HTMLElement;
     expect(card.getAttribute('data-engine-verified')).toBe('false');
     expect(within(card).getAllByText('Not verified').length).toBeGreaterThan(0);
-    expect(within(card).getByText('No estimate: this engine was never run on a Ligandry computer.')).not.toBeNull();
+    expect(within(card).getByText('No measured timing estimate for this engine.')).not.toBeNull();
     expect(card.querySelector('[data-engine-speed]')).toBeNull();
     expect(card.querySelector('[data-price-tag]')).toBeNull();
   });
@@ -105,7 +105,7 @@ describe('AC-NEW.ENGINES-03: Vina-GPU, Boltz-2 and DynamicBind show Not verified
     const card = document.querySelector('[data-engine-card="gnina"]') as HTMLElement;
     expect(card.querySelector('[data-engine-speed]')).toBeNull();
     expect(card.querySelector('[data-price-tag]')).toBeNull();
-    expect(within(card).getByText('No estimate: this engine was never run on a Ligandry computer.')).not.toBeNull();
+    expect(within(card).getByText('No measured timing estimate for this engine.')).not.toBeNull();
   });
 
   it('prints the speed with its evidence chip for a verified engine', () => {

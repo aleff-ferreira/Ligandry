@@ -234,6 +234,30 @@ def test_lan_access_is_off_until_settings_turn_it_on_and_the_token_is_shown_once
     assert TestClient(app, base_url=BASE).post("/api/session", json={"token": token}).status_code == 401   # revoked
 
 
+def test_serve_remembers_signed_in_browsers_across_restarts(raw, tmp_path, monkeypatch):
+    import uvicorn
+
+    from ligandry.cli import main
+
+    monkeypatch.setenv("LIGANDRY_DATA", str(tmp_path))
+    monkeypatch.setattr("ligandry.cli._quit_soon", lambda: None)
+    monkeypatch.setattr(uvicorn, "run", lambda *args, **kwargs: None)
+    assert main(["serve"]) == 0
+    assert raw.post("/api/session", json={"token": session.mint_token()}).status_code == 201
+    if os.name == "posix":
+        assert (tmp_path / "sessions.json").stat().st_mode & 0o777 == 0o600
+
+    session.reset()
+    assert main(["serve"]) == 0
+    assert raw.get("/api/session").json()["signed_in"] is True
+    assert TestClient(app, base_url=BASE).get("/api/runs").status_code == 401
+    assert raw.delete("/api/session").status_code == 200
+
+    session.reset()
+    assert main(["serve"]) == 0
+    assert raw.get("/api/session").json()["signed_in"] is False
+
+
 def test_serve_binds_all_interfaces_only_when_the_setting_allows(monkeypatch, capsys):
     import uvicorn
 

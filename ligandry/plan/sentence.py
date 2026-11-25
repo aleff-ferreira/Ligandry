@@ -18,6 +18,10 @@ def fmt_int(n: int) -> str:
     return f"{n:,}"
 
 
+def fmt_molecules(n: int) -> str:
+    return f"{fmt_int(n)} molecule{'s' if n != 1 else ''}"
+
+
 def fmt_duration(seconds: float) -> str:
     seconds = max(0, int(round(seconds)))
     if seconds < 60:
@@ -73,7 +77,7 @@ def headline(n: int, mode: str, median: Optional[float], longest: Optional[int],
             clause = [_tok("flexible, " + join_names(parts) + f": {stats}", "chosen", "flexibility", "mode")]
         else:
             clause = [_tok(f"all free to bend: {stats}", status, "flexibility", "mode")]
-    head = [_tok(f"{fmt_int(n)} molecules: ", None, "molecules", "count")] + clause + [
+    head = [_tok(f"{fmt_molecules(n)}: ", None, "molecules", "count")] + clause + [
         _tok(f". {rigid_bodies} rigid bod{'y' if rigid_bodies == 1 else 'ies'}.", "chosen" if rigid_bodies else "default",
              "flexibility", "rigid"),
         _tok(f" {needs_you} need{'s' if needs_you == 1 else ''} your decision.", "decision" if needs_you else "default",
@@ -88,19 +92,21 @@ def sentence(facts: Dict[str, Any], tense: str = "future") -> Tuple[Tokens, str]
     engines_status, molecules_status."""
     past = tense == "past"
     tokens: Tokens = [_tok("Docked " if past else "Docking ")]
-    tokens.append(_tok(f"{fmt_int(facts['n'])} molecules", facts.get("molecules_status", "chosen"), "molecules", "count"))
+    tokens.append(_tok(fmt_molecules(facts['n']), facts.get("molecules_status", "chosen"), "molecules", "count"))
     tokens.append(_tok(" ("))
     tokens.extend(facts["flex_clause"])
     tokens.append(_tok(")"))
     if facts.get("receptor"):
         where = f" into the pocket of {facts['chains']} of " if facts.get("chains") else " into the pocket of "
+        if not facts.get("box") and not facts.get("needs_box", True):
+            where = " using "
         tokens.append(_tok(where))
         tokens.append(_tok(facts["receptor"], facts.get("target_status", "chosen"), "target", "receptor"))
         if facts.get("box"):
             tokens.append(_tok(" ("))
             tokens.append(_tok(fmt_box(*facts["box"]), "chosen", "pocket", "box"))
             tokens.append(_tok(")"))
-        else:
+        elif facts.get("needs_box", True):
             tokens.append(_tok(" (pocket not chosen)", "decision", "pocket", "box"))
     else:
         tokens.append(_tok(" into a protein not chosen yet", "decision", "target", "receptor"))
@@ -144,18 +150,31 @@ def methods(facts: Dict[str, Any]) -> str:
     """The copyable Methods paragraph (4.6), from the same facts; unmeasured engines are named without claims."""
     parts = []
     tools = facts.get("tools") or {}
-    if tools.get("meeko") and tools.get("rdkit"):
-        parts.append(f"Molecules were prepared with Meeko {tools['meeko']} and RDKit {tools['rdkit']} "
-                     f"({facts.get('conformer', 'one 3D conformer per molecule')}; flexibility: {facts.get('flex_text', 'default')}).")
-    else:
-        parts.append("Molecules were prepared with Meeko and RDKit (versions recorded at start).")
+    if facts.get("supplied_ligands"):
+        parts.append(f"{facts['supplied_ligands']} ligand PDBQT files used the charges and torsions supplied at intake.")
+    if not facts.get("supplied_ligands") or facts.get("n", 0) > facts["supplied_ligands"]:
+        parts.append(_ligand_preparation(facts, tools))
     if facts.get("receptor"):
-        parts.append(f"The protein {facts['receptor']} was held rigid" + (f" ({facts['protein_prep']})" if facts.get("protein_prep") else "") + ".")
+        treatment = facts.get("protein") or "The protein is held rigid."
+        if treatment == "The protein is held rigid.":
+            parts.append(f"The protein {facts['receptor']} was held rigid" + (f" ({facts['protein_prep']})" if facts.get("protein_prep") else "") + ".")
+        else:
+            parts.append(f"The input protein was {facts['receptor']}.")
+            parts.append(treatment.replace(" is ", " was "))
     if facts.get("box"):
         size, center = facts["box"]
         parts.append(f"The search box was {fmt_box(size, center)} ({facts.get('spacing', 0.375)} Å grid spacing).")
     for name, detail in facts.get("engine_methods") or []:
         parts.append(f"Docking used {name} ({detail}).")
+    for engine, sha in (facts.get("supplied_grids") or {}).items():
+        parts.append(f"{engine} used supplied AutoGrid maps (SHA-256 {sha}).")
     if facts.get("seed") is not None:
         parts.append(f"Random seed {facts['seed']}.")
     return " ".join(parts)
+
+
+def _ligand_preparation(facts: Dict[str, Any], tools: Dict[str, Any]) -> str:
+    if tools.get("meeko") and tools.get("rdkit"):
+        return (f"Molecules were prepared with Meeko {tools['meeko']} and RDKit {tools['rdkit']} "
+                     f"({facts.get('conformer', 'one 3D conformer per molecule')}; flexibility: {facts.get('flex_text', 'default')}).")
+    return "Molecules were prepared with Meeko and RDKit (versions recorded at start)."
