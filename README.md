@@ -152,6 +152,7 @@ It is a **diagnostic, never a filter**: no ranking, score or export changes, and
 The checks live in their own optional component, so nothing else changes if you skip it:
 
 ```bash
+ligandry install --with p2rank            # Local protein-only pocket prediction with a private Java runtime (Linux x86-64)
 ligandry install --with pose-validity     # RDKit + PoseBusters 0.6.5 in an isolated environment under ~/.ligandry
 ```
 

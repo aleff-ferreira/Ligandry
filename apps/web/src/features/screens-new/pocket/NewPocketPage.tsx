@@ -1,6 +1,7 @@
 // NEW.POCKET (UX_SPEC 4.2, route /screens/new/pocket): six ways to define the search box, zero silent default box,
 // 3D wireframe box with keyboard nudging and undo/redo, Å + grid-point readout, and live server box checks.
 // Owner: W5, milestone M2.
+import { P2RankPicker } from "./P2RankPicker";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -771,6 +772,15 @@ export function NewPocketPage() {
                   className="space-y-3 border-t border-line pt-4"
                   data-pocket-scan=""
                 >
+                  {receptorId ? (
+                    <P2RankPicker
+                      key={receptorId}
+                      receptorId={receptorId}
+                      revision={receptor.dataUpdatedAt}
+                      fitting={suggestMutation.isPending}
+                      onFit={(id) => suggestMutation.mutate({ mode: "pocket", pocket_id: id })}
+                    />
+                  ) : null}
                   <div className="flex flex-wrap items-center gap-2 text-sm text-ink-2">
                     <EvidenceChip evidence="unverified" showAll />
                     <span>{copy("plan.pocket.scan_unverified")}</span>

@@ -1,4 +1,11 @@
 {
+  "plan.pocket.p2rank_title": "P2Rank binding pockets",
+  "plan.pocket.p2rank_help": "P2Rank ranks sites using the selected protein chains. Each probability refers to the site’s ability to bind a small molecule.",
+  "plan.pocket.p2rank_install": "Install P2Rank in Engines and tools",
+  "plan.pocket.p2rank_run": "Predict pockets with P2Rank",
+  "plan.pocket.p2rank_running": "Predicting pockets…",
+  "plan.pocket.p2rank_empty": "P2Rank found no pockets in these protein chains.",
+  "plan.pocket.p2rank_rank": "Pocket {rank} · {probability}% site probability",
   "plan.E_SUPPLIED_MAPS.title": "Check the supplied AutoGrid maps.",
   "plan.E_ZINC_MAPS_REQUIRED.title": "This receptor needs zinc-specific AutoGrid maps.",
   "plan.engines.repeat_via_record": "For another seed, open the completed screen’s Record, choose Duplicate as draft, and change the seed under Engines.",
