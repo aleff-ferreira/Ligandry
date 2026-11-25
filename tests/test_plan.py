@@ -353,6 +353,33 @@ def test_home_names_the_rule_that_fired(client, tmp_path):
     assert client.get("/api/home").json()["rule_id"] == 8
 
 
+def test_boltz_preserves_a_reviewed_state_set_by_default_and_honours_an_explicit_affinity_choice(home, tmp_path):
+    from ligandry.engines.base import Ligand
+
+    library = "0123456789ab"
+    document = draft_doc(tmp_path, [], ("boltz2",), molecules={"library_id": library})
+    ctx = PlanContext(prefix=home, data_dir=home, start_jobs=False,
+                      load_library=lambda _: ([Ligand("phenolate", "[O-]c1ccccc1")], "sha", "State panel"))
+    draft = Draft(**document)
+    original, _, _ = compute_plan(draft, ctx)
+    assert original.engines[0].params.get("predict_affinity", True)
+    directory = home / "libraries" / library
+    directory.mkdir(parents=True)
+    (directory / "protonation.json").write_text(json.dumps({"kind": "protonation", "selected": [{"charge": -1}]}))
+    reviewed, _, _ = compute_plan(draft, ctx)
+    assert reviewed.plan_hash != original.plan_hash
+    assert reviewed.engines[0].params["predict_affinity"] is False
+    assert reviewed.engines[0].effective_params["predict_affinity"].provenance == "derived"
+    assert any(n.code == "B2-STATE-POSE" for n in reviewed.notices)
+    assert "predict_affinity" not in draft.engines[0].params
+    for requested in (True, False):
+        draft.engines[0].params["predict_affinity"] = requested
+        explicit, _, _ = compute_plan(draft, ctx)
+        assert explicit.engines[0].params["predict_affinity"] is requested
+        assert explicit.engines[0].effective_params["predict_affinity"].provenance == "chosen"
+        assert any(n.code == ("B2-STATE-AFFINITY" if requested else "B2-STATE-POSE") for n in explicit.notices)
+
+
 def test_every_plan_route_has_a_response_model():
     from ligandry.api import drafts as drafts_module, plan as plan_module
     for module in (plan_module, drafts_module):

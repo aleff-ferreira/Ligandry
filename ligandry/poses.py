@@ -28,7 +28,7 @@ from . import frozen_check as frozen_check_module
 from .dlg import DlgResult, extract_pose, parse_dlg
 from .messages import load as _catalogue
 from .prep.tools import PrepError, find_tool
-from .results import EXTRA_META, SCORE_META, contacts as distance_contacts, figure, missing, not_applicable, parse_atoms
+from .results import EXTRA_META, score_metadata, contacts as distance_contacts, figure, missing, not_applicable, parse_atoms
 
 WORKER = Path(__file__).parent / "pose_worker.py"
 _SDF_TAG = re.compile(r">\s*<([^>]+)>[^\n]*\n([^\n]*)")
@@ -1341,8 +1341,8 @@ def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[
                     scores["lddt"] = figure(p.get("lddt"), basis, unit="0 to 1", direction="higher_better")
                 cluster, ref = None, None
             else:
-                scores["score"] = figure(result.get("score"), basis, unit=SCORE_META.get(eid, {}).get("unit"),
-                                         direction=SCORE_META.get(eid, {}).get("direction"))
+                metric = score_metadata(eid, row=result)
+                scores["score"] = figure(result.get("score"), basis, unit=metric.get("unit"), direction=metric.get("direction"))
                 if p.get("confidence_score") is not None:
                     scores["confidence_score"] = figure(p.get("confidence_score"), basis, unit="0 to 1", direction="higher_better")
                 if p.get("iptm") is not None:

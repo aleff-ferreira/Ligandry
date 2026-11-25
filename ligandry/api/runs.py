@@ -1786,7 +1786,7 @@ def _plan_diff(fa: Dict[str, Any], fb: Dict[str, Any]) -> Dict[str, Any]:
 
 def _scores_of(table: results_api.shaped.ResultsTable, engine: Optional[str]) -> Dict[str, Dict[str, Any]]:
     eng = engine or table.main_engine or ""
-    direction = results_api.shaped.SCORE_META.get(eng, {}).get("direction", "lower_better")
+    direction = table.metrics.get(eng, {}).get("direction", "lower_better")
     for row in table.rows:
         cell = row["engines"].get(eng)
         if cell and cell.get("direction"):
@@ -1870,6 +1870,9 @@ def compare(a: str = Query(..., description="run id"), b: str = Query(..., descr
     verdict = "scores" if comparable["protein"] and comparable["box"] and comparable["flexibility"] and (mode != "engines") else "ranks_only"
     if mode == "engines":
         banner = "Two engines score on different scales: showing ranks only."
+    elif engine_x == engine_y == "boltz2" and table_a.metrics[engine_x] != table_b.metrics[engine_y]:
+        verdict = "ranks_only"
+        banner = "The two Boltz-2 runs report different quantities. Only ranks can be compared."
     elif verdict == "scores":
         banner = None
     else:
@@ -1886,7 +1889,7 @@ def compare(a: str = Query(..., description="run id"), b: str = Query(..., descr
     for name in names:
         ra, rb = sa.get(name), sb.get(name)
         va, vb = (ra or {}).get("value"), (rb or {}).get("value")
-        unit = results_api.shaped.SCORE_META.get(engine_x or "", {}).get("unit")
+        unit = table_a.metrics.get(engine_x or "", {}).get("unit")
         rank_a, rank_b = (ra or {}).get("rank"), (rb or {}).get("rank")
         pct_a, pct_b, sel_class = _classify_selectivity(rank_a, rank_b, n_ranked_a, n_ranked_b)
         rows.append({"ligand": name,
@@ -1904,8 +1907,8 @@ def compare(a: str = Query(..., description="run id"), b: str = Query(..., descr
     offset = jobs_api.decode_cursor(cursor, view)
     page = rows[offset: offset + limit]
     common = [n for n in names if sa.get(n, {}).get("value") is not None and sb.get(n, {}).get("value") is not None]
-    dir_x = results_api.shaped.SCORE_META.get(engine_x or "", {}).get("direction", "lower_better")
-    dir_y = results_api.shaped.SCORE_META.get(engine_y or "", {}).get("direction", "lower_better")
+    dir_x = table_a.metrics.get(engine_x or "", {}).get("direction", "lower_better")
+    dir_y = table_b.metrics.get(engine_y or "", {}).get("direction", "lower_better")
     xs_common = [sa[n]["value"] for n in common]
     ys_common = [sb[n]["value"] for n in common]
     rho = results_api.shaped.spearman(xs_common, ys_common, dir_x, dir_y) if len(common) >= 3 else None

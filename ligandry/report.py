@@ -13,7 +13,7 @@ import json
 import time
 from typing import Any, Dict, List, Optional, Sequence
 
-from .results import SCORE_META, ResultsTable, histogram
+from .results import ResultsTable, histogram
 
 CSS = """
 :root { color-scheme: light dark; --ink: #1b1f24; --muted: #5c6670; --line: #d9dee3; --accent: #2b6cb0; --bg: #ffffff; }
@@ -57,7 +57,7 @@ def distribution_svg(table: ResultsTable, width: int = 420, height: int = 140) -
                   if engine in row["engines"] and row["engines"][engine].get("score_value") is not None]
         h = histogram(values, bins=20)
         x0 = i * (width + 24)
-        parts = [f'<text x="{x0}" y="12">{_e(SCORE_META.get(engine, {}).get("unit", ""))} {_e(engine)} (n={h["n"]})</text>']
+        parts = [f'<text x="{x0}" y="12">{_e(table.metrics.get(engine, {}).get("unit", ""))} {_e(engine)} (n={h["n"]})</text>']
         if h["counts"]:
             top = max(h["counts"]) or 1
             bw = width / max(1, len(h["counts"]))
@@ -128,8 +128,8 @@ def render(run: Dict[str, Any], doc: Dict[str, Any], table: ResultsTable, top: i
     chips = [banner.get("protein"), banner.get("molecules"), banner.get("seed"), banner.get("skipped"),
              f"plan {banner.get('plan_short')}" if banner.get("plan_short") else None,
              "Rigid body (your choice)" if banner.get("stamp") == "rigid_body" else None]
-    head_cells = "".join(f'<th class="num">{_e(e)}<br><span class="muted">{_e(SCORE_META.get(e, {}).get("unit", ""))}, '
-                         f'{"lower" if SCORE_META.get(e, {}).get("direction", "lower_better") == "lower_better" else "higher"} is better</span></th>' for e in engines)
+    head_cells = "".join(f'<th class="num">{_e(e)}<br><span class="muted">{_e(table.metrics.get(e, {}).get("unit", ""))}, '
+                         f'{"lower" if table.metrics.get(e, {}).get("direction", "lower_better") == "lower_better" else "higher"} is better</span></th>' for e in engines)
     body_rows = []
     for row in rows[:top]:
         flex = row.get("flex") or {}

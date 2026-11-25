@@ -1,7 +1,7 @@
 {
   "name": "ligandry-web",
   "private": true,
-  "version": "0.3.1",
+  "version": "0.3.2",
   "type": "module",
   "description": "The Ligandry web interface (builds into ligandry/web, served by the Python server)",
   "engines": {

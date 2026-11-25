@@ -1,4 +1,13 @@
 {
+  "errors.E_PROTONATION_GONE.title": "This protonation analysis could not be found. Open a saved analysis or calculate the structure again.",
+  "errors.E_PROTONATION_INPUT.title": "Check the molecular structure or choose another molecule from the set.",
+  "errors.E_PROTONATION_PH.title": "Choose a pH within the calculation range.",
+  "errors.E_PROTONATION_INSTALL.title": "Install ligand protonation in Engines and tools to predict states.",
+  "errors.E_PROTONATION_BUSY.title": "A protonation analysis is running. Try again when it finishes.",
+  "errors.E_PROTONATION_TIME.title": "The prediction timed out. Narrow the pH range or increase the step.",
+  "errors.E_PROTONATION_STATE.title": "Open the analysis and select an available structure.",
+  "errors.E_PROTONATION_SAVE.title": "The selection changed. Review the structures and save the set again.",
+  "errors.P2RANK-PREDICTION.title": "P2Rank could not predict pockets for this target. Check the predictor and the selected protein chains.",
   "errors.E_INTERNAL.title": "Something unexpected happened",
   "errors.E_INTERNAL.cause": "Ligandry hit a fault it did not expect (id {id}).",
   "errors.E_INTERNAL.effect": "Your screens and files are safe: nothing was changed.",

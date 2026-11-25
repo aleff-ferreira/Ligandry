@@ -107,9 +107,29 @@ def sha256_of(obj: Any) -> str:
     return hashlib.sha256(canonical_json(obj).encode("utf-8")).hexdigest()
 
 
+def score_metadata(engine: Optional[str], run: Optional[dict] = None, row: Optional[dict] = None) -> dict:
+    """Resolve the primary quantity, including structure-only and older Boltz results."""
+    default = SCORE_META.get(engine or "", {})
+    if engine != "boltz2":
+        return default
+    configs = ((run or {}).get("config") or {}).get("engines", [])
+    params = next((c.get("params") or {} for c in configs if isinstance(c, dict) and c.get("engine_id") == engine), {})
+    result = row or {}
+    extras = result.get("extras") or {}
+    has_affinity = any(k in extras for k in ("binder_probability", "affinity_probability_binary", "affinity_pred_value", "affinity_value"))
+    if params.get("predict_affinity") is False or (
+        "predict_affinity" not in params and "confidence_score" in extras and not has_affinity
+    ):
+        return {"unit": "0 to 1", "direction": "higher_better", "what": "Boltz-2 structure confidence."}
+    if params.get("primary_score") == "affinity_value" or ("primary_score" not in params and has_affinity and result.get("direction") == "lower_better"):
+        return {"unit": EXTRA_META["affinity_value"]["unit"], "direction": "lower_better", "what": "Boltz-2 predicted log10 IC50 in µM."}
+    return default
+
+
 # ---- rows ----------------------------------------------------------------------------------------
-def _score_figure(row: Dict[str, Any], engine: str) -> Dict[str, Any]:
-    meta = SCORE_META.get(engine, {})
+def _score_figure(row: Dict[str, Any], engine: str, meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    if meta is None:
+        meta = score_metadata(engine, row=row)
     unit, direction = meta.get("unit"), row.get("direction") or meta.get("direction")
     status = row["status"]
     if status == "skipped":
@@ -143,10 +163,12 @@ from .chem import cluster_chemotypes, compute_efficiencies, parse_smiles_graph
 
 
 def _cell(row: Dict[str, Any], engine: str, notice_ids: List[str],
-          heavy_atoms: Optional[int] = None, logp: Optional[float] = None) -> Dict[str, Any]:
+          heavy_atoms: Optional[int] = None, logp: Optional[float] = None, metric: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    if metric is None:
+        metric = score_metadata(engine, row=row)
     meta = row.get("meta") or {}
-    unit = SCORE_META.get(engine, {}).get("unit")
-    direction = row.get("direction") or SCORE_META.get(engine, {}).get("direction")
+    unit = metric.get("unit")
+    direction = row.get("direction") or metric.get("direction")
     score_val = row.get("score") if row["status"] == "done" else None
     valid = (row.get("flex") or {}).get("valid") is not False
     le_fig: Optional[Dict[str, Any]] = None
@@ -158,7 +180,7 @@ def _cell(row: Dict[str, Any], engine: str, notice_ids: List[str],
             le_fig = figure(le_pair[0], le_pair[1], unit="kcal/(mol·atom)", direction="higher_better", evidence="estimate")
         if lle_pair is not None:
             lle_fig = figure(lle_pair[0], lle_pair[1], unit="pKd − logP", direction="higher_better", evidence="estimate")
-    return {"status": row["status"], "score": _score_figure(row, engine), "score_value": score_val,
+    return {"status": row["status"], "score": _score_figure(row, engine, metric), "score_value": score_val,
             "direction": direction,
             "unit": unit, "extras": _extra_figures(row),
             "ligand_efficiency": le_fig, "lle": lle_fig,
@@ -179,10 +201,13 @@ class ResultsTable:
         self.engines: List[str] = [e["engine_id"] if isinstance(e, dict) else e for e in config.get("engines", [])]
         self.main_engine = self.engines[0] if self.engines else None
         self.controls = set(config.get("controls") or [])
+        self.metrics = {engine: score_metadata(engine, run) for engine in self.engines}
         info = ligand_info or {}
         by_ligand: Dict[str, Dict[str, Dict[str, Any]]] = {}
         for r in results:
             by_ligand.setdefault(r["ligand"], {})[r["engine"]] = r
+            if r["engine"] not in self.metrics or (r["engine"] == "boltz2" and r.get("status") == "done"):
+                self.metrics[r["engine"]] = score_metadata(r["engine"], run, r)
             if r["engine"] not in self.engines:
                 self.engines.append(r["engine"])
         notice_ids: Dict[Tuple[str, Optional[str]], List[str]] = {}
@@ -216,14 +241,14 @@ class ResultsTable:
                 if r is None:
                     reason = f"{engine} did not run this molecule" if terminal else f"waiting for {engine}"
                     cells[engine] = {"status": "pending" if not terminal else "missing", "score": pending(reason) if not terminal else missing(reason),
-                                     "score_value": None, "direction": SCORE_META.get(engine, {}).get("direction"),
-                                     "unit": SCORE_META.get(engine, {}).get("unit"), "extras": {},
+                                     "score_value": None, "direction": self.metrics.get(engine, {}).get("direction"),
+                                     "unit": self.metrics.get(engine, {}).get("unit"), "extras": {},
                                      "ligand_efficiency": None, "lle": None,
                                      "error": None, "code": None,
                                      "notices": [], "flex": {}, "stop": None, "engine_version": None, "seeds": None,
                                      "key": None, "batch": None, "has_pose": False, "pose_id": None}
                     continue
-                cells[engine] = _cell(r, engine, notice_ids.get((ligand, engine), []), heavy_atoms=heavy_atoms, logp=logp)
+                cells[engine] = _cell(r, engine, notice_ids.get((ligand, engine), []), heavy_atoms=heavy_atoms, logp=logp, metric=self.metrics[engine])
                 for flag in (r.get("flex") or {}).get("flags", []):
                     if flag not in flags:
                         flags.append(flag)
@@ -265,7 +290,7 @@ class ResultsTable:
         return base
 
     def _assign_ranks(self) -> None:
-        direction = SCORE_META.get(self.main_engine or "", {}).get("direction", "lower_better")
+        direction = self.metrics.get(self.main_engine or "", {}).get("direction", "lower_better")
         for row in self.rows:
             cell = row["engines"].get(self.main_engine or "")
             if cell and cell.get("direction"):
@@ -543,7 +568,7 @@ def enrichment_metrics(ranked_flags: Sequence[bool], alpha: float = 20.0,
 def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[str] = None) -> Dict[str, Any]:
     """The 'what we found' card: counts, the control with its spread, and the hit rule applied, never a bare threshold."""
     engine = table.main_engine
-    direction = SCORE_META.get(engine or "", {}).get("direction", "lower_better")
+    direction = table.metrics.get(engine or "", {}).get("direction", "lower_better")
     for row in table.rows:
         cell = row["engines"].get(engine or "")
         if cell and cell.get("direction"):
@@ -561,7 +586,7 @@ def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[s
     if control_row is not None:
         spread = (table.run.get("meta") or {}).get("control_spread", {}).get(control_row["ligand"])
         out["control"] = {"ligand": control_row["ligand"], "score": control_row["engines"].get(engine or "", {}).get("score"),
-                          "spread": figure(spread, "replicates", unit=SCORE_META.get(engine or "", {}).get("unit"))
+                          "spread": figure(spread, "replicates", unit=table.metrics.get(engine or "", {}).get("unit"))
                           if spread is not None else missing("no margin available: the control was docked once", basis="replicates")}
     kind, _, arg = (rule or "").partition(":")
     if not kind:
@@ -595,7 +620,7 @@ def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[s
         hits = [r for r in scored if better(r["main_score"], threshold) or r["main_score"] == threshold]
         out["rule"] = {"kind": kind, "threshold": threshold, "applicable": True,
                        "text": f"score {'at or below' if direction == 'lower_better' else 'at or above'} {threshold:g} "
-                               f"{SCORE_META.get(engine or '', {}).get('unit', '')} (you chose this number)".strip()}
+                               f"{table.metrics.get(engine or '', {}).get('unit', '')} (you chose this number)".strip()}
     else:
         raise ValueError(f"unknown hit rule '{kind}' (beats_control, top_fraction, top_n, score_threshold)")
     out["hits"] = len(hits)
@@ -749,8 +774,8 @@ def aggregates(table: ResultsTable, top_n: int = 20, point_limit: int = ROW_CAP,
     out: Dict[str, Any] = {"engines": engines, "n": len(table.rows), "top_n": top_n, "row_cap": point_limit}
     if "distribution" in wanted:
         out["distribution"] = {
-            e: {**histogram(list(scores[e].values()), bins), "unit": SCORE_META.get(e, {}).get("unit"),
-                "direction": SCORE_META.get(e, {}).get("direction"),
+            e: {**histogram(list(scores[e].values()), bins), "unit": table.metrics.get(e, {}).get("unit"),
+                "direction": table.metrics.get(e, {}).get("direction"),
                 "control": scores[e].get(control["ligand"]) if control else None, "control_band": None}
             for e in engines}
     if "size" in wanted:
@@ -768,8 +793,8 @@ def aggregates(table: ResultsTable, top_n: int = 20, point_limit: int = ROW_CAP,
     for i, a in enumerate(engines):
         for b in engines[i + 1:]:
             common = sorted(set(scores[a]) & set(scores[b]))
-            dir_a = SCORE_META.get(a, {}).get("direction", "lower_better")
-            dir_b = SCORE_META.get(b, {}).get("direction", "lower_better")
+            dir_a = table.metrics.get(a, {}).get("direction", "lower_better")
+            dir_b = table.metrics.get(b, {}).get("direction", "lower_better")
             xa, xb = [scores[a][l] for l in common], [scores[b][l] for l in common]
             ra, rb = (ranks(xa, dir_a), ranks(xb, dir_b)) if common else ([], [])
             pts = list(zip(ra, rb))
@@ -795,7 +820,7 @@ def aggregates(table: ResultsTable, top_n: int = 20, point_limit: int = ROW_CAP,
     if "overlap" in wanted:
         tops: Dict[str, set] = {}
         for e in engines:
-            direction = SCORE_META.get(e, {}).get("direction", "lower_better")
+            direction = table.metrics.get(e, {}).get("direction", "lower_better")
             ordered = sorted(scores[e].items(), key=lambda kv: kv[1] if direction == "lower_better" else -kv[1])
             tops[e] = {l for l, _ in ordered[:top_n]}
         members: Dict[str, List[str]] = {}
@@ -911,7 +936,7 @@ def explain(field: str, cell: Dict[str, Any], engine: str, row: Dict[str, Any], 
     compare = (f"Only {engine} scores from this screen (same protein, box and torsion model)."
                + (f" Not with {', '.join(other)}'s." if other else ""))
     if field == "score":
-        what = SCORE_META.get(engine, {}).get("what", "The engine's primary score.")
+        what = score_metadata(engine, run, cell).get("what", "The engine's primary score.")
         direction = cell.get("direction")
         what += " Lower is better." if direction == "lower_better" else " Higher is better." if direction == "higher_better" else ""
         term = (cell.get("extras") or {}).get("torsional_term_kcal", {}).get("value")
