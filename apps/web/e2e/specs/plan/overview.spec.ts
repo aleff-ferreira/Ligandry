@@ -76,7 +76,10 @@ test.describe('NEW.OVERVIEW', () => {
     await signIn(page, '/screens/new', SCENARIO);
     await expect(page.locator('[data-overview-card="molecules"]')).toContainText('Not started', { timeout: 8000 });
     await page.getByRole('button', { name: 'Guide me' }).click();
-    await expect(page).toHaveURL((url) => url.pathname === '/screens/new/molecules' && defaultParseSearch(url.search).draft === draftId);
+    await expect(page).toHaveURL((url) => {
+      const search = defaultParseSearch(url.search) as { draft?: unknown };
+      return url.pathname === '/screens/new/molecules' && search.draft === draftId;
+    });
   });
 
   test('Guide me starts at the protein when nothing exists yet', async ({ page }) => {
