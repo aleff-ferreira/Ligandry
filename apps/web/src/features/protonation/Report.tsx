@@ -4,6 +4,7 @@ import { useNavigate } from '@tanstack/react-router';
 import { API_ORIGIN, api, keys, toAppError, unwrap } from '../../shared/api';
 import { apiTransport } from '../../shared/plan';
 import { Button } from '../../shared/ui';
+import { formatDecimal } from '../../shared/lib';
 import { Distribution } from './Distribution';
 import {
   charge,
@@ -28,7 +29,8 @@ function restore(doc: Analysis): Choice {
     if (
       !previous ||
       !Number.isInteger(previous.index) ||
-      (previous.index < 0 || previous.index >= doc.points.length)
+      previous.index < 0 ||
+      previous.index >= doc.points.length
     )
       return fresh;
     const ids = new Set(doc.states.map((s) => s.id));
@@ -208,7 +210,7 @@ export function Report({
         <aside className="panel space-y-1 border-l-4 border-l-amber-500 p-4 text-sm">
           <strong>{label('reference_title')}</strong>
           <p>
-            {label('reference', { prediction: computed.pka.toFixed(2), measured: known.pka, sd: known.sd })}{' '}
+            {label('reference', { prediction: formatDecimal(computed.pka, 2), measured: known.pka, sd: known.sd })}{' '}
             <a href={known.url} target="_blank" rel="noreferrer">
               {label('measurement')}
             </a>
@@ -318,7 +320,7 @@ export function Report({
                         {x.site ? ' · ' + x.atom : ''}
                       </td>
                       <td>{label(x.kind)}</td>
-                      <td>{x.pka.toFixed(2)}</td>
+                      <td>{formatDecimal(x.pka, 2)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -334,7 +336,7 @@ export function Report({
           <ul className="flex flex-wrap gap-x-5 text-sm">
             {doc.macro.map((m) => (
               <li key={m.from_charge}>
-                {charge(m.from_charge)} → {charge(m.to_charge)} · pKa {m.pka.toFixed(2)}
+                {charge(m.from_charge)} → {charge(m.to_charge)} · pKa {formatDecimal(m.pka, 2)}
               </li>
             ))}
           </ul>

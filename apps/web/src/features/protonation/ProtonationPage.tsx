@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { InputPanel } from './InputPanel';
 import { Report } from './Report';
-import { apiRoot, label, pathFor, request, type Analysis, type Search } from './model';
+import { apiRoot, charge, label, pathFor, request, type Analysis, type Search } from './model';
 
 export function ProtonationPage() {
   const search = useSearch({ strict: false }) as Search;
@@ -21,7 +21,10 @@ export function ProtonationPage() {
   const recent = useQuery({
     queryKey: ['protonation-recent'],
     enabled: !search.analysis,
-    queryFn: () => request<{ id: string; name: string; ph: number; states: number }[]>(apiRoot + '/analyses'),
+    queryFn: () =>
+      request<{ id: string; name: string; ph: number; states: number; charge: number; parent: string }[]>(
+        apiRoot + '/analyses',
+      ),
   });
   function complete(doc: Analysis) {
     client.setQueryData(['protonation', doc.id], doc);
@@ -77,9 +80,11 @@ export function ProtonationPage() {
               <li key={item.id}>
                 <button
                   className="underline"
+                  title={item.parent}
                   onClick={() => void navigate({ to: '/protonation', search: { ...search, analysis: item.id } })}
                 >
-                  {item.name} · pH {item.ph} · {label('states_count', { n: item.states })}
+                  {item.name} · {label('supplied_charge', { q: charge(item.charge) })} · pH {item.ph} ·{' '}
+                  {label('states_count', { n: item.states })}
                 </button>
               </li>
             ))}
