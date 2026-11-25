@@ -1,5 +1,6 @@
 // NEW.OVERVIEW (UX_SPEC 4.0, 4.7) in a real browser, against the contract double.
 import { expect, test } from '@playwright/test';
+import { defaultParseSearch } from '@tanstack/react-router';
 import { expectNoSeriousAxeViolations, signIn, withAppearance } from '../../helpers';
 import { unexplainedDisabled } from './disabled';
 import { installDouble } from './double';
@@ -69,12 +70,13 @@ test.describe('NEW.OVERVIEW', () => {
   });
 
   test('Guide me walks the first step that is not done', async ({ page }) => {
-    const double = await installDouble(page);
+    const draftId = '123456789012';
+    const double = await installDouble(page, { draft: { id: draftId } });
     double.setReadiness('molecules', 'missing');
     await signIn(page, '/screens/new', SCENARIO);
     await expect(page.locator('[data-overview-card="molecules"]')).toContainText('Not started', { timeout: 8000 });
     await page.getByRole('button', { name: 'Guide me' }).click();
-    await expect(page).toHaveURL(/\/screens\/new\/molecules$/);
+    await expect(page).toHaveURL((url) => url.pathname === '/screens/new/molecules' && defaultParseSearch(url.search).draft === draftId);
   });
 
   test('Guide me starts at the protein when nothing exists yet', async ({ page }) => {

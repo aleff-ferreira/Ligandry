@@ -108,8 +108,9 @@ test.describe('Score against free bonds', () => {
     await expect(page.locator('[data-reference-label]')).toContainText('0.30 kcal/mol per free bond');
     // The reference slope never appears without what it rests on (L3).
     await expect(page.getByText(/by itself\. Basis: the torsional free-energy coefficient of the AutoDock4 scoring function, per free bond/)).toBeVisible();
-    await expect(page.getByText('Score (kcal/mol)', { exact: true })).toBeVisible();
-    const dots = page.getByRole('listbox', { name: /Score against free bonds/ });
+    const scatter = page.getByRole('group', { name: /^Score against free bonds\./ });
+    await expect(scatter.getByText('Estimated free energy of binding (kcal/mol)', { exact: true })).toBeVisible();
+    const dots = scatter.getByRole('listbox');
     await dots.focus();
     await page.keyboard.press('Home');
     await page.keyboard.press('Enter');

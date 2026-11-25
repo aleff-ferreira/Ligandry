@@ -1285,6 +1285,43 @@ export function posesDoc(sc, id, ligand) {
   };
 }
 
+export function poseContactsDoc(sc, id, ligand, poseId, cutoff) {
+  const pose = posesDoc(sc, id, ligand).poses.find(({ pose_id }) => !poseId || pose_id === poseId);
+  if (!pose) return null;
+
+  // The fake API serves the same coordinates for both displayed poses.
+  const contacts = moleculeDoc(sc, id, ligand).contacts.filter((contact) => contact.distance_A <= cutoff);
+  const pairs = contacts.map(({ residue, atoms, distance_A }, index) => {
+    const [chain, label] = residue.split(":");
+    const [receptorAtom, ligandAtom] = atoms.split(" — ");
+    return {
+      chain,
+      resname: label.slice(0, 3),
+      resnum: label.slice(3),
+      receptor_atom: receptorAtom,
+      ligand_atom: ligandAtom,
+      ligand_atom_index: index,
+      distance_angstrom: distance_A,
+    };
+  });
+  return {
+    method: "distance_only",
+    pose_id: pose.pose_id,
+    cutoff_A: cutoff,
+    note: "Distances only",
+    residues: pairs.map((pair) => ({
+      chain: pair.chain,
+      resname: pair.resname,
+      resnum: Number(pair.resnum),
+      icode: null,
+      min_distance_A: pair.distance_angstrom,
+      atoms_within: 1,
+      ligand_atoms: [pair.ligand_atom_index],
+    })),
+    pairs,
+  };
+}
+
 /**
  * `GET /api/runs/{id}/poses/{poseId}?meta=1` (contract 9.2). `bond-roles.json` holds the answers the real server gives, made by
  * `ligandry.poses.bond_roles` and `ligandry.poses.frozen_check` and held to them by tests/test_poses.py. The fake serves one pose file
