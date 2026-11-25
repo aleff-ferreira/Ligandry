@@ -13,7 +13,7 @@
 //   - the comment `@copy-domains: plan flex`, for a module that reads ids it did not write (the server's).
 // `@copy-domains: none` says the opposite: the module's strings only look like ids (event type names such as
 // 'install.started'), so nothing is attached. The shell's own modules must stay free of lazy domains; the size
-// budget in .size-limit.json is what notices when one does not.
+// budget in .size-limit.mjs is what notices when one does not.
 import { dirname, relative, resolve, sep } from 'node:path';
 import type { Plugin } from 'vite';
 

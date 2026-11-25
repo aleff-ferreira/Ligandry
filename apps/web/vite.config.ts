@@ -81,9 +81,11 @@ export default defineConfig(({ mode, command }) => {
       target: 'es2022',
       assetsInlineLimit: 0,
       rollupOptions: {
-        input: gallery
-          ? { main: resolve(here, 'index.html'), gallery: resolve(here, 'gallery/index.html') }
-          : resolve(here, 'index.html'),
+        input: {
+          main: resolve(here, 'index.html'),
+          sketcher: resolve(here, 'sketcher/index.html'),
+          ...(gallery ? { gallery: resolve(here, 'gallery/index.html') } : {}),
+        },
       },
       chunkSizeWarningLimit: 1200,
     },

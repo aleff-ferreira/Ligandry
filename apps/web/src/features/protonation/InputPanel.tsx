@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
+import { Code2, FileUp, Library, Pencil } from 'lucide-react';
+import { StructureEditor } from './StructureEditor';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { API_ORIGIN, librariesQuery } from '../../shared/api';
 import { Button } from '../../shared/ui';
@@ -7,44 +9,16 @@ import { apiRoot, inputClass, label, quercetin, request, type Analysis, type Inp
 type Mode = 'smiles' | 'draw' | 'file' | 'saved';
 type Props = { library?: string; initial?: Analysis; editMol?: string; onCalculated: (doc: Analysis) => void };
 
-function Sketcher({ initial, onChange }: { initial?: string; onChange: (s: string) => void }) {
-  const frame = useRef<HTMLIFrameElement>(null);
-  const [ready, setReady] = useState(false);
-  useEffect(() => {
-    function receive(event: MessageEvent) {
-      if (event.origin !== window.location.origin || event.source !== frame.current?.contentWindow) return;
-      if (event.data?.kind === 'ligandry-sketch-ready') {
-        setReady(true);
-        if (initial)
-          frame.current?.contentWindow?.postMessage(
-            { kind: 'ligandry-sketch-load', mol: initial },
-            window.location.origin,
-          );
-      }
-      if (event.data?.kind === 'ligandry-sketch' && typeof event.data.smiles === 'string')
-        onChange(event.data.smiles);
-    }
-    window.addEventListener('message', receive);
-    return () => window.removeEventListener('message', receive);
-  }, [initial, onChange]);
-  return (
-    <div className="space-y-1">
-      <iframe
-        ref={frame}
-        src="/sketcher/index.html"
-        title={label('sketch_title')}
-        className="block h-80 w-full rounded-2 border border-line bg-white"
-      />
-      {!ready && <p role="status">{label('sketch_loading')}</p>}
-    </div>
-  );
-}
+const icons = { smiles: Code2, draw: Pencil, file: FileUp, saved: Library };
 
 export function InputPanel({ library, initial, editMol, onCalculated }: Props) {
   const [mode, setMode] = useState<Mode>(editMol ? 'draw' : initial ? 'smiles' : library ? 'saved' : 'smiles');
   const [name, setName] = useState(initial?.name ?? '');
   const [smiles, setSmiles] = useState(initial?.parent_smiles ?? '');
   const [drawing, setDrawing] = useState('');
+  const [sketch, setSketch] = useState<{ initial?: string; revision: number } | null>(
+    editMol ? { initial: editMol, revision: 0 } : null,
+  );
   const [file, setFile] = useState<{ name: string; mol: string } | null>(null);
   const [ph, setPh] = useState(String(initial?.ph ?? 7.4));
   const [low, setLow] = useState(String(initial?.range.lower ?? 0));
@@ -103,7 +77,7 @@ export function InputPanel({ library, initial, editMol, onCalculated }: Props) {
       step: +step,
       ...(mode === 'saved'
         ? { library_id: selectedSet, ligand: choice }
-        : { structure, format: mode === 'file' ? 'mol' : 'smiles' }),
+        : { structure, format: mode === 'file' || mode === 'draw' ? 'mol' : 'smiles' }),
     });
   }
   function example() {
@@ -127,25 +101,20 @@ export function InputPanel({ library, initial, editMol, onCalculated }: Props) {
     >
       <fieldset disabled={busy} className="space-y-4">
         <legend className="mb-2 text-base font-semibold">{label('structure')}</legend>
-        <div className="flex flex-wrap items-center gap-2">
-          {(['smiles', 'draw', 'file', 'saved'] as const).map((v) => (
-            <button
-              key={v}
-              type="button"
-              aria-pressed={mode === v}
-              onClick={() => {
+        <div className="pr-methods" role="group" aria-label={label('mode_group')}>
+          {(['smiles', 'draw', 'file', 'saved'] as const).map((v) => {
+            const Icon = icons[v];
+            return (
+              <button key={v} type="button" aria-pressed={mode === v} onClick={() => {
+                if (v === 'draw' && !sketch) {
+                  setSketch({ initial: mode === 'file' ? file?.mol : mode === 'smiles' ? smiles.trim() || undefined : undefined, revision: 0 });
+                }
                 setMode(v);
                 setProblem('');
                 calc.reset();
-              }}
-              className={
-                'rounded-2 border px-3 py-2 text-sm ' +
-                (mode === v ? 'border-ink bg-ink text-canvas' : 'border-line bg-surface text-ink')
-              }
-            >
-              {label('mode_' + v)}
-            </button>
-          ))}
+              }}><Icon size={16} aria-hidden="true" />{label('mode_' + v)}</button>
+            );
+          })}
         </div>
         {mode === 'smiles' && (
           <label className="block space-y-1 text-sm">
@@ -160,7 +129,11 @@ export function InputPanel({ library, initial, editMol, onCalculated }: Props) {
             />
           </label>
         )}
-        {mode === 'draw' && <Sketcher initial={editMol} onChange={setDrawing} />}
+        {sketch && (
+          <div hidden={mode !== 'draw'} ref={(element) => { if (element) element.inert = busy; }}>
+            <StructureEditor key={sketch.revision} initial={sketch.initial} onMol={setDrawing} />
+          </div>
+        )}
         {mode === 'file' && (
           <label className="block space-y-2 text-sm">
             <span>{label('file_label')}</span>
@@ -185,6 +158,15 @@ export function InputPanel({ library, initial, editMol, onCalculated }: Props) {
               }}
             />
           </label>
+        )}
+        {((mode === 'smiles' && smiles.trim()) || (mode === 'file' && file)) && (
+          <button type="button" className="text-sm text-ink underline" onClick={() => {
+            setDrawing('');
+            setSketch({ initial: mode === 'file' ? file!.mol : smiles, revision: (sketch?.revision ?? 0) + 1 });
+            setMode('draw');
+            setProblem('');
+            calc.reset();
+          }}>{label(drawing ? 'sketch_replace' : 'sketch_open')}</button>
         )}
         {mode === 'saved' && (
           <div className="grid gap-3 md:grid-cols-2">

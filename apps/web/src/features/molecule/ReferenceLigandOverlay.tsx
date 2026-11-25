@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from "react";
-import { copy } from "../../shared/messages";
+import { copy, copyCode } from "../../shared/messages";
 import { Button } from "../../shared/ui";
 import { parseStructureText } from "../../shared/viewer";
 
@@ -28,13 +28,13 @@ export function readReferencePeptide(source: string, fileName: string): Referenc
 const referenceOptions = {
   ligand: {
     accept: ".sdf,.mol", read: readReferenceLigand,
-    add: "results.molecule.reference_add", frame: "results.molecule.reference_frame",
-    invalid: "results.molecule.reference_invalid", remove: "results.molecule.reference_remove",
+    add: "reference_add", frame: "reference_frame",
+    invalid: "reference_invalid", remove: "reference_remove",
   },
   peptide: {
     accept: ".pdb,.ent", read: readReferencePeptide,
-    add: "results.molecule.peptide_add", frame: "results.molecule.peptide_frame",
-    invalid: "results.molecule.peptide_invalid", remove: "results.molecule.peptide_remove",
+    add: "peptide_add", frame: "peptide_frame",
+    invalid: "peptide_invalid", remove: "peptide_remove",
   },
 } as const;
 
@@ -54,7 +54,7 @@ export function ReferenceLigandOverlay({ kind = "ligand", reference, onChange }:
     try {
       const ligand = options.read(await file.text(), file.name);
       if (ligand) onChange(ligand);
-      else setError(copy(options.invalid));
+      else setError(copyCode("results", "molecule", options.invalid));
     } catch {
       setError(copy("results.molecule.reference_read_error"));
     } finally {
@@ -72,18 +72,18 @@ export function ReferenceLigandOverlay({ kind = "ligand", reference, onChange }:
         }} />
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" loading={busy} aria-describedby={frameHelp} onClick={() => input.current?.click()}>
-          {copy(options.add)}
+          {copyCode("results", "molecule", options.add)}
         </Button>
         {reference ? (
           <>
             <span className="text-sm text-ink" role="status">{reference.name}</span>
             <Button size="sm" variant="ghost" onClick={() => { setError(null); onChange(null); }}>
-              {copy(options.remove)}
+              {copyCode("results", "molecule", options.remove)}
             </Button>
           </>
         ) : null}
       </div>
-      <p id={frameHelp} className="text-sm text-ink-2">{copy(options.frame)}</p>
+      <p id={frameHelp} className="text-sm text-ink-2">{copyCode("results", "molecule", options.frame)}</p>
       {error ? <p role="alert" className="text-sm text-ink">{error}</p> : null}
     </section>
   );
