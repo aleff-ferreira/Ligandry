@@ -41,6 +41,18 @@ def fmt_box(size: Sequence[float], center: Sequence[float]) -> str:
             f"{center[0]:.2f}, {center[1]:.2f}, {center[2]:.2f}")
 
 
+def fmt_box_exact(size: Sequence[float], center: Sequence[float]) -> str:
+    """The box as the engine received it, up to three decimals, for the Methods paragraph: a reader who types these numbers back gets the
+    same grid. The one-line sentence keeps `fmt_box` (two decimals), which is enough to recognise a box and too coarse to rebuild one:
+    a centre of 9.165 read back as 9.16 moves every map point."""
+
+    def number(value: float) -> str:
+        text = f"{float(value):.3f}".rstrip("0").rstrip(".")
+        return "0" if text in ("", "-0") else text
+
+    return f"{' × '.join(number(v) for v in size)} Å at {', '.join(number(v) for v in center)}"
+
+
 def _tok(text: str, status: Optional[str] = None, step: Optional[str] = None, field: str = "") -> SentenceToken:
     ref = SentenceRef(step=step, field=field) if step else None       # type: ignore[arg-type]
     return SentenceToken(text=text, status=status, ref=ref)           # type: ignore[arg-type]
@@ -163,7 +175,7 @@ def methods(facts: Dict[str, Any]) -> str:
             parts.append(treatment.replace(" is ", " was "))
     if facts.get("box"):
         size, center = facts["box"]
-        parts.append(f"The search box was {fmt_box(size, center)} ({facts.get('spacing', 0.375)} Å grid spacing).")
+        parts.append(f"The search box was {fmt_box_exact(size, center)} ({facts.get('spacing', 0.375)} Å grid spacing).")
     for name, detail in facts.get("engine_methods") or []:
         parts.append(f"Docking used {name} ({detail}).")
     for engine, sha in (facts.get("supplied_grids") or {}).items():
