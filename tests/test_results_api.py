@@ -40,8 +40,8 @@ def test_boltz_reports_its_configured_quantity_and_recognises_older_structure_on
     from ligandry.results import ResultsTable, score_metadata
 
     for params, extras, unit, direction in [
-        ({"predict_affinity": False}, {"confidence_score": 0.81}, "0 to 1", "higher_better"),
-        ({}, {"confidence_score": 0.81}, "0 to 1", "higher_better"),
+        ({"predict_affinity": False}, {"confidence_score": 0.81}, "confidence", "higher_better"),
+        ({}, {"confidence_score": 0.81}, "confidence", "higher_better"),
         ({}, {"confidence_score": 0.81, "binder_probability": 0.81}, "probability", "higher_better"),
         ({"primary_score": "affinity_value"}, {"affinity_value": -2.0}, "log10 IC50 (µM)", "lower_better"),
     ]:

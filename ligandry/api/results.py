@@ -152,10 +152,21 @@ class LigandResultRow(BaseModel):
     engines: Dict[str, EngineCell] = Field(default_factory=dict)
 
 
+class ResultScoreColumn(BaseModel):
+    id: str
+    engine: str
+    label: str
+    unit: Optional[str] = None
+    direction: Optional[Direction] = None
+    description: Optional[str] = None
+    primary: bool
+
+
 class PageOfLigandResultRow(BaseModel):
     """`Page<LigandResultRow>` (API_CONTRACT 1.4): `unfiltered` and `hidden` say what the filters and `include_failed` took out."""
     model_config = ConfigDict(extra="allow")
     rows: List[LigandResultRow]
+    columns: List[ResultScoreColumn] = Field(default_factory=list)
     next_cursor: Optional[str] = None
     total: int
     total_is_estimate: bool = False
@@ -612,7 +623,11 @@ def results(run_id: str, preset: Optional[str] = None, method: str = "minmax", w
             if entry["ligand"] in {r["ligand"] for r in page["rows"]}:
                 next(r for r in page["rows"] if r["ligand"] == entry["ligand"])["rank"] = position
     rows = [_page_row(r, ranked) for r in page["rows"] if include_failed or r["status"] != "failed"]
-    return {"rows": rows, "next_cursor": page["next_cursor"], "total": page["total"],
+    columns = [ResultScoreColumn(id=engine_id, engine=engine_id, label=metric.get("label", engine_id),
+                                 unit=metric.get("unit"), direction=metric.get("direction"),
+                                 description=metric.get("what"), primary=engine_id == table.main_engine)
+               for engine_id, metric in table.metrics.items()]
+    return {"rows": rows, "columns": columns, "next_cursor": page["next_cursor"], "total": page["total"],
             "total_is_estimate": page["total_is_estimate"], "unfiltered": page["unfiltered"], "hidden": page["hidden"],
             "applied": {"sort": sort or "", "filter": ";".join(clauses), "q": q or ""}}
 

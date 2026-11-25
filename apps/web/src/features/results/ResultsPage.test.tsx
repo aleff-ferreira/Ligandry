@@ -25,7 +25,9 @@ beforeAll(() => {
   Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, value: 960 });
 });
 
-async function mountResults(rows: unknown[], summaryOverride?: unknown, aggregates?: unknown) {
+async function mountResults(rows: unknown[], summaryOverride?: unknown, aggregates?: unknown, columns: unknown[] = [
+  { id: 'autodock_dg', label: 'AutoDock-GPU dG', engine: 'autodock-gpu', unit: 'kcal/mol', kind: 'energy', primary: true },
+]) {
   window.scrollTo = (() => undefined) as typeof window.scrollTo;
   window.history.replaceState(null, '', `/screens/${RUN_ID}/results`);
   const qc = new QueryClient({
@@ -47,9 +49,7 @@ async function mountResults(rows: unknown[], summaryOverride?: unknown, aggregat
   );
   if (aggregates) qc.setQueryData(resultAggregatesQuery(RUN_ID).queryKey, parseAggregates(aggregates));
   qc.setQueryData(resultsQuery(RUN_ID, { q: undefined }).queryKey, {
-    columns: [
-      { id: 'autodock_dg', label: 'AutoDock-GPU dG', engine: 'autodock-gpu', unit: 'kcal/mol', kind: 'energy', primary: true },
-    ],
+    columns,
     rows,
     total: rows.length,
   } as never);
@@ -77,6 +77,28 @@ async function mountResults(rows: unknown[], summaryOverride?: unknown, aggregat
 }
 
 describe('ResultsPage', () => {
+  it('uses the actual structure-confidence quantity across columns, charts and the reading guide', async () => {
+    const name = 'Boltz-2 structure confidence';
+    const description = 'Higher values indicate greater structural confidence.';
+    const values = [0.882, 0.895, 0.911];
+    const rows = values.map((value, rank) => ({
+      ligand: 'state-' + rank, rank: rank + 1,
+      engines: { boltz2: { status: 'done', score: { state: 'value', value, unit: 'confidence', direction: 'higher_better' } } },
+    }));
+    const aggregates = {
+      engines: ['boltz2'], n: 3, top_n: 3, row_cap: 100,
+      distribution: { boltz2: { edges: [0.88, 0.90, 0.92], counts: [2, 1], n: 3, unit: 'confidence', direction: 'higher_better' } },
+      size: { boltz2: { n: 3, names: rows.map((r) => r.ligand), points: values.map((v, i) => [i + 3, v]) } },
+    };
+    const cols = [{ id: 'boltz2', engine: 'boltz2', label: name, description, unit: 'confidence', direction: 'higher_better', primary: true }];
+    const { container } = await mountResults(rows, { text: 'Completed.' }, aggregates, cols);
+    expect(await screen.findByRole('columnheader', { name: /Boltz-2 structure confidence/ })).toBeTruthy();
+    expect(container.textContent).toContain(description);
+    expect(container.textContent).toContain('0.88 to 0.92 confidence');
+    expect(screen.getByRole('option', { name: /state-0: 3, .*confidence/ })).toBeTruthy();
+    expect(container.textContent).not.toContain('kcal/mol');
+  });
+
   it('AC-RESULTS-01, AC-RESULTS-05, AC-RESULTS-06 & AC-NEW-04: renders all 8 Figure states, struck-through ENGINE_DISAGREES row, ScoreHistogram with table twin, and leaves zero unexplained disabled controls', async () => {
     const eightRows = [
       { rank: 1, ligand: 'lig-value', status: 'done', control: 'binder', scores: { autodock_dg: { state: 'value', value: -9.4, unit: 'kcal/mol', basis: 'autodock-gpu' } } },
