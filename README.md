@@ -110,6 +110,8 @@ Apply one-click physicochemical library filters (**Lipinski drug-like**, **Congr
 ### 3. Unified 3D Pose Overlays, Induced-Fit Backbones & Typed Pocket Contacts
 Step directly through ranked candidates (`j` / `k` or `← Previous` / `Next →`) while inspecting heteroatom-colored docked poses, multi-engine 3D pose overlays (`comparePoseId`), Kabsch-aligned **Boltz-2 / DynamicBind** induced-fit Cα backbone traces (with pocket Cα RMSD and pLDDT telemetry), interactive distance cutoffs (`3.5 Å` / `4.0 Å` / `4.5 Å`), geometry-typed non-covalent interactions (`H-bond`, `Salt bridge`, `Halogen bond`, `Aromatic`, `Hydrophobic`, `Clash`), and non-blocking PoseBusters-inspired geometry checks.
 
+A docking search rarely has one clear winner, so the **Saved poses** panel says how decisive rank 1 is: it counts the poses that sit more than 2.0 Å from rank 1 yet score within 1.0 kcal/mol of it (*Rank 1 is one of several*, with the numbers and a small plot) and stays quiet when rank 1 stands apart. A Ki derived from an AutoDock score is shown with two significant digits and the range for the usual docking error, never as a bare point.
+
 <p align="center">
   <img src="docs/screenshots/pose-3d-contacts.png" alt="3D Docked Ligand Pose, Pocket Contacts, and Ranked Hit Stepper" width="100%" />
 </p>
@@ -141,6 +143,8 @@ Audit stochastic sensitivity across seeds, flexibility rules, or engines with in
 
 ### 7. Cryptographically Sealed Scientific Record & RO-Crate Archival
 Every completed screen seals an immutable audit trail (`record.json`) with SHA-256 digests of raw input structures, libraries, and engine executables, installed component lockfiles, recorded RNG seeds, engine torsion receipts, and protocol decisions — exportable as a self-contained **W3C RO-Crate 1.1** bundle (`ro-crate-metadata.json`, SHA-256 `MANIFEST.json`, and `REFERENCES.bib`) ready to deposit alongside a manuscript.
+
+The record names the Ligandry build that sealed it (the version, and the git commit and whether tracked files were modified when it runs from a checkout), and the **Record** page shows the sealed **Methods text** and the citations (with BibTeX) beside copy buttons. The Methods text prints the search box exactly as the engine received it, and the page says so when the text still names two ways the molecules may have been built, because a Methods section cannot say "A, or B".
 
 <p align="center">
   <img src="docs/screenshots/record-provenance.png" alt="Sealed Scientific Record and Input Hash Verification" width="100%" />
