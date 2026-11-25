@@ -9,7 +9,7 @@ import { messageDomains } from './vite/message-domains';
 /** The production CSP of UX_SPEC 9.3. Injected only into the built page; the dev server needs inline styles for HMR. */
 export const CSP =
   "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; style-src-attr 'unsafe-inline'; " +
-  "worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'";
+  "worker-src 'self' blob:; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'";
 
 /** File-based routing through @tanstack/router-plugin; when the plugin cannot load, scripts/gen-routes.mjs writes the
  *  code-based tree from the same route files, so the app still builds. */

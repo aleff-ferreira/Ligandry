@@ -1,0 +1,29 @@
+id = "ligand-protonation"
+name = "pKasso"
+title = "Ligand protonation"
+group = "prep"
+description = "Predicts small-molecule protonation states, their solution populations across pH, and macroscopic pKa values."
+why = "Use the Protonation tool to inspect structures and save the states you choose for docking."
+version = "0.6.5"
+size_mb = 1201
+download_mb = 360
+disk_mb = 1201
+relocatable = true
+hosts = ["pypi.org", "files.pythonhosted.org", "download.pytorch.org", "download-r2.pytorch.org"]
+requires = ["core"]
+needs_libs = ["libX11.so.6", "libXext.so.6", "libXrender.so.1"]
+apt = { "libX11.so.6" = "libx11-6", "libXext.so.6" = "libxext6", "libXrender.so.1" = "libxrender1" }
+check = ["{env_dir}/bin/python", "-W", "ignore::SyntaxWarning", "-c", "from importlib.metadata import version; from pkasso import scan_pH; print('pKasso', version('pkasso'))"]
+
+[platform]
+os = ["linux"]
+arch = ["x86_64"]
+
+[[install]]
+type = "venv"
+title = "Install the CPU protonation predictor"
+why = "pKasso uses its bundled MolGpKa model and RDKit to calculate charge states locally."
+python = "3.12"
+pre_args = ["--torch-backend", "cpu"]
+packages = ["pkasso==0.6.5", "torch==2.8.0", "torch-geometric==2.8.1", "rdkit==2026.9.2"]
+est_seconds = [45, 360]

@@ -49,6 +49,7 @@ export function CommandPalette({ open, onOpenChange, scope }: { open: boolean; o
         void navigate(last ? { to: '/screens/$id', params: { id: last.id } } : { to: '/screens' });
       } },
       { id: 'add-protein', group: 'do', label: copy('ui.palette.do.add_protein'), hint: copy('ui.palette.do.add_protein_hint'), run: go('/targets') },
+      { id: 'protonation', group: 'do', label: copy('ui.rail.protonation'), hint: copy('ui.protonation.hint'), run: go('/protonation') },
       { id: 'add-molecules', group: 'do', label: copy('ui.palette.do.add_molecules'), hint: copy('ui.palette.do.add_molecules_hint'), run: go('/molecules') },
       { id: 'example', group: 'do', label: copy('ui.palette.do.run_example'), hint: samples.enabled ? copy('ui.palette.do.run_example_hint') : copy('ui.state.gated'), run: go('/examples') },
       { id: 'doctor', group: 'do', label: copy('ui.palette.do.check_everything'), hint: copy('ui.palette.do.check_everything_hint'), keys: 'g d', run: go('/doctor') },

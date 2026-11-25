@@ -561,8 +561,8 @@
   "flex.chem.shape.title": "Starting 3D shape",
   "flex.chem.shape.text": "Ring shapes, cis or trans amides and stereochemistry stay as they are in the starting shape. Ligandry makes one starting shape per molecule.",
   "flex.chem.charge.title": "Charge state",
-  "flex.chem.charge.text": "Ligandry docks each molecule in the charge state written in your file. It does not predict protonation or tautomers.",
-  "flex.chem.charge.ph": "A pH-based option is not available yet in this version.",
+  "flex.chem.charge.text": "Docking keeps the charge specified for each molecule in the selected set.",
+  "flex.chem.charge.ph": "Review ligand states at assay pH",
   "flex.chem.atomtype.title": "Atom types without maps",
   "flex.chem.atomtype.text": "Extra maps are built for the elements that need them, such as F, Cl, Br and B, when your molecules have them.",
   "flex.chem.drawn_neutral": {

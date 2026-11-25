@@ -128,6 +128,7 @@ export function MoleculeSetDetailPage() {
           <span className="num text-sm text-ink-2">{formatCount(data.total)}</span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Link to="/protonation" search={{library:id}} className="text-sm underline">{copy('ui.protonation.open_set')}</Link>
           <Button variant="primary" size="sm" loading={startScreen.isPending} onClick={() => startScreen.mutate()}>
             {copy('plan.molecules.detail.start_screen')}
           </Button>

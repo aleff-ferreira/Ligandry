@@ -1,0 +1,397 @@
+"""Local protonation analyses and exports. The source library is read-only throughout."""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import os
+import re
+import subprocess
+import tempfile
+import threading
+import uuid
+from pathlib import Path
+from typing import Literal
+
+from fastapi import APIRouter
+from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel, Field
+
+from ..paths import get_data, get_home
+from . import libraries
+from .problem import api_error
+
+router = APIRouter(prefix="/api/protonation", tags=["protonation"])
+VERSION = "0.6.5"
+SCHEMA = 1
+WORKER = Path(__file__).resolve().parents[1] / "prep" / "protonation_worker.py"
+SLOT = threading.BoundedSemaphore(1)
+SAVE_LOCK = threading.Lock()
+
+
+class Analyze(BaseModel):
+    structure: str = Field(default="", max_length=250_000)
+    format: Literal["smiles", "mol"] = "smiles"
+    name: str = Field(default="Ligand", max_length=80)
+    library_id: str | None = Field(None, pattern=r"^[0-9a-f]{12}$")
+    ligand: str | None = Field(None, max_length=250)
+    ph: float = Field(7.4, ge=0, le=14, allow_inf_nan=False)
+    lower: float = Field(0, ge=0, le=14, allow_inf_nan=False)
+    upper: float = Field(14, ge=0, le=14, allow_inf_nan=False)
+    step: Literal[0.25, 0.5, 1.0] = 0.5
+
+
+class Selection(BaseModel):
+    ph: float = Field(ge=0, le=14, allow_inf_nan=False)
+    states: list[str] = Field(min_length=1, max_length=512)
+
+
+class Save(Selection):
+    name: str = Field(min_length=1, max_length=120)
+    request_id: uuid.UUID
+
+
+def _runtime():
+    return get_home() / "envs" / "ligand-protonation" / "bin" / "python"
+
+
+def _root():
+    return get_data() / "protonation"
+
+
+def _folder(key):
+    if not re.fullmatch(r"[0-9a-f]{24}", key):
+        raise api_error(404, "E_PROTONATION_GONE", "This protonation analysis could not be found.")
+    path = _root() / key
+    if not (path / "result.json").is_file():
+        raise api_error(404, "E_PROTONATION_GONE", "This protonation analysis could not be found.")
+    return path
+
+
+def _result(key):
+    return json.loads((_folder(key) / "result.json").read_text(encoding="utf-8"))
+
+
+def _source(body):
+    if not body.library_id:
+        if not body.structure.strip():
+            raise api_error(
+                422, "E_PROTONATION_INPUT", "Enter a SMILES, draw a molecule, or choose a structure file."
+            )
+        return body.structure, body.format, body.name.strip() or "Ligand", None
+    directory = libraries._dir(body.library_id)
+    row = libraries._store(directory).get(body.ligand or "")
+    if not row:
+        raise api_error(422, "E_PROTONATION_INPUT", "Choose a molecule from this set.")
+    source = {"library_id": body.library_id, "ligand": row["name"]}
+    value = row.get("smiles_as_written") or row.get("smiles") or row.get("canonical")
+    if value:
+        return value, "smiles", row["name"], source
+    files = row.get("files") or {}
+    for fmt in ("sdf", "mol", "pdbqt"):
+        if fmt not in files:
+            continue
+        path = (directory / files[fmt]).resolve()
+        if (
+            not path.is_relative_to(directory.resolve())
+            or not path.is_file()
+            or path.stat().st_size > 250_000
+        ):
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if fmt != "pdbqt":
+            return text, "mol", row["name"], source
+        for line in text.splitlines():
+            if line.startswith("REMARK SMILES ") and not line.startswith("REMARK SMILES IDX "):
+                return line[14:].strip(), "smiles", row["name"], source
+    raise api_error(
+        422,
+        "E_PROTONATION_INPUT",
+        "This entry has no molecular graph with bond orders. Open a SMILES or an SDF for this ligand.",
+    )
+
+
+@router.get("/status")
+def status():
+    return {
+        "available": os.access(_runtime(), os.X_OK),
+        "component": "ligand-protonation",
+        "version": VERSION,
+    }
+
+
+@router.get("/analyses")
+def recent():
+    paths = sorted(_root().glob("*/summary.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    return [json.loads(p.read_text(encoding="utf-8")) for p in paths[:8]]
+
+
+@router.post("/analyses")
+def calculate(body: Analyze):
+    if body.lower >= body.upper or not body.lower <= body.ph <= body.upper:
+        raise api_error(
+            422, "E_PROTONATION_PH", "The pH range must include the selected pH and span at least two values."
+        )
+    structure, fmt, name, source = _source(body)
+    n = int((body.upper - body.lower) / body.step + 1e-9)
+    points = sorted({round(body.lower + i * body.step, 8) for i in range(n + 1)} | {body.ph, body.upper})
+    request = {"structure": structure, "format": fmt, "points": points}
+    identity = [
+        SCHEMA,
+        VERSION,
+        hashlib.sha256(WORKER.read_bytes()).hexdigest(),
+        request,
+        name,
+        source,
+        body.ph,
+    ]
+    key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]
+    root = _root()
+    root.mkdir(parents=True, exist_ok=True)
+    target = root / key
+    if (target / "result.json").is_file():
+        return _result(key)
+    if not status()["available"]:
+        raise api_error(
+            409,
+            "E_PROTONATION_INSTALL",
+            "Install Ligand protonation in Engines to calculate a new distribution.",
+        )
+    if not SLOT.acquire(timeout=1):
+        raise api_error(
+            409,
+            "E_PROTONATION_BUSY",
+            "Another protonation calculation is running. Try again when it finishes.",
+        )
+    try:
+        if (target / "result.json").is_file():
+            return _result(key)
+        with tempfile.TemporaryDirectory(dir=root, prefix=".calculating-") as tmp:
+            folder = Path(tmp) / "analysis"
+            folder.mkdir()
+            try:
+                proc = subprocess.run(
+                    [_runtime(), "-B", WORKER, folder],
+                    input=json.dumps(request),
+                    text=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    timeout=150,
+                )
+            except subprocess.TimeoutExpired:
+                raise api_error(
+                    422,
+                    "E_PROTONATION_TIME",
+                    "This calculation exceeded 150 seconds. Narrow the pH range or increase the pH step.",
+                ) from None
+            if proc.returncode or not (folder / "result.json").exists():
+                info = folder / "error.json"
+                message = (
+                    json.loads(info.read_text())["message"]
+                    if info.is_file()
+                    else "The prediction worker did not finish. Check the component in Engines."
+                )
+                raise api_error(
+                    422, "E_PROTONATION_INPUT", message or "The predictor could not process this molecule."
+                )
+            result = json.loads((folder / "result.json").read_text())
+            result.update(
+                id=key,
+                name=name,
+                source=source,
+                ph=body.ph,
+                range={"lower": body.lower, "upper": body.upper, "step": body.step},
+            )
+            (folder / "result.json").write_text(json.dumps(result, allow_nan=False), encoding="utf-8")
+            (folder / "summary.json").write_text(
+                json.dumps({"id": key, "name": name, "ph": body.ph, "states": len(result["states"])}),
+                encoding="utf-8",
+            )
+            try:
+                folder.rename(target)
+            except OSError:
+                if not (target / "result.json").is_file():
+                    raise
+            return result
+    finally:
+        SLOT.release()
+
+
+@router.get("/analyses/{key}")
+def analysis(key: str):
+    return _result(key)
+
+
+@router.get("/analyses/{key}/sites.png")
+def sites_image(key: str):
+    return FileResponse(_folder(key) / "sites.png", media_type="image/png")
+
+
+@router.get("/analyses/{key}/structures/{state}.png")
+def structure_image(key: str, state: str):
+    if not re.fullmatch(r"[0-9a-f]{16}", state):
+        raise api_error(404, "E_PROTONATION_STATE", "This structure could not be found.")
+    path = _folder(key) / (state + ".png")
+    if not path.is_file():
+        raise api_error(404, "E_PROTONATION_STATE", "This structure could not be found.")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
+
+
+@router.get("/analyses/{key}/structures/{state}.mol")
+def molecule_file(key: str, state: str):
+    if not re.fullmatch(r"[0-9a-f]{16}", state):
+        raise api_error(404, "E_PROTONATION_STATE", "This structure could not be found.")
+    path = _folder(key) / (state + ".mol")
+    if not path.is_file():
+        raise api_error(404, "E_PROTONATION_STATE", "This structure could not be found.")
+    return FileResponse(path, media_type="chemical/x-mdl-molfile")
+
+
+def _selection(doc, selection):
+    if selection.ph not in doc["points"]:
+        raise api_error(422, "E_PROTONATION_PH", "Choose a calculated pH before saving.")
+    lookup = {s["id"]: s for s in doc["states"]}
+    if len(set(selection.states)) != len(selection.states) or any(
+        key not in lookup for key in selection.states
+    ):
+        raise api_error(422, "E_PROTONATION_STATE", "Choose distinct states from this analysis.")
+    index = doc["points"].index(selection.ph)
+    prefix = re.sub(r"[^A-Za-z0-9_-]+", "_", doc["name"]).strip("_")[:60] or "ligand"
+    rows = []
+    used_names = set()
+    for key in selection.states:
+        state = lookup[key]
+        if state["supplied"]:
+            label = "supplied"
+        else:
+            labels = [c.get("site") or (c["element"] + str(c["atom"])) for c in state["changes"]]
+            label = "_".join(labels).replace("′", "prime").replace("-", "") or "state"
+        name = f"{prefix}_{label}"
+        if name in used_names:
+            name += "_" + key
+        used_names.add(name)
+        rows.append(
+            dict(
+                id=key,
+                name=name,
+                smiles=state["smiles"],
+                charge=state["charge"],
+                supplied=state["supplied"],
+                changes=state["changes"],
+                probability=state["populations"][index],
+            )
+        )
+    return rows
+
+
+@router.get("/analyses/{key}/populations.csv")
+def populations(key: str):
+    data = _result(key)
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(
+        ["state", "smiles", "formal_charge", "supplied", "pH", "predicted_fraction", "model", "version"]
+    )
+    for state in data["states"]:
+        for ph, value in zip(data["points"], state["populations"]):
+            writer.writerow(
+                [
+                    state["id"],
+                    state["smiles"],
+                    state["charge"],
+                    state["supplied"],
+                    ph,
+                    value,
+                    "MolGpKa",
+                    VERSION,
+                ]
+            )
+    return Response(
+        out.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="protonation-populations.csv"'},
+    )
+
+
+@router.post("/analyses/{key}/sdf")
+def export_sdf(key: str, body: Selection):
+    doc = _result(key)
+    blocks = []
+    for row in _selection(doc, body):
+        block = (_folder(key) / (row["id"] + ".mol")).read_text().split("\n", 1)[1].rstrip()
+        fields = {
+            "SMILES": row["smiles"],
+            "FORMAL_CHARGE": row["charge"],
+            "PH": body.ph,
+            "PREDICTED_FRACTION": row["probability"],
+            "PREDICTOR": "pKasso " + VERSION + " / MolGpKa",
+            "ANALYSIS_ID": key,
+        }
+        props = "".join(f">  <{k}>\n{v}\n\n" for k, v in fields.items() if v is not None)
+        blocks.append(row["name"] + "\n" + block + "\n" + props + "$$$$\n")
+    return Response(
+        "".join(blocks),
+        media_type="chemical/x-mdl-sdfile",
+        headers={"Content-Disposition": 'attachment; filename="protonation-states.sdf"'},
+    )
+
+
+@router.post("/analyses/{key}/libraries", status_code=201)
+def save_set(key: str, body: Save):
+    doc = _result(key)
+    states = _selection(doc, body)
+    receipt = dict(
+        kind="protonation",
+        analysis_id=key,
+        parent=doc["parent_smiles"],
+        parent_name=doc["name"],
+        source=doc["source"],
+        ph=body.ph,
+        range=doc["range"],
+        model=doc["method"],
+        reference=doc["reference"],
+        macro=doc["macro"],
+        site_pkas=doc["site_pkas"],
+        retained_population=doc["coverage"][doc["points"].index(body.ph)],
+        state_cap=doc["state_cap"],
+        rejected_structures=doc["rejected"],
+        selected=states,
+    )
+    fingerprint = hashlib.sha256(json.dumps([body.name, receipt], sort_keys=True).encode()).hexdigest()
+    # The same client operation always addresses the same set, including after a service restart.
+    library_id = hashlib.sha256((key + body.request_id.hex).encode()).hexdigest()[:12]
+    root = libraries._root()
+    root.mkdir(parents=True, exist_ok=True)
+    target = root / library_id
+
+    def existing():
+        marker = target / "protonation-save.json"
+        if not marker.is_file() or json.loads(marker.read_text()).get("fingerprint") != fingerprint:
+            raise api_error(409, "E_PROTONATION_SAVE", "This save request already belongs to a different selection.")
+        return {"id": library_id, "name": body.name.strip()}
+
+    with SAVE_LOCK:
+        if target.exists():
+            return existing()
+        # Intake writes paths relative to the library directory. Publish it once every file and the SQLite store are ready.
+        with tempfile.TemporaryDirectory(dir=root, prefix=".protonation-") as temp:
+            directory = Path(temp) / library_id
+            uploads = directory / "uploads"
+            uploads.mkdir(parents=True)
+            path = uploads / "protonation-states.smi"
+            path.write_text("".join(row["smiles"] + " " + row["name"] + "\n" for row in states))
+            (directory / "protonation.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
+            try:
+                libraries._ingest_into(directory, [path], body.name.strip(), source=receipt)
+            finally:
+                libraries._close(directory)
+            (directory / "protonation-save.json").write_text(json.dumps({"fingerprint": fingerprint}))
+            try:
+                directory.rename(target)
+            except OSError:
+                if not target.exists():
+                    raise
+                return existing()
+        return {"id": library_id, "name": body.name.strip()}

@@ -58,8 +58,8 @@ HONOURS: Dict[str, Dict[str, Dict[str, str]]] = {   # engine -> reads_file -> re
 }
 INTERNAL = {k: "n/a" for k in HONOUR_KEYS}
 UNVERIFIED_ENGINES = {"vina-gpu", "boltz2", "dynamicbind"}
-PROTONATION_NOTE = ("Ligandry docks each molecule in the charge state written in your file. It does not predict protonation "
-                    "or tautomers.")
+PROTONATION_NOTE = ("Docking uses each molecule in the charge state supplied in the selected set. "
+                    "The Protonation tool can calculate alternative states before docking.")
 # the words of the per-engine status cells (UX_SPEC 5.5): internal kind -> (CellStatus, final copy)
 CELLS: Dict[str, Tuple[str, str]] = {
     "ok": ("ok", "ok"), "caution": ("ok_caution", "ok (caution)"), "needs_you": ("needs_you", "needs you"),

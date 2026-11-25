@@ -1,0 +1,518 @@
+import { useEffect, useRef, useState } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useNavigate } from '@tanstack/react-router';
+import { API_ORIGIN, api, keys, toAppError, unwrap } from '../../shared/api';
+import { apiTransport } from '../../shared/plan';
+import { Button } from '../../shared/ui';
+import { Distribution } from './Distribution';
+import {
+  charge,
+  defaultIds,
+  inputClass,
+  label,
+  ordered,
+  pathFor,
+  percent,
+  request,
+  siteName,
+  stateName,
+  type Analysis,
+  type Saved,
+} from './model';
+
+type Choice = { index: number; pins: string[] | null; focus: string | null };
+function restore(doc: Analysis): Choice {
+  const fresh = { index: doc.points.indexOf(doc.ph), pins: null, focus: null };
+  try {
+    const previous = JSON.parse(sessionStorage.getItem('protonation:' + doc.id) ?? 'null') as Choice | null;
+    if (
+      !previous ||
+      !Number.isInteger(previous.index) ||
+      (previous.index < 0 || previous.index >= doc.points.length)
+    )
+      return fresh;
+    const ids = new Set(doc.states.map((s) => s.id));
+    return {
+      index: previous.index,
+      pins: Array.isArray(previous.pins) ? previous.pins.filter((id) => ids.has(id)) : null,
+      focus: previous.focus && ids.has(previous.focus) ? previous.focus : null,
+    };
+  } catch {
+    return fresh;
+  }
+}
+export function Report({
+  doc,
+  draft,
+  sourceLibrary,
+  onEdit,
+}: {
+  doc: Analysis;
+  draft?: string;
+  sourceLibrary?: string;
+  onEdit: (mol?: string) => void;
+}) {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const [choice, setChoice] = useState(() => restore(doc));
+  const { index, pins, focus } = choice;
+  const [site, setSite] = useState('');
+  const [net, setNet] = useState('');
+  const [all, setAll] = useState(false);
+  const [compare, setCompare] = useState(false);
+  const [setName, setSetName] = useState('');
+  const [error, setError] = useState('');
+  const [saved, setSaved] = useState<Saved | null>(null);
+  const [copied, setCopied] = useState(false);
+  const requests = useRef(new Map<string, string>());
+  const ranked = ordered(doc, index);
+  const major = ranked.find((s) => s.populations[index] != null);
+  const shown = doc.states.find((s) => s.id === (focus ?? major?.id)) ?? doc.states[0]!;
+  const selected = pins ?? defaultIds(doc, index);
+  const ph = doc.points[index]!;
+  const root = pathFor(doc.id);
+  const netCharges = [...new Set(doc.states.map((s) => s.charge))].sort((a, b) => b - a);
+  const sites = new Map(doc.states.flatMap((s) => s.changes.map((c) => [String(c.atom), siteName(c)] as const)));
+  const filtered = ranked.filter(
+    (s) => (!site || s.changes.some((c) => String(c.atom) === site)) && (!net || String(s.charge) === net),
+  );
+  if (site) filtered.sort((a, b) => a.changes.length - b.changes.length);
+  const visible = all
+    ? filtered
+    : filtered.filter((s, i) => i < 5 || s.supplied || selected.includes(s.id) || s.id === shown.id);
+  const targetName = setName.trim() || doc.name + ' · pH ' + ph;
+  const payload = { ph, states: doc.states.filter((s) => selected.includes(s.id)).map((s) => s.id) };
+  const known = doc.reference;
+  const computed = known
+    ? doc.macro.find((x) => x.from_charge === known.from_charge && x.to_charge === known.to_charge)
+    : undefined;
+  useEffect(() => {
+    try {
+      sessionStorage.setItem('protonation:' + doc.id, JSON.stringify(choice));
+    } catch {
+      /* Storage may be disabled. */
+    }
+  }, [choice, doc.id]);
+  function changePh(i: number) {
+    setChoice((c) => ({ ...c, index: i }));
+    setSaved(null);
+    setCopied(false);
+    setError('');
+  }
+  function pin(id: string) {
+    setChoice((c) => ({
+      ...c,
+      pins: selected.includes(id) ? selected.filter((k) => k !== id) : [...selected, id],
+    }));
+    setSaved(null);
+    setError('');
+  }
+  const act = useMutation({
+    mutationFn: async (action: 'save' | 'sdf' | 'screen' | 'edit') => {
+      setError('');
+      if (action === 'edit') {
+        const response = await fetch(root + '/structures/' + shown.id + '.mol');
+        if (!response.ok) throw new Error(label('edit_error'));
+        onEdit(await response.text());
+        return;
+      }
+      if (action === 'sdf') {
+        const res = await fetch(root + '/sdf', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) throw toAppError(res.status, await res.json(), API_ORIGIN);
+        const url = URL.createObjectURL(await res.blob());
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = 'protonation-states-pH-' + ph + '.sdf';
+        anchor.click();
+        setTimeout(() => URL.revokeObjectURL(url), 30000);
+        return;
+      }
+      let lib = saved;
+      if (!lib) {
+        const fingerprint = JSON.stringify([targetName, payload]);
+        let token = requests.current.get(fingerprint);
+        if (!token) {
+          token = crypto.randomUUID();
+          requests.current.set(fingerprint, token);
+        }
+        lib = await request<Saved>(root + '/libraries', { ...payload, name: targetName, request_id: token });
+        setSaved(lib);
+        void queryClient.invalidateQueries({ queryKey: keys.libraries() });
+      }
+      if (action === 'screen') {
+        let id: string;
+        if (draft) {
+          const current = unwrap(await api.GET('/api/drafts/{id}', { params: { path: { id: draft } } }));
+          if (current.status === 'started' || (sourceLibrary && current.molecules?.library_id !== sourceLibrary)) {
+            throw new Error(label('draft_changed'));
+          }
+          const updated = await apiTransport.patchDraft(draft, current.etag, {
+            molecules: { ...current.molecules, library_id: lib.id, selection: null, controls: [] },
+          });
+          id = updated.id;
+        } else {
+          id = (await apiTransport.createDraft({ molecules: { library_id: lib.id } })).id;
+        }
+        await navigate({ to: '/screens/new/molecules', search: { draft: id } as never });
+      }
+    },
+    onError: (e) => setError(e.message),
+  });
+  const locked = act.isPending;
+  return (
+    <div className="space-y-4">
+      <section className="panel flex flex-wrap items-end gap-x-6 gap-y-3 p-4">
+        <div className="mr-auto">
+          <h2 className="text-xl font-semibold">{doc.name}</h2>
+          <button type="button" className="text-sm text-ink-2 underline" onClick={() => onEdit()}>
+            {label('change_input')}
+          </button>
+        </div>
+        <label className="min-w-48 flex-1 space-y-1 text-sm">
+          <span>{label('explore_ph')}</span>
+          <input
+            aria-label={label('ph_slider')}
+            type="range"
+            min={0}
+            max={doc.points.length - 1}
+            step="1"
+            value={index}
+            aria-valuetext={'pH ' + ph}
+            disabled={locked}
+            onChange={(e) => changePh(+e.target.value)}
+            className="block w-full accent-current"
+          />
+        </label>
+        <label className="text-sm">
+          {label('view_ph')}
+          <select
+            aria-label={label('view_ph')}
+            value={index}
+            disabled={locked}
+            className="ml-2 rounded-2 border border-line bg-surface px-3 py-2"
+            onChange={(e) => changePh(+e.target.value)}
+          >
+            {doc.points.map((n, i) => (
+              <option value={i} key={n}>
+                {n}
+              </option>
+            ))}
+          </select>
+        </label>
+      </section>
+      {known && computed && Math.abs(known.pka - computed.pka) >= 1 && (
+        <aside className="panel space-y-1 border-l-4 border-l-amber-500 p-4 text-sm">
+          <strong>{label('reference_title')}</strong>
+          <p>
+            {label('reference', { prediction: computed.pka.toFixed(2), measured: known.pka, sd: known.sd })}{' '}
+            <a href={known.url} target="_blank" rel="noreferrer">
+              {label('measurement')}
+            </a>
+          </p>
+        </aside>
+      )}
+      {(doc.rejected > 0 || doc.returned[index]! >= doc.state_cap || doc.coverage[index]! < 0.99) && (
+        <p role="status" className="panel p-3 text-sm">
+          {label('coverage', { n: doc.rejected, cap: doc.state_cap, coverage: percent(doc.coverage[index]!) })}
+        </p>
+      )}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <section className="panel min-w-0 space-y-3 p-4">
+          <p className="text-sm text-ink-2">{label(shown.id === major?.id ? 'major' : 'inspected', { ph })}</p>
+          <h2 className="text-lg font-semibold">{stateName(shown)}</h2>
+          <p className="text-sm">
+            {label('fraction', { p: percent(shown.populations[index] ?? null), q: charge(shown.charge) })}
+          </p>
+          <div className={compare && !shown.supplied ? 'grid grid-cols-2 gap-2' : 'block'}>
+            {compare && !shown.supplied && (
+              <figure>
+                <img
+                  className="w-full rounded-2 bg-white"
+                  src={root + '/structures/' + doc.supplied_id + '.png'}
+                  alt={label('supplied_image')}
+                />
+                <figcaption className="text-xs text-ink-2">{label('supplied')}</figcaption>
+              </figure>
+            )}
+            <figure>
+              <img
+                className="mx-auto max-h-48 w-full rounded-2 bg-white object-contain"
+                src={root + '/structures/' + shown.id + '.png'}
+                alt={label('image', { state: stateName(shown) })}
+              />
+              {compare && !shown.supplied && (
+                <figcaption className="text-xs text-ink-2">{stateName(shown)}</figcaption>
+              )}
+            </figure>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-sm">
+            {!shown.supplied && (
+              <label>
+                <input type="checkbox" checked={compare} onChange={(e) => setCompare(e.target.checked)} />{' '}
+                {label('compare')}
+              </label>
+            )}
+            <button type="button" className="underline" onClick={() => act.mutate('edit')}>
+              {label('edit_drawing')}
+            </button>
+          </div>
+          <details className="text-sm">
+            <summary className="cursor-pointer">{label('identity')}</summary>
+            <code className="block break-all py-2">{shown.smiles}</code>
+            <button
+              className="underline"
+              type="button"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(shown.smiles);
+                  setCopied(true);
+                } catch {
+                  setError(label('copy_hint'));
+                }
+              }}
+            >
+              {label(copied ? 'copied' : 'copy_smiles')}
+            </button>
+            {shown.changes.map((c) => (
+              <p key={c.atom}>
+                {siteName(c)} · H {c.before_h} → {c.after_h} · {label('charge', { q: charge(c.before_q) })} →{' '}
+                {charge(c.after_q)}
+              </p>
+            ))}
+          </details>
+        </section>
+        <Distribution doc={doc} index={index} focus={shown.id} onIndex={changePh} />
+      </div>
+      <details className="panel p-4">
+        <summary className="cursor-pointer font-semibold">
+          {label('sites_pka', { n: doc.site_pkas.length })}
+        </summary>
+        <p className="mt-3 text-sm text-ink-2">{label('conditional')}</p>
+        <div className="grid items-start gap-3 md:grid-cols-2">
+          {doc.site_pkas.length > 0 && (
+            <img
+              className="max-h-48 w-full rounded-2 bg-white object-contain"
+              src={root + '/sites.png'}
+              alt={label('numbered_sites')}
+            />
+          )}
+          <div>
+            {doc.site_pkas.length ? (
+              <table className="mt-2 w-full text-left text-sm">
+                <thead>
+                  <tr>
+                    <th>{label('site')}</th>
+                    <th>{label('transition')}</th>
+                    <th>pKa</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {doc.site_pkas.map((x) => (
+                    <tr key={x.atom + x.kind}>
+                      <td>
+                        {siteName(x)}
+                        {x.site ? ' · ' + x.atom : ''}
+                      </td>
+                      <td>{label(x.kind)}</td>
+                      <td>{x.pka.toFixed(2)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <p>{label('no_sites')}</p>
+            )}
+          </div>
+        </div>
+        <h3 className="mt-4 text-sm font-semibold">{label('macro_title')}</h3>
+        <p className="text-sm text-ink-2">{label('macro_note')}</p>
+        {doc.macro.length ? (
+          <ul className="flex flex-wrap gap-x-5 text-sm">
+            {doc.macro.map((m) => (
+              <li key={m.from_charge}>
+                {charge(m.from_charge)} → {charge(m.to_charge)} · pKa {m.pka.toFixed(2)}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm">{label('no_macro')}</p>
+        )}
+      </details>
+      <section className="panel space-y-3 p-4">
+        <h2 className="font-semibold">{label('choose_states')}</h2>
+        <p className="text-sm text-ink-2">{label('pin_hint')}</p>
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          {sites.size > 0 && (
+            <label>
+              {label('site')}{' '}
+              <select
+                aria-label={label('site')}
+                className="rounded-2 border border-line bg-surface px-2 py-1"
+                value={site}
+                onChange={(e) => setSite(e.target.value)}
+              >
+                <option value="">{label('all_sites')}</option>
+                {[...sites].map(([id, name]) => (
+                  <option key={id} value={id}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <label>
+            {label('net_charge')}{' '}
+            <select
+              aria-label={label('net_charge')}
+              className="rounded-2 border border-line bg-surface px-2 py-1"
+              value={net}
+              onChange={(e) => setNet(e.target.value)}
+            >
+              <option value="">{label('all_charges')}</option>
+              {netCharges.map((q) => (
+                <option value={q} key={q}>
+                  {charge(q)}
+                </option>
+              ))}
+            </select>
+          </label>
+          {pins !== null && (
+            <button
+              className="underline"
+              type="button"
+              onClick={() => {
+                setChoice((c) => ({ ...c, pins: null }));
+                setSaved(null);
+              }}
+            >
+              {label('restore')}
+            </button>
+          )}
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead>
+              <tr className="border-b border-line text-ink-2">
+                <th className="p-2">{label('keep')}</th>
+                <th>{label('state')}</th>
+                <th>{label('net_charge')}</th>
+                <th>{label('population')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visible.map((s) => (
+                <tr key={s.id} className={'border-b border-line ' + (s.id === shown.id ? 'bg-surface-2' : '')}>
+                  <td className="p-2">
+                    <input
+                      type="checkbox"
+                      aria-label={label('select_state', { state: stateName(s) })}
+                      checked={selected.includes(s.id)}
+                      disabled={locked}
+                      onChange={() => pin(s.id)}
+                    />
+                  </td>
+                  <td>
+                    <button
+                      type="button"
+                      className="py-2 text-left underline"
+                      onClick={() => {
+                        setChoice((c) => ({ ...c, focus: s.id }));
+                        setCopied(false);
+                      }}
+                    >
+                      {stateName(s)}
+                    </button>
+                  </td>
+                  <td>{charge(s.charge)}</td>
+                  <td>{percent(s.populations[index] ?? null)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {!visible.length && <p className="text-sm">{label('no_matches')}</p>}
+        {filtered.length > 5 && (
+          <button type="button" className="text-sm underline" onClick={() => setAll(!all)}>
+            {label(all ? 'show_less' : 'show_all', { n: filtered.length })}
+          </button>
+        )}
+        <details className="text-sm">
+          <summary className="cursor-pointer">{label('method')}</summary>
+          <div className="mt-2 space-y-2">
+            <p>
+              {label('method_info', {
+                v: doc.method.version,
+                model: doc.method.model,
+                rdkit: doc.method.rdkit,
+                cap: doc.state_cap,
+              })}
+            </p>
+            <a href={root + '/populations.csv'} download>
+              {label('csv')}
+            </a>
+            {' · '}
+            <a href={root} target="_blank" rel="noreferrer">
+              {label('analysis_json')}
+            </a>
+          </div>
+        </details>
+      </section>
+      <section className="panel space-y-3 p-4">
+        <h2 className="font-semibold">{label('use', { n: selected.length })}</h2>
+        <label className="block max-w-lg text-sm">
+          {label('set_name')}
+          <input
+            value={setName}
+            placeholder={targetName}
+            maxLength={120}
+            disabled={locked}
+            className={inputClass}
+            onChange={(e) => {
+              setSetName(e.target.value);
+              setSaved(null);
+            }}
+          />
+        </label>
+        {draft && <p className="text-sm text-ink-2">{label('draft_notice')}</p>}
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="primary"
+            loading={locked && act.variables === 'save'}
+            disabledReason={locked ? label('saving') : !selected.length ? label('select_first') : undefined}
+            onClick={() => act.mutate('save')}
+          >
+            {label('save')}
+          </Button>
+          <Button
+            loading={locked && act.variables === 'screen'}
+            disabledReason={locked ? label('saving') : !selected.length ? label('select_first') : undefined}
+            onClick={() => act.mutate('screen')}
+          >
+            {label(draft ? 'use_draft' : 'new_screen')}
+          </Button>
+          <Button
+            loading={locked && act.variables === 'sdf'}
+            disabledReason={locked ? label('saving') : !selected.length ? label('select_first') : undefined}
+            onClick={() => act.mutate('sdf')}
+          >
+            {label('sdf')}
+          </Button>
+        </div>
+        {saved && (
+          <p role="status" className="text-sm">
+            {label('saved')} <a href={'/molecules/' + saved.id}>{saved.name}</a>
+          </p>
+        )}
+        {error && (
+          <p role="alert" className="text-sm">
+            {error}
+          </p>
+        )}
+      </section>
+    </div>
+  );
+}

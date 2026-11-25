@@ -1573,7 +1573,7 @@ Specified in full in **section 5** (5.5 for the screen, 5.6 for the drawer, 5.7 
 |---|---|---|
 | Starting 3D shape | as chosen in step 3 | `Ring shapes, cis or trans amides and stereochemistry stay as they are in the starting shape. Ligandry makes one starting shape per molecule.` |
 | Partial charges | Gasteiger (Advanced, managed) | `Changes electrostatic terms, not speed.` Other Meeko models are listed only when Expert controls are on. |
-| Charge state | as drawn | the `X-LIG-PROTONATION` list with count: `Ligandry docks each molecule in the charge state written in your file. It does not predict protonation or tautomers.` A pH-based option is `Not available yet`. |
+| Charge state | as drawn | The charge precheck lists molecules drawn neutral. Open Protonation to calculate solution states at assay pH, inspect site and macroscopic pKa values, and save selected states to a new molecule set. |
 | Atom types without maps | automatic | `Extra maps are built for F, Cl, Br, B ... found in your molecules.` (`X-LIG-ATOMTYPE`) |
 
 The step cannot be skipped: its stepper state is `Not started` until the Plan carries an audit and `Needs you` until every blocking flag has a decision.
