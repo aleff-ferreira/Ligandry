@@ -8,3 +8,4 @@ blob-report/
 .vite/
 *.tsbuildinfo
 public/vendor/jsme/
+public/vendor/ketcher/

@@ -1,4 +1,3 @@
-import "../../../shared/messages/domains/plan";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { API_ORIGIN, UPLOAD_HEADERS, toAppError } from "../../../shared/api";
 import { copy } from "../../../shared/messages";
@@ -39,7 +38,7 @@ export function P2RankPicker({ receptorId, revision, fitting, onFit }: {
       ) : null}
       {doc?.available && !doc.scanned ? (
         <Button loading={prediction.isPending} onClick={() => prediction.mutate()}>
-          {copy(prediction.isPending ? "plan.pocket.p2rank_running" : "plan.pocket.p2rank_run")}
+          {prediction.isPending ? copy("plan.pocket.p2rank_running") : copy("plan.pocket.p2rank_run")}
         </Button>
       ) : null}
       {doc?.scanned && doc.pockets.length === 0 ? <p role="status">{copy("plan.pocket.p2rank_empty")}</p> : null}

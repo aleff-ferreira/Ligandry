@@ -25,6 +25,7 @@ const elements = [
 export default tseslint.config(
   {
     ignores: [
+      'public/vendor/**',
       'node_modules/**',
       'dist/**',
       'dist-gallery/**',

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { InputPanel } from './InputPanel';
+import { finishTransfer, transferredDrawing } from './sketchTransfer';
 import { Report } from './Report';
 import { apiRoot, charge, label, pathFor, request, type Analysis, type Search } from './model';
 
@@ -11,6 +12,7 @@ export function ProtonationPage() {
   const client = useQueryClient();
   const [initial, setInitial] = useState<Analysis>();
   const [editMol, setEditMol] = useState<string>();
+  const inputMol = editMol ?? (search.from === 'sketch' ? transferredDrawing() : undefined);
   const query = useQuery({
     queryKey: ['protonation', search.analysis],
     enabled: !!search.analysis,
@@ -31,7 +33,8 @@ export function ProtonationPage() {
     void client.invalidateQueries({ queryKey: ['protonation-recent'] });
     setInitial(undefined);
     setEditMol(undefined);
-    void navigate({ to: '/protonation', search: { ...search, analysis: doc.id } });
+    if (search.from === 'sketch') finishTransfer();
+    void navigate({ to: '/protonation', search: { ...search, from: undefined, analysis: doc.id } });
   }
   function edit(mol?: string) {
     setInitial(query.data);
@@ -65,10 +68,10 @@ export function ProtonationPage() {
         )
       ) : (
         <InputPanel
-          key={(initial?.id ?? '') + (editMol ? 'sketch' : 'input') + (search.library ?? '')}
+          key={(initial?.id ?? '') + (inputMol ? 'sketch' : 'input') + (search.library ?? '')}
           library={search.library}
           initial={initial}
-          editMol={editMol}
+          editMol={inputMol}
           onCalculated={complete}
         />
       )}

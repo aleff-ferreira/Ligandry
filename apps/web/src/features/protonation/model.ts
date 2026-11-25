@@ -6,7 +6,7 @@ export const label = (key: string, values?: Record<string, string | number>) =>
   copyCode('plan', 'protonation', key, values);
 export const apiRoot = API_ORIGIN + '/api/protonation';
 export const quercetin = 'O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12';
-export type Search = { analysis?: string; library?: string; draft?: string };
+export type Search = { analysis?: string; library?: string; draft?: string; from?: 'sketch' };
 export type Change = {
   atom: number;
   element: string;

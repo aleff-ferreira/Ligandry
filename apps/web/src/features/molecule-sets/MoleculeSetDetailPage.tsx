@@ -4,11 +4,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useMemo, useRef, useState } from 'react';
-import { api, asAppError, keys, libraryProblemsQuery, libraryQuery, unwrap } from '../../shared/api';
+import { api, asAppError, keys, libraryProblemsQuery, libraryQuery, normalizeLigandPage, unwrap } from '../../shared/api';
 import { formatCount, formatDecimal } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { apiTransport } from '../../shared/plan';
-import { normalizeLigandPage } from '../screens-new/molecules/model';
 import { useBreadcrumb } from '../../shared/shell';
 import { Banner, Button, ErrorPanel, Skeleton, Tag, TextField, useToast } from '../../shared/ui';
 

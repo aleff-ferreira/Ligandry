@@ -312,9 +312,9 @@
       "license": "MIT"
     },
     {
-      "name": "jsme-editor",
-      "version": "2024.4.29",
-      "license": "BSD-3-Clause"
+      "name": "Ketcher",
+      "version": "3.21.0",
+      "license": "Apache-2.0"
     },
     {
       "name": "loose-envify",
