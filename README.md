@@ -54,7 +54,7 @@ Runs on **Ubuntu 20.04 / 22.04 / 24.04**, **Debian 12**, and **Windows 10/11 via
    # Windows 10/11 (inside WSL2 terminal, after downloading in Chrome/Edge):
    sh /mnt/c/Users/*/Downloads/ligandry-installer.sh
    ```
-   > **Prefer double-clicking on Windows?** Download **`Install-Ligandry-WSL.cmd`** alongside `ligandry-installer.sh` into your Windows `Downloads` folder and double-click `Install-Ligandry-WSL.cmd` in File Explorer.
+   > On Windows, download **`Ligandry-desktop-installer.zip`**, extract it, and double-click **`Install-Ligandry-WSL.cmd`** in File Explorer. [GitHub Releases](https://github.com/aleff-ferreira/Ligandry/releases/latest)
 
 ### Option B — Terminal One-Liner
 ```bash

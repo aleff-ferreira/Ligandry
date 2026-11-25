@@ -66,6 +66,8 @@ jobs:
           (cd dist && sha256sum -c ligandry-installer.sh.sha256)
           cp install.sh dist/install.sh
           cp scripts/Install-Ligandry-WSL.cmd dist/Install-Ligandry-WSL.cmd
+          (cd dist && python3 -m zipfile -c Ligandry-desktop-installer.zip \
+            Install-Ligandry-WSL.cmd ligandry-installer.sh ligandry-installer.sh.sha256)
 
       - name: Verify release wheel & installer contents (embedded web UI, manifests, no _testing)
         run: |
@@ -85,6 +87,12 @@ jobs:
           assert installer.is_file(), "missing dist/ligandry-installer.sh"
           subprocess.run(["sh", "-n", str(installer)], check=True)
           assert f'EMBEDDED_WHEEL_SHA256="{actual}"' in installer.read_text(encoding="utf-8")
+          windows_bundle = installer.with_name("Ligandry-desktop-installer.zip")
+          bundled_files = {"Install-Ligandry-WSL.cmd", installer.name, f"{installer.name}.sha256"}
+          with zipfile.ZipFile(windows_bundle) as bundle:
+              assert set(bundle.namelist()) == bundled_files, "unexpected Windows installer bundle contents"
+              for name in bundled_files:
+                  assert bundle.read(name) == installer.with_name(name).read_bytes(), f"bundle does not match {name}"
 
           with zipfile.ZipFile(wheel, "r") as zf:
               names = set(zf.namelist())
@@ -94,6 +102,7 @@ jobs:
               assert any(n.startswith("ligandry/web/assets/") for n in names), "missing built web assets"
               assert any(n.startswith("ligandry/components/") and n.endswith(".toml") for n in names), "missing component manifests"
               assert any(n.startswith("ligandry/messages/") and n.endswith(".json") for n in names), "missing message catalogues"
+              assert "ligandry/shortcut.ico" in names, "missing Windows shortcut icon"
               assert not any("_testing" in n for n in names), "wheel must never ship ligandry._testing"
           print(f"Verified {wheel.name} ({wheel.stat().st_size} bytes) and {installer.name} ({installer.stat().st_size} bytes)")
           PY
@@ -102,6 +111,7 @@ jobs:
         with:
           name: release-dist
           path: |
+            dist/Ligandry-desktop-installer.zip
             dist/ligandry-installer.sh
             dist/ligandry-installer.sh.sha256
             dist/Install-Ligandry-WSL.cmd
@@ -118,6 +128,7 @@ jobs:
           append_body: true
           generate_release_notes: true
           files: |
+            dist/Ligandry-desktop-installer.zip
             dist/ligandry-installer.sh
             dist/ligandry-installer.sh.sha256
             dist/Install-Ligandry-WSL.cmd
