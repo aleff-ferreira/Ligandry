@@ -1120,6 +1120,49 @@ export function moleculeDoc(sc, id, ligand) {
   };
 }
 
+/**
+ * The rest of a 40-run AutoDock-GPU search for the two fixture molecules that show how decisive rank 1 is (the pose landscape on the
+ * molecule page): clomipramine has several different binding modes scoring within the docking error of rank 1, quinacrine has none.
+ * Every other molecule keeps its single AutoDock-GPU pose, as before.
+ */
+const SEARCH_SHAPES = {
+  // Many different modes inside the docking error: the landscape says rank 1 is one of several.
+  clomipramine: { gap: 0, step: 0.026, far: [3, 9, 14, 22, 31] },
+  // A clear gap after rank 1: it stands apart.
+  quinacrine: { gap: 1.2, step: 0.05, far: [] },
+};
+function searchPoses(id, ligand, row, checks) {
+  const shape = SEARCH_SHAPES[ligand];
+  if (!shape || typeof row.adg !== "number") return [];
+  return Array.from({ length: 39 }, (_, k) => {
+    const n = k + 2;
+    const far = shape.far.includes(n);
+    // Every pose is at or above the molecule's own rank-1 score, so rank 1 stays the best.
+    const energy = Math.round((row.adg + shape.gap + shape.step * (n - 1)) * 100) / 100;
+    return {
+      pose_id: `${ligand}-ad-${n}`,
+      engine: "autodock-gpu",
+      rank: n,
+      score: figure("value", {
+        value: energy,
+        unit: "kcal/mol",
+        direction: "lower_better",
+        evidence: "measured_here",
+        basis: `dlg:${ligand}.dlg run ${n}`,
+      }),
+      rmsd_to_best: figure("value", {
+        value: far ? 4 + (n % 5) * 0.7 : 0.5 + (n % 7) * 0.12,
+        unit: "A",
+        basis: "computed:rmsd",
+      }),
+      cluster_size: far ? 3 : 9,
+      url: `/api/runs/${id}/poses/${ligand}-ad-${n}`,
+      format: "sdf",
+      checks,
+    };
+  });
+}
+
 export function posesDoc(sc, id, ligand) {
   const row = RESULTS.find((r) => r.ligand === ligand);
   if (!row)
@@ -1154,6 +1197,7 @@ export function posesDoc(sc, id, ligand) {
         format: "sdf",
         checks,
       },
+      ...searchPoses(id, ligand, row, checks),
       {
         pose_id: `${ligand}-2`,
         engine: "gnina",
@@ -1378,6 +1422,23 @@ export function recordDoc(sc, id) {
     },
     sentence: plan.sentence,
     sentence_past: plan.sentence_plain.replace("Docking", "Docked"),
+    // As the server seals it at Start: written from the plan, so the molecule-building sentence can still name two ways.
+    methods:
+      "Molecules were prepared with Meeko 0.8.0 and RDKit 2026.09.1 (your 3D file, or ETKDGv3 seed 42 + MMFF94; flexibility: Meeko defaults). " +
+      "The protein tr.pdb was held rigid. The search box was 30.0 × 26.3 × 26.3 Å at 58.99, 58.47, 49.19 (0.375 Å grid spacing). " +
+      "Docking used AutoDock-GPU (Max accuracy: nrun 100, seed 8415, stopstd 0.05). Random seed 8415.",
+    citations: [
+      {
+        engine: "AutoDock-GPU",
+        text: "Santos-Martins D. et al. Accelerating AutoDock4 with GPUs and gradient-based local search. J. Chem. Theory Comput. 17, 1060-1073 (2021).",
+        bibtex: "@article{santosmartins2021autodockgpu, title={Accelerating AutoDock4 with GPUs and Gradient-Based Local Search}, journal={J. Chem. Theory Comput.}, volume={17}, pages={1060--1073}, year={2021}}",
+      },
+      {
+        engine: "Meeko",
+        text: "Forli Lab. Meeko: preparation of small molecules for AutoDock. https://github.com/forlilab/Meeko",
+        bibtex: "@misc{meeko, title={Meeko}, author={{Forli Lab}}, howpublished={https://github.com/forlilab/Meeko}}",
+      },
+    ],
     inputs: {
       target: { id: "tgt-tr", name: "tr.pdb", sha256: "d41d8cd9".repeat(8) },
       library: {

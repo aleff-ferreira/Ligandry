@@ -4,12 +4,13 @@
 import * as Popover from '@radix-ui/react-popover';
 import { useId, useState, type ReactNode } from 'react';
 import type { Figure as FigureDoc, FigureState, ProvenanceParts } from '../../entities/figure';
-import { APPROX, NBSP, formatAffinity, formatCount, formatDecimal, formatDistance, formatDuration, formatEnergy, formatProbability } from '../lib';
+import { APPROX, NBSP, formatAffinity, formatCount, formatDecimal, formatDistance, formatDuration, formatEnergy, formatKi, formatKiBounds, formatProbability, kiToNanomolar } from '../lib';
 import { copy } from '../messages';
 import { EvidenceChip } from './chips';
 import { cn } from './cn';
 
-export type FigureKind = 'energy' | 'probability' | 'affinity' | 'distance' | 'count' | 'duration' | 'decimal' | 'generic';
+/** `ki`: an inhibition constant derived from a docking score, shown with two significant digits and a unit per number (8.11). */
+export type FigureKind = 'energy' | 'probability' | 'affinity' | 'distance' | 'count' | 'duration' | 'decimal' | 'ki' | 'generic';
 
 export interface FigureProps {
   /** The document the API sent; `state` is never inferred from the value. */
@@ -44,8 +45,14 @@ export interface FigureProps {
 
 export const FIGURE_STATE_ORDER: readonly FigureState[] = ['value', 'zero', 'estimated', 'missing', 'not_applicable', 'nonfinite', 'pending', 'failed'];
 
-function number(value: number, kind: FigureKind, where: 'table' | 'popover', decimals?: number): { text: string; unit: string } {
+function number(value: number, kind: FigureKind, where: 'table' | 'popover', decimals?: number, unit?: string | null): { text: string; unit: string } {
   switch (kind) {
+    case 'ki': {
+      const nM = kiToNanomolar(value, unit);
+      if (nM === null) return { text: formatDecimal(value, decimals ?? (where === 'table' ? 2 : 3)), unit: '' };
+      const q = formatKi(nM);
+      return { text: q.number, unit: q.unit };
+    }
     case 'energy': {
       const q = formatEnergy(value, where);
       return { text: q.number, unit: q.unit };
@@ -75,7 +82,7 @@ export function figureText(props: Pick<FigureProps, 'figure' | 'kind' | 'where' 
   const unit = figure.unit ?? '';
   switch (figure.state) {
     case 'value': {
-      const n = number(figure.value ?? 0, kind, where, decimals);
+      const n = number(figure.value ?? 0, kind, where, decimals, unit);
       return { text: n.text, unit: n.unit || unit, approx: false };
     }
     case 'zero': {
@@ -83,7 +90,7 @@ export function figureText(props: Pick<FigureProps, 'figure' | 'kind' | 'where' 
       return { text: n.text, unit: n.unit || unit, approx: false };
     }
     case 'estimated': {
-      const n = number(figure.value ?? 0, kind, where, decimals);
+      const n = number(figure.value ?? 0, kind, where, decimals, unit);
       return { text: n.text, unit: n.unit || unit, approx: true };
     }
     case 'missing':
@@ -165,12 +172,24 @@ export function Figure(props: FigureProps) {
   );
 }
 
+/** The range a figure's uncertainty spans: a Ki is worded in its own units, anything else as two plain numbers. */
+function uncertaintyText(figure: FigureProps['figure'], kind: FigureKind): string | undefined {
+  const range = figure.uncertainty;
+  if (!range) return undefined;
+  if (kind === 'ki') {
+    const low = kiToNanomolar(range.low, figure.unit);
+    const high = kiToNanomolar(range.high, figure.unit);
+    if (low !== null && high !== null) return copy('ui.figure.ki_uncertainty', { range: formatKiBounds(low, high) });
+  }
+  return copy('ui.figure.uncertainty', { low: formatDecimal(range.low, 2), high: formatDecimal(range.high, 2) });
+}
+
 function ProvenanceBody({ figure, basis, parts, loading, error, kind }: { figure: FigureProps['figure']; basis: string; parts: Partial<ProvenanceParts> | null; loading: boolean; error: string | null; kind: FigureKind }) {
   const popover = figureText({ figure, kind, where: 'popover' });
   const rows: [string, ReactNode][] = [
     [copy('ui.provenance.what'), parts?.what],
     [copy('ui.provenance.how'), parts?.how],
-    [copy('ui.provenance.how_sure'), parts?.how_sure ?? (figure.uncertainty ? copy('ui.figure.uncertainty', { low: formatDecimal(figure.uncertainty.low, 2), high: formatDecimal(figure.uncertainty.high, 2) }) : undefined)],
+    [copy('ui.provenance.how_sure'), parts?.how_sure ?? (figure.uncertainty ? uncertaintyText(figure, kind) : undefined)],
     [copy('ui.provenance.compare'), parts?.compare],
     [copy('ui.provenance.source'), parts?.source ?? basis],
   ];
