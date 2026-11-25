@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, it, vi } from 'vitest';
 import { Report } from './Report';
@@ -118,8 +118,9 @@ it('adds both experimentally referenced charge groups without dropping a previou
       torch: 'test',
     },
   };
+  const onCalculated = vi.fn();
   const root = createRootRoute({
-    component: () => <Report doc={doc} onEdit={vi.fn()} />,
+    component: () => <Report doc={doc} onEdit={vi.fn()} onCalculated={onCalculated} />,
   });
   const router = createRouter({
     routeTree: root,
@@ -142,4 +143,20 @@ it('adds both experimentally referenced charge groups without dropping a previou
       }) as HTMLInputElement
     ).checked,
   ).toBe(true);
+  const migrated = { ...doc, id: 'reference-recalculated' };
+  const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response('original MOL'))
+    .mockResolvedValueOnce(new Response(JSON.stringify(migrated)));
+  try {
+    const chooser = screen.getByRole('combobox', { name: 'Population basis' });
+    expect((chooser as HTMLSelectElement).value).toBe('model');
+    await userEvent.selectOptions(chooser, 'reference37');
+    await waitFor(() => expect(onCalculated).toHaveBeenCalledWith(migrated));
+    expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body))).toMatchObject({
+      structure: 'original MOL', format: 'mol', population_basis: 'auto', ph: 7.5,
+    });
+    expect(JSON.parse(sessionStorage.getItem('protonation:' + migrated.id)!).pins).toHaveLength(4);
+  } finally {
+    fetcher.mockRestore();
+  }
 });

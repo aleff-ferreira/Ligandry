@@ -8,6 +8,7 @@ import { formatDecimal } from '../../shared/lib';
 import { Distribution } from './Distribution';
 import { PopulationSelection } from './PopulationSelection';
 import {
+  apiRoot,
   charge,
   defaultIds,
   inputClass,
@@ -19,6 +20,7 @@ import {
   siteName,
   stateName,
   type Analysis,
+  type Basis,
   type Saved,
 } from './model';
 
@@ -49,11 +51,13 @@ export function Report({
   draft,
   sourceLibrary,
   onEdit,
+  onCalculated,
 }: {
   doc: Analysis;
   draft?: string;
   sourceLibrary?: string;
   onEdit: (mol?: string) => void;
+  onCalculated?: (next: Analysis) => void;
 }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -88,7 +92,9 @@ export function Report({
   const visible = all
     ? filtered
     : filtered.filter((s, i) => i < 5 || s.supplied || selected.includes(s.id) || s.id === shown.id);
-  const targetName = setName.trim() || doc.name + ' · pH ' + ph;
+  const basis = doc.method.population_basis;
+  const basisId = basis?.id ?? 'model';
+  const targetName = setName.trim() || [doc.name, 'pH ' + ph, ...(doc.reference ? [label('basis_short_' + basisId)] : [])].join(' · ').slice(0, 120);
   const payload = { ph, states: selectedStates.map((s) => s.id) };
   const known = doc.reference;
   const computed = known
@@ -98,6 +104,29 @@ export function Report({
     ? doc.states.filter((s) => s.charge === known.from_charge || s.charge === known.to_charge)
     : [];
   const missingAlternatives = referenceAlternatives.filter((s) => !selected.includes(s.id));
+  const rawFirst = (basis?.raw_macro ?? doc.macro).find((m) => m.from_charge === 0 && m.to_charge === -1);
+  const changeBasis = useMutation({
+    mutationFn: async (next: Basis) => {
+      let input: { library_id: string; ligand: string } | { structure: string; format: string };
+      if (doc.source) {
+        input = doc.source;
+      } else {
+        const res = await fetch(root + '/structures/' + doc.supplied_id + '.mol');
+        if (!res.ok) throw new Error(label('edit_error'));
+        input = { structure: await res.text(), format: 'mol' };
+      }
+      return request<Analysis>(apiRoot + '/analyses', {
+        ...input, ...doc.range, name: doc.name, ph: doc.ph,
+        population_basis: next === 'reference37' ? 'auto' : next,
+      });
+    },
+    onSuccess: (next) => {
+      try {
+        sessionStorage.setItem('protonation:' + next.id, JSON.stringify(choice));
+      } catch { /* Storage may be disabled. */ }
+      onCalculated?.(next);
+    },
+  });
   function addStates(ids: string[]) {
     setChoice((c) => ({ ...c, pins: [...new Set([...selected, ...ids])] }));
     setSaved(null);
@@ -183,12 +212,13 @@ export function Report({
     },
     onError: (e) => setError(e.message),
   });
-  const locked = act.isPending;
+  const locked = act.isPending || changeBasis.isPending;
   return (
     <div className="space-y-4">
       <section className="panel flex flex-wrap items-end gap-x-6 gap-y-3 p-4">
         <div className="mr-auto">
           <h2 className="text-xl font-semibold">{doc.name}</h2>
+          {!known && <p className="text-sm text-ink-2">{label('basis_model')}</p>}
           <button type="button" className="text-sm text-ink-2 underline" onClick={() => onEdit()}>
             {label('change_input')}
           </button>
@@ -225,15 +255,36 @@ export function Report({
           </select>
         </label>
       </section>
-      {known && computed && Math.abs(known.pka - computed.pka) >= 1 && (
-        <aside className="panel space-y-1 border-l-4 border-l-amber-500 p-4 text-sm">
-          <strong>{label('reference_title')}</strong>
-          <p>
-            {label('reference', { prediction: formatDecimal(computed.pka, 2), measured: known.pka, sd: known.sd })}{' '}
-            <a href={known.url} target="_blank" rel="noreferrer">
-              {label('measurement')}
-            </a>
+      {known && computed && (
+        <aside aria-label={label('basis')} className="panel space-y-3 border-l-4 border-l-accent p-4 text-sm">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h2 className="font-semibold">{label('basis')}</h2>
+              <p className="mt-1 text-base">{label('first_transition', { pka: formatDecimal(computed.pka, 2) })}</p>
+            </div>
+            <select aria-label={label('basis')} value={changeBasis.isPending ? changeBasis.variables : basisId}
+              className="max-w-full rounded-2 border border-line bg-surface px-3 py-2"
+              disabled={locked || !onCalculated}
+              onChange={(e) => changeBasis.mutate(e.target.value as Basis)}>
+              {(['reference37', 'titration25', 'model'] as const).map((id) =>
+                <option key={id} value={id}>{label('basis_' + id)}</option>)}
+            </select>
+          </div>
+          {changeBasis.isPending && <p role="status">{label('basis_updating')}</p>}
+          {changeBasis.error && <p role="alert">{changeBasis.error.message}</p>}
+          <p>{label('basis_note_' + basisId, { raw: formatDecimal(rawFirst?.pka ?? computed.pka, 2) })}</p>
+          {basisId !== 'model' && <p>{label('positional_note')}</p>}
+          <p className="text-ink-2">
+            {known.pka} ± {known.sd} · {known.conditions}.{' '}
+            <a className="underline" href={known.url} target="_blank" rel="noreferrer">{label('measurement')}</a>
           </p>
+          <div className="flex flex-wrap gap-x-6 gap-y-1" aria-label={label('charge_totals')}>
+            {netCharges.map((q) => {
+              const values = doc.states.filter((s) => s.charge === q).map((s) => s.populations[index]);
+              const total = values.some((v) => v != null) ? values.reduce<number>((sum, v) => sum + (v ?? 0), 0) : null;
+              return <span key={q}>{label('charge', { q: charge(q) })} · <strong>{percent(total)}</strong></span>;
+            })}
+          </div>
           {referenceAlternatives.length > 0 && (
             <div className="space-y-2 pt-1">
               <p>{label('reference_choices', { from: charge(known.from_charge), to: charge(known.to_charge) })}</p>
@@ -384,12 +435,13 @@ export function Report({
           </div>
         </div>
         <h3 className="mt-4 text-sm font-semibold">{label('macro_title')}</h3>
-        <p className="text-sm text-ink-2">{label('macro_note')}</p>
+        <p className="text-sm text-ink-2">{label(basisId === 'model' ? 'macro_note' : 'macro_measured_note')}</p>
         {doc.macro.length ? (
           <ul className="flex flex-wrap gap-x-5 text-sm">
             {doc.macro.map((m) => (
               <li key={m.from_charge}>
                 {charge(m.from_charge)} → {charge(m.to_charge)} · pKa {formatDecimal(m.pka, 2)}
+                {m.source && ' · ' + label(m.source === 'measurement' ? 'measured_step' : 'modeled_step')}
               </li>
             ))}
           </ul>

@@ -24,6 +24,8 @@ export type State = {
   changes: Change[];
   populations: (number | null)[];
 };
+export type Basis = 'model' | 'reference37' | 'titration25';
+export type Macro = { from_charge: number; to_charge: number; pka: number; source?: string; sd?: number };
 export type Analysis = {
   id: string;
   name: string;
@@ -37,9 +39,13 @@ export type Analysis = {
   returned: number[];
   rejected: number;
   state_cap: number;
-  method: { predictor: string; version: string; model: string; rdkit: string; torch: string };
+  source?: { library_id: string; ligand: string } | null;
+  method: {
+    predictor: string; version: string; model: string; rdkit: string; torch: string;
+    population_basis?: { id: Basis; raw_macro: Macro[]; conditional_ph?: number; reference?: { url: string } };
+  };
   site_pkas: { atom: number; element: string; site?: string | null; kind: 'acid' | 'base'; pka: number }[];
-  macro: { from_charge: number; to_charge: number; pka: number }[];
+  macro: Macro[];
   reference?: {
     name: string;
     pka: number;

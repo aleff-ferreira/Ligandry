@@ -127,3 +127,25 @@ def test_recent_reads_earlier_summaries_and_prefers_latest_identical_input(clien
     rows = client.get("/api/protonation/analyses").json()
     assert len(rows) == 1 and rows[0]["parent"] == doc["parent_smiles"] and rows[0]["charge"] == 0
     assert client.get("/api/protonation/analyses/" + key).status_code == 200
+
+
+def test_population_basis_survives_exports_and_sealing(client, example):
+    import csv
+    import io
+
+    key, ids = example
+    source = {"url": "https://example.org/titration"}
+    doc = protonation._result(key)
+    basis = {"id": "reference37", "reference": source}
+    doc["method"]["population_basis"] = basis
+    (protonation._folder(key) / "result.json").write_text(json.dumps(doc))
+    route = "/api/protonation/analyses/" + key
+    exported = next(csv.DictReader(io.StringIO(client.get(route + "/populations.csv").text)))
+    assert [exported[k] for k in ("population_basis", "measurement_source", "analysis_id")] == [
+        "reference37", source["url"], key]
+    selection = {"states": ids, "ph": 7.5}
+    sdf = client.post(route + "/sdf", json=selection).text
+    assert ">  <POPULATION_BASIS>\nreference37" in sdf and source["url"] in sdf
+    saved = client.post(route + "/libraries", json={**selection, "name": "Measured", "request_id": str(uuid.uuid4())})
+    sealed = record.seal(None, "123abc", {"library_id": saved.json()["id"]})
+    assert sealed["inputs"]["library"]["protonation"]["model"]["population_basis"] == basis

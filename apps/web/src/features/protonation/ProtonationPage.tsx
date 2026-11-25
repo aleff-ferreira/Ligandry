@@ -24,7 +24,7 @@ export function ProtonationPage() {
     queryKey: ['protonation-recent'],
     enabled: !search.analysis,
     queryFn: () =>
-      request<{ id: string; name: string; ph: number; states: number; charge: number; parent: string }[]>(
+      request<{ id: string; name: string; ph: number; states: number; charge: number; parent: string; basis?: string }[]>(
         apiRoot + '/analyses',
       ),
   });
@@ -55,6 +55,7 @@ export function ProtonationPage() {
             draft={search.draft}
             sourceLibrary={search.library}
             onEdit={edit}
+            onCalculated={complete}
           />
         ) : query.error ? (
           <div role="alert">
@@ -87,7 +88,7 @@ export function ProtonationPage() {
                   onClick={() => void navigate({ to: '/protonation', search: { ...search, analysis: item.id } })}
                 >
                   {item.name} · {label('supplied_charge', { q: charge(item.charge) })} · pH {item.ph} ·{' '}
-                  {label('states_count', { n: item.states })}
+                  {label('states_count', { n: item.states })} · {label('basis_short_' + (item.basis ?? 'model'))}
                 </button>
               </li>
             ))}
