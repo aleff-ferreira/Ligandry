@@ -649,6 +649,7 @@ def cmd_serve(args) -> int:
         return 2
     if os.environ.get("LIGANDRY_NO_AUTH"):
         print("LIGANDRY_NO_AUTH is not supported and is ignored: every request needs a session.", file=sys.stderr)
+    session.persist_to(get_data() / "sessions.json")
     if args.launcher:                                # the launcher's handshake: one JSON line on stdin
         handshake = json.loads(sys.stdin.readline() or "{}")
         session.add_token(handshake["token"])
