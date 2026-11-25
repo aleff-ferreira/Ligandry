@@ -495,8 +495,8 @@ export function ScoreLandscape({ series, range, onApplyRange, countInRange }: Sc
   const invalid = draft.min !== null && draft.max !== null && draft.min > draft.max;
   const summary =
     lanes.length === 1
-      ? copy('results.chart.histogram_summary', { total: formatCount(totalCount(primary.bins)), bins: formatCount(primary.bins.counts.length), min: formatDecimal(d0, 1), max: formatDecimal(d1, 1), unit })
-      : copy('results.chart.landscape_summary', { engines: formatCount(lanes.length), total: formatCount(totalCount(primary.bins)), bins: formatCount(primary.bins.counts.length), min: formatDecimal(d0, 1), max: formatDecimal(d1, 1), unit });
+      ? copy('results.chart.histogram_summary', { total: formatCount(totalCount(primary.bins)), bins: formatCount(primary.bins.counts.length), min: formatDecimal(d0, decimals), max: formatDecimal(d1, decimals), unit })
+      : copy('results.chart.landscape_summary', { engines: formatCount(lanes.length), total: formatCount(totalCount(primary.bins)), bins: formatCount(primary.bins.counts.length), min: formatDecimal(d0, decimals), max: formatDecimal(d1, decimals), unit });
   const brushDraft = (r: Range) => setDraft(normalize(r));
   const swap = () => {
     setDraft((d) => ({ min: d.max, max: d.min }));

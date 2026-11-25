@@ -25,11 +25,11 @@ TORSION_COEFFICIENT_SOURCE = "AutoDock4 scoring function: +0.2983 kcal/mol per f
 
 # Unit and direction of each engine's primary score and of the extras the adapters store (api-map 5.4).
 SCORE_META: Dict[str, Dict[str, str]] = {
-    "autodock-gpu": {"unit": "kcal/mol", "direction": "lower_better", "what": "Estimated free energy of binding of the lowest-energy cluster."},
-    "gnina": {"unit": "kcal/mol", "direction": "lower_better", "what": "Vina-style minimizedAffinity of the pose with the best Vina score."},
-    "vina-gpu": {"unit": "kcal/mol", "direction": "lower_better", "what": "Vina score of the best pose."},
-    "boltz2": {"unit": "probability", "direction": "higher_better", "what": "Boltz-2 binder probability (or log10 IC50 when chosen as the primary score)."},
-    "dynamicbind": {"unit": "pKd", "direction": "higher_better", "what": "DynamicBind predicted affinity (pKd, lDDT-weighted over poses)."},
+    "autodock-gpu": {"label": "AutoDock-GPU binding energy", "unit": "kcal/mol", "direction": "lower_better", "what": "Estimated free energy of binding of the lowest-energy cluster."},
+    "gnina": {"label": "GNINA Vina score", "unit": "kcal/mol", "direction": "lower_better", "what": "Vina-style minimizedAffinity of the pose with the best Vina score."},
+    "vina-gpu": {"label": "Vina-GPU score", "unit": "kcal/mol", "direction": "lower_better", "what": "Vina score of the best pose."},
+    "boltz2": {"label": "Boltz-2 binder probability", "unit": "probability", "direction": "higher_better", "what": "Boltz-2 estimates the probability that the standardized ligand binds. Higher values indicate greater predicted likelihood of binding."},
+    "dynamicbind": {"label": "DynamicBind predicted affinity", "unit": "pKd", "direction": "higher_better", "what": "DynamicBind predicted affinity (pKd, lDDT-weighted over poses)."},
 }
 EXTRA_META: Dict[str, Dict[str, Optional[str]]] = {
     "ki_uM": {"unit": "µM", "direction": "lower_better"}, "mean_energy": {"unit": "kcal/mol", "direction": "lower_better"},
@@ -120,9 +120,11 @@ def score_metadata(engine: Optional[str], run: Optional[dict] = None, row: Optio
     if params.get("predict_affinity") is False or (
         "predict_affinity" not in params and "confidence_score" in extras and not has_affinity
     ):
-        return {"unit": "0 to 1", "direction": "higher_better", "what": "Boltz-2 structure confidence."}
+        return {"label": "Boltz-2 structure confidence", "unit": "confidence", "direction": "higher_better",
+                "what": "Boltz-2 scores its confidence in the predicted structure from 0 to 1. Higher values indicate greater structural confidence."}
     if params.get("primary_score") == "affinity_value" or ("primary_score" not in params and has_affinity and result.get("direction") == "lower_better"):
-        return {"unit": EXTRA_META["affinity_value"]["unit"], "direction": "lower_better", "what": "Boltz-2 predicted log10 IC50 in µM."}
+        return {"label": "Boltz-2 predicted log IC50", "unit": EXTRA_META["affinity_value"]["unit"],
+                "direction": "lower_better", "what": "Boltz-2 predicted log10 IC50 in µM. Lower values indicate stronger predicted inhibition."}
     return default
 
 
