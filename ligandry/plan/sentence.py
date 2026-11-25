@@ -18,6 +18,10 @@ def fmt_int(n: int) -> str:
     return f"{n:,}"
 
 
+def fmt_molecules(n: int) -> str:
+    return f"{fmt_int(n)} molecule{'s' if n != 1 else ''}"
+
+
 def fmt_duration(seconds: float) -> str:
     seconds = max(0, int(round(seconds)))
     if seconds < 60:
@@ -73,7 +77,7 @@ def headline(n: int, mode: str, median: Optional[float], longest: Optional[int],
             clause = [_tok("flexible, " + join_names(parts) + f": {stats}", "chosen", "flexibility", "mode")]
         else:
             clause = [_tok(f"all free to bend: {stats}", status, "flexibility", "mode")]
-    head = [_tok(f"{fmt_int(n)} molecules: ", None, "molecules", "count")] + clause + [
+    head = [_tok(f"{fmt_molecules(n)}: ", None, "molecules", "count")] + clause + [
         _tok(f". {rigid_bodies} rigid bod{'y' if rigid_bodies == 1 else 'ies'}.", "chosen" if rigid_bodies else "default",
              "flexibility", "rigid"),
         _tok(f" {needs_you} need{'s' if needs_you == 1 else ''} your decision.", "decision" if needs_you else "default",
@@ -88,7 +92,7 @@ def sentence(facts: Dict[str, Any], tense: str = "future") -> Tuple[Tokens, str]
     engines_status, molecules_status."""
     past = tense == "past"
     tokens: Tokens = [_tok("Docked " if past else "Docking ")]
-    tokens.append(_tok(f"{fmt_int(facts['n'])} molecules", facts.get("molecules_status", "chosen"), "molecules", "count"))
+    tokens.append(_tok(fmt_molecules(facts['n']), facts.get("molecules_status", "chosen"), "molecules", "count"))
     tokens.append(_tok(" ("))
     tokens.extend(facts["flex_clause"])
     tokens.append(_tok(")"))

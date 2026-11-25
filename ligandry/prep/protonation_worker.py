@@ -164,8 +164,12 @@ def analyze(request, folder):
     )
     # The displayed range can change without changing the reference for a reported macroscopic pKa.
     macro_grid = [i / 2 for i in range(29)]
+    anchor = request.get("conditional_ph", profiles.SHARES_PH)
     scan_parent = Chem.MolToSmiles(Chem.MolFromSmiles(QUERCETIN)) if calibrated else parent_smiles
-    scan = scan_pH(scan_parent, pHs=sorted(set(points) | set(macro_grid)), **method)
+    scan_points = set(points) | set(macro_grid)
+    if calibrated:
+        scan_points.add(anchor)
+    scan = scan_pH(scan_parent, pHs=sorted(scan_points), **method)
     macro_values = combine_pkas_macro(
         macro_grid, [scan.microstate_distributions[ph].freqs_macro for ph in macro_grid]
     )
@@ -244,7 +248,7 @@ def analyze(request, folder):
     if calibrated:
         macro, reference = profiles.quercetin_profile(mode, macro)
         weights = {}
-        for mol in scan.molecule_at(profiles.SHARES_PH).mols:
+        for mol in scan.molecule_at(anchor).mols:
             key = add(mol)
             if key in states:
                 weights[key] = weights.get(key, 0.0) + float(mol.GetProp("Probability"))
@@ -253,7 +257,7 @@ def analyze(request, folder):
         coverage = profiles.mass_action_populations(list(states.values()), weights, macro, points)
         counts = [len(states)] * len(points)
         basis.update(id="reference37" if mode == "auto" else mode, reference=reference,
-                     conditional_model="MolGpKa", conditional_ph=profiles.SHARES_PH,
+                     conditional_model="MolGpKa", conditional_ph=anchor,
                      conditional_input_smiles=scan_parent)
     site_pkas = site_estimates(parent, sites)
     annotations = {}

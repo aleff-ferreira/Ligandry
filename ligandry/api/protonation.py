@@ -44,6 +44,7 @@ class Analyze(BaseModel):
     upper: float = Field(14, ge=0, le=14, allow_inf_nan=False)
     step: Literal[0.25, 0.5, 1.0] = 0.5
     population_basis: Literal["auto", "model", "titration25"] = "auto"
+    conditional_ph: float = Field(7.5, ge=0, le=14, allow_inf_nan=False)
 
 
 class Selection(BaseModel):
@@ -78,6 +79,7 @@ class AnalysisSummary(BaseModel):
     range: PhRange
     source: dict[str, Any] | None
     basis: str = "model"
+    conditional_ph: float | None = None
 
 
 class ProtonationState(BaseModel):
@@ -200,6 +202,7 @@ def _summary(doc):
         range=doc["range"],
         source=doc["source"],
         basis=doc["method"].get("population_basis", {}).get("id", "model"),
+        conditional_ph=doc["method"].get("population_basis", {}).get("conditional_ph"),
     )
 
 
@@ -210,10 +213,10 @@ def recent():
     rows = []
     for path in paths:
         summary = json.loads(path.read_text(encoding="utf-8"))
-        if "parent" not in summary:
+        if "parent" not in summary or (summary.get("basis", "model") != "model" and "conditional_ph" not in summary):
             summary = _summary(_result(summary["id"]))
         inputs = json.dumps([summary[k] for k in ("name", "parent", "ph", "range", "source")]
-                            + [summary.get("basis", "model")], sort_keys=True)
+                            + [summary.get("basis", "model"), summary.get("conditional_ph")], sort_keys=True)
         if inputs not in seen:
             seen.add(inputs)
             rows.append(summary)
@@ -231,7 +234,8 @@ def calculate(body: Analyze):
     structure, fmt, name, source = _source(body)
     n = int((body.upper - body.lower) / body.step + 1e-9)
     points = sorted({round(body.lower + i * body.step, 8) for i in range(n + 1)} | {body.ph, body.upper})
-    request = {"structure": structure, "format": fmt, "points": points, "population_basis": body.population_basis}
+    request = {"structure": structure, "format": fmt, "points": points, "population_basis": body.population_basis,
+               "conditional_ph": body.conditional_ph}
     identity = [
         SCHEMA,
         VERSION,
@@ -390,7 +394,7 @@ def populations(key: str):
     writer = csv.writer(out)
     writer.writerow(
         ["state", "smiles", "formal_charge", "supplied", "pH", "predicted_fraction", "model", "version",
-         "population_basis", "measurement_source", "analysis_id"]
+         "population_basis", "measurement_source", "analysis_id", "within_charge_reference_pH"]
     )
     for state in data["states"]:
         for ph, value in zip(data["points"], state["populations"]):
@@ -407,6 +411,7 @@ def populations(key: str):
                     basis.get("id", "model"),
                     basis.get("reference", {}).get("url", ""),
                     key,
+                    basis.get("conditional_ph"),
                 ]
             )
     return Response(
@@ -431,6 +436,7 @@ def export_sdf(key: str, body: Selection):
             "PREDICTOR": "pKasso " + VERSION + " / MolGpKa",
             "POPULATION_BASIS": basis.get("id", "model"),
             "MEASUREMENT_SOURCE": basis.get("reference", {}).get("url"),
+            "WITHIN_CHARGE_REFERENCE_PH": basis.get("conditional_ph"),
             "ANALYSIS_ID": key,
         }
         props = "".join(f">  <{k}>\n{v}\n\n" for k, v in fields.items() if v is not None)

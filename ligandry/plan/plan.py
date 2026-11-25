@@ -42,7 +42,7 @@ from .models import (Ack, AuditDoc, Bucket, CommandDoc, Decision, DeviceDoc, Dra
                      TrustChecksDoc, RIGID_ACK_TEXT_VERSION)
 from .policies import PolicyStore, apply_policies
 from .presets import PRESET_NAMES, effective_params, preset_id, preset_values, rate
-from .sentence import fmt_duration, headline, join_names, methods, plain, sentence
+from .sentence import fmt_duration, fmt_molecules, headline, join_names, methods, plain, sentence
 from .store import content_hash
 
 BIG_BOX_EDGE = 60.0                     # above this edge AutoGrid takes minutes and scores change meaning (UX_SPEC 4.2, [N])
@@ -1104,7 +1104,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         prep_range, prep_evidence = (per * 0.7 * remaining, per * 1.5 * remaining), "measured_here"
     else:
         prep_range, prep_evidence = (PREP_SECONDS_DEFAULT[0] * remaining, PREP_SECONDS_DEFAULT[1] * remaining), "estimate"
-    steps.append(Step(id="prepare_ligands", title=f"Prepare {len(active):,} molecules", seconds=Range(low=prep_range[0], high=prep_range[1]),
+    steps.append(Step(id="prepare_ligands", title=f"Prepare {fmt_molecules(len(active))}", seconds=Range(low=prep_range[0], high=prep_range[1]),
                       evidence=prep_evidence, reuse=f"{len(cached):,} already prepared and audited" if cached else None))   # type: ignore[arg-type]
     total_low, total_high = total_low + prep_range[0], total_high + prep_range[1]
     disk_mb += 0.01 * len(active)
@@ -1188,7 +1188,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
             if kind == "skipped":
                 skipped_for[eid] = skipped_for.get(eid, 0) + 1
     if can_start:
-        label = f"Start screening {len(active):,} molecules"
+        label = f"Start screening {fmt_molecules(len(active))}"
         if skipped_for:
             label += " (" + "; ".join(f"{n} will be skipped for {engine_names.get(eid, eid)}" for eid, n in skipped_for.items()) + ")"
         else:
@@ -1288,7 +1288,7 @@ def _readiness(receptor, box, needs_box: bool, active, engine_rows, open_, block
     elif failures:
         out["molecules"] = r("note", f"{len(failures)} molecule{'s' if len(failures) != 1 else ''} could not be prepared.")
     else:
-        out["molecules"] = r("ok", f"{len(active):,} molecules.")
+        out["molecules"] = r("ok", f"{fmt_molecules(len(active))}.")
     missing_engines = [e.name for e, _, inst, _ in engine_rows if not inst]
     engine_open = [d for d in open_ if d.kind in ("over_limit", "engine_cannot_honour", "msa_server", "box_conflict")]
     if not engine_rows:
