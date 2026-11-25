@@ -189,7 +189,7 @@
   "ui.state.retry_in": "Next try in {seconds} s",
   "ui.state.stream_quiet": "stream quiet",
   "ui.state.not_signed_in": "This window is not signed in.",
-  "ui.state.not_signed_in_body": "Press Enter in the terminal where Ligandry is running to get a fresh link, or run ligandry open.",
+  "ui.state.not_signed_in_body": "Open a fresh sign-in link from the terminal where Ligandry is installed. Use the same browser profile, then return to this tab to resume where you left off.",
   "ui.state.signing_in": "Signing in...",
   "ui.state.offline": "Needs the internet. You have been offline since {since}.",
   "ui.state.offline_short": "Needs the internet",
