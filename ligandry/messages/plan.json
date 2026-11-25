@@ -1365,5 +1365,8 @@
   "plan.protonation.anchor_range": "Enter a reference pH from 0 to 14.",
   "plan.protonation.measured_step": "measured",
   "plan.protonation.positional_note": "The experiment measures total charge. Percentages for individual hydroxyl positions are model estimates.",
-  "plan.protonation.modeled_step": "modeled"
+  "plan.protonation.modeled_step": "modeled",
+  "plan.protonation.hbond_title": "Check the site the model prefers: {site} is hydrogen-bonded to a carbonyl",
+  "plan.protonation.hbond_caution": "The model puts {share} of the singly deprotonated molecules on {site}. A hydroxyl that hydrogen-bonds to a neighbouring carbonyl is usually the least acidic one: in chrysin the 7-OH has a measured pKa of 7.15 and the 5-OH 12.04 (Fuguet et al., Talanta 2023). Treat this site's share as a model estimate, not a measurement, and keep the other singly deprotonated structures when you dock.",
+  "plan.protonation.hbond_tag": "H-bonded to C=O"
 }

@@ -160,3 +160,54 @@ it('adds both experimentally referenced charge groups without dropping a previou
     fetcher.mockRestore();
   }
 });
+
+it('warns, above the structures, when the model prefers to deprotonate a hydroxyl that is hydrogen-bonded to a carbonyl, and not otherwise', async () => {
+  const state = (id: string, charge: number, populations: (number | null)[], atom?: number, site?: string): State => ({
+    id,
+    charge,
+    populations,
+    supplied: atom === undefined,
+    smiles: '',
+    changes: atom === undefined ? [] : [{ atom, site, element: 'O', before_h: 1, after_h: 0, before_q: 0, after_q: -1 }],
+  });
+  const build = (flagged: boolean): Analysis => ({
+    id: 'hbond-caution',
+    name: 'Flavone',
+    parent_smiles: '',
+    supplied_id: 'parent',
+    ph: 7.5,
+    points: [7.5],
+    range: { lower: 7.5, upper: 7.5, step: 1 },
+    states: [state('parent', 0, [0.2]), state('five', -1, [0.7], 20, '5-O'), state('seven', -1, [0.1], 17, '7-O')],
+    coverage: [1],
+    returned: [3],
+    rejected: 0,
+    state_cap: 128,
+    site_pkas: [
+      { atom: 20, element: 'O', site: '5-O', kind: 'acid', pka: 5.94, hbond: flagged },
+      { atom: 17, element: 'O', site: '7-O', kind: 'acid', pka: 6.18, hbond: false },
+    ],
+    macro: [],
+    method: { predictor: 'pKasso', version: 'test', model: 'MolGpKa', rdkit: 'test', torch: 'test' },
+  });
+  async function show(doc: Analysis) {
+    const root = createRootRoute({ component: () => <Report doc={doc} onEdit={vi.fn()} /> });
+    const router = createRouter({ routeTree: root, history: createMemoryHistory() });
+    const view = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    await router.load();
+    return view;
+  }
+  const first = await show(build(true));
+  const caution = await first.findByText(/Check the site the model prefers: 5-O is hydrogen-bonded to a carbonyl/);
+  expect(caution.closest('[data-site-caution]')).toBeTruthy();
+  expect(first.getByText(/puts 87\.5% of the singly deprotonated molecules on 5-O/)).toBeTruthy();
+  expect(first.getByText(/in chrysin the 7-OH has a measured pKa of 7\.15 and the 5-OH 12\.04/)).toBeTruthy();
+  first.unmount();
+  const second = await show(build(false));
+  await second.findAllByRole('heading', { level: 2 });
+  expect(second.queryByText(/Check the site the model prefers/)).toBeNull();
+});

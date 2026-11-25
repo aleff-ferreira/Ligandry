@@ -44,7 +44,8 @@ export type Analysis = {
     predictor: string; version: string; model: string; rdkit: string; torch: string;
     population_basis?: { id: Basis; raw_macro: Macro[]; conditional_ph?: number; reference?: { url: string } };
   };
-  site_pkas: { atom: number; element: string; site?: string | null; kind: 'acid' | 'base'; pka: number }[];
+  /** `hbond`: the server found this hydroxyl hydrogen-bonded to a neighbouring carbonyl (absent in analyses saved before it was measured). */
+  site_pkas: { atom: number; element: string; site?: string | null; kind: 'acid' | 'base'; pka: number; hbond?: boolean }[];
   macro: Macro[];
   reference?: {
     name: string;
@@ -115,3 +116,20 @@ export function defaultIds(doc: Analysis, index: number) {
   return [...new Set([doc.supplied_id, ordered(doc, index)[0]!.id])];
 }
 export const inputClass = 'w-full rounded-2 border border-line bg-surface px-3 py-2 text-ink';
+
+/**
+ * The one case the page warns about on its own: the singly deprotonated structure the model prefers gives up the hydrogen of a hydroxyl that the
+ * server found hydrogen-bonded to a neighbouring carbonyl. Such a hydroxyl is usually the least acidic one (chrysin: 7-OH 7.15, 5-OH 12.04), so the
+ * model's preference is the part of its answer most likely to be wrong. Null when the preferred site is not such a hydroxyl, when the server
+ * did not flag any, or when no singly deprotonated structure has a reported share at this pH.
+ */
+export function hbondCaution(doc: Pick<Analysis, 'states' | 'site_pkas'>, index: number): { site: string; share: number } | null {
+  const flagged = new Set(doc.site_pkas.filter((x) => x.kind === 'acid' && x.hbond).map((x) => x.atom));
+  if (flagged.size === 0) return null;
+  const monoanions = doc.states.filter((s) => s.charge === -1 && s.populations[index] != null);
+  const total = monoanions.reduce((sum, s) => sum + (s.populations[index] ?? 0), 0);
+  if (monoanions.length === 0 || total <= 0) return null;
+  const lead = monoanions.reduce((a, b) => ((b.populations[index] ?? 0) > (a.populations[index] ?? 0) ? b : a));
+  const change = lead.changes.find((c) => flagged.has(c.atom));
+  return change ? { site: siteName(change), share: (lead.populations[index] ?? 0) / total } : null;
+}

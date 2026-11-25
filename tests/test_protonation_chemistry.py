@@ -87,3 +87,28 @@ def test_site_sensitivity_preserves_measured_charge_totals(tmp_path):
     fractional = [next(s["populations"][0] for s in d["states"] if
                        {c["site"] for c in s["changes"]} == {"3-O", "3′-O"}) for d in (main, alternative)]
     assert fractional[0] < 0.01 < fractional[1]
+
+
+def test_the_hydroxyl_hydrogen_bonded_to_a_carbonyl_is_flagged_and_no_other(tmp_path):
+    """The 5-OH of a 5-hydroxyflavone is the least acidic hydroxyl (chrysin: 7-OH 7.15, 5-OH 12.04), yet the predictor ranks it first:
+    the report flags it so that its share is read as a guess. Phenol, a para hydroxyl and an anion are never flagged."""
+    quercetin = predict(tmp_path, "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12", [7.5])
+    flagged = sorted(row["site"] for row in quercetin["site_pkas"] if row["hbond"])
+    assert flagged == ["5-O"]
+    assert all(row["hbond"] is False for row in quercetin["site_pkas"] if row["site"] != "5-O")
+    phenol = predict(tmp_path, "Oc1ccccc1", [7.5])
+    assert not any(row["hbond"] for row in phenol["site_pkas"])
+
+
+def test_the_flag_follows_the_structure_not_the_atom_order():
+    """Six-membered-ring hydrogen bonds only, on hydroxyls: checked on the SMARTS itself in the component interpreter."""
+    script = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import protonation_worker as w; from rdkit import Chem; import json;"
+        "cases = {'quercetin': 'O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12', 'kaempferol': 'O=c1c(O)c(-c2ccc(O)cc2)oc2cc(O)cc(O)c12',"
+        "'7-hydroxyflavone': 'O=c1cc(-c2ccccc2)oc2cc(O)ccc12', 'o-hydroxyacetophenone': 'CC(=O)c1ccccc1O',"
+        "'p-hydroxyacetophenone': 'CC(=O)c1ccc(O)cc1', 'phenol': 'Oc1ccccc1', 'quercetin 5-O anion': 'O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc([O-])c12'};"
+        "print(json.dumps({k: len(w.hbonded_hydroxyls(Chem.MolFromSmiles(v))) for k, v in cases.items()}))"
+    )
+    out = subprocess.run([PYTHON, "-B", "-c", script, str(WORKER.parent)], capture_output=True, text=True, check=True, timeout=60).stdout
+    assert json.loads(out) == {"quercetin": 1, "kaempferol": 1, "7-hydroxyflavone": 0, "o-hydroxyacetophenone": 1,
+                               "p-hydroxyacetophenone": 0, "phenol": 0, "quercetin 5-O anion": 0}

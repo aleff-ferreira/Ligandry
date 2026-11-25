@@ -21,6 +21,15 @@ else:
 CAP = 128
 QUERCETIN = "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12"
 QUERCETIN_SITES = {3: "3-O", 9: "4′-O", 11: "3′-O", 17: "7-O", 20: "5-O"}
+# A hydroxyl whose hydrogen can bond to a carbonyl oxygen through a six-membered ring (the 5-OH of a 5-hydroxyflavone, the OH of a
+# 2-hydroxyacetophenone). Such a hydroxyl is usually the LEAST acidic one: in chrysin the 7-OH has a measured pKa of 7.15 and the 5-OH
+# 12.04 (Fuguet et al., Talanta 253, 124096, Table 2). Predictors trained on calculated pKa values rank it too high, so the report flags it.
+HBONDED_HYDROXYL = Chem.MolFromSmarts("[OX2H]c:c[#6X3]=[OX1]")
+
+
+def hbonded_hydroxyls(mol):
+    """Zero-based indices of the oxygens of hydroxyls hydrogen-bonded to a neighbouring carbonyl through a six-membered ring."""
+    return {match[0] for match in mol.GetSubstructMatches(HBONDED_HYDROXYL)}
 
 
 def skeleton(mol):
@@ -114,6 +123,7 @@ def site_estimates(parent, labels):
         atom.SetAtomMapNum(atom.GetIdx() + 1)
     predictor = MolgpkaPredictor(mapped)
     omit_base, omit_acid = predictor.exclude_sites()
+    bonded = hbonded_hydroxyls(parent)
     entries = []
     for kind, values, skip in (
         ("acid", predictor.pred_acid(), omit_acid),
@@ -130,6 +140,7 @@ def site_estimates(parent, labels):
                     site=labels.get(idx),
                     kind=kind,
                     pka=float(value),
+                    hbond=kind == "acid" and idx in bonded,
                 )
             )
     return sorted(entries, key=lambda row: (row["atom"], row["kind"]))
