@@ -309,6 +309,16 @@ describe('the wizard store: draft autosave and the Plan loop (UX_SPEC 2.8)', () 
     }
   });
 
+  it.each(['688639574442', '123456789e12'])('retains numeric-looking draft %s on router navigation', async (id) => {
+    window.history.replaceState(null, '', '/screens/new/review?draft=' + encodeURIComponent(JSON.stringify(id)));
+    try {
+      await open([f.draftDoc({ id })]);
+      expect(store.getState().draftId).toBe(id);
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
   it('takes the plan an error carried as the plan on screen when it is for this draft', async () => {
     await open([f.draftDoc()]);
     await flush(WIZARD_TIMING.planDebounceMs);

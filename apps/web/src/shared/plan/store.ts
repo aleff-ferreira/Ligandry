@@ -116,7 +116,9 @@ const byUpdatedDesc = (a: Draft, b: Draft) => (a.updated_at < b.updated_at ? 1 :
 
 function urlDraftId(): string | null {
   try {
-    return new URLSearchParams(window.location.search).get('draft');
+    const raw = new URLSearchParams(window.location.search).get('draft');
+    // TanStack quotes identifiers that look like JSON numbers to preserve their string type.
+    return raw?.match(/^"([0-9a-f]{12})"$/)?.[1] ?? raw;
   } catch {
     return null;
   }
