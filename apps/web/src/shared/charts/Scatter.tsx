@@ -3,7 +3,7 @@
 // click or Enter to pick a point (the page follows the pick), arrow keys to walk between points, and a density grid in
 // place of the dots above the point limit. Colour is the engine's, never decoration; the shape of the dot repeats it.
 import { type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { formatDecimal } from '../lib';
+import { additionalUnit, formatDecimal } from '../lib';
 import { copy } from '../messages';
 import { cn } from '../ui';
 import { monoWidth, tooltipPosition } from './layout';
@@ -133,8 +133,8 @@ export function Scatter({ points, x, y, engine = 'ad', neutral = false, identity
   const dens = dense ? densityGrid(points, x0, x1, y0, y1, Math.max(8, Math.floor(plotW / 14)), Math.max(8, Math.floor(plotH / 14))) : null;
   const cellW = dens ? plotW / Math.max(8, Math.floor(plotW / 14)) : 0;
   const cellH = dens ? plotH / Math.max(8, Math.floor(plotH / 14)) : 0;
-  const xTitle = x.unit ? `${x.label} (${x.unit})` : x.label;
-  const yTitle = y.unit ? `${y.label} (${y.unit})` : y.label;
+  const xTitle = additionalUnit(x.label, x.unit) ? `${x.label} (${x.unit})` : x.label;
+  const yTitle = additionalUnit(y.label, y.unit) ? `${y.label} (${y.unit})` : y.label;
 
   return (
     <div ref={ref} className={cn('relative', className)} data-scatter="">

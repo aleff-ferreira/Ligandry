@@ -92,7 +92,9 @@ describe('ResultsPage', () => {
     };
     const cols = [{ id: 'boltz2', engine: 'boltz2', label: name, description, unit: 'confidence', direction: 'higher_better', primary: true }];
     const { container } = await mountResults(rows, { text: 'Completed.' }, aggregates, cols);
-    expect(await screen.findByRole('columnheader', { name: /Boltz-2 structure confidence/ })).toBeTruthy();
+    const header = await screen.findByRole('columnheader', { name: /Boltz-2 structure confidence/ });
+    expect(header.textContent).toContain('higher ranks first');
+    expect(container.textContent).not.toContain('structure confidence (confidence)');
     expect(container.textContent).toContain(description);
     expect(container.textContent).toContain('0.88 to 0.92 confidence');
     expect(screen.getByRole('option', { name: /state-0: 3, .*confidence/ })).toBeTruthy();

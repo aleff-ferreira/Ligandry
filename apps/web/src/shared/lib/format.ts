@@ -42,6 +42,14 @@ export function formatCount(value: number): string {
   return minus(nf({ maximumFractionDigits: 0, useGrouping: true }).format(value));
 }
 
+/** Keep a unit next to its quantity unless the label already spells it out. */
+export function additionalUnit(label: string, unit?: string | null): string {
+  if (!unit) return '';
+  const name = label.toLowerCase().trim();
+  const suffix = unit.toLowerCase().trim();
+  return name === suffix || name.endsWith(' ' + suffix) || name.endsWith('(' + suffix + ')') ? '' : unit;
+}
+
 /** A number plus a non-breaking unit; the unit is returned separately so it can wear a lighter weight. */
 export function formatQuantity(value: number, unit: string, decimals: number): Quantity {
   const number = formatDecimal(value, decimals);
