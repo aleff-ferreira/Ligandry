@@ -309,11 +309,13 @@ class Installer:
         return offset
 
     # ---- weighted progress (SETUP.INSTALL: transfer steps by bytes, builds by remembered duration) ----------------------
-    def _weigh(self, plan: List[Component]) -> None:
+    def _weigh(self, plan: List[Component], state: Dict[str, dict]) -> None:
         caps = self.system.capabilities
         remembered = self.prefix.remembered_durations() if not self.dry_run else {}
         planned = {c["id"]: c for c in (self.plan_doc or {}).get("components", [])}
         for comp in plan:
+            if self.catalog.satisfied(comp.id, state):
+                continue
             for i, step in enumerate(comp.install):
                 if not step_applies(step, caps):
                     continue
@@ -330,7 +332,7 @@ class Installer:
                 self._weights[(comp.id, i)] = max(float(weight or 10.0), 1.0)
 
     def _progress_doc(self, label: str) -> dict:
-        total = sum(self._weights.values())
+        total = self._done_weight + sum(self._weights.values())
         done = self._done_weight
         indeterminate = self._current_step is not None and self._current_fraction is None
         if self._current_step is not None and self._current_fraction is not None:
@@ -425,7 +427,7 @@ class Installer:
             if self.prefix.recovery:
                 self._emit_error(None, None, error_object("E_STATE_CORRUPT", rebuilt=" and rebuilt it from what is on disk" if self.prefix.recovery["from"] == "scan" else "",
                                                           raw=self.prefix.recovery.get("raw", ""), subject={"kind": "install", "id": self.install_id}))
-            self._weigh(plan)
+            self._weigh(plan, state)
             self._emit_progress("Starting", force=True)
             for index, comp in enumerate(plan):
                 if self.control.cancel.is_set():
@@ -591,7 +593,7 @@ class Installer:
             fraction = None
             if payload.get("bytes_total") and payload.get("bytes_done") is not None:
                 fraction = payload["bytes_done"] / payload["bytes_total"]
-            elif payload.get("items_total") and payload.get("items_done") is not None:
+            elif payload.get("phase") == "linking" and payload.get("items_total") and payload.get("items_done") is not None:
                 fraction = payload["items_done"] / payload["items_total"]
             elif payload.get("percent") is not None:
                 fraction = payload["percent"] / 100.0

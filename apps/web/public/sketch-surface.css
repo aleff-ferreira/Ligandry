@@ -1,0 +1,18 @@
+/* The pinned editor exposes these toolbar elements. The same live canvas serves both tool layouts. */
+html[data-ligandry-tools="essentials"] :is([data-testid="left-toolbar"], [data-testid="right-toolbar"], [data-testid="top-toolbar"]) {
+  display: none !important;
+}
+html[data-ligandry-tools="essentials"] [class*="App-module_app__"] {
+  grid-template-columns: 0 minmax(0, 1fr) 0;
+}
+html[data-ligandry-tools="essentials"] [data-testid="ketcher-canvas"] {
+  background-color: #fbfcfd;
+  background-image: radial-gradient(circle, #dbe4e8 0.8px, transparent 1px);
+  background-size: 20px 20px;
+}
+@media (forced-colors: active) {
+  html[data-ligandry-tools="essentials"] [data-testid="ketcher-canvas"] { background-image: none; }
+}
+@media (max-width: 460px) {
+  [data-testid="bottom-toolbar"] { max-width: calc(100% - 8px); overflow-x: auto; }
+}

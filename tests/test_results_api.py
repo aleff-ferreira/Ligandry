@@ -36,6 +36,24 @@ def start(c, tmp, **kw):
     return r.json()
 
 
+def test_boltz_reports_its_configured_quantity_and_recognises_older_structure_only_rows():
+    from ligandry.results import ResultsTable, score_metadata
+
+    for params, extras, unit, direction in [
+        ({"predict_affinity": False}, {"confidence_score": 0.81}, "confidence", "higher_better"),
+        ({}, {"confidence_score": 0.81}, "confidence", "higher_better"),
+        ({}, {"confidence_score": 0.81, "binder_probability": 0.81}, "probability", "higher_better"),
+        ({"primary_score": "affinity_value"}, {"affinity_value": -2.0}, "log10 IC50 (µM)", "lower_better"),
+    ]:
+        run = {"status": "done", "config": {"engines": [{"engine_id": "boltz2", "params": params}]}}
+        row = {"ligand": "test", "engine": "boltz2", "status": "done", "score": 0.81,
+               "direction": direction, "extras": extras}
+        table = ResultsTable(run, [row])
+        assert table.metrics["boltz2"]["unit"] == unit
+        assert table.rows[0]["engines"]["boltz2"]["score"]["unit"] == unit
+        assert score_metadata("boltz2", run, row)["direction"] == direction
+
+
 # ---- the run document and the list (8.2, 8.3) ---------------------------------------------------
 def test_run_document_has_the_contract_fields(client):
     c, tmp = client
@@ -386,6 +404,8 @@ def test_duplicate_applies_changes_and_followups_prefill_drafts(client):
     dup = c.post(f"/api/runs/{rid}/duplicate", json={"changes": [{"op": "replace", "path": "/name", "value": "again"}]}).json()
     assert dup["draft"]["name"] == "again" and dup["draft"]["derived_from"]["kind"] == "duplicate" and dup["draft"]["molecules"]["library_id"] == lib
     assert dup["stored"] is True and len(dup["draft_id"]) == 12 and dup["etag"]
+    edited = c.patch(f"/api/drafts/{dup['draft_id']}", json={"name": "one more"}, headers={"If-Match": dup["etag"]})
+    assert edited.status_code == 200 and edited.json()["name"] == "one more", edited.json()
     bad = c.post(f"/api/runs/{rid}/duplicate", json={"changes": [{"op": "nope", "path": "/name"}]})
     assert bad.status_code == 422
     rep = c.post(f"/api/runs/{rid}/followup", json={"action": "repeat_3_seeds", "selection": {"kind": "names", "names": ["aa", "bbbb"]}}).json()
@@ -450,7 +470,8 @@ def test_plan_door_starts_from_a_stored_plan_and_refuses_stale_or_open_plans(cli
     library_doc = home / "libraries" / lib / "library.json"
     receptor = tmp / "rec.pdb"
     private = {"receptor_path": str(receptor), "library_id": lib, "left_out": ["cccccc"], "flexibility": None, "overrides": {},
-               "reads_file": {"apifake": "smiles"}, "ligand_dir": None}
+               "reads_file": {"apifake": "smiles"}, "ligand_dir": None,
+               "ligands": [{"name": name} for name in ("aa", "bbbb", "cccccc")]}
     write_plan(home, "aaaaaaaaaaaa", plan_doc(receptor, library_doc), private,
                ledger=[{"name": "bbbb", "engines": {"apifake": {"status": "skipped", "text": "over the limit for F"}}}])
     r = c.post("/api/runs", json={"plan_id": "aaaaaaaaaaaa"})

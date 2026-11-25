@@ -49,6 +49,8 @@ export function useComponentActions(options: { system?: SystemDoc | null; status
   };
 
   const handlers: ComponentActions['handlers'] = (c, engine, state) => {
+    // A dependency alias is managed through the component that owns its runtime.
+    if (c.provided_by) return {};
     const title = titleOf(c);
     const out: Partial<Record<CardAction, () => void>> = {
       selftest: () => {

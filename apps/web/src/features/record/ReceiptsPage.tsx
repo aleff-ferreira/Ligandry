@@ -34,6 +34,7 @@ interface ReceiptItem {
   id: string;
   claim: string;
   planned?: unknown;
+  reason?: string | null;
   observed: unknown;
   verdict: string;
   engine?: string | null;
@@ -70,7 +71,8 @@ export function ReceiptsPage() {
   );
   const summary = rawDoc?.summary;
   const matched = summary?.matched ?? summary?.confirmed ?? 0;
-  const claims = summary?.claims ?? matched + (summary?.differs ?? 0) + (summary?.not_verifiable ?? 0);
+  const claims = summary?.claims ?? matched + (summary?.differs ?? 0) + (summary?.not_verifiable ?? 0)
+    + (summary?.pending ?? 0) + (summary?.not_applicable ?? 0);
 
   const filteredRows = useMemo(() => {
     if (filter === 'all') return rows;
@@ -153,14 +155,17 @@ export function ReceiptsPage() {
                 const eng = r.engine ?? r.subject?.engine ?? null;
                 const sourceLoc = r.source?.file ? `${r.source.file}${r.source.line ? `:${formatCount(r.source.line)}` : ''}` : null;
                 const basis = r.basis ?? sourceLoc ?? r.id;
-                const claimLabel = r.subject?.ligand ? `${r.claim} (${r.subject.ligand})` : r.claim;
+                const readableClaim = r.claim.replaceAll('_', ' ');
+                const claimName = readableClaim.charAt(0).toUpperCase() + readableClaim.slice(1);
+                const claimLabel = r.subject?.ligand ? `${claimName} (${r.subject.ligand})` : claimName;
                 return (
                   <tr key={r.id} className="border-b border-line last:border-0" data-receipt={r.id}>
                     <td className="py-2 pr-3">
-                      <StatusPill kind={VERDICT_STATE[r.verdict] ?? 'info'} />
+                      <StatusPill kind={VERDICT_STATE[r.verdict] ?? 'info'} word={r.verdict.replaceAll('_', ' ')} />
                     </td>
                     <th scope="row" className="py-2 pr-3 text-left font-[500] text-ink">
                       {claimLabel}
+                      {r.reason ? <p className="mt-1 text-xs font-normal text-ink-2">{r.reason}</p> : null}
                     </th>
                     <td className="py-2 pr-3 text-ink-2">
                       {isFigureObject(r.observed) ? (
@@ -168,7 +173,9 @@ export function ReceiptsPage() {
                       ) : typeof r.observed === 'string' ? (
                         r.observed
                       ) : (
-                        JSON.stringify(r.observed ?? '')
+                        Array.isArray(r.observed) && r.observed.every((v) => typeof v === 'string')
+                          ? r.observed.join(', ')
+                          : JSON.stringify(r.observed ?? '')
                       )}
                     </td>
                     <td className="py-2 pr-3">{eng ? <EngineChip engine={eng} /> : null}</td>

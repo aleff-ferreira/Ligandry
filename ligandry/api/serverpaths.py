@@ -52,6 +52,9 @@ def paths_in_draft(draft: Any) -> List[str]:
     for index, ligand in enumerate(getattr(molecules, "ligands", None) or []):
         if getattr(ligand, "path", None):
             found.append(f"molecules.ligands[{index}].path")
+    for index, engine in enumerate(getattr(draft, "engines", []) or []):
+        if engine.use and engine.params.get("maps_fld"):
+            found.append(f"engines[{index}].params.maps_fld")
     return found
 
 

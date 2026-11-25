@@ -312,6 +312,11 @@
       "license": "MIT"
     },
     {
+      "name": "Ketcher",
+      "version": "3.21.0",
+      "license": "Apache-2.0"
+    },
+    {
       "name": "loose-envify",
       "version": "1.4.0",
       "license": "MIT"

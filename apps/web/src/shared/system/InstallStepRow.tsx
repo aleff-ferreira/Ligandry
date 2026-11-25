@@ -114,7 +114,7 @@ export function InstallStepRow({ component, gpu, needsFirst, titles = {}, stall,
         ) : null}
         {showStall && stall ? (
           <p className="text-sm text-ink" role="status" data-stall="">
-            {copy('install.stall.body', { seconds: formatCount(stall.since_s), attempt: stall.attempt, of: stall.max_attempts, delay: formatCount(stall.next_retry_s) })}
+            {copy('install.stall.body', { seconds: formatCount(stall.since_s) })}
           </p>
         ) : null}
       </div>

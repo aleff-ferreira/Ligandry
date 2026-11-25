@@ -6,26 +6,22 @@ Affinity outputs (per the Boltz docs):
                                  molecules (hit-to-lead), not for separating actives from inactives.
 Screening defaults to the binder probability as the primary score; choose with `primary_score`.
 
-Never run on a Ligandry host: the card tags every claim unverified and shows no time (UX_SPEC 0.3).
-
-The protein alignment (MSA) depends on the protein only, yet one output folder per ligand made Boltz ask the ColabFold
-server again for every molecule (engine-params 5, item 9). `msa_cache` (a managed parameter, a directory) fixes
-that: the alignment for a sequence is looked up by its hash before a run and harvested from the output folder
-afterwards, so the server is contacted once per protein. The harvest reads `boltz_results_*/msa/*` as the upstream
-layout describes it; it could not be run here (no install), so it is written defensively and marked P1 to verify.
+Batches share one prediction process and load each model once. Alignments can be reused
+for the same protein sequence via the optional managed `msa_cache` directory.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ..seq import sequence_from_pdb
 from .annotations import annotate
-from .base import Engine, EngineStatus, JobSpec, Result, register, unknown_limits
+from .base import BatchEngine, BatchSpec, EngineStatus, JobSpec, Result, register, unknown_limits
 from .evidence import ENGINE_DOCS, UNVERIFIED
 
 MAX_AFFINITY_LIGAND_ATOMS = 128          # hard limit in Boltz-2; training limit is 56
@@ -65,18 +61,17 @@ def harvest_alignment(workdir: Path, cache: Path, sequence: str) -> Optional[Pat
     return None
 
 
-class Boltz2(Engine):
+class Boltz2(BatchEngine):
     id = "boltz2"
     name = "Boltz-2"
     short = "b2"
     component = "boltz2"
-    capabilities = frozenset({"co_folds", "returns_pose", "predicts_affinity", "needs_smiles", "constraints"})
+    capabilities = frozenset({"co_folds", "returns_pose", "predicts_affinity", "needs_smiles", "constraints", "batch"})
     uses_cuda = True
     device_param, device_index_base, device_kind = "devices", None, "count"     # `--devices` is how many cards, not which
     HONOURS = {"free_bonds": "not_applicable", "opened_ring": "not_applicable", "frozen_bonds": "not_applicable",
                "rigid_body": "not_applicable", "protein": "not_applicable"}
     # ---- card facts (API_CONTRACT 4.16); every one of them unverified on a Ligandry computer ----
-    runtime_model = "per_ligand"
     needs_box = "optional_hint"                   # pocket residues steer the prediction; there is no search box
     protein_treatment = "predicted"
     molecule_treatment = "generated"
@@ -86,6 +81,16 @@ class Boltz2(Engine):
         exe = prefix / "envs" / self.component / "bin" / "boltz"
         return EngineStatus(exe.exists(), executable=exe if exe.exists() else None,
                             message="" if exe.exists() else "component not installed")
+
+    def environment(self, prefix: Path) -> Dict[str, str]:
+        return {key: os.environ.get(key, "4") for key in ("OMP_NUM_THREADS", "MKL_NUM_THREADS")}
+
+    def probe_command(self, executable: Path) -> List[str]:
+        return [str(executable.with_name("python")), "-c",
+                "from importlib.metadata import version; print('Boltz', version('boltz'))"]
+
+    def parse_version(self, first_line: Optional[str]) -> Optional[str]:
+        return first_line.removeprefix("Boltz ") if first_line and first_line.startswith("Boltz ") else None
 
     def scores(self) -> List[Dict[str, Any]]:
         return [{"key": "binder_probability", "unit": "", "direction": "higher_better", "primary": True, "typical": {"low": 0.0, "high": 1.0},
@@ -181,13 +186,20 @@ class Boltz2(Engine):
         self._input_path(job).write_text(self.render_yaml(job))
 
     def build_command(self, job: JobSpec, executable: Path) -> List[str]:
+        return self._predict_command(job, executable, self._input_path(job))
+
+    def _predict_command(self, job: JobSpec, executable: Path, inputs: Path) -> List[str]:
         p = job.params
-        cmd = [str(executable), "predict", str(self._input_path(job)), "--out_dir", str(job.workdir),
+        cmd = [str(executable), "predict", str(inputs), "--out_dir", str(job.workdir),
                "--accelerator", p.get("accelerator", "gpu"), "--devices", str(p.get("devices", 1)),
                "--diffusion_samples", str(p.get("diffusion_samples", 1)),
                "--recycling_steps", str(p.get("recycling_steps", 3)),
                "--sampling_steps", str(p.get("sampling_steps", 200)),
                "--output_format", p.get("output_format", "pdb"), "--override"]
+        if len(executable.parents) > 3:
+            cache = executable.parents[3] / "components" / self.component / "models"
+            if (cache / "mols").is_dir():
+                cmd += ["--cache", str(cache)]
         if self.effective_msa(job) == "server":
             cmd.append("--use_msa_server")
         if p.get("predict_affinity", True):
@@ -201,6 +213,27 @@ class Boltz2(Engine):
         if p.get("seed") is not None:
             cmd += ["--seed", str(p["seed"])]
         return cmd
+
+    def prepare_batch(self, batch: BatchSpec) -> None:
+        for ligand in batch.ligands:
+            self.prepare(JobSpec(batch.receptor, ligand, batch.workdir / "inputs", batch.box, batch.params))
+
+    def build_batch_command(self, batch: BatchSpec, executable: Path) -> List[str]:
+        example = JobSpec(batch.receptor, batch.ligands[0], batch.workdir, batch.box, batch.params)
+        return self._predict_command(example, executable, batch.workdir / "inputs") + ["--num_workers", "0"]
+
+    def parse_batch(self, batch: BatchSpec, stdout: str) -> List[Result]:
+        cache = batch.params.get("msa_cache")
+        if cache and batch.params.get("msa", "server") == "server":
+            example = JobSpec(batch.receptor, batch.ligands[0], batch.workdir, batch.box, batch.params)
+            try:
+                harvest_alignment(batch.workdir, Path(cache), self._sequence(example))
+            except (OSError, ValueError):
+                pass
+        outputs = batch.workdir / "boltz_results_inputs" / "predictions"
+        params = {k: v for k, v in batch.params.items() if k != "msa_cache"}
+        return [self.parse(JobSpec(batch.receptor, ligand, outputs / ligand.name, batch.box, params), stdout)
+                for ligand in batch.ligands]
 
     # ---- output --------------------------------------------------------------------------------
     @staticmethod

@@ -80,10 +80,9 @@ export function ChemistryPanel({ plan, className }: { plan: Plan; className?: st
         <div data-chem-row="charge">
           <dt className="text-sm font-[600] text-ink">{copy('flex.chem.charge.title')}</dt>
           <dd className="space-y-1 text-sm text-ink-2">
-            <p>{copy('flex.chem.charge.text')}</p>
+            <p>{plan.molecules?.protonation_note || copy('flex.chem.charge.text')}</p>
             {protonation ? <p className="text-ink">{protonation.title}</p> : neutral > 0 ? <p className="text-ink">{copy('flex.chem.drawn_neutral', { count: neutral })}</p> : null}
-            {plan.molecules?.protonation_note ? <p>{plan.molecules.protonation_note}</p> : null}
-            <p>{copy('flex.chem.charge.ph')}</p>
+            <a href={plan.draft_id ? '/protonation?draft=' + encodeURIComponent(plan.draft_id) : '/protonation'}>{copy('flex.chem.charge.ph')}</a>
           </dd>
         </div>
         <div data-chem-row="atomtype">

@@ -27,7 +27,7 @@ from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .. import pocket, targets
+from .. import p2rank, pocket, targets
 from ..paths import get_home
 from ..prep.tools import PrepError, find_tool
 from . import answers, capabilities, jobs
@@ -251,6 +251,23 @@ class PocketsDoc(BaseModel):
 
 class PocketScanIn(BaseModel):
     max_pockets: int = Field(5, ge=1, le=20)
+
+
+class P2RankPocket(BaseModel):
+    id: str
+    rank: int
+    center: List[float]
+    residues: List[str]
+    surface_atoms: int
+    probability: float
+    method: str
+
+
+class P2RankPocketsDoc(BaseModel):
+    available: bool
+    scanned: bool
+    method: str
+    pockets: List[P2RankPocket]
 
 
 class SavedPocket(BaseModel):
@@ -1222,9 +1239,12 @@ def box_suggest(target_id: str, body: BoxSuggestIn) -> Dict[str, Any]:
                         fields=[{"type": "missing", "loc": ["body", "reference_file_id"], "msg": "required for this way"}])
     pockets = None
     rank = body.pocket_rank or 1
+    predicted = mode == "pocket" and (body.pocket_id or "").startswith("p2rank-")
     if mode == "pocket":
-        cached = _pockets_cached(doc) or _pocket_scan(doc, table)
-        pockets = cached["pockets_full"]
+        if predicted:
+            pockets = p2rank.cached(doc) or []
+        else:
+            pockets = (_pockets_cached(doc) or _pocket_scan(doc, table))["pockets_full"]
         if body.pocket_id:
             rank = next((p["rank"] for p in pockets if p.get("id") == body.pocket_id), None)
             if rank is None:
@@ -1242,11 +1262,14 @@ def box_suggest(target_id: str, body: BoxSuggestIn) -> Dict[str, Any]:
         picked = table.residues(pocket.parse_residue_selection(residues))
     elif mode == "ligand" and group:
         picked = table.group(group, chain, resseq)
+    if predicted:
+        s.selection_atoms = s.pocket["surface_atoms"]
+        s.rationale = f"{p2rank.METHOD} pocket {rank}. The box encloses the lining atoms with the selected padding."
     raw = _check(doc, table, s.center, s.size, body.spacing, body.engines, picked=picked, reference=ref)
     way = {"reference": "reference_file"}.get(s.mode, s.mode)
     detail = {"ligand": f"around {group.upper() if group else ''}".strip(), "residues": f"around {len(s.selection)} residues",
               "reference": "around the reference molecule", "blind": "the whole protein",
-              "pocket": f"pocket {rank} of the geometric scan"}.get(s.mode)
+              "pocket": f"{p2rank.METHOD} pocket {rank}" if predicted else f"pocket {rank} of the geometric scan"}.get(s.mode)
     check = _check_doc(raw, way, detail, s.padding, receptor_atoms=doc["analysis"]["atoms"]["heavy"])
     check["box"]["source"] = {"way": way, "detail": detail}
     return {"box": check["box"], "rationale": s.rationale, "residues_inside": check["residues_inside"], "reference": ref_info, "check": check,
@@ -1316,6 +1339,27 @@ def pockets(target_id: str) -> Dict[str, Any]:
     if found is None:
         return {"pockets": [], "method": SCAN_METHOD, "seconds": 0.0, "at": None, "scanned": False}
     return {k: v for k, v in found.items() if k != "pockets_full"}
+
+
+
+def _p2rank_doc(found: Optional[list]) -> dict:
+    return {"available": p2rank.available(), "scanned": found is not None, "method": p2rank.METHOD,
+            "pockets": [{k: v for k, v in row.items() if k != "points"} for row in found or []]}
+
+
+@router.get("/{target_id}/pockets/p2rank", response_model=P2RankPocketsDoc)
+def p2rank_pockets(target_id: str) -> dict:
+    """Report local availability and results for this exact target preparation."""
+    return _p2rank_doc(p2rank.cached(_load(target_id)))
+
+
+@router.post("/{target_id}/pockets/p2rank", response_model=P2RankPocketsDoc)
+def predict_p2rank_pockets(target_id: str) -> dict:
+    """Run the optional local CPU predictor on protein coordinates only."""
+    try:
+        return _p2rank_doc(p2rank.predict(_load(target_id)))
+    except p2rank.PredictionError as exc:
+        raise api_error(422, "P2RANK-PREDICTION", str(exc)) from exc
 
 
 @router.post("/{target_id}/pockets/save", status_code=201, response_model=SavedPocket)

@@ -79,7 +79,7 @@ export const stepLabel = (step: WizardStepId): string => copyCode('ui', 'new_wiz
 
 // ---- the stepper ---------------------------------------------------------------------------------------------------------------------
 
-function StepperNav({ current, states, go }: { current: WizardStepId; states: ReturnType<typeof stepStates>; go: (href: string) => void }) {
+function StepperNav({ current, states, go, draftId }: { current: WizardStepId; states: ReturnType<typeof stepStates>; go: (href: string) => void; draftId?: string }) {
   const steps = FRAME_STEPS.filter((s) => s !== 'overview') as Exclude<WizardStepId, 'overview'>[];
   return (
     <nav aria-label={copy('ui.new_wizard.stepper_label')} data-stepper="">
@@ -97,7 +97,7 @@ function StepperNav({ current, states, go }: { current: WizardStepId; states: Re
           return (
             <li key={id} className="min-w-0">
               <a
-                href={href}
+                href={draftId ? `${href}?draft=${encodeURIComponent(draftId)}` : href}
                 onClick={onClick}
                 aria-current={isCurrent ? 'step' : undefined}
                 data-step={id}
@@ -518,7 +518,7 @@ export function StepFrame({ step, title, children, notes, primary, continueDisab
       <header className="content-gutter space-y-3 border-b border-line bg-surface-1 py-3">
         <div className="mx-auto w-full max-w-[var(--layout-wizard-column)] space-y-3">
           <DraftHeader step={step} />
-          {step === 'overview' ? null : <StepperNav current={step} states={states} go={go} />}
+          {step === 'overview' ? null : <StepperNav current={step} states={states} go={go} draftId={draft?.id} />}
         </div>
       </header>
       <div className="content-gutter mx-auto w-full max-w-[var(--layout-wizard-column)] flex-1 space-y-6 pb-8 pt-6">

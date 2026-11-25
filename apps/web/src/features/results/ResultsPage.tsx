@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { asAppError, resultSummaryQuery, resultsQuery, runQuery, type Figure as FigureDoc } from '../../shared/api';
 import { EnrichmentCurve, ScatterChart, ScoreLandscape, resultAggregatesQuery, seriesFromStarts, type EnrichmentData, type LandscapeSeries, type ScatterPoint } from '../../shared/charts';
 import { FlexBadge, type FlexSummary } from '../../shared/chem';
-import { decodeFilters, decodeSearch, encodeFilters, encodeSearch, formatCount, formatDecimal } from '../../shared/lib';
+import { additionalUnit, decodeFilters, decodeSearch, encodeFilters, encodeSearch, formatCount, formatDecimal } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { useBreadcrumb, usePageShortcut, useRunBanner, useSearchFocus } from '../../shared/shell';
 import {
@@ -38,6 +38,7 @@ interface ResultCol {
   label: string;
   engine: string;
   unit?: string | null;
+  description?: string | null;
   direction?: "lower_better" | "higher_better" | null;
   kind?: string;
   primary?: boolean;
@@ -318,16 +319,18 @@ export function ResultsPage() {
     if (rawData?.columns && rawData.columns.length > 0) {
       return rawData.columns.filter((c) => c.id !== "rank");
     }
-    const engineIds = new Set<string>();
+    const engineScores = new Map<string, FigureDoc | undefined>();
     for (const r of normalizedRows) {
-      for (const k of Object.keys(r.scores)) engineIds.add(k);
+      for (const [key, figure] of Object.entries(r.scores)) {
+        if (!engineScores.get(key)?.unit) engineScores.set(key, figure);
+      }
     }
-    return [...engineIds].map((engId, idx) => ({
+    return [...engineScores].map(([engId, figure], idx) => ({
       id: engId,
       label: engId,
       engine: engId,
-      unit: null,
-      kind: "energy",
+      unit: figure?.unit,
+      direction: figure?.direction ?? undefined,
       primary: idx === 0,
     }));
   }, [rawData?.columns, normalizedRows]);
@@ -492,7 +495,7 @@ export function ResultsPage() {
     }
     if (!histogramData) return [];
     const one = seriesFromStarts(
-      { engine: primaryCol?.engine ?? 'ad', scoreName: primaryCol?.label, unit: primaryCol?.unit || 'kcal/mol', direction: primaryCol?.direction ?? 'lower_better', control: controlScore },
+      { engine: primaryCol?.engine ?? '', scoreName: primaryCol?.label, unit: primaryCol?.unit ?? '', direction: primaryCol?.direction ?? 'lower_better', control: controlScore },
       histogramData.bins,
       histogramData.counts,
     );
@@ -762,15 +765,15 @@ export function ResultsPage() {
           title={copy('results.chart.size_title')}
           summary={
             slope !== null
-              ? copy('results.chart.size_summary', { n: formatCount(sizePoints.length), score: primaryCol.label, slope: formatDecimal(slope.value, 2), unit: primaryCol.unit || 'kcal/mol', basis: slope.basis })
+              ? copy('results.chart.size_summary', { n: formatCount(sizePoints.length), score: primaryCol.label, slope: formatDecimal(slope.value, 2), unit: primaryCol.unit ?? '', basis: slope.basis })
               : copy('results.chart.size_summary_plain', { n: formatCount(sizePoints.length), score: primaryCol.label })
           }
           nameColumn={copy('results.chart.col_molecule')}
           points={sizePoints}
           x={{ label: copy('results.chart.size_x'), integer: true }}
-          y={{ label: copy('results.chart.col_score'), unit: primaryCol.unit || 'kcal/mol', hint: primaryCol.direction === 'higher_better' ? copy('results.chart.direction_higher') : copy('results.chart.direction_lower') }}
+          y={{ label: primaryCol.label, unit: primaryCol.unit ?? '', hint: primaryCol.direction === 'higher_better' ? copy('results.chart.direction_higher') : copy('results.chart.direction_lower') }}
           engine={primaryCol.engine}
-          reference={slope !== null ? { slope: slope.value, label: copy('results.chart.size_reference', { slope: formatDecimal(slope.value, 2), unit: primaryCol.unit || 'kcal/mol' }) } : null}
+          reference={slope !== null ? { slope: slope.value, label: copy('results.chart.size_reference', { slope: formatDecimal(slope.value, 2), unit: primaryCol.unit ?? '' }) } : null}
           // Without names a dot cannot be matched to a table row, so it cannot be picked for the page.
           selectedId={sizeDoc.named ? picked : null}
           onSelect={sizeDoc.named ? setPicked : undefined}
@@ -806,9 +809,12 @@ export function ResultsPage() {
           {copy("results.guide.title")}
         </p>
         <div className="grid gap-3 text-ink-2 md:grid-cols-3">
-          <p>{copy("results.guide.energy")}</p>
-          <p>{copy("results.guide.cnn")}</p>
-          <p>{copy("results.guide.ki")}</p>
+          {columns.filter((col) => col.description).map((col) => (
+            <p key={col.id}><strong>{col.label}. </strong>{col.description}</p>
+          ))}
+          {columns.some((col) => !col.description && col.unit === 'kcal/mol') && <p>{copy("results.guide.energy")}</p>}
+          {columns.some((col) => engineKey(col.engine) === 'gn') && <p>{copy("results.guide.cnn")}</p>}
+          {columns.some((col) => col.kind === 'ki' || engineKey(col.engine) === 'ad') && <p>{copy("results.guide.ki")}</p>}
         </div>
       </section>
 
@@ -907,7 +913,7 @@ export function ResultsPage() {
                               />
                             ) : null}
                             <span>{col.label}</span>
-                            {col.unit ? (
+                            {additionalUnit(col.label, col.unit) ? (
                               <span className="unit normal-case">
                                 ({col.unit})
                               </span>
@@ -1053,7 +1059,7 @@ export function ResultsPage() {
                         const figKind: FigureKind =
                           col.kind === "ki"
                             ? "decimal"
-                            : ((col.kind ?? "score") as FigureKind);
+                            : ((col.kind ?? (col.unit === 'kcal/mol' ? 'energy' : 'generic')) as FigureKind);
                         return (
                           <td key={col.id} className="py-2 pr-3 text-right">
                             {cell ? (
@@ -1063,6 +1069,7 @@ export function ResultsPage() {
                                   cell.basis ?? `score:${col.id}:${row.ligand}`
                                 }
                                 kind={figKind}
+                                decimals={col.unit === 'confidence' || col.unit === 'probability' ? 3 : undefined}
                                 invalid={row.invalid}
                               />
                             ) : null}
@@ -1073,7 +1080,7 @@ export function ResultsPage() {
                         <span className="inline-flex flex-wrap gap-1">
                           {row.flags.map((f: string) => (
                             <Tag key={f}>
-                              <span className="mono">{f}</span>
+                              {f === "SUPPLIED_FILE_UNAUDITED" ? copy("results.flag.supplied_torsions") : <span className="mono">{f}</span>}
                             </Tag>
                           ))}
                         </span>

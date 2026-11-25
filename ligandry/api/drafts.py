@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Header, Query, Response
 from pydantic import BaseModel, ValidationError
 
-from ..plan.models import Draft, DraftPage, OkOut, RIGID_ACK_TEXT_VERSION
+from ..plan.models import Draft, DraftPage, FlexibilityDraft, OkOut, RIGID_ACK_TEXT_VERSION
 from ..plan.plan import draft_hash
 from ..plan.store import Conflict, DraftStore, NotFound, data_dir, etag_of
 from . import answers, capabilities, serverpaths
@@ -20,7 +20,17 @@ from .errors import LigandryError, Subject, validation_error
 from .jobs import decode_cursor, encode_cursor
 
 router = APIRouter(prefix="/api/drafts", tags=["drafts"])
+# Earlier versions stored these duplicate response fields alongside editable data.
+DUPLICATE_RESPONSE_FIELDS = ("seeds_of_origin", "from_run", "receptor", "changes")
 READ_ONLY = ("id", "created", "updated", "version", "etag", "draft_hash", "created_at", "updated_at", "plan", "needs_you", "status", "run_id")
+
+
+def draft_flexibility(snapshot: Any) -> Dict[str, Any]:
+    """Read editable choices from a saved run, excluding the observed audit."""
+    if not isinstance(snapshot, dict):
+        return {}
+    options = {**(snapshot.get("options") or {}), **snapshot}
+    return {key: value for key, value in options.items() if key in FlexibilityDraft.model_fields}
 
 
 def store() -> DraftStore:
@@ -175,7 +185,10 @@ def patch_draft(draft_id: str, body: Dict[str, Any], response: Response, if_matc
     """JSON merge patch (RFC 7396) under `If-Match`; 412 with `current` on a mismatch; 409 `STARTED` once a screen exists."""
     from ..plan.store import merge_patch
     current, _ = _get(draft_id)
-    merged = merge_patch({k: v for k, v in current.items()}, {k: v for k, v in body.items() if k not in READ_ONLY})
+    editable = {k: v for k, v in current.items() if k not in DUPLICATE_RESPONSE_FIELDS}
+    if current.get("from_run") and isinstance(current.get("flexibility"), dict):
+        editable["flexibility"] = draft_flexibility(current["flexibility"])
+    merged = merge_patch(editable, {k: v for k, v in body.items() if k not in READ_ONLY})
     return _write(draft_id, merged, if_match, False, response)
 
 

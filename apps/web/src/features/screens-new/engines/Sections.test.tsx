@@ -37,12 +37,10 @@ describe('Repeatability: a concrete seed that is recorded, and replicates gated 
     expect(screen.getByText('3 or 5 show how much the answer moves. Costs 1 times as long.')).not.toBeNull();
   });
 
-  it('AC-NEW-04: when the server does not offer replicates yet, the radios are disabled and the group says why, in text', () => {
+  it('explains how to run another seed when batch repeats are unavailable', () => {
     wrap(<Repeatability draft={f.draftDoc()} plan={null} patch={vi.fn()} replicatesEnabled={false} replicatesReason="Not available yet in this version." />);
-    const group = screen.getByRole('group', { name: 'Replicates' });
-    const radios = within(group).getAllByRole('radio') as HTMLInputElement[];
-    expect(radios.map((r) => r.disabled)).toEqual([true, true, true]);
-    expect(within(group).getByText('Not available yet in this version.')).not.toBeNull();
+    expect(screen.queryByRole('group', { name: 'Replicates' })).toBeNull();
+    expect(screen.getByText(/choose Duplicate as draft, and change the seed under Engines/)).not.toBeNull();
     expect(unexplainedDisabledControls(document.body)).toEqual([]);
   });
 

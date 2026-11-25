@@ -65,7 +65,7 @@ export const feedback: GalleryEntry[] = [
     states: [
       { name: 'determinate', node: <Progress label={copy('ui.home.bridge.install')} fraction={fixtures.install_fraction} /> },
       { name: 'determinate-with-estimate', node: <Progress label={copy('ui.home.bridge.install')} fraction={fixtures.install_fraction} detail={copy('ui.home.rule.3.body', { range: '28 to 41 min' })} estimate /> },
-      { name: 'indeterminate-with-elapsed', node: <Progress label={copy('ui.install_pill.waiting_build')} fraction={null} elapsedSeconds={fixtures.elapsed_seconds} /> },
+      { name: 'indeterminate-with-elapsed', node: <Progress label={copy('ui.install_pill.working')} fraction={null} elapsedSeconds={fixtures.elapsed_seconds} /> },
       { name: 'stacked', node: <Progress label={copy('ui.home.bridge.install')} fraction={0.6} segments={[{ fraction: 0.35, label: 'AutoDock-GPU' }, { fraction: 0.25, label: 'GNINA' }]} /> },
     ],
   },

@@ -54,6 +54,7 @@ test.describe('W4 & W8 routes: accessibility and control honesty', () => {
     await expectNoSeriousAxeViolations(page);
 
     await page.getByRole('tab', { name: /Contacts/i }).click();
+    await expect(page.getByRole('heading', { name: 'Contacts for pose 1' })).toBeVisible();
     await expect(page.locator('[data-pocket-diagram-2d]')).toBeVisible();
     expect(await unexplainedDisabled(page)).toEqual([]);
     await expectNoSeriousAxeViolations(page);

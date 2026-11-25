@@ -17,6 +17,8 @@ from typing import Any, Callable, Dict, List, Optional, Union
 
 from ..engines import REGISTRY
 from ..paths import get_home
+from ..prep.grid import supplied_grid_hash
+from ..prep.tools import PrepError
 from .audit import read_audit
 from .models import DiffChange, Plan, PlanDiff, Verdict, RIGID_ACK_TEXT_VERSION
 from .plan import PlanContext, file_sha
@@ -100,6 +102,15 @@ def stale_inputs(plan: Dict[str, Any], prefix: Optional[Path], private: Optional
         if now != molecules["sha256"]:
             changes.append(DiffChange(path="inputs.molecules.sha256", label="molecule set", before=molecules["sha256"], after=now,
                                       text="Changed since you looked: molecule set"))
+    for engine_id, expected in (private or {}).get("supplied_grids", {}).items():
+        supplied = private["engine_params"][engine_id]["maps_fld"]
+        try:
+            current = supplied_grid_hash(Path(supplied))
+        except PrepError:
+            current = None
+        if current != expected:
+            changes.append(DiffChange(path=f"engines.{engine_id}.maps_fld", label="supplied AutoGrid maps",
+                                      before=expected, after=current, text="Changed since you looked: supplied AutoGrid maps"))
     if prefix is not None:
         for engine in plan.get("engines", []):
             reg = REGISTRY.get(engine["id"])

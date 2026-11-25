@@ -261,9 +261,9 @@ class EngineDraft(BaseModel):
 
     @model_validator(mode="after")
     def _one_seed(self) -> "EngineDraft":
-        if self.seed is None and self.seeds:
+        if self.seeds:
             self.seed = self.seeds[0]
-        if self.seed is not None and not self.seeds:
+        elif self.seed is not None:
             self.seeds = [self.seed]
         return self
 

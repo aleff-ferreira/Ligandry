@@ -39,6 +39,7 @@ export interface ViewerPoseOverlay {
   structureText: string;
   /** The engine that produced the pose (`autodock-gpu` or `ad`). Tints the ligand's carbons so two engines can be told apart (6.5). */
   engine?: string;
+  tint?: "comparison" | "reference" | "peptide";
   /** The audit's bond roles for this pose; drawn only while the stage is asked to show them. */
   roles?: PoseRolesInput | null;
 }

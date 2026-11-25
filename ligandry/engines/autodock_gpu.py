@@ -293,11 +293,15 @@ class AutoDockGPU(BatchEngine):
             raise ValueError(f"autodock-gpu needs a prepared PDBQT file for every ligand; missing for: {missing[:5]}")
         wd = batch.workdir
         (wd / "ligands").mkdir(parents=True, exist_ok=True)
-        stage(fld, wd / "maps" / fld.name)
-        for name in fld_map_files(fld):
-            if not (fld.parent / name).is_file():
-                raise ValueError(f"{fld.name} refers to {name}, which is not next to it")
-            stage(fld.parent / name, wd / "maps" / name)
+        # Keep the exact field used by this batch available for an audit of the finished screen.
+        maps = wd / "maps"
+        maps.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(fld, maps / fld.name)
+        for name in fld_map_files(maps / fld.name):
+            member = fld.parent / name
+            if Path(name).name != name or member.resolve().parent != fld.parent.resolve() or not member.is_file():
+                raise ValueError(f"{fld.name} refers to {name}, which is not a file next to it")
+            shutil.copyfile(member, maps / name)
         lines = [f"maps/{fld.name}"]
         for lig in batch.ligands:
             stage(Path(lig.path), wd / "ligands" / f"{lig.name}.pdbqt")      # type: ignore[arg-type]

@@ -459,6 +459,22 @@ def original_path(doc: Dict[str, Any]) -> Path:
     return next(d.glob("original.*"))
 
 
+def supplied_pdbqt(doc: Dict[str, Any]) -> Path:
+    """Use an already prepared file byte-for-byte, uncompressing gzip containers."""
+    source = original_path(doc)
+    if not doc.get("gzipped"):
+        return source
+    dst = source.with_name("supplied.pdbqt")
+    data = gzip.decompress(source.read_bytes())
+    if not dst.exists() or dst.read_bytes() != data:
+        from tempfile import NamedTemporaryFile
+        with NamedTemporaryFile(dir=dst.parent, delete=False) as handle:
+            handle.write(data)
+            staged = Path(handle.name)
+        staged.replace(dst)
+    return dst
+
+
 def cleaned_pdb(doc: Dict[str, Any], prefix: Optional[Path] = None) -> Tuple[Path, Dict[str, Any]]:
     """The structure after the choices (rebuilt when the choices changed), with the "what we changed" counts."""
     d = root() / doc["id"]

@@ -130,6 +130,16 @@ def test_run_from_a_library(client):
     assert scores == {"aa": -2.0, "bbbb": -4.0, "cccccc": -6.0}
 
 
+def test_a_sealed_library_selection_limits_and_orders_the_runtime_molecules(client):
+    from ligandry.api.runs import _launch_ligands
+
+    c, tmp = client
+    lib = library(c, tmp)
+    config = {"name": "selected", "receptor": str(tmp / "rec.pdb"), "library_id": lib,
+              "engines": [{"engine_id": "apifake"}], "planned_ligand_names": ["cccccc", "aa"]}
+    assert [ligand.name for ligand in _launch_ligands(config)] == ["cccccc", "aa"]
+
+
 def test_a_run_needs_exactly_one_ligand_source(client):
     c, tmp = client
     base = {"name": "t", "receptor": str(tmp / "rec.pdb"), "engines": [{"engine_id": "apifake"}]}

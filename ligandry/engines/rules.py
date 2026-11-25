@@ -32,7 +32,6 @@ GNINA_EXHAUSTIVENESS_BY_VOLUME = ((27_000.0, 8), (64_000.0, 16), (216_000.0, 32)
 # Boltz-2 affinity head: documented limits (engine-params 3.4 [U]).
 BOLTZ_AFFINITY_MAX_ATOMS = 128
 BOLTZ_AFFINITY_TRAINED_ATOMS = 56
-BLACKWELL_CC_MAJOR = 10                      # compute capability 10.x and 12.x: DynamicBind's PyTorch 2.0 stack has no kernels
 RIGID_ENGINES = "AutoDock-GPU, Vina-GPU and GNINA"
 
 
@@ -254,21 +253,9 @@ def msa_server_decision(ctx: Context) -> Optional[Dict[str, Any]]:
 
 
 # ---- DynamicBind -------------------------------------------------------------------------------------------------------
-def db_blackwell(ctx: Context) -> Optional[Dict[str, Any]]:
-    newer = [cc for cc in ctx.gpu_compute_capabilities if cc and int(cc.split(".")[0]) >= BLACKWELL_CC_MAJOR]
-    if newer:
-        return notice("DB-BLACKWELL", "blocker", subject=_subject("dynamicbind"), evidence=UNVERIFIED, persistent=True,
-                      cc=", ".join(newer))
-    return None
-
-
 def db_blind(ctx: Context) -> Optional[Dict[str, Any]]:
     """Always: DynamicBind searches the whole protein; the box is not used (engine-params 3.5.3)."""
     return notice("DB-BLIND", "info", subject=_subject("dynamicbind"), evidence=ENGINE_DOCS, persistent=True)
-
-
-def db_poses_lost(ctx: Context) -> Optional[Dict[str, Any]]:
-    return notice("DB-POSES-LOST", "info", subject=_subject("dynamicbind"), persistent=True)
 
 
 def db_no_relax(ctx: Context) -> Optional[Dict[str, Any]]:
@@ -284,11 +271,11 @@ RULES: Dict[str, Sequence[Rule]] = {
     "gnina": (gn_flex_pair, gn_cnn_invalid, gn_cnn_slow, gn_cpu_oversub, gn_exh_box, gn_rank, x_rec_rigid),
     "vina-gpu": (vg_no_opencl, vg_box, x_rec_rigid),
     "boltz2": (b2_chains, b2_lig_size, b2_not_docking),
-    "dynamicbind": (db_blackwell, db_blind, db_poses_lost, db_no_relax, db_score_dir),
+    "dynamicbind": (db_blind, db_no_relax, db_score_dir),
 }
 ALWAYS: Dict[str, Sequence[str]] = {          # notices that hold regardless of settings (shown on the engine card)
     "autodock-gpu": ("X-REC-RIGID",), "gnina": ("GN-RANK", "X-REC-RIGID"), "vina-gpu": ("X-REC-RIGID",),
-    "boltz2": ("B2-NOT-DOCKING",), "dynamicbind": ("DB-BLIND", "DB-POSES-LOST", "DB-NO-RELAX", "DB-SCORE-DIR"),
+    "boltz2": ("B2-NOT-DOCKING",), "dynamicbind": ("DB-BLIND", "DB-NO-RELAX", "DB-SCORE-DIR"),
 }
 # What each rule is, for the schema root (`x-ligandry.rules`): severity, the fields it reads, the sentence's values.
 RULE_META: Dict[str, Dict[str, Any]] = {
@@ -310,14 +297,12 @@ RULE_META: Dict[str, Dict[str, Any]] = {
     "B2-CHAINS": {"engine": "boltz2", "severity": "heads_up", "fields": ["protein_chain"], "values": {}},
     "B2-LIG-SIZE": {"engine": "boltz2", "severity": "blocker", "fields": ["predict_affinity"],
                     "values": {"limit": BOLTZ_AFFINITY_MAX_ATOMS, "trained": BOLTZ_AFFINITY_TRAINED_ATOMS}},
-    "DB-BLACKWELL": {"engine": "dynamicbind", "severity": "blocker", "fields": [], "values": {}},
-    "DB-POSES-LOST": {"engine": "dynamicbind", "severity": "info", "fields": [], "values": {}},
     "DB-NO-RELAX": {"engine": "dynamicbind", "severity": "info", "fields": ["no_relax", "num_workers"], "values": {}},
     "DB-SCORE-DIR": {"engine": "dynamicbind", "severity": "info", "fields": [], "values": {}},
 }
 CARD_NOTICE_CODES = ("ADG-LS-HEUR", "ADG-LS-NOT-DOCKING", "GN-FLEX-PAIR", "GN-CNN-SLOW", "GN-CNN-INVALID", "GN-CPU-OVERSUB",
-                     "ADG-RUNS-LOW", "GN-EXH-BOX", "VG-NO-OPENCL", "VG-BOX", "B2-CHAINS", "B2-LIG-SIZE", "DB-BLACKWELL",
-                     "DB-POSES-LOST", "DB-NO-RELAX", "DB-SCORE-DIR", "GN-RANK")
+                     "ADG-RUNS-LOW", "GN-EXH-BOX", "VG-NO-OPENCL", "VG-BOX", "B2-CHAINS", "B2-LIG-SIZE",
+                     "DB-NO-RELAX", "DB-SCORE-DIR", "GN-RANK")
 
 
 def check(engine_id: str, ctx: Context) -> List[Dict[str, Any]]:

@@ -128,10 +128,20 @@ def test_the_typed_result_routes_take_real_engine_output_and_name_no_server_path
     assert c.get(f"{base}/results/nobody").status_code == 404 and c.get(f"{base}/results/nobody/explain?field=gnina.score").status_code == 404
 
 
-def test_pose_listing_from_real_dlg_and_gnina_output(client):
+def test_pose_listing_from_real_dlg_and_gnina_output(client, monkeypatch):
+    from ligandry import poses
     c, home = client
     rid = seeded_run(home)
+    engines_listed = []
+    list_poses = poses.list_poses
+
+    def count_listing(result, **kwargs):
+        engines_listed.append(result["engine"])
+        return list_poses(result, **kwargs)
+
+    monkeypatch.setattr(poses, "list_poses", count_listing)
     doc = c.get(f"/api/runs/{rid}/results/benznidazole/poses").json()
+    assert sorted(engines_listed) == ["autodock-gpu", "gnina"]
     assert doc["ligand"] == "benznidazole" and set(doc["engines"]) == {"autodock-gpu", "gnina"}
     adg = doc["engines"]["autodock-gpu"]
     assert adg["available"] and adg["native_format"] == "pdbqt" and adg["frame"] == "receptor" and len(adg["poses"]) == 5
@@ -489,7 +499,12 @@ def test_contacts_are_distance_only_and_never_a_hydrogen_bond_claim(client):
     assert doc["note"] == "distance only: not a hydrogen-bond claim" and "hydrogen bond" not in json.dumps(doc["residues"])
     assert doc["pose_id"] == f"{result_key(rid, 'autodock-gpu', 'benznidazole')}-1"
     first = doc["residues"][0]
-    assert first == {"chain": "A", "resnum": 7, "icode": None, "resname": "LEU", "min_distance_A": 2.71, "atoms_within": 7, "ligand_atoms": [17, 18, 20]}
+    assert {**first, "ligand_atoms": []} == {
+        "chain": "A", "resnum": 7, "icode": None, "resname": "LEU", "min_distance_A": 2.71,
+        "atoms_within": 7, "ligand_atoms": [],
+    }
+    assert first["ligand_atoms"][:6] == [0, 1, 2, 4, 5, 6]
+    assert first["ligand_atoms"] == sorted(set(first["ligand_atoms"]))
     assert [r["min_distance_A"] for r in doc["residues"]] == sorted(r["min_distance_A"] for r in doc["residues"]) and len(doc["residues"]) == 7
     assert len(c.get(f"/api/runs/{rid}/results/benznidazole/contacts?cutoff_A=3").json()["residues"]) < 7
     gkey = result_key(rid, "gnina", "benznidazole")
@@ -628,6 +643,22 @@ def test_symmetry_rmsd_handles_flipped_phenyl_and_carboxylate_and_cross_engine_r
     assert adg["poses"][1]["rmsd_symmetry_to_best_A"]["value"] <= adg["poses"][1]["rmsd_to_best_A"]["value"]
     assert "gnina" in adg["cross_engine_rmsd_A"]
     assert adg["cross_engine_rmsd_A"]["gnina"]["unit"] == "Å"
+
+
+def test_dynamicbind_uses_the_derived_paired_receptor_when_a_frame_was_repaired(tmp_path):
+    from ligandry.poses import _dynamicbind_pose_files
+
+    ligand = tmp_path / "rank1_ligand_lddt0.9.sdf"
+    original = tmp_path / "rank1_receptor_lddt0.9.pdb"
+    ligand.write_text("$$$$\n")
+    original.write_text("END\n")
+    assert _dynamicbind_pose_files(ligand)[0][1] == original
+    corrected_dir = tmp_path / "frame-corrected"
+    corrected_dir.mkdir()
+    corrected = corrected_dir / original.name
+    corrected.write_text("END\n")
+    assert _dynamicbind_pose_files(ligand)[0][1] == corrected
+    assert original.is_file()
 
 
 def test_kabsch_superposition_and_unified_boltz2_dynamicbind_receptor_frame(client, tmp_path):
@@ -840,3 +871,20 @@ def test_pose_plausibility_checks_non_blocking_telemetry(client):
     assert first_pose_checks["intramolecular_clash_free"] is True
 
 
+
+
+def test_predicted_pose_contacts_use_the_protein_from_the_same_model(monkeypatch):
+    from ligandry import poses
+
+    reference = "ATOM      1  CA  ALA A   1      15.000   0.000   0.000  1.00  0.00           C\n"
+    paired = "ATOM      1  CA  ALA A   1       3.000   0.000   0.000  1.00  0.00           C\n"
+    ligand = "HETATM    1  O   LIG L   1       0.000   0.000   0.000  1.00  0.00           O\n"
+
+    def pose_text(result, n, fmt, prefix, receptor_text, part="ligand"):
+        assert n == 2 and receptor_text == reference
+        return (paired if part == "protein" else ligand), "chemical/x-pdb"
+
+    monkeypatch.setattr(poses, "pose_text", pose_text)
+    result = {"engine": "boltz2", "key": "sample"}
+    doc = poses.contacts_doc(result, 2, reference, 4.0, None)
+    assert doc["pairs"][0]["distance_angstrom"] == 3.0

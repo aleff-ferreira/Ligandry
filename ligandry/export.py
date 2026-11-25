@@ -441,6 +441,13 @@ def _engine_param_lines(engine_id: str, params: Dict[str, Any], command: Optiona
     return "\n".join(lines) + "\n"
 
 
+def script_unavailable_reason(run: Dict[str, Any]) -> Optional[str]:
+    for engine in (run.get("config") or {}).get("engines", []):
+        if (engine.get("params") or {}).get("maps_fld"):
+            return "This screen used supplied AutoGrid maps. Export the grid maps and raw engine outputs for its audit."
+    return None
+
+
 def run_script_config(run: Dict[str, Any], library: str, workdir: str) -> Dict[str, Any]:
     """The script configuration behind a stored run: the box, the receptor, every AutoDock-GPU parameter, the planned
     seed, the flexibility options; other engines become stages or documented sections (API_CONTRACT 8.15)."""
@@ -502,6 +509,8 @@ def run_script_config(run: Dict[str, Any], library: str, workdir: str) -> Dict[s
 def generate_run_script(run: Dict[str, Any], fmt: str = "bash", flavor: str = "ligandry", library: str = "library.smi",
                         workdir: str = "./ligandry_run") -> str:
     """A standalone script that reproduces a stored screen for every selected engine with every effective parameter."""
+    if reason := script_unavailable_reason(run):
+        raise ValueError(reason)
     config = run_script_config(run, library, workdir)
     make = generate_bash_script if fmt == "bash" else generate_slurm_script
     script = make(config, flavor)

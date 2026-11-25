@@ -22733,6 +22733,7 @@
       "ComponentDoc": {
         "type": "object",
         "properties": {
+          "provided_by": { "type": ["string", "null"] },
           "id": {
             "type": "string"
           },
@@ -34776,6 +34777,7 @@
               "null"
             ]
           },
+          "script_unavailable_reason": { "type": ["string", "null"] },
           "record_hash": {
             "type": [
               "string",
