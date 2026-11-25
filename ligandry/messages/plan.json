@@ -1341,5 +1341,22 @@
   "plan.protonation.no_sites": "No acidic or basic site was predicted for this input.",
   "plan.protonation.macro_title": "Macroscopic charge transitions",
   "plan.protonation.recent": "Recent calculations",
-  "plan.protonation.states_count": "{n} states"
+  "plan.protonation.states_count": "{n} states",
+  "plan.protonation.basis": "Population basis",
+  "plan.protonation.first_transition": "First macroscopic pKa {pka}",
+  "plan.protonation.basis_reference37": "37 °C · measured first pKa",
+  "plan.protonation.basis_titration25": "25 °C · five measured pKas",
+  "plan.protonation.basis_model": "Model only · pKasso / MolGpKa",
+  "plan.protonation.basis_short_reference37": "37 °C first pKa",
+  "plan.protonation.basis_short_titration25": "25 °C titration",
+  "plan.protonation.basis_short_model": "Model only",
+  "plan.protonation.basis_note_reference37": "The measured first pKa sets the neutral-to-monoanion ratio. The other four transitions use model estimates. The original model gave {raw} for the first step.",
+  "plan.protonation.basis_note_titration25": "Five measured pKas determine the charge fractions at this temperature. The original model gave {raw} for the first step.",
+  "plan.protonation.basis_note_model": "These curves use unadjusted pKasso populations. The model summarizes the first transition as {raw} across its pH grid. The apparent pKa can vary across that grid.",
+  "plan.protonation.basis_updating": "Recalculating the distribution…",
+  "plan.protonation.charge_totals": "Solution fractions by net charge at the selected pH",
+  "plan.protonation.macro_measured_note": "Adjacent charge fractions follow the listed pKas. Within a charge, the fraction assigned to each hydroxyl pattern uses the model’s relative proportions at pH 7.5.",
+  "plan.protonation.measured_step": "measured",
+  "plan.protonation.positional_note": "The experiment measures total charge. Percentages for individual hydroxyl positions are model estimates.",
+  "plan.protonation.modeled_step": "modeled"
 }

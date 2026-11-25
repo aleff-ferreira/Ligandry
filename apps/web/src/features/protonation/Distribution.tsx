@@ -16,7 +16,8 @@ export function Distribution({
   focus: string;
   onIndex: (n: number) => void;
 }) {
-  const [mode, setMode] = useState<'states' | 'charge'>('states');
+  const measured = doc.method.population_basis?.reference !== undefined;
+  const [mode, setMode] = useState<'states' | 'charge'>(measured ? 'charge' : 'states');
   const [logScale, setLogScale] = useState(false);
   const top = [...doc.states]
     .sort((a, b) => Math.max(...b.populations.map((v) => v ?? 0)) - Math.max(...a.populations.map((v) => v ?? 0)))

@@ -26,8 +26,9 @@ from .problem import api_error
 
 router = APIRouter(prefix="/api/protonation", tags=["protonation"])
 VERSION = "0.6.5"
-SCHEMA = 1
+SCHEMA = 2
 WORKER = Path(__file__).resolve().parents[1] / "prep" / "protonation_worker.py"
+PROFILES = WORKER.with_name("protonation_profiles.py")
 SLOT = threading.BoundedSemaphore(1)
 SAVE_LOCK = threading.Lock()
 
@@ -42,6 +43,7 @@ class Analyze(BaseModel):
     lower: float = Field(0, ge=0, le=14, allow_inf_nan=False)
     upper: float = Field(14, ge=0, le=14, allow_inf_nan=False)
     step: Literal[0.25, 0.5, 1.0] = 0.5
+    population_basis: Literal["auto", "model", "titration25"] = "auto"
 
 
 class Selection(BaseModel):
@@ -75,6 +77,7 @@ class AnalysisSummary(BaseModel):
     charge: int
     range: PhRange
     source: dict[str, Any] | None
+    basis: str = "model"
 
 
 class ProtonationState(BaseModel):
@@ -196,6 +199,7 @@ def _summary(doc):
         charge=parent["charge"],
         range=doc["range"],
         source=doc["source"],
+        basis=doc["method"].get("population_basis", {}).get("id", "model"),
     )
 
 
@@ -208,7 +212,8 @@ def recent():
         summary = json.loads(path.read_text(encoding="utf-8"))
         if "parent" not in summary:
             summary = _summary(_result(summary["id"]))
-        inputs = json.dumps([summary[k] for k in ("name", "parent", "ph", "range", "source")], sort_keys=True)
+        inputs = json.dumps([summary[k] for k in ("name", "parent", "ph", "range", "source")]
+                            + [summary.get("basis", "model")], sort_keys=True)
         if inputs not in seen:
             seen.add(inputs)
             rows.append(summary)
@@ -226,15 +231,17 @@ def calculate(body: Analyze):
     structure, fmt, name, source = _source(body)
     n = int((body.upper - body.lower) / body.step + 1e-9)
     points = sorted({round(body.lower + i * body.step, 8) for i in range(n + 1)} | {body.ph, body.upper})
-    request = {"structure": structure, "format": fmt, "points": points}
+    request = {"structure": structure, "format": fmt, "points": points, "population_basis": body.population_basis}
     identity = [
         SCHEMA,
         VERSION,
         hashlib.sha256(WORKER.read_bytes()).hexdigest(),
+        hashlib.sha256(PROFILES.read_bytes()).hexdigest(),
         request,
         name,
         source,
         body.ph,
+        [body.lower, body.upper, body.step],
     ]
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]
     root = _root()
@@ -378,10 +385,12 @@ def _selection(doc, selection):
 @router.get("/analyses/{key}/populations.csv", response_class=Response, responses=_download("text/csv"))
 def populations(key: str):
     data = _result(key)
+    basis = data["method"].get("population_basis", {})
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(
-        ["state", "smiles", "formal_charge", "supplied", "pH", "predicted_fraction", "model", "version"]
+        ["state", "smiles", "formal_charge", "supplied", "pH", "predicted_fraction", "model", "version",
+         "population_basis", "measurement_source", "analysis_id"]
     )
     for state in data["states"]:
         for ph, value in zip(data["points"], state["populations"]):
@@ -395,6 +404,9 @@ def populations(key: str):
                     value,
                     "MolGpKa",
                     VERSION,
+                    basis.get("id", "model"),
+                    basis.get("reference", {}).get("url", ""),
+                    key,
                 ]
             )
     return Response(
@@ -407,6 +419,7 @@ def populations(key: str):
 @router.post("/analyses/{key}/sdf", response_class=Response, responses=_download("chemical/x-mdl-sdfile"))
 def export_sdf(key: str, body: Selection):
     doc = _result(key)
+    basis = doc["method"].get("population_basis", {})
     blocks = []
     for row in _selection(doc, body):
         block = (_folder(key) / (row["id"] + ".mol")).read_text().split("\n", 1)[1].rstrip()
@@ -416,6 +429,8 @@ def export_sdf(key: str, body: Selection):
             "PH": body.ph,
             "PREDICTED_FRACTION": row["probability"],
             "PREDICTOR": "pKasso " + VERSION + " / MolGpKa",
+            "POPULATION_BASIS": basis.get("id", "model"),
+            "MEASUREMENT_SOURCE": basis.get("reference", {}).get("url"),
             "ANALYSIS_ID": key,
         }
         props = "".join(f">  <{k}>\n{v}\n\n" for k, v in fields.items() if v is not None)

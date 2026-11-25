@@ -13,6 +13,11 @@ from rdkit import Chem
 from rdkit.Chem import rdDepictor
 from rdkit.Chem.Draw import rdMolDraw2D
 
+if __package__:
+    from . import protonation_profiles as profiles
+else:
+    import protonation_profiles as profiles
+
 CAP = 128
 QUERCETIN = "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12"
 QUERCETIN_SITES = {3: "3-O", 9: "4′-O", 11: "3′-O", 17: "7-O", 20: "5-O"}
@@ -138,8 +143,13 @@ def analyze(request, folder):
     parent_smiles = Chem.MolToSmiles(parent)
     core = skeleton(parent)
     core_id = Chem.MolToSmiles(core)
-    match = core.GetSubstructMatch(skeleton(Chem.MolFromSmiles(QUERCETIN)), useChirality=True)
-    is_quercetin = bool(match) and len(match) == parent.GetNumAtoms()
+    ref_core = skeleton(Chem.MolFromSmiles(QUERCETIN))
+    match = core.GetSubstructMatch(ref_core, useChirality=True)
+    is_quercetin = bool(match) and core_id == Chem.MolToSmiles(ref_core)
+    mode = request.get("population_basis", "auto")
+    if mode == "titration25" and not is_quercetin:
+        raise ValueError("This measured titration series is available for quercetin.")
+    calibrated = is_quercetin and mode != "model"
     sites = {match[idx]: label for idx, label in QUERCETIN_SITES.items()} if is_quercetin else {}
     rdDepictor.Compute2DCoords(parent)
     points = request["points"]
@@ -154,7 +164,8 @@ def analyze(request, folder):
     )
     # The displayed range can change without changing the reference for a reported macroscopic pKa.
     macro_grid = [i / 2 for i in range(29)]
-    scan = scan_pH(parent_smiles, pHs=sorted(set(points) | set(macro_grid)), **method)
+    scan_parent = Chem.MolToSmiles(Chem.MolFromSmiles(QUERCETIN)) if calibrated else parent_smiles
+    scan = scan_pH(scan_parent, pHs=sorted(set(points) | set(macro_grid)), **method)
     macro_values = combine_pkas_macro(
         macro_grid, [scan.microstate_distributions[ph].freqs_macro for ph in macro_grid]
     )
@@ -228,6 +239,22 @@ def analyze(request, folder):
         ),
         key=lambda item: item["pka"],
     )
+    reference = dict(profiles.REFERENCE_37) if is_quercetin else None
+    basis = {"id": "model", "raw_macro": macro}
+    if calibrated:
+        macro, reference = profiles.quercetin_profile(mode, macro)
+        weights = {}
+        for mol in scan.molecule_at(profiles.SHARES_PH).mols:
+            key = add(mol)
+            if key in states:
+                weights[key] = weights.get(key, 0.0) + float(mol.GetProp("Probability"))
+        if len(weights) != 32 or set(weights) != set(states) or ignored:
+            raise ValueError("Measurement-informed estimates require all 32 quercetin protonation graphs. Choose model only to inspect a partial prediction.")
+        coverage = profiles.mass_action_populations(list(states.values()), weights, macro, points)
+        counts = [len(states)] * len(points)
+        basis.update(id="reference37" if mode == "auto" else mode, reference=reference,
+                     conditional_model="MolGpKa", conditional_ph=profiles.SHARES_PH,
+                     conditional_input_smiles=scan_parent)
     site_pkas = site_estimates(parent, sites)
     annotations = {}
     for site in site_pkas:
@@ -240,7 +267,7 @@ def analyze(request, folder):
         [{"atom": atom, "note": " / ".join(values)} for atom, values in annotations.items()],
     )
     return dict(
-        schema=1,
+        schema=2,
         site_pkas=site_pkas,
         parent_smiles=parent_smiles,
         supplied_id=supplied,
@@ -259,20 +286,9 @@ def analyze(request, folder):
             torch=version("torch"),
             settings=method,
             macro_grid={"lower": 0, "upper": 14, "step": 0.5},
+            population_basis=basis,
         ),
-        reference=(
-            dict(
-                name="Quercetin",
-                pka=7.08,
-                sd=0.04,
-                from_charge=0,
-                to_charge=-1,
-                conditions="Aqueous phosphate buffer, 37 °C, ionic strength 159.1 mM",
-                url="https://pmc.ncbi.nlm.nih.gov/articles/PMC4911888/",
-            )
-            if is_quercetin
-            else None
-        ),
+        reference=reference,
     )
 
 

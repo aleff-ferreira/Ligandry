@@ -20,7 +20,7 @@ set -eu
 UV_VERSION="${LIGANDRY_UV_VERSION:-0.13.1}"
 UV_BASE_URL="${LIGANDRY_UV_BASE_URL:-https://github.com/astral-sh/uv/releases/download/$UV_VERSION}"
 UV_SHA256="${LIGANDRY_UV_SHA256:-}"          # optional extra pin; the published .sha256 file is always checked
-LIGANDRY_VERSION="0.3.2"
+LIGANDRY_VERSION="0.3.3"
 LIGANDRY_REPO="${LIGANDRY_REPO:-aleff-ferreira/Ligandry}"
 WHEEL_FILE="ligandry-$LIGANDRY_VERSION-py3-none-any.whl"
 WHEEL_URL_EXPLICIT="${LIGANDRY_WHEEL_URL:-}"
