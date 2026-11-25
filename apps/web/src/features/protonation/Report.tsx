@@ -90,6 +90,10 @@ export function Report({
   const computed = known
     ? doc.macro.find((x) => x.from_charge === known.from_charge && x.to_charge === known.to_charge)
     : undefined;
+  const referenceAlternatives = known
+    ? doc.states.filter((s) => s.charge === known.from_charge || s.charge === known.to_charge)
+    : [];
+  const missingAlternatives = referenceAlternatives.filter((s) => !selected.includes(s.id));
   useEffect(() => {
     try {
       sessionStorage.setItem('protonation:' + doc.id, JSON.stringify(choice));
@@ -217,6 +221,29 @@ export function Report({
               {label('measurement')}
             </a>
           </p>
+          {referenceAlternatives.length > 0 && (
+            <div className="space-y-2 pt-1">
+              <p>{label('reference_choices', { from: charge(known.from_charge), to: charge(known.to_charge) })}</p>
+              {missingAlternatives.length > 0 && (
+                <Button
+                  disabledReason={locked ? label('saving') : undefined}
+                  onClick={() => {
+                    setChoice((c) => ({ ...c, pins: [...selected, ...missingAlternatives.map((s) => s.id)] }));
+                    setSaved(null);
+                    setError('');
+                  }}
+                >
+                  {label('add_reference_states', { n: missingAlternatives.length })}
+                </Button>
+              )}
+              <p role="status" className="text-ink-2">
+                {label('reference_selected', {
+                  selected: referenceAlternatives.length - missingAlternatives.length,
+                  total: referenceAlternatives.length,
+                })}
+              </p>
+            </div>
+          )}
         </aside>
       )}
       {(doc.rejected > 0 || doc.returned[index]! >= doc.state_cap || doc.coverage[index]! < 0.99) && (

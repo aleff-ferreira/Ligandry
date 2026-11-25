@@ -64,3 +64,82 @@ it('keeps an explicitly selected minor state while exploring pH and distinguishe
   expect((includeMinor as HTMLInputElement).checked).toBe(true);
   expect(screen.getByText(/Use selected structures \(3\)/)).toBeTruthy();
 });
+
+it('adds both experimentally referenced charge groups without dropping a previously selected higher charge', async () => {
+  const states: State[] = ['supplied', 'major', 'minor', 'higher'].map((id, i) => ({
+    id,
+    supplied: i === 0,
+    smiles: '',
+    charge: [0, -1, -1, -2][i]!,
+    populations: [[0.01], [0.8], [0.01], [0.18]][i]!,
+    changes: i
+      ? [
+          {
+            atom: i,
+            site: ['', '5-O', '3-O', '7-O'][i],
+            element: 'O',
+            before_h: 1,
+            after_h: 0,
+            before_q: 0,
+            after_q: -1,
+          },
+        ]
+      : [],
+  }));
+  const doc: Analysis = {
+    id: 'reference-alternatives',
+    name: 'Reference test',
+    parent_smiles: '',
+    supplied_id: 'supplied',
+    ph: 7.5,
+    points: [7.5],
+    range: { lower: 7.5, upper: 7.5, step: 0.5 },
+    states,
+    coverage: [1],
+    returned: [4],
+    rejected: 0,
+    state_cap: 128,
+    site_pkas: [],
+    macro: [{ from_charge: 0, to_charge: -1, pka: 5.33 }],
+    reference: {
+      name: 'Reference test',
+      pka: 7.08,
+      sd: 0.04,
+      from_charge: 0,
+      to_charge: -1,
+      conditions: 'Aqueous',
+      url: 'https://example.org/reference',
+    },
+    method: {
+      predictor: 'pKasso',
+      version: 'test',
+      model: 'MolGpKa',
+      rdkit: 'test',
+      torch: 'test',
+    },
+  };
+  const root = createRootRoute({
+    component: () => <Report doc={doc} onEdit={vi.fn()} />,
+  });
+  const router = createRouter({
+    routeTree: root,
+    history: createMemoryHistory(),
+  });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  await router.load();
+  await userEvent.click(await screen.findByRole('checkbox', { name: 'Keep 7-O loses H' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Add unselected structures (1)' }));
+  expect(screen.getByText('3 of 3 structures at these charges selected.')).toBeTruthy();
+  expect(screen.getByText(/Use selected structures \(4\)/)).toBeTruthy();
+  expect(
+    (
+      screen.getByRole('checkbox', {
+        name: 'Keep 3-O loses H',
+      }) as HTMLInputElement
+    ).checked,
+  ).toBe(true);
+});
