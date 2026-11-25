@@ -246,7 +246,7 @@
   "engines.b2.param.protein_sequence.label": "Sequence override",
   "engines.b2.param.protein_sequence.help": "Use this sequence instead of the one read from the structure.",
   "engines.b2.param.predict_affinity.label": "Predict binding affinity",
-  "engines.b2.param.predict_affinity.help": "Also estimate whether and how strongly the molecule binds.",
+  "engines.b2.param.predict_affinity.help": "Estimate binding on standardized molecules. This can neutralize ionized sites. Turn it off to predict poses of the supplied protonation states.",
   "engines.b2.param.predict_affinity.cost": "Adds an affinity model run per molecule (not measured here).",
   "engines.b2.param.primary_score.label": "Rank by",
   "engines.b2.param.primary_score.help": "Which affinity number orders the results.",

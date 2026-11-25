@@ -39,7 +39,7 @@ from ..engines.base import Ligand
 from ..installer import get_home
 from ..paths import get_data
 from ..libstore import LibStore, StoreError
-from ..library import Library, LibraryError, NeedsMapping, UnsafeArchive, csv_columns, ingest, read_csv, smiles_syntax_problem
+from ..library import Library, LibraryError, NeedsMapping, UnsafeArchive, csv_columns, ingest, read_csv, smiles_syntax_problem, with_selection_coverage
 from ..peptides import generate_kmers
 from ..prep import depict
 from ..prep.meeko_worker import read_pdbqt
@@ -624,7 +624,7 @@ def _summary(d: Path, store: LibStore, preview: int = PREVIEW) -> Dict[str, Any]
             "supplied_pdbqt": supplied, "descriptors_ready": (not pending) and funnel["pending"] == 0 and validation.get("validator") == "rdkit",
             "used_by": referenced_by(d.name), "is_example": bool(store.get_meta("is_example")),
             "derived_from": store.get_meta("derived_from"), "selection": _selection_doc(store),
-            "source": store.get_meta("source") or {}}
+            "source": with_selection_coverage(store.get_meta("source") or {})}
 
 
 def _export(d: Path, store: LibStore) -> None:

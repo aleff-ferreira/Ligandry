@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import os
 import time
 from datetime import datetime, timezone
@@ -24,6 +23,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .engines import REGISTRY
 from .engines.base import known_version
+from .library import protonation_receipt
 from .paths import get_data, get_home
 from .prep.meeko_worker import canonical_json, safe_name
 
@@ -237,11 +237,9 @@ def seal(plan: Optional[Dict[str, Any]], run_id: str, config: Dict[str, Any], ru
         "hashes": {"plan": plan_hash, "result": None, "audit": audit_hash},
         "legacy": legacy, "sealed_by": "ligandry.record.seal",
     }
-    library_id = record["inputs"]["library"]["id"]
-    if isinstance(library_id, str) and re.fullmatch(r"[0-9a-f]{12}", library_id):
-        receipt_path = get_data() / "libraries" / library_id / "protonation.json"
-        if receipt_path.is_file():
-            record["inputs"]["library"]["protonation"] = json.loads(receipt_path.read_text(encoding="utf-8"))
+    protonation = protonation_receipt(get_data(), record["inputs"]["library"]["id"])
+    if protonation is not None:
+        record["inputs"]["library"]["protonation"] = protonation
     folder = Path(run_folder) if run_folder else run_dir(run_id)
     try:
         write_record_file(folder / "record.json", record)

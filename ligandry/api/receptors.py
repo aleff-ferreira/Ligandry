@@ -253,6 +253,23 @@ class PocketScanIn(BaseModel):
     max_pockets: int = Field(5, ge=1, le=20)
 
 
+class P2RankPocket(BaseModel):
+    id: str
+    rank: int
+    center: List[float]
+    residues: List[str]
+    surface_atoms: int
+    probability: float
+    method: str
+
+
+class P2RankPocketsDoc(BaseModel):
+    available: bool
+    scanned: bool
+    method: str
+    pockets: List[P2RankPocket]
+
+
 class SavedPocket(BaseModel):
     id: str
     name: str
@@ -1330,13 +1347,13 @@ def _p2rank_doc(found: Optional[list]) -> dict:
             "pockets": [{k: v for k, v in row.items() if k != "points"} for row in found or []]}
 
 
-@router.get("/{target_id}/pockets/p2rank")
+@router.get("/{target_id}/pockets/p2rank", response_model=P2RankPocketsDoc)
 def p2rank_pockets(target_id: str) -> dict:
     """Report local availability and results for this exact target preparation."""
     return _p2rank_doc(p2rank.cached(_load(target_id)))
 
 
-@router.post("/{target_id}/pockets/p2rank")
+@router.post("/{target_id}/pockets/p2rank", response_model=P2RankPocketsDoc)
 def predict_p2rank_pockets(target_id: str) -> dict:
     """Run the optional local CPU predictor on protein coordinates only."""
     try:

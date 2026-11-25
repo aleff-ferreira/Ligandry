@@ -655,17 +655,17 @@ def results_summary(run_id: str, hit_rule: Optional[str] = Query(None, descripti
         raise _invalid("E_HIT_RULE", str(exc))
     rule = out.get("rule") or {}
     engine = out.get("engine")
-    unit = shaped.SCORE_META.get(engine or "", {}).get("unit")
+    unit = table.metrics.get(engine or "", {}).get("unit")
     direction = out.get("direction")
     per_engine = {}
     for e in table.engines:
         values = sorted(c["score_value"] for r in table.rows for eid, c in r["engines"].items()
                         if eid == e and c.get("score_value") is not None and (c.get("flex") or {}).get("valid", True))
         if values:
-            best, worst = (values[0], values[-1]) if shaped.SCORE_META.get(e, {}).get("direction", "lower_better") == "lower_better" else (values[-1], values[0])
-            per_engine[e] = {"docked": len(values), "best": shaped.figure(best, "results", unit=shaped.SCORE_META.get(e, {}).get("unit")),
-                             "median": shaped.figure(values[len(values) // 2], "results", unit=shaped.SCORE_META.get(e, {}).get("unit")),
-                             "worst": shaped.figure(worst, "results", unit=shaped.SCORE_META.get(e, {}).get("unit"))}
+            best, worst = (values[0], values[-1]) if table.metrics.get(e, {}).get("direction", "lower_better") == "lower_better" else (values[-1], values[0])
+            per_engine[e] = {"docked": len(values), "best": shaped.figure(best, "results", unit=table.metrics.get(e, {}).get("unit")),
+                             "median": shaped.figure(values[len(values) // 2], "results", unit=table.metrics.get(e, {}).get("unit")),
+                             "worst": shaped.figure(worst, "results", unit=table.metrics.get(e, {}).get("unit"))}
         else:
             per_engine[e] = {"docked": 0, "best": shaped.missing("no score from this engine yet"), "median": shaped.missing("no score from this engine yet"),
                              "worst": shaped.missing("no score from this engine yet")}
@@ -739,7 +739,7 @@ def result_detail(run_id: str, ligand: str) -> Dict[str, Any]:
             ),
         }
         main_eng = table.main_engine
-        main_meta = shaped.SCORE_META.get(main_eng or "", {})
+        main_meta = table.metrics.get(main_eng or "", {})
         unit = main_meta.get("unit")
         direction = main_meta.get("direction", "lower_better")
         target_cell = row["engines"].get(main_eng or "") if main_eng else None
@@ -823,6 +823,7 @@ def _terms_of(spec: Dict[str, Any]) -> List[Term]:
 
 def _ranking_doc(run_id: str) -> Dict[str, Any]:
     st = store()
+    run = st.get_run(run_id)
     saved = st.get_ranking(run_id)
     table = st.score_table(run_id)
     available: Dict[str, Dict[str, Any]] = {}
@@ -831,7 +832,7 @@ def _ranking_doc(run_id: str) -> Dict[str, Any]:
             continue
         for key in ["score"] + sorted(r["extras"]):
             source = f"{r['engine']}.{key}"
-            meta = (shaped.SCORE_META.get(r["engine"], {}) if key == "score" else shaped.EXTRA_META.get(key, {}))
+            meta = (shaped.score_metadata(r["engine"], run, r) if key == "score" else shaped.EXTRA_META.get(key, {}))
             available.setdefault(source, {"source": source, "label": source, "engine": r["engine"],
                                           "unit": meta.get("unit"),
                                           "direction": r.get("direction") if key == "score" and r.get("direction")

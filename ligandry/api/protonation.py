@@ -13,12 +13,13 @@ import tempfile
 import threading
 import uuid
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
+from ..library import with_selection_coverage
 from ..paths import get_data, get_home
 from . import libraries
 from .problem import api_error
@@ -51,6 +52,68 @@ class Selection(BaseModel):
 class Save(Selection):
     name: str = Field(min_length=1, max_length=120)
     request_id: uuid.UUID
+
+
+class ProtonationStatus(BaseModel):
+    available: bool
+    component: str
+    version: str
+
+
+class PhRange(BaseModel):
+    lower: float
+    upper: float
+    step: float
+
+
+class AnalysisSummary(BaseModel):
+    id: str
+    name: str
+    ph: float
+    states: int
+    parent: str
+    charge: int
+    range: PhRange
+    source: dict[str, Any] | None
+
+
+class ProtonationState(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    id: str
+    smiles: str
+    charge: int
+    supplied: bool
+    changes: list[dict[str, Any]]
+    populations: list[float | None]
+
+
+class AnalysisResult(BaseModel):
+    # Archived worker versions can supply additional chemistry and provenance fields.
+    model_config = ConfigDict(extra="allow")
+    id: str
+    name: str
+    ph: float
+    range: PhRange
+    parent_smiles: str
+    points: list[float]
+    states: list[ProtonationState]
+    coverage: list[float]
+    rejected: int
+    state_cap: int
+    method: dict[str, Any]
+    reference: dict[str, Any] | None
+    site_pkas: list[dict[str, Any]]
+    macro: list[dict[str, Any]]
+    source: dict[str, Any] | None
+
+
+class SavedStateSet(BaseModel):
+    id: str
+    name: str
+
+
+def _download(media_type: str) -> dict:
+    return {200: {"content": {media_type: {"schema": {"type": "string", "format": "binary"}}}}}
 
 
 def _runtime():
@@ -113,7 +176,7 @@ def _source(body):
     )
 
 
-@router.get("/status")
+@router.get("/status", response_model=ProtonationStatus)
 def status():
     return {
         "available": os.access(_runtime(), os.X_OK),
@@ -136,7 +199,7 @@ def _summary(doc):
     )
 
 
-@router.get("/analyses")
+@router.get("/analyses", response_model=list[AnalysisSummary])
 def recent():
     paths = sorted(_root().glob("*/summary.json"), key=lambda p: p.stat().st_mtime, reverse=True)
     seen = set()
@@ -154,7 +217,7 @@ def recent():
     return rows
 
 
-@router.post("/analyses")
+@router.post("/analyses", response_model=AnalysisResult, response_model_exclude_unset=True)
 def calculate(body: Analyze):
     if body.lower >= body.upper or not body.lower <= body.ph <= body.upper:
         raise api_error(
@@ -245,17 +308,17 @@ def calculate(body: Analyze):
         SLOT.release()
 
 
-@router.get("/analyses/{key}")
+@router.get("/analyses/{key}", response_model=AnalysisResult, response_model_exclude_unset=True)
 def analysis(key: str):
     return _result(key)
 
 
-@router.get("/analyses/{key}/sites.png")
+@router.get("/analyses/{key}/sites.png", response_class=FileResponse, responses=_download("image/png"))
 def sites_image(key: str):
     return FileResponse(_folder(key) / "sites.png", media_type="image/png")
 
 
-@router.get("/analyses/{key}/structures/{state}.png")
+@router.get("/analyses/{key}/structures/{state}.png", response_class=FileResponse, responses=_download("image/png"))
 def structure_image(key: str, state: str):
     if not re.fullmatch(r"[0-9a-f]{16}", state):
         raise api_error(404, "E_PROTONATION_STATE", "This structure could not be found.")
@@ -265,7 +328,7 @@ def structure_image(key: str, state: str):
     return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
 
 
-@router.get("/analyses/{key}/structures/{state}.mol")
+@router.get("/analyses/{key}/structures/{state}.mol", response_class=FileResponse, responses=_download("chemical/x-mdl-molfile"))
 def molecule_file(key: str, state: str):
     if not re.fullmatch(r"[0-9a-f]{16}", state):
         raise api_error(404, "E_PROTONATION_STATE", "This structure could not be found.")
@@ -312,7 +375,7 @@ def _selection(doc, selection):
     return rows
 
 
-@router.get("/analyses/{key}/populations.csv")
+@router.get("/analyses/{key}/populations.csv", response_class=Response, responses=_download("text/csv"))
 def populations(key: str):
     data = _result(key)
     out = io.StringIO()
@@ -341,7 +404,7 @@ def populations(key: str):
     )
 
 
-@router.post("/analyses/{key}/sdf")
+@router.post("/analyses/{key}/sdf", response_class=Response, responses=_download("chemical/x-mdl-sdfile"))
 def export_sdf(key: str, body: Selection):
     doc = _result(key)
     blocks = []
@@ -364,7 +427,7 @@ def export_sdf(key: str, body: Selection):
     )
 
 
-@router.post("/analyses/{key}/libraries", status_code=201)
+@router.post("/analyses/{key}/libraries", status_code=201, response_model=SavedStateSet)
 def save_set(key: str, body: Save):
     doc = _result(key)
     states = _selection(doc, body)
@@ -386,6 +449,8 @@ def save_set(key: str, body: Save):
         selected=states,
     )
     fingerprint = hashlib.sha256(json.dumps([body.name, receipt], sort_keys=True).encode()).hexdigest()
+    # Preserve the identity of retries made with earlier versions of the workbench.
+    receipt = with_selection_coverage(receipt)
     # The same client operation always addresses the same set, including after a service restart.
     library_id = hashlib.sha256((key + body.request_id.hex).encode()).hexdigest()[:12]
     root = libraries._root()

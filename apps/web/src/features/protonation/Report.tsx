@@ -6,6 +6,7 @@ import { apiTransport } from '../../shared/plan';
 import { Button } from '../../shared/ui';
 import { formatDecimal } from '../../shared/lib';
 import { Distribution } from './Distribution';
+import { PopulationSelection } from './PopulationSelection';
 import {
   charge,
   defaultIds,
@@ -73,6 +74,9 @@ export function Report({
   const major = ranked.find((s) => s.populations[index] != null);
   const shown = doc.states.find((s) => s.id === (focus ?? major?.id)) ?? doc.states[0]!;
   const selected = pins ?? defaultIds(doc, index);
+  const selectedStates = doc.states.filter((s) => selected.includes(s.id));
+  const unreportedCount = selectedStates.filter((s) => s.populations[index] == null).length;
+  const reportedPopulation = selectedStates.reduce((sum, s) => sum + (s.populations[index] ?? 0), 0);
   const ph = doc.points[index]!;
   const root = pathFor(doc.id);
   const netCharges = [...new Set(doc.states.map((s) => s.charge))].sort((a, b) => b - a);
@@ -85,7 +89,7 @@ export function Report({
     ? filtered
     : filtered.filter((s, i) => i < 5 || s.supplied || selected.includes(s.id) || s.id === shown.id);
   const targetName = setName.trim() || doc.name + ' · pH ' + ph;
-  const payload = { ph, states: doc.states.filter((s) => selected.includes(s.id)).map((s) => s.id) };
+  const payload = { ph, states: selectedStates.map((s) => s.id) };
   const known = doc.reference;
   const computed = known
     ? doc.macro.find((x) => x.from_charge === known.from_charge && x.to_charge === known.to_charge)
@@ -94,6 +98,15 @@ export function Report({
     ? doc.states.filter((s) => s.charge === known.from_charge || s.charge === known.to_charge)
     : [];
   const missingAlternatives = referenceAlternatives.filter((s) => !selected.includes(s.id));
+  function addStates(ids: string[]) {
+    setChoice((c) => ({ ...c, pins: [...new Set([...selected, ...ids])] }));
+    setSaved(null);
+    setError('');
+  }
+  function reviewStates() {
+    stateTable.current?.focus({ preventScroll: true });
+    stateTable.current?.scrollIntoView?.({ block: 'start' });
+  }
   useEffect(() => {
     try {
       sessionStorage.setItem('protonation:' + doc.id, JSON.stringify(choice));
@@ -224,18 +237,12 @@ export function Report({
           {referenceAlternatives.length > 0 && (
             <div className="space-y-2 pt-1">
               <p>{label('reference_choices', { from: charge(known.from_charge), to: charge(known.to_charge) })}</p>
-              {missingAlternatives.length > 0 && (
-                <Button
-                  disabledReason={locked ? label('saving') : undefined}
-                  onClick={() => {
-                    setChoice((c) => ({ ...c, pins: [...selected, ...missingAlternatives.map((s) => s.id)] }));
-                    setSaved(null);
-                    setError('');
-                  }}
-                >
-                  {label('add_reference_states', { n: missingAlternatives.length })}
-                </Button>
-              )}
+              <Button
+                disabledReason={locked ? label('saving') : undefined}
+                onClick={() => missingAlternatives.length ? addStates(missingAlternatives.map((s) => s.id)) : reviewStates()}
+              >
+                {missingAlternatives.length ? label('add_reference_states', { n: missingAlternatives.length }) : label('review_states')}
+              </Button>
               <p role="status" className="text-ink-2">
                 {label('reference_selected', {
                   selected: referenceAlternatives.length - missingAlternatives.length,
@@ -299,10 +306,7 @@ export function Report({
               <button
                 type="button"
                 className="underline"
-                onClick={() => {
-                  stateTable.current?.focus({ preventScroll: true });
-                  stateTable.current?.scrollIntoView?.({ block: 'start' });
-                }}
+                onClick={reviewStates}
               >
                 {label('back_to_states')}
               </button>
@@ -401,6 +405,7 @@ export function Report({
       >
         <h2 className="font-semibold">{label('choose_states')}</h2>
         <p className="text-sm text-ink-2">{label('pin_hint')}</p>
+        <PopulationSelection doc={doc} index={index} selected={selected} locked={locked} onAdd={addStates} />
         <div className="flex flex-wrap items-center gap-3 text-sm">
           {sites.size > 0 && (
             <label>
@@ -522,14 +527,19 @@ export function Report({
       <section className="panel space-y-3 p-4">
         <h2 className="font-semibold">{label('use', { n: selected.length })}</h2>
         {selected.length > 0 && (
+          <p className="text-sm text-ink-2" role="status">
+            {label(unreportedCount ? 'selection_partial' : 'selection_population', {
+              p: percent(reportedPopulation), ph, n: unreportedCount,
+            })}
+          </p>
+        )}
+        {selected.length > 0 && (
           <ul aria-label={label('selected_list')} className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-ink-2">
-            {doc.states
-              .filter((s) => selected.includes(s.id))
-              .map((s) => (
+            {selectedStates.map((s) => (
                 <li key={s.id}>
                   {stateName(s)} · {label('charge', { q: charge(s.charge) })}
                 </li>
-              ))}
+            ))}
           </ul>
         )}
         <label className="block max-w-lg text-sm">

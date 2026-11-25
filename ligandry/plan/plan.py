@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..engines import REGISTRY, BatchEngine, BatchSpec, Box, Engine, JobSpec, Ligand
 from ..engines.base import known_version
+from ..library import protonation_receipt
 from ..paths import get_data, get_home
 from ..prep.grid import DEFAULT_LIGAND_TYPES, GridSpec, grid_key, pdbqt_atom_types, supplied_grid_hash
 from ..prep.ligands import tool_versions, worker_python, worker_script
@@ -510,6 +511,8 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     # ---- engines ----------------------------------------------------------------------------------
     engine_rows: List[Tuple[Engine, Any, bool, str]] = []        # (engine, draft entry, installed, detect message)
     detected_versions = {}
+    state_panel_affinity = None
+    affinity_derived = False
     for ed in draft.active_engines():
         engine = ctx.engines.get(ed.id)
         if engine is None:
@@ -524,6 +527,20 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
             notices.append(_notice("E_ENGINE_NOT_INSTALLED", "blocker", f"{engine.name} is not installed.",
                                    cause=status.message or None, subject=Subject(kind="engine", id=engine.id),
                                    fixes=[Fix(id=f"install:{engine.id}", label=f"Install {engine.name}", kind="install", component=engine.component)]))
+        if engine.id == "boltz2" and protonation_receipt(ctx.data_dir, mol_ref.id):
+            affinity_derived = "predict_affinity" not in ed.params
+            if affinity_derived:
+                ed = ed.model_copy(update={"params": {**ed.params, "predict_affinity": False}})
+            state_panel_affinity = ed.params["predict_affinity"]
+            if state_panel_affinity:
+                notices.append(_notice("B2-STATE-AFFINITY", "heads_up", "Boltz-2 affinity mode can neutralize the selected protonation states.",
+                                       effect="To compare poses of the supplied states, turn off Predict binding affinity in Boltz-2 settings.",
+                                       subject=Subject(kind="engine", id=engine.id),
+                                       fixes=[Fix(id="engines", label="Open engine settings", kind="navigate", to="engines")]))
+            else:
+                notices.append(_notice("B2-STATE-POSE", "info", "Boltz-2 will predict structures for the selected protonation states.",
+                                       effect="The score is structure confidence. Affinity mode uses standardized molecules.",
+                                       subject=Subject(kind="engine", id=engine.id)))
         engine_rows.append((engine, ed, status.installed, status.message or ""))
     if not engine_rows:
         notices.append(_notice("E_NO_ENGINES", "blocker", "No engine chosen yet.",
@@ -635,7 +652,8 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                               "prepared": receptor.prepared_sha if receptor else None, "library": mol_ref.sha256,
                               "versions": {**(versions or {}), **engine_versions}, "limits": {eid: (_limits_identity(lim) if lim else None) for eid, lim in limits_by_engine.items()},
                               "installed": {e.id: inst for e, _, inst, _ in engine_rows}, "legacy": ctx.legacy,
-                              **({"supplied_grids": supplied_grids} if supplied_grids else {})})
+                              **({"supplied_grids": supplied_grids} if supplied_grids else {}),
+                              **({"boltz2_state_panel_affinity": state_panel_affinity} if state_panel_affinity is not None else {})})
     plan_id = plan_hash[:12]
 
     set_key = set_hash(active) if active else "empty"
@@ -975,12 +993,18 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
             reads_reason = "Reads the SMILES; the engine decides how the molecule moves."
         else:
             reads_reason = copy.GNINA_SDF_NOTE if engine.id == "gnina" else f"Reads the {reads_file.upper()} file and perceives rotatable bonds itself."
-        diff = [{"key": k, "preset": from_preset[k], "value": v} for k, v in ed.params.items() if k in from_preset and from_preset[k] != v]
+        chosen = ed.params
+        if engine.id == "boltz2" and affinity_derived:
+            chosen = {k: v for k, v in ed.params.items() if k != "predict_affinity"}
+        effective = _effective(engine, params, chosen, from_preset, seed_status, device_key)
+        if engine.id == "boltz2" and affinity_derived:
+            effective["predict_affinity"].provenance = "derived"
+        diff = [{"key": k, "preset": from_preset[k], "value": v} for k, v in chosen.items() if k in from_preset and from_preset[k] != v]
         command = _command(engine, params, box)
         engine_plans.append(EnginePlan(
             id=engine.id, name=engine.name, use=True, installed=installed, status=status, reason=reason,   # type: ignore[arg-type]
             preset=PresetDoc(id=pid, name=PRESET_NAMES[pid], diff=diff),                                   # type: ignore[arg-type]
-            effective_params=_effective(engine, params, ed.params, from_preset, seed_status, device_key), params=params,
+            effective_params=effective, params=params,
             workers=ed.workers or 1, batch_size=ed.batch_size,
             batch_rule="sized so a batch lasts a few minutes" if ed.batch_size is None else f"{ed.batch_size} molecules per batch",
             timeout_s=ed.timeout_s, buckets=[Bucket(**b) for b in buckets] or None, command=command, honours=honours,
@@ -995,7 +1019,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         role = PRESET_NAMES[pid] if engine.id != "gnina" else ("re-scoring" if ed.params.get("cnn_scoring", "rescore") == "rescore" else PRESET_NAMES[pid])
         facts_engines.append((engine.name, role))
         engine_methods.append((engine.name, f"{PRESET_NAMES[pid]}: " + ", ".join(f"{k} {v}" for k, v in sorted(params.items()) if k not in ("maps_fld",))))
-        any_chosen_engine = any_chosen_engine or pid != "balanced" or bool(ed.params)
+        any_chosen_engine = any_chosen_engine or pid != "balanced" or bool(chosen)
 
     # ---- flexibility summary ----------------------------------------------------------------------
     audited_rows = [r for r in rows if r.free is not None]

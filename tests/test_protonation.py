@@ -80,8 +80,27 @@ def test_selection_provenance_and_retry(client, example):
     detail = client.get("/api/libraries/" + lib).json()
     assert detail["total"] == 2
     assert detail["source"]["selected"][0]["probability"] is None
+    assert detail["source"]["enumerated_population"] == 1.0
+    assert detail["source"]["selected_population"] is None
+    assert detail["source"]["selected_reported_population"] == 1.0
+    assert detail["source"]["selected_unreported_count"] == 1
     sealed = record.seal(None, "123abc", {"library_id": lib})
     assert sealed["inputs"]["library"]["protonation"] == detail["source"]
+
+
+def test_saved_fraction_is_for_selected_states_at_the_saved_ph(client, example):
+    from ligandry.library import with_selection_coverage
+
+    key, ids = example
+    body = {"request_id": str(uuid.uuid4()), "name": "Parent", "states": [ids[0]], "ph": 7.5}
+    saved = client.post("/api/protonation/analyses/" + key + "/libraries", json=body)
+    assert saved.status_code == 201
+    source = client.get("/api/libraries/" + saved.json()["id"]).json()["source"]
+    assert source["selected_population"] == 0.01 and source["enumerated_population"] == 1.0
+    assert source["selected_unreported_count"] == 0
+    old = {k: source[k] for k in ("kind", "selected", "retained_population")}
+    assert with_selection_coverage(old)["selected_population"] == 0.01
+    assert "selected_population" not in old
 
 
 def test_exports_use_selected_ph_and_identity(client, example):
