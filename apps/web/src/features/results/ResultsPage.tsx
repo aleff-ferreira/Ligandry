@@ -1058,7 +1058,7 @@ export function ResultsPage() {
                         const cell = row.scores[col.id];
                         const figKind: FigureKind =
                           col.kind === "ki"
-                            ? "decimal"
+                            ? "ki"
                             : ((col.kind ?? (col.unit === 'kcal/mol' ? 'energy' : 'generic')) as FigureKind);
                         return (
                           <td key={col.id} className="py-2 pr-3 text-right">

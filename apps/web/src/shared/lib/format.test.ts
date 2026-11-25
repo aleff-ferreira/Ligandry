@@ -10,11 +10,14 @@ import {
   formatDurationRange,
   formatEnergy,
   formatHash,
+  formatKi,
+  formatKiBounds,
   formatKiRange,
   formatPercent,
   formatProbability,
   formatRelative,
   formatTorsionalTerm,
+  kiToNanomolar,
 } from './format';
 
 describe('format (UX_SPEC 8.11)', () => {
@@ -29,6 +32,25 @@ describe('format (UX_SPEC 8.11)', () => {
   });
   it('prints Ki as a range with two significant digits and a unit per number', () => {
     expect(formatKiRange(6200, 210, 180000)).toBe(`about 6.2${NBSP}µM (210${NBSP}nM to 180${NBSP}µM)`);
+  });
+  it('rounds a docking-derived Ki to two significant digits and lets the rounded number pick the unit', () => {
+    expect(formatKi(696.22).text).toBe(`700${NBSP}nM`);
+    expect(formatKi(6200).text).toBe(`6.2${NBSP}µM`);
+    expect(formatKi(999.6).text).toBe(`1${NBSP}µM`);
+    expect(formatKi(999600).text).toBe(`1${NBSP}mM`);
+    expect(formatKi(0.35).text).toBe(`0.35${NBSP}nM`);
+    expect(formatKi(Number.NaN).unit).toBe('nM');
+  });
+  it('prints the two ends of a Ki range without the middle', () => {
+    expect(formatKiBounds(23.2, 20886)).toBe(`23${NBSP}nM to 21${NBSP}µM`);
+  });
+  it('reads a Ki in any concentration unit as nanomolar and refuses other units', () => {
+    expect(kiToNanomolar(0.7, 'µM')).toBeCloseTo(700, 6);
+    expect(kiToNanomolar(700, 'nM')).toBe(700);
+    expect(kiToNanomolar(2, 'mM')).toBe(2e6);
+    expect(kiToNanomolar(1e-6, 'M')).toBeCloseTo(1000, 6);
+    expect(kiToNanomolar(5, 'kcal/mol')).toBeNull();
+    expect(kiToNanomolar(Number.POSITIVE_INFINITY, 'nM')).toBeNull();
   });
   it('prints durations and ranges', () => {
     expect(formatDuration(41 * 60)).toBe(`41${NBSP}min`);

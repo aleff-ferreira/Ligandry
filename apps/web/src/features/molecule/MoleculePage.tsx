@@ -18,7 +18,9 @@ import {
   PocketDiagram2D,
   type FlexAudit,
 } from "../../shared/chem";
-import { formatCount, formatDecimal } from "../../shared/lib";
+import { formatCount, formatDecimal, formatKiBounds, kiToNanomolar } from "../../shared/lib";
+import { PoseLandscape } from "./PoseLandscape";
+import { poseLandscape } from "./poseLandscape";
 import { copy, copyCode } from "../../shared/messages";
 import { useBreadcrumb, usePageShortcut } from "../../shared/shell";
 import {
@@ -162,10 +164,19 @@ function poseForViewer(text: string): string {
   return text.split("$$$$")[0] ?? text;
 }
 
+/** The two ends of a derived Ki, worded in their own units, or null when the server sent no range (a bare point is never given a range here). */
+function kiRange(fig: FigureLike): string | null {
+  const range = fig.uncertainty;
+  if (!range) return null;
+  const low = kiToNanomolar(range.low, fig.unit);
+  const high = kiToNanomolar(range.high, fig.unit);
+  return low === null || high === null ? null : formatKiBounds(low, high);
+}
+
 function describeScoreColumn(
   colId: string,
   fig: FigureLike,
-): { label: string; hint: string; engine: string | null } {
+): { label: string; hint: string; engine: string | null; isKi?: boolean } {
   const key = colId.toLowerCase();
   if (key === "adg.dg" || key === "autodock_dg" || key === "autodock-gpu") {
     return {
@@ -193,6 +204,7 @@ function describeScoreColumn(
       label: copy("results.molecule.score.adg_ki.label"),
       hint: copy("results.molecule.score.adg_ki.hint"),
       engine: "autodock-gpu",
+      isKi: true,
     };
   }
   return {
@@ -375,6 +387,17 @@ export function MoleculePage() {
         }));
       }),
     [rawPoses, id],
+  );
+
+  // How decisive rank 1 is: only AutoDock-GPU's run energies are read this way (one search, many starts, one scale).
+  const landscape = useMemo(
+    () =>
+      poseLandscape(
+        poseList
+          .filter((p) => p.engine === "autodock-gpu")
+          .map((p) => ({ energy: p.score?.value ?? null, rmsdToBest: p.rmsd_to_best?.value ?? null })),
+      ),
+    [poseList],
   );
 
   const defaultPoseId = Object.values(rawPoses?.engines ?? {}).find((engine) => engine.best_pose_id)?.best_pose_id;
@@ -723,6 +746,8 @@ export function MoleculePage() {
             {copy("results.molecule.pose_unavailable")}
           </p>
         ) : (
+          <>
+          {landscape ? <PoseLandscape view={landscape} /> : null}
           <div className="panel-scroll">
             <table className="w-full border-collapse text-sm">
               <caption className="sr-only">
@@ -817,6 +842,7 @@ export function MoleculePage() {
               </tbody>
             </table>
           </div>
+          </>
         )}
       </section>
     </div>
@@ -1578,8 +1604,14 @@ export function MoleculePage() {
                       basis={fig.basis ?? `score:${colId}:${data.ligand}`}
                       provenance={data.explain?.[colId]}
                       invalid={data.invalid ?? null}
+                      kind={meta.isKi ? "ki" : undefined}
                     />
                   </div>
+                  {meta.isKi && kiRange(fig) ? (
+                    <p className="num text-xs text-ink-2" data-ki-range>
+                      {copy("results.molecule.score.adg_ki.range", { range: kiRange(fig) })}
+                    </p>
+                  ) : null}
                   <p className="text-xs text-ink-3">{meta.hint}</p>
                 </dd>
               </div>
