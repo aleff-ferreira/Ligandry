@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .engines import REGISTRY
+from .engines.base import known_version
 from .paths import get_data, get_home
 from .prep.meeko_worker import canonical_json, safe_name
 
@@ -169,13 +170,13 @@ def _environment(plan: Dict[str, Any]) -> Dict[str, Any]:
                 exe_sha = _file_sha256(det.executable)
             except Exception:                                      # noqa: BLE001
                 version = None
-        version = version or versions.get(f"engine:{ep['id']}")
+        version = known_version(version, versions.get(f"engine:{ep['id']}"))
         comp_id = getattr(reg, "component", ep["id"])
         locked = components_lock.get(comp_id) if isinstance(components_lock, dict) else None
         if exe_sha is None and isinstance(locked, dict):
             exe_sha = locked.get("sha256")
         if version is None and isinstance(locked, dict):
-            version = locked.get("version")
+            version = known_version(locked.get("version"))
         engines.append({"id": ep["id"], "version": version, "limits": ep.get("limits")})
         components.append({"id": comp_id, "version": version, "sha256": exe_sha, "source": "installed"})
     for tool in ("meeko", "rdkit", "autogrid4", "pdb2pqr"):
@@ -397,12 +398,26 @@ def receipts_for(run: Dict[str, Any], results: Iterable[Dict[str, Any]], record:
                 out.append(_receipt("seed", None, eid, planned_seeds, None, "not_verifiable", NOT_REPORTED.format(engine=name)))
             else:
                 out.append(_receipt("seed", None, eid, planned_seeds, None, "pending"))
-        planned_version = next((e.get("version") for e in (record.get("environment") or {}).get("engines", []) if e.get("id") == eid), None)
+        sealed_engine = next((e for e in (record.get("environment") or {}).get("engines", []) if e.get("id") == eid), {})
+        limits = sealed_engine.get("limits") or {}
+        measured = limits.get("engine_version") if limits.get("verified") and limits.get("source") == "probe" else None
+        planned_version = known_version((plan.get("reproducibility", {}).get("versions") or {}).get(f"engine:{eid}"),
+                                        sealed_engine.get("version"), measured)
         observed_versions = sorted({r["meta"].get("engine_version") for r in engine_rows if isinstance(r.get("meta"), dict) and r["meta"].get("engine_version")})
         if observed_versions:
-            ok = planned_version is None or any(planned_version in v or v in planned_version for v in observed_versions)
-            out.append(_receipt("engine_version", None, eid, planned_version, observed_versions, "confirmed" if ok and planned_version else "not_verifiable" if planned_version is None else "differs",
-                                None if planned_version else "the plan recorded no version for this engine", {"file": "dlg", "line": None, "field": "AutoDock-GPU version"}))
+            def version_key(value: str) -> str:
+                adapter = REGISTRY.get(eid)
+                parsed = (adapter.parse_version(value) if adapter is not None else None) or value
+                return parsed[1:] if parsed[:1].lower() == "v" and parsed[1:2].isdigit() else parsed
+
+            if planned_version is None:
+                verdict, reason = "not_verifiable", "The sealed plan contains no measured engine version."
+            elif all(version_key(v) == version_key(planned_version) for v in observed_versions):
+                verdict, reason = "confirmed", None
+            else:
+                verdict, reason = "differs", f"The plan expected {planned_version}. The engine reported {', '.join(observed_versions)}."
+            out.append(_receipt("engine_version", None, eid, planned_version, observed_versions, verdict, reason,
+                                {"file": "dlg" if eid == "autodock-gpu" else None, "line": None, "field": "engine version"}))
         elif engine_rows:
             out.append(_receipt("engine_version", None, eid, planned_version, None, "not_verifiable", NOT_REPORTED.format(engine=name)))
         stops = [r["meta"].get("stop") for r in engine_rows if isinstance(r.get("meta"), dict) and r["meta"].get("stop")]
