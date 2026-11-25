@@ -72,11 +72,13 @@ cd Ligandry
 ./install.sh
 ```
 
-Every install path verifies SHA-256 digests, sets up an isolated [`uv`](https://github.com/astral-sh/uv) + Python 3.12 launcher inside `~/.ligandry`, links `~/.local/bin/ligandry`, adds a clickable **Ligandry** shortcut to the **Ubuntu App Grid** / **Windows 11 Start Menu (WSLg)**, starts the loopback server, and opens Ligandry in your browser.
+The installer verifies SHA-256 digests, sets up an isolated [`uv`](https://github.com/astral-sh/uv) + Python 3.12 launcher inside `~/.ligandry`, and links `~/.local/bin/ligandry`. It opens Ligandry in your browser and adds a **Ligandry** icon to the Windows desktop (via WSL2) or the Linux desktop when one is available. Rerun the installer to add the icon to an existing installation.
 
 ### Everyday Usage
 
-Once installed, four commands (or the Start Menu / App Grid **Ligandry** icon) cover day-to-day operation:
+Double-click **Ligandry** on your desktop to open the workbench in your browser. The shortcut starts the local server if needed. Ligandry also appears in the Linux applications menu. If your desktop asks you to trust the shortcut, right-click it and select **Allow Launching**.
+
+The same controls are available from the terminal.
 
 ```bash
 ligandry          # Opens Ligandry in your browser (starts the background server if stopped)

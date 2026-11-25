@@ -70,6 +70,126 @@ human() {   # megabytes -> "444 GB", "3.1 GB" or "512 MB"
   elif [ "$1" -ge 1024 ]; then printf '%s.%s GB' "$(($1 * 10 / 1024 / 10))" "$(($1 * 10 / 1024 % 10))"
   else printf '%s MB' "$1"; fi
 }
+register_shortcuts() {
+  # Keep this in the bootstrap so it also works when reopening an older installation of the same version.
+  shortcut_python="$LAUNCHER/bin/python"
+  if [ ! -x "$shortcut_python" ]; then
+    shortcut_python="$(command -v python3 || true)"
+  fi
+  [ -n "$shortcut_python" ] || return 0
+  "$shortcut_python" - "$PREFIX" "$SRC" <<'PY' || line "Could not register the shortcuts. Open Ligandry with $LAUNCHER/bin/ligandry open."
+import base64
+import os
+import pwd
+import shutil
+import subprocess
+import sys
+import sysconfig
+import tempfile
+from pathlib import Path
+
+home = Path.home()
+prefix = Path(sys.argv[1]).absolute()
+package = Path(sysconfig.get_path("purelib")) / "ligandry"
+source = Path(sys.argv[2]) / "ligandry"
+command = ["/usr/bin/env"]
+if data := os.environ.get("LIGANDRY_DATA"):
+    command.append(f"LIGANDRY_DATA={Path(data).expanduser().absolute()}")
+command.extend([str(prefix / "envs/launcher/bin/ligandry"), "open", "--no-wait", "--prefix", str(prefix)])
+
+
+def desktop_value(text):
+    return text.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+
+
+def desktop_arg(text):
+    escaped = "".join("\\" + char if char in '\\\"$\x60' else char for char in text.replace("%", "%%"))
+    return f'"{escaped}"'
+
+
+def write_entry(path, contents, mode):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as file:
+        pending = Path(file.name)
+        try:
+            file.write(contents)
+            file.close()
+            pending.chmod(mode)
+            pending.replace(path)
+        finally:
+            pending.unlink(missing_ok=True)
+
+
+def windows_shortcut(distro):
+    powershell = (shutil.which("powershell.exe")
+                  or "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe")
+    user = pwd.getpwuid(os.getuid()).pw_name
+    arguments = subprocess.list2cmdline(["--distribution", distro, "--user", user, "--exec", *command])
+    icon = next((p for p in (package / "shortcut.ico", source / "shortcut.ico") if p.is_file()), None)
+    image = base64.b64encode(icon.read_bytes()).decode("ascii") if icon else ""
+    arguments = arguments.replace("'", "''")
+    script = f"""
+$ErrorActionPreference = 'Stop'
+$desktop = [Environment]::GetFolderPath('DesktopDirectory')
+if (!$desktop) {{ throw 'The Windows Desktop folder is unavailable.' }}
+$shell = New-Object -ComObject WScript.Shell
+$link = $shell.CreateShortcut((Join-Path $desktop 'Ligandry.lnk'))
+$link.TargetPath = Join-Path ([Environment]::SystemDirectory) 'wsl.exe'
+$link.Arguments = '{arguments}'
+$link.WorkingDirectory = $env:USERPROFILE
+$link.Description = 'Open Ligandry in your browser'
+$link.WindowStyle = 7
+$image = '{image}'
+if ($image) {{
+    $directory = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Ligandry'
+    New-Item -ItemType Directory -Path $directory -Force | Out-Null
+    $icon = Join-Path $directory 'ligandry.ico'
+    [IO.File]::WriteAllBytes($icon, [Convert]::FromBase64String($image))
+    $link.IconLocation = "$icon,0"
+}}
+$link.Save()
+"""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+                    "-EncodedCommand", encoded], cwd=Path(powershell).parent, stdin=subprocess.DEVNULL,
+                   capture_output=True, check=True, timeout=15)
+
+
+icon = package / "web/favicon.svg"
+entry = (
+    "[Desktop Entry]\nType=Application\nName=Ligandry\n"
+    "Comment=Open Ligandry in your browser\n"
+    f"Exec={desktop_value(' '.join(map(desktop_arg, command)))}\n"
+    f"Icon={desktop_value(str(icon)) if icon.is_file() else 'applications-science'}\n"
+    "Terminal=false\nCategories=Science;Chemistry;Biology;Education;\nStartupNotify=false\n"
+)
+share = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share")
+try:
+    write_entry(share / "applications/ligandry.desktop", entry, 0o644)
+except OSError:
+    print("       Could not add Ligandry to the applications menu.")
+
+try:
+    if distro := os.environ.get("WSL_DISTRO_NAME"):
+        windows_shortcut(distro)
+    else:
+        desktop = home / "Desktop"
+        if xdg_user_dir := shutil.which("xdg-user-dir"):
+            result = subprocess.run([xdg_user_dir, "DESKTOP"], capture_output=True, text=True, timeout=5)
+            if result.returncode == 0 and result.stdout.rstrip("\n"):
+                desktop = Path(result.stdout.rstrip("\n"))
+        if desktop == home or not (desktop.is_dir() or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            sys.exit(0)
+        link = desktop / "Ligandry.desktop"
+        write_entry(link, entry, 0o755)
+        if gio := shutil.which("gio"):
+            subprocess.run([gio, "set", str(link), "metadata::trusted", "true"], capture_output=True, timeout=5)
+    print("  [ok] Desktop shortcut Ligandry")
+except (OSError, subprocess.SubprocessError):
+    print("       Could not add Ligandry to the desktop. You can open it from the applications menu or terminal.")
+PY
+}
+
 trap 'printf "\n  Setup was cancelled.\n"; exit 130' INT TERM
 
 printf '\nLigandry setup  -  everything goes into %s, no sudo needed\n\n' "$(pretty "$PREFIX")"
@@ -149,6 +269,7 @@ if [ -f "$PREFIX/state.json" ]; then
       EXISTING_VER="$("$LAUNCHER/bin/python" -c 'import ligandry; print(ligandry.__version__)' 2>/dev/null || true)"
     fi
     if [ -z "$EXISTING_VER" ] || [ "$EXISTING_VER" = "$LIGANDRY_VERSION" ]; then
+      register_shortcuts
       line "Opening it. To add or repair parts, use the Engines page in the browser."
       # shellcheck disable=SC2086
       LIGANDRY_HOME="$PREFIX" exec "$LAUNCHER/bin/ligandry" open $SETUP_ARGS
@@ -456,7 +577,7 @@ case "$rc" in
 esac
 ok "Ligandry $LIGANDRY_VERSION" "ready (Python $PYV)"
 
-# ---- 5. Link: ~/.local/bin/ligandry + desktop/Start-Menu launcher, no shell-profile edits ----------------------------------------
+# ---- 5. Link: ~/.local/bin/ligandry + desktop and applications menu shortcuts --------------------------------------------------
 if mkdir -p "$HOME/.local/bin" 2>/dev/null && ln -sfn "$LAUNCHER/bin/ligandry" "$HOME/.local/bin/ligandry" 2>/dev/null; then
   case ":$PATH:" in
     *":$HOME/.local/bin:"*) ;;
@@ -465,18 +586,7 @@ if mkdir -p "$HOME/.local/bin" 2>/dev/null && ln -sfn "$LAUNCHER/bin/ligandry" "
 else
   line "Could not link $HOME/.local/bin/ligandry; use $LAUNCHER/bin/ligandry"
 fi
-if mkdir -p "$HOME/.local/share/applications" 2>/dev/null; then
-  cat > "$HOME/.local/share/applications/ligandry.desktop" 2>/dev/null <<EOF || true
-[Desktop Entry]
-Type=Application
-Name=Ligandry
-Comment=Local-first multi-engine molecular docking and virtual screening workbench
-Exec=$LAUNCHER/bin/ligandry open
-Terminal=false
-Categories=Science;Chemistry;Biology;Education;
-StartupNotify=false
-EOF
-fi
+register_shortcuts
 rm -rf "$PREFIX/tmp/wheel" "$PREFIX/tmp/$WHEEL_FILE" "$PREFIX/tmp/$WHEEL_FILE.sha256" "$PYCHECK" "$PYFETCH"
 
 # ---- 6. Hand over --------------------------------------------------------------------------------------------------------------
