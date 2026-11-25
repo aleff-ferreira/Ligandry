@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..engines import REGISTRY, BatchEngine, BatchSpec, Box, Engine, JobSpec, Ligand
+from ..engines.base import known_version
 from ..paths import get_data, get_home
 from ..prep.grid import DEFAULT_LIGAND_TYPES, GridSpec, grid_key, pdbqt_atom_types, supplied_grid_hash
 from ..prep.ligands import tool_versions, worker_python, worker_script
@@ -508,6 +509,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
 
     # ---- engines ----------------------------------------------------------------------------------
     engine_rows: List[Tuple[Engine, Any, bool, str]] = []        # (engine, draft entry, installed, detect message)
+    detected_versions = {}
     for ed in draft.active_engines():
         engine = ctx.engines.get(ed.id)
         if engine is None:
@@ -516,6 +518,8 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                                    fixes=[Fix(id="engines", label="Choose an engine", kind="navigate", to="engines")]))
             continue
         status = engine.detect(ctx.prefix)
+        if status.installed:
+            detected_versions[engine.id] = status.version
         if not status.installed:
             notices.append(_notice("E_ENGINE_NOT_INSTALLED", "blocker", f"{engine.name} is not installed.",
                                    cause=status.message or None, subject=Subject(kind="engine", id=engine.id),
@@ -529,6 +533,11 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     # ---- box --------------------------------------------------------------------------------------
     box = _box(draft)
     limits_by_engine: Dict[str, Optional[Limits]] = {e.id: _limits_for(ctx, e.id) for e, _, _, _ in engine_rows}
+    engine_versions = {}
+    for eid, detected in detected_versions.items():
+        measured = limits_by_engine.get(eid)
+        probed = measured.engine_version if measured and measured.verified and measured.source == "probe" else None
+        engine_versions[f"engine:{eid}"] = known_version(detected, probed) or "unknown"
     needs_box_any = False
     for engine, ed, _, _ in engine_rows:
         caps = engine.capabilities
@@ -624,7 +633,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     # ---- the plan's identity: its inputs ------------------------------------------------------------
     plan_hash = content_hash({"draft": dhash, "receptor": receptor.sha256 if receptor else None,
                               "prepared": receptor.prepared_sha if receptor else None, "library": mol_ref.sha256,
-                              "versions": versions, "limits": {eid: (_limits_identity(lim) if lim else None) for eid, lim in limits_by_engine.items()},
+                              "versions": {**(versions or {}), **engine_versions}, "limits": {eid: (_limits_identity(lim) if lim else None) for eid, lim in limits_by_engine.items()},
                               "installed": {e.id: inst for e, _, inst, _ in engine_rows}, "legacy": ctx.legacy,
                               **({"supplied_grids": supplied_grids} if supplied_grids else {})})
     plan_id = plan_hash[:12]
@@ -1192,7 +1201,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                                 controls=list(draft.molecules.controls), supplied_pdbqt=len(supplied_all), shape=draft.molecules.shape,
                                 shape_seed=draft.molecules.shape_seed, protonation_note=PROTONATION_NOTE, drawn_neutral=0) if (ligands or draft.molecules.library_id) else None,
         engines=engine_plans, flexibility=flex_plan, steps=steps, estimates=estimates, reuse=reuse,
-        reproducibility=Reproducibility(versions={**(versions or {}), **{f"engine:{e.id}": (e.detect(ctx.prefix).version or "unknown") for e, _, inst, _ in engine_rows if inst}},
+        reproducibility=Reproducibility(versions={**(versions or {}), **engine_versions},
                                         limits={eid: _limits_model(lim) for eid, lim in limits_by_engine.items() if lim},
                                         hashes={"receptor": receptor.sha256 if receptor else None, "prepared_receptor": receptor.prepared_sha if receptor else None,
                                                 "library": mol_ref.sha256, "options": okey,

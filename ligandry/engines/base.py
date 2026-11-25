@@ -88,6 +88,11 @@ class EngineStatus:
     message: str = ""
 
 
+def known_version(*candidates: Optional[str]) -> Optional[str]:
+    """Return a concrete version. Older reproducibility records use "unknown" for missing evidence."""
+    return next((v.strip() for v in candidates if v and v.strip() and v.strip().lower() != "unknown"), None)
+
+
 def unknown_limits(engine_version: Optional[str] = None) -> Dict[str, Any]:
     """The `Limits` document of API_CONTRACT 2.5 when nothing is known: nulls with `source: 'unknown'`, never a guess."""
     return {"max_torsions": None, "max_atoms": None, "max_atom_types": None, "max_grid_points": None, "max_edge_A": None,
