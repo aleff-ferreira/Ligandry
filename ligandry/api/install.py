@@ -1179,7 +1179,9 @@ def component_doc(comp: Component, *, catalog: Catalog, system: SystemInfo, pref
         bound = {"targets": system.cuda_targets, "built_for": contract_fingerprint((entry or {}).get("host")) if entry else None}
     pinned_version = comp.version or None
     installed_version = (entry or {}).get("version")
-    update = pinned_version if installed_version and pinned_version and installed_version != pinned_version and comp.group != "core" else None
+    # Some tools print their name and a leading v in the version banner.
+    observed = (installed_version or "").casefold().removeprefix(comp.name.casefold() + " ").removeprefix("v")
+    update = pinned_version if installed_version and pinned_version and observed != pinned_version.casefold().removeprefix("v") and comp.group != "core" else None
     reason_codes = list(dict.fromkeys(compat.states))
     return {"id": comp.id, "name": comp.name, "group": comp.group, "description": comp.description, "size_mb": comp.size_mb, "requires": comp.requires,
             "installed": satisfied, "status": compat.status, "reasons": compat.reasons, "remote_possible": compat.remote_possible,
