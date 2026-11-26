@@ -366,3 +366,102 @@ def test_docking_frame_pdb_keeps_zinc_and_water_but_omits_zinc_scoring_point():
     pdb = pdbqt_to_pdb("\n".join(records))
     result = [(line[12:16].strip(), line[76:78].strip().upper()) for line in pdb.splitlines() if line.startswith("HETATM")]
     assert result == [("ZN", "ZN"), ("O", "O")]
+
+
+# ---- Ligandry's own metal-contact check -------------------------------------------------------------------
+# Found in the MMP-1 quercetin audit of 25 November 2026: 36 of 48 top AutoDock4Zn poses in the dry receptor put an aromatic carbon
+# 2.2 to 2.8 A from the catalytic zinc, the shortest carbon contact in the crystal complex it was checked against (966C) is 2.82 A,
+# and every one of those poses passed the published checks because PoseBusters tests a metal below 0.75 of the covalent-radii sum.
+RADII = {"H": 0.31, "C": 0.76, "N": 0.71, "O": 0.66, "S": 1.05, "Cl": 1.02, "Zn": 1.22}
+ZINC = [("Zn", 0.0, 0.0, 0.0)]
+
+
+def at(distance, element):
+    return (element, (distance, 0.0, 0.0))
+
+
+def test_a_carbon_inside_bonding_distance_of_zinc_fails_and_is_named():
+    got = validity_worker.metal_contact_check([at(2.26, "C"), at(5.0, "C"), at(2.1, "O")], ZINC, RADII.get)
+    assert got["state"] == "fail"
+    detail = got["detail"]
+    assert detail["ligand_element"] == "C" and detail["metal_element"] == "Zn" and detail["ligand_atom"] == 0
+    assert detail["closest_A"] == 2.26 and detail["limit_A"] == round(1.3 * (0.76 + 1.22), 3) and detail["relative"] < 1 and detail["atoms_in_range"] == 1
+
+
+def test_a_donor_may_sit_at_any_distance_from_a_metal_because_that_is_coordination():
+    for element in ("O", "N", "S", "Cl"):
+        got = validity_worker.metal_contact_check([at(1.0, element), at(2.1, element)], ZINC, RADII.get)
+        assert got["state"] == "pass" and "detail" not in got, element
+
+
+def test_a_chelate_ring_carbon_at_the_crystal_distance_passes():
+    """The carbon of a bidentate hydroxamate is 2.82 A from zinc in the 966C complex; it must not be flagged."""
+    got = validity_worker.metal_contact_check([at(2.10, "O"), at(2.21, "O"), at(2.82, "C"), at(2.86, "N")], ZINC, RADII.get)
+    assert got["state"] == "pass" and got["detail"]["closest_A"] == 2.82 and got["detail"]["relative"] > 1
+
+
+def test_the_limit_is_one_point_three_times_the_covalent_radii_and_nothing_else():
+    limit = 1.3 * (RADII["C"] + RADII["Zn"])
+    assert validity_worker.metal_contact_check([at(limit - 0.01, "C")], ZINC, RADII.get)["state"] == "fail"
+    assert validity_worker.metal_contact_check([at(limit + 0.01, "C")], ZINC, RADII.get)["state"] == "pass"
+    assert validity_worker.thresholds({"modules": []})["metal_contact"] == {"bond_factor": 1.3, "radii": "covalent"}
+
+
+def test_hydrogens_are_not_judged_and_a_receptor_without_a_metal_is_not_applicable():
+    assert validity_worker.metal_contact_check([at(0.5, "H")], ZINC, RADII.get)["state"] == "pass"
+    got = validity_worker.metal_contact_check([at(2.0, "C")], [], RADII.get)
+    assert got["state"] == "not_applicable" and "no transition-metal ion" in got["reason"]
+
+
+def test_only_real_metal_ions_are_read_from_the_receptor(tmp_path):
+    """A protein atom named CD or CA is carbon, never cadmium or calcium; a metal without an element column is read from its residue name."""
+    def record(kind, serial, name, residue, number, xyz, element):
+        line = f"{kind:<6s}{serial:5d} {name:<4s} {residue:>3s} M{number:4d}    {xyz:8.3f}{xyz:8.3f}{xyz:8.3f}{1.0:6.2f}{10.0:6.2f}"
+        return line.ljust(76) + f"{element:>2s}" if element else line
+
+    lines = [
+        record("ATOM", 1, " CD ", "GLU", 10, 1.0, "C"),
+        record("ATOM", 2, " CA ", "GLU", 10, 2.0, "C"),
+        record("HETATM", 3, "ZN  ", "ZN", 301, 3.0, "ZN"),
+        record("HETATM", 4, "ZN  ", "ZN", 302, 4.0, ""),          # no element column: the residue name stands in for it
+        record("HETATM", 5, "CA  ", "CA", 303, 5.0, "CA"),
+        record("HETATM", 6, " O  ", "HOH", 70, 6.0, "O"),
+    ]
+    pdb = tmp_path / "receptor.pdb"
+    pdb.write_text("\n".join(lines) + "\n")
+    assert validity_worker.read_metal_ions(pdb) == [("Zn", 3.0, 3.0, 3.0), ("Zn", 4.0, 4.0, 4.0)]
+    assert validity_worker.read_metal_ions(tmp_path / "missing.pdb") == []
+
+
+def _first_carbon(sdf_path):
+    """x, y, z of the first carbon of a V2000 molfile: enough to put a metal ion at a known distance without RDKit in the test environment."""
+    lines = Path(sdf_path).read_text().splitlines()
+    count = int(lines[3][:3])
+    for line in lines[4:4 + count]:
+        if line[31:34].strip() == "C":
+            return float(line[0:10]), float(line[10:20]), float(line[20:30])
+    raise AssertionError("no carbon in the test ligand")
+
+
+def test_the_real_worker_flags_a_carbon_next_to_a_zinc_ion_while_the_published_checks_say_nothing(validity_tool, tmp_path):
+    """End to end, on a real pose and receptor: a zinc ion 2.2 A from a ligand carbon fails Ligandry's check; 15 A away it passes."""
+    data = DATA / "validity" / "1VCJ_IBA"
+    x, y, z = _first_carbon(data / "1VCJ_IBA_ligand.sdf")
+    results = {}
+    for name, offset in (("near", 2.2), ("far", 15.0)):
+        receptor = tmp_path / f"{name}.pdb"
+        zinc = f"HETATM{9001:5d} {'ZN':<4s} {'ZN':>3s} Z{900:4d}    {x + offset:8.3f}{y:8.3f}{z:8.3f}{1.0:6.2f}{10.0:6.2f}".ljust(76) + "ZN"
+        receptor.write_text((data / "1VCJ_IBA_protein.pdb").read_text() + zinc + "\n")
+        job = {"poses": str(data / "1VCJ_IBA_ligand.sdf"), "protein": str(receptor), "out": str(tmp_path / f"{name}.json"),
+               "planned": {"sdf": str(data / "1VCJ_IBA_ligand.sdf"), "smiles": None}}
+        answer = validity._run_worker(validity_tool, job, tmp_path, 120)
+        results[name] = answer["poses"][0]["checks"]["metal_contact"]
+        assert ["metal_contact", "intermolecular"] in answer["added"] and answer["thresholds"]["metal_contact"]["bond_factor"] == 1.3
+    assert results["near"]["state"] == "fail" and results["near"]["detail"]["metal_element"] == "Zn"
+    assert results["near"]["detail"]["ligand_element"] == "C" and abs(results["near"]["detail"]["closest_A"] - 2.2) < 0.15
+    assert results["far"]["state"] == "pass" and results["far"]["detail"]["closest_A"] > 10
+
+
+def test_the_metal_contact_check_is_an_added_check_never_one_of_the_published_eighteen():
+    assert "metal_contact" in [cid for cid, _ in validity.ADDED_IDS] and "metal_contact" not in IDS
+    assert len(validity.PUBLISHED_IDS) == 18 and validity.WORKER_VERSION >= 2     # a cached answer without the check is recomputed

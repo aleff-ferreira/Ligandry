@@ -390,6 +390,31 @@ export const posesQuery = (id: string, ligand: string) =>
     staleTime: STALE.live,
   });
 
+/** The energy terms of the best pose (API_CONTRACT 9.4): `{ available: true, terms, torsional_breakdown, score_with_term, score_without_term }` or `{ available: false, reason }`. */
+export interface EnergyDoc {
+  available: boolean;
+  engine?: string;
+  reason?: string | null;
+  pose_id?: string;
+  run?: number;
+  terms?: Record<string, Figure>;
+  torsional_breakdown?: { free_bonds?: number; per_bond_kcal?: number; total_kcal?: number; text?: string } | null;
+  score_with_term?: Figure;
+  score_without_term?: Figure;
+}
+
+/** The terms are their own route: the molecule document carries only the address (`urls.energy`). No retry: GNINA answers 200 with `available: false`. */
+export const energyQuery = (id: string, ligand: string) =>
+  queryOptions({
+    queryKey: keys.energy(id, ligand),
+    queryFn: async (): Promise<EnergyDoc> => {
+      const path = '/api/runs/' + encodeURIComponent(id) + '/results/' + encodeURIComponent(ligand) + '/energy';
+      return JSON.parse(await fetchText(path)) as EnergyDoc;
+    },
+    staleTime: STALE.live,
+    retry: false,
+  });
+
 export type PoseContactsDoc = Pick<Schemas['ContactsDoc'], 'pose_id' | 'cutoff_A' | 'residues'> & {
   pairs?: Array<Record<string, unknown>>;
 };

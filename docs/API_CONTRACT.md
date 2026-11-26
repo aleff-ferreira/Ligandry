@@ -2110,6 +2110,7 @@ type PoseValidity =
                                                                              // bond_lengths, bond_angles, aromatic_ring_flatness, double_bond_flatness, internal_steric_clash, internal_energy,
                                                                              // minimum_distance_to_protein, ..._organic_cofactors, ..._inorganic_cofactors, volume_overlap_with_protein, ..._organic_cofactors, ..._inorganic_cofactors
       added_checks: Check[]                                                  // checks the package added after the paper: reported, never part of 'passes'
+                                                                             // and Ligandry's own: `metal_contact` (no atom that cannot coordinate a metal within 1.3 x the covalent-radii sum of one; detail { closest_A, limit_A, relative, ligand_atom, ligand_element, metal_element, atoms_in_range }, threshold { bond_factor, radii })
       computed_at: string; cached: boolean; tool: { name: 'PoseBusters'; version: string; rdkit: string; preset: string }
       planned: { source: 'prepared_sdf' | 'prepared_pdbqt_smiles' | 'input_smiles' | null; how?: string; stereo?: object } | null
       inputs: { receptor_sha256: string; pose_sha256: string; receptor: string; cofactor_atoms: number } }
