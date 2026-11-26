@@ -842,6 +842,9 @@ export function ResultsPage() {
           >
             <Button size="sm">{copy("ui.run.live.open_export")}</Button>
           </Link>
+          <Link to="/campaigns/new" className="no-underline">
+            <Button size="sm">{copy("ui.campaigns_page.new_from_screen")}</Button>
+          </Link>
         </div>
       </div>
 

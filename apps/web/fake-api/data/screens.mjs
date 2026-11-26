@@ -64,6 +64,11 @@ const TARGETS = {
     chains: [{ id: 'A', residues: 212, atoms: 3184, kind: 'protein' }],
     altlocs: [{ residue: 'A:3', altlocs: ['A', 'B'], chosen: 'A' }],
     waters: 112,
+    water_instances: [
+      { id: 'A:301', chain: 'A', resname: 'HOH', resseq: 301, polymer_distance_A: 2.7 },
+      { id: 'A:302', chain: 'A', resname: 'HOH', resseq: 302, polymer_distance_A: 2.9 },
+      { id: 'A:315', chain: 'A', resname: 'HOH', resseq: 315, polymer_distance_A: 3.4 },
+    ],
     // The two hetero groups that make the hetero_group Decision real (MD7, HT20): neither has a default.
     hetero: [
       { code: 'FAD', copies: 1, atoms: 53, kind: 'cofactor', in_pocket: true, decision: 'hetero_group', default: null },

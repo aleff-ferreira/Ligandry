@@ -159,7 +159,8 @@ class TargetDraft(BaseModel):
     receptor_id: Optional[str] = None
     path: Optional[str] = None                  # legacy: a server path (RunIn.receptor); never echoed in a Plan
     chains: Optional[List[str]] = None
-    waters: Literal["remove", "keep"] = "remove"
+    waters: Literal["remove", "keep", "selected"] = "remove"
+    selected_waters: List[str] = Field(default_factory=list)
     additives: Literal["remove", "keep"] = "remove"
     hetero: Dict[str, Literal["keep", "remove"]] = Field(default_factory=dict)
     ph: float = Field(7.4, ge=0, le=14)

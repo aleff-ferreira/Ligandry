@@ -1238,7 +1238,9 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         removed_groups = [g for g, choice in sorted(hetero_answers.items()) if choice == "remove"]
         kept = [g for g, choice in sorted(hetero_answers.items()) if choice == "keep"]
         if receptor.waters:
-            (kept if water_choice == "keep" else removed_phrases).append("waters")
+            (kept if water_choice in ("keep", "selected") else removed_phrases).append(
+                "selected waters" if water_choice == "selected" else "waters"
+            )
         if receptor.additives:
             (kept if receptor.as_supplied or draft.target.additives == "keep" else removed_phrases).extend(receptor.additives)
         if removed_groups:
@@ -1373,7 +1375,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                "engine_params": {ep.id: ep.params for ep in engine_plans}, "box": {"center": list(box.center), "size": list(box.size)} if box else None,
                "ph": draft.target.ph, "spacing": draft.pocket.spacing, "controls": list(draft.molecules.controls),
                "controls_first": bool(draft.trust_checks.controls_first), "redock": bool(draft.trust_checks.redock),
-               "keep_waters": (receptor.water_choice == "keep") if receptor else (draft.target.waters == "keep"),
+               "keep_waters": (receptor.water_choice in ("keep", "selected")) if receptor else (draft.target.waters in ("keep", "selected")),
                "histidines": dict(receptor.histidines) if receptor else {},
                "needs_audit": needs_audit, "versions": versions, "supplied_grids": supplied_grids}
     return plan, ledger, private

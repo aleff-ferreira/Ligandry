@@ -19,7 +19,8 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import poses as pose_layer
 from .poses import PoseError
-from .results import ResultsTable, csv_text, parse_atoms
+from .results import ResultsTable, csv_text, parse_atoms, summary as results_summary
+from .xlsx import results_xlsx_bytes
 
 CITATIONS = {
     "autodock-gpu": ("Santos-Martins D, et al. Accelerating AutoDock4 with GPUs and gradient-based local search. "
@@ -106,6 +107,8 @@ def preview(run: Dict[str, Any], table: ResultsTable, names: Sequence[str], requ
         files.append({"path": f"{folder}/table.csv", "bytes_estimate": ROW_BYTES * max(1, len(names)), "count": len(names)})
     if include.get("record_json", True):
         files.append({"path": f"{folder}/record.json", "bytes_estimate": 20_000, "count": None})
+    if include.get("table_xlsx", True):
+        files.append({"path": f"{folder}/table.xlsx", "bytes_estimate": 6_000 + ROW_BYTES * max(1, len(names)), "count": len(names)})
     if include.get("best_pose_sdf", True):
         files.append({"path": f"{folder}/poses/", "bytes_estimate": POSE_BYTES * len(cells), "count": len(cells)})
     all_poses = include.get("all_poses")
@@ -141,7 +144,12 @@ def preview(run: Dict[str, Any], table: ResultsTable, names: Sequence[str], requ
         maps = _map_files(run)
         files.append({"path": f"{folder}/maps/", "bytes_estimate": sum(p.stat().st_size for p in maps), "count": len(maps)})
     if include.get("figures"):
-        files.append({"path": f"{folder}/figures/", "bytes_estimate": 20_000, "count": 1})
+        fig_count = 2
+        if results_summary(table).get("enrichment"):
+            fig_count += 1
+        if len(table.engines) >= 2:
+            fig_count += 1
+        files.append({"path": f"{folder}/figures/", "bytes_estimate": 15_000 * fig_count, "count": fig_count})
     return {"files": files, "total_bytes_estimate": sum(f["bytes_estimate"] for f in files), "caps": caps, "molecules": len(names),
             "what": what.get("kind", "all")}
 
@@ -301,13 +309,15 @@ def build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path,
         if ctx is not None:
             ctx.progress(phase, done, total, label=phase)
 
-    def add_text(zf: zipfile.ZipFile, path: str, text: str, count: Optional[int] = None) -> None:
-        data = text.encode("utf-8")
+    def add_bytes(zf: zipfile.ZipFile, path: str, data: bytes, count: Optional[int] = None) -> None:
         sha = hashlib.sha256(data).hexdigest()
         zf.writestr(f"{folder}/{path}", data)
         files.append({"path": f"{folder}/{path}", "bytes": len(data), "sha256": sha, "count": count})
         if ctx is not None:
             ctx.emit("export.file", path=f"{folder}/{path}", bytes=len(data), sha256=sha, count=count)
+
+    def add_text(zf: zipfile.ZipFile, path: str, text: str, count: Optional[int] = None) -> None:
+        add_bytes(zf, path, text.encode("utf-8"), count=count)
 
     def add_file(zf: zipfile.ZipFile, path: str, source: Path) -> None:
         zf.write(source, f"{folder}/{path}")
@@ -326,12 +336,25 @@ def build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path,
     with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         if include.get("table_csv", True):
             progress("table", 0, 1)
-            add_text(zf, "table.csv", csv_text(run, table, names=names, header_comments=bool(csv_opts.get("header_comments"))), count=len(names))
+            add_text(
+                zf,
+                "table.csv",
+                csv_text(
+                    run,
+                    table,
+                    names=names,
+                    header_comments=bool(csv_opts.get("header_comments")),
+                    bom=bool(csv_opts.get("bom")),
+                ),
+                count=len(names),
+            )
         if include.get("record_json", True):
             record = run.get("record") if isinstance(run.get("record"), dict) else {"run_id": run_id, "legacy": True}
             record = {**record, "record_hash": run.get("record_hash"), "plan_hash": plan_hash or record.get("plan_hash"),
                       "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "export": {"what": request.get("what"), "molecules": len(names)}}
             add_text(zf, "record.json", json.dumps(_public(record), indent=2, default=str))
+        if include.get("table_xlsx", True):
+            add_bytes(zf, "table.xlsx", results_xlsx_bytes(run, table, names=names), count=len(names))
         cells = _done_cells(table, names)
         receptor_text = None
         try:
@@ -454,7 +477,13 @@ def build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path,
             for path in _map_files(run):
                 add_file(zf, f"maps/{path.name}", path)
         if include.get("figures"):
-            add_text(zf, "figures/scores.svg", report_module.distribution_svg(table))
+            add_text(zf, "figures/scores.svg", report_module.distribution_svg(table), count=1)
+            add_text(zf, "figures/size_vs_score.svg", report_module.size_scatter_svg(table), count=1)
+            enr = results_summary(table).get("enrichment")
+            if isinstance(enr, dict):
+                add_text(zf, "figures/enrichment_roc.svg", report_module.enrichment_svg(table, enr), count=1)
+            if len(table.engines) >= 2:
+                add_text(zf, "figures/engine_agreement.svg", report_module.agreement_svg(table), count=1)
         created_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         add_text(zf, "ro-crate-metadata.json", json.dumps(_ro_crate(run, folder, plan_hash, list(files), created_at), indent=2))
         add_text(zf, "MANIFEST.json", json.dumps({"plan_hash": plan_hash, "record_hash": run.get("record_hash"), "run_id": run_id,

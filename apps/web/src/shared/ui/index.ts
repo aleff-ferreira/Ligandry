@@ -58,4 +58,5 @@ export {
 export { CodeBlock, Term, ProvenancePopover, Tabs, Breadcrumb, Stepper, Gated, ScreenPlaceholder, type CodeBlockProps, type TermProps, type ProvenancePopoverProps, type TabsProps, type Crumb, type StepperProps, type GatedProps, type ScreenPlaceholderProps } from './misc';
 export { BrandMark, Legend, Panel, Quantity, Kpi, SpectrumRule, MiniBar, AnimatedNumber, type KpiProps } from './identity';
 export { ContourField } from './ContourField';
+export { resolveSvgTokens, downloadSvgElement, downloadPngElement } from './svgExport';
 export { AdvancedPanel, ChangedChip, ErrorSummary, FieldFixes, PreviewStrip, ResetButton, SettingMeta, SettingRow, clearFieldErrors, useFieldErrors, useResetKey, useReportFieldError, type AdvancedPanelProps, type ChangedItem, type FieldError, type FieldFix, type PreviewItem, type PreviewStripProps, type ResetButtonProps, type SettingMetaProps, type SettingRowProps } from './settings';

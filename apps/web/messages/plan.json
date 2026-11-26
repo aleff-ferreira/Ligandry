@@ -846,6 +846,7 @@
   "plan.target.report.waters_none": "No crystallographic waters found.",
   "plan.target.report.waters_remove": "{count} waters are removed. Keep crystallographic waters only if you know a bridging water matters.",
   "plan.target.report.waters_keep": "{count} waters are kept as part of the receptor.",
+  "plan.target.report.waters_selected": "Selected waters",
   "plan.target.report.keep_waters_switch": "Keep crystallographic waters",
   "plan.target.report.additives": "Common crystallisation additives",
   "plan.target.report.additives_none": "No common crystallisation additives found.",

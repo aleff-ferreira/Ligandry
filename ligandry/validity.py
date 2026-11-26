@@ -176,12 +176,53 @@ def outcome_of(checks: Dict[str, Dict[str, Any]]) -> Tuple[str, List[str]]:
 
 
 def cached_summary(run_directory: Path, row: Dict[str, Any], n: int) -> Optional[Dict[str, Any]]:
-    """What is already known about one pose (outcome, failed checks, tool), or None. Never computes: used by exports."""
+    """What is already known about one pose (outcome, failed checks, tool, non-donor metal clash), or None. Never computes: used by exports/reports."""
     entry = _read_cache(_cache_file(run_directory, row.get("key") or "")).get("poses", {}).get(str(n))
     if not entry:
         return None
     outcome, failed = outcome_of(entry.get("checks") or {})
-    return {"outcome": outcome, "failed": failed, "tool": f"PoseBusters {(entry.get('versions') or {}).get('posebusters')}"}
+    added = entry.get("added") or {}
+    nd_check = added.get("non_donor_metal_contact")
+    nd_state = nd_check.get("state") if isinstance(nd_check, dict) else None
+    nd_clash: Optional[bool] = True if nd_state == "fail" else (False if nd_state == "pass" else None)
+    nd_detail = nd_check.get("detail") if isinstance(nd_check, dict) and isinstance(nd_check.get("detail"), dict) else None
+    return {
+        "outcome": outcome,
+        "failed": failed,
+        "tool": f"PoseBusters {(entry.get('versions') or {}).get('posebusters')}",
+        "non_donor_metal_clash": nd_clash,
+        "non_donor_metal_detail": nd_detail,
+    }
+
+
+def cached_metal_clashes(run_directory: Path, rows: Sequence[Dict[str, Any]], n: int = 1) -> List[Dict[str, Any]]:
+    """Collect cached `non_donor_metal_contact` failures across result rows without spawning PoseBusters."""
+    clashes: List[Dict[str, Any]] = []
+    if not run_directory or not Path(run_directory).is_dir():
+        return clashes
+    for row in rows:
+        key = row.get("key")
+        if not key:
+            continue
+        cache = _read_cache(_cache_file(Path(run_directory), key))
+        poses = cache.get("poses") or {}
+        for pose_n_str, entry in poses.items():
+            if not isinstance(entry, dict):
+                continue
+            nd_check = (entry.get("added") or {}).get("non_donor_metal_contact")
+            if isinstance(nd_check, dict) and nd_check.get("state") == "fail":
+                detail = nd_check.get("detail") if isinstance(nd_check.get("detail"), dict) else {}
+                clashes.append({
+                    "ligand": row.get("ligand"),
+                    "engine": row.get("engine"),
+                    "pose": pose_n_str,
+                    "closest_angstrom": detail.get("closest_angstrom"),
+                    "cutoff_angstrom": detail.get("cutoff_angstrom") or detail.get("limit_angstrom") or 2.8,
+                    "ligand_atom": detail.get("ligand_atom"),
+                    "metal_atom": detail.get("metal_atom"),
+                })
+                break
+    return clashes
 
 
 # ---- the worker -----------------------------------------------------------------------------------

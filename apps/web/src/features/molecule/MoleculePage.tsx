@@ -1758,6 +1758,16 @@ export function MoleculePage() {
               </Button>
             </>
           ) : null}
+          {effectivePose ? (
+            <Link
+              to="/screens/$id/rescore"
+              params={{ id }}
+              search={{ ligand: data.ligand, engine: effectivePose.engine, pose: effectivePose.rank }}
+              className="no-underline"
+            >
+              <Button size="sm" variant="secondary">{copy("ui.rescore_page.open_btn")}</Button>
+            </Link>
+          ) : null}
           <Link
             to="/screens/$id/results"
             params={{ id }}

@@ -187,11 +187,16 @@ def test_results_csv(client):
     assert r.headers["content-type"].startswith("text/csv") and f"ligandry_{rid}.csv" in r.headers["content-disposition"]
     lines = r.text.splitlines()
     added = ("status,error,code,state,flex_mode,flex_free_bonds,flex_rdkit,flex_frozen_by_user,flex_flags,flex_options_hash,"
-             "flex_engine_confirmed,flex_basis,torsional_term_kcal,seed,record_hash")
+             "flex_engine_confirmed,flex_basis,torsional_term_kcal,seed,stop_reason,control_role,formal_charge,"
+             "protonation_label,protonation_ph,protonation_probability,receptor_mode,waters_excluded,"
+             "validity_outcome,non_donor_metal_clash,record_hash")
     assert lines[0] == "ligand,apifake.score," + added                      # the existing columns first, the contract's after (8.10)
     rows = {l.split(",")[0]: l.split(",") for l in lines[1:]}
     assert rows["aa"][1] == "-2.0" and rows["bbbb"][1] == "-4.0" and set(rows) == {"aa", "bbbb"}
     assert rows["aa"][2] == "done" and rows["aa"][5] == "value" and len(rows["aa"][-1]) == 64      # state column; record_hash sealed
+    assert c.get(f"/api/runs/{rid}/results.csv?bom=1").content.startswith(b"\xef\xbb\xbf")
+    xlsx_resp = c.get(f"/api/runs/{rid}/results.xlsx")
+    assert xlsx_resp.status_code == 200 and xlsx_resp.content[:2] == b"PK"
     with_header = c.get(f"/api/runs/{rid}/results.csv?header=1").text.splitlines()
     assert with_header[0].startswith("# Ligandry results") and any(l.startswith("# plan_hash") for l in with_header[:6])
     ranked = c.get(f"/api/runs/{rid}/results.csv?preset=vina%2Bcnn").text.splitlines()

@@ -21,8 +21,48 @@ import {
 } from '../../shared/ui';
 
 type FigureLike = FigureProps['figure'];
-type CompareMode = 'screens' | 'engines';
+type CompareMode = 'screens' | 'engines' | 'replicates' | 'poses';
 type SelectivityFilter = 'all' | 'selective_a' | 'selective_b' | 'shared_top';
+
+interface ReplicateLigandRow {
+  ligand: string;
+  engine: string;
+  n_seeds?: number;
+  n_converged?: number;
+  convergence_rate?: number | null;
+  mean?: number | null;
+  sd?: number | null;
+  median?: number | null;
+  iqr?: number | null;
+  pose_stability_rate?: number | null;
+  median_pairwise_rmsd_A?: number | null;
+}
+
+interface ReplicateSummaryDoc {
+  seed_runs?: Array<{ run_id: string; name?: string; status?: string }>;
+  per_ligand?: ReplicateLigandRow[];
+  summary?: {
+    n_runs?: number;
+    n_ligands?: number;
+    mean_convergence_rate?: number | null;
+    mean_pose_stability_rate?: number | null;
+    median_pairwise_rmsd_A?: number | null;
+  };
+}
+
+interface PoseRescoreSummaryRow {
+  rescore_id: string;
+  ligand: string;
+  source_engine: string;
+  pose_rank: number;
+  treatments: Array<{
+    id: string;
+    label?: string;
+    vina_affinity?: FigureLike;
+    delta_vina_kcal?: number | null;
+    water_contacts?: { min_water_dist_A?: number | null; clash_count?: number };
+  }>;
+}
 
 interface CompareTableRow {
   ligand: string;
@@ -49,10 +89,12 @@ function readCompareParams(): {
   }
   const sp = new URLSearchParams(window.location.search);
   const rawMode = sp.get('mode');
+  const mode: CompareMode =
+    rawMode === 'engines' || rawMode === 'replicates' || rawMode === 'poses' ? rawMode : 'screens';
   return {
     a: sp.get('a') || 'run-finished',
     b: sp.get('b') || 'run-paused',
-    mode: rawMode === 'engines' ? 'engines' : 'screens',
+    mode,
     x: sp.get('x') || '',
     y: sp.get('y') || '',
   };
@@ -122,10 +164,12 @@ export function ComparePage() {
     const sp = new URLSearchParams();
     sp.set('a', runA);
     sp.set('b', mode === 'engines' ? runA : runB);
-    if (mode === 'engines') {
-      sp.set('mode', 'engines');
-      if (engineX) sp.set('x', engineX);
-      if (engineY) sp.set('y', engineY);
+    if (mode !== 'screens') {
+      sp.set('mode', mode);
+      if (mode === 'engines') {
+        if (engineX) sp.set('x', engineX);
+        if (engineY) sp.set('y', engineY);
+      }
     }
     const next = `?${sp.toString()}`;
     if (window.location.search !== next) {
@@ -149,7 +193,7 @@ export function ComparePage() {
       queryTargetB,
       mode === 'engines'
         ? { mode: 'engines', x: engineX || undefined, y: engineY || undefined }
-        : { mode: 'screens' },
+        : { mode },
     ),
     enabled: canQuery,
   });
@@ -178,6 +222,8 @@ export function ComparePage() {
         };
         movers?: Array<{ ligand: string; rank_change: number }>;
         differences?: Array<{ field: string; a: string; b: string }>;
+        replicate_summary?: ReplicateSummaryDoc | null;
+        pose_rescores?: { a?: PoseRescoreSummaryRow[]; b?: PoseRescoreSummaryRow[] } | null;
         rows: CompareTableRow[] | { rows: CompareTableRow[] };
       })
     | undefined;
@@ -333,6 +379,20 @@ export function ComparePage() {
             >
               {copy('results.compare.mode_engines')}
             </Button>
+            <Button
+              size="sm"
+              variant={mode === 'replicates' ? 'primary' : 'secondary'}
+              onClick={() => setMode('replicates')}
+            >
+              {copy('results.compare.mode_replicates')}
+            </Button>
+            <Button
+              size="sm"
+              variant={mode === 'poses' ? 'primary' : 'secondary'}
+              onClick={() => setMode('poses')}
+            >
+              {copy('results.compare.mode_poses')}
+            </Button>
           </div>
         </div>
 
@@ -346,7 +406,7 @@ export function ComparePage() {
             onChange={(e) => setQuery(e.target.value)}
             type="search"
           />
-          {mode === 'screens' ? (
+          {mode !== 'engines' ? (
             <>
               <div className="w-52">
                 <Select
@@ -499,6 +559,106 @@ export function ComparePage() {
 
           {chartPoints.length > 0 ? (
             <RankComparisonChart nameA={labelA} nameB={labelB} points={chartPoints} />
+          ) : null}
+
+          {mode === 'replicates' && doc?.replicate_summary ? (
+            <section className="panel space-y-3 p-5" data-compare-replicates="">
+              <h2 className="text-base font-[600] text-ink">{copy('results.compare.replicates_title')}</h2>
+              <p className="text-xs text-ink-2">
+                {copy('results.compare.replicates_summary', {
+                  runs: formatCount(doc.replicate_summary.summary?.n_runs ?? 0),
+                  conv:
+                    typeof doc.replicate_summary.summary?.mean_convergence_rate === 'number'
+                      ? `${formatDecimal(doc.replicate_summary.summary.mean_convergence_rate * 100, 0)}%`
+                      : 'n/a',
+                  stab:
+                    typeof doc.replicate_summary.summary?.mean_pose_stability_rate === 'number'
+                      ? `${formatDecimal(doc.replicate_summary.summary.mean_pose_stability_rate * 100, 0)}%`
+                      : 'n/a',
+                  rmsd:
+                    typeof doc.replicate_summary.summary?.median_pairwise_rmsd_A === 'number'
+                      ? `${formatDecimal(doc.replicate_summary.summary.median_pairwise_rmsd_A, 2)} Å`
+                      : 'n/a',
+                })}
+              </p>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-line text-left text-ink-3">
+                      <th className="py-1.5 pr-3">Ligand</th>
+                      <th className="py-1.5 pr-3">Engine</th>
+                      <th className="py-1.5 pr-3 text-right">{copy('results.compare.col_mean_sd')}</th>
+                      <th className="py-1.5 pr-3 text-right">{copy('results.compare.col_median_iqr')}</th>
+                      <th className="py-1.5 pr-3 text-right">{copy('results.compare.col_convergence')}</th>
+                      <th className="py-1.5 pr-3 text-right">{copy('results.compare.col_pose_stability')}</th>
+                      <th className="py-1.5 text-right">{copy('results.compare.col_pairwise_rmsd')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {(doc.replicate_summary.per_ligand ?? []).map((r) => (
+                      <tr key={`${r.ligand}:${r.engine}`}>
+                        <td className="py-1.5 pr-3 font-[500] text-ink">{r.ligand}</td>
+                        <td className="py-1.5 pr-3 mono text-ink-2">{r.engine}</td>
+                        <td className="num py-1.5 pr-3 text-right">
+                          {typeof r.mean === 'number' ? `${formatDecimal(r.mean, 2)} ± ${formatDecimal(r.sd ?? 0, 2)}` : '—'}
+                        </td>
+                        <td className="num py-1.5 pr-3 text-right">
+                          {typeof r.median === 'number' ? `${formatDecimal(r.median, 2)} (${formatDecimal(r.iqr ?? 0, 2)})` : '—'}
+                        </td>
+                        <td className="num py-1.5 pr-3 text-right">
+                          {typeof r.convergence_rate === 'number' ? `${formatDecimal(r.convergence_rate * 100, 0)}%` : '—'}
+                        </td>
+                        <td className="num py-1.5 pr-3 text-right">
+                          {typeof r.pose_stability_rate === 'number' ? `${formatDecimal(r.pose_stability_rate * 100, 0)}%` : '—'}
+                        </td>
+                        <td className="num py-1.5 text-right">
+                          {typeof r.median_pairwise_rmsd_A === 'number' ? `${formatDecimal(r.median_pairwise_rmsd_A, 2)} Å` : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ) : null}
+
+          {mode === 'poses' ? (
+            <section className="panel space-y-3 p-5" data-compare-poses="">
+              <h2 className="text-base font-[600] text-ink">{copy('results.compare.mode_poses')}</h2>
+              {(() => {
+                const resA = doc?.pose_rescores?.a ?? [];
+                const resB = runB !== runA ? (doc?.pose_rescores?.b ?? []) : [];
+                if (resA.length === 0 && resB.length === 0) {
+                  return <p className="text-sm text-ink-2">{copy('results.compare.poses_empty')}</p>;
+                }
+                const renderGroup = (title: string | null, list: PoseRescoreSummaryRow[]) => (
+                  <div className="space-y-2">
+                    {title ? <p className="text-xs font-[600] text-ink-2">{title}</p> : null}
+                    {list.map((rec) => (
+                      <div key={rec.rescore_id} className="rounded-2 border border-line bg-surface-2 p-3 text-xs space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-[600] text-ink">{`${rec.ligand} · ${rec.source_engine} pose #${formatCount(rec.pose_rank)}`}</span>
+                          <span className="mono text-ink-3">{rec.rescore_id}</span>
+                        </div>
+                        <div className="flex flex-wrap gap-3">
+                          {rec.treatments.map((t) => (
+                            <Tag key={t.id}>
+                              {`${t.label ?? t.id}: ${typeof t.vina_affinity?.value === 'number' ? `${formatDecimal(t.vina_affinity.value, 2)} kcal/mol` : 'n/a'}`}
+                            </Tag>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                );
+                return (
+                  <div className="space-y-3">
+                    {resA.length > 0 ? renderGroup(resB.length > 0 ? labelA : null, resA) : null}
+                    {resB.length > 0 ? renderGroup(labelB, resB) : null}
+                  </div>
+                );
+              })()}
+            </section>
           ) : null}
 
           {nonZeroMovers.length > 0 ? (

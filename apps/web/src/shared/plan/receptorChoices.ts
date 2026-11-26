@@ -82,7 +82,14 @@ export function restoreLabel(from: string): string {
 
 // ---- what a change was, and what undoes it -----------------------------------------------------------------------------------------------------
 
-const keepOrRemove = (choice: 'keep' | 'remove' | null | undefined): string => (choice === 'keep' ? copy('plan.target.report.hetero_keep') : choice === 'remove' ? copy('plan.target.report.hetero_remove') : copy('plan.target.report.hetero_unanswered'));
+const keepOrRemove = (choice: 'keep' | 'remove' | 'selected' | null | undefined): string =>
+  choice === 'keep'
+    ? copy('plan.target.report.hetero_keep')
+    : choice === 'selected'
+      ? copy('plan.target.report.waters_selected')
+      : choice === 'remove'
+        ? copy('plan.target.report.hetero_remove')
+        : copy('plan.target.report.hetero_unanswered');
 
 export interface DescribedChange {
   /** Names the setting for the row that offers Restore: `ph`, `waters`, `hetero:GOL`. */

@@ -335,7 +335,7 @@ class Altlocs(BaseModel):
 
 class Waters(BaseModel):
     count: int
-    choice: Literal["remove", "keep"]
+    choice: Literal["remove", "keep", "selected"]
 
 
 class PerEngineTreatment(BaseModel):
@@ -547,12 +547,30 @@ class ReceptorChoices(BaseModel):
     chains: Optional[List[str]] = None
     model: Optional[int] = None
     altloc: Optional[str] = None
-    waters: Optional[Literal["remove", "keep"]] = None
+    waters: Optional[Literal["remove", "keep", "selected"]] = None
+    selected_waters: Optional[List[str]] = None
     hetero: Optional[Dict[str, Literal["keep", "remove"]]] = None
     additives: Optional[Dict[str, Literal["keep", "remove"]]] = None
     nonstandard: Optional[Dict[str, str]] = Field(None, description="'map' (or the mapped residue name), or 'remove'")
     ph: Optional[float] = None
     histidines: Optional[Dict[str, Optional[Literal["HID", "HIE", "HIP"]]]] = None
+
+
+class ReceptorVariantIn(BaseModel):
+    waters: Literal["remove", "keep", "selected"] = "remove"
+    selected_waters: List[str] = Field(default_factory=list)
+    prepare_pdbqt: bool = True
+
+
+class ReceptorVariantOut(BaseModel):
+    target_id: str
+    variant_id: str
+    waters: Literal["remove", "keep", "selected"]
+    selected_waters: List[str] = Field(default_factory=list)
+    waters_kept: int = 0
+    waters_removed: int = 0
+    has_pdbqt: bool = False
+    cached: bool = False
 
 
 class PrepareIn(BaseModel):
@@ -1800,7 +1818,7 @@ def redock(target_id: str, body: RedockIn) -> Dict[str, Any]:
             )
             choices = doc.get("choices") or {}
             camp.ph = float(choices.get("ph", targets.DEFAULT_PH))
-            camp.keep_waters = choices.get("waters") == "keep"
+            camp.keep_waters = choices.get("waters") in ("keep", "selected")
             camp.histidines = dict(choices.get("histidines") or {})
             camp.run()
             rows = st.results(run_id, engine=body.engine)
@@ -1853,6 +1871,31 @@ def redock(target_id: str, body: RedockIn) -> Dict[str, Any]:
 
     job = jobs.start("receptor.redock", work, title=f"Re-docking {ref_name} in {doc['name']}", cancellable=False)
     return jobs.ref_of(job).model_dump()
+
+
+@router.post("/{target_id}/variants", response_model=ReceptorVariantOut, responses=answers.errors(404, 422))
+def create_variant(target_id: str, body: ReceptorVariantIn) -> Dict[str, Any]:
+    """Materialize and cache a receptor water-treatment variant (`remove`, `keep`, or `selected`)."""
+    try:
+        info = targets.materialize_variant(
+            target_id,
+            waters=body.waters,
+            selected_waters=body.selected_waters,
+            prefix=get_home(),
+            prepare_pdbqt=body.prepare_pdbqt,
+        )
+    except targets.TargetError as exc:
+        _raise(exc)
+    return {
+        "target_id": info["target_id"],
+        "variant_id": info["variant_id"],
+        "waters": info["waters"],
+        "selected_waters": info["selected_waters"],
+        "waters_kept": info["waters_kept"],
+        "waters_removed": info["waters_removed"],
+        "has_pdbqt": bool(info.get("pdbqt")),
+        "cached": bool(info.get("cached")),
+    }
 
 
 @router.delete("/{target_id}", response_model=Deleted)
