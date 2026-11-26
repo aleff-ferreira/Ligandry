@@ -19,7 +19,7 @@ import {
   PocketDiagram2D,
   type FlexAudit,
 } from "../../shared/chem";
-import { formatCount, formatDecimal, formatKiBounds, kiToNanomolar } from "../../shared/lib";
+import { controlKindWord, formatCount, formatDecimal, formatKiBounds, kiToNanomolar } from "../../shared/lib";
 import { PoseLandscape } from "./PoseLandscape";
 import { poseLandscape } from "./poseLandscape";
 import { copy, copyCode } from "../../shared/messages";
@@ -1526,7 +1526,7 @@ export function MoleculePage() {
           ) : null}
           {data.control ? (
             <Tag tone="strong">
-              {copy("ui.results_page.control", { kind: data.control })}
+              {copy("ui.results_page.control", { kind: controlKindWord(data.control) })}
             </Tag>
           ) : null}
           {data.stamp === "rigid_body" || data.flex?.mode === "rigid" ? (

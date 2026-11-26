@@ -33,6 +33,11 @@ def _e(value: Any) -> str:
     return html.escape("" if value is None else str(value))
 
 
+def _control_tag(kind: Optional[str]) -> str:
+    """What the person said the molecule is, in words: a binder control and a non-binder control are not the same thing."""
+    return {"binder": " <b>binder control</b>", "nonbinder": " <b>non-binder control</b>"}.get(kind or "", "")
+
+
 def _fig(fig: Optional[Dict[str, Any]]) -> str:
     """One Figure as text: the value with its unit, or its state in words (a blank cell is a bug, L6)."""
     if not fig:
@@ -142,7 +147,7 @@ def render(run: Dict[str, Any], doc: Dict[str, Any], table: ResultsTable, top: i
             conf_text = ", ".join(f"{e}: {(c or {}).get('value', 'n/a')}" for e, c in confirmed.items()) if isinstance(confirmed, dict) else ""
         flags = " ".join(f'<span class="flag">{_e(f)}</span>' for f in row.get("flags", []))
         drawing = _drawing_svg(((row.get("audit") or {}).get("drawing")) if isinstance(row.get("audit"), dict) else None)
-        body_rows.append(f'<tr><td class="num">{_e(row.get("rank") or "")}</td><td>{_e(row["ligand"])}{" <b>control</b>" if row.get("control") else ""} {flags}'
+        body_rows.append(f'<tr><td class="num">{_e(row.get("rank") or "")}</td><td>{_e(row["ligand"])}{_control_tag(row.get("control"))} {flags}'
                          f'<div class="draw">{drawing}</div></td>{cells}<td class="num">{_e(free if free is not None else "n/a")}'
                          f'<br><span class="state">{_e(conf_text)}</span></td><td class="num">{_e(row.get("problems", 0))}</td></tr>')
     problems = sum(1 for r in table.rows if r.get("problems"))
