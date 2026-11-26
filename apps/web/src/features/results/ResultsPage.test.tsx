@@ -576,4 +576,49 @@ describe('ResultsPage', () => {
     expect(container.querySelector('[data-testid="hit-gated-banner"]')).toBeNull();
     expect(container.querySelectorAll('[data-hit-badge]').length).toBe(1);
   });
+
+  it('surfaces cofactor-free receptor warning banner when extension engines excluded cofactors', async () => {
+    const rows = [
+      {
+        rank: 1,
+        ligand: 'lig_b2',
+        status: 'done',
+        heavy_atoms: 18,
+        scores: { boltz2: { state: 'value', value: 0.85, unit: 'confidence', basis: 'boltz2' } },
+      },
+    ];
+    const { container } = await mountResults(rows, {
+      text: 'Completed.',
+      cofactor_warnings: [
+        { engine: 'boltz2', receptor_mode: 'sequence_only', cofactors_excluded: true, excluded_cofactors: ['ZN', 'CA'], waters_excluded: true },
+      ],
+    });
+    const banner = container.querySelector('[data-results-cofactor-warning]') as HTMLElement;
+    expect(banner).toBeTruthy();
+    expect(banner.textContent).toContain('boltz2');
+    expect(banner.textContent).toContain('ZN, CA');
+  });
+
+  it('uses apo sequence-only wording instead of excluded cofactors when apo receptor has no cofactors or waters', async () => {
+    const rows = [
+      {
+        rank: 1,
+        ligand: 'lig_b2_apo',
+        status: 'done',
+        heavy_atoms: 18,
+        scores: { boltz2: { state: 'value', value: 0.85, unit: 'confidence', basis: 'boltz2' } },
+      },
+    ];
+    const { container } = await mountResults(rows, {
+      text: 'Completed.',
+      cofactor_warnings: [
+        { engine: 'boltz2', receptor_mode: 'sequence_only', cofactors_excluded: false, excluded_cofactors: [], waters_excluded: false },
+      ],
+    });
+    const banner = container.querySelector('[data-results-cofactor-warning]') as HTMLElement;
+    expect(banner).toBeTruthy();
+    expect(banner.textContent).toContain('boltz2');
+    expect(banner.textContent).toContain('sequence-only prediction; no cofactors or waters in input');
+    expect(banner.textContent).not.toContain('excluded');
+  });
 });

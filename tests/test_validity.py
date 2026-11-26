@@ -464,4 +464,137 @@ def test_the_real_worker_flags_a_carbon_next_to_a_zinc_ion_while_the_published_c
 
 def test_the_metal_contact_check_is_an_added_check_never_one_of_the_published_eighteen():
     assert "metal_contact" in [cid for cid, _ in validity.ADDED_IDS] and "metal_contact" not in IDS
-    assert len(validity.PUBLISHED_IDS) == 18 and validity.WORKER_VERSION >= 2     # a cached answer without the check is recomputed
+    assert "non_donor_metal_contact" in [cid for cid, _ in validity.ADDED_IDS] and "non_donor_metal_contact" not in IDS
+    assert len(validity.PUBLISHED_IDS) == 18 and validity.WORKER_VERSION >= 3     # a cached answer without the check is recomputed
+
+
+def test_non_donor_metal_contact_flags_carbon_below_2_8_and_passes_at_2_82_or_donor_oxygen():
+    assert validity_worker.thresholds({"modules": []})["non_donor_metal_contact"] == {"cutoff_A": 2.8}
+    assert validity_worker.non_donor_metal_contact_check([at(2.40, "C")], ZINC, RADII.get)["state"] == "fail"
+    assert validity_worker.non_donor_metal_contact_check([at(2.75, "C")], ZINC, RADII.get)["state"] == "fail"
+    assert validity_worker.non_donor_metal_contact_check([at(2.80, "C")], ZINC, RADII.get)["state"] == "pass"
+    assert validity_worker.non_donor_metal_contact_check([at(2.82, "C")], ZINC, RADII.get)["state"] == "pass"
+    # Polar donor atoms (N/O/S) are coordinating donors, never flagged as non-donor clashes
+    donor_res = validity_worker.non_donor_metal_contact_check([at(2.05, "O")], ZINC, RADII.get)
+    assert donor_res["state"] == "pass"
+    mc_donor = validity_worker.metal_contact_check([at(2.85, "C"), at(2.05, "O")], ZINC, RADII.get)
+    assert mc_donor["state"] == "pass" and mc_donor["detail"]["is_donor"] is False
+    mc_carbon = validity_worker.metal_contact_check([at(2.20, "C")], ZINC, RADII.get)
+    assert mc_carbon["state"] == "fail" and mc_carbon["detail"]["is_donor"] is False
+
+
+def test_paired_receptor_poses_run_checks_against_paired_protein_and_report_cofactor_exclusion(bare, monkeypatch):
+    c, home = bare
+    rid = seeded_run(home)
+    st = store()
+    # Add a ZN ion ONLY to the temporary prepared receptor under run_dir(rid) (never mutate shared repo fixtures!)
+    zn_pdbqt = "HETATM 9999 ZN    ZN M 301       0.000   0.000   0.000  1.00 10.00    +2.000 Zn\n"
+    for rpath in (run_dir(rid) / "prep" / "receptor").glob("*.pdbqt"):
+        rpath.write_text(rpath.read_text() + zn_pdbqt)
+    boltz = run_dir(rid) / "boltz2"
+    boltz.mkdir()
+    complex_pdb = boltz / "pred_model_0.pdb"
+    complex_pdb.write_text(
+        "ATOM      1  CA  ALA A   1       1.000   0.000   0.000  1.00 90.00           C\n"
+        "HETATM    2  C1  LIG L   1       2.400   0.000   0.000  1.00 90.00           C\n"
+        "END\n"
+    )
+    st.save_result(rid, Result("benznidazole", "boltz2", score=0.75, pose_path=complex_pdb), flex={"valid": True, "flags": []})
+    interpreter = home / "envs" / "pose-validity" / "bin" / "python"
+    interpreter.parent.mkdir(parents=True, exist_ok=True)
+    interpreter.write_text("#!/bin/sh\n")
+    interpreter.chmod(0o755)
+
+    seen_jobs = []
+    seen_proteins = []
+
+    def fake_worker(tool, job, workdir, timeout):
+        seen_jobs.append(job)
+        seen_proteins.append([Path(p).read_text() for p in job.get("proteins") or []])
+        return {
+            "tool": {"name": "PoseBusters", "version": "0.6.5", "rdkit": "2026.09.2", "preset": "redock"},
+            "paper": {"authors": "Buttenschoen M", "title": "PoseBusters", "journal": "Chem Sci", "doi": "10.1039/d3sc04185a"},
+            "thresholds": {},
+            "added": [],
+            "poses": [{
+                "position": 0, "state": "value", "in_contact": True,
+                "checks": {cid: {"state": "pass"} for cid in validity.PUBLISHED_IDS},
+            }],
+        }
+
+    monkeypatch.setattr(validity, "_run_worker", fake_worker)
+    doc = c.get(url(rid, "results/benznidazole/validity?scope=top&engine=boltz2")).json()
+    b2 = doc["engines"]["boltz2"]
+    assert b2["state"] == "value"
+    assert b2["frame"] == "paired_receptor"
+    assert b2["cofactors_excluded"] is True
+    assert b2["excluded_cofactors"] == ["ZN"]
+    assert len(seen_jobs) == 1 and len(seen_proteins[0]) == 1
+    assert "ALA" in seen_proteins[0][0] and "ZN" not in seen_proteins[0][0]
+
+
+def test_real_worker_multi_protein_preserves_blank_sdf_title_lines(validity_tool, tmp_path):
+    import subprocess
+
+    gen_script = (
+        "from rdkit import Chem\n"
+        "from rdkit.Chem import AllChem\n"
+        "m1 = Chem.AddHs(Chem.MolFromSmiles('CCO'))\n"
+        "AllChem.EmbedMolecule(m1, AllChem.ETKDGv3())\n"
+        "m1.SetProp('_Name', '')\n"
+        "m2 = Chem.Mol(m1)\n"
+        "m2.SetProp('_Name', '')\n"
+        "conf2 = m2.GetConformer()\n"
+        "for i in range(m2.GetNumAtoms()):\n"
+        "    p = conf2.GetAtomPosition(i)\n"
+        "    conf2.SetAtomPosition(i, (p.x + 20.0, p.y, p.z))\n"
+        "print(Chem.MolToMolBlock(m1) + '$$$$\\n' + Chem.MolToMolBlock(m2) + '$$$$\\n', end='')\n"
+    )
+    gen = subprocess.run([str(validity_tool), "-c", gen_script], capture_output=True, text=True, check=True)
+    sdf_text = gen.stdout
+    assert sdf_text.startswith("\n"), "expected unnamed RDKit MolToMolBlock starting with a blank title line"
+
+    poses_sdf = tmp_path / "poses.sdf"
+    poses_sdf.write_text(sdf_text, encoding="utf-8")
+    # Two distinct receptor PDBs so len(set(proteins)) > 1 triggers the multi-protein SDF split branch.
+    # Pose 0 sits near origin -> clashes with prot_a at (0.5, 0, 0); Pose 1 is shifted +20 A -> clashes with prot_b at (20.5, 0, 0) if split cleanly.
+    prot_a = tmp_path / "prot_a.pdb"
+    prot_b = tmp_path / "prot_b.pdb"
+    prot_a.write_text(
+        "ATOM      1  N   ALA A   1       0.000   0.000   0.000  1.00 20.00           N\n"
+        "ATOM      2  CA  ALA A   1       0.500   0.000   0.000  1.00 20.00           C\n"
+        "ATOM      3  C   ALA A   1       1.500   0.000   0.000  1.00 20.00           C\n"
+        "ATOM      4  O   ALA A   1       2.000   1.000   0.000  1.00 20.00           O\n"
+        "END\n",
+        encoding="utf-8",
+    )
+    prot_b.write_text(
+        "ATOM      1  N   ALA A   1      20.000   0.000   0.000  1.00 20.00           N\n"
+        "ATOM      2  CA  ALA A   1      20.500   0.000   0.000  1.00 20.00           C\n"
+        "ATOM      3  C   ALA A   1      21.500   0.000   0.000  1.00 20.00           C\n"
+        "ATOM      4  O   ALA A   1      22.000   1.000   0.000  1.00 20.00           O\n"
+        "END\n",
+        encoding="utf-8",
+    )
+    out_json = tmp_path / "out.json"
+    job_json = tmp_path / "job.json"
+    job_json.write_text(json.dumps({
+        "poses": str(poses_sdf),
+        "protein": str(prot_a),
+        "proteins": [str(prot_a), str(prot_b)],
+        "planned": {"sdf": None, "smiles": "CCO"},
+        "out": str(out_json),
+        "workers": 0,
+    }), encoding="utf-8")
+
+    proc = subprocess.run(
+        [str(validity_tool), str(Path(validity_worker.__file__)), str(job_json)],
+        capture_output=True, text=True, timeout=120,
+    )
+    assert proc.returncode == 0, f"worker failed: {proc.stderr}\n{proc.stdout}"
+    result = json.loads(out_json.read_text(encoding="utf-8"))
+    assert result["ok"] is True
+    assert len(result["poses"]) == 2
+    for pose in result["poses"]:
+        assert pose["checks"]["loaded"]["state"] == "pass"
+        assert pose["checks"]["minimum_distance_to_protein"]["state"] == "fail"

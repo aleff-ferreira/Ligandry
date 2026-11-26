@@ -34116,6 +34116,13 @@
               "result",
               "audit"
             ]
+          },
+          "observed": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
           }
         },
         "required": [
@@ -36169,6 +36176,33 @@
             "items": {
               "type": "string"
             }
+          },
+          "receptor_mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cofactors_excluded": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "excluded_cofactors": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "waters_excluded": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "required": [
@@ -36675,6 +36709,33 @@
                 },
                 "worst": {
                   "$ref": "#/components/schemas/Figure"
+                },
+                "receptor_mode": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "cofactors_excluded": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "excluded_cofactors": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "waters_excluded": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
                 }
               },
               "required": [
@@ -36683,6 +36744,16 @@
                 "median",
                 "worst"
               ]
+            }
+          },
+          "cofactor_warnings": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "additionalProperties": true
             }
           },
           "hit_gated": {
@@ -38653,7 +38724,35 @@
                   "type": "string",
                   "enum": [
                     "receptor",
-                    "prediction"
+                    "prediction",
+                    "paired_receptor"
+                  ]
+                },
+                "receptor_mode": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "cofactors_excluded": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "excluded_cofactors": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "waters_excluded": {
+                  "type": [
+                    "boolean",
+                    "null"
                   ]
                 },
                 "best_pose_id": {
@@ -39152,6 +39251,13 @@
           },
           "note": {
             "type": "string"
+          },
+          "pairs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
           }
         },
         "required": [
@@ -39613,6 +39719,16 @@
                 },
                 {
                   "type": "string"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  }
                 }
               ]
             }
@@ -39866,11 +39982,39 @@
                   "type": "string",
                   "enum": [
                     "value",
+                    "partial",
                     "not_applicable"
                   ]
                 },
                 "frame": {
                   "type": "string"
+                },
+                "receptor_mode": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "cofactors_excluded": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "excluded_cofactors": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "waters_excluded": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
                 },
                 "reason": {
                   "type": "string"

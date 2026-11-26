@@ -1,0 +1,161 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
+import { render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { recordQuery, runQuery } from '../../shared/api';
+import type * as ShellModule from '../../shared/shell';
+import { ToastProvider, TooltipProvider } from '../../shared/ui';
+import { RecordPage } from './RecordPage';
+
+vi.mock('../../shared/shell', async (importOriginal) => ({
+  ...(await importOriginal<typeof ShellModule>()),
+  useBreadcrumb: () => undefined,
+}));
+
+const RUN_ID = 'run-record-test';
+
+describe('RecordPage', () => {
+  it('merges observed scalar and tool versions safely, shows GNINA 1.3 citation and wheel provenance without crashing on nested objects', async () => {
+    window.scrollTo = (() => undefined) as typeof window.scrollTo;
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchOnMount: false, refetchOnWindowFocus: false } },
+    });
+    qc.setQueryData(runQuery(RUN_ID).queryKey, { id: RUN_ID, name: 'Record Test', status: 'finished' } as never);
+    qc.setQueryData(recordQuery(RUN_ID).queryKey, {
+      run_id: RUN_ID,
+      plan_hash: 'a'.repeat(64),
+      record_hash: 'b'.repeat(64),
+      sealed_at: '2026-11-26T17:00:00Z',
+      plan: { plan_id: '0123456789ab', plan_hash: 'a'.repeat(64), sentence_plain: 'Docked 1 molecule.' },
+      sentence: [],
+      sentence_plain: 'Docked 1 molecule.',
+      methods: 'Docking used GNINA.',
+      citations: [
+        {
+          engine: 'GNINA',
+          text: 'McNutt A. T., Li Y., Meli R., Aggarwal R., Koes D. R. GNINA 1.3: the next increment in molecular docking with deep learning. J. Cheminform. 17, 28 (2025).',
+          bibtex: '@article{mcnutt2025gnina, year={2025}}',
+        },
+      ],
+      environment: {
+        host: { arch: 'x86_64', distro_version: '24.04', gpus: ['RTX 5070'] },
+        components: [
+          { id: 'ligandry', version: '0.3.6', sha256: 'c1d2e3f4'.repeat(8), source: 'installed wheel' },
+          { id: 'boltz2', version: 'Boltz 2.2.1', sha256: null, source: 'installed' },
+        ],
+      },
+      observed: {
+        versions: {
+          gnina: 'v1.3.3',
+          tools: { meeko: '0.8.0', rdkit: '2024.03.5' },
+          autogrid: { version: '4.2.6' },
+        },
+      },
+      inputs: {
+        receptor: { filename: 'tr.pdb', sha256: 'd'.repeat(64) },
+        library: { name: 'Test Lib', sha256: 'e'.repeat(64) },
+      },
+      commands: [{ engine: 'gnina', argv: ['gnina', '--seed', '42'] }],
+      seeds: [],
+      decisions: [],
+      acks: [],
+      policies: [],
+    } as never);
+
+    const root = createRootRoute({ component: () => <Outlet /> });
+    const page = createRoute({ getParentRoute: () => root, path: '/screens/$id/record', component: RecordPage });
+    const stub = createRoute({ getParentRoute: () => root, path: '$', component: () => <div>stub</div> });
+    const router = createRouter({
+      routeTree: root.addChildren([page, stub]),
+      history: createMemoryHistory({ initialEntries: [`/screens/${RUN_ID}/record`] }),
+    });
+
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <TooltipProvider>
+          <ToastProvider>
+            <RouterProvider router={router} />
+          </ToastProvider>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    await router.load();
+    await screen.findByText('Docked 1 molecule.');
+
+    expect(container.textContent).toContain('v1.3.3');
+    expect(container.textContent).toContain('Boltz 2.2.1');
+    expect(container.textContent).toContain('0.8.0');
+    expect(container.textContent).toContain('GNINA 1.3');
+    expect(container.querySelector('[data-record-provenance]')?.textContent).toContain('installed wheel');
+    expect(container.querySelector('[data-record-provenance]')?.textContent).toContain('sha256:c1d2e3f4c1d2');
+  });
+
+  it('does not let stale torch string in observed.versions.boltz2 overwrite valid Boltz 2.2.1 component version', async () => {
+    window.scrollTo = (() => undefined) as typeof window.scrollTo;
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchOnMount: false, refetchOnWindowFocus: false } },
+    });
+    qc.setQueryData(runQuery(RUN_ID).queryKey, { id: RUN_ID, name: 'Boltz Torch Guard', status: 'finished' } as never);
+    qc.setQueryData(recordQuery(RUN_ID).queryKey, {
+      run_id: RUN_ID,
+      plan_hash: 'a'.repeat(64),
+      record_hash: 'b'.repeat(64),
+      sealed_at: '2026-11-26T17:00:00Z',
+      plan: { plan_id: '0123456789ab', plan_hash: 'a'.repeat(64), sentence_plain: 'Predicted 1 complex.' },
+      sentence: [],
+      sentence_plain: 'Predicted 1 complex.',
+      methods: 'Prediction used Boltz-2.',
+      citations: [],
+      environment: {
+        host: { arch: 'x86_64', distro_version: '24.04', gpus: ['RTX 5070'] },
+        components: [
+          { id: 'ligandry', version: '0.3.6', sha256: null, source: 'git checkout' },
+          { id: 'boltz2', version: 'Boltz 2.2.1', sha256: null, source: 'installed' },
+          { id: 'gnina', version: 'v1.3.3', sha256: null, source: 'installed' },
+        ],
+      },
+      observed: {
+        versions: {
+          boltz2: 'torch 2.8.0+cu128',
+          gnina: null,
+          tools: { meeko: '0.8.0', rdkit: '2024.03.5' },
+          autogrid: { version: '4.2.6' },
+        },
+      },
+      inputs: {
+        receptor: { filename: 'tr.pdb', sha256: 'd'.repeat(64) },
+        library: { name: 'Test Lib', sha256: 'e'.repeat(64) },
+      },
+      commands: [],
+      seeds: [],
+      decisions: [],
+      acks: [],
+      policies: [],
+    } as never);
+
+    const root = createRootRoute({ component: () => <Outlet /> });
+    const page = createRoute({ getParentRoute: () => root, path: '/screens/$id/record', component: RecordPage });
+    const stub = createRoute({ getParentRoute: () => root, path: '$', component: () => <div>stub</div> });
+    const router = createRouter({
+      routeTree: root.addChildren([page, stub]),
+      history: createMemoryHistory({ initialEntries: [`/screens/${RUN_ID}/record`] }),
+    });
+
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <TooltipProvider>
+          <ToastProvider>
+            <RouterProvider router={router} />
+          </ToastProvider>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    await router.load();
+    await screen.findByText('Predicted 1 complex.');
+
+    expect(container.textContent).toContain('Boltz 2.2.1');
+    expect(container.textContent).not.toContain('torch 2.8.0+cu128');
+    expect(container.textContent).toContain('v1.3.3');
+    expect(container.textContent).toContain('0.8.0');
+  });
+});

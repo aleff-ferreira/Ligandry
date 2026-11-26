@@ -2736,6 +2736,9 @@ export type components = {
             /** @enum {string} */
             method: "distance_only" | "typed";
             note: string;
+            pairs?: {
+                [key: string]: unknown;
+            }[];
             pose_id: string;
             residues: {
                 atoms_within: number;
@@ -3154,6 +3157,8 @@ export type components = {
         EngineCell: {
             best_pose_id: string | null;
             code: string | null;
+            cofactors_excluded?: boolean | null;
+            excluded_cofactors?: string[] | null;
             extras: {
                 [key: string]: components["schemas"]["Figure"];
             };
@@ -3162,11 +3167,13 @@ export type components = {
             invalid: "ENGINE_DISAGREES" | "FROZEN_MOVED" | "POSE_OUTSIDE_BOX" | null;
             message: string | null;
             notices: string[];
+            receptor_mode?: string | null;
             score: components["schemas"]["Figure"];
             seeds: number[] | null;
             spread: components["schemas"]["Range"] | null;
             /** @enum {string} */
             status: "done" | "failed" | "skipped";
+            waters_excluded?: boolean | null;
         };
         EngineDoc: {
             blocked?: {
@@ -5293,13 +5300,17 @@ export type components = {
                 [key: string]: {
                     available: boolean;
                     best_pose_id: string | null;
+                    cofactors_excluded?: boolean | null;
                     engine_top_pose_id: string | null;
+                    excluded_cofactors?: string[] | null;
                     /** @enum {string} */
-                    frame: "receptor" | "prediction";
+                    frame: "receptor" | "prediction" | "paired_receptor";
                     /** @enum {string} */
                     native_format: "pdbqt" | "sdf" | "pdb" | "none";
                     poses: components["schemas"]["PoseRow"][];
                     reason: string | null;
+                    receptor_mode?: string | null;
+                    waters_excluded?: boolean | null;
                 };
             };
             ligand: string;
@@ -5975,6 +5986,9 @@ export type components = {
                 /** Format: date-time */
                 updated_at: string | null;
             };
+            observed?: {
+                [key: string]: unknown;
+            } | null;
             plan: components["schemas"]["Plan"];
             plan_hash: string;
             /** @description 12 lowercase hex characters */
@@ -6161,6 +6175,9 @@ export type components = {
             results: components["schemas"]["ResultRow"][];
         };
         ResultsSummary: {
+            cofactor_warnings?: {
+                [key: string]: unknown;
+            }[] | null;
             control: {
                 name: string;
                 runs: number;
@@ -6196,8 +6213,12 @@ export type components = {
             per_engine: {
                 [key: string]: {
                     best: components["schemas"]["Figure"];
+                    cofactors_excluded?: boolean | null;
                     docked: number;
+                    excluded_cofactors?: string[] | null;
                     median: components["schemas"]["Figure"];
+                    receptor_mode?: string | null;
+                    waters_excluded?: boolean | null;
                     worst: components["schemas"]["Figure"];
                 };
             };
@@ -7218,7 +7239,9 @@ export type components = {
         };
         ValidityCheck: {
             detail?: {
-                [key: string]: number | string;
+                [key: string]: number | string | boolean | {
+                    [key: string]: unknown;
+                }[];
             };
             /** @enum {string} */
             group: "chemistry" | "intramolecular" | "intermolecular";
@@ -7236,15 +7259,19 @@ export type components = {
                 [key: string]: {
                     best_pose_id?: string | null;
                     code?: string;
+                    cofactors_excluded?: boolean | null;
                     computed?: number;
+                    excluded_cofactors?: string[] | null;
                     frame?: string;
                     poses: components["schemas"]["PoseValidity"][];
                     reason?: string;
+                    receptor_mode?: string | null;
                     /** @enum {string} */
                     scope?: "top" | "all";
                     /** @enum {string} */
-                    state: "value" | "not_applicable";
+                    state: "value" | "partial" | "not_applicable";
                     total_poses?: number;
+                    waters_excluded?: boolean | null;
                 };
             };
             ligand: string;

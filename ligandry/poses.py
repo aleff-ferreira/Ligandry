@@ -782,6 +782,63 @@ def _pocket_backbone_rmsd(
     return round(math.sqrt(sum(sq_dists) / len(sq_dists)), 3)
 
 
+_WATER_RESNAMES = frozenset({"HOH", "WAT", "H2O", "DOD", "TIP", "TIP3", "SOL", "OH2"})
+_COVALENT_RADII_A: Dict[str, float] = {
+    "H": 0.31, "B": 0.84, "C": 0.76, "N": 0.71, "O": 0.66, "F": 0.57,
+    "SI": 1.11, "P": 1.07, "S": 1.05, "CL": 1.02, "AS": 1.19, "SE": 1.20, "BR": 1.20, "I": 1.39,
+    "ZN": 1.22, "FE": 1.32, "MN": 1.39, "CO": 1.26, "NI": 1.24, "CU": 1.32, "CD": 1.44,
+}
+
+
+def receptor_cofactors(receptor_text: Optional[str]) -> Dict[str, Any]:
+    """Return sorted non-protein/non-water HETATM residue names and water presence in a receptor PDB/PDBQT."""
+    if not receptor_text:
+        return {"excluded_cofactors": [], "waters_excluded": False}
+    cofactors: set[str] = set()
+    has_waters = False
+    for line in receptor_text.splitlines():
+        if not line.startswith("HETATM") or len(line) < 20:
+            continue
+        atype = line[77:].strip().upper() if len(line) > 77 else ""
+        if atype == "TZ":
+            continue
+        resname = line[17:20].strip().upper()
+        if not resname or resname in _STD_AA:
+            continue
+        if resname in _WATER_RESNAMES:
+            has_waters = True
+            continue
+        cofactors.add(resname)
+    return {"excluded_cofactors": sorted(cofactors), "waters_excluded": has_waters}
+
+
+def engine_receptor_provenance(
+    engine: str,
+    result: Optional[Dict[str, Any]] = None,
+    receptor_text: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Whether an engine sees the holo receptor or strips cofactors/waters (`sequence_only` / `protein_only`)."""
+    mode = "sequence_only" if engine == "boltz2" else ("protein_only" if engine == "dynamicbind" else "holo")
+    if mode == "holo":
+        return {"receptor_mode": mode, "cofactors_excluded": False, "excluded_cofactors": [], "waters_excluded": False}
+    meta = (result or {}).get("meta") or {}
+    if isinstance(meta.get("excluded_cofactors"), list):
+        excluded = [str(x) for x in meta["excluded_cofactors"]]
+        waters = bool(meta.get("waters_excluded", False))
+        cof_excl = bool(meta.get("cofactors_excluded", bool(excluded)))
+        return {"receptor_mode": mode, "cofactors_excluded": cof_excl, "excluded_cofactors": excluded, "waters_excluded": waters}
+    rec = _discover_receptor_text(result or {}, receptor_text)
+    info = receptor_cofactors(rec)
+    excluded = list(info["excluded_cofactors"])
+    waters = bool(info["waters_excluded"])
+    return {
+        "receptor_mode": mode,
+        "cofactors_excluded": bool(excluded),
+        "excluded_cofactors": excluded,
+        "waters_excluded": waters,
+    }
+
+
 def _boltz_model_files(pose_path: Path) -> List[Path]:
     """All `*_model_*.pdb` files belonging to the same Boltz-2 prediction directory, ordered by model index."""
     if not pose_path.is_file():
@@ -849,6 +906,7 @@ def boltz_poses(result: Dict[str, Any], receptor_text: Optional[str] = None) -> 
             "confidence_score": _float(str(conf.get("confidence_score"))) if conf.get("confidence_score") is not None else None,
             "iptm": _float(str(conf.get("iptm"))) if conf.get("iptm") is not None else None,
             "has_induced_receptor": bool(prot_pdb),
+            "has_ligand": bool(lig_pdb),
             "rmsd_to_best_angstrom": heavy_rmsd(atoms_i, best_atoms) if (i != 1 and best_atoms and atoms_i) else (0.0 if atoms_i else None),
             "rmsd_symmetry_angstrom": symmetry_rmsd(atoms_i, best_atoms) if (i != 1 and best_atoms and atoms_i) else (0.0 if atoms_i else None),
         })
@@ -1293,10 +1351,11 @@ def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[
         key = result.get("key") or ""
         native = "sdf" if (eid == "dynamicbind" and listing.get("available")) else NATIVE_FORMAT.get(eid, "none")
         frame = listing.get("frame") or FRAME.get(eid, "receptor")
+        rec_prov = engine_receptor_provenance(eid, result, receptor_text=ref_rec_for_checks)
         doc: Dict[str, Any] = {"available": bool(listing.get("available")), "reason": listing.get("reason"),
                                "code": listing.get("code"), "native_format": native, "frame": frame,
                                "best_pose_id": None, "engine_top_pose_id": None, "poses": [], "note": listing.get("rmsd_note"),
-                               "pose_choice": listing.get("pose_choice")}
+                               "pose_choice": listing.get("pose_choice"), **rec_prov}
         if not listing.get("available"):
             engines[eid] = doc
             continue
@@ -1351,6 +1410,18 @@ def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[
             rmsd_best = p.get("rmsd_to_best_angstrom")
             rmsd_sym = p.get("rmsd_symmetry_angstrom")
             in_box_val = in_box(centroid, box) if frame == "receptor" else None
+            checks_receptor: Optional[List[Dict[str, Any]]] = None
+            checks_frame = "none"
+            if eid in ("boltz2", "dynamicbind") and p.get("has_induced_receptor"):
+                try:
+                    paired_text, _ = pose_text(result, n, "pdb", receptor_text=receptor_text, part="protein", listing=listing)
+                    checks_receptor = parse_atoms(paired_text)
+                    checks_frame = "paired_receptor"
+                except PoseError:
+                    checks_receptor = None
+            elif frame == "receptor":
+                checks_receptor = rec_atoms_for_checks
+                checks_frame = "receptor"
             pose_entry: Dict[str, Any] = {
                 "pose_id": pose_id(key, n), "index": n, "run": n if eid == "autodock-gpu" else None, "cluster": cluster,
                 "scores": scores, "rmsd_to_best_A": _rmsd_figure(rmsd_best, basis),
@@ -1359,7 +1430,8 @@ def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[
                 "rmsd_to_control_A": None, "is_best": n == best, "is_engine_top": n == engine_top,
                 "in_box": in_box_val, "centroid": centroid,
                 "atoms": len(atoms) or None, "url": f"/api/runs/{run_id}/poses/{pose_id(key, n)}",
-                "checks": pose_plausibility_checks(atoms, rec_atoms_for_checks if frame == "receptor" else None, in_box_val) if atoms else None,
+                "checks_frame": checks_frame,
+                "checks": pose_plausibility_checks(atoms, checks_receptor, in_box_val) if atoms else None,
             }
             if p.get("backbone_rmsd_angstrom") is not None:
                 pose_entry["backbone_rmsd_A"] = _rmsd_figure(p["backbone_rmsd_angstrom"], f"derived:kabsch_ca_rmsd:{basis}")
@@ -1946,8 +2018,23 @@ def contacts_doc(
         receptor_text, _ = pose_text(result, n, "pdb", prefix, receptor_text=receptor_text, part="protein")
     rec_atoms = parse_atoms(receptor_text)
     found = distance_contacts(rec_atoms, ligand_atoms, cutoff=cutoff)
+    from .validity_worker import METAL_BOND_FACTOR, METAL_DONORS, METAL_IONS, NON_DONOR_METAL_CLASH_A
+    metal_ions_upper = {m.upper() for m in METAL_IONS}
+    metal_donors_upper = {d.upper() for d in METAL_DONORS}
     by_res: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
     for pair in found["pairs"]:
+        rec_el = str(pair.get("receptor_element") or "").upper()
+        if rec_el in metal_ions_upper:
+            lig_el = str(pair.get("ligand_element") or "").upper()
+            is_donor = lig_el in metal_donors_upper
+            dist = float(pair["distance_angstrom"])
+            pair["is_metal_donor"] = is_donor
+            pair["non_donor_metal_cutoff_A"] = NON_DONOR_METAL_CLASH_A
+            pair["non_donor_metal_clash"] = (not is_donor) and (dist < NON_DONOR_METAL_CLASH_A)
+            if lig_el in _COVALENT_RADII_A and rec_el in _COVALENT_RADII_A:
+                cov_limit = round(METAL_BOND_FACTOR * (_COVALENT_RADII_A[lig_el] + _COVALENT_RADII_A[rec_el]), 3)
+                pair["covalent_limit_A"] = cov_limit
+                pair["covalent_metal_clash"] = (not is_donor) and (dist < cov_limit)
         key = (pair["chain"], pair["resnum"], pair["resname"])
         entry = by_res.setdefault(key, {"atoms": set(), "ligand": set(), "min": pair["distance_angstrom"]})
         entry["atoms"].add(pair["receptor_atom"])

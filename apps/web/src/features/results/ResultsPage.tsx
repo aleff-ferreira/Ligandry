@@ -476,8 +476,52 @@ export function ResultsPage() {
         histogram?: { bins: number[]; counts: number[] };
         enrichment?: EnrichmentData | null;
         diversity?: { clusters?: number; clustered?: number } | null;
+        per_engine?: Record<string, {
+          receptor_mode?: string | null;
+          cofactors_excluded?: boolean | null;
+          excluded_cofactors?: string[] | null;
+          waters_excluded?: boolean | null;
+        }>;
+        cofactor_warnings?: Array<{
+          engine: string;
+          receptor_mode?: string | null;
+          cofactors_excluded?: boolean | null;
+          excluded_cofactors?: string[] | null;
+          waters_excluded?: boolean | null;
+        }> | null;
       }
     | undefined;
+  const cofactorWarnings = useMemo(() => {
+    const out: Array<{ engine: string; cofactors: string[]; waters: boolean; excluded: boolean; receptorMode: string | null }> = [];
+    const seen = new Set<string>();
+    for (const w of summaryDoc?.cofactor_warnings ?? []) {
+      if (!w?.engine || seen.has(w.engine)) continue;
+      if (w.cofactors_excluded || w.waters_excluded || (w.receptor_mode && w.receptor_mode !== "holo")) {
+        seen.add(w.engine);
+        out.push({
+          engine: w.engine,
+          cofactors: Array.isArray(w.excluded_cofactors) ? w.excluded_cofactors : [],
+          waters: Boolean(w.waters_excluded),
+          excluded: Boolean(w.cofactors_excluded || w.waters_excluded),
+          receptorMode: w.receptor_mode ?? null,
+        });
+      }
+    }
+    for (const [eng, cell] of Object.entries(summaryDoc?.per_engine ?? {})) {
+      if (seen.has(eng)) continue;
+      if (cell?.cofactors_excluded || cell?.waters_excluded || (cell?.receptor_mode && cell.receptor_mode !== "holo")) {
+        seen.add(eng);
+        out.push({
+          engine: eng,
+          cofactors: Array.isArray(cell.excluded_cofactors) ? cell.excluded_cofactors : [],
+          waters: Boolean(cell.waters_excluded),
+          excluded: Boolean(cell.cofactors_excluded || cell.waters_excluded),
+          receptorMode: cell.receptor_mode ?? null,
+        });
+      }
+    }
+    return out;
+  }, [summaryDoc?.cofactor_warnings, summaryDoc?.per_engine]);
   const summaryText = summaryDoc?.text ?? summaryDoc?.found?.text;
   const hitGate = summaryDoc?.found?.hit_gate ?? summaryDoc?.hit_gate ?? null;
   const isHitGated = Boolean(
@@ -834,6 +878,26 @@ export function ResultsPage() {
                 ) : null}
               </div>
             </div>
+          </Banner>
+        </div>
+      ) : null}
+
+      {cofactorWarnings.length > 0 ? (
+        <div data-results-cofactor-warning="">
+          <Banner kind="heads_up" title={copy("results.summary.cofactor_banner_title")}>
+            {copy("results.summary.cofactor_banner_body", {
+              summary: cofactorWarnings
+                .map((w) => {
+                  if (w.excluded) {
+                    const list = w.cofactors.length > 0 ? w.cofactors.join(", ") : copy("results.summary.cofactor_waters_word");
+                    return copy("results.summary.cofactor_excluded_item", { engine: w.engine, items: list });
+                  }
+                  return w.receptorMode === "sequence_only"
+                    ? copy("results.summary.cofactor_apo_sequence_only", { engine: w.engine })
+                    : copy("results.summary.cofactor_apo_protein_only", { engine: w.engine });
+                })
+                .join("; "),
+            })}
           </Banner>
         </div>
       ) : null}

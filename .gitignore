@@ -13,3 +13,4 @@ runs/
 # The committed ligandry/web/index.html is the placeholder (`ligandry serve` refuses to serve it); hashed bundles are never committed.
 ligandry/web/*
 !ligandry/web/index.html
+ligandry/_build_info.json

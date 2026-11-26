@@ -32,21 +32,23 @@ function sentence(code: string, field: string, params: Params): string | null {
 
 /** The limit the tool applied, in words: the numbers come from the tool's own preset (`threshold`), never from this file. */
 function limitText(check: ValidityCheck): string | null {
-  const t = (check.threshold ?? {}) as Record<string, number | string | undefined>;
+  const t = (check.threshold ?? {}) as Record<string, number | string | boolean | undefined>;
   return sentence(`validity.check.${check.id}`, 'limit', {
     lower: dec(t.lower_factor, 2), upper: dec(t.upper_factor, 2), max: dec(t.max_deviation_A ?? t.max_ratio ?? t.max_overlap_percent, 3),
     min: dec(t.min_relative_distance, 2), conformers: num(t.conformers), factor: dec(t.bond_factor, 1),
+    cutoff: dec(t.cutoff_A, 2),
   });
 }
 
 /** What was measured on this pose, from the check's `detail`; null when the tool reported no numbers for it. */
 function measuredText(check: ValidityCheck): string | null {
-  const d = (check.detail ?? {}) as Record<string, number | string | undefined>;
+  const d = (check.detail ?? {}) as Record<string, number | string | boolean | undefined>;
   return sentence(`validity.check.${check.id}`, 'measured', {
     outliers: num(d.outliers), of: num(d.of), rings: num(d.rings), bonds: num(d.double_bonds), deviation: dec(d.max_deviation_A, 3),
     clashes: num(d.clashes), shortest: dec(d.shortest_relative, 2), ratio: dec(d.ratio, 2), closest: dec(d.closest_A, 2), relative: dec(d.relative, 2),
     overlap: dec(d.overlap_percent, 2), ligand: typeof d.ligand_element === 'string' ? d.ligand_element : undefined,
     metal: typeof d.metal_element === 'string' ? d.metal_element : undefined, limit: dec(d.limit_A, 2),
+    cutoff: dec(d.limit_A, 2),
   });
 }
 
@@ -62,10 +64,21 @@ function notApplicableText(group: EngineGroup): string {
 function CheckRow({ check }: { check: ValidityCheck }) {
   const limit = limitText(check);
   const measured = check.state === 'not_applicable' || check.state === 'not_evaluated' ? (check.reason ?? null) : measuredText(check);
+  const detail = (check.detail ?? {}) as Record<string, unknown>;
+  const isMetalRoleCheck = check.id === 'metal_contact' || check.id === 'non_donor_metal_contact';
+  const showNonDonorClashTag = isMetalRoleCheck && check.state === 'fail' && detail.is_donor === false;
+  const showDonorCoordTag = isMetalRoleCheck && (check.state === 'pass' || check.state === 'fail') && detail.is_donor === true;
   return (
     <tr className="border-b border-line align-top last:border-0" data-check={check.id} data-state={check.state}>
       <th scope="row" className="py-2 pr-3 text-left font-[500] text-ink">
-        <span className="block">{copyCode('results', `validity.check.${check.id}`, 'label')}</span>
+        <span className="flex flex-wrap items-center gap-1.5">
+          <span>{copyCode('results', `validity.check.${check.id}`, 'label')}</span>
+          {showNonDonorClashTag ? (
+            <Tag tone="strong">{copy('results.validity.metal_non_donor_tag')}</Tag>
+          ) : showDonorCoordTag ? (
+            <Tag tone="neutral">{copy('results.validity.metal_donor_tag')}</Tag>
+          ) : null}
+        </span>
         {limit ? <span className="mt-0.5 block text-xs font-[400] text-ink-3">{limit}</span> : null}
       </th>
       <td className="py-2 pr-3 whitespace-nowrap">
@@ -117,6 +130,17 @@ function PoseCard({ pose, selected }: { pose: PoseValidity; selected: boolean })
   const outcome = pose.outcome ?? 'incomplete';
   const added = pose.added_checks ?? [];
   const addedNotable = added.filter((c) => c.state === 'fail');
+  const nonDonorClash = added.find((c) => c.id === 'non_donor_metal_contact' && c.state === 'fail');
+  const nonDonorDetail = (nonDonorClash?.detail ?? {}) as Record<string, unknown>;
+  const nonDonorBannerText = nonDonorClash
+    ? copy('results.validity.non_donor_metal_clash_banner', {
+        ligand: String(nonDonorDetail.ligand_atom ?? nonDonorDetail.ligand_element ?? 'ligand atom'),
+        element: String(nonDonorDetail.ligand_element ?? '?'),
+        closest: dec(nonDonorDetail.closest_A, 2) ?? '?',
+        metal: String(nonDonorDetail.metal_element ?? 'metal'),
+        limit: dec(nonDonorDetail.limit_A, 2) ?? '?',
+      })
+    : null;
   return (
     <article className="space-y-3 rounded-2 border border-line-2 p-4" data-pose-validity={pose.pose_id} data-outcome={outcome} aria-current={selected ? 'true' : undefined}>
       <header className="flex flex-wrap items-center gap-2">
@@ -137,6 +161,11 @@ function PoseCard({ pose, selected }: { pose: PoseValidity; selected: boolean })
           {copy('results.validity.counts', { passed: formatCount(pose.passed ?? 0), failed: formatCount(pose.failed ?? 0), na: formatCount((pose.not_applicable ?? 0) + (pose.not_evaluated ?? 0)) })}
         </span>
       </header>
+      {nonDonorBannerText ? (
+        <div data-non-donor-metal-banner={pose.pose_id}>
+          <Banner kind="failure" title={nonDonorBannerText} />
+        </div>
+      ) : null}
       {pose.in_contact === false ? <Banner kind="heads_up" title={copy('results.validity.not_in_contact')} /> : null}
       <div className="space-y-4">
         {GROUPS.map((group) => (
@@ -161,15 +190,43 @@ function PoseCard({ pose, selected }: { pose: PoseValidity; selected: boolean })
 }
 
 function EngineSection({ engine, group, selectedPoseId }: { engine: string; group: EngineGroup; selectedPoseId?: string | null }) {
+  const extGroup = group as EngineGroup & {
+    cofactors_excluded?: boolean;
+    excluded_cofactors?: string[];
+    waters_excluded?: boolean;
+  };
+  const excludedCofactors = Array.isArray(extGroup.excluded_cofactors) ? extGroup.excluded_cofactors : [];
+  const hasCofactorWarning = Boolean(extGroup.cofactors_excluded || extGroup.waters_excluded);
+  const engineLabel = hasCopy(`engines.${engine}.name`) ? copyCode('engines', engine, 'name') : engine;
+  const cofactorWarningText = hasCofactorWarning
+    ? excludedCofactors.length > 0
+      ? copy('results.validity.cofactor_free_warning', { engine: engineLabel, cofactors: excludedCofactors.join(', ') })
+      : copy('results.validity.cofactor_free_warning_waters', { engine: engineLabel })
+    : null;
   return (
     <section className="space-y-3 panel p-5" data-validity-engine={engine} data-state={group.state}>
       <h3 className="flex flex-wrap items-center gap-2 text-base font-[600] text-ink">
         <EngineChip engine={engine} full />
       </h3>
+      {cofactorWarningText ? (
+        <div data-cofactor-warning={engine}>
+          <Banner kind="heads_up" title={cofactorWarningText} />
+        </div>
+      ) : null}
       {group.state === 'not_applicable' ? (
         <Banner kind="info" title={notApplicableText(group)} />
       ) : (
         <>
+          {group.frame === 'paired_receptor' ? (
+            <div data-paired-receptor={engine}>
+              <Banner
+                kind="info"
+                title={copy('results.validity.paired_receptor_note', {
+                  cofactors: excludedCofactors.length > 0 ? excludedCofactors.join(', ') : 'none',
+                })}
+              />
+            </div>
+          ) : null}
           <p className="text-sm text-ink-2">
             {group.scope === 'all'
               ? copy('results.validity.scope.all', { computed: formatCount(group.computed ?? group.poses.length), total: formatCount(group.total_poses ?? group.poses.length) })

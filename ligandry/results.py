@@ -16,6 +16,7 @@ import io
 import json
 import math
 import re
+from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .dlg import SCORE_UNCERTAINTY_KCAL, ended_at_limit, format_ki, ki_range
@@ -189,10 +190,19 @@ from .chem import cluster_chemotypes, compute_efficiencies, parse_smiles_graph
 
 
 def _cell(row: Dict[str, Any], engine: str, notice_ids: List[str],
-          heavy_atoms: Optional[int] = None, logp: Optional[float] = None, metric: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+          heavy_atoms: Optional[int] = None, logp: Optional[float] = None, metric: Optional[Dict[str, Any]] = None,
+          run: Optional[Dict[str, Any]] = None, receptor_text: Optional[str] = None) -> Dict[str, Any]:
     if metric is None:
         metric = score_metadata(engine, row=row)
     meta = row.get("meta") or {}
+    from .poses import engine_receptor_provenance
+    run_eng_meta = ((run or {}).get("meta") or {}).get("engines", {}).get(engine) or {}
+    if isinstance(meta.get("excluded_cofactors"), list):
+        rec_prov = engine_receptor_provenance(engine, result=row, receptor_text=receptor_text)
+    elif isinstance(run_eng_meta.get("excluded_cofactors"), list):
+        rec_prov = engine_receptor_provenance(engine, result={"meta": run_eng_meta}, receptor_text=receptor_text)
+    else:
+        rec_prov = engine_receptor_provenance(engine, result=row, receptor_text=receptor_text)
     unit = metric.get("unit")
     direction = row.get("direction") or metric.get("direction")
     score_val = row.get("score") if row["status"] == "done" else None
@@ -214,7 +224,11 @@ def _cell(row: Dict[str, Any], engine: str, notice_ids: List[str],
             "code": row.get("code"), "notices": notice_ids, "flex": row.get("flex") or {},
             "stop": meta.get("stop"), "engine_version": meta.get("engine_version"), "seeds": meta.get("seeds"),
             "key": row.get("key"), "batch": row.get("batch"), "has_pose": bool(row.get("pose_path")) and row["status"] == "done",
-            "pose_id": f"{row.get('key')}-{meta.get('best_run') or 1}" if row.get("pose_path") and row["status"] == "done" else None}
+            "pose_id": f"{row.get('key')}-{meta.get('best_run') or 1}" if row.get("pose_path") and row["status"] == "done" else None,
+            "receptor_mode": rec_prov["receptor_mode"],
+            "cofactors_excluded": rec_prov["cofactors_excluded"],
+            "excluded_cofactors": rec_prov["excluded_cofactors"],
+            "waters_excluded": rec_prov["waters_excluded"]}
 
 
 class ResultsTable:
@@ -243,6 +257,15 @@ class ResultsTable:
             if subject.get("kind") == "ligand":
                 notice_ids.setdefault((subject.get("id"), n.get("engine")), []).append(n["id"])
         expected = {e: (run.get("meta") or {}).get("expected", {}).get(e) for e in self.engines}
+        rec_path = (run.get("meta") or {}).get("receptor_cleaned") or config.get("receptor")
+        self.receptor_text: Optional[str] = None
+        if rec_path:
+            try:
+                p = Path(rec_path)
+                if p.is_file():
+                    self.receptor_text = p.read_text(errors="ignore")
+            except OSError:
+                self.receptor_text = None
         terminal = run.get("status") in ("done", "failed", "stopped")
         self.rows: List[Dict[str, Any]] = []
         for ligand, by_engine in by_ligand.items():
@@ -271,6 +294,13 @@ class ResultsTable:
             for engine in self.engines:
                 r = by_engine.get(engine)
                 if r is None:
+                    from .poses import engine_receptor_provenance
+                    run_eng_meta = ((run.get("meta") or {}).get("engines") or {}).get(engine) or {}
+                    rec_prov = engine_receptor_provenance(
+                        engine,
+                        result={"meta": run_eng_meta} if isinstance(run_eng_meta.get("excluded_cofactors"), list) else None,
+                        receptor_text=self.receptor_text,
+                    )
                     reason = f"{engine} did not run this molecule" if terminal else f"waiting for {engine}"
                     cells[engine] = {"status": "pending" if not terminal else "missing", "score": pending(reason) if not terminal else missing(reason),
                                      "score_value": None, "direction": self.metrics.get(engine, {}).get("direction"),
@@ -278,9 +308,14 @@ class ResultsTable:
                                      "ligand_efficiency": None, "lle": None,
                                      "error": None, "code": None,
                                      "notices": [], "flex": {}, "stop": None, "engine_version": None, "seeds": None,
-                                     "key": None, "batch": None, "has_pose": False, "pose_id": None}
+                                     "key": None, "batch": None, "has_pose": False, "pose_id": None,
+                                     "receptor_mode": rec_prov["receptor_mode"],
+                                     "cofactors_excluded": rec_prov["cofactors_excluded"],
+                                     "excluded_cofactors": rec_prov["excluded_cofactors"],
+                                     "waters_excluded": rec_prov["waters_excluded"]}
                     continue
-                cells[engine] = _cell(r, engine, notice_ids.get((ligand, engine), []), heavy_atoms=heavy_atoms, logp=logp, metric=self.metrics[engine])
+                cells[engine] = _cell(r, engine, notice_ids.get((ligand, engine), []), heavy_atoms=heavy_atoms, logp=logp, metric=self.metrics[engine],
+                                      run=run, receptor_text=self.receptor_text)
                 for flag in (r.get("flex") or {}).get("flags", []):
                     if flag not in flags:
                         flags.append(flag)

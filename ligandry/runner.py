@@ -894,6 +894,11 @@ class Campaign:
         inputs = self.engine_inputs.get(er.engine_id) or EngineInputs(self.receptor, dict(er.params))
         if self.seeds[er.engine_id]["value"] is not None:          # the prepared params predate the generated seed
             inputs.params["seed"] = er.params["seed"]
+        from .poses import engine_receptor_provenance
+        rec_path = inputs.receptor or self.receptor
+        rec_text = rec_path.read_text(errors="ignore") if rec_path and Path(rec_path).is_file() else None
+        rec_prov = engine_receptor_provenance(er.engine_id, receptor_text=rec_text)
+        self.store.update_meta(self.run_id, engines={er.engine_id: dict(rec_prov)})
         runnable: List[Ligand] = []
         for lig in pending:                                          # each engine reads its own preparation of a ligand
             if "needs_smiles" in engine.capabilities and not lig.smiles:

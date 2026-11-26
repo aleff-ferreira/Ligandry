@@ -129,6 +129,10 @@ class EngineCell(BaseModel):
     in_box: Optional[bool] = None
     spread: Optional[Dict[str, Any]] = None
     invalid: Optional[Invalid] = None
+    receptor_mode: Optional[str] = None
+    cofactors_excluded: Optional[bool] = None
+    excluded_cofactors: Optional[List[str]] = None
+    waters_excluded: Optional[bool] = None
 
 
 class LigandResultRow(BaseModel):
@@ -224,6 +228,10 @@ class EngineSummary(BaseModel):
     best: Figure
     median: Figure
     worst: Figure
+    receptor_mode: Optional[str] = None
+    cofactors_excluded: Optional[bool] = None
+    excluded_cofactors: Optional[List[str]] = None
+    waters_excluded: Optional[bool] = None
 
 
 class ResultsSummary(BaseModel):
@@ -235,6 +243,7 @@ class ResultsSummary(BaseModel):
     how_sure: HowSure
     counts: Dict[str, Any]
     per_engine: Dict[str, EngineSummary]
+    cofactor_warnings: Optional[List[Dict[str, Any]]] = None
     enrichment: Optional[Dict[str, Any]] = None
     diversity: Optional[Dict[str, Any]] = None
     rule: Optional[Dict[str, Any]] = None
@@ -623,7 +632,11 @@ def _decorate(row: Dict[str, Any]) -> Dict[str, Any]:
                           "format": {"autodock-gpu": "pdbqt", "gnina": "sdf", "vina-gpu": "pdbqt", "boltz2": "pdb", "dynamicbind": "sdf"}.get(row["engine"])}
                          if cell["has_pose"] else None),
                 "poses_url": f"/api/runs/{run_id}/results/{ligand}/poses" if cell["has_pose"] else None,
-                "replicate": None, "control": None})
+                "replicate": None, "control": None,
+                "receptor_mode": cell.get("receptor_mode"),
+                "cofactors_excluded": cell.get("cofactors_excluded"),
+                "excluded_cofactors": cell.get("excluded_cofactors"),
+                "waters_excluded": cell.get("waters_excluded")})
     return out
 
 
@@ -636,6 +649,14 @@ def _page_row(row: Dict[str, Any], ranked: Dict[str, Dict[str, Any]]) -> Dict[st
             "message": c["error"], "notices": c["notices"], "seeds": c["seeds"],
             "best_pose_id": c["pose_id"], "in_box": None, "spread": None, "invalid": None,
         }
+        if c.get("receptor_mode") is not None:
+            cell_out["receptor_mode"] = c["receptor_mode"]
+        if c.get("cofactors_excluded") is not None:
+            cell_out["cofactors_excluded"] = c["cofactors_excluded"]
+        if c.get("excluded_cofactors") is not None:
+            cell_out["excluded_cofactors"] = c["excluded_cofactors"]
+        if c.get("waters_excluded") is not None:
+            cell_out["waters_excluded"] = c["waters_excluded"]
         if c.get("ligand_efficiency") is not None:
             cell_out["ligand_efficiency"] = c["ligand_efficiency"]
         if c.get("lle") is not None:
@@ -739,17 +760,39 @@ def results_summary(run_id: str, hit_rule: Optional[str] = Query(None, descripti
     unit = table.metrics.get(engine or "", {}).get("unit")
     direction = out.get("direction")
     per_engine = {}
+    cofactor_warnings: List[Dict[str, Any]] = []
+    from ..poses import engine_receptor_provenance
+    run_engines_meta = (table.run.get("meta") or {}).get("engines") or {}
     for e in table.engines:
         values = sorted(c["score_value"] for r in table.rows for eid, c in r["engines"].items()
                         if eid == e and c.get("score_value") is not None and (c.get("flex") or {}).get("valid", True))
+        sample_cell = next((r["engines"].get(e) for r in table.rows if r["engines"].get(e)), None)
+        if sample_cell and sample_cell.get("receptor_mode"):
+            rec_prov = {
+                "receptor_mode": sample_cell.get("receptor_mode"),
+                "cofactors_excluded": bool(sample_cell.get("cofactors_excluded", False)),
+                "excluded_cofactors": list(sample_cell.get("excluded_cofactors") or []),
+                "waters_excluded": bool(sample_cell.get("waters_excluded", False)),
+            }
+        else:
+            eng_meta = run_engines_meta.get(e) or {}
+            rec_prov = engine_receptor_provenance(
+                e,
+                result={"meta": eng_meta} if isinstance(eng_meta.get("excluded_cofactors"), list) else None,
+                receptor_text=table.receptor_text,
+            )
         if values:
             best, worst = (values[0], values[-1]) if table.metrics.get(e, {}).get("direction", "lower_better") == "lower_better" else (values[-1], values[0])
             per_engine[e] = {"docked": len(values), "best": shaped.figure(best, "results", unit=table.metrics.get(e, {}).get("unit")),
                              "median": shaped.figure(values[len(values) // 2], "results", unit=table.metrics.get(e, {}).get("unit")),
-                             "worst": shaped.figure(worst, "results", unit=table.metrics.get(e, {}).get("unit"))}
+                             "worst": shaped.figure(worst, "results", unit=table.metrics.get(e, {}).get("unit")),
+                             **rec_prov}
         else:
             per_engine[e] = {"docked": 0, "best": shaped.missing("no score from this engine yet"), "median": shaped.missing("no score from this engine yet"),
-                             "worst": shaped.missing("no score from this engine yet")}
+                             "worst": shaped.missing("no score from this engine yet"),
+                             **rec_prov}
+        if rec_prov["cofactors_excluded"] or rec_prov["waters_excluded"] or rec_prov["receptor_mode"] != "holo":
+            cofactor_warnings.append({"engine": e, **rec_prov})
     n = out.get("hits", 0)
     hit_gated = bool(out.get("hit_gated", False))
     hit_gate = out.get("hit_gate")
@@ -766,6 +809,7 @@ def results_summary(run_id: str, hit_rule: Optional[str] = Query(None, descripti
                                    "text": ["same protein", "same box", "same flexibility settings"] + (
                                        ["engines on different scoring models (ranks, not scores, compare across them)"] if len(table.engines) > 1 else [])}}
     out["per_engine"] = per_engine
+    out["cofactor_warnings"] = cofactor_warnings
     out["unit"], out["direction"] = unit, direction
     return out
 

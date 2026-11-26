@@ -15,7 +15,7 @@ import shutil
 import time
 import zipfile
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import poses as pose_layer
 from .poses import PoseError
@@ -27,10 +27,11 @@ CITATIONS = {
                      "@article{santosmartins2021autodockgpu, title={Accelerating AutoDock4 with GPUs and Gradient-Based Local Search}, "
                      "author={Santos-Martins, Diogo and Solis-Vasquez, Leonardo and Tillack, Andreas F and Sanner, Michel F and Koch, Andreas and Forli, Stefano}, "
                      "journal={Journal of Chemical Theory and Computation}, volume={17}, number={2}, pages={1060--1073}, year={2021}}"),
-    "gnina": ("McNutt AT, et al. GNINA 1.0: molecular docking with deep learning. J Cheminform 2021;13:43.",
-              "@article{mcnutt2021gnina, title={GNINA 1.0: molecular docking with deep learning}, author={McNutt, Andrew T and Francoeur, Paul and "
-              "Aggarwal, Rishal and Masuda, Tomohide and Meli, Rocco and Ragoza, Matthew and Sunseri, Jocelyn and Koes, David Ryan}, "
-              "journal={Journal of Cheminformatics}, volume={13}, number={1}, pages={43}, year={2021}}"),
+    "gnina": ("McNutt AT, Li Y, Meli R, Aggarwal R, Koes DR. GNINA 1.3: the next increment in molecular docking with deep learning. "
+              "J Cheminform 2025;17:28. doi:10.1186/s13321-025-00973-x.",
+              "@article{mcnutt2025gnina, title={GNINA 1.3: the next increment in molecular docking with deep learning}, "
+              "author={McNutt, Andrew T and Li, Yanjing and Meli, Rocco and Aggarwal, Rishal and Koes, David Ryan}, "
+              "journal={Journal of Cheminformatics}, volume={17}, pages={28}, year={2025}, doi={10.1186/s13321-025-00973-x}}"),
     "vina-gpu": ("Ding J, et al. Vina-GPU 2.0: further accelerating AutoDock Vina and its derivatives with graphics processing units. "
                  "J Chem Inf Model 2023;63:1982-1998.",
                  "@article{ding2023vinagpu2, title={Vina-GPU 2.0: Further Accelerating AutoDock Vina and Its Derivatives with Graphics Processing Units}, "
@@ -214,14 +215,31 @@ def _viewer_script(kind: str, files: Sequence[str]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _citations(engines: Sequence[str]) -> str:
+GNINA_1_0_CITATION: Tuple[str, str] = (
+    "McNutt AT, et al. GNINA 1.0: molecular docking with deep learning. J Cheminform 2021;13:43.",
+    "@article{mcnutt2021gnina, title={GNINA 1.0: molecular docking with deep learning}, author={McNutt, Andrew T and Francoeur, Paul and "
+    "Aggarwal, Rishal and Masuda, Tomohide and Meli, Rocco and Ragoza, Matthew and Sunseri, Jocelyn and Koes, David Ryan}, "
+    "journal={Journal of Cheminformatics}, volume={13}, number={1}, pages={43}, year={2021}}",
+)
+
+
+def _gnina_citation(version: Optional[str] = None) -> Tuple[str, str]:
+    m = re.search(r"(\d+)\.(\d+)", str(version or ""))
+    if m and (int(m.group(1)), int(m.group(2))) < (1, 3):
+        return GNINA_1_0_CITATION
+    return CITATIONS["gnina"]
+
+
+def _citations(engines: Sequence[str], versions: Optional[Dict[str, Any]] = None) -> str:
     keys = [e for e in engines if e in CITATIONS]
     if "autodock-gpu" in engines and "autogrid4" not in keys:
         keys.append("autogrid4")
     for tool in ("meeko", "rdkit"):
         if tool not in keys:
             keys.append(tool)
-    return "\n\n".join(CITATIONS[k][1] for k in keys) + "\n"
+    gnina_ver = (versions or {}).get("gnina")
+    entries = [_gnina_citation(gnina_ver)[1] if k == "gnina" else CITATIONS[k][1] for k in keys]
+    return "\n\n".join(entries) + "\n"
 
 
 def _ro_crate(run: Dict[str, Any], folder: str, plan_hash: str, files: Sequence[Dict[str, Any]], created_at: str) -> Dict[str, Any]:
@@ -428,7 +446,7 @@ def build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path,
                     continue
                 add_text(zf, f"flexibility/{_safe(name)}.flex.json", json.dumps({**doc, "plan_hash": plan_hash}, indent=1), count=1)
         if include.get("citations_bibtex"):
-            add_text(zf, "citations.bib", f"% Ligandry export, plan_hash {plan_hash}\n" + _citations(table.engines))
+            add_text(zf, "citations.bib", f"% Ligandry export, plan_hash {plan_hash}\n" + _citations(table.engines, (run.get("meta") or {}).get("versions")))
         if include.get("engine_outputs"):
             for _, engine, path in _engine_outputs(table, names):
                 add_file(zf, f"engine_outputs/{engine}/{path.name}", path)

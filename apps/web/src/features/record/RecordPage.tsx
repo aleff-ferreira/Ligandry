@@ -87,7 +87,10 @@ export function RecordPage() {
   const data = record.data as typeof record.data & {
     label?: string | null;
     sentence_past?: string;
-    versions?: Record<string, string>;
+    versions?: Record<string, unknown>;
+    observed?: {
+      versions?: Record<string, unknown> & { tools?: Record<string, unknown> };
+    } | null;
     host?: { arch?: string; gpus?: string[]; driver?: string | null; distro_version?: string | null };
     policies_applied?: Array<{ name?: string; decision?: string }>;
     inputs: typeof record.data.inputs & {
@@ -103,9 +106,34 @@ export function RecordPage() {
         value: list[0] ?? 0,
         source: 'plan',
       }));
-  const versionMap: Record<string, string> =
-    data.versions ??
-    Object.fromEntries((data.environment?.components ?? []).map((c) => [c.id, c.version ?? '']));
+  const isStaleBoltzTorch = (key: string, val: string) =>
+    key === 'boltz2' && val.trim().toLowerCase().startsWith('torch ');
+  const versionMap = (() => {
+    const out: Record<string, string> = {};
+    for (const c of data.environment?.components ?? []) {
+      if (typeof c.version === 'string' && c.version.trim() && !isStaleBoltzTorch(c.id, c.version)) {
+        out[c.id] = c.version;
+      }
+    }
+    for (const [k, v] of Object.entries(data.versions ?? {})) {
+      if (typeof v === 'string' && v.trim() && !isStaleBoltzTorch(k, v)) out[k] = v;
+    }
+    const obsVersions = data.observed?.versions;
+    if (obsVersions && typeof obsVersions === 'object') {
+      const tools = obsVersions.tools;
+      if (tools && typeof tools === 'object') {
+        for (const [k, v] of Object.entries(tools)) {
+          if (typeof v === 'string' && v.trim()) out[k] = v;
+        }
+      }
+      for (const [k, v] of Object.entries(obsVersions)) {
+        if (k === 'tools' || k === 'autogrid') continue;
+        if (typeof v === 'string' && v.trim() && !isStaleBoltzTorch(k, v)) out[k] = v;
+      }
+    }
+    return out;
+  })();
+  const ligandryComp = (data.environment?.components ?? []).find((c) => c.id === 'ligandry');
   const hostInfo = data.environment?.host ?? data.host;
   const commandLines = (data.commands ?? []).map((cmd) => cmd.argv.join(' '));
   const decisions = data.decisions ?? [];
@@ -284,6 +312,11 @@ export function RecordPage() {
             </div>
           ))}
         </dl>
+        {ligandryComp && (ligandryComp.source || ligandryComp.sha256) ? (
+          <p className="pt-1 text-xs text-ink-3" data-record-provenance="">
+            {copy('results.record.provenance_label')}: {[ligandryComp.source, ligandryComp.sha256 ? `sha256:${ligandryComp.sha256.slice(0, 12)}` : null].filter(Boolean).join(' · ')}
+          </p>
+        ) : null}
       </section>
 
       {hostInfo ? (

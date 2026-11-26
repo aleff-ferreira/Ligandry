@@ -13,7 +13,7 @@ gpu_min_cc = "7.0"     # [I] current PyTorch wheels no longer include Maxwell/Pa
 vram_min_mb = 8000     # [I]
 relocatable = true
 hosts = ["pypi.org", "files.pythonhosted.org", "huggingface.co"]
-check = ["{env_dir}/bin/python", "-c", "import boltz, torch; print('torch', torch.__version__)"]
+check = ["{env_dir}/bin/python", "-c", "import importlib.metadata, boltz, torch; print('Boltz', importlib.metadata.version('boltz'))"]
 requires = ["core"]
 [platform]
 needs = ["gpu:nvidia"]
