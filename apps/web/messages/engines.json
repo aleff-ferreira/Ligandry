@@ -656,13 +656,13 @@
       "kind": "retry"
     }
   ],
-  "engines.ADG-NOT-CONVERGED.title": "Low agreement between runs: the best pose was found once",
+  "engines.ADG-NOT-CONVERGED.title": "The evaluation limit ended the search before the engine's own convergence test was met",
   "engines.ADG-NOT-CONVERGED.cause": "{reason}",
-  "engines.ADG-NOT-CONVERGED.effect": "The best pose may not be the one a longer search would find.",
+  "engines.ADG-NOT-CONVERGED.effect": "The best score and pose can change with a larger search budget, in either direction.",
   "engines.ADG-NOT-CONVERGED.fixes": [
     {
       "id": "more_runs",
-      "label": "Dock it again with more runs",
+      "label": "Dock it again with a larger search budget",
       "kind": "navigate",
       "to": "engines"
     }

@@ -101,6 +101,34 @@ describe('ResultsPage', () => {
     expect(container.textContent).not.toContain('kcal/mol');
   });
 
+  it('prints the free-bond count the real server sends as a plain number, never "not known yet" beside a chart drawn from the same numbers', async () => {
+    const real = (ligand: string, rank: number, free: number) => ({
+      ligand, rank, status: 'done',
+      flex: { mode: 'flexible', free_bonds: free, engine_confirmed: { 'autodock-gpu': { value: free, basis: 'engine' } }, rdkit: 1, frozen_by_user: 0, flags: [], valid: true, basis: 'audit' },
+      scores: { autodock_dg: { state: 'value', value: -6.9, unit: 'kcal/mol', basis: 'autodock-gpu' } },
+    });
+    const { container } = await mountResults([real('lig-a', 1, 5), real('lig-b', 2, 4)]);
+    expect((container.querySelector('[data-result-row="lig-a"]') as HTMLElement).textContent).toContain('5 free bonds');
+    expect((container.querySelector('[data-result-row="lig-b"]') as HTMLElement).textContent).toContain('4 free bonds');
+    expect(container.textContent).not.toContain('not known yet');
+  });
+
+  it('says on the page, not only in a toast, that the evaluation limit ended the searches before the engine\'s own convergence test', async () => {
+    const row = (ligand: string, rank: number, capped: boolean) => ({
+      ligand, rank, status: 'done',
+      engines: { 'autodock-gpu': { status: 'done', score: { state: 'value', value: -6.9, unit: 'kcal/mol', direction: 'lower_better' }, notices: capped ? [`ADG-NOT-CONVERGED:${ligand}`] : [] } },
+    });
+    const { container } = await mountResults([row('lig-a', 1, true), row('lig-b', 2, true), row('lig-c', 3, false)]);
+    expect(screen.getByText('The evaluation limit ended 2 of 3 searches before the engine\'s own convergence test was met.')).toBeTruthy();
+    expect(container.querySelector('[data-search-budget="autodock-gpu"]')!.textContent).toMatch(/can change, in either direction, with a larger search budget/);
+    expect(container.textContent).not.toMatch(/\{\w+\}/);
+  });
+
+  it('prints no search-budget banner when no search was capped', async () => {
+    const { container } = await mountResults([{ ligand: 'lig-a', rank: 1, status: 'done', engines: { 'autodock-gpu': { status: 'done', score: { state: 'value', value: -6.9, unit: 'kcal/mol' }, notices: [] } } }]);
+    expect(container.querySelector('[data-search-budget]')).toBeNull();
+  });
+
   it('AC-RESULTS-01, AC-RESULTS-05, AC-RESULTS-06 & AC-NEW-04: renders all 8 Figure states, struck-through ENGINE_DISAGREES row, ScoreHistogram with table twin, and leaves zero unexplained disabled controls', async () => {
     const eightRows = [
       { rank: 1, ligand: 'lig-value', status: 'done', control: 'binder', scores: { autodock_dg: { state: 'value', value: -9.4, unit: 'kcal/mol', basis: 'autodock-gpu' } } },

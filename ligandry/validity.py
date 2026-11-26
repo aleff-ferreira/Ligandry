@@ -36,7 +36,7 @@ WORKER = Path(__file__).parent / "validity_worker.py"
 REFERENCE = Path(__file__).parent / "reference" / "posebusters_reference.json"
 ENV_OVERRIDE = "LIGANDRY_VALIDITY_PYTHON"
 SCHEMA = 1                                               # of the cached answers; raise it when their shape changes
-WORKER_VERSION = 1                                       # raise it when the worker's answers change for the same input
+WORKER_VERSION = 2                                       # raise it when the worker's answers change for the same input (2: the metal_contact check)
 RECEPTOR_FRAME_ENGINES = ("autodock-gpu", "gnina", "vina-gpu")
 PUBLISHED_IDS = [(cid, group) for cid, group, _ in PUBLISHED]
 ADDED_IDS = [(cid, group) for cid, group, _ in ADDED]
@@ -312,7 +312,12 @@ def pose_doc(run_id: str, row: Dict[str, Any], n: int, answer: Dict[str, Any], b
         if thresholds.get(cid):
             item["threshold"] = thresholds[cid]
         checks.append(item)
-    added = [{**(answer.get("added", {}).get(cid) or {"state": "not_evaluated"}), "id": cid, "group": group} for cid, group in ADDED_IDS]
+    added = []
+    for cid, group in ADDED_IDS:
+        item = {**(answer.get("added", {}).get(cid) or {"state": "not_evaluated"}), "id": cid, "group": group}
+        if thresholds.get(cid):                                  # Ligandry's own check states the number it used, like the published ones
+            item["threshold"] = thresholds[cid]
+        added.append(item)
     count = lambda state: sum(1 for c in checks if c["state"] == state)       # noqa: E731
     outcome, failed = outcome_of({c["id"]: c for c in checks})
     contact = (answer.get("added", {}).get("protein_ligand_maximum_distance") or {}).get("state")

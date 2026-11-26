@@ -744,7 +744,7 @@ class Campaign:
                                  if isinstance(stop.get(k), int))
             self._announce(make_notice("ADG-NOT-CONVERGED", "heads_up", NOT_CONVERGED[stop["reason"]],
                                        cause=f"The engine's own counters: {counters}." if counters else None,
-                                       effect="The score may improve with a larger search budget.",
+                                       effect="The best score and pose can change with a larger search budget, in either direction.",
                                        raw=str(stop.get("text")), subject=subject, evidence="measured_here", persistent=True), res.engine)
         invalid = None
         if not flex["valid"]:

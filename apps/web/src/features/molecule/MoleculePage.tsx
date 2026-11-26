@@ -5,6 +5,7 @@ import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import {
   asAppError,
+  energyQuery,
   fetchText,
   poseContactsQuery,
   poseMetaQuery,
@@ -42,6 +43,7 @@ import { frozenCheckView } from "./frozenCheck";
 import { poseRolesForViewer } from "./poseRoles";
 import { selectedPoseContacts } from "./poseContacts";
 import { ValidityPanel } from "./ValidityPanel";
+import { energyReasonOf, energyRowsOf } from "./energyTerms";
 
 type FigureLike = FigureProps["figure"];
 
@@ -259,6 +261,7 @@ export function MoleculePage() {
   const run = useQuery(runQuery(id));
   const mol = useQuery(resultQuery(id, ligand));
   const poses = useQuery(posesQuery(id, ligand));
+  const energy = useQuery(energyQuery(id, ligand));
   const resultsList = useQuery({ ...resultsQuery(id, {}), retry: false });
 
   useBreadcrumb([
@@ -848,16 +851,23 @@ export function MoleculePage() {
     </div>
   );
 
+  // The terms come from their own route on the real server (see energyTerms.ts); a document that carries them itself still wins.
+  const energyTerms: Array<{ term: string; value: FigureLike }> =
+    data.energy_terms && data.energy_terms.length > 0
+      ? data.energy_terms
+      : energyRowsOf(energy.data);
+  const energyDoc = energy.data;
   const energyMaxAbs = Math.max(
     1,
-    ...(data.energy_terms ?? []).map((item) =>
+    ...energyTerms.map((item) =>
       typeof item.value.value === "number" && Number.isFinite(item.value.value)
         ? Math.abs(item.value.value)
         : 0,
     ),
   );
+  const energyWithout = energyDoc?.score_without_term?.value;
   const energyTabContent =
-    data.energy_terms && data.energy_terms.length > 0 ? (
+    energyTerms.length > 0 ? (
       <section className="space-y-3 panel p-5">
         <table className="w-full border-collapse text-sm">
           <thead>
@@ -871,7 +881,7 @@ export function MoleculePage() {
             </tr>
           </thead>
           <tbody>
-            {data.energy_terms.map((item) => {
+            {energyTerms.map((item) => {
               const rawVal =
                 typeof item.value.value === "number" &&
                 Number.isFinite(item.value.value)
@@ -924,12 +934,25 @@ export function MoleculePage() {
             })}
           </tbody>
         </table>
+        {energyDoc?.torsional_breakdown?.text ? (
+          <p className="text-sm text-ink-2" data-energy-torsional="">
+            {copy("results.molecule.energy_torsional", { text: energyDoc.torsional_breakdown.text })}
+            {typeof energyWithout === "number" && Number.isFinite(energyWithout)
+              ? ` ${copy("results.molecule.energy_without_torsion", { value: formatDecimal(energyWithout, 2) })}`
+              : ""}
+          </p>
+        ) : null}
+        {energyDoc?.pose_id ? (
+          <p className="text-xs text-ink-3">{copy("results.molecule.energy_source", { pose: energyDoc.pose_id })}</p>
+        ) : null}
       </section>
+    ) : energy.isPending ? (
+      <Skeleton lines={3} label={copy("results.molecule.energy_loading")} />
     ) : (
       <Banner
         kind="info"
         title={copy("results.molecule.energy_unavailable", {
-          reason: copy("results.reason.no_breakdown"),
+          reason: energyReasonOf(energyDoc) ?? copy("results.reason.no_breakdown"),
         })}
       />
     );

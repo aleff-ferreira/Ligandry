@@ -93,6 +93,34 @@ describe('ValidityPanel', () => {
     expect(container.textContent).not.toMatch(/valid pose|wrong pose/i);
   });
 
+  it("opens Ligandry's own metal-contact check when a carbon sits in bonding distance of zinc, while the published checks still pass", () => {
+    // The shape the real server answered for a dry 3SHI chain M pose of the MMP-1 audit: carbon 2.26 Å from zinc, published metal check "Pass".
+    const metal = {
+      id: 'metal_contact', group: 'intermolecular', state: 'fail',
+      detail: { closest_A: 2.261, limit_A: 2.574, relative: 0.878, ligand_atom: 15, ligand_element: 'C', metal_element: 'Zn', atoms_in_range: 3 },
+      threshold: { bond_factor: 1.3, radii: 'covalent' },
+    };
+    const doc = { ...DOC, engines: { 'autodock-gpu': { ...DOC.engines['autodock-gpu'], poses: [pose('a-1', 'passes', checks(), { added_checks: [metal] })] } } };
+    const { container } = mount(doc);
+    expect(screen.getByText('Passes the published checks')).toBeTruthy();
+    const details = container.querySelector('[data-pose-validity="a-1"] details') as HTMLDetailsElement;
+    expect(details.open).toBe(true);
+    const row = details.querySelector('[data-check="metal_contact"]') as HTMLElement;
+    expect(row.getAttribute('data-state')).toBe('fail');
+    expect(within(row).getByText(/Closest such atom: C, 2\.26 Å from Zn \(limit for this pair 2\.57 Å\)/)).toBeTruthy();
+    expect(within(row).getByText(/closer to a metal ion than 1\.3 times the sum of their covalent radii/)).toBeTruthy();
+    expect(container.textContent).not.toMatch(/\{\w+\}/);
+  });
+
+  it('keeps the added checks folded while every one passes or has nothing to measure', () => {
+    const metal = { id: 'metal_contact', group: 'intermolecular', state: 'not_applicable', reason: 'no transition-metal ion in the receptor the engines read' };
+    const doc = { ...DOC, engines: { 'autodock-gpu': { ...DOC.engines['autodock-gpu'], poses: [pose('a-1', 'passes', checks(), { added_checks: [metal] })] } } };
+    const { container } = mount(doc);
+    const details = container.querySelector('[data-pose-validity="a-1"] details') as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(within(details.querySelector('[data-check="metal_contact"]') as HTMLElement).getByText('no transition-metal ion in the receptor the engines read')).toBeTruthy();
+  });
+
   it('gives an engine that cannot be checked its reason from the catalogue, not a verdict', () => {
     const { container } = mount(DOC);
     const boltz = container.querySelector('[data-validity-engine="boltz2"]') as HTMLElement;
