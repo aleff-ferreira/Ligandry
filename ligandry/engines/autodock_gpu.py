@@ -204,6 +204,7 @@ class AutoDockGPU(BatchEngine):
     runtime_model = "batch"                       # one process docks a whole batch
     needs_box = "required"
     protein_treatment = "rigid"
+    metal_treatment = "plain_ion"                 # AutoDock4 scores a kept zinc as a charged sphere unless the receptor has AutoDock4Zn TZ atoms and maps
     molecule_treatment = "free_bonds_from_file"   # the BRANCH records of the prepared PDBQT are exactly what it moves
     pose_format, pose_collected, pose_frame = "pdbqt", True, "receptor"
     torsional_term_kcal_per_bond = TORSIONAL_TERM_KCAL

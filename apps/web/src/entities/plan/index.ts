@@ -47,7 +47,8 @@ export type DecisionKind =
   | 'hetero_group'
   | 'nonstandard_residue'
   | 'msa_server'
-  | 'box_conflict';
+  | 'box_conflict'
+  | 'metal_model';
 
 export interface DecisionOption {
   id: string;
