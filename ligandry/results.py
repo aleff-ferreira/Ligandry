@@ -18,7 +18,7 @@ import math
 import re
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-from .dlg import SCORE_UNCERTAINTY_KCAL, format_ki, ki_range
+from .dlg import SCORE_UNCERTAINTY_KCAL, ended_at_limit, format_ki, ki_range
 
 FIGURE_STATES = ("value", "zero", "estimated", "missing", "not_applicable", "nonfinite", "pending", "failed")
 TORSION_COEFFICIENT_SOURCE = "AutoDock4 scoring function: +0.2983 kcal/mol per free bond (as printed in the DLG)"
@@ -48,6 +48,20 @@ EXTRA_META: Dict[str, Dict[str, Optional[str]]] = {
     "confidence_score": {"unit": "0 to 1", "direction": "higher_better"},
 }
 HIDDEN_EXTRAS = ("_details",)
+
+# What the person said a molecule is: the molecule set's `role` and the contract's `control` name the same two things.
+CONTROL_KINDS = {"control_binder": "binder", "control_nonbinder": "nonbinder", "binder": "binder", "nonbinder": "nonbinder",
+                 "non_binder": "nonbinder"}
+
+
+def control_kind(role: Optional[str], listed: bool = False) -> Optional[str]:
+    """`'binder'`, `'nonbinder'` or None: what the person flagged this molecule as.
+
+    A role says it. A molecule that is only on the plan's list of control names, with no role kept, is a binder: that list held
+    binders alone before roles were stored. A non-binder is never made a binder by being on the list.
+    """
+    kind = CONTROL_KINDS.get(role) if isinstance(role, str) else None
+    return kind or ("binder" if listed else None)
 
 
 # ---- figures -------------------------------------------------------------------------------------
@@ -203,6 +217,7 @@ class ResultsTable:
         self.engines: List[str] = [e["engine_id"] if isinstance(e, dict) else e for e in config.get("engines", [])]
         self.main_engine = self.engines[0] if self.engines else None
         self.controls = set(config.get("controls") or [])
+        self.control_roles: Dict[str, str] = dict(config.get("control_roles") or {})      # name -> role, as the run was started
         self.metrics = {engine: score_metadata(engine, run) for engine in self.engines}
         info = ligand_info or {}
         by_ligand: Dict[str, Dict[str, Dict[str, Any]]] = {}
@@ -269,11 +284,12 @@ class ResultsTable:
             else:
                 status = "failed"
             main = cells.get(self.main_engine or "") or {}
-            self.rows.append({"ligand": ligand, "smiles": smiles, "role": lig_meta.get("role"),
+            role = self.control_roles.get(ligand) or lig_meta.get("role")             # the run's own record before the set's current one
+            self.rows.append({"ligand": ligand, "smiles": smiles, "role": role,
                               "heavy_atoms": heavy_atoms, "mw": mw, "logp": logp,
                               "ligand_efficiency": main.get("ligand_efficiency"),
                               "lle": main.get("lle"),
-                              "control": ligand in self.controls or bool(lig_meta.get("control")),
+                              "control": control_kind(role, listed=ligand in self.controls or bool(lig_meta.get("control"))),
                               "tags": lig_meta.get("tags", []), "status": status, "engines": cells,
                               "flex": flex, "flags": flags, "problems": problems, "expected": expected,
                               "has_pose": any(c["has_pose"] for c in cells.values()),
@@ -567,17 +583,60 @@ def enrichment_metrics(ranked_flags: Sequence[bool], alpha: float = 20.0,
 
 
 # ---- summary -------------------------------------------------------------------------------------
+def _main_direction(table: ResultsTable) -> str:
+    direction = table.metrics.get(table.main_engine or "", {}).get("direction", "lower_better")
+    for row in table.rows:
+        cell = row["engines"].get(table.main_engine or "")
+        if cell and cell.get("direction"):
+            return cell["direction"]
+    return direction
+
+
+def reference_control(table: ResultsTable, direction: str, name: Optional[str] = None) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """The control the hit rule and the score landscape measure against, and how it was chosen.
+
+    A name the caller gives is used as it is. Otherwise only binder controls can be the reference, never a non-binder: one
+    binder is the control, and several are summarised by the weakest-scoring one, the cut-off that would have kept every known
+    binder, so the rule never asks for more than the known binders deliver. The reply says which it was (`chosen_by`).
+    """
+    if name is not None:
+        row = next((r for r in table.rows if r["ligand"] == name), None)
+        return row, ("chosen" if row is not None else None)
+    binders = [r for r in table.rows if r["control"] == "binder"]
+    if not binders:
+        return None, None
+    scored = [r for r in binders if r["main_score"] is not None]
+    if len(binders) == 1:
+        return binders[0], "only_binder"
+    if not scored:
+        return binders[0], "unscored"
+    pick = max if direction == "lower_better" else min
+    return pick(scored, key=lambda r: (r["main_score"], r["ligand"])), "weakest_binder"
+
+
+def search_census(table: ResultsTable) -> Dict[str, Dict[str, int]]:
+    """engine -> {searched, not_converged}: the finished searches the engine explained, and how many of those ended at a limit.
+
+    An engine that does not say why it stopped has no entry, so nothing is claimed for it either way.
+    """
+    out: Dict[str, Dict[str, int]] = {}
+    for row in table.rows:
+        for engine, cell in row["engines"].items():
+            at_limit = ended_at_limit(cell.get("stop")) if cell.get("status") == "done" else None
+            if at_limit is not None:
+                tally = out.setdefault(engine, {"searched": 0, "not_converged": 0})
+                tally["searched"] += 1
+                tally["not_converged"] += at_limit
+    return out
+
+
 def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[str] = None) -> Dict[str, Any]:
     """The 'what we found' card: counts, the control with its spread, and the hit rule applied, never a bare threshold."""
     engine = table.main_engine
-    direction = table.metrics.get(engine or "", {}).get("direction", "lower_better")
-    for row in table.rows:
-        cell = row["engines"].get(engine or "")
-        if cell and cell.get("direction"):
-            direction = cell["direction"]
-            break
-    controls = [r for r in table.rows if r["control"]] if control is None else [r for r in table.rows if r["ligand"] == control]
-    control_row = controls[0] if controls else None
+    direction = _main_direction(table)
+    control_row, chosen_by = reference_control(table, direction, control)
+    n_binders = sum(1 for r in table.rows if r["control"] == "binder")
+    n_nonbinders = sum(1 for r in table.rows if r["control"] == "nonbinder")
     better = (lambda a, b: a < b) if direction == "lower_better" else (lambda a, b: a > b)
     scored = [r for r in table.rows if r["main_score"] is not None and not r["control"]]
     counts = {"input": len(table.rows), "scored": len(scored), "with_problems": sum(1 for r in table.rows if r["problems"]),
@@ -589,7 +648,8 @@ def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[s
         spread = (table.run.get("meta") or {}).get("control_spread", {}).get(control_row["ligand"])
         out["control"] = {"ligand": control_row["ligand"], "score": control_row["engines"].get(engine or "", {}).get("score"),
                           "spread": figure(spread, "replicates", unit=table.metrics.get(engine or "", {}).get("unit"))
-                          if spread is not None else missing("no margin available: the control was docked once", basis="replicates")}
+                          if spread is not None else missing("no margin available: the control was docked once", basis="replicates"),
+                          "kind": control_row["control"], "chosen_by": chosen_by, "n_binders": n_binders, "n_nonbinders": n_nonbinders}
     kind, _, arg = (rule or "").partition(":")
     if not kind:
         kind = "beats_control" if control_row is not None and control_row["main_score"] is not None else "top_fraction"
@@ -601,9 +661,11 @@ def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[s
             margin = out["control"]["spread"].get("value") or 0.0
             ref = control_row["main_score"]
             hits = [r for r in scored if better(r["main_score"] - margin if direction != "lower_better" else r["main_score"] + margin, ref)]
+            which = (f"the weakest of the {n_binders} binder controls ({control_row['ligand']}), the cut-off that keeps every known binder"
+                     if chosen_by == "weakest_binder" else f"the control ({control_row['ligand']})")
             out["rule"] = {"kind": kind, "margin": out["control"]["spread"], "applicable": True,
-                           "text": (f"better than the control ({control_row['ligand']}) by more than its spread between seeds"
-                                    if margin else f"better than the control ({control_row['ligand']}); no margin available: the control was docked once")}
+                           "text": (f"better than {which} by more than its spread between seeds"
+                                    if margin else f"better than {which}; no margin available: the control was docked once")}
     by_rank = sorted((r for r in table.rows if r["rank"] is not None and not r["control"]), key=lambda r: r["rank"])
     if kind == "beats_control":
         pass
@@ -628,11 +690,11 @@ def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[s
     out["hits"] = len(hits)
     out["hit_names"] = [r["ligand"] for r in hits[:200]]
     out["seeds"] = (table.run.get("meta") or {}).get("seeds", {})
+    out["search"] = search_census(table)                  # {engine: {searched, not_converged}}; empty when no engine explained its stops
     ranked_all = sorted((r for r in table.rows if r["rank"] is not None), key=lambda r: r["rank"])
     active_flags = [
-        False if r.get("role") == "control_nonbinder"
-        else bool(r["control"] or r.get("role") == "control_binder"
-                  or "active" in (r.get("tags") or []) or "binder" in (r.get("tags") or []))
+        False if r["control"] == "nonbinder"
+        else bool(r["control"] == "binder" or "active" in (r.get("tags") or []) or "binder" in (r.get("tags") or []))
         for r in ranked_all
     ]
     enr = enrichment_metrics(active_flags, scores=[r["main_score"] for r in ranked_all], direction=direction)
@@ -772,7 +834,7 @@ def aggregates(table: ResultsTable, top_n: int = 20, point_limit: int = ROW_CAP,
             cell = row["engines"].get(e)
             if cell and cell["score_value"] is not None and math.isfinite(cell["score_value"]) and (cell.get("flex") or {}).get("valid", True):
                 scores[e][row["ligand"]] = cell["score_value"]
-    control = next((r for r in table.rows if r["control"]), None)
+    control, _chosen_by = reference_control(table, _main_direction(table))          # the same control the hit rule measures against
     out: Dict[str, Any] = {"engines": engines, "n": len(table.rows), "top_n": top_n, "row_cap": point_limit}
     if "distribution" in wanted:
         out["distribution"] = {

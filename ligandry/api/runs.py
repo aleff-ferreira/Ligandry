@@ -557,6 +557,23 @@ def _plan_store():
     return plan_gate, PlanStore(data_dir()), NotFound
 
 
+def _control_roles(library_id: str, names: List[str]) -> Dict[str, str]:
+    """name -> `control_binder` or `control_nonbinder` for the plan's controls, as the molecule set has them when the run starts.
+
+    The plan lists control names only. A molecule set can be edited later, so the run keeps the roles it was started with:
+    a screen never changes what its controls were because someone re-flagged a molecule afterwards.
+    """
+    wanted = set(names)
+    if not wanted:
+        return {}
+    try:
+        from . import libraries
+        rows = libraries._store(libraries._dir(library_id)).iter_columns(("name", "role"), where="role IS NOT NULL")
+    except Exception:
+        return {}
+    return {name: role for name, role in rows if name in wanted and role in ("control_binder", "control_nonbinder")}
+
+
 def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: List[Dict[str, Any]], body: RunIn) -> Dict[str, Any]:
     """The launchable configuration behind a stored Plan: the receptor file and molecule set it was computed from
     (private facts, never public), every engine's plain effective parameters, planned seeds, the per-engine skips of
@@ -615,6 +632,7 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
     if private.get("library_id"):
         config["library_id"] = private["library_id"]
         config["planned_ligand_names"] = [ligand["name"] for ligand in private.get("ligands", [])]
+        config["control_roles"] = _control_roles(private["library_id"], config["controls"])
     else:                                                           # inline molecules live in private.json or the draft the plan came from
         inline = [{k: l.get(k) for k in ("name", "smiles", "sequence", "path")} for l in (private.get("ligands") or []) if l.get("name")]
         config["ligands"] = inline or _draft_ligands(plan.get("draft_id"), plan_id)
@@ -1919,7 +1937,7 @@ def compare(a: str = Query(..., description="run id"), b: str = Query(..., descr
     top_jaccard = round(len(top_a & top_b) / len(top_union), 3) if top_union else None
     control = None
     for row in table_a.rows:
-        if row["control"] and row["ligand"] in sa and row["ligand"] in sb:
+        if row["control"] == "binder" and row["ligand"] in sa and row["ligand"] in sb:
             control = {"name": row["ligand"], "a": sa[row["ligand"]]["figure"], "b": sb[row["ligand"]]["figure"]}
             break
     movers = sorted((r for r in rows if r["rank_change"] is not None), key=lambda r: -abs(r["rank_change"]))[:10]

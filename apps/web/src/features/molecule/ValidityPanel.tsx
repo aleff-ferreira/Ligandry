@@ -35,7 +35,7 @@ function limitText(check: ValidityCheck): string | null {
   const t = (check.threshold ?? {}) as Record<string, number | string | undefined>;
   return sentence(`validity.check.${check.id}`, 'limit', {
     lower: dec(t.lower_factor, 2), upper: dec(t.upper_factor, 2), max: dec(t.max_deviation_A ?? t.max_ratio ?? t.max_overlap_percent, 3),
-    min: dec(t.min_relative_distance, 2), conformers: num(t.conformers),
+    min: dec(t.min_relative_distance, 2), conformers: num(t.conformers), factor: dec(t.bond_factor, 1),
   });
 }
 
@@ -45,7 +45,8 @@ function measuredText(check: ValidityCheck): string | null {
   return sentence(`validity.check.${check.id}`, 'measured', {
     outliers: num(d.outliers), of: num(d.of), rings: num(d.rings), bonds: num(d.double_bonds), deviation: dec(d.max_deviation_A, 3),
     clashes: num(d.clashes), shortest: dec(d.shortest_relative, 2), ratio: dec(d.ratio, 2), closest: dec(d.closest_A, 2), relative: dec(d.relative, 2),
-    overlap: dec(d.overlap_percent, 2),
+    overlap: dec(d.overlap_percent, 2), ligand: typeof d.ligand_element === 'string' ? d.ligand_element : undefined,
+    metal: typeof d.metal_element === 'string' ? d.metal_element : undefined, limit: dec(d.limit_A, 2),
   });
 }
 

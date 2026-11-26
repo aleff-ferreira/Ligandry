@@ -185,8 +185,8 @@ def test_presets_hold_the_exact_values_of_the_specification(scratch):
     assert [b["values"] for b in adg["balanced"]["by_free_bonds"]] == [
         {"nrun": 20}, {"nrun": 50}, {"nrun": 100, "heurmax": 50_000_000}, {"nrun": 100, "heurmax": 50_000_000}]
     assert [b["values"] for b in adg["max_accuracy"]["by_free_bonds"]] == [
-        {"nrun": 100, "stopstd": 0.05}, {"nrun": 200, "heurmax": 50_000_000}, {"nrun": 300, "heurmax": 50_000_000},
-        {"nrun": 300, "heurmax": 50_000_000}]
+        {"nrun": 100, "stopstd": 0.05, "heuristics": False, "nev": 2_500_000}, {"nrun": 200, "heurmax": 50_000_000},
+        {"nrun": 300, "heurmax": 50_000_000}, {"nrun": 300, "heurmax": 50_000_000}]
     assert all(b["values"] == adg["fast_triage"]["values"] for b in adg["fast_triage"]["by_free_bonds"])
     assert [b["warn"] for b in adg["balanced"]["by_free_bonds"]] == [None, None, "ADG-TORS-QUALITY", "ADG-TORS-UNRELIABLE"]
     assert adg["fast_triage"]["per_ligand_s"] == {"low": 0.33, "high": 0.36} and adg["fast_triage"]["evidence"] == "estimate"

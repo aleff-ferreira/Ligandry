@@ -35,6 +35,7 @@ from . import copy, decisions as D
 from .audit import (FULL_AUDIT_MAX, SAMPLE_METHOD, AuditJob, cached_audits, expected_for, job_for_key, ligand_dir, options_key,
                     set_hash, start_audit, stratified_sample)
 from .limits import MAX_SPACING, QUALITY_BANDS, Limits, engine_limits
+from .metals import zinc_exposure
 from .models import (Ack, AuditDoc, Bucket, CommandDoc, Decision, DeviceDoc, Draft, EffectiveParam, EngineCell, EngineCounts,
                      EngineEstimate, EnginePlan, Estimates, Fix, FlexPlan, FlexSummary, FrozenSummary, GninaInput, Histogram,
                      InputRef, LedgerRow, LimitsModel, Notice, PerEngineEstimate, PerEngineFlex, Plan, PlanMolecules, PlanTarget,
@@ -96,6 +97,7 @@ class ReceptorInfo:
     hetero_choices: Dict[str, str] = field(default_factory=dict)  # resname -> keep | remove, from the target's choices
     as_supplied: bool = False
     water_choice: str = "remove"
+    ions: List[dict] = field(default_factory=list)               # the analysis' ion documents: residue name, chain, centroid of each instance
 
 
 def file_sha(path: Path) -> str:
@@ -138,7 +140,8 @@ def default_receptor_resolver(target) -> Optional[ReceptorInfo]:
                             choices.get("ph"),
                             {g["id"]: "keep" for g in hetero} if as_supplied else
                             {k: v for k, v in (choices.get("hetero") or {}).items() if v},
-                            as_supplied=as_supplied, water_choice="keep" if as_supplied else choices.get("waters", "remove"))
+                            as_supplied=as_supplied, water_choice="keep" if as_supplied else choices.get("waters", "remove"),
+                            ions=[dict(i) for i in analysis.get("ions", []) if isinstance(i, dict)])
     if target.path and Path(target.path).is_file():
         return ReceptorInfo(Path(target.path), Path(target.path).name, file_sha(Path(target.path)))
     return None
@@ -626,6 +629,13 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                                    fixes=[Fix(id="install:rdkit-meeko", label="Install RDKit and Meeko", kind="install", component="rdkit-meeko")]))
         audit_message = str(exc)
 
+    # A kept zinc that a plain-ion engine would score without the AutoDock4Zn model is a Decision, never silent (plan/metals.py).
+    zinc = None
+    if receptor is not None and box is not None and any(getattr(e, "metal_treatment", None) == "plain_ion" and not ed.params.get("maps_fld")
+                                                         for e, ed, _, _ in engine_rows):
+        scored = receptor.prepared_path or (receptor.path if receptor.path.suffix.lower() == ".pdbqt" else None)
+        zinc = zinc_exposure(box, scored, receptor.ions, {k.upper(): v for k, v in {**receptor.hetero_choices, **draft.target.hetero}.items()})
+
     # Supplied maps are a scientific input and their contents can change in place.
     supplied_grids = {}
     for engine, ed, _, _ in engine_rows:
@@ -638,6 +648,9 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                                        cause="The prepared receptor contains TZ atoms. Supply the matching .maps.fld under Engines.",
                                        subject=Subject(kind="engine", id=engine.id),
                                        fixes=[Fix(id="maps", label="Open engine settings", kind="navigate", to="engines")]))
+            elif zinc is not None and not zinc.has_tz and getattr(engine, "metal_treatment", None) == "plain_ion":
+                index = next(i for i, e in enumerate(draft.engines) if e.id == engine.id)
+                decisions.append(D.metal_model(engine.id, engine.name, index, len(zinc.positions)))
             continue
         try:
             spec = GridSpec.from_box(box, draft.pocket.spacing)
@@ -858,6 +871,15 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
             notices.append(_notice("E_POLICY_UNKNOWN", "heads_up", f"The policy '{pid}' no longer exists.", subject=Subject(kind="plan", id=pid)))
     _apply_cells(rows, decisions, engine_names)
     open_ = D.open_decisions(decisions)
+    metal_treatments: List[Tuple[str, str]] = []                   # engine name, what it did with the zinc: named in the Methods text
+    for d in decisions:
+        if d.kind == "metal_model" and d.answered_by is not None and d.answered_by.option == "dock_plain_ion":
+            eid = d.affects.engines[0]
+            metal_treatments.append((engine_names.get(eid, eid), "no AutoDock4Zn pseudo-atoms or maps"))
+            notices.append(_notice("ADG-ZINC-PLAIN-ION", "heads_up", f"{engine_names.get(eid, eid)} scores the zinc as a plain ion (your choice).",
+                                   cause="The AutoDock4Zn model (TZ pseudo-atoms on the zinc, with their own maps) is not part of this preparation.",
+                                   effect="Poses near the zinc are scored by charge alone, without coordination geometry. Check each metal contact before trusting a pose.",
+                                   subject=Subject(kind="engine", id=eid), persistent=True))
 
     # ---- grouped heads-ups ------------------------------------------------------------------------
     def with_flag(flag: str) -> List[str]:
@@ -1018,7 +1040,8 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                                    sample_ligand=sample_name))
         role = PRESET_NAMES[pid] if engine.id != "gnina" else ("re-scoring" if ed.params.get("cnn_scoring", "rescore") == "rescore" else PRESET_NAMES[pid])
         facts_engines.append((engine.name, role))
-        engine_methods.append((engine.name, f"{PRESET_NAMES[pid]}: " + ", ".join(f"{k} {v}" for k, v in sorted(params.items()) if k not in ("maps_fld",))))
+        engine_methods.append((engine.name, f"{PRESET_NAMES[pid]}: " + ", ".join(
+            f"{k} {'on' if v is True else 'off' if v is False else v}" for k, v in sorted(params.items()) if k not in ("maps_fld",))))
         any_chosen_engine = any_chosen_engine or pid != "balanced" or bool(chosen)
 
     # ---- flexibility summary ----------------------------------------------------------------------
@@ -1171,7 +1194,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
              "tools": versions, "conformer": conformer_text, "flex_text": _flex_text(flex), "spacing": draft.pocket.spacing,
              "protein_prep": "prepared PDBQT used as supplied" if receptor and receptor.as_supplied else None,
              "supplied_ligands": len(supplied_all) if supplied_answer and supplied_answer.option == "dock_as_is" else 0,
-             "supplied_grids": supplied_grids, "engine_methods": engine_methods}
+             "supplied_grids": supplied_grids, "engine_methods": engine_methods, "metal_treatments": metal_treatments}
     tokens, sentence_plain = sentence(facts, "future")
     _, sentence_past = sentence(facts, "past")
 

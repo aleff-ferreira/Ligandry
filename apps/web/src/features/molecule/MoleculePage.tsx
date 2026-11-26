@@ -5,6 +5,7 @@ import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import {
   asAppError,
+  energyQuery,
   fetchText,
   poseContactsQuery,
   poseMetaQuery,
@@ -18,7 +19,9 @@ import {
   PocketDiagram2D,
   type FlexAudit,
 } from "../../shared/chem";
-import { formatCount, formatDecimal } from "../../shared/lib";
+import { controlKindWord, formatCount, formatDecimal, formatKiBounds, kiToNanomolar } from "../../shared/lib";
+import { PoseLandscape } from "./PoseLandscape";
+import { poseLandscape } from "./poseLandscape";
 import { copy, copyCode } from "../../shared/messages";
 import { useBreadcrumb, usePageShortcut } from "../../shared/shell";
 import {
@@ -40,6 +43,7 @@ import { frozenCheckView } from "./frozenCheck";
 import { poseRolesForViewer } from "./poseRoles";
 import { selectedPoseContacts } from "./poseContacts";
 import { ValidityPanel } from "./ValidityPanel";
+import { energyReasonOf, energyRowsOf } from "./energyTerms";
 
 type FigureLike = FigureProps["figure"];
 
@@ -162,10 +166,19 @@ function poseForViewer(text: string): string {
   return text.split("$$$$")[0] ?? text;
 }
 
+/** The two ends of a derived Ki, worded in their own units, or null when the server sent no range (a bare point is never given a range here). */
+function kiRange(fig: FigureLike): string | null {
+  const range = fig.uncertainty;
+  if (!range) return null;
+  const low = kiToNanomolar(range.low, fig.unit);
+  const high = kiToNanomolar(range.high, fig.unit);
+  return low === null || high === null ? null : formatKiBounds(low, high);
+}
+
 function describeScoreColumn(
   colId: string,
   fig: FigureLike,
-): { label: string; hint: string; engine: string | null } {
+): { label: string; hint: string; engine: string | null; isKi?: boolean } {
   const key = colId.toLowerCase();
   if (key === "adg.dg" || key === "autodock_dg" || key === "autodock-gpu") {
     return {
@@ -193,6 +206,7 @@ function describeScoreColumn(
       label: copy("results.molecule.score.adg_ki.label"),
       hint: copy("results.molecule.score.adg_ki.hint"),
       engine: "autodock-gpu",
+      isKi: true,
     };
   }
   return {
@@ -247,6 +261,7 @@ export function MoleculePage() {
   const run = useQuery(runQuery(id));
   const mol = useQuery(resultQuery(id, ligand));
   const poses = useQuery(posesQuery(id, ligand));
+  const energy = useQuery(energyQuery(id, ligand));
   const resultsList = useQuery({ ...resultsQuery(id, {}), retry: false });
 
   useBreadcrumb([
@@ -375,6 +390,17 @@ export function MoleculePage() {
         }));
       }),
     [rawPoses, id],
+  );
+
+  // How decisive rank 1 is: only AutoDock-GPU's run energies are read this way (one search, many starts, one scale).
+  const landscape = useMemo(
+    () =>
+      poseLandscape(
+        poseList
+          .filter((p) => p.engine === "autodock-gpu")
+          .map((p) => ({ energy: p.score?.value ?? null, rmsdToBest: p.rmsd_to_best?.value ?? null })),
+      ),
+    [poseList],
   );
 
   const defaultPoseId = Object.values(rawPoses?.engines ?? {}).find((engine) => engine.best_pose_id)?.best_pose_id;
@@ -723,6 +749,8 @@ export function MoleculePage() {
             {copy("results.molecule.pose_unavailable")}
           </p>
         ) : (
+          <>
+          {landscape ? <PoseLandscape view={landscape} /> : null}
           <div className="panel-scroll">
             <table className="w-full border-collapse text-sm">
               <caption className="sr-only">
@@ -817,21 +845,29 @@ export function MoleculePage() {
               </tbody>
             </table>
           </div>
+          </>
         )}
       </section>
     </div>
   );
 
+  // The terms come from their own route on the real server (see energyTerms.ts); a document that carries them itself still wins.
+  const energyTerms: Array<{ term: string; value: FigureLike }> =
+    data.energy_terms && data.energy_terms.length > 0
+      ? data.energy_terms
+      : energyRowsOf(energy.data);
+  const energyDoc = energy.data;
   const energyMaxAbs = Math.max(
     1,
-    ...(data.energy_terms ?? []).map((item) =>
+    ...energyTerms.map((item) =>
       typeof item.value.value === "number" && Number.isFinite(item.value.value)
         ? Math.abs(item.value.value)
         : 0,
     ),
   );
+  const energyWithout = energyDoc?.score_without_term?.value;
   const energyTabContent =
-    data.energy_terms && data.energy_terms.length > 0 ? (
+    energyTerms.length > 0 ? (
       <section className="space-y-3 panel p-5">
         <table className="w-full border-collapse text-sm">
           <thead>
@@ -845,7 +881,7 @@ export function MoleculePage() {
             </tr>
           </thead>
           <tbody>
-            {data.energy_terms.map((item) => {
+            {energyTerms.map((item) => {
               const rawVal =
                 typeof item.value.value === "number" &&
                 Number.isFinite(item.value.value)
@@ -898,12 +934,25 @@ export function MoleculePage() {
             })}
           </tbody>
         </table>
+        {energyDoc?.torsional_breakdown?.text ? (
+          <p className="text-sm text-ink-2" data-energy-torsional="">
+            {copy("results.molecule.energy_torsional", { text: energyDoc.torsional_breakdown.text })}
+            {typeof energyWithout === "number" && Number.isFinite(energyWithout)
+              ? ` ${copy("results.molecule.energy_without_torsion", { value: formatDecimal(energyWithout, 2) })}`
+              : ""}
+          </p>
+        ) : null}
+        {energyDoc?.pose_id ? (
+          <p className="text-xs text-ink-3">{copy("results.molecule.energy_source", { pose: energyDoc.pose_id })}</p>
+        ) : null}
       </section>
+    ) : energy.isPending ? (
+      <Skeleton lines={3} label={copy("results.molecule.energy_loading")} />
     ) : (
       <Banner
         kind="info"
         title={copy("results.molecule.energy_unavailable", {
-          reason: copy("results.reason.no_breakdown"),
+          reason: energyReasonOf(energyDoc) ?? copy("results.reason.no_breakdown"),
         })}
       />
     );
@@ -1477,7 +1526,7 @@ export function MoleculePage() {
           ) : null}
           {data.control ? (
             <Tag tone="strong">
-              {copy("ui.results_page.control", { kind: data.control })}
+              {copy("ui.results_page.control", { kind: controlKindWord(data.control) })}
             </Tag>
           ) : null}
           {data.stamp === "rigid_body" || data.flex?.mode === "rigid" ? (
@@ -1578,8 +1627,14 @@ export function MoleculePage() {
                       basis={fig.basis ?? `score:${colId}:${data.ligand}`}
                       provenance={data.explain?.[colId]}
                       invalid={data.invalid ?? null}
+                      kind={meta.isKi ? "ki" : undefined}
                     />
                   </div>
+                  {meta.isKi && kiRange(fig) ? (
+                    <p className="num text-xs text-ink-2" data-ki-range>
+                      {copy("results.molecule.score.adg_ki.range", { range: kiRange(fig) })}
+                    </p>
+                  ) : null}
                   <p className="text-xs text-ink-3">{meta.hint}</p>
                 </dd>
               </div>

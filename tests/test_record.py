@@ -52,6 +52,57 @@ def test_seal_keeps_the_plan_as_approved_and_says_the_sentence_afterwards(tmp_pa
     assert R.hash_of(record) == R.hash_of({**record, "notes": {"text": "changed", "tags": [], "updated_at": None}})   # notes are outside the hash
 
 
+def test_the_record_names_the_ligandry_build_that_sealed_it(tmp_path):
+    """Two builds of Ligandry write records that look the same unless the record says which one wrote it."""
+    import ligandry
+
+    record = R.seal(PLAN, "run1", {}, run_folder=tmp_path / "run1")
+    first = record["environment"]["components"][0]
+    assert first["id"] == "ligandry" and first["version"] == ligandry.__version__ and first["sha256"] is None
+    assert first["source"]
+    assert {c["id"] for c in record["environment"]["components"]} >= {"ligandry", "meeko", "rdkit"}   # the tools it already named stay
+
+
+def _git(root, *args):
+    import subprocess
+
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.org", *args], check=True, capture_output=True)
+
+
+def test_a_checkout_is_named_by_its_commit_and_says_when_files_were_modified(tmp_path):
+    import shutil
+
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    root = tmp_path / "checkout"
+    root.mkdir()
+    _git(root, "init", "-q")
+    (root / "tracked.txt").write_text("one\n")
+    _git(root, "add", "tracked.txt")
+    _git(root, "commit", "-q", "-m", "first")
+    head = __import__("subprocess").run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+
+    clean = R.ligandry_component(root)
+    assert clean["source"] == f"git checkout {head[:12]}"
+
+    (root / "tracked.txt").write_text("two\n")
+    assert R.ligandry_component(root)["source"] == f"git checkout {head[:12]} with uncommitted changes"
+    (root / "untracked.txt").write_text("not part of the build\n")
+    _git(root, "checkout", "--", "tracked.txt")
+    assert R.ligandry_component(root)["source"] == f"git checkout {head[:12]}"      # an untracked file is not a change to the build
+
+
+def test_a_folder_that_is_not_a_checkout_is_an_installed_package(tmp_path):
+    assert R.ligandry_component(tmp_path)["source"] == "installed package"
+
+
+def test_a_checkout_git_cannot_read_still_gets_a_version(tmp_path, monkeypatch):
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(R.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError("no git here")))
+    entry = R.ligandry_component(tmp_path)
+    assert entry["id"] == "ligandry" and entry["version"] and entry["source"] == "installed package"
+
+
 def test_receipts_confirm_differ_and_say_not_verifiable(tmp_path):
     record = R.seal(PLAN, "run1", {}, run_folder=tmp_path / "run1")
     run = {"id": "run1", "status": "done", "finished": time.time(), "config": {"box": PLAN["box"]},

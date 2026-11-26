@@ -746,5 +746,32 @@ def test_export_preview_endpoint_pymol_chimerax_and_slurm_script(client):
     assert f"# plan_hash {doc['plan_hash']}" in slurm.text
 
 
+# ---- control roles ----------------------------------------------------------------------------------
+def test_the_api_names_each_control_by_the_role_the_person_gave_it(client):
+    """The plan lists every flagged name; the results must still say binder, non-binder or neither, and the hit rule must
+    measure against a binder, never against a molecule the person said does not bind."""
+    c, tmp = client
+    lib = library(c, tmp, "CCO aa\nCCN bbbb\nCCC cccccc\nCCCC dddddddd\n")
+    for name, role in (("aa", "control_binder"), ("bbbb", "control_nonbinder")):
+        assert c.patch(f"/api/libraries/{lib}/ligands/{name}", json={"role": role}).status_code == 200
+    rid = start(c, tmp, library_id=lib, ligands=[], controls=["aa", "bbbb"])["id"]
+    wait_done(c, rid)
+    rows = {r["ligand"]: r["control"] for r in c.get(f"/api/runs/{rid}/results?limit=10").json()["rows"]}
+    assert rows == {"aa": "binder", "bbbb": "nonbinder", "cccccc": None, "dddddddd": None}
+    assert c.get(f"/api/runs/{rid}/results/bbbb").json()["control"] == "nonbinder"
+    assert c.get(f"/api/runs/{rid}/results/aa").json()["control"] == "binder"
+    doc = c.get(f"/api/runs/{rid}/results/summary").json()
+    assert doc["control"]["ligand"] == "aa" and doc["control"]["kind"] == "binder" and doc["control"]["n_nonbinders"] == 1
+    assert doc["found"]["hits"] == 2 and doc["counts"]["scored"] == 2           # the two unflagged molecules; neither control is a candidate
 
+
+def test_a_run_keeps_the_roles_its_controls_had_when_it_started(client):
+    from ligandry.api.runs import _control_roles
+
+    c, tmp = client
+    lib = library(c, tmp)
+    for name, role in (("aa", "control_binder"), ("bbbb", "control_nonbinder")):
+        assert c.patch(f"/api/libraries/{lib}/ligands/{name}", json={"role": role}).status_code == 200
+    assert _control_roles(lib, ["aa", "bbbb", "cccccc"]) == {"aa": "control_binder", "bbbb": "control_nonbinder"}
+    assert _control_roles(lib, []) == {} and _control_roles("no-such-set", ["aa"]) == {}
 

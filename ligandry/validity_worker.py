@@ -54,8 +54,10 @@ ADDED = (
     ("protein_ligand_maximum_distance", "intermolecular", "protein-ligand_maximum_distance"),
     ("minimum_distance_to_waters", "intermolecular", "minimum_distance_to_waters"),
     ("volume_overlap_with_waters", "intermolecular", "volume_overlap_with_waters"),
+    # Ligandry's own check, not a PoseBusters column (the empty column keeps it out of the report row): see `metal_contact_check`
+    ("metal_contact", "intermolecular", ""),
 )
-IDENTITY = ("molecular_formula", "molecular_bonds", "tetrahedral_chirality", "double_bond_stereochemistry")
+IDENTITY =("molecular_formula", "molecular_bonds", "tetrahedral_chirality", "double_bond_stereochemistry")
 PUBLISHED_IDS_FLAT = [cid for cid, _group, _column in PUBLISHED]
 
 
@@ -132,6 +134,88 @@ def thresholds(config):
             out[key] = {"max_overlap_percent": round(100 * modules[name]["clash_cutoff"], 3), "vdw_scale": modules[name]["vdw_scale"]}
     except Exception as exc:                                  # noqa: BLE001  the preset changed shape: say so instead of guessing
         out["error"] = f"{type(exc).__name__}: {exc}"
+    out["metal_contact"] = {"bond_factor": METAL_BOND_FACTOR, "radii": "covalent"}     # Ligandry's own check: the number it really uses
+    return out
+
+
+# ---- metal contacts: an atom that cannot coordinate a metal must not sit within bonding distance of one -------------------
+# PoseBusters judges a metal by the covalent radii of the pair and fails a contact only below 0.75 of their sum, so a carbon 2.3 A
+# from a zinc ion (the covalent sum is 1.98 A) still passes. This check asks the other question: is an atom that cannot donate to
+# a metal close enough that a bond-perception routine would join the two? RDKit's `DetermineConnectivity` does so below 1.3 times
+# the sum of the covalent radii (`covFactor`), and that is the multiplier used here. It is a statement about chemistry, not about a
+# force field: a donor (N, O, S, P, Se, As or a halogen) may sit at any distance, because that is what coordination is.
+METAL_BOND_FACTOR = 1.3
+METAL_DONORS = frozenset({"N", "O", "S", "Se", "P", "As", "F", "Cl", "Br", "I"})
+# the ions a few donors hold, for which "within bonding distance" means something at this factor (not the s-block ions)
+METAL_IONS = frozenset({"Zn", "Fe", "Mn", "Co", "Ni", "Cu", "Cd"})
+
+
+def read_metal_ions(pdb_path):
+    """[(element, x, y, z)] of the transition-metal ions in the receptor file the engines read. The element column decides; a
+    record without one counts only when it is a HETATM whose residue name is the metal itself (never a protein atom named CD)."""
+    ions = []
+    try:
+        lines = Path(pdb_path).read_text(errors="ignore").splitlines()
+    except OSError:
+        return ions
+    for line in lines:
+        record = line[:6]
+        if record not in ("HETATM", "ATOM  "):
+            continue
+        element = line[76:78].strip().capitalize()
+        if not element and record == "HETATM":
+            element = line[17:20].strip().capitalize()
+        if element not in METAL_IONS:
+            continue
+        try:
+            ions.append((element, float(line[30:38]), float(line[38:46]), float(line[46:54])))
+        except ValueError:
+            continue
+    return ions
+
+
+def metal_contact_check(atoms, ions, radius):
+    """The `metal_contact` check of one pose.
+
+    atoms:  [(element, (x, y, z))] of the pose's atoms, in file order (hydrogens are skipped)
+    ions:   what `read_metal_ions` returned
+    radius: element symbol -> covalent radius in angstrom
+    Fails when an atom that is not a donor lies closer to a metal ion than METAL_BOND_FACTOR times the sum of the covalent radii of
+    the pair. The detail names the closest such pair, so the interface can say "carbon 2.26 Å from zinc".
+    """
+    if not ions:
+        return _check("not_applicable", reason="no transition-metal ion in the receptor the engines read")
+    closest, in_range = None, 0
+    for index, (element, (x, y, z)) in enumerate(atoms):
+        if element in METAL_DONORS or element == "H":
+            continue
+        for metal, mx, my, mz in ions:
+            distance = math.sqrt((x - mx) ** 2 + (y - my) ** 2 + (z - mz) ** 2)
+            limit = METAL_BOND_FACTOR * (radius(element) + radius(metal))
+            relative = distance / limit
+            in_range += relative < 1.0
+            if closest is None or relative < closest[0]:
+                closest = (relative, distance, limit, index, element, metal)
+    if closest is None:                                       # nothing but donors: no atom this check can speak about
+        return _check("pass")
+    relative, distance, limit, index, element, metal = closest
+    detail = {"closest_A": round(distance, 3), "limit_A": round(limit, 3), "relative": round(relative, 3), "ligand_atom": index,
+              "ligand_element": element, "metal_element": metal, "atoms_in_range": int(in_range)}
+    return _check("fail" if relative < 1.0 else "pass", detail)
+
+
+def pose_metal_checks(poses_path, ions):
+    """One `metal_contact` check per pose of the SDF, in file order; None for a record RDKit cannot read."""
+    from rdkit import Chem
+    table = Chem.GetPeriodicTable()
+    radius = lambda element: table.GetRcovalent(element)      # noqa: E731
+    out = []
+    for mol in Chem.SDMolSupplier(str(poses_path), removeHs=False, sanitize=False):
+        if mol is None or mol.GetNumConformers() == 0:
+            out.append(None)
+            continue
+        xyz = mol.GetConformer().GetPositions()
+        out.append(metal_contact_check([(a.GetSymbol(), tuple(xyz[a.GetIdx()])) for a in mol.GetAtoms()], ions, radius))
     return out
 
 
@@ -176,8 +260,8 @@ def _check(state, detail=None, reason=None):
     return out
 
 
-def one_pose(row, planned_info):
-    """The checks of one pose from its PoseBusters report row."""
+def one_pose(row, planned_info, metal=None):
+    """The checks of one pose from its PoseBusters report row; `metal` is Ligandry's own `metal_contact` answer for the same pose."""
     checks = {}
     loaded = _get(row, "mol_pred_loaded")
     for cid, _group, column in PUBLISHED + ADDED:
@@ -187,6 +271,8 @@ def one_pose(row, planned_info):
             if cid != "loaded":
                 checks[cid] = _check("not_evaluated", reason="the pose did not load")
         return checks
+    if metal is not None:
+        checks["metal_contact"] = metal
     # the molecule had nothing to compare with, had no such stereo element, or left it open
     if planned_info["missing"]:
         for cid in IDENTITY:
@@ -274,10 +360,15 @@ def run(job):
     buster = PoseBusters(config=config, max_workers=workers if workers > 0 else 0,
                          chunk_size=max(1, math.ceil(count / workers)) if workers > 0 and count else 100)
     frame = buster.bust(Path(job["poses"]), planned, Path(job["protein"]), full_report=True)
+    try:                                                                   # Ligandry's own check; a failure here never costs the PoseBusters answer
+        metal = pose_metal_checks(job["poses"], read_metal_ions(job["protein"]))
+    except Exception:                                                      # noqa: BLE001
+        metal = []
     poses = []
     for index, (_, row) in enumerate(frame.iterrows()):
         position = _count(row, "position")
-        entry = {"position": index if position is None else position, "ok": True, "checks": one_pose(row, info)}
+        entry = {"position": index if position is None else position, "ok": True,
+                 "checks": one_pose(row, info, metal[index] if index < len(metal) else None)}
         if reference:
             entry["rmsd_A"] = _num(row, "rmsd")
         poses.append(entry)

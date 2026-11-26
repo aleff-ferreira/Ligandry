@@ -7,7 +7,8 @@ import { api, asAppError, keys, recordQuery, runQuery, unwrap } from '../../shar
 import { formatCount, formatHash, formatRelative } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { useBreadcrumb } from '../../shared/shell';
-import { Banner, Button, CodeBlock, CopyField, EngineChip, ErrorPanel, Skeleton, Tag, TextArea, useToast } from '../../shared/ui';
+import { Banner, Button, CodeBlock, CopyField, EngineChip, ErrorPanel, Skeleton, Tag, TextArea, useCopy, useToast } from '../../shared/ui';
+import { bibtexOf, methodsNeedsChoice } from './methods';
 
 export function RecordPage() {
   const { id = 'run-finished' } = useParams({ strict: false }) as { id?: string };
@@ -17,6 +18,8 @@ export function RecordPage() {
   const run = useQuery(runQuery(id));
   const record = useQuery(recordQuery(id));
   const [notesText, setNotesText] = useState('');
+  const methodsCopy = useCopy();
+  const bibtexCopy = useCopy();
 
   useBreadcrumb([
     { label: copy('ui.screens.title'), href: '/screens' },
@@ -183,6 +186,37 @@ export function RecordPage() {
         <section className="space-y-2 panel p-5 text-sm">
           <h2 className="text-base font-[600] text-ink">{copy('results.record.commands')}</h2>
           <CodeBlock lines={commandLines} prompt={false} />
+        </section>
+      ) : null}
+
+      {data.methods ? (
+        <section className="space-y-3 panel p-5 text-sm" data-record-methods>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base font-[600] text-ink">{copy('results.record.methods')}</h2>
+            <Button size="sm" onClick={() => void methodsCopy.copyText(data.methods)}>
+              {methodsCopy.copied ? copy('ui.action.copied') : copy('results.record.methods_copy')}
+            </Button>
+          </div>
+          <p className="text-ink-2">{copy('results.record.methods_lead')}</p>
+          {methodsNeedsChoice(data.methods) ? <Banner kind="heads_up" title={copy('results.record.methods_choice')} /> : null}
+          <p className="whitespace-pre-wrap text-ink" data-methods-text>
+            {data.methods}
+          </p>
+          {(data.citations ?? []).length > 0 ? (
+            <div className="space-y-2 border-t border-line pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="legend">{copy('results.record.citations')}</h3>
+                <Button size="sm" onClick={() => void bibtexCopy.copyText(bibtexOf(data.citations ?? []))}>
+                  {bibtexCopy.copied ? copy('ui.action.copied') : copy('results.record.bibtex_copy')}
+                </Button>
+              </div>
+              <ul className="space-y-1 text-ink-2">
+                {(data.citations ?? []).map((c) => (
+                  <li key={c.engine}>{c.text}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </section>
       ) : null}
 

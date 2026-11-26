@@ -96,14 +96,58 @@ export function formatCoordinates(xyz: [number, number, number], decimals = 2): 
 
 /** Ki in nanomolar as a range (8.11): `about 6.2 µM (0.21 µM to 180 µM)`; unit chosen per number to stay within 1 to 999. */
 function kiPart(nM: number): string {
-  if (!Number.isFinite(nM) || nM <= 0) return `${formatSignificant(nM)}${NBSP}nM`;
-  if (nM < 1000) return `${formatSignificant(nM)}${NBSP}nM`;
-  const uM = nM / 1000;
-  if (uM < 1000) return `${formatSignificant(uM)}${NBSP}µM`;
-  return `${formatSignificant(uM / 1000)}${NBSP}mM`;
+  return formatKi(nM).text;
 }
+
+/** A Ki the server may send in nM, µM, mM or M, as nanomolar; null when the unit is not a concentration. */
+export function kiToNanomolar(value: number, unit: string | null | undefined): number | null {
+  if (!Number.isFinite(value)) return null;
+  switch ((unit ?? 'nM').trim()) {
+    case 'nM':
+      return value;
+    case 'µM':
+    case 'uM':
+      return value * 1e3;
+    case 'mM':
+      return value * 1e6;
+    case 'M':
+      return value * 1e9;
+    default:
+      return null;
+  }
+}
+
+/**
+ * A docking-derived Ki with two significant digits and a unit chosen per number (`700 nM`, `1.2 µM`). A docking score carries a
+ * few kcal/mol of error, so a third digit would claim a precision the number does not have (8.11). The rounded number picks the
+ * unit, so 999.6 nM reads `1 µM`, never `1000 nM`.
+ */
+export function formatKi(nM: number): Quantity {
+  if (!Number.isFinite(nM) || nM <= 0) {
+    const number = formatSignificant(nM);
+    return { number, unit: 'nM', text: `${number}${NBSP}nM` };
+  }
+  let scaled = nM;
+  let unit = 'nM';
+  if (Number(formatSignificant(scaled)) >= 1000) {
+    scaled /= 1000;
+    unit = 'µM';
+    if (Number(formatSignificant(scaled)) >= 1000) {
+      scaled /= 1000;
+      unit = 'mM';
+    }
+  }
+  const number = formatSignificant(scaled);
+  return { number, unit, text: `${number}${NBSP}${unit}` };
+}
+
 export function formatKiRange(mid_nM: number, low_nM: number, high_nM: number): string {
   return `about ${kiPart(mid_nM)} (${kiPart(low_nM)} to ${kiPart(high_nM)})`;
+}
+
+/** The two ends of a Ki range, without the middle: `23 nM to 21 µM`. */
+export function formatKiBounds(low_nM: number, high_nM: number): string {
+  return `${kiPart(low_nM)} to ${kiPart(high_nM)}`;
 }
 
 /** Durations: `41 min`, `2 h 5 min`, `12 s`, `3 min 20 s`; sub-minute values keep seconds. */

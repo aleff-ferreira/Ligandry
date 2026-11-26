@@ -299,7 +299,13 @@ interface can bucket ligands into separate batches, because `nrun` is per proces
 |---|---|---|---|---|
 | Fast triage | `nrun` 10, `nev` 1M, `lsit` 100 | same | same, and warn | same, and warn |
 | Balanced | `nrun` 20 | `nrun` 50 | `nrun` 100, `heurmax` 50M | `nrun` 100, `heurmax` 50M, warn "unreliable" |
-| Max accuracy | `nrun` 100, `stopstd` 0.05 | `nrun` 200, `heurmax` 50M | `nrun` 300, `heurmax` 50M | `nrun` 300, `heurmax` 50M, warn |
+| Max accuracy | `nrun` 100, `stopstd` 0.05, `--heuristics 0 --nev 2500000` (runs to AutoStop; see below) | `nrun` 200, `heurmax` 50M | `nrun` 300, `heurmax` 50M | `nrun` 300, `heurmax` 50M, warn |
+
+Max accuracy up to 8 torsions switches the ligand-based budget off and sets 2.5 million evaluations as a ceiling. The budget
+(about 245,000 evaluations for 3 to 6 torsions) ended all 594 searches of the MMP-1 audit (25 to 26 November 2026) before AutoStop's
+test was met, so those poses were whatever the search held at the limit: with the ceiling at ten times the budget, 593 of 594
+searches ended by AutoStop (median 0.58 million evaluations, 2 to 3 s per molecule on a laptop GPU) and 55 of 594 top poses moved
+by more than 2 Å. Balanced and Fast triage keep the budget on purpose; a finished screen counts the searches that ended at a limit.
 
 The bucket boundaries come from the heuristic-budget table and the data in 3.1.3; the exact `nrun` values for 16 and
 more torsions are [I] and need calibration on the user's own control ligand. Show every preset as the list of values it sets, and let the user change
