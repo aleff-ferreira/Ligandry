@@ -62,6 +62,14 @@ const RUNS = {
     problems: 0,
     is_example: true,
   },
+  "run-gated": {
+    name: "Control-gated screen (low AUC)",
+    status: "done",
+    stage: "finished",
+    paused: false,
+    problems: 1,
+    is_example: false,
+  },
 };
 
 /** The six Example molecules plus the rows that show the remaining Figure states and an invalid score. */
@@ -548,6 +556,11 @@ export function runDoc(sc, id) {
         seeds: [8415],
         version: "1.6.0",
         device: "gpu-0",
+        score_meta: {
+          label: "AutoDock-GPU binding energy",
+          unit: "kcal/mol",
+          direction: "lower_better",
+        },
       },
       {
         id: "gnina",
@@ -566,6 +579,11 @@ export function runDoc(sc, id) {
         seeds: [8415],
         version: "1.3.3",
         device: "gpu-0",
+        score_meta: {
+          label: "CNNaffinity",
+          unit: "",
+          direction: "higher_better",
+        },
       },
     ],
     funnel: {
@@ -747,6 +765,23 @@ export function runTimeline(sc, id) {
       },
       invalid: row.invalid ?? null,
     });
+    if (typeof row.gn === "number" && !row.gnState) {
+      push("result", {
+        engine: "gnina",
+        ligand: row.ligand,
+        status: "done",
+        score: row.gn,
+        score_figure: { ...gninaCell(row), label: "CNNaffinity" },
+        error: null,
+        code: null,
+        flex: {
+          free_bonds: row.free,
+          engine_confirmed: null,
+          basis: "n/a",
+        },
+        invalid: row.invalid ?? null,
+      });
+    }
   }
   if (id === "run-paused") {
     push("decision.opened", {
@@ -888,9 +923,63 @@ export function resultsPage(
 }
 
 export function resultSummary(sc, id) {
+  if (id === "run-gated") {
+    const reason =
+      "Hit calls withheld: control ROC-AUC is 0.42 (<= 0.50 threshold; control separation is no better than random).";
+    const hitGate = {
+      gated: true,
+      reason_code: "HIT_GATED_LOW_AUC",
+      reason,
+      auc: 0.42,
+      auc_threshold: 0.5,
+      raw_hits: 3,
+      raw_hit_names: ["benznidazole", "nifurtimox", "mepacrine"],
+      failed_controls: [],
+    };
+    return {
+      run_id: id,
+      text: `0 validated hits (3 candidates withheld). ${reason}`,
+      hits: 0,
+      hit_names: [],
+      hit_gated: true,
+      hit_gate: hitGate,
+      found: {
+        text: `0 validated hits (3 candidates withheld). ${reason}`,
+        hits: 0,
+        hit_names: [],
+        hit_gated: true,
+        hit_gate: hitGate,
+        rule: { kind: "beats_control", applicable: true, text: "better than the control (nifurtimox)" },
+        comparable: { protein: true, box: true, flexibility: true, engine_versions: true, seeds: true, text: ["same protein", "same box"] },
+      },
+      counts: { docked: 10, failed: 1, skipped: 1, invalid: 1 },
+      comparable: ["same protein", "same box", "same seeds", "same engine versions"],
+      not_comparable: ["2 engines on different torsion models (info)"],
+      top: [],
+      histogram: { bins: [-9, -8, -7, -6, -5, -4], counts: [1, 2, 2, 2, 2, 1] },
+      enrichment: {
+        n_actives: 3,
+        n_total: 10,
+        roc_auc: figure("value", { value: 0.42, unit: "0 to 1", direction: "higher_better", basis: "derived:enrichment" }),
+        bedroc_20: figure("value", { value: 0.31, unit: "0 to 1", direction: "higher_better", basis: "derived:enrichment:alpha=20" }),
+        ef_1pct: figure("value", { value: 0.5, unit: "× random", direction: "higher_better", basis: "derived:enrichment:top_1pct" }),
+        ef_5pct: figure("value", { value: 0.5, unit: "× random", direction: "higher_better", basis: "derived:enrichment:top_5pct" }),
+        ef_10pct: figure("value", { value: 0.5, unit: "× random", direction: "higher_better", basis: "derived:enrichment:top_10pct" }),
+        curve: [
+          { x: 0.0, y: 0.0 },
+          { x: 0.5, y: 0.3333 },
+          { x: 1.0, y: 1.0 },
+        ],
+      },
+      diversity: { clusters: 6, clustered: 8, cutoff_tanimoto: 0.65 },
+    };
+  }
   return {
     run_id: id,
     text: "Finished: 10 of 12 molecules docked by AutoDock-GPU, 9 by GNINA. 2 have problems.",
+    hits: 3,
+    hit_names: ["benznidazole", "nifurtimox", "mepacrine"],
+    hit_gated: false,
     counts: { docked: 10, failed: 1, skipped: 1, invalid: 1 },
     comparable: [
       "same protein",

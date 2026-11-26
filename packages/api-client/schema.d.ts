@@ -1328,7 +1328,8 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** latest cognate redocking result (5.9) */
+        get: operations["getRedock"];
         put?: never;
         /** the trust check (5.9, feature redock_check) */
         post: operations["redock"];
@@ -3784,6 +3785,36 @@ export type components = {
             /** @enum {string|null} */
             role_source: "lookup" | "guess" | null;
         };
+        /** HitGateDoc */
+        HitGateDoc: {
+            /** Auc */
+            auc?: number | null;
+            /**
+             * Auc Threshold
+             * @default 0.5
+             */
+            auc_threshold: number;
+            /** Failed Controls */
+            failed_controls?: string[];
+            /**
+             * Gated
+             * @default false
+             */
+            gated: boolean;
+            /** Raw Hit Names */
+            raw_hit_names?: string[];
+            /**
+             * Raw Hits
+             * @default 0
+             */
+            raw_hits: number;
+            /** Reason */
+            reason?: string | null;
+            /** Reason Code */
+            reason_code?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         HitRule: {
             /** @enum {string} */
             kind: "beats_control_by_spread";
@@ -5718,6 +5749,10 @@ export type components = {
             pockets: components["schemas"]["SavedPocket"][];
             prepare_job: components["schemas"]["JobRef"] | null;
             prepared: components["schemas"]["PreparedReceptor"] | null;
+            /** Redock */
+            redock?: {
+                [key: string]: unknown;
+            } | null;
             sha256: string;
             size_bytes: number;
             source: {
@@ -6001,6 +6036,39 @@ export type components = {
             /** @description 12 lowercase hex characters */
             reference_file_id?: string;
         };
+        /** RedockResult */
+        RedockResult: {
+            /** Engine */
+            engine: string;
+            /** Hetero Key */
+            hetero_key?: string | null;
+            /** Pass */
+            pass?: boolean | null;
+            /** Pose Id */
+            pose_id: string;
+            /** Reference File Id */
+            reference_file_id?: string | null;
+            /** Rmsd A */
+            rmsd_A: {
+                [key: string]: unknown;
+            };
+            /** Run Id */
+            run_id: string;
+            /** Seconds */
+            seconds: number;
+            /** Sentence */
+            sentence: string;
+            threshold_A: components["schemas"]["RedockThreshold"];
+        } & {
+            [key: string]: unknown;
+        };
+        /** RedockThreshold */
+        RedockThreshold: {
+            /** Source */
+            source: string;
+            /** Value */
+            value: number;
+        };
         ReferenceOut: {
             atoms: number;
             centroid: components["schemas"]["Vec3"];
@@ -6117,6 +6185,9 @@ export type components = {
                 rule: components["schemas"]["HitRule"];
                 text: string;
             };
+            hit_gate?: components["schemas"]["HitGateDoc"] | null;
+            /** Hit Gated */
+            hit_gated?: boolean | null;
             how_sure: {
                 replicates: number;
                 suggestion: components["schemas"]["Fix"] | null;
@@ -15923,6 +15994,37 @@ export interface operations {
             };
             /** @description E_WORKER_UNAVAILABLE */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getRedock: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description latest redock result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RedockResult"];
+                };
+            };
+            /** @description not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

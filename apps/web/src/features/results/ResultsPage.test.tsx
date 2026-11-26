@@ -430,4 +430,150 @@ describe('ResultsPage', () => {
     expect(Array.from(container.querySelectorAll('[data-result-row]')).map((el) => el.getAttribute('data-result-row'))).toEqual(['ibuprofen_R']);
     expect(container.querySelector('[data-diverse-hidden]')!.textContent).toMatch(/1 sibling protomers or cluster members are hidden/i);
   });
+
+  it('shows hit-gated banner and suppresses unvalidated hit badges when control ROC-AUC gates hits (O7)', async () => {
+    const rows = [
+      {
+        rank: 1,
+        ligand: 'lig_candidate',
+        status: 'done',
+        heavy_atoms: 18,
+        scores: { autodock_dg: { state: 'value', value: -9.1, unit: 'kcal/mol', basis: 'autodock-gpu' } },
+      },
+    ];
+    const { container } = await mountResults(rows, {
+      text: '0 validated hits (1 candidate(s) withheld).',
+      comparable: ['AutoDock-GPU free energy'],
+      found: {
+        hits: 0,
+        hit_names: [],
+        total: 1,
+        text: '0 validated hits (1 candidate(s) withheld). Control ROC-AUC was <= 0.50.',
+        hit_gated: true,
+        hit_gate: {
+          gated: true,
+          reason_code: 'HIT_GATED_LOW_AUC',
+          reason: 'Control separation is no better than random (ROC-AUC 0.42 <= 0.50); positive hit calls are withheld.',
+          auc: 0.42,
+          auc_threshold: 0.5,
+          raw_hits: 1,
+          raw_hit_names: ['lig_candidate'],
+          failed_controls: [],
+        },
+        rule: { kind: 'top_n', text: 'top 1' },
+      },
+      hit_gated: true,
+      hit_gate: {
+        gated: true,
+        reason_code: 'HIT_GATED_LOW_AUC',
+        reason: 'Control separation is no better than random (ROC-AUC 0.42 <= 0.50); positive hit calls are withheld.',
+        auc: 0.42,
+        auc_threshold: 0.5,
+        raw_hits: 1,
+        raw_hit_names: ['lig_candidate'],
+        failed_controls: [],
+      },
+      enrichment: {
+        roc_auc: { state: 'value', value: 0.42, unit: '0 to 1', direction: 'higher_better', basis: 'enrichment' },
+        bedroc: { state: 'value', value: 0.18, unit: '0 to 1', direction: 'higher_better', basis: 'enrichment' },
+        ef_1: { state: 'value', value: 0.5, basis: 'enrichment' },
+        ef_5: { state: 'value', value: 0.5, basis: 'enrichment' },
+        n_actives: 2,
+        n_decoys: 2,
+      },
+    });
+
+    const banner = container.querySelector('[data-testid="hit-gated-banner"]');
+    expect(banner).toBeTruthy();
+    expect(banner?.getAttribute('data-hit-gated')).toBe('true');
+    expect(banner?.textContent).toContain('0.42');
+    expect(banner?.textContent).toMatch(/Control separation is no better than random/i);
+    expect(container.querySelectorAll('[data-hit-badge]').length).toBe(0);
+  });
+
+  it('prefers hitGate.auc over enrichment.roc_auc in the hit-gated banner when they differ', async () => {
+    const rows = [
+      {
+        rank: 1,
+        ligand: 'lig_candidate',
+        status: 'done',
+        heavy_atoms: 18,
+        scores: { autodock_dg: { state: 'value', value: -9.4, unit: 'kcal/mol', basis: 'autodock-gpu' } },
+      },
+    ];
+    const { container } = await mountResults(rows, {
+      text: '0 validated hits (1 candidate(s) withheld). Control ROC-AUC was <= 0.50.',
+      comparable: ['AutoDock-GPU free energy'],
+      found: {
+        hits: 0,
+        hit_names: [],
+        total: 1,
+        text: '0 validated hits (1 candidate(s) withheld). Control ROC-AUC was <= 0.50.',
+        hit_gated: true,
+        hit_gate: {
+          gated: true,
+          reason_code: 'HIT_GATED_LOW_AUC',
+          reason: 'Control separation is no better than random (ROC-AUC 0.42 <= 0.50); positive hit calls are withheld.',
+          auc: 0.42,
+          auc_threshold: 0.5,
+          raw_hits: 1,
+          raw_hit_names: ['lig_candidate'],
+          failed_controls: [],
+        },
+        rule: { kind: 'top_n', text: 'top 1' },
+      },
+      hit_gated: true,
+      hit_gate: {
+        gated: true,
+        reason_code: 'HIT_GATED_LOW_AUC',
+        reason: 'Control separation is no better than random (ROC-AUC 0.42 <= 0.50); positive hit calls are withheld.',
+        auc: 0.42,
+        auc_threshold: 0.5,
+        raw_hits: 1,
+        raw_hit_names: ['lig_candidate'],
+        failed_controls: [],
+      },
+      enrichment: {
+        roc_auc: { state: 'value', value: 0.65, unit: '0 to 1', direction: 'higher_better', basis: 'enrichment' },
+        bedroc: { state: 'value', value: 0.31, unit: '0 to 1', direction: 'higher_better', basis: 'enrichment' },
+        ef_1: { state: 'value', value: 1.2, basis: 'enrichment' },
+        ef_5: { state: 'value', value: 1.1, basis: 'enrichment' },
+        n_actives: 2,
+        n_decoys: 4,
+      },
+    });
+
+    const banner = container.querySelector('[data-testid="hit-gated-banner"]');
+    expect(banner).toBeTruthy();
+    expect(banner?.textContent).toContain('0.42');
+    expect(banner?.textContent).not.toContain('0.65');
+  });
+
+  it('renders hit badge on validated hit_names when not gated', async () => {
+    const rows = [
+      {
+        rank: 1,
+        ligand: 'lig_valid_hit',
+        status: 'done',
+        heavy_atoms: 18,
+        scores: { autodock_dg: { state: 'value', value: -9.6, unit: 'kcal/mol', basis: 'autodock-gpu' } },
+      },
+    ];
+    const { container } = await mountResults(rows, {
+      text: '1 of 1 molecule is a hit.',
+      comparable: ['AutoDock-GPU free energy'],
+      found: {
+        hits: 1,
+        hit_names: ['lig_valid_hit'],
+        total: 1,
+        text: '1 of 1 molecule is a hit.',
+        hit_gated: false,
+        rule: { kind: 'top_n', text: 'top 1' },
+      },
+      hit_gated: false,
+    });
+
+    expect(container.querySelector('[data-testid="hit-gated-banner"]')).toBeNull();
+    expect(container.querySelectorAll('[data-hit-badge]').length).toBe(1);
+  });
 });

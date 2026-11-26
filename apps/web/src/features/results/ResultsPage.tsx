@@ -30,6 +30,7 @@ import {
   cn,
   engineKey,
   type FigureKind,
+  type FigureProps,
 } from "../../shared/ui";
 
 /** A scatter of fewer dots than this says nothing a table does not. */
@@ -440,8 +441,33 @@ export function ResultsPage() {
   const summaryDoc = summary.data as
     | {
         text?: string;
+        hit_gated?: boolean;
+        hit_names?: string[];
+        hit_gate?: {
+          gated?: boolean;
+          reason_code?: string | null;
+          reason?: string | null;
+          auc?: number | null;
+          auc_threshold?: number | null;
+          raw_hits?: number;
+          raw_hit_names?: string[];
+          failed_controls?: string[];
+        } | null;
         found?: {
           text?: string;
+          hits?: number;
+          hit_names?: string[];
+          hit_gated?: boolean;
+          hit_gate?: {
+            gated?: boolean;
+            reason_code?: string | null;
+            reason?: string | null;
+            auc?: number | null;
+            auc_threshold?: number | null;
+            raw_hits?: number;
+            raw_hit_names?: string[];
+            failed_controls?: string[];
+          } | null;
           rule?: { kind?: string; small_set?: boolean; effective_fraction?: number; text?: string };
           comparable?: { text?: string[] };
         };
@@ -453,6 +479,28 @@ export function ResultsPage() {
       }
     | undefined;
   const summaryText = summaryDoc?.text ?? summaryDoc?.found?.text;
+  const hitGate = summaryDoc?.found?.hit_gate ?? summaryDoc?.hit_gate ?? null;
+  const isHitGated = Boolean(
+    summaryDoc?.found?.hit_gated ?? summaryDoc?.hit_gated ?? hitGate?.gated,
+  );
+  const validatedHitSet = useMemo(() => {
+    if (isHitGated) return new Set<string>();
+    const names = summaryDoc?.found?.hit_names ?? summaryDoc?.hit_names ?? [];
+    return new Set<string>(names);
+  }, [isHitGated, summaryDoc]);
+  const rawEnrichRoc = summaryDoc?.enrichment?.roc_auc as unknown;
+  const hitGateAucFig: FigureProps["figure"] | null =
+    typeof hitGate?.auc === "number"
+      ? {
+          state: "value",
+          value: hitGate.auc,
+          unit: "0 to 1",
+          direction: "higher_better",
+          basis: "enrichment",
+        }
+      : rawEnrichRoc && typeof rawEnrichRoc === "object" && "state" in rawEnrichRoc
+        ? (rawEnrichRoc as FigureProps["figure"])
+        : null;
   const comparableList: string[] =
     summaryDoc?.comparable ?? summaryDoc?.found?.comparable?.text ?? [];
   const notComparableList: string[] = summaryDoc?.not_comparable ?? [];
@@ -752,6 +800,43 @@ export function ResultsPage() {
           </Link>
         </div>
       </div>
+
+      {isHitGated ? (
+        <div data-testid="hit-gated-banner" data-hit-gated="true">
+          <Banner kind="heads_up" title={copy("results.grid.hit_gated_title")}>
+            <div className="space-y-1.5">
+              {hitGate?.reason ? <p>{hitGate.reason}</p> : null}
+              {typeof hitGate?.raw_hits === "number" ? (
+                <p>
+                  {copy("results.grid.hit_gated_candidates", {
+                    raw: formatCount(hitGate.raw_hits),
+                  })}
+                </p>
+              ) : null}
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                {hitGateAucFig ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span>{copy("results.grid.hit_gated_auc")}:</span>
+                    <Figure
+                      figure={hitGateAucFig}
+                      basis={hitGateAucFig.basis ?? "enrichment"}
+                      kind="decimal"
+                      decimals={2}
+                    />
+                  </span>
+                ) : null}
+                {typeof hitGate?.auc_threshold === "number" ? (
+                  <span className="text-ink-3">
+                    {copy("results.grid.hit_gated_threshold", {
+                      threshold: formatDecimal(hitGate.auc_threshold, 2),
+                    })}
+                  </span>
+                ) : null}
+              </div>
+            </div>
+          </Banner>
+        </div>
+      ) : null}
 
       {initial.ignoredCount > 0 ? (
         <Banner
@@ -1060,6 +1145,11 @@ export function ResultsPage() {
                                 kind: controlKindWord(row.control),
                               })}
                             </Tag>
+                          ) : null}
+                          {!isHitGated && validatedHitSet.has(row.ligand) && !row.control ? (
+                            <span data-hit-badge="">
+                              <Tag tone="strong">{copy("results.grid.hit_badge")}</Tag>
+                            </span>
                           ) : null}
                           {row.stamp === "rigid_body" ? <RigidStamp /> : null}
                           {row.protonation?.label ? (

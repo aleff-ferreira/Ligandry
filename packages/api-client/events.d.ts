@@ -100,7 +100,16 @@ interface RunBase extends Envelope {
 }
 export type RunEvent =
   | (RunBase & { type: 'run.started'; plan_id: Id | null; engines: string[]; total: number; expected: Record<string, number>; epoch_reason: 'start' | 'restart' | 'retry' })
-  | (RunBase & { type: 'run.stage'; stage: 'prep' | 'engine' | 'rank' | 'finished'; state: 'running' | 'done' | 'failed' | 'skipped'; engine: string | null; counts: Partial<S['Funnel6']> })
+  | (RunBase & {
+      type: 'run.stage';
+      stage: 'prep' | 'engine' | 'rank' | 'finished' | 'controls_first';
+      state: 'running' | 'done' | 'failed' | 'skipped';
+      engine: string | null;
+      counts: Partial<S['Funnel6']> & { done?: number; total?: number };
+      controls_passed?: boolean | null;
+      failed_controls?: string[];
+      roc_auc?: number | null;
+    })
   | (RunBase & { type: 'prep.started'; ligands: number; receptor: boolean; maps: 'build' | 'cached' | 'none' })
   | (RunBase & {
       type: 'prep.ligand';

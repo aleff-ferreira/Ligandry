@@ -717,6 +717,7 @@ class CommandDoc(BaseModel):
 class TrustChecksDoc(BaseModel):
     redock: Dict[str, Any] = Field(default_factory=lambda: {"available": False, "seconds": None, "reason": None})
     controls: int = 0
+    controls_first: bool = False
     pilot: Optional[Dict[str, Any]] = None
 
 

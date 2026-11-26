@@ -13,7 +13,7 @@ import json
 import time
 from typing import Any, Dict, List, Optional, Sequence
 
-from .results import ResultsTable, histogram, search_census
+from .results import ResultsTable, histogram, search_census, summary as results_summary
 
 CSS = """
 :root { color-scheme: light dark; --ink: #1b1f24; --muted: #5c6670; --line: #d9dee3; --accent: #2b6cb0; --bg: #ffffff; }
@@ -25,6 +25,7 @@ h1 { font-size: 26px; margin: 0 0 4px; } h2 { font-size: 18px; margin: 32px 0 8p
 table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; } th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
 td.num, th.num { text-align: right; } .flag { font-size: 12px; color: var(--muted); } svg text { fill: var(--ink); font-size: 11px; }
 .state { font-size: 12px; color: var(--muted); } .warn { color: #b7791f; } .draw svg { width: 120px; height: 90px; }
+.warn-box { border: 1px solid #c53030; border-left-width: 4px; border-radius: 6px; padding: 10px 14px; margin: 12px 0; background: rgba(197, 48, 48, 0.08); }
 @media print { body { padding: 0; max-width: none; } h2 { break-after: avoid; } table { break-inside: auto; } tr { break-inside: avoid; } .noprint { display: none; } a { color: inherit; text-decoration: none; } }
 """
 
@@ -176,6 +177,26 @@ def render(run: Dict[str, Any], doc: Dict[str, Any], table: ResultsTable, top: i
     commands = doc.get("commands") or {}
     flex_doc = doc.get("flexibility") or {}
     generated = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
+    sum_doc = results_summary(table)
+    hit_gate = sum_doc.get("hit_gate") or {}
+    enrichment = sum_doc.get("enrichment")
+    gate_callout = ""
+    if sum_doc.get("hit_gated"):
+        auc_txt = f"{hit_gate['auc']:.2f}" if isinstance(hit_gate.get("auc"), (int, float)) else "n/a"
+        failed_txt = f" Failed controls: {', '.join(hit_gate['failed_controls'])}." if hit_gate.get("failed_controls") else ""
+        gate_callout = (
+            f'<div class="warn-box" role="alert" data-hit-gated="true">'
+            f'<strong>Hit calls withheld (0 validated hits):</strong> {_e(hit_gate.get("reason") or "Control validation failed.")} '
+            f'Raw candidates above cutoff: {_e(hit_gate.get("raw_hits", 0))}. Control ROC-AUC: {_e(auc_txt)} '
+            f'(threshold &gt; {_e(hit_gate.get("auc_threshold", 0.5))}).{_e(failed_txt)}</div>'
+        )
+    enr_note = ""
+    if isinstance(enrichment, dict):
+        enr_note = (
+            f'<p class="muted">Control enrichment (n={_e(enrichment.get("n_actives"))} actives / '
+            f'{_e(enrichment.get("n_total"))} total): ROC-AUC {_fig(enrichment.get("roc_auc"))}, '
+            f'BEDROC(20) {_fig(enrichment.get("bedroc_20"))}, EF1% {_fig(enrichment.get("ef_1pct"))}.</p>'
+        )
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="ligandry-plan-hash" content="{_e(plan_hash)}"><meta name="ligandry-record-hash" content="{_e(doc.get('record_hash') or '')}">
@@ -183,12 +204,13 @@ def render(run: Dict[str, Any], doc: Dict[str, Any], table: ResultsTable, top: i
 <body>
 <header><h1>{_e(run.get('name'))}</h1><div class="muted">Ligandry report, generated {generated}. Status: {_e(doc.get('status'))}. {_e(doc.get('summary') or '')}</div>
 <p class="sentence">{_e(doc.get('sentence_plain'))}</p>
-<div class="chips">{"".join(f"<span>{_e(c)}</span>" for c in chips if c)}</div></header>
+<div class="chips">{"".join(f"<span>{_e(c)}</span>" for c in chips if c)}</div>{gate_callout}</header>
 <h2>What happened</h2>
 <table><thead><tr>{"".join(f"<th class=num>{_e(k.replace('_', ' '))}</th>" for k in ("input", "prepared", "prep_failed", "docked", "failed", "skipped", "not_attempted"))}</tr></thead>
 <tbody><tr>{"".join(f"<td class=num>{_e(funnel.get(k, 0))}</td>" for k in ("input", "prepared", "prep_failed", "docked", "failed", "skipped", "not_attempted"))}</tr></tbody></table>
 <p class="muted">{_e(problems)} molecule(s) have problems; every one is listed on the Problems page and in table.csv with the engine's own message.</p>
 {_convergence_note(search_census(table))}
+{enr_note}
 <table><thead><tr><th>Engine</th><th class="num">docked</th><th class="num">failed</th><th class="num">skipped</th><th class="num">pending</th><th class="num">not run</th></tr></thead><tbody>{"".join(per_engine)}</tbody></table>
 <h2>Scores</h2>
 <figure>{distribution_svg(table)}<figcaption class="muted">Score distribution per engine (server-computed bins; the unit and direction are in each panel's title).</figcaption></figure>

@@ -669,5 +669,19 @@
   "results.molecule.charged_metric_tag": "Charged protomer",
   "results.molecule.le_charged_caution": "Caution (charge {charge}): docking energy includes uncalibrated formal-charge electrostatics, so LE is not directly comparable across different net charges.",
   "results.molecule.lle_charged_caution": "Caution (charge {charge}): Crippen logP is computed on the charged species (e.g. [O-] lowers logP and inflates LLE) rather than neutral cLogP or logD.",
-  "results.molecule.chemotype_protomer_rep_badge": "Scaffold #{id} lead ({size} protomers)"
+  "results.molecule.chemotype_protomer_rep_badge": "Scaffold #{id} lead ({size} protomers)",
+  "results.live.top_all_engines": "All engines",
+  "results.live.top_filter_label": "Filter leading molecules by engine",
+  "results.live.top_engine_header": "{engine} · {metric}",
+  "results.live.controls_first_running": "Controls-first check running: docking {count} control(s) before the library.",
+  "results.live.controls_first_passed": "Controls-first phase complete: {done} of {total} control(s) passed.",
+  "results.live.controls_first_passed_auc": "Controls-first phase complete: {done} of {total} control(s) passed (control ROC-AUC {auc}).",
+  "results.live.controls_first_failed": "Controls-first warning: control validation failed ({detail}).",
+  "results.grid.hit_badge": "Hit",
+  "results.grid.hit_gated_title": "Hit calls withheld: control validation did not pass",
+  "results.grid.hit_gated_auc": "Control ROC-AUC",
+  "results.grid.hit_gated_threshold": "Required ROC-AUC > {threshold}",
+  "results.grid.hit_gated_candidates": "{raw} candidate(s) scored above the hit rule, but 0 hits are claimed until controls validate the screen.",
+  "results.HIT_GATED_LOW_AUC.title": "Hit calls withheld: control separation is no better than random",
+  "results.HIT_GATED_CONTROL_FAILED.title": "Hit calls withheld: a designated positive control failed docking"
 }

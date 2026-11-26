@@ -752,16 +752,16 @@ def test_the_api_names_each_control_by_the_role_the_person_gave_it(client):
     measure against a binder, never against a molecule the person said does not bind."""
     c, tmp = client
     lib = library(c, tmp, "CCO aa\nCCN bbbb\nCCC cccccc\nCCCC dddddddd\n")
-    for name, role in (("aa", "control_binder"), ("bbbb", "control_nonbinder")):
+    for name, role in (("bbbb", "control_binder"), ("aa", "control_nonbinder")):
         assert c.patch(f"/api/libraries/{lib}/ligands/{name}", json={"role": role}).status_code == 200
     rid = start(c, tmp, library_id=lib, ligands=[], controls=["aa", "bbbb"])["id"]
     wait_done(c, rid)
     rows = {r["ligand"]: r["control"] for r in c.get(f"/api/runs/{rid}/results?limit=10").json()["rows"]}
-    assert rows == {"aa": "binder", "bbbb": "nonbinder", "cccccc": None, "dddddddd": None}
-    assert c.get(f"/api/runs/{rid}/results/bbbb").json()["control"] == "nonbinder"
-    assert c.get(f"/api/runs/{rid}/results/aa").json()["control"] == "binder"
+    assert rows == {"aa": "nonbinder", "bbbb": "binder", "cccccc": None, "dddddddd": None}
+    assert c.get(f"/api/runs/{rid}/results/aa").json()["control"] == "nonbinder"
+    assert c.get(f"/api/runs/{rid}/results/bbbb").json()["control"] == "binder"
     doc = c.get(f"/api/runs/{rid}/results/summary").json()
-    assert doc["control"]["ligand"] == "aa" and doc["control"]["kind"] == "binder" and doc["control"]["n_nonbinders"] == 1
+    assert doc["control"]["ligand"] == "bbbb" and doc["control"]["kind"] == "binder" and doc["control"]["n_nonbinders"] == 1
     assert doc["found"]["hits"] == 2 and doc["counts"]["scored"] == 2           # the two unflagged molecules; neither control is a candidate
 
 
@@ -946,5 +946,120 @@ def test_protomer_skeleton_key_preserves_tetrahedral_and_ez_stereochemistry():
     assert ibu_clusters["ibu_s"]["protomer_count"] == 1
     assert ibu_clusters["ibu_r"]["is_protomer_group"] is False
     assert ibu_clusters["ibu_s"]["is_protomer_group"] is False
+
+
+def test_multi_engine_score_meta_and_sse_score_figure(client, monkeypatch):
+    import sys
+    from ligandry.engines import REGISTRY, Engine, EngineStatus, Result
+
+    class FakeHigher(Engine):
+        id, name, component, capabilities = "dynamicbind", "DynamicBind", "dynamicbind", frozenset()
+        ligand_formats = ()
+
+        def detect(self, prefix):
+            return EngineStatus(True, executable=Path(sys.executable))
+
+        def schema(self):
+            return {}
+
+        def build_command(self, job, executable):
+            return [str(executable), "-c", "print('SCORE %d')" % len(job.ligand.name)]
+
+        def parse(self, job, stdout):
+            val = float(stdout.split("SCORE")[1].split()[0])
+            return Result(job.ligand.name, self.id, score=val, score_direction="higher_better")
+
+    monkeypatch.setitem(REGISTRY, "dynamicbind", FakeHigher())
+    c, tmp = client
+    rid = start(
+        c,
+        tmp,
+        ligands=[{"name": "aa"}, {"name": "bbbb"}],
+        engines=[{"engine_id": "apifake"}, {"engine_id": "dynamicbind"}],
+    )["id"]
+    wait_done(c, rid)
+    snap = c.get(f"/api/runs/{rid}").json()
+    lanes = {e["id"]: e for e in snap["engines"]}
+    assert lanes["dynamicbind"]["score_meta"]["direction"] == "higher_better"
+    assert lanes["dynamicbind"]["score_meta"]["unit"] == "pKd"
+    with c.stream("GET", f"/api/runs/{rid}/events?v=2") as r:
+        events = [json.loads(l[6:]) for l in r.iter_lines() if l.startswith("data: ")]
+    db_results = [e for e in events if e.get("type") == "result" and e.get("engine") == "dynamicbind"]
+    assert len(db_results) == 2
+    assert all(ev["score_figure"]["unit"] == "pKd" and ev["score_figure"]["direction"] == "higher_better" for ev in db_results)
+
+
+def test_control_auc_and_failed_control_hit_gating_across_api_and_report(client, monkeypatch):
+    import sys
+    from ligandry import report
+    from ligandry.api.runstate import store
+    from ligandry.engines import REGISTRY, Engine, EngineStatus, Result
+    from ligandry.results import ResultsTable, summary
+
+    c, tmp = client
+    # Case 1: Low control ROC-AUC (<= 0.5) gates hits across summary API, molecule detail, and HTML report
+    lib = library(c, tmp, "CCO aa\nCCN bbbb\nCCC cccccc\nCCCC dddddddd\n")
+    for name, role in (("aa", "control_binder"), ("bbbb", "control_nonbinder")):
+        assert c.patch(f"/api/libraries/{lib}/ligands/{name}", json={"role": role}).status_code == 200
+    rid = start(c, tmp, library_id=lib, ligands=[], controls=["aa", "bbbb"])["id"]
+    wait_done(c, rid)
+    doc = c.get(f"/api/runs/{rid}/results/summary").json()
+    assert doc["hit_gated"] is True and doc["found"]["hit_gated"] is True
+    assert doc["found"]["hits"] == 0 and doc["found"]["hit_names"] == []
+    assert doc["found"]["hit_gate"]["reason_code"] == "HIT_GATED_LOW_AUC"
+    assert doc["found"]["hit_gate"]["auc"] == 0.0 and doc["found"]["hit_gate"]["raw_hits"] == 2
+    assert "0 validated hits" in doc["found"]["text"] and "molecules are hits" not in doc["found"]["text"]
+    mol_doc = c.get(f"/api/runs/{rid}/results/ddddddddd" if False else f"/api/runs/{rid}/results/dddddddd").json()
+    assert mol_doc["hit_gated"] is True and mol_doc["is_hit"] is False
+
+    run = store().get_run(rid)
+    table = ResultsTable(run, store().results(rid), store().notices(rid), {l: {"role": r} for l, r in (("aa", "control_binder"), ("bbbb", "control_nonbinder"))})
+    html_out = report.render(run, c.get(f"/api/runs/{rid}").json(), table)
+    assert 'data-hit-gated="true"' in html_out and "Hit calls withheld" in html_out
+
+    # Case 2: Failed positive/binder control gates hits even when no nonbinder control exists
+    class FailBinder(Engine):
+        id, name, component, capabilities = "failctrl", "FailCtrl", "failctrl", frozenset()
+
+        def detect(self, prefix):
+            return EngineStatus(True, executable=Path(sys.executable))
+
+        def schema(self):
+            return {}
+
+        def build_command(self, job, executable):
+            code = "import sys; sys.exit(1)" if job.ligand.name == "posctrl" else "print('SCORE -%d')" % len(job.ligand.name)
+            return [str(executable), "-c", code]
+
+        def parse(self, job, stdout):
+            return Result(job.ligand.name, self.id, score=float(stdout.split("SCORE")[1].split()[0]))
+
+    monkeypatch.setitem(REGISTRY, "failctrl", FailBinder())
+    rid2 = start(
+        c,
+        tmp,
+        ligands=[{"name": "posctrl"}, {"name": "cand1"}, {"name": "cand2"}],
+        controls=["posctrl"],
+        engines=[{"engine_id": "failctrl"}],
+    )["id"]
+    wait_done(c, rid2)
+    doc2 = c.get(f"/api/runs/{rid2}/results/summary?hit_rule=top_n:2").json()
+    assert doc2["hit_gated"] is True
+    assert doc2["found"]["hits"] == 0 and doc2["found"]["hit_names"] == []
+    assert doc2["found"]["hit_gate"]["reason_code"] == "HIT_GATED_CONTROL_FAILED"
+    assert doc2["found"]["hit_gate"]["failed_controls"] == ["posctrl"]
+    REGISTRY.pop("failctrl", None)
+
+    # Case 3: Passing controls (binder beats nonbinder, ROC-AUC = 1.0) do NOT gate hits
+    tbl_ok = ResultsTable(
+        {"id": "r-ok", "config": {"engines": [{"engine_id": "apifake"}], "controls": ["b1", "nb1"], "control_roles": {"b1": "control_binder", "nb1": "control_nonbinder"}}},
+        [
+            {"ligand": "b1", "engine": "apifake", "status": "done", "score": -7.5, "direction": "lower_better", "extras": {}, "flex": {"valid": True}},
+            {"ligand": "nb1", "engine": "apifake", "status": "done", "score": -3.0, "direction": "lower_better", "extras": {}, "flex": {"valid": True}},
+            {"ligand": "cand_good", "engine": "apifake", "status": "done", "score": -9.0, "direction": "lower_better", "extras": {}, "flex": {"valid": True}},
+        ],
+    )
+    sum_ok = summary(tbl_ok)
+    assert sum_ok["hit_gated"] is False and sum_ok["hits"] == 1 and sum_ok["hit_names"] == ["cand_good"]
 
 

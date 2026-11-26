@@ -1413,5 +1413,16 @@
   "plan.protonation.csv_charge": "Download charge-class totals CSV",
   "plan.protonation.site_order_label": "Empirical site order: atoms {atoms}",
   "plan.protonation.measured_conditions_note": "Conditions: {conditions}",
-  "plan.protonation.measured_source_label": "Source: {source}"
+  "plan.protonation.measured_source_label": "Source: {source}",
+  "plan.REDOCK-NO-REF.title": "No reference molecule is available on this target",
+  "plan.REDOCK-UNREADABLE.title": "This receptor structure could not be read for cognate redocking",
+  "plan.REDOCK-UNREADABLE.cause": "{cause}",
+  "plan.REDOCK-UNREADABLE.effect": "Cognate redocking did not start.",
+  "plan.pocket.redock_run": "Run cognate redock",
+  "plan.pocket.redock_running": "Running cognate redock…",
+  "plan.pocket.redock_needs_box": "Define a docking box before running a cognate redock.",
+  "plan.pocket.redock_pass": "Pass (within standard)",
+  "plan.pocket.redock_fail": "Fail (above standard)",
+  "plan.pocket.redock_inconclusive": "Inconclusive",
+  "plan.pocket.redock_threshold": "Standard: < {value} Å ({source})"
 }
