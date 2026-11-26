@@ -272,6 +272,11 @@ async function openMolecule(page: Page, receptor = true, route = '/screens/run-f
   if (receptor) await page.route('**/api/runs/*/receptor', (route) => route.fulfill({ status: 200, contentType: 'chemical/x-pdb', body: TR }));
   await signIn(page, route, SCENARIO);
   await ready(page);
+  // The protein comes on its own request, after the pose, and the first time the viewer is given it the whole scene is framed again.
+  // A spec that has turned the view by then finds it moved, and on a runner that draws in software the protein can arrive after the
+  // quiet period of `settle` has passed. So wait for the viewer's own sentence about the protein it has built ("2 chains, 14,938
+  // atoms."; the page writes a "plotted atoms" one from the file before that), and only then for the frames to stop.
+  if (receptor) await expect(page.locator('[data-viewer-summary]')).toContainText(/\d+ chains?, [\d,]+ atoms\./, { timeout: 30_000 });
   await stage(page).scrollIntoViewIfNeeded();
   await settle(page);
 }
@@ -588,7 +593,11 @@ async function pixelsChanged(page: Page, a: Buffer, b: Buffer): Promise<number> 
 test.describe('the 3D viewer: the audit\'s bond roles on the pose', () => {
   const canvasShot = (page: Page) => page.locator('[data-viewer-stage] canvas').screenshot();
 
+  // These two compare pictures of the canvas, and what they are about is the roles, not the camera's motion. A glide of several frames can
+  // end after the quiet period of `settle` on a runner that draws in software (the last frames then land after the first picture was
+  // taken, and the pictures differ by the turn that was left), so the camera is asked to cut, as it does for a person who asked for less motion.
   test('are off until asked for, then drawn on the pose with a key whose entries are shapes and sentences, and hidden again', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
     await openMolecule(page);
     await page.getByRole('button', { name: 'Focus pocket' }).click();                       // the docking box is drawn too: frame the molecule
     await settle(page);
@@ -620,6 +629,7 @@ test.describe('the 3D viewer: the audit\'s bond roles on the pose', () => {
   });
 
   test('switching them does not move the camera the person has set, and the toggle is reachable and operable from the keyboard', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
     await openMolecule(page);
     const region = page.getByRole('region', { name: /3D view of the structure/ });
     await region.focus();
