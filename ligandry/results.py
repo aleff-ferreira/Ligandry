@@ -18,7 +18,7 @@ import math
 import re
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-from .dlg import SCORE_UNCERTAINTY_KCAL, format_ki, ki_range
+from .dlg import SCORE_UNCERTAINTY_KCAL, ended_at_limit, format_ki, ki_range
 
 FIGURE_STATES = ("value", "zero", "estimated", "missing", "not_applicable", "nonfinite", "pending", "failed")
 TORSION_COEFFICIENT_SOURCE = "AutoDock4 scoring function: +0.2983 kcal/mol per free bond (as printed in the DLG)"
@@ -614,6 +614,22 @@ def reference_control(table: ResultsTable, direction: str, name: Optional[str] =
     return pick(scored, key=lambda r: (r["main_score"], r["ligand"])), "weakest_binder"
 
 
+def search_census(table: ResultsTable) -> Dict[str, Dict[str, int]]:
+    """engine -> {searched, not_converged}: the finished searches the engine explained, and how many of those ended at a limit.
+
+    An engine that does not say why it stopped has no entry, so nothing is claimed for it either way.
+    """
+    out: Dict[str, Dict[str, int]] = {}
+    for row in table.rows:
+        for engine, cell in row["engines"].items():
+            at_limit = ended_at_limit(cell.get("stop")) if cell.get("status") == "done" else None
+            if at_limit is not None:
+                tally = out.setdefault(engine, {"searched": 0, "not_converged": 0})
+                tally["searched"] += 1
+                tally["not_converged"] += at_limit
+    return out
+
+
 def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[str] = None) -> Dict[str, Any]:
     """The 'what we found' card: counts, the control with its spread, and the hit rule applied, never a bare threshold."""
     engine = table.main_engine
@@ -674,6 +690,7 @@ def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[s
     out["hits"] = len(hits)
     out["hit_names"] = [r["ligand"] for r in hits[:200]]
     out["seeds"] = (table.run.get("meta") or {}).get("seeds", {})
+    out["search"] = search_census(table)                  # {engine: {searched, not_converged}}; empty when no engine explained its stops
     ranked_all = sorted((r for r in table.rows if r["rank"] is not None), key=lambda r: r["rank"])
     active_flags = [
         False if r["control"] == "nonbinder"
