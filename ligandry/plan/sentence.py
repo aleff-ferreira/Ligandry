@@ -178,6 +178,8 @@ def methods(facts: Dict[str, Any]) -> str:
         parts.append(f"The search box was {fmt_box_exact(size, center)} ({facts.get('spacing', 0.375)} Å grid spacing).")
     for name, detail in facts.get("engine_methods") or []:
         parts.append(f"Docking used {name} ({detail}).")
+    for name, detail in facts.get("metal_treatments") or []:
+        parts.append(f"{name} scored the zinc ion as a plain ion ({detail}).")
     for engine, sha in (facts.get("supplied_grids") or {}).items():
         parts.append(f"{engine} used supplied AutoGrid maps (SHA-256 {sha}).")
     if facts.get("seed") is not None:

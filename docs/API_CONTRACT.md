@@ -291,7 +291,7 @@ interface Notice {
 }
 type DecisionKind = 'over_limit' | 'rigid_ack' | 'rigid_body_found' | 'supplied_pdbqt' | 'engine_cannot_honour'
                   | 'hetero_group' | 'nonstandard_residue' | 'msa_server' | 'box_conflict' | 'over_limit_remainder'
-                  | 'prep_failed'
+                  | 'prep_failed' | 'metal_model'
 interface DecisionOption { id: string; label: string; consequence: string; recommended: boolean; patch: JsonPatch[]; needs_ack: boolean; policy_answerable: boolean }
 interface Decision {
   id: string; kind: DecisionKind; question: string; required: boolean
@@ -1554,7 +1554,7 @@ interface Policy { id: Id; name: string; class: 'over_limit' | 'supplied_pdbqt' 
 ```
 `answer` values: `over_limit`: `skip_and_list` | `fail_visibly` | `pause_and_ask`; `supplied_pdbqt`: `re_prepare_when_structure_else_ask`;
 `engine_cannot_honour`: `run_with_change` | `skip_for_engine`. A policy MUST NOT answer `rigid_ack`, `hetero_group`,
-`msa_server`, `box_conflict` or `nonstandard_residue` (**422** `POLICY_CLASS` otherwise). `GET` → `{ policies: Policy[] }`;
+`msa_server`, `box_conflict`, `nonstandard_residue` or `metal_model` (**422** `POLICY_CLASS` otherwise). `GET` → `{ policies: Policy[] }`;
 `POST` **201** `Policy`; `PUT` **200**; `DELETE` **200** `{ ok: true }` (never changes a finished screen's Record).
 Files: new `ligandry/plan/policies.py` (`<data>/policies.json`).
 

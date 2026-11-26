@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Dict, List, Optional, Sequence
 
 from . import copy
+from .metals import COORDINATION_REACH
 from .models import Ack, Affects, AnsweredBy, Decision, DecisionAnswer, DecisionOption, Fix, RIGID_ACK_TEXT_VERSION
 
 NON_RESOLVING = {"freeze_to_fit"}               # an answer that opens the assistant; the Decision stays open until the molecules fit
@@ -201,6 +202,30 @@ def box_conflict(engine_id: str, engine_name: str) -> Decision:
         question=f"{engine_name} was given both a box and a reference molecule. Which defines where it searches?",
         options=[_option(did, "box", "The box from the Pocket step", "The reference molecule is ignored for the box."),
                  _option(did, "reference", "The reference molecule (autobox)", "The box from the Pocket step is ignored.")])
+
+
+def metal_model(engine_id: str, engine_name: str, engine_index: int, n: int) -> Decision:
+    """A kept zinc that `engine_name` would score as a plain ion (plan/metals.py).
+
+    Leaving the engine out is the recommended answer and the only one that changes the draft (the option's patch switches the engine off,
+    so the Decision disappears with it and comes back if the engine is switched on again). Docking anyway is recorded as an answer and
+    named in the Methods text and in a standing notice. No Policy can answer it.
+    """
+    did = f"metal_model:{engine_id}"
+    what = "A zinc ion lies" if n == 1 else f"{n:,} zinc ions lie"
+    return Decision(
+        id=did, kind="metal_model", affects=Affects(ligands=0, engines=[engine_id]), step="engines",
+        question=(f"{what} in or within {COORDINATION_REACH:g} Å of the box, and {engine_name} would score {'it' if n == 1 else 'them'} as a plain ion. "
+                  "The zinc model made for AutoDock (AutoDock4Zn: TZ pseudo-atoms on the zinc, with their own maps) is not part of this preparation. "
+                  "To use it, supply a PDBQT that has the TZ atoms on the Target step and its maps on the Engines step. What should happen?"),
+        options=[
+            DecisionOption(id="leave_engine_out", label=f"Leave {engine_name} out of this screen", recommended=True,
+                           consequence="Nothing is scored with a zinc model that is missing. The other engines in the plan still run.",
+                           patch=[{"op": "replace", "path": f"/engines/{engine_index}/use", "value": False}]),
+            _option(did, "dock_plain_ion", f"Dock with {engine_name} anyway, with the zinc as a plain ion",
+                    "Poses near the zinc are scored by charge alone: no coordination geometry, and almost no cost for carbon atoms touching it. "
+                    "Their scores are not comparable with AutoDock4Zn results. The Methods text and the record say so."),
+        ])
 
 
 def apply_answers(decisions: List[Decision], answers: Dict[str, DecisionAnswer], ack: Optional[Ack]) -> List[str]:

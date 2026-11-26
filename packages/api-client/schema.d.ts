@@ -2763,7 +2763,7 @@ export type components = {
             step: "target" | "pocket" | "molecules" | "engines" | "flexibility" | "review";
         };
         /** @enum {string} */
-        DecisionKind: "over_limit" | "rigid_ack" | "rigid_body_found" | "supplied_pdbqt" | "engine_cannot_honour" | "hetero_group" | "nonstandard_residue" | "msa_server" | "box_conflict" | "over_limit_remainder" | "prep_failed";
+        DecisionKind: "over_limit" | "rigid_ack" | "rigid_body_found" | "supplied_pdbqt" | "engine_cannot_honour" | "hetero_group" | "nonstandard_residue" | "msa_server" | "box_conflict" | "over_limit_remainder" | "prep_failed" | "metal_model";
         DecisionOption: {
             consequence: string;
             id: string;

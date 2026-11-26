@@ -72,6 +72,19 @@ def pdbqt_atom_types(path: Path) -> List[str]:
     return sorted(types)
 
 
+def pdbqt_atom_positions(path: Path, types: Iterable[str]) -> List[Tuple[str, Tuple[float, float, float]]]:
+    """(AutoDock type, (x, y, z)) of the atoms of a PDBQT file whose type is one of `types` (compared without case)."""
+    wanted = {t.upper() for t in types}
+    out: List[Tuple[str, Tuple[float, float, float]]] = []
+    for line in Path(path).read_text(errors="ignore").splitlines():
+        if line.startswith(("ATOM", "HETATM")) and len(line) > 77 and line[77:].strip().upper() in wanted:
+            try:
+                out.append((line[77:].strip(), (float(line[30:38]), float(line[38:46]), float(line[46:54]))))
+            except ValueError:
+                continue
+    return out
+
+
 def map_types(types: Iterable[str]) -> List[str]:
     """Ligand types that need an affinity map. Meeko's macrocycle glue (`CG0`, `G0`, ...) is left out: AutoGrid4 rejects
     them ("unknown ligand atom type CG0") and AutoDock-GPU scores `CG` atoms with the `C` map and ignores `G` [N]."""

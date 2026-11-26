@@ -18993,7 +18993,8 @@
           "msa_server",
           "box_conflict",
           "over_limit_remainder",
-          "prep_failed"
+          "prep_failed",
+          "metal_model"
         ]
       },
       "DecisionOption": {
