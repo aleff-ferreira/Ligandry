@@ -137,3 +137,96 @@ def test_the_sample_check_is_reserved_and_says_so_in_the_one_error_object(client
     assert r.status_code == 422 and r.json()["code"] == "E_VALIDATION" and r.json()["fields"][0]["loc"] == ["body", "n"]
     r = client.post("/api/libraries/0123456789ab/flex-sample")
     assert r.status_code == 404 and documented(r, "POST", "/api/libraries/{library_id}/flex-sample").error.code == "E_NOT_FOUND"
+
+
+def test_lookup_compound_by_name_cas_cid_and_error_paths(client, monkeypatch):
+    import json as _json
+    import urllib.error
+    import urllib.request
+
+    seen_urls = []
+
+    class _Resp:
+        def __init__(self, body):
+            self._body = _json.dumps(body).encode("utf-8")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return self._body
+
+    quercetin_props = {
+        "PropertyTable": {
+            "Properties": [
+                {
+                    "CID": 5280343,
+                    "IsomericSMILES": "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12",
+                    "InChIKey": "REFJWTPEDVJJIY-UHFFFAOYSA-N",
+                    "MolecularFormula": "C15H10O7",
+                    "MolecularWeight": "302.23",
+                    "Title": "Quercetin",
+                }
+            ]
+        }
+    }
+
+    def fake_urlopen(url, timeout=15):
+        seen_urls.append(url)
+        if "/compound/cid/5280343/" in url or "/compound/name/quercetin/" in url or "/compound/name/117-39-5/" in url:
+            return _Resp(quercetin_props)
+        if "/compound/name/missing-xyz/" in url:
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        raise urllib.error.URLError("offline")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    for q, expected_part in [("quercetin", "/compound/name/quercetin/"), ("117-39-5", "/compound/name/117-39-5/"), ("5280343", "/compound/cid/5280343/")]:
+        r = client.post("/api/libraries/lookup", json={"query": q})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["cid"] == 5280343
+        assert body["name"] == "Quercetin"
+        assert body["smiles"] == "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12"
+        assert body["mw"] == pytest.approx(302.23)
+        assert body["source"] == "pubchem"
+        assert expected_part in seen_urls[-1]
+
+    r_404 = client.post("/api/libraries/lookup", json={"query": "missing-xyz"})
+    assert r_404.status_code == 404 and r_404.json()["error"]["code"] == "E_NOT_FOUND"
+
+    r_net = client.post("/api/libraries/lookup", json={"query": "timeout-case"})
+    assert r_net.status_code == 409 and r_net.json()["error"]["code"] == "E_OFFLINE"
+
+    r_blank = client.post("/api/libraries/lookup", json={"query": "   "})
+    assert r_blank.status_code == 422 and r_blank.json()["error"]["code"] == "E_VALIDATION"
+
+    # Non-ASCII Unicode digits must route via quoted name lookup (never unquoted CID URL -> 500 UnicodeEncodeError)
+    r_unicode_digit = client.post("/api/libraries/lookup", json={"query": "5280343²"})
+    assert r_unicode_digit.status_code == 409 and r_unicode_digit.json()["error"]["code"] == "E_OFFLINE"
+    assert "/compound/name/5280343%C2%B2/" in seen_urls[-1]
+
+    # Non-dict JSON root or non-dict PropertyTable/property entries must return 409/404, never 500 AttributeError
+    def fake_urlopen_weird(url, timeout=15):
+        if "/compound/name/list-root/" in url:
+            return _Resp([])
+        if "/compound/name/list-prop/" in url:
+            return _Resp({"PropertyTable": {"Properties": ["not-a-dict"]}})
+        return _Resp({"PropertyTable": "not-a-dict"})
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen_weird)
+    r_list_root = client.post("/api/libraries/lookup", json={"query": "list-root"})
+    assert r_list_root.status_code == 409 and r_list_root.json()["error"]["code"] == "E_OFFLINE"
+    r_bad_table = client.post("/api/libraries/lookup", json={"query": "bad-table"})
+    assert r_bad_table.status_code == 409 and r_bad_table.json()["error"]["code"] == "E_OFFLINE"
+    r_list_prop = client.post("/api/libraries/lookup", json={"query": "list-prop"})
+    assert r_list_prop.status_code == 404 and r_list_prop.json()["error"]["code"] == "E_NOT_FOUND"
+
+    seen_urls.clear()
+    client.put("/api/settings", json={"network": {"work_offline": True}})
+    r_off = client.post("/api/libraries/lookup", json={"query": "quercetin"})
+    assert r_off.status_code == 409 and r_off.json()["error"]["code"] == "E_OFFLINE"
+    assert seen_urls == []

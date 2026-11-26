@@ -40,6 +40,8 @@ export interface SchemaFormProps {
   renderCompare?: (field: FormField, view: { yoursText: string; defaultText: string; reset: () => void }) => ReactNode;
   /** Only the parameters that match (the search of the Advanced panel); sections open while it is set. */
   query?: string;
+  /** Opens the inner advanced section (e.g. when Custom effort is active). */
+  openAdvanced?: boolean;
   /** Unique per form: ids of controls must not collide between two engine cards. */
   idPrefix: string;
   className?: string;
@@ -270,7 +272,7 @@ const matchesQuery = (field: FormField, query: string): boolean => {
 };
 
 export function SchemaForm(props: SchemaFormProps) {
-  const { schema, values, notices = [], expert = false, skipKinds = ['seed', 'device', 'file'], idPrefix, className, query = '' } = props;
+  const { schema, values, notices = [], expert = false, skipKinds = ['seed', 'device', 'file'], idPrefix, className, query = '', openAdvanced = false } = props;
   const all = useMemo(() => ({ ...defaultValues(schema), ...values }), [schema, values]);
 
   // The fields the person is asked about, by level; a search keeps only the ones that match and opens the folds that hold them.
@@ -313,7 +315,7 @@ export function SchemaForm(props: SchemaFormProps) {
     <div className={cn('space-y-3', className)} data-schema-form="">
       {basic.length > 0 ? <div>{render(basic)}</div> : null}
       {advanced.length > 0 ? (
-        <Section title={copy('plan.form.advanced')} count={advanced.length} open={searching}>
+        <Section title={copy('plan.form.advanced')} count={advanced.length} open={searching || openAdvanced}>
           {render(advanced)}
         </Section>
       ) : null}

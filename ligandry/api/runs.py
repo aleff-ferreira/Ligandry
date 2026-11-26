@@ -617,10 +617,25 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
         raise _refused("PLAN_STALE", "The protein file this plan was computed from is gone.",
                        "Changed since you looked: protein file.", current={"plan": plan, "diff": _diff_doc(["protein file"])}, plan_id=plan_id)
     conformer_seed = int(private.get("seed") or ((plan.get("molecules") or {}).get("shape_seed")) or 42)
+    keep_waters = bool(private.get("keep_waters", False))
+    histidines: Dict[str, str] = dict(private.get("histidines") or {})
+    if target_id:
+        try:
+            from .. import targets
+            tdoc = targets.load(target_id)
+            tch = tdoc.get("choices") or {}
+            keep_waters = tch.get("waters") == "keep"
+            kept_chains = set(tch.get("chains") or [])
+            kept_his_ids = {hs["id"] for hs in (tdoc.get("analysis") or {}).get("histidines", [])
+                            if not (hs.get("chain") and kept_chains and hs["chain"] not in kept_chains)}
+            histidines = {k: v for k, v in (tch.get("histidines") or {}).items() if v and k in kept_his_ids}
+        except Exception:                                           # noqa: BLE001  target store optional
+            pass
     config: Dict[str, Any] = {"plan_id": plan_id, "plan_hash": plan.get("plan_hash"), "name": body.name or plan.get("name"),
                               "receptor": receptor, "target_id": target_id, "engines": engines_cfg,
                               "controls": list((plan.get("molecules") or {}).get("controls") or []),
                               "ph": (plan.get("target") or {}).get("ph") or 7.4, "grid_spacing": 0.375, "decisions": body.decisions,
+                              "keep_waters": keep_waters, "histidines": histidines,
                               "flexibility": private.get("flexibility"), "overrides": private.get("overrides") or {},
                               "reads_file": private.get("reads_file") or {}, "ligand_dir": private.get("ligand_dir"),
                               "conformer_seed": conformer_seed, "tags": body.tags}
@@ -744,6 +759,18 @@ def _through_gate(body: RunIn) -> Dict[str, Any]:
     receptor = _receptor_path(body)
     config = body.model_dump()
     config["receptor"] = str(receptor)
+    if body.target_id:
+        try:
+            from .. import targets
+            tdoc = targets.load(body.target_id)
+            tch = tdoc.get("choices") or {}
+            config["keep_waters"] = tch.get("waters") == "keep"
+            kept_chains = set(tch.get("chains") or [])
+            kept_his_ids = {hs["id"] for hs in (tdoc.get("analysis") or {}).get("histidines", [])
+                            if not (hs.get("chain") and kept_chains and hs["chain"] not in kept_chains)}
+            config["histidines"] = {k: v for k, v in (tch.get("histidines") or {}).items() if v and k in kept_his_ids}
+        except Exception:                                           # noqa: BLE001
+            pass
     for engine in config["engines"]:
         if not engine.get("seeds") and body.seeds.get(engine["engine_id"]):
             engine["seeds"] = [int(s) for s in body.seeds[engine["engine_id"]]]
@@ -893,6 +920,8 @@ def _launch(run_id: str, config: Dict[str, Any], audits: Optional[Dict[str, Any]
                         flexibility=config.get("flexibility"), overrides=config.get("overrides"), reads_file=config.get("reads_file"),
                         ligand_dir=ligand_dir, controls=config.get("controls"), epoch_reason=epoch_reason, plan=plan)
         camp.ph, camp.grid_spacing = config.get("ph", 7.4), config.get("grid_spacing", 0.375)
+        camp.keep_waters = bool(config.get("keep_waters", False))
+        camp.histidines = dict(config.get("histidines") or {})
         camp.conformer_seed = int(config.get("conformer_seed") or ((plan or {}).get("molecules") or {}).get("shape_seed") or 42)
         active()[run_id] = camp
 

@@ -656,8 +656,11 @@ def _check_doc(raw: Dict[str, Any], way: str, detail: Optional[str] = None, padd
 
 def _hetero_docs(a: Dict[str, Any], ch: Dict[str, Any], decisions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     open_ids = {d["id"] for d in decisions if not d.get("answered_by")}
+    kept_chains = set(ch.get("chains") or [])
     out = []
     for g in list(a.get("hetero_groups", [])) + list(a.get("ions", [])):
+        if g.get("chain") and kept_chains and g["chain"] not in kept_chains:
+            continue
         role = g.get("role") or {}
         kind = role.get("kind")
         if g.get("additive"):
@@ -707,10 +710,17 @@ def _public(doc: Dict[str, Any]) -> Dict[str, Any]:
         nonstandard.append({"resname": r["resname"], "count": r["count"], "mapping": r.get("treat_as"),
                             "choice": None if value is None else ("remove" if value == "remove" else "map"),
                             "decision_id": f"nonstandard_residue:{r['resname']}" if f"nonstandard_residue:{r['resname']}" in open_ids else None})
-    histidines = [{"id": hs["id"], "near_pocket": None,
-                   "from_file": hs.get("state_in_file") if hs.get("state_in_file") in targets.HIS_STATES else None, "propka": None,
-                   "choice": (ch.get("histidines") or {}).get(hs["id"])} for hs in a.get("histidines", [])]
+    kept_chains = set(ch.get("chains") or [])
     prepared = doc.get("prepared") or {}
+    propka_map = (prepared.get("histidines_propka") or {}) if prepared.get("state") == "done" else {}
+    histidines = [
+        {"id": hs["id"], "near_pocket": None,
+         "from_file": hs.get("state_in_file") if hs.get("state_in_file") in targets.HIS_STATES else None,
+         "propka": propka_map.get(hs["id"]),
+         "choice": (ch.get("histidines") or {}).get(hs["id"])}
+        for hs in a.get("histidines", [])
+        if not (hs.get("chain") and kept_chains and hs["chain"] not in kept_chains)
+    ]
     prepared_doc = None
     if prepared.get("state") == "done":
         prepared_doc = {"at": prepared.get("finished_at") or doc.get("updated_at") or doc["created_at"], "sha256": prepared["sha256"],

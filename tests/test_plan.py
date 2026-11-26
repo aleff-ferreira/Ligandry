@@ -613,3 +613,38 @@ def test_matching_supplied_maps_have_a_review_step_and_input_fingerprint(client,
     mismatch = plan_of(client, draft)
     assert any(notice["code"] == "E_SUPPLIED_MAPS" for notice in mismatch["blockers"])
     assert not mismatch["can_start"]
+
+
+def test_plan_emits_drawn_neutral_count_and_x_lig_protonation_notice(client, tmp_path):
+    from ligandry.api import libraries
+    from ligandry.libstore import LibStore
+
+    smi = tmp_path / "acids.smi"
+    smi.write_text("CC(=O)O acetate_neutral\nCCN ethylamine_neutral\nCCO ethanol\n")
+    r = client.post("/api/libraries/paths", json={"paths": [str(smi)], "name": "Acids"})
+    assert r.status_code == 201, r.text
+    lib_id = r.json()["id"]
+    lib_dir = libraries._dir(lib_id)
+    store = libraries._store(lib_dir)
+    store.update("acetate_neutral", flags=["IONISABLE_DRAWN_NEUTRAL"])
+    store.update("ethylamine_neutral", flags=["IONISABLE_DRAWN_NEUTRAL"])
+
+    doc = {
+        "name": "neutral-check",
+        "target": {"path": str(tmp_path / "rec.pdb")},
+        "molecules": {"library_id": lib_id},
+        "engines": [{"id": "fakesmiles"}],
+    }
+    plan = plan_of(client, doc)
+    assert plan["molecules"]["drawn_neutral"] == 2
+    notices = [n for n in plan["notices"] if n["code"] == "X-LIG-PROTONATION"]
+    assert len(notices) == 1
+    assert notices[0]["count"] == 2
+    assert set(notices[0]["ligands"]) == {"acetate_neutral", "ethylamine_neutral"}
+    assert "2 molecules have an acid or amine drawn neutral" in notices[0]["title"]
+
+    # Inline ligands without a library_id safely fall back to drawn_neutral=0 without crashing
+    inline_doc = draft_doc(tmp_path, [{"name": "ethanol", "smiles": "CCO"}], engines=("fakesmiles",))
+    inline_plan = plan_of(client, inline_doc)
+    assert inline_plan["molecules"]["drawn_neutral"] == 0
+    assert not any(n["code"] == "X-LIG-PROTONATION" for n in inline_plan["notices"])

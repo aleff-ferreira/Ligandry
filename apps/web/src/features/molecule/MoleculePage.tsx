@@ -530,6 +530,13 @@ export function MoleculePage() {
     stamp?: string | null;
     invalid?: "ENGINE_DISAGREES" | "FROZEN_MOVED" | "POSE_OUTSIDE_BOX" | null;
     heavy_atoms?: number | null;
+    formal_charge?: number | null;
+    protonation?: {
+      parent?: string | null;
+      label?: string | null;
+      probability?: number | null;
+      ph?: number | null;
+    } | null;
     ligand_efficiency?: FigureLike | null;
     lle?: FigureLike | null;
     chemotype?: {
@@ -538,6 +545,8 @@ export function MoleculePage() {
       is_rep: boolean;
       representative: string;
       similarity_to_rep?: number;
+      protomer_count?: number;
+      is_protomer_group?: boolean;
     } | null;
     medchem?: {
       heavy_atoms?: number;
@@ -1506,6 +1515,9 @@ export function MoleculePage() {
     <p className="text-sm text-ink-2">{copy("ui.state.no_data")}</p>
   );
 
+  const formatCharge = (q: number) => (q > 0 ? `+${q}` : q < 0 ? `−${Math.abs(q)}` : "0");
+  const isChargedProtomer = typeof data.formal_charge === "number" && data.formal_charge !== 0;
+
   return (
     <div
       className="content-gutter mx-auto w-full max-w-[var(--layout-content-max)] space-y-6 py-6"
@@ -1539,6 +1551,22 @@ export function MoleculePage() {
               })}
             </Tag>
           ) : null}
+          {typeof data.formal_charge === "number" ? (
+            <span data-molecule-charge={String(data.formal_charge)}>
+              <Tag tone={isChargedProtomer ? "strong" : "neutral"}>
+                {copy("results.molecule.charge_badge", {
+                  charge: formatCharge(data.formal_charge),
+                })}
+              </Tag>
+            </span>
+          ) : null}
+          {data.protonation?.label ? (
+            <Tag>
+              {copy("results.molecule.protonation_badge", {
+                label: data.protonation.label,
+              })}
+            </Tag>
+          ) : null}
           {data.chemotype ? (
             <Tag
               tone={
@@ -1548,10 +1576,15 @@ export function MoleculePage() {
               }
             >
               {data.chemotype.is_rep
-                ? copy("results.molecule.chemotype_rep_badge", {
-                    id: formatCount(data.chemotype.cluster_id),
-                    size: formatCount(data.chemotype.cluster_size),
-                  })
+                ? data.chemotype.is_protomer_group
+                  ? copy("results.molecule.chemotype_protomer_rep_badge", {
+                      id: formatCount(data.chemotype.cluster_id),
+                      size: formatCount(data.chemotype.cluster_size),
+                    })
+                  : copy("results.molecule.chemotype_rep_badge", {
+                      id: formatCount(data.chemotype.cluster_id),
+                      size: formatCount(data.chemotype.cluster_size),
+                    })
                 : copy("results.molecule.chemotype_member_badge", {
                     id: formatCount(data.chemotype.cluster_id),
                     rep: data.chemotype.representative,
@@ -1647,6 +1680,9 @@ export function MoleculePage() {
             >
               <dt className="flex items-center gap-2 text-xs font-[600] text-ink">
                 <span>{copy("results.molecule.le_label")}</span>
+                {isChargedProtomer ? (
+                  <Tag>{copy("results.molecule.charged_metric_tag")}</Tag>
+                ) : null}
               </dt>
               <dd className="space-y-1">
                 <div className="text-base font-[600]">
@@ -1660,6 +1696,13 @@ export function MoleculePage() {
                 <p className="text-xs text-ink-3">
                   {copy("results.molecule.le_hint")}
                 </p>
+                {isChargedProtomer && typeof data.formal_charge === "number" ? (
+                  <p className="text-xs text-ink-2" data-charged-le-caution="">
+                    {copy("results.molecule.le_charged_caution", {
+                      charge: formatCharge(data.formal_charge),
+                    })}
+                  </p>
+                ) : null}
               </dd>
             </div>
           ) : null}
@@ -1670,6 +1713,9 @@ export function MoleculePage() {
             >
               <dt className="flex items-center gap-2 text-xs font-[600] text-ink">
                 <span>{copy("results.molecule.lle_label")}</span>
+                {isChargedProtomer ? (
+                  <Tag>{copy("results.molecule.charged_metric_tag")}</Tag>
+                ) : null}
               </dt>
               <dd className="space-y-1">
                 <div className="text-base font-[600]">
@@ -1683,6 +1729,13 @@ export function MoleculePage() {
                 <p className="text-xs text-ink-3">
                   {copy("results.molecule.lle_hint")}
                 </p>
+                {isChargedProtomer && typeof data.formal_charge === "number" ? (
+                  <p className="text-xs text-ink-2" data-charged-lle-caution="">
+                    {copy("results.molecule.lle_charged_caution", {
+                      charge: formatCharge(data.formal_charge),
+                    })}
+                  </p>
+                ) : null}
               </dd>
             </div>
           ) : null}

@@ -21,7 +21,7 @@ from ..engines.base import Box, Engine, Ligand
 from .grid import GridSpec, ensure_grid, pdbqt_atom_types
 from .ligands import PrepResult, adopt_prepared, expected_hash, is_2d_sdf, prepare_ligands, tool_versions, worker_python, worker_script
 from .meeko_worker import effective_flexibility, is_default_flexibility
-from .receptor import prepare_receptor
+from .receptor import has_hydrogens, prepare_receptor, protonate_pdb
 from .tools import PrepError, find_tool
 
 Log = Callable[[str], None]
@@ -84,7 +84,8 @@ def prepare_inputs(engines: Sequence[Tuple[Engine, Dict[str, Any]]], receptor: P
                    spacing: float = 0.375, ph: float = 7.4, workers: Optional[int] = None,
                    flexibility: Optional[dict] = None, overrides: Optional[Dict[str, dict]] = None,
                    on_ligand: Optional[Callable[[dict], None]] = None, reads_file: Optional[Dict[str, str]] = None,
-                   ligand_dir: Optional[Path] = None, timeout: Optional[float] = None, seed: int = 42) -> Prepared:
+                   ligand_dir: Optional[Path] = None, timeout: Optional[float] = None, seed: int = 42,
+                   keep_waters: bool = False, histidines: Optional[Dict[str, str]] = None) -> Prepared:
     """`engines` is a list of (engine, params) pairs. Everything lands under `workdir/prep` unless `ligand_dir` points at
     files already prepared for this plan (they are adopted only when their options_hash matches, I8).
 
@@ -177,12 +178,27 @@ def prepare_inputs(engines: Sequence[Tuple[Engine, Dict[str, Any]]], receptor: P
     receptor_error: Optional[str] = None
     if needs_pdbqt:
         try:
-            target = prep_dir / "receptor" / f"{Path(receptor).stem}.pdbqt"
-            if target.is_file() and target.stat().st_mtime >= Path(receptor).stat().st_mtime:
-                receptor_pdbqt = target
+            rec_in = Path(receptor)
+            rec_outdir = prep_dir / "receptor"
+            target = rec_outdir / f"{rec_in.stem}.pdbqt"
+            target_h = rec_outdir / f"{rec_in.stem}_h.pdbqt"
+            existing = next((p for p in (target_h, target) if p.is_file() and p.stat().st_mtime >= rec_in.stat().st_mtime), None)
+            if existing is not None:
+                receptor_pdbqt = existing
             else:
-                say(f"preparing receptor {Path(receptor).name}")
-                receptor_pdbqt = prepare_receptor(Path(receptor), prep_dir / "receptor", prefix, ph=ph, log=log)
+                say(f"preparing receptor {rec_in.name}")
+                if rec_in.suffix.lower() == ".pdb" and histidines:
+                    import shutil
+                    from ..targets import apply_histidine_states
+                    rec_outdir.mkdir(parents=True, exist_ok=True)
+                    staged_rec = rec_outdir / rec_in.name
+                    shutil.copy2(rec_in, staged_rec)
+                    if not has_hydrogens(staged_rec):
+                        staged_rec = protonate_pdb(staged_rec, rec_outdir, prefix, ph=ph, keep_waters=keep_waters, log=log)
+                    apply_histidine_states(staged_rec, histidines)
+                    receptor_pdbqt = prepare_receptor(staged_rec, rec_outdir, prefix, ph=ph, keep_waters=keep_waters, log=log)
+                else:
+                    receptor_pdbqt = prepare_receptor(rec_in, rec_outdir, prefix, ph=ph, keep_waters=keep_waters, log=log)
         except (PrepError, OSError) as exc:
             receptor_error = f"receptor preparation failed: {exc}"
 

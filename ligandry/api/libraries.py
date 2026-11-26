@@ -26,6 +26,9 @@ import re
 import shutil
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, Union
@@ -34,6 +37,7 @@ from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from .. import settings
 from ..engines import REGISTRY
 from ..engines.base import Ligand
 from ..installer import get_home
@@ -55,6 +59,14 @@ DEPICT_MAX = 50
 PREVIEW = 20
 MAX_UPLOAD_BYTES = 2 << 30
 PAGE_DEFAULT, PAGE_LIMIT = 200, 1000
+PUBCHEM_CID_URL = (
+    "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/{cid}"
+    "/property/IsomericSMILES,CanonicalSMILES,ConnectivitySMILES,InChIKey,MolecularFormula,MolecularWeight,Title/JSON"
+)
+PUBCHEM_NAME_URL = (
+    "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/{query}"
+    "/property/IsomericSMILES,CanonicalSMILES,ConnectivitySMILES,InChIKey,MolecularFormula,MolecularWeight,Title/JSON"
+)
 _LOCK = threading.Lock()
 _STORES: Dict[Path, LibStore] = {}
 PRECHECK_TEXT = {
@@ -1042,6 +1054,113 @@ def library_from_kmers(body: KmerIn) -> Any:
                          "remove_duplicates": body.remove_duplicates, "proteins": res.num_source_proteins})
     return {**_summary(d, _store(d)), "total_generated": res.total_generated, "duplicates_removed": res.duplicates_removed,
             "length_distribution": res.length_distribution, "provenance_ready": True}
+
+
+class LookupIn(BaseModel):
+    query: str = Field(min_length=1, max_length=256)
+
+
+class LookupOut(BaseModel):
+    query: str
+    cid: int
+    name: str
+    smiles: str
+    inchikey: Optional[str] = None
+    formula: Optional[str] = None
+    mw: Optional[float] = None
+    source: Literal["pubchem"] = "pubchem"
+
+
+@router.post("/lookup", response_model=LookupOut, responses=answers.errors(404, 409, 422))
+def lookup_compound(body: LookupIn) -> Dict[str, Any]:
+    """Resolve a compound name, CAS number, or PubChem CID through PubChem PUG REST on the server."""
+    q = body.query.strip()
+    if not q:
+        raise api_error(422, "E_VALIDATION", "Enter a compound name, CAS number, or PubChem CID.")
+    if settings.work_offline():
+        raise api_error(
+            409,
+            "E_OFFLINE",
+            "Needs the internet. Working offline is turned on in Network settings.",
+            cause="Work offline is enabled.",
+            effect="Nothing was looked up.",
+        )
+    url = (
+        PUBCHEM_CID_URL.format(cid=q)
+        if (q.isascii() and q.isdigit())
+        else PUBCHEM_NAME_URL.format(query=urllib.parse.quote(q, safe=""))
+    )
+    try:
+        with urllib.request.urlopen(url, timeout=15) as resp:  # noqa: S310  fixed host
+            raw = resp.read()
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise api_error(
+                404,
+                "E_NOT_FOUND",
+                f"No compound matching '{q}' was found in PubChem.",
+                cause=f"PubChem answered 404 for '{q}'.",
+                effect="Nothing was added.",
+            )
+        raise api_error(
+            409,
+            "E_OFFLINE",
+            "PubChem could not be reached right now.",
+            cause=f"PubChem answered HTTP {exc.code}.",
+            effect="Nothing was added.",
+        )
+    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        raise api_error(
+            409,
+            "E_OFFLINE",
+            "Needs the internet. PubChem could not be reached.",
+            cause=str(getattr(exc, "reason", exc)),
+            effect="Nothing was added.",
+        )
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise api_error(409, "E_OFFLINE", "PubChem returned an unreadable response.", cause=str(exc), effect="Nothing was added.")
+    if not isinstance(payload, dict):
+        raise api_error(409, "E_OFFLINE", "PubChem returned an unreadable response.", cause="Unexpected JSON root type.", effect="Nothing was added.")
+    table = payload.get("PropertyTable")
+    if table is not None and not isinstance(table, dict):
+        raise api_error(409, "E_OFFLINE", "PubChem returned an unreadable response.", cause="Unexpected PropertyTable type.", effect="Nothing was added.")
+    props = (table or {}).get("Properties") or []
+    if not props or not isinstance(props, list):
+        raise api_error(404, "E_NOT_FOUND", f"No compound matching '{q}' was found in PubChem.", effect="Nothing was added.")
+    prop = props[0]
+    if not isinstance(prop, dict):
+        raise api_error(404, "E_NOT_FOUND", f"No compound matching '{q}' was found in PubChem.", effect="Nothing was added.")
+    cid = prop.get("CID")
+    try:
+        cid_int = int(cid) if cid is not None and not isinstance(cid, bool) else 0
+    except (TypeError, ValueError):
+        cid_int = 0
+    smiles = (
+        prop.get("IsomericSMILES")
+        or prop.get("SMILES")
+        or prop.get("CanonicalSMILES")
+        or prop.get("ConnectivitySMILES")
+    )
+    if not cid_int or not smiles:
+        raise api_error(404, "E_NOT_FOUND", f"No SMILES structure was returned for '{q}'.", effect="Nothing was added.")
+    mw_raw = prop.get("MolecularWeight")
+    try:
+        mw = float(mw_raw) if mw_raw is not None else None
+    except (TypeError, ValueError):
+        mw = None
+    name = str(prop.get("Title") or q).strip() or q
+    return {
+        "query": q,
+        "cid": cid_int,
+        "name": name,
+        "smiles": str(smiles).strip(),
+        "inchikey": str(prop["InChIKey"]).strip() if prop.get("InChIKey") else None,
+        "formula": str(prop["MolecularFormula"]).strip() if prop.get("MolecularFormula") else None,
+        "mw": mw,
+        "source": "pubchem",
+    }
 
 
 # ---- listing and paging --------------------------------------------------------------------------------------

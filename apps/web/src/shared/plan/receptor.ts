@@ -51,6 +51,9 @@ export interface NormalizedReceptor {
   phUsed: boolean;
   flexibilityText: string | null;
   prepared: { ready: boolean; sha256: string | null; actions: string[]; keptHeteroVerified: boolean } | null;
+  prepareJobId: string | null;
+  preparedState: 'none' | 'running' | 'done' | 'failed' | 'stale';
+  preparedError: string | null;
 }
 
 export function normalizeReceptor(raw: ReceptorDoc): NormalizedReceptor {
@@ -171,6 +174,22 @@ export function normalizeReceptor(raw: ReceptorDoc): NormalizedReceptor {
         keptHeteroVerified: Boolean(prepObj.kept_hetero_verified),
       }
     : null;
+  const prepJobObj = rec.prepare_job && typeof rec.prepare_job === 'object' ? (rec.prepare_job as Record<string, unknown>) : null;
+  const prepStateObj = rec.prepared_state && typeof rec.prepared_state === 'object' ? (rec.prepared_state as Record<string, unknown>) : null;
+  const rawPrepState = typeof prepStateObj?.state === 'string' ? prepStateObj.state : null;
+  const preparedState: NormalizedReceptor['preparedState'] =
+    rawPrepState === 'running' || rawPrepState === 'done' || rawPrepState === 'failed' || rawPrepState === 'stale' || rawPrepState === 'none'
+      ? rawPrepState
+      : prepared?.ready
+        ? 'done'
+        : 'none';
+  const prepareJobId =
+    typeof prepJobObj?.job_id === 'string'
+      ? prepJobObj.job_id
+      : typeof prepStateObj?.job_id === 'string' && preparedState === 'running'
+        ? prepStateObj.job_id
+        : null;
+  const preparedError = typeof prepStateObj?.error === 'string' ? prepStateObj.error : null;
 
   return {
     id: String(rec.id ?? ''),
@@ -197,6 +216,9 @@ export function normalizeReceptor(raw: ReceptorDoc): NormalizedReceptor {
     phUsed,
     flexibilityText,
     prepared,
+    prepareJobId,
+    preparedState,
+    preparedError,
   };
 }
 

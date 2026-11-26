@@ -775,3 +775,176 @@ def test_a_run_keeps_the_roles_its_controls_had_when_it_started(client):
     assert _control_roles(lib, ["aa", "bbbb", "cccccc"]) == {"aa": "control_binder", "bbbb": "control_nonbinder"}
     assert _control_roles(lib, []) == {} and _control_roles("no-such-set", ["aa"]) == {}
 
+
+def test_protomer_aware_clustering_charge_provenance_small_set_and_charged_le_cautions(client):
+    from ligandry.api import libraries
+    from ligandry.chem import cluster_chemotypes, parse_smiles_graph, protomer_skeleton_key
+    from ligandry.results import ResultsTable, explain, summary
+
+    q_neutral = "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12"
+    q_mono_3 = "O=c1c([O-])c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12"
+    q_mono_4p = "O=c1c(O)c(-c2ccc([O-])c(O)c2)oc2cc(O)cc(O)c12"
+    q_dianion = "O=c1c([O-])c(-c2ccc([O-])c(O)c2)oc2cc(O)cc(O)c12"
+    kaempferol = "O=c1c(O)c(-c2ccc(O)cc2)oc2cc(O)cc(O)c12"
+
+    assert parse_smiles_graph(q_neutral).formal_charge == 0
+    assert parse_smiles_graph(q_mono_3).formal_charge == -1
+    assert parse_smiles_graph(q_dianion).formal_charge == -2
+
+    skel_n = protomer_skeleton_key(q_neutral)
+    assert skel_n is not None
+    assert protomer_skeleton_key(q_mono_3) == skel_n
+    assert protomer_skeleton_key(q_mono_4p) == skel_n
+    assert protomer_skeleton_key(q_dianion) == skel_n
+    assert protomer_skeleton_key(kaempferol) != skel_n
+
+    clusters = cluster_chemotypes([
+        ("quercetin_3O", q_mono_3),
+        ("quercetin_neutral", q_neutral),
+        ("quercetin_4pO", q_mono_4p),
+        ("quercetin_di", q_dianion),
+        ("kaempferol", kaempferol),
+    ], cutoff=0.80)
+    assert clusters["quercetin_3O"]["cluster_id"] == 1
+    assert clusters["quercetin_3O"]["cluster_size"] == 4
+    assert clusters["quercetin_3O"]["protomer_count"] == 4
+    assert clusters["quercetin_3O"]["is_protomer_group"] is True
+    assert all(clusters[k]["cluster_id"] == 1 for k in ("quercetin_neutral", "quercetin_4pO", "quercetin_di"))
+    assert clusters["kaempferol"]["cluster_id"] == 2 and clusters["kaempferol"]["is_rep"] is True
+
+    # Small-set nuance (16 scored molecules with top 5% = rank 1 of 16, 6%) + charged LE/LLE explain cautions
+    run_doc = {"id": "run-prot", "status": "done", "config": {"engines": ["autodock-gpu"]}}
+    raw_results = [
+        {"run_id": "run-prot", "ligand": f"q_{i}", "engine": "autodock-gpu", "status": "done", "score": -9.0 + i * 0.1, "key": f"k{i}"}
+        for i in range(16)
+    ]
+    lig_info = {
+        f"q_{i}": {"smiles": q_mono_3 if i == 0 else q_neutral, "formal_charge": -1 if i == 0 else 0}
+        for i in range(16)
+    }
+    table = ResultsTable(run_doc, raw_results, (), lig_info)
+    sum_doc = summary(table, rule="top_fraction:0.05")
+    assert sum_doc["rule"]["small_set"] is True
+    assert sum_doc["rule"]["effective_fraction"] == pytest.approx(1 / 16, abs=1e-4)
+    assert "top 5%" in sum_doc["rule"]["text"] and "small set: rank 1 of 16" in sum_doc["rule"]["text"]
+
+    charged_row = next(r for r in table.rows if r["ligand"] == "q_0")
+    neutral_row = next(r for r in table.rows if r["ligand"] == "q_1")
+    assert "formal charge -1" in explain("ligand_efficiency", charged_row["engines"]["autodock-gpu"], "autodock-gpu", charged_row, run_doc)["how_sure"]
+    assert "formal charge -1" in explain("lle", charged_row["engines"]["autodock-gpu"], "autodock-gpu", charged_row, run_doc)["how_sure"]
+    assert "Caution:" not in explain("ligand_efficiency", neutral_row["engines"]["autodock-gpu"], "autodock-gpu", neutral_row, run_doc)["how_sure"]
+
+    # End-to-end API route: formal_charge & protonation.json receipt surface on results & detail
+    c, tmp = client
+    lib = library(c, tmp, f"{q_neutral} q_neut\n{q_mono_3} q_mono\n")
+    lib_dir = libraries._dir(lib)
+    libraries._store(lib_dir).update("q_mono", charge=-1)
+    (lib_dir / "protonation.json").write_text(json.dumps({
+        "kind": "protonation",
+        "parent": q_neutral,
+        "parent_name": "Quercetin",
+        "ph": 7.5,
+        "selected": [
+            {"name": "q_neut", "smiles": q_neutral, "charge": 0, "supplied": True, "changes": [], "probability": 0.25},
+            {"name": "q_mono", "smiles": q_mono_3, "charge": -1, "supplied": False, "changes": [{"atom": 4, "element": "O", "site": "3-O", "before_h": 1, "after_h": 0}], "probability": 0.75},
+        ],
+    }))
+    rid = start(c, tmp, library_id=lib, ligands=[])["id"]
+    wait_done(c, rid)
+    page = c.get(f"/api/runs/{rid}/results?limit=10").json()
+    by_name = {r["ligand"]: r for r in page["rows"]}
+    assert by_name["q_neut"]["formal_charge"] == 0 and by_name["q_neut"]["protonation"]["label"] == "supplied"
+    assert by_name["q_mono"]["formal_charge"] == -1 and by_name["q_mono"]["protonation"]["label"] == "3-O (-H)"
+    assert by_name["q_mono"]["chemotype"]["cluster_id"] == by_name["q_neut"]["chemotype"]["cluster_id"]
+    assert by_name["q_mono"]["chemotype"]["is_protomer_group"] is True
+    detail = c.get(f"/api/runs/{rid}/results/q_mono").json()
+    assert detail["formal_charge"] == -1 and detail["protonation"]["parent"] == "Quercetin"
+
+
+def test_protomer_skeleton_key_preserves_tetrahedral_and_ez_stereochemistry():
+    from ligandry.chem import cluster_chemotypes, protomer_skeleton_key
+
+    # (R) vs (S) ibuprofen across neutral and carboxylate forms and reversed SMILES traversals
+    ibu_r_neutral = "CC(C)Cc1ccc([C@H](C)C(=O)O)cc1"
+    ibu_r_rev = "O=C(O)[C@@H](C)c1ccc(CC(C)C)cc1"
+    ibu_r_coo = "CC(C)Cc1ccc([C@H](C)C(=O)[O-])cc1"
+    ibu_r_coo_rev = "[O-]C(=O)[C@@H](C)c1ccc(CC(C)C)cc1"
+    ibu_s_neutral = "CC(C)Cc1ccc([C@@H](C)C(=O)O)cc1"
+    ibu_s_rev = "O=C(O)[C@H](C)c1ccc(CC(C)C)cc1"
+    ibu_s_coo = "CC(C)Cc1ccc([C@@H](C)C(=O)[O-])cc1"
+
+    key_r = protomer_skeleton_key(ibu_r_neutral)
+    key_s = protomer_skeleton_key(ibu_s_neutral)
+    assert key_r is not None and key_s is not None
+    assert key_r != key_s
+    assert protomer_skeleton_key(ibu_r_rev) == key_r
+    assert protomer_skeleton_key(ibu_r_coo) == key_r
+    assert protomer_skeleton_key(ibu_r_coo_rev) == key_r
+    assert protomer_skeleton_key(ibu_s_rev) == key_s
+    assert protomer_skeleton_key(ibu_s_coo) == key_s
+
+    # (E) fumaric vs (Z) maleic acid across neutral, monoanion, dianion, and reversed/branched slash directionality
+    fumaric_e = "O=C(O)/C=C/C(=O)O"
+    fumaric_e_alt = "O=C(O)\\C=C\\C(=O)O"
+    fumaric_e_mono = "O=C([O-])/C=C/C(=O)O"
+    fumaric_e_di = "O=C([O-])/C=C/C(=O)[O-]"
+    maleic_z = "O=C(O)/C=C\\C(=O)O"
+    maleic_z_alt = "O=C(O)\\C=C/C(=O)O"
+    maleic_z_di = "O=C([O-])/C=C\\C(=O)[O-]"
+
+    key_e = protomer_skeleton_key(fumaric_e)
+    key_z = protomer_skeleton_key(maleic_z)
+    assert key_e is not None and key_z is not None
+    assert key_e != key_z
+    assert protomer_skeleton_key(fumaric_e_alt) == key_e
+    assert protomer_skeleton_key(fumaric_e_mono) == key_e
+    assert protomer_skeleton_key(fumaric_e_di) == key_e
+    assert protomer_skeleton_key(maleic_z_alt) == key_z
+    assert protomer_skeleton_key(maleic_z_di) == key_z
+
+    # (2R,3R) vs (2S,3S) taxifolin (ring chiral centers + phenolate protomers)
+    tax_2r3r = "O=C1c2c(O)cc(O)cc2O[C@H](c2ccc(O)c(O)c2)[C@@H]1O"
+    tax_2r3r_ani = "O=C1c2c(O)cc([O-])cc2O[C@H](c2ccc(O)c(O)c2)[C@@H]1O"
+    tax_2s3s = "O=C1c2c(O)cc(O)cc2O[C@@H](c2ccc(O)c(O)c2)[C@H]1O"
+    tax_2s3s_ani = "O=C1c2c(O)cc([O-])cc2O[C@@H](c2ccc(O)c(O)c2)[C@H]1O"
+    assert protomer_skeleton_key(tax_2r3r) == protomer_skeleton_key(tax_2r3r_ani)
+    assert protomer_skeleton_key(tax_2s3s) == protomer_skeleton_key(tax_2s3s_ani)
+    assert protomer_skeleton_key(tax_2r3r) != protomer_skeleton_key(tax_2s3s)
+
+    # All 16 quercetin protomers (1 neutral + 5 monoanions + 10 dianions across 3,5,7,3',4'-OH) collapse to 1 key/cluster
+    from itertools import combinations
+    q_sites = [1, 3, 5, 7, 9]
+    quercetin_16 = [
+        "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12",  # neutral
+        "O=c1c([O-])c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12",
+        "O=c1c(O)c(-c2ccc([O-])c(O)c2)oc2cc(O)cc(O)c12",
+        "O=c1c(O)c(-c2ccc(O)c([O-])c2)oc2cc(O)cc(O)c12",
+        "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc([O-])cc(O)c12",
+        "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc([O-])c12",
+    ]
+    # Generate all 10 dianions programmatically by replacing pairs of phenolic (O) tokens
+    base_parts = ["O=c1c(", ")c(-c2ccc(", ")c(", ")c2)oc2cc(", ")cc(", ")c12"]
+    for i, j in combinations(range(len(q_sites)), 2):
+        tokens = ["[O-]" if idx in (i, j) else "O" for idx in range(5)]
+        quercetin_16.append("".join(p + t for p, t in zip(base_parts, tokens)) + base_parts[-1])
+    assert len(quercetin_16) == 16
+    assert len({protomer_skeleton_key(s) for s in quercetin_16}) == 1
+    q_clusters = cluster_chemotypes([(f"q_{idx}", s) for idx, s in enumerate(quercetin_16)])
+    assert q_clusters["q_0"]["cluster_size"] == 16
+    assert q_clusters["q_0"]["protomer_count"] == 16
+    assert q_clusters["q_0"]["skeleton_count"] == 1
+    assert q_clusters["q_0"]["is_protomer_group"] is True
+
+    # Stereoisomers are NOT marked as is_protomer_group=True, while protomers of (R) share protomer_count=2
+    ibu_clusters = cluster_chemotypes([
+        ("ibu_r", ibu_r_neutral),
+        ("ibu_r_coo", ibu_r_coo),
+        ("ibu_s", ibu_s_neutral),
+    ])
+    assert ibu_clusters["ibu_r"]["skeleton_count"] == 2
+    assert ibu_clusters["ibu_r"]["protomer_count"] == 2
+    assert ibu_clusters["ibu_s"]["protomer_count"] == 1
+    assert ibu_clusters["ibu_r"]["is_protomer_group"] is False
+    assert ibu_clusters["ibu_s"]["is_protomer_group"] is False
+
+

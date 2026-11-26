@@ -241,7 +241,10 @@ class ResultsTable:
             heavy_atoms = lig_meta.get("heavy_atoms")
             logp = lig_meta.get("logp")
             mw = lig_meta.get("mw")
-            if smiles and (heavy_atoms is None or logp is None or mw is None):
+            formal_charge = lig_meta.get("formal_charge")
+            if formal_charge is None:
+                formal_charge = lig_meta.get("charge")
+            if smiles and (heavy_atoms is None or logp is None or mw is None or formal_charge is None):
                 parsed = parse_smiles_graph(smiles)
                 if parsed is not None:
                     if heavy_atoms is None:
@@ -250,6 +253,8 @@ class ResultsTable:
                         logp = parsed.logp
                     if mw is None:
                         mw = parsed.mw
+                    if formal_charge is None:
+                        formal_charge = parsed.formal_charge
             cells: Dict[str, Dict[str, Any]] = {}
             flags: List[str] = []
             problems = 0
@@ -287,6 +292,8 @@ class ResultsTable:
             role = self.control_roles.get(ligand) or lig_meta.get("role")             # the run's own record before the set's current one
             self.rows.append({"ligand": ligand, "smiles": smiles, "role": role,
                               "heavy_atoms": heavy_atoms, "mw": mw, "logp": logp,
+                              "formal_charge": int(formal_charge) if formal_charge is not None else None,
+                              "protonation": lig_meta.get("protonation"),
                               "ligand_efficiency": main.get("ligand_efficiency"),
                               "lle": main.get("lle"),
                               "control": control_kind(role, listed=ligand in self.controls or bool(lig_meta.get("control"))),
@@ -335,7 +342,7 @@ class ResultsTable:
             return row["ligand"], None
         if name == "rank":
             return row["rank"], "lower_better"
-        if name in ("status", "problems", "control", "has_pose", "smiles", "heavy_atoms", "mw", "logp"):
+        if name in ("status", "problems", "control", "has_pose", "smiles", "heavy_atoms", "mw", "logp", "formal_charge"):
             return row.get(name), None
         if name in ("ligand_efficiency", "lle"):
             fig = row.get(name)
@@ -671,10 +678,25 @@ def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[s
         pass
     elif kind == "top_fraction":
         fraction = float(arg) if arg else 0.05
-        n = math.ceil(len(scored) * fraction)
+        n_scored = len(scored)
+        n = math.ceil(n_scored * fraction)
         hits = by_rank[:n]
-        out["rule"] = {"kind": kind, "fraction": fraction, "n": n, "applicable": True,
-                       "text": f"top {fraction:.0%} by the main ranking ({engine})"}
+        small_set = n_scored > 0 and n == 1 and fraction < (1.0 / n_scored)
+        effective_fraction = (n / n_scored) if n_scored > 0 else 0.0
+        rule_text = (
+            f"top {fraction:.0%} by the main ranking ({engine}; small set: rank 1 of {n_scored}, {effective_fraction:.0%})"
+            if small_set
+            else f"top {fraction:.0%} by the main ranking ({engine})"
+        )
+        out["rule"] = {
+            "kind": kind,
+            "fraction": fraction,
+            "n": n,
+            "small_set": small_set,
+            "effective_fraction": round(effective_fraction, 4),
+            "applicable": True,
+            "text": rule_text,
+        }
     elif kind == "top_n":
         n = int(arg or 10)
         hits = by_rank[:n]
@@ -1038,15 +1060,27 @@ def explain(field: str, cell: Dict[str, Any], engine: str, row: Dict[str, Any], 
                 "compare_with": compare, "source": source}
     if field == "ligand_efficiency":
         heavy = row.get("heavy_atoms")
+        q = row.get("formal_charge")
+        charge_caution = (
+            f" Caution: this protomer carries formal charge {q:+d}; docking scores include uncalibrated formal-charge electrostatics, so LE is not directly comparable across charge states."
+            if isinstance(q, int) and q != 0
+            else ""
+        )
         return {"field": field, "what": "Ligand Efficiency (LE): predicted binding free energy per non-hydrogen heavy atom (higher is better).",
                 "how": f"LE = −ΔG / {heavy or 'N_heavy'} heavy atoms (or 1.364 × pKd / N_heavy at 298.15 K).",
-                "how_sure": "Propagates the uncertainty of the underlying docking score divided by heavy-atom count; corrects for raw molecular-size inflation.",
+                "how_sure": "Propagates the uncertainty of the underlying docking score divided by heavy-atom count; corrects for raw molecular-size inflation." + charge_caution,
                 "compare_with": f"Other ligands scored by {engine} on this target; compact lead-like binders typically exceed 0.30 kcal/(mol·atom).",
                 "source": source}
     if field == "lle":
+        q = row.get("formal_charge")
+        charge_caution = (
+            f" Caution: this protomer carries formal charge {q:+d}; Crippen logP is calculated on the charged species (e.g. phenolate [O−] lowers logP and inflates LLE) rather than neutral cLogP or logD."
+            if isinstance(q, int) and q != 0
+            else ""
+        )
         return {"field": field, "what": "Lipophilic Ligand Efficiency (LLE / LipE): predicted potency minus lipophilicity (pKd − logP, higher is better).",
                 "how": f"LLE = pKd_equiv − logP (with logP = {row.get('logp') if row.get('logp') is not None else 'estimated'}).",
-                "how_sure": "Derived from the engine's score and calculated logP; highlights potency gained via specific polar interactions rather than lipophilic bulk.",
+                "how_sure": "Derived from the engine's score and calculated logP; highlights potency gained via specific polar interactions rather than lipophilic bulk." + charge_caution,
                 "compare_with": f"Other ligands scored by {engine} on this target.",
                 "source": source}
     fig = (cell.get("extras") or {}).get(field)

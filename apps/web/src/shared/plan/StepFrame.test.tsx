@@ -179,6 +179,23 @@ describe('StepFrame', () => {
     expect(wizard.getState().effective?.name).toBe('tr.pdb vs 1,198 molecules');
   });
 
+  it('shows Untitled screen as a placeholder rather than editable text so typing replaces it cleanly', async () => {
+    const s = server([f.draftDoc({ name: 'Untitled screen' })], f.planDoc());
+    wizard.bind({ transport: s.transport });
+    await renderPage(<StepFrame step="engines" title="How?">content</StepFrame>);
+    const input = (await screen.findByRole('textbox', { name: 'Screen name' })) as HTMLInputElement;
+    expect(input.value).toBe('');
+    expect(input.placeholder).toBe('Untitled screen');
+    await userEvent.click(input);
+    await userEvent.type(input, '26_Nov');
+    expect(input.value).toBe('26_Nov');
+    expect(wizard.getState().effective?.name).toBe('26_Nov');
+    await userEvent.clear(input);
+    await userEvent.tab();
+    expect(input.value).toBe('');
+    expect(wizard.getState().effective?.name).toBe('Untitled screen');
+  });
+
   it('registers the keys of the wizard: Alt+Left and Alt+Right between steps, Ctrl+S saves now', async () => {
     const s = server([f.draftDoc()], f.planDoc());
     wizard.bind({ transport: s.transport });

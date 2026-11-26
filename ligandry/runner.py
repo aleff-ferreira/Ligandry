@@ -254,6 +254,8 @@ class Campaign:
         self.reads_file, self.ligand_dir = dict(reads_file or {}), (Path(ligand_dir) if ligand_dir else None)
         self.controls = set(controls or [])
         self.grid_spacing, self.ph = 0.375, 7.4          # AutoGrid spacing (A) and receptor protonation pH
+        self.keep_waters: bool = False
+        self.histidines: Dict[str, str] = {}
         self.ligand_errors: Dict[str, str] = {}          # filled by _prepare: ligand -> why it could not be prepared
         self.ligand_error_codes: Dict[str, str] = {}
         self.engine_errors: Dict[str, str] = {}          # filled by _prepare: engine -> why it cannot run
@@ -597,7 +599,8 @@ class Campaign:
                                   log=lambda m: self._emit("log", engine="prep", ligand="", line=m),
                                   spacing=self.grid_spacing, ph=self.ph, flexibility=self.flexibility,
                                   overrides=self.overrides, reads_file=self.reads_file, ligand_dir=self.ligand_dir,
-                                  on_ligand=on_ligand, seed=self.conformer_seed)
+                                  on_ligand=on_ligand, seed=self.conformer_seed,
+                                  keep_waters=self.keep_waters, histidines=self.histidines or None)
         self.ligands = prepared.ligands
         self.ligand_errors, self.engine_errors = prepared.ligand_errors, prepared.engine_errors
         self.ligand_error_codes = dict(getattr(prepared, "ligand_error_codes", {}) or {})

@@ -3,8 +3,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { keys, type Draft, type LibrarySummary, type LigandRow } from '../../../shared/api';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { api, keys, toAppError, type Draft, type LibrarySummary, type LigandRow } from '../../../shared/api';
 import { planFixtures as f, unexplainedDisabledControls, wizard, type DraftTransport } from '../../../shared/plan';
 import { CapabilitiesProvider } from '../../../shared/shell';
 import { ToastProvider, TooltipProvider } from '../../../shared/ui';
@@ -111,7 +111,10 @@ describe('NEW.MOLECULES page', () => {
     window.localStorage.clear();
     window.sessionStorage.clear();
   });
-  afterEach(() => wizard.reset());
+  afterEach(() => {
+    wizard.reset();
+    vi.restoreAllMocks();
+  });
 
   it('AC-NEW.MOLECULES-01, 02, 04, 05 & AC-NEW-04: shows intake funnel, line-numbered problems, supplied-PDBQT rigid count banner, requires filter preview before apply, and leaves zero unexplained disabled controls', async () => {
     const user = userEvent.setup();
@@ -217,6 +220,76 @@ describe('NEW.MOLECULES page', () => {
     const renderedRows = container.querySelectorAll('[data-molecule-row]');
     expect(renderedRows.length).toBeGreaterThan(0);
     expect(renderedRows.length).toBeLessThanOrEqual(25);
+
+    expect(unexplainedDisabledControls(container)).toEqual([]);
+  });
+
+  it('O5: resolves compound name/CAS/CID via /api/libraries/lookup into pasted SMILES and shows inline errors', async () => {
+    const user = userEvent.setup();
+    const lib = makeSummary();
+    bindDraft(f.draftDoc({ molecules: { library_id: lib.id, selection: null, controls: [], shape: 'keep_file_3d', shape_seed: 1 } }));
+
+    const postSpy = vi.spyOn(api, 'POST').mockImplementation((async (path: string, init?: { body?: { query?: string } }) => {
+      if (path === '/api/libraries/lookup' && init?.body?.query === '117-39-5') {
+        return {
+          data: {
+            query: '117-39-5',
+            cid: 5280343,
+            name: 'Quercetin',
+            smiles: 'O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12',
+            inchikey: 'REFJWTPEDVJJIY-UHFFFAOYSA-N',
+            formula: 'C15H10O7',
+            mw: 302.23,
+            source: 'pubchem',
+          },
+          error: undefined,
+          response: new Response(null, { status: 200 }),
+        };
+      }
+      throw toAppError(404, {
+        error: {
+          code: 'E_NOT_FOUND',
+          severity: 'failure',
+          title: 'Not found',
+          cause: "No compound matching 'unknown-x' was found in PubChem.",
+          effect: 'Nothing was added.',
+          fixes: [],
+          raw: null,
+          subject: null,
+          request_id: 'req1',
+        },
+      });
+    }) as never);
+
+    const { container } = await mountMolecules((client) => {
+      client.setQueryData(keys.libraries(), [lib]);
+      client.setQueryData(keys.settings(), {
+        appearance: {},
+        network: { work_offline: false },
+        privacy: { pdb_fetch: true },
+        storage: { upload_roots: [] },
+      });
+      client.setQueryData(keys.library(lib.id, { limit: 200 }), { ...lib, offset: 0, limit: 200, ligands: makeRows(2) });
+    });
+
+    await user.click(screen.getByRole('radio', { name: /Paste SMILES/ }));
+    const lookupInput = screen.getByRole('textbox', { name: 'Look up by name, CAS, or PubChem CID' });
+    await user.type(lookupInput, '117-39-5');
+    await user.click(screen.getByRole('button', { name: 'Look up and add' }));
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-lookup-result]')?.textContent).toContain('Added Quercetin (CID 5280343)');
+    });
+    expect((screen.getByRole('textbox', { name: 'Set name' }) as HTMLInputElement).value).toBe('Quercetin');
+    const smilesBox = screen.getByRole('textbox', { name: /^SMILES$/ }) as HTMLTextAreaElement;
+    expect(smilesBox.value).toContain('O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12 Quercetin');
+
+    await user.type(lookupInput, 'unknown-x');
+    await user.click(screen.getByRole('button', { name: 'Look up and add' }));
+    await waitFor(() => {
+      expect(document.querySelector('[data-lookup-error]')?.textContent).toContain("No compound matching 'unknown-x' was found in PubChem.");
+    });
+    expect(postSpy).toHaveBeenCalledTimes(2);
 
     expect(unexplainedDisabledControls(container)).toEqual([]);
   });

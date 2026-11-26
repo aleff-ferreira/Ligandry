@@ -73,6 +73,21 @@ test.describe('NEW.ENGINES', () => {
     await expect.poll(() => patchedEngines(double).find((e) => e.id === 'autodock-gpu')?.params, { timeout: 8000 }).toEqual({});
   });
 
+  test('O4: choosing Custom effort opens Fine-tuning and surfaces heuristics and nev without extra folds', async ({ page }) => {
+    const double = await open(page);
+    const card = page.locator(AD);
+    const fineTuning = card.locator('[data-advanced="engines:autodock-gpu"] > details');
+    await expect(fineTuning).not.toHaveAttribute('open', '');
+    await card.getByRole('radio', { name: 'Custom' }).check();
+    await expect(fineTuning).toHaveAttribute('open', '');
+    await expect(card.getByRole('textbox', { name: 'Search repetitions (runs)' })).toBeVisible();
+    const autoBudget = card.getByRole('switch', { name: 'Automatic search budget' });
+    await expect(autoBudget).toBeVisible();
+    await autoBudget.click();
+    await expect(card.getByRole('textbox', { name: 'Hard evaluation limit' })).toBeVisible();
+    await expect.poll(() => patchedEngines(double).find((e) => e.id === 'autodock-gpu')?.params?.heuristics, { timeout: 8000 }).toBe(false);
+  });
+
   test('AC-NEW.ENGINES-04: selecting a refinement-only local search with the automatic budget on is blocked, with the one-click fix', async ({ page }) => {
     const double = await open(page);
     const card = page.locator(AD);

@@ -1,10 +1,13 @@
 // Unit tests for NEW.TARGET model and report (UX_SPEC 4.1: AC-NEW.TARGET-01..05, AC-NEW-04).
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
-import type { ReceptorDoc } from '../../../shared/api';
-import { unexplainedDisabledControls } from '../../../shared/plan';
-import { TooltipProvider } from '../../../shared/ui';
+import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppError, api, keys, type ReceptorDoc } from '../../../shared/api';
+import { planFixtures as f, unexplainedDisabledControls, wizard, type DraftTransport } from '../../../shared/plan';
+import { CapabilitiesProvider } from '../../../shared/shell';
+import { ToastProvider, TooltipProvider } from '../../../shared/ui';
+import { NewTargetPage } from './NewTargetPage';
 import { TargetReport } from './TargetReport';
 import { normalizeReceptor } from './model';
 
@@ -65,5 +68,152 @@ describe('NEW.TARGET TargetReport', () => {
     expect(screen.getAllByText(/Needs your choice: Keep or Remove/)).toHaveLength(2);
     expect(screen.getByText(/The protein is held still/)).toBeTruthy();
     expect(unexplainedDisabledControls(container)).toEqual([]);
+  });
+
+  it('renders chain labels on metal cards with unique keys across chains and defaults unset histidines to auto instead of HIE', () => {
+    const metalDoc = {
+      ...COFACTOR_DOC,
+      chains: [
+        { id: 'A', residues: 200, keep: true, kind: 'protein', gaps: [] },
+        { id: 'M', residues: 200, keep: true, kind: 'protein', gaps: [] },
+      ],
+      hetero: [
+        { key: 'ZN', resname: 'ZN', chain: 'A', count: 2, atoms: 2, category: 'metal', role_label: 'zinc', default: null, choice: null, per_engine: [] },
+        { key: 'ZN', resname: 'ZN', chain: 'M', count: 2, atoms: 2, category: 'metal', role_label: 'zinc', default: null, choice: null, per_engine: [] },
+      ],
+      histidines: [
+        { id: 'M:222', near_pocket: null, from_file: null, propka: null, choice: null },
+        { id: 'M:218', near_pocket: null, from_file: null, propka: 'HID', choice: null },
+      ],
+    } as unknown as ReceptorDoc;
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <TooltipProvider>
+          <TargetReport receptor={normalizeReceptor(metalDoc)} onPatchChoices={vi.fn()} onPrepare={vi.fn()} preparing={false} />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    expect(screen.getAllByText('ZN (Chain A) ×2').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('ZN (Chain M) ×2').length).toBeGreaterThan(0);
+    const s222 = screen.getByLabelText('M:222') as HTMLSelectElement;
+    const s218 = screen.getByLabelText('M:218') as HTMLSelectElement;
+    expect(s222.value).toBe('auto');
+    expect(s218.value).toBe('HID');
+    expect(screen.getByText('PROPKA: HID')).toBeTruthy();
+  });
+});
+
+describe('NEW.TARGET page prepare job polling & error surface', () => {
+  beforeEach(() => {
+    wizard.reset();
+    window.scrollTo = (() => undefined) as typeof window.scrollTo;
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    wizard.reset();
+  });
+
+  it('polls prepare_job until finished, refreshes receptor with new ETag, and renders ErrorPanel on patch failure', async () => {
+    const baseDoc = {
+      ...COFACTOR_DOC,
+      etag: '"v1"',
+      choices: { chains: ['A'], waters: 'remove', ph: 7.4, hetero: { FAD: 'keep', NDP: 'remove' }, histidines: {} },
+      prepared: null,
+      prepared_state: { state: 'none', text: null, error: null, job_id: null },
+      prepare_job: null,
+    } as unknown as ReceptorDoc;
+    const finishedDoc = {
+      ...baseDoc,
+      etag: '"v2"',
+      prepared: { sha256: 'deadbeef0000', actions: ['added hydrogens at pH 7.4'], kept_hetero_verified: false },
+      prepared_state: { state: 'done', text: null, error: null, job_id: null },
+    } as unknown as ReceptorDoc;
+
+    let currentDoc = baseDoc;
+    const draft = f.draftDoc({ target: { receptor_id: 'tgt-cofactor' } });
+    const plan = f.planDoc({ draft_id: draft.id, draft_hash: draft.draft_hash });
+    const transport: DraftTransport = {
+      listDrafts: async () => [draft],
+      createDraft: async () => draft,
+      patchDraft: async () => draft,
+      computePlan: async () => plan,
+      getPlan: async () => plan,
+    };
+    wizard.bind({ transport });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    client.setQueryData(keys.receptors(), [baseDoc]);
+    client.setQueryData(keys.engines(), []);
+    client.setQueryData(keys.defaults(), f.defaultsDoc());
+    client.setQueryData(keys.settings(), { storage: { upload_roots: [] }, network: { work_offline: false }, privacy: { pdb_fetch: true } });
+    client.setQueryData(keys.network(), { online: true });
+    client.setQueryData(['receptor-structure', 'tgt-cofactor', 'original'], 'ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 20.00           C\nEND\n');
+
+    let jobPolls = 0;
+    vi.spyOn(api, 'GET').mockImplementation(async (path: string) => {
+      if (path === '/api/receptors/{id}') {
+        return { data: currentDoc, error: undefined, response: new Response(null, { status: 200 }) } as never;
+      }
+      if (path === '/api/receptors') {
+        return { data: { rows: [currentDoc], next_cursor: null, total: 1 }, error: undefined, response: new Response(null, { status: 200 }) } as never;
+      }
+      if (path === '/api/engines') {
+        return { data: [], error: undefined, response: new Response(null, { status: 200 }) } as never;
+      }
+      if (path === '/api/defaults') {
+        return { data: f.defaultsDoc(), error: undefined, response: new Response(null, { status: 200 }) } as never;
+      }
+      if (path === '/api/jobs/{id}') {
+        jobPolls += 1;
+        if (jobPolls >= 2) currentDoc = finishedDoc;
+        return {
+          data: { job_id: 'job-prep-1', kind: 'receptor.prepare', status: jobPolls >= 2 ? 'finished' : 'running', events_url: '/api/jobs/job-prep-1/events', result_url: '/api/receptors/tgt-cofactor' },
+          error: undefined,
+          response: new Response(null, { status: 200 }),
+        } as never;
+      }
+      return { data: {}, error: undefined, response: new Response(null, { status: 200 }) } as never;
+    });
+    vi.spyOn(api, 'POST').mockImplementation(async (path: string) => {
+      if (path === '/api/receptors/{id}/prepare') {
+        return {
+          data: { job_id: 'job-prep-1', kind: 'receptor.prepare', status: 'running', events_url: '/api/jobs/job-prep-1/events', result_url: '/api/receptors/tgt-cofactor' },
+          error: undefined,
+          response: new Response(null, { status: 202 }),
+        } as never;
+      }
+      return { data: {}, error: undefined, response: new Response(null, { status: 200 }) } as never;
+    });
+    vi.spyOn(api, 'PATCH').mockRejectedValueOnce(new AppError({ code: 'E_ETAG', status: 412, title: 'This protein changed in another tab.' }));
+
+    const root = createRootRoute({ component: () => <Outlet /> });
+    const route = createRoute({ getParentRoute: () => root, path: '$', component: () => <NewTargetPage /> });
+    const router = createRouter({
+      routeTree: root.addChildren([route]),
+      history: createMemoryHistory({ initialEntries: ['/screens/new/target'] }),
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <CapabilitiesProvider flags={{}} loaded={true}>
+          <TooltipProvider>
+            <ToastProvider>
+              <RouterProvider router={router} />
+            </ToastProvider>
+          </TooltipProvider>
+        </CapabilitiesProvider>
+      </QueryClientProvider>,
+    );
+    await router.load();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Prepare protein now' })).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare protein now' }));
+    await waitFor(() => expect(screen.getByText(/Prepared protein sha256/)).toBeTruthy(), { timeout: 3000 });
+    expect(jobPolls).toBeGreaterThanOrEqual(2);
+    expect((client.getQueryData(keys.receptor('tgt-cofactor')) as { etag?: string }).etag).toBe('"v2"');
+
+    // Triggering a PATCH failure surfaces ErrorPanel
+    fireEvent.click(screen.getByRole('switch', { name: /Keep crystallographic waters/ }));
+    await waitFor(() => expect(screen.getByText('This protein changed in another tab.')).toBeTruthy());
   });
 });
