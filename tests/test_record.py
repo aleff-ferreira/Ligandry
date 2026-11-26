@@ -187,3 +187,80 @@ def test_record_endpoints_after_a_screen(client, tmp_path):
     assert flex["engine_confirmed"]["fakepdbqt"] == {"value": 4, "basis": "engine", "source": "dlg:Number of rotatable bonds"} and flex["counts"]["free"] == 4
     assert client.get(f"/api/runs/{rid}/results/zzz/flex").status_code == 404
     assert client.get("/api/runs/000000000000/record").status_code == 404
+
+
+def test_gnina_citation_uses_1_3_for_modern_or_unknown_and_1_0_below_1_3(tmp_path):
+    from ligandry import exports
+
+    assert "GNINA 1.3" in R._gnina_citation("1.3.3")["text"]
+    assert "10.1186/s13321-025-00973-x" in R._gnina_citation("1.3.3")["bibtex"]
+    assert "GNINA 1.3" in R._gnina_citation(None)["text"]
+    assert "GNINA 1.0" in R._gnina_citation("1.0.2")["text"]
+    assert "mcnutt2025gnina" in exports._citations(["gnina"], {"gnina": "1.3.3"})
+    assert "mcnutt2021gnina" in exports._citations(["gnina"], {"gnina": "1.0.2"})
+
+    plan = {**PLAN, "engines": [{"id": "gnina", "limits": {}}]}
+    rec = R.seal(plan, "run-gn13", {}, run_folder=tmp_path / "run-gn13")
+    finished = R.finish(rec, {"id": "run-gn13", "status": "done", "meta": {"versions": {"gnina": "v1.3.3"}}}, [])
+    assert any("GNINA 1.3" in c["text"] for c in finished["citations"])
+    assert R.hash_of(finished) == finished["record_hash"]
+
+
+def test_environment_enriches_from_health_and_ignores_stale_torch_for_boltz2(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "state.json").write_text(json.dumps({"components": {"boltz2": {"version": "torch 2.5.1"}}}))
+    (home / "health.json").write_text(json.dumps({"engines": {"boltz2": {"version": "Boltz 2.2.1"}, "gnina": {"version": "v1.3.3"}}}))
+    monkeypatch.setattr(R, "get_home", lambda: home)
+    monkeypatch.setattr(R, "get_data", lambda: tmp_path / "data")
+    env = R._environment({"engines": [{"id": "boltz2", "limits": {}}, {"id": "gnina", "limits": {}}], "reproducibility": {"versions": {}}})
+    by_id = {e["id"]: e["version"] for e in env["engines"]}
+    assert by_id["boltz2"] == "Boltz 2.2.1"
+    assert by_id["gnina"] == "v1.3.3"
+
+
+def test_ligandry_component_reads_wheel_provenance_and_build_info(tmp_path):
+    site = tmp_path / "site-packages"
+    pkg = site / "ligandry"
+    dist = site / "ligandry-0.3.6.dist-info"
+    pkg.mkdir(parents=True)
+    dist.mkdir(parents=True)
+    (pkg / "__init__.py").write_text('__version__ = "0.3.6"\n')
+    (pkg / "_build_info.json").write_text(json.dumps({"version": "0.3.6", "commit": "abcdef1234567890abcdef1234567890abcdef12", "dirty": False, "sha256": "a" * 64}))
+    (dist / "METADATA").write_text("Metadata-Version: 2.1\nName: ligandry\nVersion: 0.3.6\n")
+    (dist / "RECORD").write_text("ligandry/__init__.py,sha256=abc,10\nligandry-0.3.6.dist-info/METADATA,,\n")
+
+    entry = R.ligandry_component(site)
+    assert entry["sha256"] == "a" * 64
+    assert "installed wheel" in entry["source"]
+    assert "abcdef123456" in entry["source"]
+    assert str(site) not in entry["source"]
+
+    # Without _build_info.json, canonical RECORD manifest still produces a deterministic 64-hex sha256
+    (pkg / "_build_info.json").unlink()
+    entry2 = R.ligandry_component(site)
+    assert entry2["sha256"] is not None and len(entry2["sha256"]) == 64
+    assert entry2["source"] == "installed wheel"
+
+
+def test_environment_reads_engine_health_and_selftest_records_and_filters_boltz2_torch(tmp_path, monkeypatch):
+    from ligandry.engines.records import write_record
+
+    home = tmp_path / "home"
+    data = tmp_path / "data"
+    home.mkdir()
+    data.mkdir()
+    (home / "state.json").write_text(json.dumps({"components": {"boltz2": {"version": "torch 2.8.0+cu128"}}}))
+    write_record("boltz2", "health", {"version": "torch 2.8.0+cu128", "engine_version": None}, data_dir=data)
+    write_record("boltz2", "selftest", {"engine": "boltz2", "engine_version": "Boltz 2.2.1"}, data_dir=data)
+    write_record("gnina", "health", {"version": "gnina v1.3.3", "engine_version": "1.3.3"}, data_dir=data)
+    monkeypatch.setattr(R, "get_home", lambda: home)
+    monkeypatch.setattr(R, "get_data", lambda: data)
+
+    env = R._environment({"engines": [{"id": "boltz2", "limits": {}}, {"id": "gnina", "limits": {}}], "reproducibility": {"versions": {}}})
+    by_id = {e["id"]: e["version"] for e in env["engines"]}
+    assert by_id["boltz2"] == "Boltz 2.2.1"
+    assert by_id["gnina"] == "gnina v1.3.3"
+    comp_by_id = {c["id"]: c["version"] for c in env["components"]}
+    assert comp_by_id["boltz2"] == "Boltz 2.2.1"
+    assert comp_by_id["gnina"] == "gnina v1.3.3"

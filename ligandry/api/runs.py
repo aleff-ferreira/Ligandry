@@ -954,7 +954,7 @@ def _capabilities(config: Dict[str, Any]) -> Dict[str, bool]:
 
 # ---- the run document ------------------------------------------------------------------------------
 def _lane(engine_id: str, doc: Dict[str, Any], expected: int, tally: Dict[str, int],
-          meta_score: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+          meta_score: Optional[Dict[str, Any]] = None, receptor_text: Optional[str] = None) -> Dict[str, Any]:
     progress = doc.get("progress") or {}
     done = int(doc.get("done", tally.get("done", 0)) or 0)
     failed = int(doc.get("failed", tally.get("failed", 0)) or 0)
@@ -969,13 +969,20 @@ def _lane(engine_id: str, doc: Dict[str, Any], expected: int, tally: Dict[str, i
                    else batches.get("current_started_at"), "buckets": batches.get("buckets")}
     engine = REGISTRY.get(engine_id)
     source = "engine_log" if hasattr(engine, "log_reader") else ("batch" if hasattr(engine, "parse_batch") else "per_ligand")
+    from ..poses import engine_receptor_provenance
+    rec_prov = engine_receptor_provenance(
+        engine_id,
+        result={"meta": doc} if isinstance(doc.get("excluded_cofactors"), list) else None,
+        receptor_text=receptor_text,
+    )
     return {"id": engine_id, "status": status, "state": status, "expected": int(expected or 0), "done": done, "failed": failed,
             "skipped": skipped, "pending": max(0, int(expected or 0) - done - failed - skipped), "batches": batches,
             "rate_per_s": progress.get("rate_per_s", progress.get("rate")), "eta_s": progress.get("eta_s"),
             "eta_evidence": progress.get("eta_evidence"), "source": source if progress else "plan",
             "message": doc.get("message"), "seeds": [int(s) for s in (doc.get("seeds") or []) if isinstance(s, (int, float))],
             "version": doc.get("version"), "device": doc.get("device"), "score_meta": meta_score,
-            "progress": progress or None, "seconds": doc.get("seconds")}
+            "progress": progress or None, "seconds": doc.get("seconds"),
+            **rec_prov}
 
 
 def _flex_facts(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -1011,6 +1018,15 @@ def run_document(run: Dict[str, Any]) -> Dict[str, Any]:
             engine_ids.append(eid)
     total = int(meta.get("total") or len(config.get("ligands") or []) or 0)
     expected_per = {eid: int((meta.get("expected") or {}).get(eid, total) or 0) for eid in engine_ids}
+    rec_path = meta.get("receptor_cleaned") or config.get("receptor")
+    rec_text: Optional[str] = None
+    if rec_path:
+        try:
+            rp = Path(rec_path)
+            if rp.is_file():
+                rec_text = rp.read_text(errors="ignore")
+        except OSError:
+            rec_text = None
     lanes = []
     for eid in engine_ids:
         latest_done = next((r for r in rows if r.get("engine") == eid and r.get("status") == "done"), None)
@@ -1018,7 +1034,7 @@ def run_document(run: Dict[str, Any]) -> Dict[str, Any]:
         if smeta:
             smeta = {"label": smeta.get("label"), "unit": smeta.get("unit"), "direction": smeta.get("direction")}
         lanes.append(_lane(eid, (meta.get("engines") or {}).get(eid) or {}, expected_per.get(eid, 0), by_engine.get(eid, {}),
-                           meta_score=smeta))
+                           meta_score=smeta, receptor_text=rec_text))
     funnel = {k: int((meta.get("funnel") or {}).get(k, 0) or 0) for k in FUNNEL_KEYS}
     if not meta.get("funnel"):
         funnel["input"] = total

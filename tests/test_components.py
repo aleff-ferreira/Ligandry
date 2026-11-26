@@ -118,3 +118,9 @@ def test_building_from_source_is_announced():
     assert any("builds it for exactly your GPU" in note for note in r.notes) and not r.caveats
     ampere = rate(Catalog.load().get("autodock-gpu"), host(gpus=[AMPERE]))
     assert ampere.status == "ok" and ampere.notes == []
+
+
+def test_boltz2_manifest_check_prints_boltz_version():
+    comp = Catalog.load().get("boltz2")
+    joined = " ".join(comp.check)
+    assert "Boltz" in joined and "version('boltz')" in joined

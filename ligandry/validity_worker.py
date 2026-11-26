@@ -21,8 +21,11 @@ Prints one JSON line: {"ok": true, "poses": n} or {"ok": false, "error": str}.
 import json
 import math
 import platform
+import re
 import sys
 from pathlib import Path
+
+_SDF_TERMINATOR = re.compile(r"^\$\$\$\$[^\r\n]*(?:\r?\n)?", re.MULTILINE)
 
 # id, group, column of the PoseBusters report: the 18 checks of Table 4 of the paper, in the paper's order
 PUBLISHED = (
@@ -54,8 +57,9 @@ ADDED = (
     ("protein_ligand_maximum_distance", "intermolecular", "protein-ligand_maximum_distance"),
     ("minimum_distance_to_waters", "intermolecular", "minimum_distance_to_waters"),
     ("volume_overlap_with_waters", "intermolecular", "volume_overlap_with_waters"),
-    # Ligandry's own check, not a PoseBusters column (the empty column keeps it out of the report row): see `metal_contact_check`
+    # Ligandry's own checks, not PoseBusters columns (the empty column keeps them out of the report row): see `metal_contact_check`
     ("metal_contact", "intermolecular", ""),
+    ("non_donor_metal_contact", "intermolecular", ""),
 )
 IDENTITY =("molecular_formula", "molecular_bonds", "tetrahedral_chirality", "double_bond_stereochemistry")
 PUBLISHED_IDS_FLAT = [cid for cid, _group, _column in PUBLISHED]
@@ -135,6 +139,7 @@ def thresholds(config):
     except Exception as exc:                                  # noqa: BLE001  the preset changed shape: say so instead of guessing
         out["error"] = f"{type(exc).__name__}: {exc}"
     out["metal_contact"] = {"bond_factor": METAL_BOND_FACTOR, "radii": "covalent"}     # Ligandry's own check: the number it really uses
+    out["non_donor_metal_contact"] = {"cutoff_A": NON_DONOR_METAL_CLASH_A}
     return out
 
 
@@ -145,6 +150,7 @@ def thresholds(config):
 # the sum of the covalent radii (`covFactor`), and that is the multiplier used here. It is a statement about chemistry, not about a
 # force field: a donor (N, O, S, P, Se, As or a halogen) may sit at any distance, because that is what coordination is.
 METAL_BOND_FACTOR = 1.3
+NON_DONOR_METAL_CLASH_A = 2.8
 METAL_DONORS = frozenset({"N", "O", "S", "Se", "P", "As", "F", "Cl", "Br", "I"})
 # the ions a few donors hold, for which "within bonding distance" means something at this factor (not the s-block ions)
 METAL_IONS = frozenset({"Zn", "Fe", "Mn", "Co", "Ni", "Cu", "Cd"})
@@ -200,22 +206,54 @@ def metal_contact_check(atoms, ions, radius):
         return _check("pass")
     relative, distance, limit, index, element, metal = closest
     detail = {"closest_A": round(distance, 3), "limit_A": round(limit, 3), "relative": round(relative, 3), "ligand_atom": index,
-              "ligand_element": element, "metal_element": metal, "atoms_in_range": int(in_range)}
+              "ligand_element": element, "metal_element": metal, "atoms_in_range": int(in_range), "is_donor": element in METAL_DONORS}
     return _check("fail" if relative < 1.0 else "pass", detail)
 
 
+def non_donor_metal_contact_check(atoms, ions, radius):
+    """Ligandry's 2.80 A non-donor metal clash check (catches C-Zn clashes in [2.574, 2.80) A while preserving crystal 2.82 A)."""
+    if not ions:
+        return _check("not_applicable", reason="no transition-metal ion in the receptor the engines read")
+    closest, in_range = None, 0
+    for index, (element, (x, y, z)) in enumerate(atoms):
+        if element in METAL_DONORS or element == "H":
+            continue
+        for metal, mx, my, mz in ions:
+            distance = math.sqrt((x - mx) ** 2 + (y - my) ** 2 + (z - mz) ** 2)
+            cov_limit = METAL_BOND_FACTOR * (radius(element) + radius(metal))
+            in_range += distance < NON_DONOR_METAL_CLASH_A
+            if closest is None or distance < closest[0]:
+                closest = (distance, cov_limit, index, element, metal)
+    if closest is None:
+        return _check("pass")
+    distance, cov_limit, index, element, metal = closest
+    detail = {
+        "closest_A": round(distance, 3),
+        "limit_A": NON_DONOR_METAL_CLASH_A,
+        "covalent_limit_A": round(cov_limit, 3),
+        "ligand_atom": index,
+        "ligand_element": element,
+        "metal_element": metal,
+        "atoms_in_range": int(in_range),
+        "is_donor": False,
+    }
+    return _check("fail" if distance < NON_DONOR_METAL_CLASH_A else "pass", detail)
+
+
 def pose_metal_checks(poses_path, ions):
-    """One `metal_contact` check per pose of the SDF, in file order; None for a record RDKit cannot read."""
+    """One `(metal_contact, non_donor_metal_contact)` tuple per pose of the SDF, in file order; None for a record RDKit cannot read."""
     from rdkit import Chem
     table = Chem.GetPeriodicTable()
     radius = lambda element: table.GetRcovalent(element)      # noqa: E731
     out = []
     for mol in Chem.SDMolSupplier(str(poses_path), removeHs=False, sanitize=False):
         if mol is None or mol.GetNumConformers() == 0:
-            out.append(None)
+            out.append((None, None))
             continue
         xyz = mol.GetConformer().GetPositions()
-        out.append(metal_contact_check([(a.GetSymbol(), tuple(xyz[a.GetIdx()])) for a in mol.GetAtoms()], ions, radius))
+        atoms = [(a.GetSymbol(), tuple(xyz[a.GetIdx()])) for a in mol.GetAtoms()]
+        per_pose_ions = ions(len(out)) if callable(ions) else ions
+        out.append((metal_contact_check(atoms, per_pose_ions, radius), non_donor_metal_contact_check(atoms, per_pose_ions, radius)))
     return out
 
 
@@ -260,8 +298,8 @@ def _check(state, detail=None, reason=None):
     return out
 
 
-def one_pose(row, planned_info, metal=None):
-    """The checks of one pose from its PoseBusters report row; `metal` is Ligandry's own `metal_contact` answer for the same pose."""
+def one_pose(row, planned_info, metal=None, non_donor_metal=None):
+    """The checks of one pose from its PoseBusters report row; `metal` and `non_donor_metal` are Ligandry's own metal checks."""
     checks = {}
     loaded = _get(row, "mol_pred_loaded")
     for cid, _group, column in PUBLISHED + ADDED:
@@ -273,6 +311,8 @@ def one_pose(row, planned_info, metal=None):
         return checks
     if metal is not None:
         checks["metal_contact"] = metal
+    if non_donor_metal is not None:
+        checks["non_donor_metal_contact"] = non_donor_metal
     # the molecule had nothing to compare with, had no such stereo element, or left it open
     if planned_info["missing"]:
         for cid in IDENTITY:
@@ -355,23 +395,71 @@ def run(job):
     if planned is None:                                                    # PoseBusters needs a true molecule only for the identity module
         config["modules"] = [m for m in config["modules"] if m.get("function") != "identity"]
     workers = int(job.get("workers") or 0)
-    count = Path(job["poses"]).read_text(errors="ignore").count("$$$$")
+    poses_path = Path(job["poses"])
+    raw_sdf = poses_path.read_text(errors="ignore")
+    count = raw_sdf.count("$$$$")
     # PoseBusters parallelises over chunks of poses: without a smaller chunk a single file is one chunk and runs on one core
     buster = PoseBusters(config=config, max_workers=workers if workers > 0 else 0,
                          chunk_size=max(1, math.ceil(count / workers)) if workers > 0 and count else 100)
-    frame = buster.bust(Path(job["poses"]), planned, Path(job["protein"]), full_report=True)
-    try:                                                                   # Ligandry's own check; a failure here never costs the PoseBusters answer
-        metal = pose_metal_checks(job["poses"], read_metal_ions(job["protein"]))
-    except Exception:                                                      # noqa: BLE001
-        metal = []
-    poses = []
-    for index, (_, row) in enumerate(frame.iterrows()):
-        position = _count(row, "position")
-        entry = {"position": index if position is None else position, "ok": True,
-                 "checks": one_pose(row, info, metal[index] if index < len(metal) else None)}
-        if reference:
-            entry["rmsd_A"] = _num(row, "rmsd")
-        poses.append(entry)
+    proteins = job.get("proteins")
+    ions_cache = {}
+
+    def ions_for_path(prot_path):
+        key = str(prot_path)
+        if key not in ions_cache:
+            ions_cache[key] = read_metal_ions(key)
+        return ions_cache[key]
+
+    if isinstance(proteins, list) and len(proteins) > 0 and len(set(proteins)) > 1:
+        records = [
+            blk + ("$$$$\n" if blk.endswith("\n") else "\n$$$$\n")
+            for blk in _SDF_TERMINATOR.split(raw_sdf)
+            if blk.strip()
+        ]
+        by_protein = {}
+        for idx, prot in enumerate(proteins):
+            by_protein.setdefault(str(prot or job["protein"]), []).append(idx)
+        rows_by_pos = {}
+        sub_dir = poses_path.parent / "_paired_pb"
+        sub_dir.mkdir(parents=True, exist_ok=True)
+        for g_idx, (prot_path, indices) in enumerate(by_protein.items()):
+            sub_sdf = sub_dir / f"group_{g_idx}.sdf"
+            sub_sdf.write_text("".join(records[i] for i in indices if i < len(records)), encoding="utf-8")
+            sub_frame = buster.bust(sub_sdf, planned, Path(prot_path), full_report=True)
+            for local_idx, (_, row) in enumerate(sub_frame.iterrows()):
+                if local_idx < len(indices):
+                    rows_by_pos[indices[local_idx]] = row
+        try:                                                                   # Ligandry's own checks; a failure here never costs the PoseBusters answer
+            metal = pose_metal_checks(poses_path, lambda i: ions_for_path(proteins[i] if i < len(proteins) else job["protein"]))
+        except Exception:                                                      # noqa: BLE001
+            metal = []
+        poses = []
+        for index in range(len(proteins)):
+            row = rows_by_pos.get(index)
+            if row is None:
+                continue
+            m_pair = metal[index] if index < len(metal) else (None, None)
+            entry = {"position": index, "ok": True,
+                     "checks": one_pose(row, info, m_pair[0], m_pair[1])}
+            if reference:
+                entry["rmsd_A"] = _num(row, "rmsd")
+            poses.append(entry)
+    else:
+        protein_path = proteins[0] if isinstance(proteins, list) and proteins else job["protein"]
+        frame = buster.bust(poses_path, planned, Path(protein_path), full_report=True)
+        try:                                                                   # Ligandry's own checks; a failure here never costs the PoseBusters answer
+            metal = pose_metal_checks(poses_path, ions_for_path(protein_path))
+        except Exception:                                                      # noqa: BLE001
+            metal = []
+        poses = []
+        for index, (_, row) in enumerate(frame.iterrows()):
+            position = _count(row, "position")
+            m_pair = metal[index] if index < len(metal) else (None, None)
+            entry = {"position": index if position is None else position, "ok": True,
+                     "checks": one_pose(row, info, m_pair[0], m_pair[1])}
+            if reference:
+                entry["rmsd_A"] = _num(row, "rmsd")
+            poses.append(entry)
     return {"ok": True,
             "versions": {"posebusters": getattr(posebusters, "__version__", None), "rdkit": rdkit.__version__,
                          "python": platform.python_version(), "preset": "redock without the RMSD module"},

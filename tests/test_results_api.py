@@ -1063,3 +1063,44 @@ def test_control_auc_and_failed_control_hit_gating_across_api_and_report(client,
     assert sum_ok["hit_gated"] is False and sum_ok["hits"] == 1 and sum_ok["hit_names"] == ["cand_good"]
 
 
+def test_results_summary_and_detail_surface_cofactor_provenance_for_extension_engines(client, tmp_path):
+    from ligandry.engines import Result
+
+    c, home = client
+    rec = tmp_path / "holo_zn.pdb"
+    rec.write_text(
+        "ATOM      1  CA  HIS A  10       0.000   0.000   0.000  1.00 20.00           C\n"
+        "HETATM    2  ZN   ZN M 301       2.000   0.000   0.000  1.00 20.00          ZN\n"
+        "END\n"
+    )
+    st = store()
+    rid = st.create_run(
+        "cofactor-test",
+        {"receptor": str(rec), "engines": [{"engine_id": "autodock-gpu"}, {"engine_id": "boltz2"}], "ligands": [{"name": "lig1", "smiles": "CCO"}]},
+    )
+    st.set_status(rid, "done")
+    st.save_result(rid, Result("lig1", "autodock-gpu", score=-8.2))
+    st.save_result(
+        rid,
+        Result(
+            "lig1",
+            "boltz2",
+            score=0.77,
+            extras={"_details": {"receptor_mode": "sequence_only", "cofactors_excluded": True, "excluded_cofactors": ["ZN"], "waters_excluded": False}},
+        ),
+    )
+    summary_doc = c.get(f"/api/runs/{rid}/results/summary").json()
+    assert summary_doc["per_engine"]["autodock-gpu"]["receptor_mode"] == "holo"
+    assert summary_doc["per_engine"]["autodock-gpu"]["cofactors_excluded"] is False
+    assert summary_doc["per_engine"]["boltz2"]["receptor_mode"] == "sequence_only"
+    assert summary_doc["per_engine"]["boltz2"]["cofactors_excluded"] is True
+    assert summary_doc["per_engine"]["boltz2"]["excluded_cofactors"] == ["ZN"]
+    assert len(summary_doc["cofactor_warnings"]) == 1
+    assert summary_doc["cofactor_warnings"][0]["engine"] == "boltz2"
+
+    detail_doc = c.get(f"/api/runs/{rid}/results/lig1").json()
+    assert detail_doc["engines"]["boltz2"]["cofactors_excluded"] is True
+    assert detail_doc["engines"]["boltz2"]["excluded_cofactors"] == ["ZN"]
+    assert detail_doc["engines"]["autodock-gpu"]["receptor_mode"] == "holo"
+
+

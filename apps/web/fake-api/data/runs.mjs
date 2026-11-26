@@ -1200,6 +1200,26 @@ export function moleculeDoc(sc, id, ligand) {
     poses_url: `/api/runs/${id}/results/${ligand}/poses`,
     energy_url: `/api/runs/${id}/results/${ligand}/energy`,
     contacts_url: `/api/runs/${id}/results/${ligand}/contacts`,
+    ...(ligand === "nifurtimox"
+      ? {
+          engines: {
+            boltz2: {
+              status: "done",
+              receptor_mode: "sequence_only",
+              cofactors_excluded: true,
+              excluded_cofactors: ["ZN", "CA"],
+              waters_excluded: true,
+            },
+            dynamicbind: {
+              status: "done",
+              receptor_mode: "protein_only",
+              cofactors_excluded: true,
+              excluded_cofactors: ["ZN"],
+              waters_excluded: true,
+            },
+          },
+        }
+      : {}),
     explain: {
       "adg.dg": {
         what: "The energy AutoDock-GPU estimated for the best pose.",
@@ -1307,6 +1327,46 @@ export function posesDoc(sc, id, ligand) {
         checks,
       },
     ],
+    ...(ligand === "nifurtimox"
+      ? {
+          engines: {
+            dynamicbind: {
+              available: true,
+              reason: null,
+              native_format: "sdf",
+              frame: "receptor",
+              receptor_mode: "protein_only",
+              cofactors_excluded: true,
+              excluded_cofactors: ["ZN"],
+              waters_excluded: true,
+              best_pose_id: `${ligand}-3`,
+              engine_top_pose_id: `${ligand}-3`,
+              poses: [
+                {
+                  pose_id: `${ligand}-3`,
+                  engine: "dynamicbind",
+                  rank: 1,
+                  index: 1,
+                  checks_frame: "paired_receptor",
+                  checks: {
+                    passed: false,
+                    passed_count: 3,
+                    total_checks: 4,
+                    bond_lengths_ok: true,
+                    intramolecular_clash_free: true,
+                    intramolecular_clashes: 0,
+                    min_intra_distance_A: null,
+                    intermolecular_clash_free: false,
+                    intermolecular_clashes: 1,
+                    min_inter_distance_A: 1.48,
+                    in_box: true,
+                  },
+                },
+              ],
+            },
+          },
+        }
+      : {}),
     cross_engine_rmsd_A: {
       "autodock-gpu:gnina": figure("value", {
         value: 1.42,
@@ -1441,6 +1501,42 @@ export function poseContactsDoc(sc, id, ligand, poseId, cutoff) {
       distance_angstrom: distance_A,
     };
   });
+  if (ligand === "nifurtimox" && cutoff >= 2.5) {
+    pairs.push(
+      {
+        chain: "M",
+        resname: "ZN",
+        resnum: "301",
+        receptor_atom: "ZN",
+        receptor_element: "ZN",
+        ligand_atom: "O17",
+        ligand_element: "O",
+        ligand_atom_index: 98,
+        distance_angstrom: 2.15,
+        is_metal_donor: true,
+        non_donor_metal_clash: false,
+        non_donor_metal_cutoff_A: 2.8,
+        covalent_metal_clash: false,
+        covalent_limit_A: 2.574,
+      },
+      {
+        chain: "M",
+        resname: "ZN",
+        resnum: "301",
+        receptor_atom: "ZN",
+        receptor_element: "ZN",
+        ligand_atom: "C9",
+        ligand_element: "C",
+        ligand_atom_index: 99,
+        distance_angstrom: 2.42,
+        is_metal_donor: false,
+        non_donor_metal_clash: true,
+        non_donor_metal_cutoff_A: 2.8,
+        covalent_metal_clash: true,
+        covalent_limit_A: 2.574,
+      },
+    );
+  }
   return {
     method: "distance_only",
     pose_id: pose.pose_id,
@@ -1527,11 +1623,32 @@ export function recordDoc(sc, id) {
         bibtex: "@article{santosmartins2021autodockgpu, title={Accelerating AutoDock4 with GPUs and Gradient-Based Local Search}, journal={J. Chem. Theory Comput.}, volume={17}, pages={1060--1073}, year={2021}}",
       },
       {
+        engine: "GNINA",
+        text: "McNutt A. T., Li Y., Meli R., Aggarwal R., Koes D. R. GNINA 1.3: the next increment in molecular docking with deep learning. J. Cheminform. 17, 28 (2025). doi:10.1186/s13321-025-00973-x",
+        bibtex: "@article{mcnutt2025gnina, title={GNINA 1.3: the next increment in molecular docking with deep learning}, author={McNutt, Andrew T. and Li, Yanjing and Meli, Rocco and Aggarwal, Rishal and Koes, David Ryan}, journal={J. Cheminform.}, volume={17}, pages={28}, year={2025}, doi={10.1186/s13321-025-00973-x}}",
+      },
+      {
         engine: "Meeko",
         text: "Forli Lab. Meeko: preparation of small molecules for AutoDock. https://github.com/forlilab/Meeko",
         bibtex: "@misc{meeko, title={Meeko}, author={{Forli Lab}}, howpublished={https://github.com/forlilab/Meeko}}",
       },
     ],
+    environment: {
+      components: [
+        { id: "ligandry", version: "0.3.6", sha256: "b1c2d3e4".repeat(8), source: "installed wheel" },
+        { id: "autodock-gpu", version: "1.6.0", sha256: null, source: "installed" },
+        { id: "gnina", version: "v1.3.3", sha256: null, source: "installed" },
+        { id: "boltz2", version: "Boltz 2.2.1", sha256: null, source: "installed" },
+      ],
+    },
+    observed: {
+      versions: {
+        gnina: "v1.3.3",
+        boltz2: "Boltz 2.2.1",
+        tools: { meeko: "0.8.0", rdkit: "2024.03.5" },
+        autogrid: { version: "4.2.6" },
+      },
+    },
     inputs: {
       target: { id: "tgt-tr", name: "tr.pdb", sha256: "d41d8cd9".repeat(8) },
       library: {
