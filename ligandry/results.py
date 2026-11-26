@@ -674,11 +674,22 @@ def search_census(table: ResultsTable) -> Dict[str, Dict[str, int]]:
     out: Dict[str, Dict[str, int]] = {}
     for row in table.rows:
         for engine, cell in row["engines"].items():
-            at_limit = ended_at_limit(cell.get("stop")) if cell.get("status") == "done" else None
+            if cell.get("status") != "done":
+                continue
+            stop = cell.get("stop")
+            at_limit = ended_at_limit(stop)
+            if at_limit is None and stop is None:
+                extras = cell.get("extras") or {}
+                ep = extras.get("evals_performed")
+                es = extras.get("evals_set")
+                ep_v = ep.get("value") if isinstance(ep, dict) else ep
+                es_v = es.get("value") if isinstance(es, dict) else es
+                if isinstance(ep_v, (int, float)) and isinstance(es_v, (int, float)) and es_v > 0:
+                    at_limit = ep_v >= es_v
             if at_limit is not None:
                 tally = out.setdefault(engine, {"searched": 0, "not_converged": 0})
                 tally["searched"] += 1
-                tally["not_converged"] += at_limit
+                tally["not_converged"] += int(bool(at_limit))
     return out
 
 
@@ -1019,7 +1030,11 @@ def aggregates(table: ResultsTable, top_n: int = 20, point_limit: int = ROW_CAP,
     if "profile" in wanted:
         out["profile"] = {}
     if "stability" in wanted:
-        out["stability"] = None
+        rep_meta = (table.run.get("meta") or {}).get("replicates")
+        if isinstance(rep_meta, dict) and rep_meta:
+            out["stability"] = rep_meta
+        else:
+            out["stability"] = None
     return out
 
 
@@ -1193,8 +1208,12 @@ def explain(field: str, cell: Dict[str, Any], engine: str, row: Dict[str, Any], 
 
 
 # ---- CSV (API_CONTRACT 8.10; shared by results.csv and the export zip) ---------------------------------
-ADDED_CSV_COLUMNS = ("status", "error", "code", "state", "flex_mode", "flex_free_bonds", "flex_rdkit", "flex_frozen_by_user",
-                     "flex_flags", "flex_options_hash", "flex_engine_confirmed", "flex_basis", "torsional_term_kcal", "seed", "record_hash")
+ADDED_CSV_COLUMNS = (
+    "status", "error", "code", "state", "flex_mode", "flex_free_bonds", "flex_rdkit", "flex_frozen_by_user",
+    "flex_flags", "flex_options_hash", "flex_engine_confirmed", "flex_basis", "torsional_term_kcal", "seed",
+    "stop_reason", "control_role", "formal_charge", "protonation_label", "protonation_ph", "protonation_probability",
+    "receptor_mode", "waters_excluded", "validity_outcome", "non_donor_metal_clash", "record_hash",
+)
 
 
 def csv_cell(value: Any) -> str:
@@ -1222,6 +1241,31 @@ def _row_state(row: Dict[str, Any], main_engine: Optional[str]) -> str:
     return {"zero": "value", "estimated": "value", "pending": "missing"}.get(state, state)
 
 
+def _cached_validity_for_cell(run: Dict[str, Any], cell: Dict[str, Any]) -> Tuple[Optional[str], Optional[bool]]:
+    run_id = run.get("id")
+    key = cell.get("key")
+    if not run_id or not key:
+        return None, None
+    try:
+        from .api.runstate import run_dir
+        from .validity import cached_summary
+        rdir = run_dir(str(run_id))
+        if not rdir.is_dir():
+            return None, None
+        pose_n = 1
+        pose_id = cell.get("pose_id")
+        if isinstance(pose_id, str) and "-" in pose_id:
+            tail = pose_id.rsplit("-", 1)[-1]
+            if tail.isdigit():
+                pose_n = int(tail)
+        cached = cached_summary(rdir, {"key": key}, pose_n)
+        if not cached:
+            return None, None
+        return cached.get("outcome"), cached.get("non_donor_metal_clash")
+    except Exception:                                                    # noqa: BLE001  export/CSV never fails on missing cache
+        return None, None
+
+
 def added_columns(row: Dict[str, Any], run: Dict[str, Any], main_engine: Optional[str]) -> List[str]:
     flex = row.get("flex") or {}
     errors = [f"{e}: {c.get('error')}" for e, c in row["engines"].items() if c.get("error")]
@@ -1239,26 +1283,66 @@ def added_columns(row: Dict[str, Any], run: Dict[str, Any], main_engine: Optiona
     torsional = ((main.get("extras") or {}).get("torsional_term_kcal") or {}).get("value")
     seeds = ((run.get("meta") or {}).get("seeds") or {}).get(main_engine or "", {})
     seed = main.get("seeds") or (seeds.get("value") if isinstance(seeds, dict) else None)
-    return [csv_cell(v) for v in (row.get("status"), " | ".join(errors), codes[0] if codes else None, _row_state(row, main_engine),
-                                    flex.get("mode"), flex.get("free_bonds"), flex.get("rdkit"), flex.get("frozen_by_user"),
-                                    flex.get("flags") or [], flex.get("options_hash"), confirmed_value, basis, torsional,
-                                    seed if not isinstance(seed, list) else "|".join(str(x) for x in seed), run.get("record_hash"))]
+    stop = main.get("stop")
+    stop_reason = (stop.get("reason") or stop.get("text")) if isinstance(stop, dict) else (stop if isinstance(stop, str) else None)
+    control_role = row.get("control") or row.get("role")
+    prot = row.get("protonation") if isinstance(row.get("protonation"), dict) else {}
+    val_outcome, nd_clash = _cached_validity_for_cell(run, main)
+    return [csv_cell(v) for v in (
+        row.get("status"), " | ".join(errors), codes[0] if codes else None, _row_state(row, main_engine),
+        flex.get("mode"), flex.get("free_bonds"), flex.get("rdkit"), flex.get("frozen_by_user"),
+        flex.get("flags") or [], flex.get("options_hash"), confirmed_value, basis, torsional,
+        seed if not isinstance(seed, list) else "|".join(str(x) for x in seed),
+        stop_reason, control_role, row.get("formal_charge"),
+        prot.get("label"), prot.get("ph"), prot.get("probability"),
+        main.get("receptor_mode"), main.get("waters_excluded"),
+        val_outcome, nd_clash, run.get("record_hash"),
+    )]
 
 
-def csv_header_comments(run: Dict[str, Any], sentence: Optional[str] = None) -> List[str]:
+def csv_header_comments(run: Dict[str, Any], sentence: Optional[str] = None, table: Optional[ResultsTable] = None) -> List[str]:
     meta = run.get("meta") or {}
     record = run.get("record") if isinstance(run.get("record"), dict) else {}
     seeds = {e: (s or {}).get("value") for e, s in (meta.get("seeds") or {}).items()}
-    return [f"# Ligandry results for screen {run.get('name')} ({run['id']})",
-            f"# {sentence or record.get('sentence_plain') or ''}".rstrip(),
-            f"# plan_hash {run.get('plan_hash') or record.get('plan_hash') or 'none'}; record_hash {run.get('record_hash') or 'not sealed'}",
-            f"# versions {json.dumps({k: v for k, v in (meta.get('versions') or {}).items() if k != 'autogrid'}, default=str)}",
-            f"# seeds {json.dumps(seeds)}", "# booleans lower-case; NaN written NaN; missing empty; state says why a cell is empty"]
+    lines = [
+        f"# Ligandry results for screen {run.get('name')} ({run['id']})",
+        f"# {sentence or record.get('sentence_plain') or ''}".rstrip(),
+        f"# plan_hash {run.get('plan_hash') or record.get('plan_hash') or 'none'}; record_hash {run.get('record_hash') or 'not sealed'}",
+        f"# versions {json.dumps({k: v for k, v in (meta.get('versions') or {}).items() if k != 'autogrid'}, default=str)}",
+        f"# seeds {json.dumps(seeds)}",
+    ]
+    if table is not None:
+        units_map = {
+            f"{e}.score": {"unit": m.get("unit"), "direction": m.get("direction")}
+            for e, m in table.metrics.items()
+        }
+        for key, em in EXTRA_META.items():
+            if any(key in (c.get("extras") or {}) for r in table.rows for c in r["engines"].values()):
+                units_map[key] = {"unit": em.get("unit"), "direction": em.get("direction")}
+        lines.append(f"# units {json.dumps(units_map)}")
+        rec_modes = {}
+        for e in table.engines:
+            sample = next((r["engines"].get(e) for r in table.rows if r["engines"].get(e)), None)
+            if sample:
+                rec_modes[e] = {
+                    "receptor_mode": sample.get("receptor_mode"),
+                    "waters_excluded": sample.get("waters_excluded"),
+                }
+        if rec_modes:
+            lines.append(f"# receptor {json.dumps(rec_modes)}")
+        census = search_census(table)
+        if census:
+            lines.append(f"# search_census {json.dumps(census)}")
+        sum_doc = summary(table)
+        if sum_doc.get("hit_gate"):
+            lines.append(f"# hit_gate {json.dumps(sum_doc['hit_gate'])}")
+    lines.append("# booleans lower-case; NaN written NaN; missing empty; state says why a cell is empty")
+    return lines
 
 
 def csv_text(run: Dict[str, Any], table: ResultsTable, score_table: Optional[Dict[str, Dict[str, Optional[float]]]] = None,
              terms: Optional[Sequence[Any]] = None, method: str = "minmax", names: Optional[Sequence[str]] = None,
-             header_comments: bool = False) -> str:
+             header_comments: bool = False, bom: bool = False) -> str:
     """The results CSV: the existing columns and order first (`ligand`, then `<engine>.score` and `<engine>.<extra>` sorted;
     with a recipe `ligand,combined_score,complete,<sources>`), then the added columns of API_CONTRACT 8.10."""
     from . import consensus
@@ -1278,7 +1362,7 @@ def csv_text(run: Dict[str, Any], table: ResultsTable, score_table: Optional[Dic
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
     if header_comments:
-        for line in csv_header_comments(run):
+        for line in csv_header_comments(run, table=table):
             buf.write(line + "\n")
     main = table.main_engine
     if terms:
@@ -1303,4 +1387,5 @@ def csv_text(run: Dict[str, Any], table: ResultsTable, score_table: Optional[Dic
             row = rows_by_name.get(ligand)
             writer.writerow([ligand] + [csv_cell(values.get(c)) for c in columns]
                             + (added_columns(row, run, main) if row else [""] * len(ADDED_CSV_COLUMNS)))
-    return buf.getvalue()
+    text = buf.getvalue()
+    return ("\ufeff" + text) if bom else text

@@ -314,7 +314,7 @@ class Overlap(BaseModel):
 
 class Aggregates(BaseModel):
     """`GET /api/runs/{id}/results/aggregates`: bins, agreement and overlap computed on the server (UX_SPEC 6.3, API_CONTRACT 8.10).
-    A section that `charts=` did not name is absent; `profile` and `stability` are reserved (`{}`, `null`)."""
+    A section that `charts=` did not name is absent; `profile` is reserved (`{}`) and `stability` holds multi-seed replicate statistics keyed by engine ID when available (`null` otherwise)."""
     model_config = ConfigDict(extra="forbid")
     engines: List[str]
     n: int
@@ -326,7 +326,7 @@ class Aggregates(BaseModel):
     matrix: Optional[RankMatrix] = None
     overlap: Optional[Overlap] = None
     profile: Optional[Dict[str, Dict[str, Optional[float]]]] = None
-    stability: Optional[List[Dict[str, Any]]] = None
+    stability: Optional[Dict[str, Any]] = None
 
 
 class RankPosition(BaseModel):
@@ -450,6 +450,10 @@ class ConsensusPresetsDoc(BaseModel):
 
 class CsvResponse(Response):
     media_type = "text/csv"
+
+
+class XlsxResponse(Response):
+    media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 _ERROR_TEXT = {404: "No such screen, or no such molecule in it.", 422: "Validation: `error.fields` names the fields."}
@@ -725,9 +729,11 @@ def results(run_id: str, preset: Optional[str] = None, method: str = "minmax", w
                              "content": {"text/csv": {"schema": {"type": "string"}}}}, **_json_errors(404, 422)})
 def results_csv(run_id: str, preset: Optional[str] = None, method: str = "minmax", weights: Optional[str] = None,
                 header: int = Query(0, ge=0, le=1, description="1: `#` comment lines with the Sentence and provenance first"),
+                bom: bool = Query(False, description="Prepend UTF-8 BOM for Excel compatibility"),
                 filter: List[str] = Query(default_factory=list), q: Optional[str] = None, sort: Optional[str] = None) -> Response:
     """The results as CSV (API_CONTRACT 8.10): the existing columns first, then `status`, `error`, `code`, `state`, the
-    flexibility columns, `torsional_term_kcal`, `seed` and `record_hash`. The paging filters export exactly what is shown."""
+    flexibility columns, `torsional_term_kcal`, `seed`, `stop_reason`, `control_role`, `formal_charge`, protonation,
+    receptor/water/validity metadata and `record_hash`. The paging filters export exactly what is shown."""
     run = get_run(run_id)
     _check_method(method)
     terms = _terms_for(preset, weights, run_id)
@@ -740,9 +746,35 @@ def results_csv(run_id: str, preset: Optional[str] = None, method: str = "minmax
         except ValueError as exc:
             raise _invalid("E_FILTER", str(exc))
         names = [r["ligand"] for r in rows]
-    text = shaped.csv_text(run, table, store().score_table(run_id), terms, method, names=names, header_comments=bool(header))
+    text = shaped.csv_text(run, table, store().score_table(run_id), terms, method, names=names, header_comments=bool(header), bom=bool(bom))
     return Response(text, media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="ligandry_{run_id}.csv"'})
+
+
+@router.get("/runs/{run_id}/results.xlsx", response_class=XlsxResponse,
+            responses={200: {"description": "Multi-sheet Excel workbook (`Results` and `Units & Metadata`).",
+                             "content": {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {"schema": {"type": "string", "format": "binary"}}}},
+                       **_json_errors(404, 422)})
+def results_xlsx(run_id: str, preset: Optional[str] = None, method: str = "minmax", weights: Optional[str] = None,
+                 filter: List[str] = Query(default_factory=list), q: Optional[str] = None, sort: Optional[str] = None) -> Response:
+    """Publication Excel workbook (`Results` with units in headers + `Units & Metadata` sheet)."""
+    from ..xlsx import results_xlsx_bytes
+    run = get_run(run_id)
+    _check_method(method)
+    terms = _terms_for(preset, weights, run_id)
+    table = table_for(run_id)
+    names = None
+    clauses = shaped.split_filters(filter)
+    if clauses or q or sort:
+        try:
+            rows = table.sort(table.filter(table.rows, clauses, q), sort)
+        except ValueError as exc:
+            raise _invalid("E_FILTER", str(exc))
+        names = [r["ligand"] for r in rows]
+    payload = results_xlsx_bytes(run, table, store().score_table(run_id), terms, method, names=names)
+    return Response(payload,
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="ligandry_{run_id}.xlsx"'})
 
 
 # ---- summary and charts ------------------------------------------------------------------------

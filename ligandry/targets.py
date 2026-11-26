@@ -221,7 +221,7 @@ def default_choices(analysis: Dict[str, Any], fmt: str) -> Dict[str, Any]:
     hetero: Dict[str, Optional[str]] = {g["resname"]: None for g in analysis["hetero_groups"] if not g.get("additive")}
     hetero.update({g["resname"]: None for g in analysis["ions"]})
     return {"chains": protein_chains, "model": analysis.get("model_used", 1), "altloc": "highest_occupancy",
-            "waters": "remove", "additives": additives, "hetero": hetero,
+            "waters": "remove", "selected_waters": [], "additives": additives, "hetero": hetero,
             "nonstandard": {r["resname"]: None for r in analysis["nonstandard_residues"]},
             "ph": DEFAULT_PH, "histidines": {}, "as_is": fmt == "pdbqt"}
 
@@ -273,6 +273,12 @@ def refresh(doc: Dict[str, Any]) -> None:
             notices.append(_notice("T-WATER", "info", f"{a['waters']['count']:,} waters are removed. Keep crystallographic waters "
                                    "only if you know a bridging water matters.",
                                    fixes=[_fix("keep-waters", "Keep waters", [{"op": "replace", "path": "/waters", "value": "keep"}])]))
+        elif ch["waters"] == "selected":
+            sel = list(ch.get("selected_waters") or [])
+            preview = ", ".join(sel[:5]) + ("..." if len(sel) > 5 else "")
+            notices.append(_notice("T-WATER", "heads_up",
+                                   f"{len(sel):,} selected water(s) kept as part of the protein ({preview or 'none'}).",
+                                   fixes=[_fix("remove-waters", "Remove waters", [{"op": "replace", "path": "/waters", "value": "remove"}])]))
         else:
             notices.append(_notice("T-WATER", "heads_up", f"{a['waters']['count']:,} waters are kept as part of the protein.",
                                    fixes=[_fix("remove-waters", "Remove waters", [{"op": "replace", "path": "/waters", "value": "remove"}])]))
@@ -416,9 +422,11 @@ def apply_choices(doc: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
             raise TargetError(422, "T-ALTLOC-UNKNOWN", f"No alternate position '{alt}' in this file.")
         ch["altloc"] = alt
     if "waters" in patch:
-        if patch["waters"] not in ("remove", "keep"):
-            raise TargetError(422, "T-WATER-CHOICE", "Waters can be 'remove' or 'keep'.")
+        if patch["waters"] not in ("remove", "keep", "selected"):
+            raise TargetError(422, "T-WATER-CHOICE", "Waters can be 'remove', 'keep', or 'selected'.")
         ch["waters"] = patch["waters"]
+    if "selected_waters" in patch:
+        ch["selected_waters"] = [str(w).strip() for w in (patch.get("selected_waters") or []) if str(w).strip()]
     for field, allowed, known_names, prefix in (
             ("additives", ("keep", "remove"), {g["resname"] for g in a["hetero_groups"] if g.get("additive")}, "additives"),
             ("hetero", ("keep", "remove"), {g["resname"] for g in a["hetero_groups"] if not g.get("additive")} | {g["resname"] for g in a["ions"]}, "hetero")):
@@ -477,8 +485,15 @@ def clean_choices(doc: Dict[str, Any]) -> Dict[str, Any]:
     for g in doc["analysis"]["hetero_groups"]:
         if g.get("additive"):
             hetero.setdefault(g["resname"], "remove")
-    return {"model": ch["model"], "chains": ch["chains"], "altloc": ch["altloc"], "waters": ch["waters"], "hetero": hetero,
-            "nonstandard": {k: v for k, v in ch["nonstandard"].items() if v}}
+    return {
+        "model": ch["model"],
+        "chains": ch["chains"],
+        "altloc": ch["altloc"],
+        "waters": ch["waters"],
+        "selected_waters": list(ch.get("selected_waters") or []),
+        "hetero": hetero,
+        "nonstandard": {k: v for k, v in ch["nonstandard"].items() if v},
+    }
 
 
 def original_path(doc: Dict[str, Any]) -> Path:
@@ -600,7 +615,7 @@ def prepare(doc: Dict[str, Any], prefix: Optional[Path] = None, log: Optional[An
             source = outdir / f"{stem}.pdb"
             outdir.mkdir(parents=True)
             shutil.copy2(cleaned, source)
-            keep_waters = doc["choices"].get("waters") == "keep"
+            keep_waters = doc["choices"].get("waters") in ("keep", "selected")
             hydrogens_added = not has_hydrogens(source)
             his_applied: Dict[str, str] = {}
             his_propka: Dict[str, str] = {}
@@ -888,3 +903,91 @@ def delete(target_id: str) -> int:
     with _LOCK:
         _TABLES.pop(target_id, None)
     return freed
+
+
+def materialize_variant(
+    target_id: str,
+    waters: str = "remove",
+    selected_waters: Sequence[str] = (),
+    prefix: Optional[Path] = None,
+    prepare_pdbqt: bool = True,
+) -> Dict[str, Any]:
+    """Materialize and cache a deterministic receptor water-treatment variant under `targets/<id>/variants/<hash>/`."""
+    if waters not in ("remove", "keep", "selected"):
+        raise TargetError(422, "T-WATER-CHOICE", "Waters can be 'remove', 'keep', or 'selected'.")
+    doc = load(target_id)
+    prefix = prefix or get_home()
+    sel_clean = sorted({str(w).strip() for w in selected_waters if str(w).strip()})
+    base_choices = clean_choices(doc)
+    base_choices["waters"] = waters
+    base_choices["selected_waters"] = sel_clean if waters == "selected" else []
+    variant_key = hashlib.sha256(
+        json.dumps({"sha256": doc["sha256"], "choices": base_choices}, sort_keys=True).encode("utf-8")
+    ).hexdigest()[:16]
+    vdir = root() / target_id / "variants" / variant_key
+    cleaned_out = vdir / "cleaned.pdb"
+    pdbqt_out = vdir / "receptor.pdbqt"
+    meta_file = vdir / "variant.json"
+
+    was_cached = cleaned_out.is_file() and meta_file.is_file()
+    if was_cached:
+        meta = json.loads(meta_file.read_text())
+    else:
+        vdir.mkdir(parents=True, exist_ok=True)
+        original = original_path(doc)
+        python = _worker_python(prefix)
+        if doc["format"] == "pdbqt":
+            src = supplied_pdbqt(doc)
+            shutil.copy2(src, cleaned_out)
+            changes = {"as_is": True, "kept_waters": 0, "removed_waters": 0}
+        elif python:
+            cj = vdir / "choices.json"
+            cj.write_text(json.dumps(base_choices))
+            proc = subprocess.run([str(python), str(WORKER), "clean", str(original), str(cj), str(cleaned_out)],
+                                  capture_output=True, text=True, timeout=600)
+            if proc.returncode != 0 or not proc.stdout.strip():
+                raise TargetError(500, "E_CLEAN_FAILED", "Cleaning the receptor variant failed.",
+                                  cause=_without_paths((proc.stderr or "").strip()[-400:], prefix))
+            payload = json.loads(proc.stdout.splitlines()[-1])
+            if not payload.get("ok"):
+                raise TargetError(422, "T-EMPTY", str(payload.get("reason") or "Cleaning removed all atoms."))
+            changes = payload["changes"]
+        else:
+            changes = ra.clean_file(original, base_choices, cleaned_out)
+        meta = {
+            "target_id": target_id,
+            "variant_id": variant_key,
+            "waters": waters,
+            "selected_waters": sel_clean if waters == "selected" else [],
+            "waters_kept": int(changes.get("kept_waters", 0)),
+            "waters_removed": int(changes.get("removed_waters", 0)),
+        }
+        meta_file.write_text(json.dumps(meta))
+
+    if prepare_pdbqt and not pdbqt_out.is_file():
+        if doc["format"] == "pdbqt":
+            shutil.copy2(cleaned_out, pdbqt_out)
+        else:
+            keep_w = waters in ("keep", "selected")
+            try:
+                prep_dir = vdir / "prep"
+                prep_dir.mkdir(parents=True, exist_ok=True)
+                ph = float((doc.get("choices") or {}).get("ph", DEFAULT_PH))
+                source = cleaned_out
+                if not has_hydrogens(cleaned_out):
+                    source = protonate_pdb(cleaned_out, prep_dir, prefix, ph=ph, keep_waters=keep_w)
+                his_choices = (doc.get("choices") or {}).get("histidines") or {}
+                if his_choices:
+                    from .prep.receptor import apply_histidine_states
+                    apply_histidine_states(source, his_choices)
+                built = prepare_receptor(source, prep_dir, prefix, ph=ph, keep_waters=keep_w)
+                if built.is_file():
+                    shutil.copy2(built, pdbqt_out)
+            except PrepError:
+                pass
+    return {
+        **meta,
+        "cleaned_pdb": str(cleaned_out),
+        "pdbqt": str(pdbqt_out) if pdbqt_out.is_file() else None,
+        "cached": was_cached,
+    }

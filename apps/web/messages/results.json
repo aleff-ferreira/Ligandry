@@ -709,5 +709,19 @@
   "results.summary.cofactor_apo_sequence_only": "{engine} (sequence-only prediction; no cofactors or waters in input)",
   "results.summary.cofactor_apo_protein_only": "{engine} (protein-only prediction; no cofactors or waters in input)",
   "results.summary.cofactor_waters_word": "waters / cofactors",
-  "results.record.provenance_label": "Build provenance"
+  "results.record.provenance_label": "Build provenance",
+  "results.export.file.figures": "Publication figures (figures/*.svg)",
+  "results.export.file.results_xlsx": "Spreadsheet workbook (table.xlsx)",
+  "results.export.file.csv_bom": "UTF-8 BOM in table.csv (Excel compatibility)",
+  "results.molecule.diagram_export_png": "Download PNG",
+  "results.compare.mode_replicates": "Replicates (multi-seed)",
+  "results.compare.mode_poses": "Saved-pose rescores",
+  "results.compare.replicates_title": "Replicate stability across seeds",
+  "results.compare.replicates_summary": "{runs} seeds · conv {conv} · pose stability {stab} · median RMSD {rmsd}",
+  "results.compare.col_mean_sd": "Mean ± SD",
+  "results.compare.col_median_iqr": "Median (IQR)",
+  "results.compare.col_convergence": "Convergence",
+  "results.compare.col_pose_stability": "Pose stability",
+  "results.compare.col_pairwise_rmsd": "Median RMSD",
+  "results.compare.poses_empty": "No saved-pose rescores yet."
 }

@@ -306,6 +306,7 @@ def analyse_atoms(atoms: List[Atom], seqres: Dict[str, List[str]], n_models: int
     chains: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
     hetero_instances: "OrderedDict[Tuple[str, str], List[Tuple[Tuple[str, str, int, str], List[Atom]]]]" = OrderedDict()
     waters: Dict[str, int] = {}
+    water_raw: List[Tuple[Tuple[str, str, int, str], List[Atom]]] = []
     nonstandard: Dict[str, int] = {}
     histidines: List[Dict[str, Any]] = []
     polymer_atoms: List[Atom] = []
@@ -313,6 +314,7 @@ def analyse_atoms(atoms: List[Atom], seqres: Dict[str, List[str]], n_models: int
         chain, resname, resseq, icode = key
         if resname in WATER:
             waters[resname] = waters.get(resname, 0) + 1
+            water_raw.append((key, ratoms))
             continue
         if _is_polymer_residue(resname, ratoms):
             entry = chains.setdefault(chain, {"id": chain, "residues": [], "kinds": {"protein": 0, "nucleic": 0, "other": 0},
@@ -430,6 +432,32 @@ def analyse_atoms(atoms: List[Atom], seqres: Dict[str, List[str]], n_models: int
                round(sum(w * a.z for w, a in zip(weights, kept)) / total_mass, 3)]
     else:
         bbox = None
+    poly_heavy = [a for a in polymer_atoms if not a.is_hydrogen]
+    water_candidates: List[Tuple[float, Dict[str, Any]]] = []
+    for (chain, resname, resseq, icode), ratoms in water_raw:
+        centroid = _centroid(ratoms)
+        min_d: Optional[float] = None
+        if poly_heavy and centroid:
+            cx, cy, cz = centroid
+            best_sq = min((a.x - cx) ** 2 + (a.y - cy) ** 2 + (a.z - cz) ** 2 for a in poly_heavy)
+            min_d = round(math.sqrt(best_sq), 2)
+        wid = f"{resname}:{chain}:{resseq}{icode}"
+        water_candidates.append((
+            min_d if min_d is not None else 9999.0,
+            {
+                "id": wid,
+                "resname": resname,
+                "chain": chain,
+                "resseq": resseq,
+                "icode": icode,
+                "centroid": centroid,
+                "polymer_distance_A": min_d,
+            },
+        ))
+    water_candidates.sort(key=lambda item: (item[0], item[1]["chain"], item[1]["resseq"]))
+    max_water_instances = 120
+    water_instances = [doc for _, doc in water_candidates[:max_water_instances]]
+
     protein_chains = [c for c in chain_docs if c["kind"] in ("protein", "peptide")]
     return {
         "models": n_models, "model_used": model,
@@ -439,7 +467,13 @@ def analyse_atoms(atoms: List[Atom], seqres: Dict[str, List[str]], n_models: int
                   "water": sum(waters.values())},
         "hydrogens": {"present": bool(polymer_atoms) and fraction >= MIN_H_FRACTION, "count": hydrogens,
                       "fraction": round(fraction, 3), "rule": f"at least {int(MIN_H_FRACTION * 100)} percent of the protein atoms"},
-        "waters": {"count": sum(waters.values()), "resnames": sorted(waters)},
+        "waters": {
+            "count": sum(waters.values()),
+            "resnames": sorted(waters),
+            "instances": water_instances,
+            "instances_total": len(water_candidates),
+            "instances_truncated": len(water_candidates) > max_water_instances,
+        },
         "ions": ions,
         "hetero_groups": hetero_docs,
         "altlocs": {"atoms": len(alt_atoms), "residues": len(alt_residues), "labels": sorted({a.altloc for a in alt_atoms})},
@@ -490,17 +524,20 @@ def _pdb_line(a: Atom, resname: Optional[str] = None, name: Optional[str] = None
 def clean_atoms(atoms: List[Atom], choices: Dict[str, Any]) -> Tuple[List[str], Dict[str, Any]]:
     """PDB lines after the choices, plus the "what we changed" record.
 
-    choices: {"model": 1, "chains": ["A", "B"], "altloc": "highest_occupancy"|"A"|..., "waters": "remove"|"keep",
+    choices: {"model": 1, "chains": ["A", "B"], "altloc": "highest_occupancy"|"A"|...,
+              "waters": "remove"|"keep"|"selected", "selected_waters": ["HOH:A:70", ...],
               "hetero": {"FAD": "keep"|"remove", "GOL": "remove", ...}, "nonstandard": {"MSE": "MET"|"remove"}}
     A hetero group without an entry is kept, because removing something the user never saw would be silent.
     """
     model = int(choices.get("model") or 1)
     kept_chains = choices.get("chains")
     altloc_policy = choices.get("altloc") or "highest_occupancy"
-    remove_waters = choices.get("waters", "remove") == "remove"
+    water_policy = str(choices.get("waters") or "remove")
+    remove_waters = water_policy == "remove"
+    selected_waters = {str(w).strip() for w in (choices.get("selected_waters") or []) if str(w).strip()}
     hetero = {k.upper(): v for k, v in (choices.get("hetero") or {}).items()}
     nonstd = {k.upper(): v for k, v in (choices.get("nonstandard") or {}).items()}
-    changes: Dict[str, Any] = {"model": model, "removed_waters": 0, "removed_groups": {}, "kept_groups": {},
+    changes: Dict[str, Any] = {"model": model, "removed_waters": 0, "kept_waters": 0, "removed_groups": {}, "kept_groups": {},
                                "removed_chains": [], "altloc_atoms_resolved": 0, "converted_residues": {},
                                "removed_residues": {}, "atoms_in": 0, "atoms_out": 0}
     model_atoms = [a for a in atoms if a.model == model] or [a for a in atoms if a.model == 1]
@@ -514,7 +551,7 @@ def clean_atoms(atoms: List[Atom], choices: Dict[str, Any]) -> Tuple[List[str], 
         changes["removed_chains"] = [c for c in chains_present if c not in kept_chains]
     out_atoms: List[Tuple[Atom, Optional[str], Optional[str], Optional[str]]] = []
     for key, ratoms in residues.items():
-        chain, resname, _, _ = key
+        chain, resname, resseq, icode = key
         if resname in WATER:
             if remove_waters:
                 changes["removed_waters"] += 1
@@ -522,6 +559,17 @@ def clean_atoms(atoms: List[Atom], choices: Dict[str, Any]) -> Tuple[List[str], 
             if kept_chains is not None and chain and chain not in kept_chains:
                 changes["removed_waters"] += 1
                 continue
+            if water_policy == "selected":
+                aliases = {
+                    f"{resname}:{chain}:{resseq}{icode}",
+                    f"{resname}:{chain}:{resseq}",
+                    f"{chain}:{resseq}{icode}",
+                    f"{chain}:{resseq}",
+                }
+                if not (aliases & selected_waters):
+                    changes["removed_waters"] += 1
+                    continue
+            changes["kept_waters"] += 1
             for a in _resolve_altlocs(ratoms, altloc_policy, changes):
                 out_atoms.append((a, None, None, None))
         elif _is_polymer_residue(resname, ratoms):

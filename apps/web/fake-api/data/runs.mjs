@@ -1792,6 +1792,8 @@ export function runLog() {
 
 export function compareDoc(sc, a, b, mode = "screens", x = null, y = null) {
   const isEngines = mode === "engines";
+  const isReplicates = mode === "replicates";
+  const isPoses = mode === "poses";
   const engX = x || "autodock-gpu";
   const engY = y || (isEngines ? "gnina" : "autodock-gpu");
   const permutedRanks = [1, 4, 2, 5, 3, 6];
@@ -1830,7 +1832,7 @@ export function compareDoc(sc, a, b, mode = "screens", x = null, y = null) {
       changed: rB !== rA,
     };
   });
-  return {
+  const baseDoc = {
     mode,
     available_engines: {
       a: ["autodock-gpu", "gnina"],
@@ -1852,12 +1854,15 @@ export function compareDoc(sc, a, b, mode = "screens", x = null, y = null) {
         : "Replicate screen (Seed 9021)",
       engine: engY,
     },
-    comparable: false,
-    why_not: [
-      isEngines
-        ? "Two engines score on different scales: showing ranks only."
-        : "The two screens used different seeds and molecule options, so only the shared molecules are compared.",
-    ],
+    comparable: isReplicates,
+    replicates: isReplicates,
+    why_not: isReplicates
+      ? []
+      : [
+          isEngines
+            ? "Two engines score on different scales: showing ranks only."
+            : "The two screens used different seeds and molecule options, so only the shared molecules are compared.",
+        ],
     differences: isEngines
       ? [{ field: "engine", a: engX, b: engY }]
       : [
@@ -1891,6 +1896,44 @@ export function compareDoc(sc, a, b, mode = "screens", x = null, y = null) {
       basis: "computed:spearman",
     }),
   };
+  if (isReplicates) {
+    baseDoc.replicate_group = "cmp-demo:dry__autodock-gpu";
+    baseDoc.replicate_summary = {
+      seed_runs: [
+        { run_id: a ?? "run-finished", name: "Seed 42", status: "done" },
+        { run_id: b ?? "run-paused", name: "Seed 43", status: "done" },
+        { run_id: "run-seed-44", name: "Seed 44", status: "done" },
+      ],
+      per_ligand: RESULTS.slice(0, 4).map((r, idx) => ({
+        ligand: r.ligand,
+        engine: engX,
+        n_seeds: 3,
+        n_converged: 3,
+        convergence_rate: 1.0,
+        mean: Number(((r.adg ?? -7.0) + 0.08).toFixed(2)),
+        sd: Number((0.14 + idx * 0.05).toFixed(2)),
+        median: r.adg ?? -7.0,
+        iqr: 0.21,
+        pose_stability_rate: idx === 0 ? 1.0 : 0.67,
+        median_pairwise_rmsd_A: Number((0.62 + idx * 0.45).toFixed(2)),
+      })),
+      summary: {
+        n_runs: 3,
+        n_ligands: 4,
+        mean_convergence_rate: 1.0,
+        mean_pose_stability_rate: 0.75,
+        median_pairwise_rmsd_A: 1.18,
+        rmsd_cutoff_A: 2.0,
+      },
+    };
+  }
+  if (isPoses) {
+    baseDoc.pose_rescores = {
+      a: rescoresListDoc(a ?? "run-finished").rows,
+      b: [],
+    };
+  }
+  return baseDoc;
 }
 
 export function exportJob(sc, id) {
@@ -1933,6 +1976,9 @@ export function exportPreviewDoc(_sc, id, body = {}) {
   if (include.record_json !== false) {
     files.push({ path: `${folder}/record.json`, bytes_estimate: 20_000, count: null });
   }
+  if (include.table_xlsx !== false) {
+    files.push({ path: `${folder}/table.xlsx`, bytes_estimate: 6_000 + 400 * mols, count: mols });
+  }
   if (include.best_pose_sdf !== false) {
     files.push({ path: `${folder}/poses/`, bytes_estimate: 6_000 * cells, count: cells });
   }
@@ -1964,6 +2010,9 @@ export function exportPreviewDoc(_sc, id, body = {}) {
   }
   if (include.citations_bibtex) {
     files.push({ path: `${folder}/citations.bib`, bytes_estimate: 2_000, count: null });
+  }
+  if (include.figures) {
+    files.push({ path: `${folder}/figures/`, bytes_estimate: 60_000, count: 4 });
   }
   return {
     files,
@@ -1999,5 +2048,338 @@ export function exportScriptText(body = {}) {
     'AUTODOCK_GPU="${AUTODOCK_GPU:-autodock_gpu}"',
     'echo "Running Ligandry Bash pipeline in $WORKDIR"',
   ].join("\n");
+}
+
+// ---- Campaign Matrix & Saved-Pose Rescoring (O9e) ------------------------------------------------------------------
+const FAKE_CAMPAIGNS = new Map();
+const FAKE_RESCORES = new Map();
+
+function buildApplicability(treatments = [], engines = []) {
+  const first = new Map();
+  const out = [];
+  for (const t of treatments) {
+    for (const eid of engines) {
+      const cellId = `${t.id}__${eid}`;
+      const ins = eid === "boltz2" || eid === "dynamicbind";
+      if (ins && first.has(eid)) {
+        out.push({
+          cell_id: cellId,
+          treatment_id: t.id,
+          treatment_label: t.label || t.id,
+          waters: t.waters || "remove",
+          selected_waters: t.selected_waters || [],
+          engine_id: eid,
+          active: false,
+          deduplicated_to: first.get(eid),
+          sensitivity_mode: eid === "boltz2" ? "sequence_only" : "protein_only",
+          rationale:
+            eid === "boltz2"
+              ? "Boltz-2 reads only polymer sequence and ignores crystallographic waters; collapsed."
+              : "DynamicBind uses polymer heavy atoms only and strips waters; collapsed.",
+          status: "deduplicated (done)",
+          run_ids: [],
+        });
+      } else {
+        if (ins) first.set(eid, cellId);
+        out.push({
+          cell_id: cellId,
+          treatment_id: t.id,
+          treatment_label: t.label || t.id,
+          waters: t.waters || "remove",
+          selected_waters: t.selected_waters || [],
+          engine_id: eid,
+          active: true,
+          deduplicated_to: null,
+          sensitivity_mode: ins ? (eid === "boltz2" ? "sequence_only" : "protein_only") : "water_sensitive",
+          rationale: "Coordinate-based docking engine; runs independently for each water treatment.",
+          status: "done",
+          run_ids: ["run-finished", "run-paused"],
+        });
+      }
+    }
+  }
+  return out;
+}
+
+function defaultCampaignDetail() {
+  const treatments = [
+    { id: "dry", label: "Dry (no waters)", waters: "remove", selected_waters: [] },
+    { id: "hydrated", label: "All crystallographic waters", waters: "keep", selected_waters: [] },
+  ];
+  const engines = ["autodock-gpu", "gnina", "boltz2"];
+  const cells = buildApplicability(treatments, engines);
+  return {
+    id: "cmp-mmp1-demo",
+    name: "Quercetin MMP-1 water matrix",
+    status: "done",
+    base_receptor_id: "tgt-tr",
+    library_id: "lib-example",
+    replicates: 3,
+    seed_base: 42,
+    created_at: iso(-3600_000),
+    treatments,
+    engines: [
+      { engine: "autodock-gpu", label: "AutoDock-GPU", unit: "kcal/mol", direction: "lower_better" },
+      { engine: "gnina", label: "GNINA", unit: "kcal/mol", direction: "lower_better" },
+      { engine: "boltz2", label: "Boltz-2", unit: "probability", direction: "higher_better" },
+    ],
+    cells,
+    matrix_rows: [
+      {
+        treatment_id: "dry",
+        treatment_label: "Dry (no waters)",
+        waters: "remove",
+        ligand: "benznidazole",
+        engines: {
+          "autodock-gpu": {
+            cell_id: "dry__autodock-gpu",
+            active: true,
+            status: "done",
+            unit: "kcal/mol",
+            stats: { median: -7.82, mean: -7.79, sd: 0.14, convergence_rate: 1.0, pose_stability_rate: 1.0, median_pairwise_rmsd_A: 0.72 },
+          },
+          gnina: {
+            cell_id: "dry__gnina",
+            active: true,
+            status: "done",
+            unit: "kcal/mol",
+            stats: { median: -7.45, mean: -7.41, sd: 0.18, convergence_rate: 1.0, pose_stability_rate: 0.67, median_pairwise_rmsd_A: 1.35 },
+          },
+          boltz2: {
+            cell_id: "dry__boltz2",
+            active: true,
+            status: "done",
+            unit: "probability",
+            stats: { median: 0.84, mean: 0.83, sd: 0.02, convergence_rate: 1.0, pose_stability_rate: 1.0, median_pairwise_rmsd_A: 0.48 },
+          },
+        },
+      },
+      {
+        treatment_id: "hydrated",
+        treatment_label: "All crystallographic waters",
+        waters: "keep",
+        ligand: "benznidazole",
+        engines: {
+          "autodock-gpu": {
+            cell_id: "hydrated__autodock-gpu",
+            active: true,
+            status: "done",
+            unit: "kcal/mol",
+            stats: { median: -7.12, mean: -7.08, sd: 0.22, convergence_rate: 1.0, pose_stability_rate: 0.67, median_pairwise_rmsd_A: 1.62 },
+          },
+          gnina: {
+            cell_id: "hydrated__gnina",
+            active: true,
+            status: "done",
+            unit: "kcal/mol",
+            stats: { median: -6.95, mean: -6.91, sd: 0.19, convergence_rate: 1.0, pose_stability_rate: 0.67, median_pairwise_rmsd_A: 1.44 },
+          },
+          boltz2: {
+            cell_id: "hydrated__boltz2",
+            active: false,
+            deduplicated_to: "dry__boltz2",
+            status: "deduplicated (done)",
+            unit: "probability",
+            stats: { median: 0.84, mean: 0.83, sd: 0.02, convergence_rate: 1.0, pose_stability_rate: 1.0, median_pairwise_rmsd_A: 0.48 },
+          },
+        },
+      },
+    ],
+  };
+}
+
+export function campaignsListDoc() {
+  if (!FAKE_CAMPAIGNS.has("cmp-mmp1-demo")) {
+    FAKE_CAMPAIGNS.set("cmp-mmp1-demo", defaultCampaignDetail());
+  }
+  const rows = [...FAKE_CAMPAIGNS.values()].map((c) => {
+    const activeCells = c.cells.filter((x) => x.active);
+    return {
+      id: c.id,
+      name: c.name,
+      status: c.status,
+      base_receptor_id: c.base_receptor_id,
+      library_id: c.library_id,
+      replicates: c.replicates,
+      n_treatments: c.treatments.length,
+      n_engines: c.engines.length,
+      n_active_cells: activeCells.length,
+      n_deduplicated_cells: c.cells.length - activeCells.length,
+      n_runs: activeCells.length * c.replicates,
+      created_at: c.created_at,
+    };
+  });
+  return { rows };
+}
+
+export function campaignPreflightDoc(body = {}) {
+  const treatments = body.treatments ?? [];
+  const engines = body.engines ?? [];
+  const replicates = Number(body.replicates ?? 3);
+  const matrix = buildApplicability(treatments, engines);
+  const active = matrix.filter((c) => c.active).length;
+  return {
+    n_treatments: treatments.length,
+    n_engines: engines.length,
+    n_total_cells: matrix.length,
+    n_active_cells: active,
+    n_deduplicated_cells: matrix.length - active,
+    replicates,
+    n_runs_to_launch: active * replicates,
+    n_ligands: 6,
+    applicability: matrix,
+  };
+}
+
+export function createCampaignDoc(body = {}) {
+  const id = `cmp-${Math.random().toString(16).slice(2, 10)}`;
+  const treatments = body.treatments ?? [{ id: "dry", label: "Dry (no waters)", waters: "remove", selected_waters: [] }];
+  const engines = body.engines ?? ["autodock-gpu", "gnina"];
+  const replicates = Number(body.replicates ?? 3);
+  const cells = buildApplicability(treatments, engines);
+  const engineMeta = engines.map((eid) => ({
+    engine: eid,
+    label: eid,
+    unit: eid === "boltz2" ? "probability" : "kcal/mol",
+    direction: eid === "boltz2" ? "higher_better" : "lower_better",
+  }));
+  const matrixRows = treatments.map((t, tIdx) => {
+    const rowEngs = {};
+    for (const eid of engines) {
+      const cell = cells.find((c) => c.treatment_id === t.id && c.engine_id === eid);
+      rowEngs[eid] = {
+        cell_id: cell.cell_id,
+        active: cell.active,
+        deduplicated_to: cell.deduplicated_to,
+        status: cell.status,
+        unit: eid === "boltz2" ? "probability" : "kcal/mol",
+        stats: {
+          median: eid === "boltz2" ? 0.84 : Number((-7.6 + tIdx * 0.45).toFixed(2)),
+          mean: eid === "boltz2" ? 0.83 : Number((-7.55 + tIdx * 0.45).toFixed(2)),
+          sd: eid === "boltz2" ? 0.02 : 0.16,
+          convergence_rate: 1.0,
+          pose_stability_rate: 0.83,
+          median_pairwise_rmsd_A: 0.94,
+        },
+      };
+    }
+    return {
+      treatment_id: t.id,
+      treatment_label: t.label || t.id,
+      waters: t.waters || "remove",
+      ligand: "benznidazole",
+      engines: rowEngs,
+    };
+  });
+  const doc = {
+    id,
+    name: body.name || "Campaign matrix",
+    status: "done",
+    base_receptor_id: body.base_receptor_id || "tgt-tr",
+    library_id: body.library_id || "lib-example",
+    replicates,
+    seed_base: Number(body.seed_base ?? 42),
+    created_at: iso(),
+    treatments,
+    engines: engineMeta,
+    cells,
+    matrix_rows: matrixRows,
+  };
+  FAKE_CAMPAIGNS.set(id, doc);
+  return doc;
+}
+
+export function campaignDetailDoc(id) {
+  if (!FAKE_CAMPAIGNS.has("cmp-mmp1-demo")) {
+    FAKE_CAMPAIGNS.set("cmp-mmp1-demo", defaultCampaignDetail());
+  }
+  return FAKE_CAMPAIGNS.get(id) ?? null;
+}
+
+export function rescoresListDoc(runId, ligand = null) {
+  const base = FAKE_RESCORES.get(runId) ?? [
+    {
+      rescore_id: "rsc-demo001",
+      run_id: runId,
+      ligand: "benznidazole",
+      source_engine: "autodock-gpu",
+      pose_rank: 1,
+      pose_id: "benznidazole-1",
+      rescore_engine: "gnina",
+      cnn_scoring: "rescore",
+      minimize: false,
+      fixed_geometry: true,
+      created_at: iso(-120_000),
+      treatments: [
+        {
+          id: "dry",
+          label: "Dry (no waters)",
+          waters: "remove",
+          selected_waters: [],
+          status: "done",
+          vina_affinity: figure("value", { value: -7.42, unit: "kcal/mol", direction: "lower_better", basis: "rescore:gnina" }),
+          cnn_score: figure("value", { value: 0.781, unit: "0 to 1", direction: "higher_better", basis: "rescore:gnina" }),
+          cnn_affinity: figure("value", { value: 6.14, unit: "pK", direction: "higher_better", basis: "rescore:gnina" }),
+          delta_vina_kcal: 0.0,
+          water_contacts: { water_count: 0, min_water_dist_A: null, nearest_water_id: null, clash_count: 0, hbond_candidate_count: 0 },
+        },
+        {
+          id: "hydrated",
+          label: "All crystallographic waters",
+          waters: "keep",
+          selected_waters: [],
+          status: "done",
+          vina_affinity: figure("value", { value: -5.85, unit: "kcal/mol", direction: "lower_better", basis: "rescore:gnina" }),
+          cnn_score: figure("value", { value: 0.412, unit: "0 to 1", direction: "higher_better", basis: "rescore:gnina" }),
+          cnn_affinity: figure("value", { value: 5.31, unit: "pK", direction: "higher_better", basis: "rescore:gnina" }),
+          delta_vina_kcal: 1.57,
+          water_contacts: { water_count: 112, min_water_dist_A: 1.78, nearest_water_id: "HOH:A:70", clash_count: 2, hbond_candidate_count: 1 },
+        },
+      ],
+    },
+  ];
+  return {
+    run_id: runId,
+    rows: ligand ? base.filter((r) => r.ligand === ligand) : base,
+  };
+}
+
+export function createRescoreDoc(runId, body = {}) {
+  const rescoreId = `rsc-${Math.random().toString(16).slice(2, 10)}`;
+  const treatments = (body.treatments ?? []).map((t, idx) => {
+    const dry = t.waters === "remove";
+    const vina = dry ? -7.42 : Number((-7.42 + idx * 1.45).toFixed(2));
+    return {
+      id: t.id,
+      label: t.label || t.id,
+      waters: t.waters || "remove",
+      selected_waters: t.selected_waters || [],
+      status: "done",
+      vina_affinity: figure("value", { value: vina, unit: "kcal/mol", direction: "lower_better", basis: "rescore:gnina" }),
+      cnn_score: figure("value", { value: dry ? 0.781 : 0.435, unit: "0 to 1", direction: "higher_better", basis: "rescore:gnina" }),
+      cnn_affinity: figure("value", { value: dry ? 6.14 : 5.42, unit: "pK", direction: "higher_better", basis: "rescore:gnina" }),
+      delta_vina_kcal: Number((vina - -7.42).toFixed(2)),
+      water_contacts: dry
+        ? { water_count: 0, min_water_dist_A: null, nearest_water_id: null, clash_count: 0, hbond_candidate_count: 0 }
+        : { water_count: (t.selected_waters?.length || 12), min_water_dist_A: 1.84, nearest_water_id: t.selected_waters?.[0] ?? "HOH:A:70", clash_count: 1, hbond_candidate_count: 1 },
+    };
+  });
+  const doc = {
+    rescore_id: rescoreId,
+    run_id: runId,
+    ligand: body.ligand || "benznidazole",
+    source_engine: body.source_engine || "autodock-gpu",
+    pose_rank: Number(body.pose_rank ?? 1),
+    pose_id: `${body.ligand || "benznidazole"}-${Number(body.pose_rank ?? 1)}`,
+    rescore_engine: body.rescore_engine || "gnina",
+    cnn_scoring: body.cnn_scoring || "rescore",
+    minimize: Boolean(body.minimize),
+    fixed_geometry: !body.minimize,
+    created_at: iso(),
+    treatments,
+  };
+  const existing = FAKE_RESCORES.get(runId) ?? [];
+  FAKE_RESCORES.set(runId, [doc, ...existing]);
+  return doc;
 }
 

@@ -278,5 +278,13 @@
   "errors.E_ASSETS_MISSING.title": "This release has no downloadable wheel yet",
   "errors.E_ASSETS_MISSING.cause": "{detail}",
   "errors.E_ASSETS_MISSING.effect": "Nothing was downloaded or changed.",
-  "errors.E_ASSETS_MISSING.todo": "Wait a few minutes for release assets to finish publishing, then try again."
+  "errors.E_ASSETS_MISSING.todo": "Wait a few minutes for release assets to finish publishing, then try again.",
+  "errors.E_RESCORE_UNSUPPORTED.title": "Engine does not support fixed-pose rescoring",
+  "errors.E_RESCORE_UNSUPPORTED.cause": "{detail}",
+  "errors.E_RESCORE_UNSUPPORTED.effect": "Nothing was rescored.",
+  "errors.E_RESCORE_UNSUPPORTED.todo": "Use GNINA (--score_only) for fixed-pose rescoring.",
+  "errors.E_NO_POSE.title": "No saved pose to rescore",
+  "errors.E_NO_POSE.cause": "{detail}",
+  "errors.E_NO_POSE.effect": "Nothing was rescored.",
+  "errors.E_NO_POSE.todo": "Run docking first so a 3D pose is saved."
 }

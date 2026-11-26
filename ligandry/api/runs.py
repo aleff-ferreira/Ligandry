@@ -768,7 +768,7 @@ def _through_gate(body: RunIn) -> Dict[str, Any]:
             from .. import targets
             tdoc = targets.load(body.target_id)
             tch = tdoc.get("choices") or {}
-            config["keep_waters"] = tch.get("waters") == "keep"
+            config["keep_waters"] = tch.get("waters") in ("keep", "selected")
             kept_chains = set(tch.get("chains") or [])
             kept_his_ids = {hs["id"] for hs in (tdoc.get("analysis") or {}).get("histidines", [])
                             if not (hs.get("chain") and kept_chains and hs["chain"] not in kept_chains)}
@@ -949,7 +949,7 @@ def _capabilities(config: Dict[str, Any]) -> Dict[str, bool]:
     return {"stop_keeps_partial": any(getattr(e, "stop_keeps_partial", False) for e in engines if e),
             "engine_progress_per_ligand": any(hasattr(e, "log_reader") for e in engines if e) or any(
                 not hasattr(e, "parse_batch") for e in engines if e),
-            "pose_serving": True, "replicate_runs": False, "export_jobs": True}
+            "pose_serving": True, "replicate_runs": True, "export_jobs": True}
 
 
 # ---- the run document ------------------------------------------------------------------------------
@@ -1932,7 +1932,7 @@ def compare(a: str = Query(..., description="run id"), b: str = Query(..., descr
             cursor: Optional[str] = None, limit: int = Query(200, ge=1, le=1000)) -> Dict[str, Any]:
     """Two screens (or two engines of one screen): the Plan diff in words, the comparability gate, the per-molecule
     table, a summary (Spearman, Kendall tau, top-20 overlap/Jaccard, selectivity counts) and the biggest movers (UX_SPEC 6.7)."""
-    if a == b and mode not in ("engines", "poses", "molecules"):
+    if a == b and mode not in ("engines", "poses", "molecules", "replicates"):
         raise LigandryError(422, "E_VALIDATION", "Compare needs two different screens.", cause="`a` and `b` are the same id.")
     run_a, run_b = get_run(a), get_run(b)
     table_a, table_b = results_api.table_for(a), results_api.table_for(b)
@@ -2004,9 +2004,10 @@ def compare(a: str = Query(..., description="run id"), b: str = Query(..., descr
             control = {"name": row["ligand"], "a": sa[row["ligand"]]["figure"], "b": sb[row["ligand"]]["figure"]}
             break
     movers = sorted((r for r in rows if r["rank_change"] is not None), key=lambda r: -abs(r["rank_change"]))[:10]
-    return {"a": {"id": a, "name": run_a["name"], "engine": engine_x}, "b": {"id": b, "name": run_b["name"], "engine": engine_y}, "mode": mode,
+    out_doc: Dict[str, Any] = {
+            "a": {"id": a, "name": run_a["name"], "engine": engine_x}, "b": {"id": b, "name": run_b["name"], "engine": engine_y}, "mode": mode,
             "available_engines": {"a": list(table_a.engines), "b": list(table_b.engines)},
-            "plan_diff": diff, "comparable": comparable, "replicates": replicates,
+            "plan_diff": diff, "comparable": comparable, "replicates": replicates or mode == "replicates",
             "rows": {"rows": page, "next_cursor": jobs_api.encode_cursor(offset + limit, view) if offset + limit < len(rows) else None,
                      "total": len(rows), "total_is_estimate": False, "applied": {"sort": "rank_a", "filter": "", "q": ""}},
             "summary": {"spearman": rho, "kendall_tau": tau, "n": len(common), "top20_overlap": len(top_a & top_b),
@@ -2016,7 +2017,24 @@ def compare(a: str = Query(..., description="run id"), b: str = Query(..., descr
                         "shared_top_count": sum(1 for r in rows if r["selectivity_class"] == "shared_top"),
                         "only_a": len(set(sa) - set(sb)),
                         "only_b": len(set(sb) - set(sa)), "control": control},
-            "movers": [{"ligand": r["ligand"], "rank_change": r["rank_change"]} for r in movers]}
+            "movers": [{"ligand": r["ligand"], "rank_change": r["rank_change"]} for r in movers],
+    }
+    if mode == "replicates":
+        from .. import replicates as rep_mod
+        grp_a = run_a.get("replicate_group")
+        grp_b = run_b.get("replicate_group")
+        if grp_a and (grp_a == grp_b or a == b):
+            group_runs = [r["id"] for r in store().list_runs() if r.get("replicate_group") == grp_a]
+        else:
+            group_runs = list(dict.fromkeys([a, b]))
+        out_doc["replicate_group"] = grp_a if grp_a and (grp_a == grp_b or a == b) else None
+        out_doc["replicate_summary"] = rep_mod.aggregate_runs(store(), group_runs, engine=engine_x, prefix=prefix_dir())
+    elif mode == "poses":
+        from .. import rescore as rescore_mod
+        res_a = rescore_mod.list_rescores(run_dir(a), a)
+        res_b = rescore_mod.list_rescores(run_dir(b), b) if b != a else []
+        out_doc["pose_rescores"] = {"a": res_a, "b": res_b}
+    return out_doc
 
 
 
@@ -2036,6 +2054,7 @@ class ExportScript(BaseModel):
 
 class ExportInclude(BaseModel):
     table_csv: bool = True
+    table_xlsx: bool = True
     table_parquet: bool = False
     best_pose_sdf: bool = True
     all_poses: Optional[Dict[str, int]] = Field(None, description="{max: n}: every pose up to n per molecule and engine")
@@ -2054,6 +2073,7 @@ class ExportInclude(BaseModel):
 
 class ExportCsv(BaseModel):
     header_comments: bool = False
+    bom: bool = False
 
 
 class ExportIn(BaseModel):
@@ -2188,4 +2208,4 @@ def run_report(run_id: str, top: int = Query(20, ge=1, le=500)) -> HTMLResponse:
 
 
 router.include_router(results_api.router)
-capabilities.enable("stop_keeps_partial", "engine_progress_per_ligand", "export_jobs", "consensus_custom")
+capabilities.enable("stop_keeps_partial", "engine_progress_per_ligand", "export_jobs", "consensus_custom", "replicate_runs")

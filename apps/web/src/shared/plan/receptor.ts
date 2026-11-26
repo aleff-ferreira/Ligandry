@@ -40,7 +40,7 @@ export interface NormalizedReceptor {
   altlocCount: number;
   altlocChoice: 'highest_occupancy' | 'A' | 'B';
   waterCount: number;
-  waterChoice: 'remove' | 'keep';
+  waterChoice: 'remove' | 'keep' | 'selected';
   additives: NormalizedHetero[];
   otherHetero: NormalizedHetero[];
   nonstandard: { resname: string; count: number; mapping: string | null; choice: 'map' | 'remove' | null }[];
@@ -75,13 +75,13 @@ export function normalizeReceptor(raw: ReceptorDoc): NormalizedReceptor {
 
   // Waters: number in fake-api, {count, choice} in contract
   let waterCount = 0;
-  let waterChoice: 'remove' | 'keep' = 'remove';
+  let waterChoice: 'remove' | 'keep' | 'selected' = 'remove';
   if (typeof rec.waters === 'number') {
     waterCount = rec.waters;
   } else if (rec.waters && typeof rec.waters === 'object') {
     const w = rec.waters as Record<string, unknown>;
     waterCount = typeof w.count === 'number' ? w.count : 0;
-    waterChoice = w.choice === 'keep' ? 'keep' : 'remove';
+    waterChoice = w.choice === 'keep' ? 'keep' : w.choice === 'selected' ? 'selected' : 'remove';
   }
 
   // Altlocs: array in fake-api, {count, choice} or array in contract

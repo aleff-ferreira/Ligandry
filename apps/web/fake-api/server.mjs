@@ -26,7 +26,7 @@ import { samplesDoc, receptorsPage, receptorDoc, librariesPage, libraryDoc, libr
 import { validityDoc, validityReference } from './data/validity.mjs';
 import { aggregatesDoc } from './data/aggregates.mjs';
 import { defaultsDoc } from './data/defaults.mjs';
-import { runsPage, runDoc, runTimeline, resultsPage, resultSummary, moleculeDoc, posesDoc, poseContactsDoc, poseMeta, poseFile, receptorFile, recordDoc, receiptsDoc, ledgerPage, compareDoc, exportJob, exportPreviewDoc, exportScriptText, runLog } from './data/runs.mjs';
+import { runsPage, runDoc, runTimeline, resultsPage, resultSummary, moleculeDoc, posesDoc, poseContactsDoc, poseMeta, poseFile, receptorFile, recordDoc, receiptsDoc, ledgerPage, compareDoc, exportJob, exportPreviewDoc, exportScriptText, runLog, campaignsListDoc, campaignPreflightDoc, createCampaignDoc, campaignDetailDoc, rescoresListDoc, createRescoreDoc } from './data/runs.mjs';
 
 const here = resolve(fileURLToPath(import.meta.url), '..');
 const repoRoot = resolve(here, '../../..');
@@ -885,8 +885,18 @@ async function api(req, res, url, sel) {
     const m = is('GET', '/api/runs/{id}/results.csv');
     if (m) {
       const rows = resultsPage(sc, m.id, {}).rows;
-      const csv = ['ligand,status,adg_dg_kcal_mol,free_bonds', ...rows.map((r) => `${r.ligand},${r.status},${r.scores['adg.dg']?.value ?? ''},${r.flex?.free_bonds?.value ?? ''}`)].join('\n');
-      return send(res, 200, csv, { 'content-type': MIME['.csv'] });
+      const csv = ['ligand,status,adg_dg_kcal_mol,free_bonds,stop_reason,control_role,formal_charge,receptor_mode,waters_excluded', ...rows.map((r) => `${r.ligand},${r.status},${r.scores['adg.dg']?.value ?? ''},${r.flex?.free_bonds?.value ?? ''},autostop,${r.control ?? ''},${r.formal_charge ?? 0},holo,true`)].join('\n');
+      const payload = q.get('bom') === '1' || q.get('bom') === 'true' ? '\ufeff' + csv : csv;
+      return send(res, 200, payload, { 'content-type': MIME['.csv'] });
+    }
+  }
+  {
+    const m = is('GET', '/api/runs/{id}/results.xlsx');
+    if (m) {
+      return send(res, 200, Buffer.from('PK\x03\x04ligandry-xlsx-mock'), {
+        'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'content-disposition': `attachment; filename="ligandry_${m.id}.xlsx"`,
+      });
     }
   }
   {
@@ -971,6 +981,56 @@ async function api(req, res, url, sel) {
     if (m) return send(res, 200, runLog(sc, m.id));
   }
   if (is('GET', '/api/compare')) return send(res, 200, compareDoc(sc, q.get('a'), q.get('b'), q.get('mode') ?? 'screens', q.get('x'), q.get('y')));
+  if (is('GET', '/api/campaigns')) return send(res, 200, campaignsListDoc());
+  if (is('POST', '/api/campaigns/preflight')) {
+    const body = await readJson(req);
+    return send(res, 200, campaignPreflightDoc(body));
+  }
+  if (is('POST', '/api/campaigns')) {
+    const body = await readJson(req);
+    return send(res, 201, createCampaignDoc(body));
+  }
+  {
+    const m = is('GET', '/api/campaigns/{id}');
+    if (m) {
+      const doc = campaignDetailDoc(m.id);
+      return doc ? send(res, 200, doc) : fail(res, 404, 'E_NOT_FOUND', { title: 'Campaign not found.' });
+    }
+  }
+  {
+    const m = is('DELETE', '/api/campaigns/{id}');
+    if (m) return send(res, 200, { ok: true, id: m.id });
+  }
+  {
+    const m = is('POST', '/api/receptors/{id}/variants');
+    if (m) {
+      const body = await readJson(req);
+      return send(res, 200, {
+        target_id: m.id,
+        variant_id: 'var-mock01',
+        waters: body.waters ?? 'remove',
+        selected_waters: body.selected_waters ?? [],
+        waters_kept: body.waters === 'remove' ? 0 : (body.selected_waters?.length || 12),
+        waters_removed: body.waters === 'keep' ? 0 : 12,
+        has_pdbqt: true,
+        cached: false,
+      });
+    }
+  }
+  {
+    const m = is('POST', '/api/runs/{id}/rescore');
+    if (m) {
+      const body = await readJson(req);
+      if (body.rescore_engine && body.rescore_engine !== 'gnina') {
+        return fail(res, 422, 'E_RESCORE_UNSUPPORTED', { title: `Fixed-pose rescoring is not supported for '${body.rescore_engine}'.` });
+      }
+      return send(res, 200, createRescoreDoc(m.id, body));
+    }
+  }
+  {
+    const m = is('GET', '/api/runs/{id}/rescores');
+    if (m) return send(res, 200, rescoresListDoc(m.id, q.get('ligand')));
+  }
   {
     const m = is('POST', '/api/runs/{id}/exports/preview');
     if (m) {
