@@ -21,6 +21,7 @@ import json
 import os
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -334,6 +335,93 @@ def _seed_completed_run(
     return run_id
 
 
+def _stop_active_runs(opener: urllib.request.OpenerDirector, origin: str) -> None:
+    """Ask the live server to stop any active campaign/engine runs before shutting down."""
+    try:
+        st, _, doc = _request_json(opener, "GET", f"{origin}/api/runs", timeout=5.0)
+    except Exception:  # noqa: BLE001
+        return
+    if st != 200:
+        return
+    rows = doc if isinstance(doc, list) else (doc.get("runs") if isinstance(doc, dict) else [])
+    if not isinstance(rows, list):
+        return
+    active_ids = [
+        r["id"]
+        for r in rows
+        if isinstance(r, dict)
+        and isinstance(r.get("id"), str)
+        and r.get("status") not in ("done", "failed", "stopped", "interrupted")
+    ]
+    for rid in active_ids:
+        try:
+            _request_json(
+                opener,
+                "POST",
+                f"{origin}/api/runs/{rid}/stop",
+                payload={"keep_partial": False},
+                headers={"Origin": origin},
+                timeout=5.0,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _reap_tmp_root_processes(tmp_root: Path) -> None:
+    """Terminate/kill any detached-session engine subprocesses still referencing tmp_root."""
+    proc_fs = Path("/proc")
+    if not proc_fs.is_dir():
+        return
+    marker = str(tmp_root).encode("utf-8")
+    my_uid = os.getuid() if hasattr(os, "getuid") else None
+
+    def _find_pids() -> list[int]:
+        pids: list[int] = []
+        for entry in proc_fs.iterdir():
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            if pid == os.getpid():
+                continue
+            try:
+                if my_uid is not None and entry.stat().st_uid != my_uid:
+                    continue
+                cmdline = (entry / "cmdline").read_bytes()
+                if marker in cmdline:
+                    pids.append(pid)
+                    continue
+                environ = (entry / "environ").read_bytes()
+                if marker in environ:
+                    pids.append(pid)
+            except OSError:
+                continue
+        return pids
+
+    pids = _find_pids()
+    if not pids:
+        return
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        if not _find_pids():
+            return
+        time.sleep(0.1)
+    for pid in _find_pids():
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    kill_deadline = time.monotonic() + 3.0
+    while time.monotonic() < kill_deadline:
+        if not _find_pids():
+            return
+        time.sleep(0.05)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Verify built SPA + live FastAPI server E2E.")
     parser.add_argument("--port", type=int, default=18000, help="Loopback port for the live server (default: 18000)")
@@ -383,6 +471,7 @@ def main() -> int:
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        start_new_session=True,
     )
     opener = _http_client()
     try:
@@ -552,6 +641,9 @@ def main() -> int:
             if pw_res.returncode != 0:
                 raise RuntimeError(f"Playwright real-temp spec failed with exit code {pw_res.returncode}")
 
+        # Stop any background campaign runs (e.g. boltz2 launched by /campaigns/new) before session shutdown
+        _stop_active_runs(opener, origin)
+
         # Clean shutdown via DELETE /api/session
         st_del, _, del_doc = _request_json(
             opener,
@@ -569,11 +661,38 @@ def main() -> int:
                 proc.wait(timeout=5.0)
             except subprocess.TimeoutExpired:
                 proc.kill()
+                proc.wait(timeout=5.0)
+        if hasattr(os, "killpg"):
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            else:
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    try:
+                        os.killpg(proc.pid, 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(0.1)
+                else:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    kill_deadline = time.monotonic() + 2.0
+                    while time.monotonic() < kill_deadline:
+                        try:
+                            os.killpg(proc.pid, 0)
+                        except ProcessLookupError:
+                            break
+                        time.sleep(0.05)
+        _reap_tmp_root_processes(tmp_root)
         if proc.stdout is not None:
             out = proc.stdout.read()
             if out and ("Traceback" in out):
                 print("[live-server] Server stderr/stdout excerpt:\n" + out[-2000:], file=sys.stderr)
-        shutil.rmtree(tmp_root, ignore_errors=True)
+        shutil.rmtree(tmp_root)
 
 
 if __name__ == "__main__":

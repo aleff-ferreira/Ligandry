@@ -208,8 +208,8 @@ export function formatPercent(fraction: number, maximumDecimals = 0): string {
 }
 
 /** Short hashes are 6 hex characters; the full hash belongs in the popover. Never grouped. */
-export function formatHash(hash: string, length = 6): string {
-  return hash.slice(0, length);
+export function formatHash(hash: string | null | undefined, length = 6): string {
+  return (hash ?? '').slice(0, length);
 }
 
 /** Seeds are printed as written, mono, never grouped. */
