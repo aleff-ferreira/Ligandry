@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { asAppError, resultSummaryQuery, resultsQuery, runQuery, type Figure as FigureDoc } from '../../shared/api';
 import { EnrichmentCurve, ScatterChart, ScoreLandscape, resultAggregatesQuery, seriesFromStarts, type EnrichmentData, type LandscapeSeries, type ScatterPoint } from '../../shared/charts';
 import { FlexBadge, type FlexSummary } from '../../shared/chem';
-import { additionalUnit, decodeFilters, decodeSearch, encodeFilters, encodeSearch, formatCount, formatDecimal } from '../../shared/lib';
+import { additionalUnit, controlKindWord, decodeFilters, decodeSearch, encodeFilters, encodeSearch, formatCount, formatDecimal } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { useBreadcrumb, usePageShortcut, useRunBanner, useSearchFocus } from '../../shared/shell';
 import { flexSummaryOf, type RawFlex } from './flexSummary';
@@ -986,7 +986,7 @@ export function ResultsPage() {
                           {row.control ? (
                             <Tag tone="strong">
                               {copy("ui.results_page.control", {
-                                kind: row.control,
+                                kind: controlKindWord(row.control),
                               })}
                             </Tag>
                           ) : null}

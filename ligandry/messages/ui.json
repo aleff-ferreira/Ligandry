@@ -859,6 +859,8 @@
   "ui.results_page.col.flex": "Flexibility",
   "ui.results_page.col.flags": "Flags",
   "ui.results_page.control": "Control: {kind}",
+  "ui.results_page.control_kind.binder": "binder",
+  "ui.results_page.control_kind.nonbinder": "non-binder",
   "ui.molecule_page.title": "Molecule detail",
   "ui.molecule_page.back": "Back to results",
   "ui.molecule_page.scores": "Scores",
