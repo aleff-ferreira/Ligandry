@@ -49,7 +49,13 @@ test.describe('F10 O1 & O2a-d: multi-chain zinc target, chain cleanup, histidine
     // O2c: Unchecking Chain A removes Chain A's ZN metal card and A:10 histidine via PATCH /api/receptors/tgt-mmp1-zn.
     const chainACheckbox = report.getByRole('checkbox', { name: /Chain A \(protein/ });
     await expect(chainACheckbox).toBeChecked();
-    await chainACheckbox.uncheck();
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.url().includes('/api/receptors/tgt-mmp1-zn') && r.request().method() === 'PATCH' && r.status() === 200,
+      ),
+      chainACheckbox.click(),
+    ]);
+    await expect(chainACheckbox).not.toBeChecked();
     await expect(heteroSection).not.toContainText('ZN (Chain A)');
     await expect(heteroSection).toContainText('ZN (Chain M) ×2');
     await expect(report.getByRole('combobox', { name: 'A:10' })).toHaveCount(0);
@@ -57,7 +63,12 @@ test.describe('F10 O1 & O2a-d: multi-chain zinc target, chain cleanup, histidine
     // O2a + O1: Toggle Waters to keep, run Prepare protein now, verify Waters stays keep & PROPKA tag appears,
     // and an immediate histidine override PATCH succeeds with 200 (zero 412 race).
     const watersSwitch = report.locator('[data-setting="target:waters"]').getByRole('switch');
-    await watersSwitch.click();
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.url().includes('/api/receptors/tgt-mmp1-zn') && r.request().method() === 'PATCH' && r.status() === 200,
+      ),
+      watersSwitch.click(),
+    ]);
     await expect(watersSwitch).toBeChecked();
 
     await report.getByRole('button', { name: 'Prepare protein now' }).click();

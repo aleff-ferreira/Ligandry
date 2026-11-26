@@ -23,6 +23,7 @@ test.describe('@real built SPA + live FastAPI + SQLite + worker E2E', () => {
   test('@real authenticates via launcher link, runs target/engines/protonation/campaigns, and verifies seeded SQLite results, exports, report & GNINA rescore', async ({
     page,
   }) => {
+    test.setTimeout(120_000);
     const consoleErrors: string[] = [];
     const pageErrors: string[] = [];
     const serverErrors: string[] = [];
@@ -69,11 +70,29 @@ test.describe('@real built SPA + live FastAPI + SQLite + worker E2E', () => {
 
     // Verify Prepare protein now runs without 412 race against real backend
     const prepareBtn = report.getByRole('button', { name: 'Prepare protein now' });
-    if (await prepareBtn.isVisible()) {
-      await prepareBtn.click();
-      await expect(report).toContainText(/added hydrogens at pH 7\.4|Prepared/i, { timeout: 30_000 });
-      await expect(watersSwitch).toBeChecked();
-    }
+    await expect(prepareBtn).toBeVisible();
+    await prepareBtn.click();
+    await expect(report).toContainText(/added hydrogens at pH 7\.4|Prepared/i, { timeout: 30_000 });
+    await expect(watersSwitch).toBeChecked();
+
+    // O1: Immediate post-prep PATCH (toggle Waters off then back to keep) succeeds with 200 (zero 412 race)
+    const [patchOffRes] = await Promise.all([
+      page.waitForResponse(
+        (r) => r.url().includes(`/api/receptors/${TARGET_ID}`) && r.request().method() === 'PATCH',
+      ),
+      watersSwitch.click(),
+    ]);
+    expect(patchOffRes.status()).toBe(200);
+    await expect(watersSwitch).not.toBeChecked();
+
+    const [patchOnRes] = await Promise.all([
+      page.waitForResponse(
+        (r) => r.url().includes(`/api/receptors/${TARGET_ID}`) && r.request().method() === 'PATCH',
+      ),
+      watersSwitch.click(),
+    ]);
+    expect(patchOnRes.status()).toBe(200);
+    await expect(watersSwitch).toBeChecked();
 
     // 2. O4 & O8e: Screen name blank by default & AutoDock-GPU Custom effort controls
     await page.goto('/screens/new/engines');
@@ -126,13 +145,15 @@ test.describe('@real built SPA + live FastAPI + SQLite + worker E2E', () => {
     await expect(page.locator('[data-applicability-matrix]')).toBeVisible();
     await page.getByRole('combobox', { name: 'Base target receptor' }).selectOption(TARGET_ID);
     await page.getByRole('combobox', { name: 'Molecule set' }).selectOption(LIB_ID);
-    await page.getByRole('checkbox', { name: 'Add selected crystallographic waters treatment' }).check();
+    const addSelectedWaters = page.getByRole('checkbox', { name: 'Add selected crystallographic waters treatment' });
+    await expect(addSelectedWaters).toBeVisible({ timeout: 15_000 });
+    await addSelectedWaters.check();
     const firstWater = page.getByRole('checkbox', { name: /(?:HOH:|A:)/ }).first();
-    if (await firstWater.isVisible()) {
-      await firstWater.check();
-    }
+    await expect(firstWater).toBeVisible({ timeout: 15_000 });
+    await firstWater.check();
     await page.getByRole('checkbox', { name: 'boltz2' }).check();
     await expect(page.locator('[data-applicability-cell="hydrated__boltz2"]')).toContainText('Collapsed -> dry__boltz2');
+    await expect(page.locator('[data-applicability-cell="selected_waters__boltz2"]')).toContainText('Collapsed -> dry__boltz2');
     await page.getByRole('button', { name: 'Launch campaign matrix' }).click();
     await expect(page.locator('[data-campaign-matrix]')).toBeVisible({ timeout: 15_000 });
 
@@ -189,15 +210,16 @@ test.describe('@real built SPA + live FastAPI + SQLite + worker E2E', () => {
     await page.goto(`/screens/${RUN_ID}/rescore?ligand=benznidazole&engine=gnina`);
     await expect(page.getByRole('heading', { name: 'Saved-pose rescoring (fixed geometry)' })).toBeVisible();
     const rescoreWater = page.getByRole('checkbox', { name: /(?:HOH:|A:)/ }).first();
-    if (await rescoreWater.isVisible()) {
-      await rescoreWater.check();
-    }
+    await expect(rescoreWater).toBeVisible({ timeout: 15_000 });
+    await rescoreWater.check();
     const minCheckbox = page.getByRole('checkbox', { name: 'Minimize (--minimize)' });
-    if (await minCheckbox.isVisible()) {
-      await minCheckbox.check();
-    }
+    await expect(minCheckbox).toBeVisible();
+    await minCheckbox.check();
     await page.getByRole('button', { name: 'Run fixed-pose rescore' }).click();
-    await expect(page.locator('[data-rescore-results]').first()).toBeVisible({ timeout: 30_000 });
+    const rescoreSection = page.locator('[data-rescore-results]').first();
+    await expect(rescoreSection).toBeVisible({ timeout: 60_000 });
+    await expect(rescoreSection).toContainText('Local minimized (--minimize)');
+    await expect(rescoreSection.locator('[data-rescore-treatment="selected"]')).toBeVisible();
 
     // Confirm zero runtime/console/5xx errors across entire live-server tour
     expect(consoleErrors, `Unexpected browser console errors: ${consoleErrors.join('; ')}`).toEqual([]);

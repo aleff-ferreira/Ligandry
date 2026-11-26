@@ -46,7 +46,10 @@ export function CampaignNewPage() {
           analysis?: { waters?: { instances?: Array<{ id: string; polymer_distance_A?: number | null }> } };
         }
       | undefined;
-    const raw = rec?.waters?.instances ?? rec?.water_instances ?? rec?.analysis?.waters?.instances ?? [];
+    const raw =
+      [rec?.waters?.instances, rec?.water_instances, rec?.analysis?.waters?.instances].find(
+        (a) => Array.isArray(a) && a.length > 0,
+      ) ?? [];
     return raw.slice(0, 24);
   }, [recDetail.data]);
 

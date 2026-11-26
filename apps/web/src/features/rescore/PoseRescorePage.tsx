@@ -99,7 +99,10 @@ export function PoseRescorePage({ search }: { search?: RescoreSearch }) {
           analysis?: { waters?: { instances?: WaterInstance[] } };
         }
       | undefined;
-    const raw = rec?.waters?.instances ?? rec?.water_instances ?? rec?.analysis?.waters?.instances ?? [];
+    const raw =
+      [rec?.waters?.instances, rec?.water_instances, rec?.analysis?.waters?.instances].find(
+        (a) => Array.isArray(a) && a.length > 0,
+      ) ?? [];
     return raw.slice(0, 24);
   }, [recDetail.data]);
 
