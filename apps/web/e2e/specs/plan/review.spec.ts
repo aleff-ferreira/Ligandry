@@ -274,8 +274,9 @@ test.describe('NEW.REVIEW', () => {
     const checks = page.locator('[data-trust-checks]');
     for (const box of await checks.getByRole('checkbox').all()) await expect(box).not.toBeChecked();
     await checks.getByRole('checkbox', { name: /Re-dock the reference molecule first/ }).check();
+    await checks.getByRole('checkbox', { name: /Dock the .* control.* first/ }).check();
     await checks.getByRole('checkbox', { name: 'Random pilot of 50 (seed 7)' }).check();
-    await expect.poll(() => (double.drafts.values().next().value as { trust_checks: unknown }).trust_checks, { timeout: 8000 }).toEqual({ redock: true, controls_first: false, pilot: { n: 50, seed: 7 } });
+    await expect.poll(() => (double.drafts.values().next().value as { trust_checks: unknown }).trust_checks, { timeout: 8000 }).toEqual({ redock: true, controls_first: true, pilot: { n: 50, seed: 7 } });
   });
 
   for (const theme of ['dark', 'light'] as const) {

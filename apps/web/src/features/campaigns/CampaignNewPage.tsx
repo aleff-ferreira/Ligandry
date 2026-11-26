@@ -39,8 +39,14 @@ export function CampaignNewPage() {
   const recDetail = useQuery({ ...receptorQuery(activeReceptorId), enabled: Boolean(activeReceptorId) });
 
   const waterInstances = useMemo(() => {
-    const rec = recDetail.data as { waters?: { instances?: Array<{ id: string; polymer_distance_A?: number | null }> }; water_instances?: Array<{ id: string; polymer_distance_A?: number | null }> } | undefined;
-    const raw = rec?.waters?.instances ?? rec?.water_instances ?? [];
+    const rec = recDetail.data as
+      | {
+          waters?: { instances?: Array<{ id: string; polymer_distance_A?: number | null }> };
+          water_instances?: Array<{ id: string; polymer_distance_A?: number | null }>;
+          analysis?: { waters?: { instances?: Array<{ id: string; polymer_distance_A?: number | null }> } };
+        }
+      | undefined;
+    const raw = rec?.waters?.instances ?? rec?.water_instances ?? rec?.analysis?.waters?.instances ?? [];
     return raw.slice(0, 24);
   }, [recDetail.data]);
 

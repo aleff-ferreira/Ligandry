@@ -34,6 +34,8 @@ export interface MockOptions {
   failLedger?: number;
   /** Make the n-th next POST /api/plan answer 500. */
   failPlan?: number;
+  /** Number of molecules with ionisable groups drawn neutral (O6). */
+  drawnNeutral?: number;
 }
 
 interface Molecule {
@@ -313,6 +315,26 @@ export async function installFlexMock(page: Page, options: MockOptions = {}): Pr
     const headlinePlain = headline.map((t) => t.text).join('');
     const changed = Object.keys(opts()).filter((k) => !['mode', 'ack', 'ligands'].includes(k));
     const draftHash = `h${version}`;
+    const drawnNeutral = options.drawnNeutral ?? 0;
+    const protonationNotices: Json[] =
+      drawnNeutral > 0
+        ? [
+            {
+              id: 'n-lig-prot',
+              code: 'X-LIG-PROTONATION',
+              severity: 'heads_up',
+              title: `${drawnNeutral} molecules have an acid or amine drawn neutral. They will be docked neutral.`,
+              cause: null,
+              effect: null,
+              raw: null,
+              subject: null,
+              fixes: [],
+              evidence: 'rdkit',
+              persistent: true,
+              group: 'protonation',
+            },
+          ]
+        : [];
     return {
       ...fake,
       plan_id: `pln-${draftHash}`,
@@ -322,12 +344,12 @@ export async function installFlexMock(page: Page, options: MockOptions = {}): Pr
       can_start: open.length === 0,
       start_label: '',
       decisions: decs,
-      notices: [],
+      notices: protonationNotices,
       blockers: [],
       sentence: headline,
       sentence_plain: headlinePlain,
       target: { chains: ['A'], flexibility: 'rigid', hetero_actions: [], hydrogens: 'added', name: 'tr.pdb', ph: null, prepared: null, receptor_id: 'tgt-tr', sentence: 'The protein is held rigid.', sha256: 'abc' },
-      molecules: { controls: [], drawn_neutral: 0, library_id: 'abcdef123456', name: 'Flexibility rehearsal', protonation_note: '', selected: n, selection: {}, sha256: 'def', shape: 'keep_file_3d', shape_seed: 42, supplied_pdbqt: molecules.some((m) => m.kind === 'supplied') ? 1 : 0, total: n },
+      molecules: { controls: [], drawn_neutral: drawnNeutral, library_id: 'abcdef123456', name: 'Flexibility rehearsal', protonation_note: '', selected: n, selection: {}, sha256: 'def', shape: 'keep_file_3d', shape_seed: 42, supplied_pdbqt: molecules.some((m) => m.kind === 'supplied') ? 1 : 0, total: n },
       readiness: Object.fromEntries(['target', 'pocket', 'molecules', 'engines', 'flexibility', 'gpu', 'disk', 'network'].map((k) => [k, { status: k === 'flexibility' && open.length > 0 ? 'needs_you' : 'ok', text: k }])),
       engines: [
         { id: 'autodock-gpu', name: 'AutoDock-GPU', use: true, status: 'ready', limits, reads_file: 'pdbqt', protein: { sentence: 'The protein is held rigid.', treatment: 'rigid' }, honours: { free_bonds: 'honoured', frozen_bonds: 'honoured', opened_macrocycle: 'honoured', rigid_body: 'honoured' }, effective_params: {}, command: ['autodock_gpu'], counts: { changed: 0, excluded: 0, needs_decision: 0, skipped: 0, will_dock: n } },

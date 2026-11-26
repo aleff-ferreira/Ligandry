@@ -45,4 +45,16 @@ test.describe('F14 metalloprotein contacts, paired-receptor validity and provena
     expect(text).not.toMatch(/\{\w+\}/);
     await expectNoSeriousAxeViolations(page);
   });
+
+  test('O9b: ResultsPage surfaces cofactor-free receptor mode warnings for extension engines', async ({ page }) => {
+    await signIn(page, '/', { state: 'screens' });
+    await open(page, '/screens/run-protomers/results', { state: 'screens' });
+
+    const banner = page.locator('[data-results-cofactor-warning]');
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText('boltz2');
+    await expect(banner).toContainText('ZN');
+    await expect(banner).toContainText('dynamicbind');
+    await expectNoSeriousAxeViolations(page);
+  });
 });

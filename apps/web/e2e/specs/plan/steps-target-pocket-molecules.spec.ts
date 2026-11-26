@@ -101,6 +101,10 @@ test.describe('W5 wizard steps: NEW.TARGET, NEW.POCKET, NEW.MOLECULES', () => {
     await page.getByRole('button', { name: 'Look up and add' }).click();
     await expect(page.locator('[data-lookup-error]')).toContainText("No compound matching 'nonexistent-xyz' was found in PubChem.", { timeout: 8000 });
 
+    await lookup.fill('offline');
+    await page.getByRole('button', { name: 'Look up and add' }).click();
+    await expect(page.locator('[data-lookup-error]')).toContainText(/Needs the internet|PubChem could not be reached/i, { timeout: 8000 });
+
     expect(await unexplainedDisabled(page)).toEqual([]);
     await expectNoSeriousAxeViolations(page);
   });

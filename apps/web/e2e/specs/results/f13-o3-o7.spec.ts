@@ -17,6 +17,16 @@ test.describe('F13 O3 & O7', () => {
     await expect(gnGroup).toContainText('higher ranks first');
     await expect(gnGroup).not.toContainText('kcal/mol');
 
+    // Assert intra-engine sort direction: lower kcal/mol first for ADG (-8.4 before -7.9), higher CNNaffinity first for GNINA (6.21 before 5.87).
+    await expect(adGroup.locator('a', { hasText: 'nifurtimox' })).toBeVisible({ timeout: 10_000 });
+    await expect(gnGroup.locator('a', { hasText: 'nifurtimox' })).toBeVisible({ timeout: 10_000 });
+    const adCards = await adGroup.locator('a').evaluateAll((els) => els.map((e) => e.textContent ?? ''));
+    expect(adCards[0]).toContain('benznidazole');
+    expect(adCards[1]).toContain('nifurtimox');
+    const gnCards = await gnGroup.locator('a').evaluateAll((els) => els.map((e) => e.textContent ?? ''));
+    expect(gnCards[0]).toContain('benznidazole');
+    expect(gnCards[1]).toContain('nifurtimox');
+
     const filter = page.locator('[data-live-engine-filter]');
     await expect(filter).toBeVisible();
     await filter.getByRole('button', { name: /GNINA/i }).click();
@@ -62,6 +72,26 @@ test.describe('F13 O3 & O7', () => {
 
     await open(page, '/screens/run-gated/results/benznidazole', { state: 'screens' });
     await expect(page.getByTestId('hit-gated-banner')).toBeVisible();
+    await expect(page.locator('[data-hit-badge]')).toHaveCount(0);
+    await expectNoSeriousAxeViolations(page);
+  });
+
+  test('O7: RUN.LIVE renders controls_first banner and transitions on SSE run.stage(controls_first); RESULTS gates HIT_GATED_CONTROL_FAILED', async ({
+    page,
+  }) => {
+    await signIn(page, '/', { state: 'running' });
+    await open(page, '/screens/run-controls', { state: 'running' });
+
+    const cfBanner = page.getByTestId('controls-first-banner');
+    await expect(cfBanner).toBeVisible({ timeout: 10_000 });
+    await expect(cfBanner).toHaveAttribute('data-controls-passed', 'false', { timeout: 10_000 });
+    await expect(cfBanner).toContainText('apigenin');
+    await expectNoSeriousAxeViolations(page);
+
+    await open(page, '/screens/run-control-failed/results', { state: 'screens' });
+    const gateBanner = page.getByTestId('hit-gated-banner');
+    await expect(gateBanner).toBeVisible();
+    await expect(gateBanner).toContainText('trypanothione-fragment');
     await expect(page.locator('[data-hit-badge]')).toHaveCount(0);
     await expectNoSeriousAxeViolations(page);
   });
