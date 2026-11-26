@@ -204,7 +204,7 @@ export function RecordPage() {
           <div>
             <dt className="text-ink-3">{copy('ui.molsets.title')}</dt>
             <dd className="font-[500] text-ink">
-              {data.inputs.library.name} <span className="mono text-xs text-ink-3">{formatHash(data.inputs.library.sha256)}</span>
+              {data.inputs.library.name} <span className="mono text-xs text-ink-3">{formatHash(data.inputs.library.sha256 ?? '')}</span>
             </dd>
           </div>
         </dl>

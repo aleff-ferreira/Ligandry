@@ -26,7 +26,7 @@ import { samplesDoc, receptorsPage, receptorDoc, librariesPage, libraryDoc, libr
 import { validityDoc, validityReference } from './data/validity.mjs';
 import { aggregatesDoc } from './data/aggregates.mjs';
 import { defaultsDoc } from './data/defaults.mjs';
-import { runsPage, runDoc, runTimeline, resultsPage, resultSummary, moleculeDoc, posesDoc, poseContactsDoc, poseMeta, poseFile, receptorFile, recordDoc, receiptsDoc, ledgerPage, compareDoc, exportJob, exportPreviewDoc, exportScriptText, runLog, campaignsListDoc, campaignPreflightDoc, createCampaignDoc, campaignDetailDoc, rescoresListDoc, createRescoreDoc } from './data/runs.mjs';
+import { runsPage, runDoc, runTimeline, resultsPage, resultSummary, moleculeDoc, posesDoc, poseContactsDoc, poseMeta, poseFile, receptorFile, recordDoc, receiptsDoc, ledgerPage, compareDoc, exportJob, exportPreviewDoc, exportScriptText, runLog, campaignsListDoc, campaignPreflightDoc, createCampaignDoc, campaignDetailDoc, rescoresListDoc, createRescoreDoc, runReportHtml } from './data/runs.mjs';
 
 const here = resolve(fileURLToPath(import.meta.url), '..');
 const repoRoot = resolve(here, '../../..');
@@ -363,9 +363,10 @@ function getClientReceptor(sc, client, id) {
   const base = receptorDoc(sc, id);
   if (!base) return null;
   const copy = structuredClone(base);
+  const keptChains = Array.isArray(copy.chains) ? copy.chains.filter((c) => c.keep !== false).map((c) => c.id) : [];
   copy.version = 1;
   copy.choices = {
-    chains: Array.isArray(copy.chains) ? copy.chains.map((c) => c.id) : [],
+    chains: keptChains,
     model: copy.model_chosen ?? 1,
     altloc: 'highest_occupancy',
     waters: typeof copy.waters === 'object' && copy.waters ? copy.waters.choice : 'remove',
@@ -375,6 +376,12 @@ function getClientReceptor(sc, client, id) {
     ph: copy.ph ?? 7.4,
     histidines: {},
   };
+  if (Array.isArray(copy.hetero)) {
+    copy.hetero = copy.hetero.filter((h) => !h.chain || keptChains.includes(h.chain));
+  }
+  if (Array.isArray(copy.histidines)) {
+    copy.histidines = copy.histidines.filter((h) => !h.chain || keptChains.includes(h.chain));
+  }
   copy.prepared_state = copy.prepared ? { state: 'done', text: null, error: null, job_id: null } : { state: 'none', text: null, error: null, job_id: null };
   receptorStore.set(key, copy);
   return copy;
@@ -543,6 +550,9 @@ async function api(req, res, url, sel) {
               actions: [`added hydrogens at pH ${doc.ph}`],
               text: `Prepared protein sha256 ${doc.sha256.slice(0, 8)}...`,
             };
+            if (Array.isArray(doc.histidines)) {
+              doc.histidines = doc.histidines.map((h) => (h.id === 'M:222' ? { ...h, propka: 'HID' } : h));
+            }
           }
         }
         return send(res, 200, {
@@ -657,6 +667,20 @@ async function api(req, res, url, sel) {
       if (Array.isArray(patch.chains)) {
         doc.choices.chains = patch.chains;
         doc.chains = doc.chains.map((c) => ({ ...c, keep: patch.chains.includes(c.id) }));
+        const base = receptorDoc(sc, m.id);
+        if (base && Array.isArray(base.hetero)) {
+          doc.hetero = structuredClone(base.hetero)
+            .filter((h) => !h.chain || patch.chains.includes(h.chain))
+            .map((h) => {
+              const key = h.key ?? h.code ?? h.resname;
+              return doc.choices.hetero[key] ? { ...h, choice: doc.choices.hetero[key] } : h;
+            });
+        }
+        if (base && Array.isArray(base.histidines)) {
+          doc.histidines = structuredClone(base.histidines)
+            .filter((h) => !h.chain || patch.chains.includes(h.chain))
+            .map((h) => (Object.prototype.hasOwnProperty.call(doc.choices.histidines, h.id) ? { ...h, choice: doc.choices.histidines[h.id] } : h));
+        }
       }
       if (typeof patch.ph === 'number') {
         doc.ph = patch.ph;
@@ -979,6 +1003,13 @@ async function api(req, res, url, sel) {
   {
     const m = is('GET', '/api/runs/{id}/log');
     if (m) return send(res, 200, runLog(sc, m.id));
+  }
+  {
+    const m = is('GET', '/api/runs/{id}/report');
+    if (m) {
+      const html = runReportHtml(sc, m.id);
+      return html ? send(res, 200, html, { 'content-type': MIME['.html'] }) : fail(res, 404, 'E_NOT_FOUND', { title: 'This screen is not here.' });
+    }
   }
   if (is('GET', '/api/compare')) return send(res, 200, compareDoc(sc, q.get('a'), q.get('b'), q.get('mode') ?? 'screens', q.get('x'), q.get('y')));
   if (is('GET', '/api/campaigns')) return send(res, 200, campaignsListDoc());

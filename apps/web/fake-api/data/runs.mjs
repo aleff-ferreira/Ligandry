@@ -70,7 +70,154 @@ const RUNS = {
     problems: 1,
     is_example: false,
   },
+  "run-control-failed": {
+    name: "Control-gated screen (failed control)",
+    status: "done",
+    stage: "finished",
+    paused: false,
+    problems: 1,
+    is_example: false,
+  },
+  "run-controls": {
+    name: "Controls-first screen",
+    status: "running",
+    stage: "controls_first",
+    paused: false,
+    problems: 0,
+    is_example: false,
+    controls_first: {
+      enabled: true,
+      phase: "controls",
+      controls_done: 1,
+      controls_total: 2,
+      passed: null,
+      failed_controls: [],
+      roc_auc: null,
+      by_engine: {
+        "autodock-gpu": {
+          enabled: true,
+          phase: "controls",
+          engine: "autodock-gpu",
+          controls_done: 1,
+          controls_total: 2,
+          passed: null,
+          failed_controls: [],
+          roc_auc: null,
+        },
+      },
+    },
+  },
+  "run-protomers": {
+    name: "Quercetin protomers vs MMP-1",
+    status: "done",
+    stage: "finished",
+    paused: false,
+    problems: 0,
+    is_example: false,
+    receptor_id: "tgt-cofactor",
+  },
+  "run-clean": {
+    name: "Clean converged screen",
+    status: "done",
+    stage: "finished",
+    paused: false,
+    problems: 0,
+    is_example: false,
+  },
 };
+
+const PROTOMER_RESULTS = [
+  {
+    ligand: "quercetin_neutral",
+    status: "done",
+    rank: 1,
+    free: 6,
+    adg: -7.6,
+    gn: 6.1,
+    flags: [],
+    heavy: 22,
+    logp: 1.99,
+    formal_charge: 0,
+    protonation: { parent: "Quercetin", label: "pH 7.4 · 0 · 32%", probability: 0.32, ph: 7.4 },
+    chemotype: {
+      cluster_id: 1,
+      cluster_size: 2,
+      protomer_count: 2,
+      skeleton_count: 1,
+      is_protomer_group: true,
+      is_rep: true,
+      representative: "quercetin_neutral",
+      similarity_to_rep: 1.0,
+    },
+  },
+  {
+    ligand: "quercetin_4primeO",
+    status: "done",
+    rank: 2,
+    free: 6,
+    adg: -8.2,
+    gn: 6.4,
+    flags: [],
+    heavy: 22,
+    logp: 0.95,
+    formal_charge: -1,
+    protonation: { parent: "Quercetin", label: "pH 7.4 · −1 · 68%", probability: 0.68, ph: 7.4 },
+    chemotype: {
+      cluster_id: 1,
+      cluster_size: 2,
+      protomer_count: 2,
+      skeleton_count: 1,
+      is_protomer_group: true,
+      is_rep: false,
+      representative: "quercetin_neutral",
+      similarity_to_rep: 1.0,
+    },
+  },
+  {
+    ligand: "apigenin",
+    status: "done",
+    rank: 3,
+    free: 4,
+    adg: -7.1,
+    gn: 5.5,
+    flags: [],
+    heavy: 20,
+    logp: 2.58,
+    formal_charge: 0,
+    chemotype: {
+      cluster_id: 2,
+      cluster_size: 1,
+      protomer_count: 1,
+      skeleton_count: 1,
+      is_protomer_group: false,
+      is_rep: true,
+      representative: "apigenin",
+      similarity_to_rep: 1.0,
+    },
+  },
+  {
+    ligand: "kaempferol",
+    status: "done",
+    rank: 4,
+    free: 5,
+    adg: -6.9,
+    gn: 5.3,
+    flags: [],
+    heavy: 21,
+    logp: 2.28,
+    formal_charge: 0,
+    chemotype: {
+      cluster_id: 3,
+      cluster_size: 1,
+      protomer_count: 1,
+      skeleton_count: 1,
+      is_protomer_group: false,
+      is_rep: true,
+      representative: "kaempferol",
+      similarity_to_rep: 1.0,
+    },
+  },
+];
 
 /** The six Example molecules plus the rows that show the remaining Figure states and an invalid score. */
 const RESULTS = [
@@ -495,7 +642,8 @@ export function runDoc(sc, id) {
     id,
     name: r.name,
     status: r.status,
-    config: {},
+    config: { receptor_id: r.receptor_id ?? (id === "run-finished" ? "tgt-cofactor" : "tgt-tr") },
+    ...(r.controls_first ? { controls_first: r.controls_first } : {}),
     created: Date.now() / 1000 - 7200,
     finished: r.status === "done" ? Date.now() / 1000 - 3600 : null,
     counts: {
@@ -633,7 +781,7 @@ export function runDoc(sc, id) {
       ? planDoc(sc, "drf-rehearsal").decisions.slice(0, 1)
       : [],
     problems: r.problems,
-    last_event_seq: r.status === "running" ? 6 : 24,
+    last_event_seq: id === "run-controls" ? 0 : r.status === "running" ? 6 : 24,
     epoch: 1,
     events_persisted: true,
     urls: {
@@ -673,6 +821,25 @@ export function runTimeline(sc, id) {
     expected: { "autodock-gpu": 12, gnina: 12 },
     epoch_reason: "start",
   });
+  if (id === "run-controls") {
+    push("run.stage", {
+      stage: "controls_first",
+      state: "failed",
+      engine: "autodock-gpu",
+      counts: { done: 2, total: 2 },
+      controls_passed: false,
+      failed_controls: ["apigenin"],
+      roc_auc: 0.30,
+    });
+    push("log.batch", {
+      engine: "autodock-gpu",
+      ligand: null,
+      stream: "stdout",
+      offset: 0,
+      lines: ["Controls-first: apigenin failed control check (ROC-AUC 0.30)"],
+    });
+    return events;
+  }
   push("run.stage", {
     stage: "prep",
     state: "running",
@@ -868,7 +1035,8 @@ export function resultsPage(
   const start = cursor
     ? Number(Buffer.from(cursor, "base64").toString("utf8"))
     : 0;
-  let rows = RESULTS.map(resultRow);
+  const sourceRows = id === "run-protomers" ? PROTOMER_RESULTS : RESULTS;
+  let rows = sourceRows.map(resultRow);
   if (q)
     rows = rows.filter((r) => r.ligand.toLowerCase().includes(q.toLowerCase()));
   const page = rows.slice(start, start + limit);
@@ -923,6 +1091,77 @@ export function resultsPage(
 }
 
 export function resultSummary(sc, id) {
+  if (id === "run-control-failed") {
+    const reason =
+      "Hit calls withheld: designated positive control trypanothione-fragment failed docking.";
+    const hitGate = {
+      gated: true,
+      reason_code: "HIT_GATED_CONTROL_FAILED",
+      reason,
+      auc: 0.62,
+      auc_threshold: 0.5,
+      raw_hits: 2,
+      raw_hit_names: ["benznidazole", "nifurtimox"],
+      failed_controls: ["trypanothione-fragment"],
+    };
+    return {
+      run_id: id,
+      text: `0 validated hits (2 candidates withheld). ${reason}`,
+      hits: 0,
+      hit_names: [],
+      hit_gated: true,
+      hit_gate: hitGate,
+      found: {
+        text: `0 validated hits (2 candidates withheld). ${reason}`,
+        hits: 0,
+        hit_names: [],
+        hit_gated: true,
+        hit_gate: hitGate,
+        rule: { kind: "beats_control", applicable: true, text: "better than the control (trypanothione-fragment)" },
+        comparable: { protein: true, box: true, flexibility: true, engine_versions: true, seeds: true, text: ["same protein", "same box"] },
+      },
+      counts: { docked: 10, failed: 1, skipped: 1, invalid: 1 },
+      comparable: ["same protein", "same box", "same seeds", "same engine versions"],
+      not_comparable: [],
+      top: [],
+      histogram: { bins: [-9, -8, -7, -6, -5, -4], counts: [1, 2, 2, 2, 2, 1] },
+      enrichment: null,
+      diversity: { clusters: 6, clustered: 8, cutoff_tanimoto: 0.65 },
+    };
+  }
+  if (id === "run-protomers") {
+    return {
+      run_id: id,
+      text: "Finished: 4 of 4 protomers/molecules docked by AutoDock-GPU and GNINA.",
+      hits: 1,
+      hit_names: ["quercetin_neutral"],
+      hit_gated: false,
+      found: {
+        text: "Finished: 4 of 4 protomers/molecules docked by AutoDock-GPU and GNINA.",
+        hits: 1,
+        hit_names: ["quercetin_neutral"],
+        hit_gated: false,
+        rule: {
+          kind: "top_percent",
+          small_set: true,
+          effective_fraction: 0.25,
+          text: "top 5% (effective 25%: rank 1 of 4)",
+        },
+        comparable: { protein: true, box: true, flexibility: true, engine_versions: true, seeds: true, text: ["same protein", "same box"] },
+      },
+      counts: { docked: 4, failed: 0, skipped: 0, invalid: 0 },
+      comparable: ["same protein", "same box", "same seeds", "same engine versions"],
+      not_comparable: [],
+      cofactor_warnings: [
+        { engine: "boltz2", receptor_mode: "sequence_only", cofactors_excluded: true, excluded_cofactors: ["ZN"], waters_excluded: true },
+        { engine: "dynamicbind", receptor_mode: "protein_only", cofactors_excluded: true, excluded_cofactors: ["ZN"], waters_excluded: true },
+      ],
+      top: PROTOMER_RESULTS.slice(0, 2).map((r) => ({ ligand: r.ligand, score: scoreCell(r) })),
+      histogram: { bins: [-9, -8, -7, -6], counts: [1, 2, 1, 0] },
+      enrichment: null,
+      diversity: { clusters: 3, clustered: 4, cutoff_tanimoto: 0.65 },
+    };
+  }
   if (id === "run-gated") {
     const reason =
       "Hit calls withheld: control ROC-AUC is 0.42 (<= 0.50 threshold; control separation is no better than random).";
@@ -1040,7 +1279,7 @@ export function resultSummary(sc, id) {
 }
 
 export function moleculeDoc(sc, id, ligand) {
-  const row = RESULTS.find((r) => r.ligand === ligand);
+  const row = (id === "run-protomers" ? PROTOMER_RESULTS : RESULTS).find((r) => r.ligand === ligand) ?? RESULTS.find((r) => r.ligand === ligand);
   if (!row) return null;
   const audit = planLigandAudit(sc, ligand);
   const dg = typeof row.adg === "number" ? row.adg : null;
@@ -2382,4 +2621,14 @@ export function createRescoreDoc(runId, body = {}) {
   FAKE_RESCORES.set(runId, [doc, ...existing]);
   return doc;
 }
+
+export function runReportHtml(sc, id) {
+  const r = RUNS[id];
+  if (!r) return null;
+  if (id === "run-clean") {
+    return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Ligandry report: ${r.name}</title></head><body><header><h1>${r.name}</h1><div class="muted">Status: done. Finished: 6 of 6 molecules docked by AutoDock-GPU. No problems.</div></header><p class="muted">0 molecule(s) have problems.</p></body></html>`;
+  }
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Ligandry report: ${r.name}</title></head><body><header><h1>${r.name}</h1><div class="muted">Status: ${r.status}. No execution failures (see cautions below).</div><div class="warn-box" role="alert" data-hit-gated="true"><strong>Hit calls withheld (0 validated hits):</strong> Control ROC-AUC 0.42 (&lt;= 0.50).</div><div class="warn-box" role="alert" data-metal-clash-warning="true"><strong>Non-donor metal clash detected (1 pose(s)):</strong> nifurtimox (autodock-gpu): C9 to ZN 2.42 Å (&lt; 2.8 Å).</div></header><p class="warn" data-honest-problems="true">0 execution or flexibility failures, but scientific cautions apply: searches stopped at the search budget limit before convergence; hit calls are withheld by control validation.</p></body></html>`;
+}
+
 

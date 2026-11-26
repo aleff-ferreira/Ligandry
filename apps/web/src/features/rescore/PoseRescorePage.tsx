@@ -92,8 +92,14 @@ export function PoseRescorePage({ search }: { search?: RescoreSearch }) {
   const recDetail = useQuery({ ...receptorQuery(recId), enabled: Boolean(recId) });
 
   const waterInstances = useMemo<WaterInstance[]>(() => {
-    const rec = recDetail.data as { waters?: { instances?: WaterInstance[] }; water_instances?: WaterInstance[] } | undefined;
-    const raw = rec?.waters?.instances ?? rec?.water_instances ?? [];
+    const rec = recDetail.data as
+      | {
+          waters?: { instances?: WaterInstance[] };
+          water_instances?: WaterInstance[];
+          analysis?: { waters?: { instances?: WaterInstance[] } };
+        }
+      | undefined;
+    const raw = rec?.waters?.instances ?? rec?.water_instances ?? rec?.analysis?.waters?.instances ?? [];
     return raw.slice(0, 24);
   }, [recDetail.data]);
 
