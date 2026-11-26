@@ -50,8 +50,18 @@ EXTRA_META: Dict[str, Dict[str, Optional[str]]] = {
 HIDDEN_EXTRAS = ("_details",)
 
 # What the person said a molecule is: the molecule set's `role` and the contract's `control` name the same two things.
-CONTROL_KINDS = {"control_binder": "binder", "control_nonbinder": "nonbinder", "binder": "binder", "nonbinder": "nonbinder",
-                 "non_binder": "nonbinder"}
+CONTROL_KINDS = {
+    "control_binder": "binder",
+    "control_nonbinder": "nonbinder",
+    "control_cognate": "binder",
+    "binder": "binder",
+    "cognate": "binder",
+    "positive": "binder",
+    "nonbinder": "nonbinder",
+    "non_binder": "nonbinder",
+    "negative": "nonbinder",
+    "decoy": "nonbinder",
+}
 
 
 def control_kind(role: Optional[str], listed: bool = False) -> Optional[str]:
@@ -709,8 +719,6 @@ def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[s
                                f"{table.metrics.get(engine or '', {}).get('unit', '')} (you chose this number)".strip()}
     else:
         raise ValueError(f"unknown hit rule '{kind}' (beats_control, top_fraction, top_n, score_threshold)")
-    out["hits"] = len(hits)
-    out["hit_names"] = [r["ligand"] for r in hits[:200]]
     out["seeds"] = (table.run.get("meta") or {}).get("seeds", {})
     out["search"] = search_census(table)                  # {engine: {searched, not_converged}}; empty when no engine explained its stops
     ranked_all = sorted((r for r in table.rows if r["rank"] is not None), key=lambda r: r["rank"])
@@ -722,6 +730,64 @@ def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[s
     enr = enrichment_metrics(active_flags, scores=[r["main_score"] for r in ranked_all], direction=direction)
     if enr is not None:
         out["enrichment"] = enr
+
+    failed_controls = sorted(
+        r["ligand"] for r in table.rows
+        if r["control"] == "binder" and (
+            r["main_score"] is None
+            or r["status"] == "failed"
+            or (r["engines"].get(engine or "", {}).get("status") == "failed")
+            or not r["flex"].get("valid", True)
+        )
+    )
+    control_ranked = [r for r in ranked_all if r["control"] in ("binder", "nonbinder")]
+    control_enr = enrichment_metrics(
+        [r["control"] == "binder" for r in control_ranked],
+        scores=[r["main_score"] for r in control_ranked],
+        direction=direction,
+    )
+    auc_fig = control_enr.get("roc_auc") if isinstance(control_enr, dict) else None
+    auc_val = auc_fig.get("value") if isinstance(auc_fig, dict) else None
+    auc_threshold = 0.5
+    low_auc = auc_val is not None and math.isfinite(auc_val) and auc_val <= auc_threshold
+    gated = bool(failed_controls or low_auc)
+    if failed_controls and low_auc:
+        reason_code: Optional[str] = "HIT_GATED_CONTROL_FAILED"
+        reason: Optional[str] = (
+            f"Hit calls withheld: control ROC-AUC is {auc_val:.2f} (<= {auc_threshold:.2f}) and designated positive control(s) failed ({', '.join(failed_controls)})."
+        )
+    elif low_auc:
+        reason_code = "HIT_GATED_LOW_AUC"
+        reason = (
+            f"Hit calls withheld: control ROC-AUC is {auc_val:.2f} (<= {auc_threshold:.2f} threshold; control separation is no better than random)."
+        )
+    elif failed_controls:
+        reason_code = "HIT_GATED_CONTROL_FAILED"
+        reason = f"Hit calls withheld: designated positive control(s) failed docking ({', '.join(failed_controls)})."
+    else:
+        reason_code = None
+        reason = None
+
+    raw_hit_count = len(hits)
+    raw_hit_names = [r["ligand"] for r in hits[:200]]
+    hit_gate = {
+        "gated": gated,
+        "reason_code": reason_code,
+        "reason": reason,
+        "auc": auc_val,
+        "auc_threshold": auc_threshold,
+        "raw_hits": raw_hit_count,
+        "raw_hit_names": raw_hit_names,
+        "failed_controls": failed_controls,
+    }
+    out["hit_gated"] = gated
+    out["hit_gate"] = hit_gate
+    if gated:
+        out["hits"] = 0
+        out["hit_names"] = []
+    else:
+        out["hits"] = raw_hit_count
+        out["hit_names"] = raw_hit_names
     clustered_rows = [r for r in table.rows if isinstance(r.get("chemotype"), dict)]
     all_cids = {r["chemotype"]["cluster_id"] for r in clustered_rows}
     if all_cids:

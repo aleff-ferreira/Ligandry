@@ -7390,6 +7390,46 @@
             }
           }
         }
+      },
+      "get": {
+        "operationId": "getRedock",
+        "summary": "latest cognate redocking result (5.9)",
+        "tags": [
+          "receptors"
+        ],
+        "x-owner": "ligandry/api/receptors.py",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "latest redock result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedockResult"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/receptors/{id}/pockets/save": {
@@ -22826,7 +22866,12 @@
       "ComponentDoc": {
         "type": "object",
         "properties": {
-          "provided_by": { "type": ["string", "null"] },
+          "provided_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "type": "string"
           },
@@ -28139,6 +28184,18 @@
             "items": {
               "$ref": "#/components/schemas/Decision"
             }
+          },
+          "redock": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Redock"
           }
         },
         "required": [
@@ -28816,7 +28873,6 @@
           },
           "reference_file_id": {
             "type": "string",
-            "pattern": "^[0-9a-f]{12}$",
             "description": "12 lowercase hex characters"
           },
           "box": {
@@ -34945,7 +35001,12 @@
               "null"
             ]
           },
-          "script_unavailable_reason": { "type": ["string", "null"] },
+          "script_unavailable_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "record_hash": {
             "type": [
               "string",
@@ -36623,6 +36684,27 @@
                 "worst"
               ]
             }
+          },
+          "hit_gated": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hit Gated"
+          },
+          "hit_gate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HitGateDoc"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -40494,7 +40576,7 @@
               }
             ],
             "default": null,
-            "description": "the unit symbol a control prints beside the number (`Å`, `%`)",
+            "description": "the unit symbol a control prints beside the number (`\u00c5`, `%`)",
             "title": "Unit"
           },
           "minimum": {
@@ -40868,6 +40950,170 @@
           "code",
           "reason"
         ]
+      },
+      "RedockResult": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "pose_id": {
+            "type": "string",
+            "title": "Pose Id"
+          },
+          "rmsd_A": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Rmsd A"
+          },
+          "threshold_A": {
+            "$ref": "#/components/schemas/RedockThreshold"
+          },
+          "pass": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pass"
+          },
+          "seconds": {
+            "type": "number",
+            "title": "Seconds"
+          },
+          "engine": {
+            "type": "string",
+            "title": "Engine"
+          },
+          "sentence": {
+            "type": "string",
+            "title": "Sentence"
+          },
+          "hetero_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hetero Key"
+          },
+          "reference_file_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference File Id"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "run_id",
+          "pose_id",
+          "rmsd_A",
+          "threshold_A",
+          "seconds",
+          "engine",
+          "sentence"
+        ],
+        "title": "RedockResult"
+      },
+      "RedockThreshold": {
+        "properties": {
+          "value": {
+            "type": "number",
+            "title": "Value"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "value",
+          "source"
+        ],
+        "title": "RedockThreshold"
+      },
+      "HitGateDoc": {
+        "properties": {
+          "gated": {
+            "type": "boolean",
+            "title": "Gated",
+            "default": false
+          },
+          "reason_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Code"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "auc": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auc"
+          },
+          "auc_threshold": {
+            "type": "number",
+            "title": "Auc Threshold",
+            "default": 0.5
+          },
+          "raw_hits": {
+            "type": "integer",
+            "title": "Raw Hits",
+            "default": 0
+          },
+          "raw_hit_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Raw Hit Names"
+          },
+          "failed_controls": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Failed Controls"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "title": "HitGateDoc"
       }
     },
     "securitySchemes": {

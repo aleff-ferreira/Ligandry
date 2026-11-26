@@ -100,6 +100,8 @@ class ReceptorInfo:
     ions: List[dict] = field(default_factory=list)               # the analysis' ion documents: residue name, chain, centroid of each instance
     histidines: Dict[str, str] = field(default_factory=dict)
     hydrogens_will_add: Optional[bool] = None
+    has_reference: bool = False
+    redock: Optional[Dict[str, Any]] = None
 
 
 def file_sha(path: Path) -> str:
@@ -154,6 +156,14 @@ def default_receptor_resolver(target) -> Optional[ReceptorInfo]:
         elif prepared.get("state") == "done":
             hydrogens = "added" if prepared.get("hydrogens_added") else "kept"
         hydrogens_will_add = False if as_supplied else (not (analysis.get("hydrogens") or {}).get("present", False))
+        has_reference = bool(
+            doc.get("references")
+            or any(
+                not g.get("additive")
+                for g in analysis.get("hetero_groups", [])
+                if not (g.get("chain") and kept_chains and g["chain"] not in kept_chains)
+            )
+        )
         return ReceptorInfo(Path(path), doc.get("name") or Path(doc["filename"]).name, doc["sha256"], doc["id"],
                             list(choices.get("chains") or []), hetero,
                             [{"id": r["resname"], "count": r.get("count", 1), "standard": r.get("standard")} for r in analysis.get("nonstandard_residues", [])],
@@ -165,7 +175,8 @@ def default_receptor_resolver(target) -> Optional[ReceptorInfo]:
                             {g["id"]: "keep" for g in hetero} if as_supplied else
                             {k: v for k, v in (choices.get("hetero") or {}).items() if v},
                             as_supplied=as_supplied, water_choice="keep" if as_supplied else choices.get("waters", "remove"),
-                            ions=ions, histidines=histidines, hydrogens_will_add=hydrogens_will_add)
+                            ions=ions, histidines=histidines, hydrogens_will_add=hydrogens_will_add,
+                            has_reference=has_reference, redock=doc.get("redock"))
     if target.path and Path(target.path).is_file():
         return ReceptorInfo(Path(target.path), Path(target.path).name, file_sha(Path(target.path)))
     return None
@@ -1315,6 +1326,14 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         label = "Start blocked: " + (", ".join(parts) if parts else "the plan is not complete")
     readiness = _readiness(receptor, box, needs_box_any, active, engine_rows, open_, blockers, audit_doc, failures, decisions, estimates)
 
+    redock_available = bool((receptor and receptor.has_reference) or draft.pocket.reference_file_id)
+    if redock_available:
+        redock_doc: Dict[str, Any] = {"available": True, "seconds": (receptor.redock or {}).get("seconds") if receptor else 20, "reason": None}
+        if receptor and receptor.redock:
+            redock_doc["result"] = receptor.redock
+    else:
+        redock_doc = {"available": False, "seconds": None, "reason": "No reference molecule in this plan."}
+
     plan = Plan(
         plan_id=plan_id, plan_hash=plan_hash, draft_id=draft.id, draft_hash=dhash, created_at=now(), created=now(), valid=valid,
         can_start=can_start, start_label=label, blockers=blockers, notices=others, decisions=decisions, sentence=tokens,
@@ -1333,8 +1352,10 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                                                 **{f"supplied_maps:{eid}": sha for eid, sha in supplied_grids.items()}}, seeds=seeds,
                                         device={"id": d, "name": d} if (d := next((ed.device for _, ed, _, _ in engine_rows if ed.device), None)) else None),
         policies_applied=policies_applied, commands=commands, methods=methods(facts),
-        trust_checks=TrustChecksDoc(redock={"available": False, "seconds": None, "reason": "No reference molecule in this plan."},
-                                    controls=len(draft.molecules.controls), pilot=draft.trust_checks.pilot),
+        trust_checks=TrustChecksDoc(redock=redock_doc,
+                                    controls=len(draft.molecules.controls),
+                                    controls_first=bool(draft.trust_checks.controls_first),
+                                    pilot=draft.trust_checks.pilot),
         legacy=ctx.legacy, name=draft.name,
         inputs={"receptor": InputRef(kind="receptor", id=receptor.id, name=receptor.name, sha256=receptor.sha256) if receptor else InputRef(kind="receptor"),
                 "molecules": mol_ref}, seeds=seeds, audit=audit_doc)
@@ -1351,6 +1372,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                "skips": {ep.id: {r.name: r.cells[ep.id][1] for r in rows if r.cells.get(ep.id, ("", ""))[0] in ("skipped", "left_out")} for ep in engine_plans},
                "engine_params": {ep.id: ep.params for ep in engine_plans}, "box": {"center": list(box.center), "size": list(box.size)} if box else None,
                "ph": draft.target.ph, "spacing": draft.pocket.spacing, "controls": list(draft.molecules.controls),
+               "controls_first": bool(draft.trust_checks.controls_first), "redock": bool(draft.trust_checks.redock),
                "keep_waters": (receptor.water_choice == "keep") if receptor else (draft.target.waters == "keep"),
                "histidines": dict(receptor.histidines) if receptor else {},
                "needs_audit": needs_audit, "versions": versions, "supplied_grids": supplied_grids}

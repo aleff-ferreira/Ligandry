@@ -565,10 +565,453 @@ def test_saved_pockets_and_redock_capability(client):
     assert [p["id"] for p in doc["pockets"]] == [saved["id"]]
     assert client.delete(f"/api/receptors/{tid}/pockets/{saved['id']}").json() == {"ok": True}
     assert client.delete(f"/api/receptors/{tid}/pockets/{saved['id']}").status_code == 404
-    assert client.post(f"/api/receptors/{tid}/redock").json() == {"capability": "redock_check", "available": False,
-                                                                 "reason": "Not available yet in this version"}
     flags = client.get("/api/system").json()["features"]
-    assert flags["receptor_upload"] and flags["box_suggest"] and flags["pocket_scan"] and not flags["redock_check"] and not flags["receptor_flex"]
+    assert flags["receptor_upload"] and flags["box_suggest"] and flags["pocket_scan"] and flags["redock_check"] and not flags["receptor_flex"]
+
+
+def test_redock_validates_reference_and_installed_engine(client, monkeypatch):
+    from ligandry.engines import REGISTRY, EngineStatus
+    tid = upload(client, TR).json()["id"]
+    box = {"center": THESIS_CENTRE, "size": THESIS_SIZE}
+    # Target with no reference ligand or hetero group returns 422 REDOCK-NO-REF when engine is available
+    orig = REGISTRY["autodock-gpu"]
+    monkeypatch.setattr(orig, "detect", lambda prefix: EngineStatus(True, executable=Path("/bin/true")))
+    r422 = client.post(f"/api/receptors/{tid}/redock", json={"box": box})
+    assert r422.status_code == 422 and r422.json()["code"] == "REDOCK-NO-REF"
+    # Missing engine returns 409 NOT_INSTALLED
+    monkeypatch.setattr(orig, "detect", lambda prefix: EngineStatus(False, executable=None))
+    r409 = client.post(f"/api/receptors/{tid}/redock", json={"box": box})
+    assert r409.status_code == 409 and r409.json()["code"] == "NOT_INSTALLED"
+
+
+def test_redock_edge_cases_unknown_ref_multichain_metals_and_altloc_b(client, monkeypatch, tmp_path):
+    from ligandry.api import receptors as rec_api
+    from ligandry.engines import REGISTRY, EngineStatus
+
+    orig = REGISTRY["autodock-gpu"]
+    monkeypatch.setattr(orig, "detect", lambda prefix: EngineStatus(True, executable=Path("/bin/true")))
+    box = {"center": [32.0, 10.0, 10.0], "size": [18.0, 18.0, 18.0]}
+
+    # 1. Unknown reference_file_id returns 422 BOX-REF-UNKNOWN instead of 500
+    tid_ref = upload(client, FRAGMENT).json()["id"]
+    r_bad_ref = client.post(f"/api/receptors/{tid_ref}/redock", json={"reference_file_id": "ref_nonexistent", "box": box})
+    assert r_bad_ref.status_code == 422 and r_bad_ref.json()["code"] == "BOX-REF-UNKNOWN"
+
+    # 2. Multi-chain PDB with LIG in Chain A (x=12) and Chain B (x=32), additive GOL, and water HOH
+    multi_pdb = (
+        "ATOM      1  N   ALA A   1      10.000  10.000  10.000  1.00 20.00           N\n"
+        "ATOM      2  CA  ALA A   1      11.000  10.000  10.000  1.00 20.00           C\n"
+        "ATOM      3  C   ALA A   1      12.000  10.000  10.000  1.00 20.00           C\n"
+        "ATOM      4  N   GLY B   2      30.000  10.000  10.000  1.00 20.00           N\n"
+        "ATOM      5  CA  GLY B   2      31.000  10.000  10.000  1.00 20.00           C\n"
+        "ATOM      6  C   GLY B   2      32.000  10.000  10.000  1.00 20.00           C\n"
+        "HETATM    7  C1  LIG A 101      12.000  10.000  10.000  1.00 20.00           C\n"
+        "HETATM    8  O1  LIG A 101      13.200  10.000  10.000  1.00 20.00           O\n"
+        "HETATM    9  C1  LIG B 202      32.000  10.000  10.000  1.00 20.00           C\n"
+        "HETATM   10  O1  LIG B 202      33.200  10.000  10.000  1.00 20.00           O\n"
+        "HETATM   11  C1  GOL B 301      35.000  12.000  10.000  1.00 20.00           C\n"
+        "HETATM   12  O1  GOL B 301      36.200  12.000  10.000  1.00 20.00           O\n"
+        "HETATM   13  C1  GOL A 302      15.000  12.000  10.000  1.00 20.00           C\n"
+        "HETATM   14  O1  GOL A 302      16.200  12.000  10.000  1.00 20.00           O\n"
+        "HETATM   15 ZN    ZN A 401      11.500  11.500  10.000  1.00 20.00          ZN\n"
+        "HETATM   16  O   HOH B 501      34.000  11.000  10.000  1.00 20.00           O\n"
+        "HETATM   17  O   HOH A 502      14.000  11.000  10.000  1.00 20.00           O\n"
+        "END\n"
+    )
+    up = client.post("/api/receptors", files={"file": ("multi.pdb", multi_pdb.encode())}).json()
+    tid_m = up["id"]
+    etag = up["etag"]
+
+    # Keep only Chain B, remove GOL and waters -> hetero_key=None must pick LIG:B:202 (x=32) and strip Chain A, GOL, HOH
+    patch_b = client.patch(
+        f"/api/receptors/{tid_m}",
+        headers={"If-Match": etag},
+        json={"chains": ["B"], "additives": {"GOL": "remove"}, "waters": "remove", "hetero": {"LIG": "remove"}},
+    )
+    assert patch_b.status_code == 200
+    patched = patch_b.json()
+    assert patched["choices"]["chains"] == ["B"]
+    doc_b = targets.load(tid_m)
+    wdir_b = tmp_path / "redock_b"
+    name_b, lig_b, _, rec_b, atoms_b, key_b, _ = rec_api._resolve_redock_inputs(doc_b, None, None, wdir_b)
+    assert name_b == "LIG" and key_b == "LIG:B:202"
+    assert atoms_b[0]["chain"] == "B" and atoms_b[0]["x"] == 32.0
+    apo_b = rec_b.read_text()
+    assert "GLY B" in apo_b and "ALA A" not in apo_b and "GOL" not in apo_b and "HOH" not in apo_b and "LIG" not in apo_b
+
+    # Keep Chain A, keep GOL and waters -> explicit hetero_key="LIG:A:101" extracts Chain A (x=12) and retains GOL & HOH on Chain A without Chain B
+    patch_a = client.patch(
+        f"/api/receptors/{tid_m}",
+        headers={"If-Match": patched["etag"]},
+        json={"chains": ["A"], "additives": {"GOL": "keep"}, "waters": "keep", "hetero": {"LIG": "keep", "ZN": "keep"}},
+    )
+    assert patch_a.status_code == 200 and patch_a.json()["choices"]["chains"] == ["A"]
+    doc_a = targets.load(tid_m)
+    wdir_a = tmp_path / "redock_a"
+    _, _, _, rec_a, atoms_a, key_a, _ = rec_api._resolve_redock_inputs(doc_a, "LIG:A:101", None, wdir_a)
+    assert key_a == "LIG:A:101" and atoms_a[0]["chain"] == "A" and atoms_a[0]["x"] == 12.0
+    apo_a = rec_a.read_text()
+    assert "ALA A" in apo_a and "GLY B" not in apo_a and "LIG" not in apo_a and "GOL A" in apo_a and "HOH A" in apo_a and " ZN A" in apo_a
+
+    # 3. Metal/ion/additive hetero_key is rejected with 422 REDOCK-NO-REF
+    r_zn = client.post(f"/api/receptors/{tid_m}/redock", json={"hetero_key": "ZN", "box": box})
+    assert r_zn.status_code == 422 and r_zn.json()["code"] == "REDOCK-NO-REF"
+    r_gol = client.post(f"/api/receptors/{tid_m}/redock", json={"hetero_key": "GOL", "box": box})
+    assert r_gol.status_code == 422 and r_gol.json()["code"] == "REDOCK-NO-REF"
+
+    # 4. _extract_cognate_from_pdb falls back to non-'A' altloc (e.g. 'B') when no ' '/'A' exists
+    altb_pdb = (
+        "ATOM      1  CA  ALA A   1      10.000  10.000  10.000  1.00 20.00           C\n"
+        "HETATM    2  C1 BLIG A 101      12.000  10.000  10.000  0.50 20.00           C\n"
+        "HETATM    3  O1 BLIG A 101      13.200  10.000  10.000  0.50 20.00           O\n"
+        "END\n"
+    )
+    lig_altb, apo_altb, atoms_altb = rec_api._extract_cognate_from_pdb(altb_pdb, "LIG", "A", 101)
+    assert len(atoms_altb) == 2 and "BLIG A 101" in lig_altb and "LIG" not in apo_altb
+
+
+def test_redock_runs_hidden_trust_check_and_evaluates_rmsd(client, monkeypatch, tmp_path):
+    import sys
+    from ligandry.engines import REGISTRY, Engine, EngineStatus, Result
+
+    ref_sdf = (
+        "ref_lig\n  test\n\n  3  2  0  0  0  0  0  0  0  0999 V2000\n"
+        "   10.0000   10.0000   10.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n"
+        "   11.5000   10.0000   10.0000 N   0  0  0  0  0  0  0  0  0  0  0  0\n"
+        "   12.2000   11.2000   10.0000 O   0  0  0  0  0  0  0  0  0  0  0  0\n"
+        "  1  2  1  0\n  2  3  1  0\nM  END\n$$$$\n"
+    )
+    tid = upload(client, FRAGMENT).json()["id"]
+    ref = client.post(f"/api/receptors/{tid}/reference", files={"file": ("ref.sdf", ref_sdf.encode())}).json()
+
+    shift = {"dx": 0.2}
+
+    class FakeAutoDockRedock(Engine):
+        id, name, component = "autodock-gpu", "AutoDock-GPU", "autodock-gpu"
+        capabilities = frozenset()
+        ligand_formats = ()
+        receptor_format = "pdb"
+
+        def detect(self, prefix):
+            return EngineStatus(True, executable=Path(sys.executable))
+
+        def schema(self):
+            return {}
+
+        def build_command(self, job, executable):
+            pose = job.workdir / "pose.pdb"
+            pose.write_text(
+                f"ATOM      1  C1  LIG A   1    {10.0 + shift['dx']:8.3f}  10.000  10.000  1.00  0.00           C\n"
+                f"ATOM      2  N1  LIG A   1    {11.5 + shift['dx']:8.3f}  10.000  10.000  1.00  0.00           N\n"
+                f"ATOM      3  O1  LIG A   1    {12.2 + shift['dx']:8.3f}  11.200  10.000  1.00  0.00           O\nEND\n"
+            )
+            return [str(executable), "-c", "print('ok')"]
+
+        def parse(self, job, stdout):
+            return Result(job.ligand.name, self.id, score=-8.1, pose_path=job.workdir / "pose.pdb")
+
+    monkeypatch.setitem(REGISTRY, "autodock-gpu", FakeAutoDockRedock())
+    box = {"center": [11.0, 10.5, 10.0], "size": [18.0, 18.0, 18.0]}
+
+    # Pass case (RMSD 0.2 A <= 2.0 A)
+    res_job = client.post(f"/api/receptors/{tid}/redock", json={"reference_file_id": ref["reference_file_id"], "box": box})
+    assert res_job.status_code == 202 and res_job.json()["kind"] == "receptor.redock"
+    job = wait_job(client, res_job.json())
+    assert job["status"] == "finished" and job["result_url"] == f"/api/receptors/{tid}/redock"
+    redock_doc = client.get(job["result_url"]).json()
+    assert redock_doc["pass"] is True and redock_doc["rmsd_A"]["value"] == 0.2 and redock_doc["threshold_A"]["value"] == 2.0
+    assert redock_doc["engine"] == "autodock-gpu"
+    # Hidden trust check run must not appear in GET /api/runs and must not block deleting the target
+    assert all(r["id"] != redock_doc["run_id"] for r in client.get("/api/runs").json())
+
+    # Fail case (RMSD 4.5 A > 2.0 A)
+    shift["dx"] = 4.5
+    res_job2 = client.post(f"/api/receptors/{tid}/redock", json={"reference_file_id": ref["reference_file_id"], "box": box})
+    assert wait_job(client, res_job2.json())["status"] == "finished"
+    redock_fail = client.get(f"/api/receptors/{tid}/redock").json()
+    assert redock_fail["pass"] is False and redock_fail["rmsd_A"]["value"] == 4.5
+    assert client.delete(f"/api/receptors/{tid}").json()["ok"] is True
+
+
+_MULTICHAIN_MMCIF = """data_multi
+_entry.id multi
+loop_
+_atom_site.group_PDB
+_atom_site.id
+_atom_site.type_symbol
+_atom_site.label_atom_id
+_atom_site.label_alt_id
+_atom_site.label_comp_id
+_atom_site.label_asym_id
+_atom_site.label_entity_id
+_atom_site.label_seq_id
+_atom_site.PDBx_PDB_ins_code
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+_atom_site.occupancy
+_atom_site.B_iso_or_equiv
+_atom_site.auth_seq_id
+_atom_site.auth_comp_id
+_atom_site.auth_asym_id
+_atom_site.auth_atom_id
+_atom_site.pdbx_PDB_model_num
+ATOM   1  N N   . ALA A 1 1 ? 10.000 10.000 10.000 1.00 20.00 1   ALA A N   1
+ATOM   2  C CA  . ALA A 1 1 ? 11.000 10.000 10.000 1.00 20.00 1   ALA A CA  1
+ATOM   3  C C   . ALA A 1 1 ? 12.000 10.000 10.000 1.00 20.00 1   ALA A C   1
+ATOM   4  N N   . GLY B 2 1 ? 30.000 10.000 10.000 1.00 20.00 2   GLY B N   1
+ATOM   5  C CA  . GLY B 2 1 ? 31.000 10.000 10.000 1.00 20.00 2   GLY B CA  1
+ATOM   6  C C   . GLY B 2 1 ? 32.000 10.000 10.000 1.00 20.00 2   GLY B C   1
+HETATM 7  C C1  . LIG C 3 . ? 12.000 10.000 10.000 1.00 20.00 101 LIG A C1  1
+HETATM 8  N N1  . LIG C 3 . ? 13.500 10.000 10.000 1.00 20.00 101 LIG A N1  1
+HETATM 9  O O1  . LIG C 3 . ? 14.200 11.200 10.000 1.00 20.00 101 LIG A O1  1
+HETATM 10 C C1  . LIG D 4 . ? 32.000 10.000 10.000 1.00 20.00 202 LIG B C1  1
+HETATM 11 N N1  . LIG D 4 . ? 33.500 10.000 10.000 1.00 20.00 202 LIG B N1  1
+HETATM 12 O O1  . LIG D 4 . ? 34.200 11.200 10.000 1.00 20.00 202 LIG B O1  1
+HETATM 13 C C1  . GOL E 5 . ? 35.000 12.000 10.000 1.00 20.00 301 GOL B C1  1
+HETATM 14 O O1  . GOL E 5 . ? 36.200 12.000 10.000 1.00 20.00 301 GOL B O1  1
+HETATM 15 ZN ZN . ZN  F 6 . ? 11.500 11.500 10.000 1.00 20.00 401 ZN  A ZN  1
+HETATM 16 O O   . HOH G 7 . ? 34.000 11.000 10.000 1.00 20.00 501 HOH B O   1
+"""
+
+
+def test_redock_multichain_cif_and_cif_gz_with_real_worker(home, monkeypatch):
+    """Multi-chain .cif and .cif.gz redocking delegates to the rdkit-meeko worker, extracts Chain B cognate ligand even
+    when choices.hetero['LIG'] == 'remove', honours choices in receptor_apo.pdb, and leaves zero redock_tmp_* dirs."""
+    import sys
+    from ligandry.engines import REGISTRY, Engine, EngineStatus, Result
+
+    real_tool("meeko-python")
+    real = Path.home() / ".ligandry"
+    home.mkdir(parents=True, exist_ok=True)
+    for name in ("components", "envs", "bin"):
+        if (real / name).exists():
+            (home / name).symlink_to(real / name)
+    c = session.make_client(app)
+
+    seen_receptors = []
+
+    class FakeAutoDockCifRedock(Engine):
+        id, name, component = "autodock-gpu", "AutoDock-GPU", "autodock-gpu"
+        capabilities = frozenset()
+        ligand_formats = ()
+        receptor_format = "pdb"
+
+        def detect(self, prefix):
+            return EngineStatus(True, executable=Path(sys.executable))
+
+        def schema(self):
+            return {}
+
+        def build_command(self, job, executable):
+            seen_receptors.append(Path(job.receptor).read_text())
+            pose = job.workdir / "pose.pdb"
+            pose.write_text(
+                "ATOM      1  C1  LIG B 202      32.200  10.000  10.000  1.00  0.00           C\n"
+                "ATOM      2  N1  LIG B 202      33.700  10.000  10.000  1.00  0.00           N\n"
+                "ATOM      3  O1  LIG B 202      34.400  11.200  10.000  1.00  0.00           O\nEND\n"
+            )
+            return [str(executable), "-c", "print('ok')"]
+
+        def parse(self, job, stdout):
+            return Result(job.ligand.name, self.id, score=-8.5, pose_path=job.workdir / "pose.pdb")
+
+    monkeypatch.setitem(REGISTRY, "autodock-gpu", FakeAutoDockCifRedock())
+    box = {"center": [33.0, 10.5, 10.0], "size": [18.0, 18.0, 18.0]}
+
+    for fname, payload in (
+        ("multi.cif", _MULTICHAIN_MMCIF.encode()),
+        ("multi.cif.gz", gzip.compress(_MULTICHAIN_MMCIF.encode())),
+    ):
+        seen_receptors.clear()
+        up = c.post("/api/receptors", files={"file": (fname, payload)})
+        assert up.status_code == 201, up.text
+        doc = up.json()
+        tid = doc["id"]
+        patched = c.patch(
+            f"/api/receptors/{tid}",
+            headers={"If-Match": doc["etag"]},
+            json={"chains": ["B"], "hetero": {"LIG": "remove"}, "additives": {"GOL": "remove"}, "waters": "remove"},
+        )
+        assert patched.status_code == 200, patched.text
+
+        res = c.post(f"/api/receptors/{tid}/redock", json={"box": box})
+        assert res.status_code == 202, res.text
+        job = wait_job(c, res.json())
+        assert job["status"] == "finished", job
+        redock_doc = c.get(f"/api/receptors/{tid}/redock").json()
+        assert redock_doc["pass"] is True
+        assert redock_doc["rmsd_A"]["value"] == 0.2
+        assert redock_doc["hetero_key"] == "LIG:B:202"
+        assert len(seen_receptors) == 1
+        apo = seen_receptors[0]
+        assert "GLY B" in apo and "ALA A" not in apo and "LIG" not in apo and "GOL" not in apo and "HOH" not in apo and "ZN" not in apo
+        assert list((targets.root() / tid).glob("redock_tmp_*")) == []
+
+    # When choices keep LIG, GOL, and HOH on Chain B, receptor_apo.pdb honours GOL/HOH while still stripping LIG:B:202
+    seen_receptors.clear()
+    fresh_etag = c.get(f"/api/receptors/{tid}").json()["etag"]
+    keep_patch = c.patch(
+        f"/api/receptors/{tid}",
+        headers={"If-Match": fresh_etag},
+        json={"chains": ["B"], "hetero": {"LIG": "keep"}, "additives": {"GOL": "keep"}, "waters": "keep"},
+    )
+    assert keep_patch.status_code == 200, keep_patch.text
+    res_keep = c.post(f"/api/receptors/{tid}/redock", json={"box": box})
+    assert res_keep.status_code == 202, res_keep.text
+    assert wait_job(c, res_keep.json())["status"] == "finished"
+    apo_keep = seen_receptors[0]
+    assert "GLY B" in apo_keep and "GOL B" in apo_keep and "HOH B" in apo_keep and "LIG" not in apo_keep and "ALA A" not in apo_keep
+    assert list((targets.root() / tid).glob("redock_tmp_*")) == []
+
+
+def test_redock_cif_worker_missing_or_failed_returns_422_and_cleans_up(client, monkeypatch):
+    """On .cif targets, missing rdkit-meeko worker or worker failure returns 422 REDOCK-UNREADABLE (never 500) and cleans redock_tmp_*."""
+    from ligandry.engines import REGISTRY, EngineStatus
+
+    orig = REGISTRY["autodock-gpu"]
+    monkeypatch.setattr(orig, "detect", lambda prefix: EngineStatus(True, executable=Path("/bin/true")))
+
+    fake_analysis = {
+        "models": 1, "model_used": 1,
+        "chains": [
+            {"id": "A", "kind": "peptide", "residues": 1, "sequence": "A", "first": 1, "last": 1, "atoms": 3,
+             "heavy_atoms": 3, "ca_only": False, "hetero_groups": 1, "seqres_residues": None, "unmodelled": None},
+            {"id": "B", "kind": "peptide", "residues": 1, "sequence": "G", "first": 2, "last": 2, "atoms": 3,
+             "heavy_atoms": 3, "ca_only": False, "hetero_groups": 1, "seqres_residues": None, "unmodelled": None},
+        ],
+        "atoms": {"total": 12, "heavy": 12, "hydrogens": 0, "polymer": 6, "hetero": 6, "water": 0},
+        "hydrogens": {"present": False, "count": 0, "fraction": 0.0, "rule": "at least 20 percent of the protein atoms"},
+        "waters": {"count": 0, "resnames": []},
+        "ions": [],
+        "hetero_groups": [
+            {"resname": "LIG", "chain": "B", "count": 1, "atoms": 3, "heavy_atoms_each": 3,
+             "centroid": [33.0, 10.4, 10.0], "instances": [{"id": "LIG:B:202", "resseq": 202, "centroid": [33.0, 10.4, 10.0]}],
+             "role": {"label": "unknown group", "kind": "unknown", "guess": True}, "additive": False},
+        ],
+        "altlocs": {"atoms": 0, "residues": 0, "labels": []},
+        "gaps": [], "nonstandard_residues": [], "disulfides": [], "histidines": [], "residues": 2,
+        "bounding_box": {"min": [10.0, 10.0, 10.0], "max": [34.2, 11.2, 10.0], "center": [22.1, 10.6, 10.0], "size": [24.2, 1.2, 0.0]},
+        "center_of_mass": [22.1, 10.6, 10.0], "protein_chains": ["A", "B"], "ca_only": False, "additive_list": [],
+        "atom_table": {"x": [30.0], "y": [10.0], "z": [10.0], "chain": ["B"], "resseq": [2], "icode": [""],
+                       "resname": ["GLY"], "name": ["N"], "element": ["N"], "hetero": [False], "water": [False]},
+    }
+
+    def fake_analyse(original, prefix):
+        data = dict(fake_analysis)
+        (original.parent / "atoms.json").write_text(json.dumps(data.pop("atom_table")))
+        return data, "worker"
+
+    monkeypatch.setattr(targets, "analyse", fake_analyse)
+    up = client.post("/api/receptors", files={"file": ("multi.cif", _MULTICHAIN_MMCIF.encode())})
+    assert up.status_code == 201, up.text
+    tid = up.json()["id"]
+    box = {"center": [33.0, 10.5, 10.0], "size": [18.0, 18.0, 18.0]}
+
+    # 1. Worker missing (worker_py is None) -> ra.Unreadable caught -> 422 REDOCK-UNREADABLE
+    monkeypatch.setattr(targets, "_worker_python", lambda prefix: None)
+    r_missing = client.post(f"/api/receptors/{tid}/redock", json={"box": box})
+    assert r_missing.status_code == 422 and r_missing.json()["code"] == "REDOCK-UNREADABLE"
+    assert list((targets.root() / tid).glob("redock_tmp_*")) == []
+
+    # 2. Worker subprocess fails -> 422 REDOCK-UNREADABLE and no path leaked
+    class FailedWorker:
+        returncode = 1
+        stdout = ""
+        stderr = f"RuntimeError: failed reading {targets.root()}/{tid}/original.cif"
+
+    monkeypatch.setattr(targets, "_worker_python", lambda prefix: Path("/usr/bin/true"))
+    monkeypatch.setattr("ligandry.api.receptors.subprocess.run", lambda *a, **k: FailedWorker())
+    r_failed = client.post(f"/api/receptors/{tid}/redock", json={"box": box})
+    assert r_failed.status_code == 422 and r_failed.json()["code"] == "REDOCK-UNREADABLE"
+    assert "<data>/targets" in r_failed.json()["cause"]
+    assert str(targets.root()) not in r_failed.text
+    assert list((targets.root() / tid).glob("redock_tmp_*")) == []
+
+    # 3. Worker returns non-dict valid JSON stdout (e.g. [], null) -> 422 REDOCK-UNREADABLE (never 500 AttributeError)
+    for bad_stdout in ("[]\n", "null\n"):
+        class NonDictWorker:
+            returncode = 0
+            stdout = bad_stdout
+            stderr = ""
+
+        monkeypatch.setattr("ligandry.api.receptors.subprocess.run", lambda *a, **k: NonDictWorker())
+        r_nondict = client.post(f"/api/receptors/{tid}/redock", json={"box": box})
+        assert r_nondict.status_code == 422 and r_nondict.json()["code"] == "REDOCK-UNREADABLE"
+        assert list((targets.root() / tid).glob("redock_tmp_*")) == []
+
+
+_MSE_EMPTY_MMCIF = """data_mse_empty
+_entry.id mse_empty
+loop_
+_atom_site.group_PDB
+_atom_site.id
+_atom_site.type_symbol
+_atom_site.label_atom_id
+_atom_site.label_alt_id
+_atom_site.label_comp_id
+_atom_site.label_asym_id
+_atom_site.label_entity_id
+_atom_site.label_seq_id
+_atom_site.PDBx_PDB_ins_code
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+_atom_site.occupancy
+_atom_site.B_iso_or_equiv
+_atom_site.auth_seq_id
+_atom_site.auth_comp_id
+_atom_site.auth_asym_id
+_atom_site.auth_atom_id
+_atom_site.pdbx_PDB_model_num
+ATOM   1  N N   . ALA A 1 1 ? 10.000 10.000 10.000 1.00 20.00 1   ALA A N   1
+ATOM   2  C CA  . ALA A 1 1 ? 11.000 10.000 10.000 1.00 20.00 1   ALA A CA  1
+ATOM   3  C C   . ALA A 1 1 ? 12.000 10.000 10.000 1.00 20.00 1   ALA A C   1
+HETATM 4  N N   . MSE B 2 1 ? 30.000 10.000 10.000 1.00 20.00 2   MSE B N   1
+HETATM 5  C CA  . MSE B 2 1 ? 31.000 10.000 10.000 1.00 20.00 2   MSE B CA  1
+HETATM 6  C C   . MSE B 2 1 ? 32.000 10.000 10.000 1.00 20.00 2   MSE B C   1
+HETATM 7  C C1  . LIG C 3 . ? 32.000 10.000 10.000 1.00 20.00 202 LIG B C1  1
+HETATM 8  N N1  . LIG C 3 . ? 33.500 10.000 10.000 1.00 20.00 202 LIG B N1  1
+HETATM 9  O O1  . LIG C 3 . ? 34.200 11.200 10.000 1.00 20.00 202 LIG B O1  1
+"""
+
+
+def test_redock_and_cleaned_cif_when_choices_remove_all_atoms_returns_422_not_500(home, monkeypatch):
+    """Unmocked .cif with chains=['B'], nonstandard={'MSE': 'remove'}, hetero={'LIG': 'remove'} returns 422 (not 500 KeyError)
+    on both POST /redock and GET /structure?view=cleaned, and leaves zero redock_tmp_* directories."""
+    from ligandry.engines import REGISTRY, EngineStatus
+
+    real_tool("meeko-python")
+    real = Path.home() / ".ligandry"
+    home.mkdir(parents=True, exist_ok=True)
+    for name in ("components", "envs", "bin"):
+        if (real / name).exists():
+            (home / name).symlink_to(real / name)
+    c = session.make_client(app)
+
+    orig = REGISTRY["autodock-gpu"]
+    monkeypatch.setattr(orig, "detect", lambda prefix: EngineStatus(True, executable=Path("/bin/true")))
+
+    up = c.post("/api/receptors", files={"file": ("mse_empty.cif", _MSE_EMPTY_MMCIF.encode())})
+    assert up.status_code == 201, up.text
+    doc = up.json()
+    tid = doc["id"]
+    patched = c.patch(
+        f"/api/receptors/{tid}",
+        headers={"If-Match": doc["etag"]},
+        json={"chains": ["B"], "nonstandard": {"MSE": "remove"}, "hetero": {"LIG": "remove"}},
+    )
+    assert patched.status_code == 200, patched.text
+
+    box = {"center": [33.0, 10.5, 10.0], "size": [18.0, 18.0, 18.0]}
+    r_redock = c.post(f"/api/receptors/{tid}/redock", json={"box": box})
+    assert r_redock.status_code == 422, r_redock.text
+    assert r_redock.json()["code"] == "REDOCK-NO-REF"
+    assert list((targets.root() / tid).glob("redock_tmp_*")) == []
+
+    r_cleaned = c.get(f"/api/receptors/{tid}/structure", params={"view": "cleaned"})
+    assert r_cleaned.status_code == 422, r_cleaned.text
+    assert r_cleaned.json()["code"] == "T-EMPTY"
 
 
 def test_delete_refuses_while_a_screen_references_the_target(client, home):

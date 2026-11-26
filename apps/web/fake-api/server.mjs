@@ -246,6 +246,7 @@ function repoFile(res, relative, contentType) {
 const started = Date.now();
 const receptorStore = new Map();
 const prepareJobs = new Map();
+const redockJobs = new Map();
 const protonationAnalyses = new Map();
 
 function buildFakeProtonation(body = {}) {
@@ -563,6 +564,46 @@ async function api(req, res, url, sel) {
           cancellable: false,
         });
       }
+      const rj = redockJobs.get(m.id);
+      if (rj) {
+        rj.polls += 1;
+        if (!rj.finished && (Date.now() - rj.createdAt >= 100 || rj.polls >= 1)) {
+          rj.finished = true;
+          const doc = getClientReceptor(sc, rj.client, rj.targetId);
+          if (doc) {
+            doc.redock = {
+              run_id: `run-redock-${rj.targetId}`,
+              pose_id: 'redock01-1',
+              rmsd_A: { state: 'value', value: 1.14, unit: 'Å', direction: 'lower_better', basis: 'redock:symmetry_rmsd' },
+              threshold_A: { value: 2.0, source: 'Pose redocking standard (< 2.0 Å)' },
+              pass: true,
+              seconds: 1.2,
+              engine: rj.engine,
+              sentence: `Re-docked ${rj.refLabel} with ${rj.engine}: top pose RMSD is 1.14 Å (within the 2 Å standard).`,
+              hetero_key: rj.heteroKey ?? null,
+              reference_file_id: rj.referenceFileId ?? null,
+            };
+          }
+        }
+        return send(res, 200, {
+          job_id: m.id,
+          id: m.id,
+          kind: 'receptor.redock',
+          title: `Re-docking ${rj.refLabel} in ${rj.targetId}`,
+          status: rj.finished ? 'finished' : 'running',
+          events_url: `/api/jobs/${m.id}/events`,
+          result_url: `/api/receptors/${rj.targetId}/redock`,
+          created_at: new Date(rj.createdAt).toISOString(),
+          started_at: new Date(rj.createdAt).toISOString(),
+          finished_at: rj.finished ? new Date().toISOString() : null,
+          progress: { phase: 'redocking', done: rj.finished ? 1 : 0, total: 1, indeterminate: false, elapsed_s: 0.2 },
+          result_ref: rj.finished ? { kind: 'target', id: rj.targetId } : null,
+          error: null,
+          last_event_seq: rj.finished ? 2 : 0,
+          epoch: 1,
+          cancellable: false,
+        });
+      }
       return send(res, 200, { job_id: m.id, kind: 'doctor', status: 'finished', events_url: `/api/jobs/${m.id}/events`, result_url: null, created_at: new Date().toISOString(), started_at: new Date().toISOString(), finished_at: new Date().toISOString(), progress: { phase: null, done: 6, total: 6, indeterminate: false, elapsed_s: 4 }, result_ref: null, error: null, last_event_seq: 2, epoch: 1, cancellable: false });
     }
   }
@@ -652,6 +693,43 @@ async function api(req, res, url, sel) {
       doc.prepared = null;
       doc.prepared_state = { state: 'stale', text: 'The choices changed after the protein was prepared. Prepare it again.', error: null, job_id: null };
       return send(res, 200, doc, { etag: doc.etag });
+    }
+  }
+  {
+    const m = is('POST', '/api/receptors/{id}/redock');
+    if (m) {
+      const doc = getClientReceptor(sc, sel.client, m.id);
+      if (!doc) return fail(res, 404, 'E_NOT_FOUND', { title: 'This target is not here.' });
+      const body = await readJson(req);
+      const refLabel = body?.hetero_key || (body?.reference_file_id ? 'reference' : doc.hetero?.[0]?.key || 'FAD');
+      const jobId = `job-redock-${m.id}-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 6)}`;
+      redockJobs.set(jobId, {
+        client: sel.client,
+        targetId: m.id,
+        refLabel,
+        heteroKey: body?.hetero_key ?? null,
+        referenceFileId: body?.reference_file_id ?? null,
+        engine: body?.engine ?? 'autodock-gpu',
+        createdAt: Date.now(),
+        polls: 0,
+        finished: false,
+      });
+      return send(res, 202, {
+        job_id: jobId,
+        kind: 'receptor.redock',
+        status: 'running',
+        events_url: `/api/jobs/${jobId}/events`,
+        result_url: `/api/receptors/${m.id}/redock`,
+      });
+    }
+  }
+  {
+    const m = is('GET', '/api/receptors/{id}/redock');
+    if (m) {
+      const doc = getClientReceptor(sc, sel.client, m.id);
+      if (!doc) return fail(res, 404, 'E_NOT_FOUND', { title: 'This target is not here.' });
+      if (!doc.redock) return fail(res, 404, 'E_NOT_FOUND', { title: 'No cognate redock check has been run on this target yet.' });
+      return send(res, 200, doc.redock);
     }
   }
   {

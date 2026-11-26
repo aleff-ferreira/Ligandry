@@ -187,6 +187,18 @@ class Comparable(BaseModel):
     text: List[str]
 
 
+class HitGateDoc(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    gated: bool = False
+    reason_code: Optional[str] = None
+    reason: Optional[str] = None
+    auc: Optional[float] = None
+    auc_threshold: float = 0.5
+    raw_hits: int = 0
+    raw_hit_names: List[str] = Field(default_factory=list)
+    failed_controls: List[str] = Field(default_factory=list)
+
+
 class SummaryFound(BaseModel):
     """The 'what we found' sentence with the rule that produced it; no threshold lives in the page (AC-RESULTS-03)."""
     model_config = ConfigDict(extra="allow")
@@ -194,6 +206,8 @@ class SummaryFound(BaseModel):
     hits: int
     rule: Dict[str, Any]
     hit_names: List[str] = Field(default_factory=list)
+    hit_gated: bool = False
+    hit_gate: Optional[HitGateDoc] = None
     comparable: Comparable
 
 
@@ -226,6 +240,8 @@ class ResultsSummary(BaseModel):
     rule: Optional[Dict[str, Any]] = None
     hits: Optional[int] = None
     hit_names: Optional[List[str]] = None
+    hit_gated: Optional[bool] = None
+    hit_gate: Optional[HitGateDoc] = None
     engine: Optional[str] = None
     direction: Optional[Direction] = None
     unit: Optional[str] = None
@@ -735,9 +751,17 @@ def results_summary(run_id: str, hit_rule: Optional[str] = Query(None, descripti
             per_engine[e] = {"docked": 0, "best": shaped.missing("no score from this engine yet"), "median": shaped.missing("no score from this engine yet"),
                              "worst": shaped.missing("no score from this engine yet")}
     n = out.get("hits", 0)
-    text = (f"{n} of {out['counts']['scored']} molecules {'is' if n == 1 else 'are'} {rule.get('text', 'hits')}."
-            if rule.get("applicable", True) else rule.get("text", ""))
+    hit_gated = bool(out.get("hit_gated", False))
+    hit_gate = out.get("hit_gate")
+    if hit_gated:
+        raw_n = (hit_gate or {}).get("raw_hits", 0)
+        reason = (hit_gate or {}).get("reason") or "Control validation failed."
+        text = f"0 validated hits ({raw_n} candidate{'s' if raw_n != 1 else ''} withheld). {reason}"
+    else:
+        text = (f"{n} of {out['counts']['scored']} molecules {'is' if n == 1 else 'are'} {rule.get('text', 'hits')}."
+                if rule.get("applicable", True) else rule.get("text", ""))
     out["found"] = {"text": text, "hits": n, "rule": rule, "hit_names": out.get("hit_names", []),
+                    "hit_gated": hit_gated, "hit_gate": hit_gate,
                     "comparable": {"protein": True, "box": True, "flexibility": True, "engine_versions": True, "seeds": True,
                                    "text": ["same protein", "same box", "same flexibility settings"] + (
                                        ["engines on different scoring models (ranks, not scores, compare across them)"] if len(table.engines) > 1 else [])}}
@@ -779,8 +803,12 @@ def result_detail(run_id: str, ligand: str) -> Dict[str, Any]:
     rank = ({"position": row["rank"], "of": scored, "top_pct": round(100.0 * row["rank"] / scored, 2)}
             if row["rank"] else None)
     meta = run.get("meta") or {}
+    sum_doc = shaped.summary(table)
     out: Dict[str, Any] = {
         "ligand": ligand, "smiles": row.get("smiles"), "rank": rank, "control": row["control"],
+        "hit_gated": bool(sum_doc.get("hit_gated", False)),
+        "hit_gate": sum_doc.get("hit_gate"),
+        "is_hit": False if sum_doc.get("hit_gated") else (ligand in set(sum_doc.get("hit_names") or [])),
         "flags": row["flags"], "flex": row["flex"] or None, "status": row["status"], "problems": row["problems"],
         "engines": row["engines"],
         "provenance": {"versions": meta.get("versions", {}), "seeds": meta.get("seeds", {}), "box": meta.get("box"),

@@ -814,3 +814,121 @@ def test_non_local_backend_gets_no_local_probe_or_environment(tmp_path, env_engi
     c.run()
     assert FakeRemote.envs == [None] and store.results(rid)[0]["status"] == "done"
     assert env_engine.probes == 0
+
+
+def test_controls_first_runs_and_emits_stage_before_library(tmp_path, monkeypatch):
+    # Per-ligand engine: verify controls execute before library molecules and emit `run.stage(stage="controls_first")`
+    order_per_lig = []
+    orig_build = FakeEngine.build_command
+
+    def tracking_build(self, job, executable):
+        order_per_lig.append(job.ligand.name)
+        return orig_build(self, job, executable)
+
+    monkeypatch.setattr(FakeEngine, "build_command", tracking_build)
+    ligs = [Ligand("lib_10"), Ligand("ctrl_pos_1"), Ligand("lib_20"), Ligand("ctrl_neg_9")]
+    store = RunStore(tmp_path / "db1.sqlite")
+    rid = store.create_run("cf-perlig", {})
+    events = []
+    c = Campaign(
+        store,
+        rid,
+        tmp_path / "rec.pdb",
+        ligs,
+        [EngineRun("fake", workers=1)],
+        prefix=tmp_path,
+        workdir=tmp_path / "w1",
+        on_event=events.append,
+        controls=["ctrl_pos_1", "ctrl_neg_9"],
+        controls_first=True,
+        control_roles={"ctrl_pos_1": "control_binder", "ctrl_neg_9": "control_nonbinder"},
+    )
+    (tmp_path / "rec.pdb").write_text("")
+    assert c.run() == "done"
+    # Controls must run before any library molecule
+    assert set(order_per_lig[:2]) == {"ctrl_pos_1", "ctrl_neg_9"}
+    assert set(order_per_lig[2:]) == {"lib_10", "lib_20"}
+    cf_stage = next(e for e in events if e["type"] == "run.stage" and e.get("stage") == "controls_first" and e.get("state") in ("done", "failed"))
+    cf_running = next(e for e in events if e["type"] == "run.stage" and e.get("stage") == "controls_first" and e.get("state") == "running")
+    assert cf_running["engine"] == "fake" and cf_running["counts"] == {"done": 0, "total": 2}
+    # ctrl_pos_1 scores -1, ctrl_neg_9 scores -9 -> under lower_better, binder is worse than nonbinder -> roc_auc=0.0 <= 0.5
+    assert cf_stage["controls_passed"] is False and cf_stage["state"] == "failed" and cf_stage["roc_auc"] == 0.0
+    # Verify event ordering: controls_first stage event comes before library result events
+    cf_idx = events.index(cf_stage)
+    lib_res_indices = [i for i, e in enumerate(events) if e["type"] == "result" and e["ligand"].startswith("lib_")]
+    ctrl_res_indices = [i for i, e in enumerate(events) if e["type"] == "result" and e["ligand"].startswith("ctrl_")]
+    assert max(ctrl_res_indices) < cf_idx < min(lib_res_indices)
+    meta_cf = store.get_run(rid)["meta"]["controls_first"]
+    assert meta_cf["enabled"] is True and meta_cf["passed"] is False and meta_cf["roc_auc"] == 0.0 and meta_cf["controls_total"] == 2
+
+    # BatchEngine: verify controls execute in separate Phase 1 batch before Phase 2 library batch
+    batch_groups = []
+    orig_prep_batch = FakeBatch.prepare_batch
+
+    def tracking_prep_batch(self, batch):
+        batch_groups.append([l.name for l in batch.ligands])
+        return orig_prep_batch(self, batch)
+
+    monkeypatch.setattr(FakeBatch, "prepare_batch", tracking_prep_batch)
+    store2 = RunStore(tmp_path / "db2.sqlite")
+    rid2 = store2.create_run("cf-batch", {})
+    events2 = []
+    c2 = Campaign(
+        store2,
+        rid2,
+        tmp_path / "rec.pdb",
+        [Ligand("lib_a"), Ligand("ctrl_b"), Ligand("lib_c")],
+        [EngineRun("fakebatch")],
+        prefix=tmp_path,
+        workdir=tmp_path / "w2",
+        on_event=events2.append,
+        controls=["ctrl_b"],
+        controls_first=True,
+    )
+    assert c2.run() == "done"
+    assert batch_groups == [["ctrl_b"], ["lib_a", "lib_c"]]
+    cf_running2 = next(e for e in events2 if e["type"] == "run.stage" and e.get("stage") == "controls_first" and e.get("state") == "running")
+    assert cf_running2["engine"] == "fakebatch" and cf_running2["counts"] == {"done": 0, "total": 1}
+    cf_stage2 = next(e for e in events2 if e["type"] == "run.stage" and e.get("stage") == "controls_first" and e.get("state") in ("done", "failed"))
+    assert cf_stage2["controls_passed"] is True and cf_stage2["state"] == "done"
+
+
+def test_controls_first_multi_engine_preserves_failure_across_engines(tmp_path):
+    class SecondPassEngine(FakeEngine):
+        id = "fake2"
+
+        def build_command(self, job, executable):
+            score = -9.0 if job.ligand.name.startswith("ctrl_pos") else -1.0
+            return [str(executable), "-c", f"print('SCORE', {score})"]
+
+    register(SecondPassEngine())
+    try:
+        ligs = [Ligand("lib_10"), Ligand("ctrl_pos_1"), Ligand("ctrl_neg_9")]
+        store = RunStore(tmp_path / "db_multi.sqlite")
+        rid = store.create_run("cf-multi", {})
+        events = []
+        (tmp_path / "rec.pdb").write_text("")
+        c = Campaign(
+            store,
+            rid,
+            tmp_path / "rec.pdb",
+            ligs,
+            [EngineRun("fake", workers=1), EngineRun("fake2", workers=1)],
+            prefix=tmp_path,
+            workdir=tmp_path / "w_multi",
+            on_event=events.append,
+            controls=["ctrl_pos_1", "ctrl_neg_9"],
+            controls_first=True,
+            control_roles={"ctrl_pos_1": "control_binder", "ctrl_neg_9": "control_nonbinder"},
+        )
+        assert c.run() == "done"
+        meta_cf = store.get_run(rid)["meta"]["controls_first"]
+        # fake failed controls (roc_auc=0.0) while fake2 passed (roc_auc=1.0): aggregated passed MUST remain False!
+        assert meta_cf["passed"] is False
+        assert meta_cf["roc_auc"] == 0.0
+        assert meta_cf["by_engine"]["fake"]["passed"] is False
+        assert meta_cf["by_engine"]["fake2"]["passed"] is True
+        cf_done_events = [e for e in events if e["type"] == "run.stage" and e.get("stage") == "controls_first" and e.get("state") in ("done", "failed")]
+        assert [(e["engine"], e["controls_passed"]) for e in cf_done_events] == [("fake", False), ("fake2", True)]
+    finally:
+        REGISTRY.pop("fake2", None)

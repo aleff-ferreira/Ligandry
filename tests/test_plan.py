@@ -648,3 +648,26 @@ def test_plan_emits_drawn_neutral_count_and_x_lig_protonation_notice(client, tmp
     inline_plan = plan_of(client, inline_doc)
     assert inline_plan["molecules"]["drawn_neutral"] == 0
     assert not any(n["code"] == "X-LIG-PROTONATION" for n in inline_plan["notices"])
+
+
+def test_controls_first_flag_propagates_from_draft_through_plan_to_run_config(client, tmp_path):
+    from ligandry.api.runs import RunIn, _config_from_plan
+    from ligandry.plan import planner
+
+    doc = draft_doc(tmp_path, supplied(tmp_path, {"ctrl_pos": 4, "lig_a": 5}), engines=("fakesmiles",))
+    doc["molecules"]["controls"] = ["ctrl_pos"]
+    doc["trust_checks"] = {"redock": False, "controls_first": True, "pilot": None}
+
+    p = plan_of(client, doc)
+    assert p["trust_checks"]["controls_first"] is True
+
+    priv = json.loads((plan_module.plans().root / p["plan_id"] / "private.json").read_text())
+    assert priv["controls_first"] is True
+
+    cfg = planner.run_config(p, priv, doc)
+    assert cfg["controls_first"] is True
+    assert cfg["controls"] == ["ctrl_pos"]
+
+    run_cfg = _config_from_plan(p, priv, [], RunIn(plan_id=p["plan_id"]))
+    assert run_cfg["controls_first"] is True
+    assert run_cfg["controls"] == ["ctrl_pos"]

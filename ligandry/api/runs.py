@@ -29,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..engines import REGISTRY, Box, Ligand
 from ..engines.autodock_gpu import count_branches
-from ..results import sha256_of
+from ..results import score_metadata, sha256_of
 from ..runner import Campaign, EngineRun, host_fingerprint
 from . import capabilities
 from . import jobs as jobs_api
@@ -107,6 +107,7 @@ class RunIn(BaseModel):
     controls: List[str] = Field(default_factory=list, description="names of control molecules")
     decisions: Dict[str, Dict[str, str]] = Field(default_factory=dict,
                                                  description="answered decisions: kind -> molecule name -> option id")
+    controls_first: bool = Field(False, description="dock controls before the remaining molecules")
     flexibility: Optional[Dict[str, Any]] = Field(None, description="FlexibilityOptions (partial): the run default")
     seeds: Dict[str, List[int]] = Field(default_factory=dict, description="engine id -> planned seeds")
     tags: List[str] = Field(default_factory=list)
@@ -154,6 +155,7 @@ class EngineLane(BaseModel):
     seeds: List[int] = Field(default_factory=list)
     version: Optional[str] = None
     device: Optional[str] = None
+    score_meta: Optional[Dict[str, Any]] = None
     state: str
     progress: Optional[Dict[str, Any]] = None
 
@@ -213,6 +215,7 @@ class RunOut(BaseModel):
     draft_id: Optional[str] = None
     is_example: bool = False
     is_trust_check: bool = False
+    controls_first: Optional[Dict[str, Any]] = None
     replicate_group: Optional[str] = None
     starred: bool = False
     tags: List[str] = Field(default_factory=list)
@@ -634,6 +637,7 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
     config: Dict[str, Any] = {"plan_id": plan_id, "plan_hash": plan.get("plan_hash"), "name": body.name or plan.get("name"),
                               "receptor": receptor, "target_id": target_id, "engines": engines_cfg,
                               "controls": list((plan.get("molecules") or {}).get("controls") or []),
+                              "controls_first": bool(private.get("controls_first", (plan.get("trust_checks") or {}).get("controls_first", False))),
                               "ph": (plan.get("target") or {}).get("ph") or 7.4, "grid_spacing": 0.375, "decisions": body.decisions,
                               "keep_waters": keep_waters, "histidines": histidines,
                               "flexibility": private.get("flexibility"), "overrides": private.get("overrides") or {},
@@ -918,7 +922,10 @@ def _launch(run_id: str, config: Dict[str, Any], audits: Optional[Dict[str, Any]
         camp = Campaign(store(), run_id, receptor, ligands, _engine_runs(config), prefix=prefix_dir(),
                         workdir=run_dir(run_id), box=box, on_event=fanout, plan_id=config.get("plan_id"), audits=audits,
                         flexibility=config.get("flexibility"), overrides=config.get("overrides"), reads_file=config.get("reads_file"),
-                        ligand_dir=ligand_dir, controls=config.get("controls"), epoch_reason=epoch_reason, plan=plan)
+                        ligand_dir=ligand_dir, controls=config.get("controls"),
+                        controls_first=bool(config.get("controls_first", False)),
+                        control_roles=config.get("control_roles"),
+                        epoch_reason=epoch_reason, plan=plan)
         camp.ph, camp.grid_spacing = config.get("ph", 7.4), config.get("grid_spacing", 0.375)
         camp.keep_waters = bool(config.get("keep_waters", False))
         camp.histidines = dict(config.get("histidines") or {})
@@ -946,7 +953,8 @@ def _capabilities(config: Dict[str, Any]) -> Dict[str, bool]:
 
 
 # ---- the run document ------------------------------------------------------------------------------
-def _lane(engine_id: str, doc: Dict[str, Any], expected: int, tally: Dict[str, int]) -> Dict[str, Any]:
+def _lane(engine_id: str, doc: Dict[str, Any], expected: int, tally: Dict[str, int],
+          meta_score: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     progress = doc.get("progress") or {}
     done = int(doc.get("done", tally.get("done", 0)) or 0)
     failed = int(doc.get("failed", tally.get("failed", 0)) or 0)
@@ -966,7 +974,8 @@ def _lane(engine_id: str, doc: Dict[str, Any], expected: int, tally: Dict[str, i
             "rate_per_s": progress.get("rate_per_s", progress.get("rate")), "eta_s": progress.get("eta_s"),
             "eta_evidence": progress.get("eta_evidence"), "source": source if progress else "plan",
             "message": doc.get("message"), "seeds": [int(s) for s in (doc.get("seeds") or []) if isinstance(s, (int, float))],
-            "version": doc.get("version"), "device": doc.get("device"), "progress": progress or None, "seconds": doc.get("seconds")}
+            "version": doc.get("version"), "device": doc.get("device"), "score_meta": meta_score,
+            "progress": progress or None, "seconds": doc.get("seconds")}
 
 
 def _flex_facts(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -1002,7 +1011,14 @@ def run_document(run: Dict[str, Any]) -> Dict[str, Any]:
             engine_ids.append(eid)
     total = int(meta.get("total") or len(config.get("ligands") or []) or 0)
     expected_per = {eid: int((meta.get("expected") or {}).get(eid, total) or 0) for eid in engine_ids}
-    lanes = [_lane(eid, (meta.get("engines") or {}).get(eid) or {}, expected_per.get(eid, 0), by_engine.get(eid, {})) for eid in engine_ids]
+    lanes = []
+    for eid in engine_ids:
+        latest_done = next((r for r in rows if r.get("engine") == eid and r.get("status") == "done"), None)
+        smeta = score_metadata(eid, run, latest_done) or None
+        if smeta:
+            smeta = {"label": smeta.get("label"), "unit": smeta.get("unit"), "direction": smeta.get("direction")}
+        lanes.append(_lane(eid, (meta.get("engines") or {}).get(eid) or {}, expected_per.get(eid, 0), by_engine.get(eid, {}),
+                           meta_score=smeta))
     funnel = {k: int((meta.get("funnel") or {}).get(k, 0) or 0) for k in FUNNEL_KEYS}
     if not meta.get("funnel"):
         funnel["input"] = total
@@ -1065,7 +1081,8 @@ def run_document(run: Dict[str, Any]) -> Dict[str, Any]:
             "updated_at": _iso(run.get("updated")), "plan_id": run.get("plan_id"), "plan_hash": run.get("plan_hash") or record.get("plan_hash"),
             "record_hash": run.get("record_hash"), "script_unavailable_reason": script_unavailable_reason(run),
             "draft_id": run.get("draft_id"), "is_example": bool(run.get("is_example")),
-            "is_trust_check": bool(run.get("is_trust_check")), "replicate_group": run.get("replicate_group"),
+            "is_trust_check": bool(run.get("is_trust_check")), "controls_first": meta.get("controls_first"),
+            "replicate_group": run.get("replicate_group"),
             "starred": bool(run.get("starred")), "tags": run.get("tags") or [], "notes": run.get("notes"),
             "config": redact({k: v for k, v in config.items() if k not in ("overrides", "ligand_dir")}), "counts": counts,
             "problems": counts.get("failed", 0) + counts.get("skipped", 0) + invalid, "total": total or None,
@@ -1161,7 +1178,8 @@ def list_runs(status: Optional[str] = None, tag: Optional[str] = None, q: Option
     """Screens, newest first; filter by status, tag, star or text. Without `cursor` or `limit` the existing bare list
     (API_CONTRACT 8.2); with either, `Page<RunRow>` whose cursor is bound to the sort and filter (422 `E_CURSOR` otherwise)."""
     paged = cursor is not None or limit is not None
-    rows = store().list_runs(status=status, q=q, tag=tag, starred=bool(starred) if starred is not None else None)
+    rows = [r for r in store().list_runs(status=status, q=q, tag=tag, starred=bool(starred) if starred is not None else None)
+            if not r.get("is_trust_check")]
     key = (sort or "-created").strip()
     reverse = key.startswith("-")
     field = key.lstrip("-")

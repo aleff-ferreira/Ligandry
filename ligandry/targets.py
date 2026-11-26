@@ -502,6 +502,12 @@ def supplied_pdbqt(doc: Dict[str, Any]) -> Path:
     return dst
 
 
+def _without_paths(text: str, prefix: Optional[Path] = None) -> str:
+    for folder, name in ((root(), "<data>/targets"), (prefix or get_home(), "<prefix>"), (Path.home(), "~")):
+        text = text.replace(str(folder), name)
+    return text
+
+
 def cleaned_pdb(doc: Dict[str, Any], prefix: Optional[Path] = None) -> Tuple[Path, Dict[str, Any]]:
     """The structure after the choices (rebuilt when the choices changed), with the "what we changed" counts."""
     d = root() / doc["id"]
@@ -518,10 +524,42 @@ def cleaned_pdb(doc: Dict[str, Any], prefix: Optional[Path] = None) -> Tuple[Pat
         proc = subprocess.run([str(python), str(WORKER), "clean", str(original), str(cj), str(out)], capture_output=True,
                               text=True, timeout=600)
         if proc.returncode != 0 or not proc.stdout.strip():
-            raise TargetError(500, "E_CLEAN_FAILED", "Cleaning the structure failed.", cause=proc.stderr[-400:])
-        changes = json.loads(proc.stdout.splitlines()[-1])["changes"]
+            raise TargetError(
+                500,
+                "E_CLEAN_FAILED",
+                "Cleaning the structure failed.",
+                cause=_without_paths((proc.stderr or "").strip()[-400:], prefix),
+            )
+        try:
+            payload = json.loads(proc.stdout.splitlines()[-1])
+        except ValueError:
+            payload = {"ok": False, "reason": "invalid worker output"}
+        if not isinstance(payload, dict):
+            payload = {"ok": False, "reason": "invalid worker output"}
+        if not payload.get("ok") or "changes" not in payload:
+            reason = str(payload.get("reason") or "").strip()
+            if "no atoms remain" in reason.lower():
+                raise TargetError(422, "T-EMPTY", reason or "Cleaning removed all atoms.")
+            raise TargetError(
+                500,
+                "E_CLEAN_FAILED",
+                "Cleaning the structure failed.",
+                cause=_without_paths(reason or (proc.stderr or "").strip()[-400:], prefix),
+            )
+        changes = payload["changes"]
     else:
-        changes = ra.clean_file(original, choices, out)
+        try:
+            changes = ra.clean_file(original, choices, out)
+        except ra.Unreadable as exc:
+            reason = str(exc.reason or "").strip()
+            if "no atoms remain" in reason.lower():
+                raise TargetError(422, "T-EMPTY", reason or "Cleaning removed all atoms.") from exc
+            raise TargetError(
+                500,
+                "E_CLEAN_FAILED",
+                "Cleaning the structure failed.",
+                cause=_without_paths(reason, prefix),
+            ) from exc
     changes_file.write_text(json.dumps(changes))
     return out, changes
 
@@ -824,6 +862,8 @@ def referenced_by(target_id: str) -> List[Dict[str, str]]:
     folder = str((root() / target_id).resolve())
     out = []
     for run in run_configs():
+        if run.get("is_trust_check"):
+            continue
         cfg = run.get("config") or {}
         receptor = str(cfg.get("receptor") or "")
         if cfg.get("target_id") == target_id or cfg.get("receptor_id") == target_id or receptor.startswith(folder):

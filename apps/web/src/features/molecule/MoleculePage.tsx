@@ -11,6 +11,7 @@ import {
   poseMetaQuery,
   posesQuery,
   resultQuery,
+  resultSummaryQuery,
   resultsQuery,
   runQuery,
 } from "../../shared/api";
@@ -263,6 +264,7 @@ export function MoleculePage() {
   const poses = useQuery(posesQuery(id, ligand));
   const energy = useQuery(energyQuery(id, ligand));
   const resultsList = useQuery({ ...resultsQuery(id, {}), retry: false });
+  const summary = useQuery({ ...resultSummaryQuery(id), retry: false });
 
   useBreadcrumb([
     { label: copy("ui.screens.title"), href: "/screens" },
@@ -1518,6 +1520,30 @@ export function MoleculePage() {
   const formatCharge = (q: number) => (q > 0 ? `+${q}` : q < 0 ? `−${Math.abs(q)}` : "0");
   const isChargedProtomer = typeof data.formal_charge === "number" && data.formal_charge !== 0;
 
+  const summaryDoc = summary.data as
+    | {
+        hit_gated?: boolean;
+        hit_names?: string[];
+        hit_gate?: { gated?: boolean; reason?: string | null; auc?: number | null; auc_threshold?: number | null } | null;
+        found?: {
+          hit_gated?: boolean;
+          hit_names?: string[];
+          hit_gate?: { gated?: boolean; reason?: string | null; auc?: number | null; auc_threshold?: number | null } | null;
+        };
+      }
+    | undefined;
+  const rawMol = data as typeof data & {
+    is_hit?: boolean;
+    hit_gated?: boolean;
+    hit_gate?: { gated?: boolean; reason?: string | null; auc?: number | null; auc_threshold?: number | null } | null;
+  };
+  const hitGate = rawMol.hit_gate ?? summaryDoc?.found?.hit_gate ?? summaryDoc?.hit_gate ?? null;
+  const isHitGated = Boolean(
+    rawMol.hit_gated ?? summaryDoc?.found?.hit_gated ?? summaryDoc?.hit_gated ?? hitGate?.gated,
+  );
+  const hitNames = summaryDoc?.found?.hit_names ?? summaryDoc?.hit_names ?? [];
+  const isHit = !isHitGated && !data.control && Boolean(rawMol.is_hit ?? hitNames.includes(data.ligand));
+
   return (
     <div
       className="content-gutter mx-auto w-full max-w-[var(--layout-content-max)] space-y-6 py-6"
@@ -1528,6 +1554,11 @@ export function MoleculePage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="page-title">{data.ligand}</h1>
+          {isHit ? (
+            <span data-hit-badge="">
+              <Tag tone="strong">{copy("results.grid.hit_badge")}</Tag>
+            </span>
+          ) : null}
           {currentRankIdx >= 0 ? (
             <Tag>
               {copy("results.molecule.rank_of", {
@@ -1636,6 +1667,14 @@ export function MoleculePage() {
           </Link>
         </div>
       </div>
+
+      {isHitGated ? (
+        <div data-testid="hit-gated-banner" data-hit-gated="true">
+          <Banner kind="heads_up" title={copy("results.grid.hit_gated_title")}>
+            {hitGate?.reason ?? null}
+          </Banner>
+        </div>
+      ) : null}
 
       <section className="space-y-3 panel p-5">
         <h2 className="text-base font-[600] text-ink">
