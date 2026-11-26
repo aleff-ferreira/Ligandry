@@ -579,7 +579,7 @@ def _page_row(row: Dict[str, Any], ranked: Dict[str, Dict[str, Any]]) -> Dict[st
         "ligand": row["ligand"], "rank": row["rank"],
         "combined": shaped.figure(entry["combined_score"], "consensus") if entry and entry["combined_score"] is not None
         else (None if not entry else shaped.missing("a term of this ranking is missing", basis="consensus")),
-        "complete": entry["complete"] if entry else None, "control": "binder" if row["control"] else None,
+        "complete": entry["complete"] if entry else None, "control": row["control"],
         "flags": row["flags"], "flex": row["flex"] or None, "smiles": row.get("smiles"), "status": row["status"],
         "problems": row["problems"], "thumbnail_url": None,
         "engines": engines,
@@ -730,7 +730,7 @@ def result_detail(run_id: str, ligand: str) -> Dict[str, Any]:
             if row["rank"] else None)
     meta = run.get("meta") or {}
     out: Dict[str, Any] = {
-        "ligand": ligand, "smiles": row.get("smiles"), "rank": rank, "control": "binder" if row["control"] else None,
+        "ligand": ligand, "smiles": row.get("smiles"), "rank": rank, "control": row["control"],
         "flags": row["flags"], "flex": row["flex"] or None, "status": row["status"], "problems": row["problems"],
         "engines": row["engines"],
         "provenance": {"versions": meta.get("versions", {}), "seeds": meta.get("seeds", {}), "box": meta.get("box"),

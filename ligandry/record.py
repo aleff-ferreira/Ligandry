@@ -13,9 +13,12 @@ so its receipt says `not verifiable (GNINA does not report this)` instead of a p
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
+import re
+import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -141,6 +144,33 @@ def past_tense(tokens: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
+def ligandry_component(root: Optional[Path] = None) -> Dict[str, Any]:
+    """Ligandry itself, as the first line of the Record's environment: the version that sealed the record and, when it runs from a git
+    checkout, the commit it was built from (and whether tracked files were modified). A record that does not say which build wrote it
+    cannot be reproduced from the Methods of a paper: results from two builds look identical in it."""
+    from . import __version__
+
+    entry: Dict[str, Any] = {"id": "ligandry", "version": __version__, "sha256": None, "source": "installed package"}
+    root = root or Path(__file__).resolve().parents[1]
+    if not (root / ".git").exists():
+        return entry
+    try:
+        head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5, check=False).stdout.strip()
+        changed = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
+                                 capture_output=True, text=True, timeout=5, check=False).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return entry
+    if re.fullmatch(r"[0-9a-f]{40}", head):
+        entry["source"] = f"git checkout {head[:12]}" + (" with uncommitted changes" if changed else "")
+    return entry
+
+
+@functools.lru_cache(maxsize=1)
+def _this_build() -> str:
+    """The component line is looked up once per process: a running server is one build, and `git status` is not free."""
+    return json.dumps(ligandry_component())
+
+
 def _environment(plan: Dict[str, Any]) -> Dict[str, Any]:
     try:
         from .runner import host_info
@@ -159,7 +189,7 @@ def _environment(plan: Dict[str, Any]) -> Dict[str, Any]:
             components_lock = {}
     versions = (plan.get("reproducibility") or {}).get("versions") or {}
     engines = []
-    components = []
+    components = [json.loads(_this_build())]
     for ep in plan.get("engines", []):
         reg = REGISTRY.get(ep["id"])
         version = None

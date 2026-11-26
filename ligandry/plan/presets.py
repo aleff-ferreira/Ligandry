@@ -14,6 +14,13 @@ PRESET_NAMES = {"fast_triage": "Fast triage", "balanced": "Balanced", "max_accur
 ALIASES = {"fast": "fast_triage", "max": "max_accuracy"}
 
 # AutoDock-GPU: (upper free-bond bound inclusive, params, evidence); the last bucket has no upper bound. nrun above 15 bonds is [I].
+#
+# "Max accuracy" up to 8 free bonds runs to AutoStop, not to the ligand-based budget. That budget (about 245,000 evaluations for a
+# molecule of 3 to 6 free bonds) ended every one of the 594 searches of the MMP-1 audit (25-26 Nov 2026) before AutoStop's test was
+# met; with the budget off and 2.5 million evaluations as a ceiling 593 of 594 ended by AutoStop (median 0.58 million evaluations,
+# 2 to 3 s per molecule on a laptop GPU), and 9% of the top poses moved by more than 2 Å. The other presets keep the budget on
+# purpose and say so: a finished screen reports how many searches ended at a limit (runner.search_census).
+CONVERGED_SEARCH = {"heuristics": False, "nev": 2_500_000}
 ADG_BUCKETS: Dict[str, List[Tuple[Optional[int], Dict[str, Any], str]]] = {
     "fast_triage": [(8, {"nrun": 10, "heurmax": 1_000_000, "lsit": 100}, "estimate"),
                     (15, {"nrun": 10, "heurmax": 1_000_000, "lsit": 100}, "estimate"),
@@ -22,7 +29,7 @@ ADG_BUCKETS: Dict[str, List[Tuple[Optional[int], Dict[str, Any], str]]] = {
     "balanced": [(8, {"nrun": 20}, "estimate"), (15, {"nrun": 50}, "estimate"),
                  (24, {"nrun": 100, "heurmax": 50_000_000}, "unverified"),
                  (None, {"nrun": 100, "heurmax": 50_000_000}, "unverified")],
-    "max_accuracy": [(8, {"nrun": 100, "stopstd": 0.05}, "estimate"), (15, {"nrun": 200, "heurmax": 50_000_000}, "estimate"),
+    "max_accuracy": [(8, {"nrun": 100, "stopstd": 0.05, **CONVERGED_SEARCH}, "estimate"), (15, {"nrun": 200, "heurmax": 50_000_000}, "estimate"),
                      (24, {"nrun": 300, "heurmax": 50_000_000}, "unverified"),
                      (None, {"nrun": 300, "heurmax": 50_000_000}, "unverified")],
 }

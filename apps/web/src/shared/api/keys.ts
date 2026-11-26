@@ -51,6 +51,7 @@ export const keys = {
   poseMeta: (id: string, poseId: string) => [...keys.all, 'runs', id, 'poses', poseId, 'meta'] as const,
   poseContacts: (id: string, ligand: string, poseId: string, cutoff: number) =>
     [...keys.all, 'runs', id, 'results', ligand, 'contacts', poseId, cutoff] as const,
+  energy: (id: string, ligand: string) => [...keys.all, 'runs', id, 'results', ligand, 'energy'] as const,
   validity: (id: string, ligand: string, scope: string) => [...keys.all, 'runs', id, 'results', ligand, 'validity', scope] as const,
   validityReference: () => [...keys.all, 'validity', 'reference'] as const,
   record: (id: string) => [...keys.all, 'runs', id, 'record'] as const,

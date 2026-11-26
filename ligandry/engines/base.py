@@ -127,6 +127,7 @@ class Engine(ABC):
     runtime_model: str = "per_ligand"     # per_ligand | batch
     needs_box: str = "required"           # required | box_or_reference | optional_hint | none
     protein_treatment: str = "rigid"      # rigid | rigid_unless_flexres | predicted | moves
+    metal_treatment: Optional[str] = None # "plain_ion": the scoring function has no term for a metal's coordination (AutoDock4); None: not assessed
     molecule_treatment: str = "free_bonds_from_file"   # free_bonds_from_file | own_perception_or_file | generated
     pose_format: str = "none"             # pdbqt | sdf | pdb | none
     pose_collected: bool = False

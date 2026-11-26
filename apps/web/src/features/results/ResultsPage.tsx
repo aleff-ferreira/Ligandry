@@ -9,9 +9,11 @@ import { z } from 'zod';
 import { asAppError, resultSummaryQuery, resultsQuery, runQuery, type Figure as FigureDoc } from '../../shared/api';
 import { EnrichmentCurve, ScatterChart, ScoreLandscape, resultAggregatesQuery, seriesFromStarts, type EnrichmentData, type LandscapeSeries, type ScatterPoint } from '../../shared/charts';
 import { FlexBadge, type FlexSummary } from '../../shared/chem';
-import { additionalUnit, decodeFilters, decodeSearch, encodeFilters, encodeSearch, formatCount, formatDecimal } from '../../shared/lib';
+import { additionalUnit, controlKindWord, decodeFilters, decodeSearch, encodeFilters, encodeSearch, formatCount, formatDecimal } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { useBreadcrumb, usePageShortcut, useRunBanner, useSearchFocus } from '../../shared/shell';
+import { flexSummaryOf, type RawFlex } from './flexSummary';
+import { searchBudgetSummary, searchOutcomesOf, type SearchOutcome } from './searchBudget';
 import {
   Banner,
   Button,
@@ -65,18 +67,7 @@ interface RawRowInput {
   ligand_efficiency?: FigureDoc | null;
   lle?: FigureDoc | null;
   chemotype?: ChemotypeInfo | null;
-  flex?: {
-    free_bonds?: FigureDoc;
-    free?: number | null;
-    rdkit_strict?: number | null;
-    frozen_by_user?: number;
-    engine_confirmed?: unknown;
-    basis?: "engine" | "estimated" | "n/a";
-    flags?: string[];
-    options_hash?: string | null;
-    label?: string;
-    mode?: FlexSummary["mode"];
-  } | null;
+  flex?: RawFlex | null;
   scores?: Record<string, FigureDoc | undefined>;
   engines?: Record<
     string,
@@ -86,6 +77,8 @@ interface RawRowInput {
       lle?: FigureDoc | null;
       invalid?: "ENGINE_DISAGREES" | "FROZEN_MOVED" | "POSE_OUTSIDE_BOX" | null;
       status?: string;
+      /** "CODE:ligand" strings; the server's heads-ups about how this search ended (searchBudget.ts). */
+      notices?: unknown;
     }
   >;
   flags?: string[];
@@ -107,6 +100,8 @@ interface NormalizedResultRow {
   flexLabel?: string;
   scores: Record<string, FigureDoc | undefined>;
   flags: string[];
+  /** Which finished searches the engine's evaluation limit ended (searchBudget.ts). */
+  searches: SearchOutcome[];
 }
 
 const ResultsUrlSchema = z.object({
@@ -175,31 +170,8 @@ function normalizeRow(raw: RawRowInput): NormalizedResultRow {
     derivedStatus = "failed";
   }
 
-  let flexBadgeSummary: FlexSummary | null = null;
-  if (raw.flex?.mode) {
-    const rawConf = raw.flex.engine_confirmed;
-    const confirmedNum =
-      typeof rawConf === "number"
-        ? rawConf
-        : rawConf && typeof rawConf === "object"
-          ? (Object.values(rawConf as Record<string, { value?: number }>)[0]
-              ?.value ?? null)
-          : null;
-    flexBadgeSummary = {
-      mode: raw.flex.mode,
-      free:
-        typeof raw.flex.free === "number"
-          ? raw.flex.free
-          : (raw.flex.free_bonds?.value ?? null),
-      rdkit_strict: raw.flex.rdkit_strict ?? null,
-      frozen_by_user: raw.flex.frozen_by_user ?? 0,
-      engine_confirmed: confirmedNum,
-      basis: raw.flex.basis ?? "engine",
-      flags: (raw.flex.flags ?? raw.flags ?? []) as FlexSummary["flags"],
-      options_hash: raw.flex.options_hash ?? null,
-      label: raw.flex.label ?? "",
-    };
-  }
+  // One reader for every spelling of the flex document (see flexSummary.ts): the real server's `free_bonds` is a plain number.
+  const flexBadgeSummary: FlexSummary | null = flexSummaryOf(raw.flex, raw.flags);
 
   return {
     rank: raw.rank ?? null,
@@ -213,10 +185,14 @@ function normalizeRow(raw: RawRowInput): NormalizedResultRow {
     lle: raw.lle ?? firstEngineLle,
     chemotype: raw.chemotype ?? null,
     flexBadgeSummary,
-    freeBondsFig: raw.flex?.free_bonds,
+    freeBondsFig:
+      typeof raw.flex?.free_bonds === "object" && raw.flex.free_bonds !== null
+        ? (raw.flex.free_bonds as FigureDoc)
+        : undefined,
     flexLabel: raw.flex?.label,
     scores,
     flags: raw.flags ?? [],
+    searches: searchOutcomesOf(raw.engines),
   };
 }
 
@@ -341,6 +317,10 @@ export function ResultsPage() {
   );
   const hasChemotypes = useMemo(
     () => normalizedRows.some((r) => r.chemotype !== null),
+    [normalizedRows],
+  );
+  const budgetSummary = useMemo(
+    () => searchBudgetSummary(normalizedRows),
     [normalizedRows],
   );
   const hasLigandEfficiency = useMemo(
@@ -733,6 +713,21 @@ export function ResultsPage() {
         />
       ) : null}
 
+      {budgetSummary.map((entry) => (
+        <Banner
+          key={entry.engine}
+          kind="heads_up"
+          title={copy("results.grid.search_budget.title", {
+            capped: formatCount(entry.capped),
+            total: formatCount(entry.total),
+          })}
+        >
+          <span data-search-budget={entry.engine}>
+            {copy("results.grid.search_budget.body")}
+          </span>
+        </Banner>
+      ))}
+
       {summaryDoc ? (
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="legend">{copy('ui.results_page.comparable')}:</span>
@@ -991,7 +986,7 @@ export function ResultsPage() {
                           {row.control ? (
                             <Tag tone="strong">
                               {copy("ui.results_page.control", {
-                                kind: row.control,
+                                kind: controlKindWord(row.control),
                               })}
                             </Tag>
                           ) : null}
@@ -1058,7 +1053,7 @@ export function ResultsPage() {
                         const cell = row.scores[col.id];
                         const figKind: FigureKind =
                           col.kind === "ki"
-                            ? "decimal"
+                            ? "ki"
                             : ((col.kind ?? (col.unit === 'kcal/mol' ? 'energy' : 'generic')) as FigureKind);
                         return (
                           <td key={col.id} className="py-2 pr-3 text-right">

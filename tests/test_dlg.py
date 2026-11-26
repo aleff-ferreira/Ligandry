@@ -91,7 +91,14 @@ def test_ki_estimate_range_and_formatting():
     assert lo < mid < hi and hi / lo == pytest.approx(math.exp(4 / (1.98719e-3 * 298.15)), rel=1e-6)   # +/- 2 kcal/mol
     assert ki_range(None) is None
     assert [format_ki(v) for v in (2e-12, 3e-8, 4e-5, 5e-2, 7.0, None)] == [
-        "2.00 pM", "30.00 nM", "40.00 µM", "50.00 mM", "> 1 M (non-binder)", "N/A"]
+        "2 pM", "30 nM", "40 µM", "50 mM", "> 1 M (non-binder)", "N/A"]
+
+
+def test_ki_is_printed_with_two_significant_digits_and_the_unit_its_rounded_number_needs():
+    """696.22 nM from a score good to about 2 kcal/mol claims a precision the number does not have (UX_SPEC 8.11)."""
+    assert [format_ki(v) for v in (6.9622e-7, 6.2e-6, 3.5e-13, 1.2e-4, 8.4e-3)] == ["700 nM", "6.2 µM", "0.35 pM", "120 µM", "8.4 mM"]
+    assert format_ki(9.996e-7) == "1 µM" and format_ki(9.996e-4) == "1 mM" and format_ki(9.996e-10) == "1 nM"   # never "1000 nM"
+    assert format_ki(0.9996) == "1000 mM"                                                                           # there is no larger unit below 1 M
 
 
 def test_without_a_clustering_section_the_lowest_run_wins():

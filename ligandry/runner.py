@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
 from .backends import Backend, CancelledError, LocalBackend
+from .dlg import NOT_CONVERGED_REASONS, ended_at_limit
 from .engines import REGISTRY, BatchEngine, BatchSpec, Box, JobSpec, Ligand, Result
 from .engines.autodock_gpu import count_branches
 from .prep.stage import EngineInputs, prepare_inputs
@@ -47,6 +48,22 @@ _HOST_TTL_S = 60.0
 STAGES = ("queued", "prep", "engine", "rank", "finished")
 NOT_CONVERGED = {"evaluation_cap": "the evaluation limit was reached before the search converged",
                  "generation_cap": "the generation limit was reached before the search converged"}
+assert tuple(NOT_CONVERGED) == NOT_CONVERGED_REASONS
+
+
+def search_census(rows: Sequence[Dict[str, Any]]) -> Tuple[int, int]:
+    """(searches the engine explained, those that ended at a limit) over the finished rows of a run.
+
+    Only rows whose engine said why it stopped count: AutoDock-GPU writes the counters, other engines do not, so a screen
+    of engines that say nothing is never reported as converged or unconverged.
+    """
+    explained = capped = 0
+    for row in rows:
+        at_limit = ended_at_limit((row.get("meta") or {}).get("stop")) if row.get("status") == "done" else None
+        if at_limit is not None:
+            explained += 1
+            capped += at_limit
+    return explained, capped
 
 
 def _iso(ts: Optional[float]) -> Optional[str]:
@@ -516,9 +533,15 @@ class Campaign:
             name = engine.name if engine else er.engine_id
             done = by_engine.get(er.engine_id, {}).get("done", 0)
             parts.append(f"{done:,} of {n:,} molecules docked by {name}" if i == 0 else f"{done:,} by {name}")
-        problems = sum(1 for r in self.store.results(self.run_id)
-                       if r["status"] in ("failed", "skipped") or (r.get("flex") or {}).get("valid") is False)
-        tail = "No problems." if not problems else (f"{problems:,} has problems." if problems == 1 else f"{problems:,} have problems.")
+        rows = self.store.results(self.run_id)
+        problems = sum(1 for r in rows if r["status"] in ("failed", "skipped") or (r.get("flex") or {}).get("valid") is False)
+        explained, capped = search_census(rows)
+        # Never "No problems." over searches that stopped at a limit: the score and pose of those can change with a larger budget.
+        tail = ("No failures." if capped else "No problems.") if not problems else (
+            f"{problems:,} has problems." if problems == 1 else f"{problems:,} have problems.")
+        if capped:
+            tail += (f" {capped:,} of {explained:,} {'search' if explained == 1 else 'searches'} ended at the search limit, not at the "
+                     "engine's convergence test, so the best pose and score can change with a larger search budget.")
         return f"{lead}: {', '.join(parts)}. {tail}" if parts else f"{lead}. {tail}"
 
     def _funnel(self) -> Dict[str, int]:
@@ -744,7 +767,7 @@ class Campaign:
                                  if isinstance(stop.get(k), int))
             self._announce(make_notice("ADG-NOT-CONVERGED", "heads_up", NOT_CONVERGED[stop["reason"]],
                                        cause=f"The engine's own counters: {counters}." if counters else None,
-                                       effect="The score may improve with a larger search budget.",
+                                       effect="The best score and pose can change with a larger search budget, in either direction.",
                                        raw=str(stop.get("text")), subject=subject, evidence="measured_here", persistent=True), res.engine)
         invalid = None
         if not flex["valid"]:

@@ -8,6 +8,9 @@
   "plan.pocket.p2rank_rank": "Pocket {rank} · {probability}% site probability",
   "plan.E_SUPPLIED_MAPS.title": "Check the supplied AutoGrid maps.",
   "plan.E_ZINC_MAPS_REQUIRED.title": "This receptor needs zinc-specific AutoGrid maps.",
+  "plan.ADG-ZINC-PLAIN-ION.title": "{engine} scores the zinc as a plain ion (your choice).",
+  "plan.ADG-ZINC-PLAIN-ION.cause": "The AutoDock4Zn model (TZ pseudo-atoms on the zinc, with their own maps) is not part of this preparation.",
+  "plan.ADG-ZINC-PLAIN-ION.effect": "Poses near the zinc are scored by charge alone, without coordination geometry. Check each metal contact before trusting a pose.",
   "plan.B2-STATE-POSE.title": "Boltz-2 will predict structures for the selected protonation states.",
   "plan.B2-STATE-POSE.effect": "The score is structure confidence. Affinity mode uses standardized molecules.",
   "plan.B2-STATE-AFFINITY.title": "Boltz-2 affinity mode can neutralize the selected protonation states.",
@@ -1365,5 +1368,8 @@
   "plan.protonation.anchor_range": "Enter a reference pH from 0 to 14.",
   "plan.protonation.measured_step": "measured",
   "plan.protonation.positional_note": "The experiment measures total charge. Percentages for individual hydroxyl positions are model estimates.",
-  "plan.protonation.modeled_step": "modeled"
+  "plan.protonation.modeled_step": "modeled",
+  "plan.protonation.hbond_title": "Check the site the model prefers: {site} is hydrogen-bonded to a carbonyl",
+  "plan.protonation.hbond_caution": "The model puts {share} of the singly deprotonated molecules on {site}. A hydroxyl that hydrogen-bonds to a neighbouring carbonyl is usually the least acidic one: in chrysin the 7-OH has a measured pKa of 7.15 and the 5-OH 12.04 (Fuguet et al., Talanta 2023). Treat this site's share as a model estimate, not a measurement, and keep the other singly deprotonated structures when you dock.",
+  "plan.protonation.hbond_tag": "H-bonded to C=O"
 }

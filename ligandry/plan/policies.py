@@ -3,7 +3,7 @@
 Allowed classes and answers (the contract's words): `over_limit` (`skip_and_list` | `fail_visibly` | `pause_and_ask`;
 it answers `over_limit` and `over_limit_remainder` as one class), `supplied_pdbqt` (`re_prepare_when_structure_else_ask`),
 `engine_cannot_honour` (`run_with_change` | `skip_for_engine`). A Policy never answers `rigid_ack`, `hetero_group`,
-`msa_server`, `box_conflict` or `nonstandard_residue` (422 `POLICY_CLASS`): those have no safe pre-answer. There is no
+`msa_server`, `box_conflict`, `nonstandard_residue` or `metal_model` (422 `POLICY_CLASS`): those have no safe pre-answer. There is no
 default Policy; a Policy applies only when a draft lists it, and the Plan, the Sentence and the Record name it.
 """
 
@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from .models import AnsweredBy, Decision
 
 PolicyClass = Literal["over_limit", "supplied_pdbqt", "engine_cannot_honour"]
-FORBIDDEN_CLASSES = ("rigid_ack", "hetero_group", "msa_server", "box_conflict", "nonstandard_residue")
+FORBIDDEN_CLASSES = ("rigid_ack", "hetero_group", "msa_server", "box_conflict", "nonstandard_residue", "metal_model")
 ANSWERS: Dict[str, List[str]] = {
     "over_limit": ["skip_and_list", "fail_visibly", "pause_and_ask"],
     "supplied_pdbqt": ["re_prepare_when_structure_else_ask"],

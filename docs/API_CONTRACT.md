@@ -291,7 +291,7 @@ interface Notice {
 }
 type DecisionKind = 'over_limit' | 'rigid_ack' | 'rigid_body_found' | 'supplied_pdbqt' | 'engine_cannot_honour'
                   | 'hetero_group' | 'nonstandard_residue' | 'msa_server' | 'box_conflict' | 'over_limit_remainder'
-                  | 'prep_failed'
+                  | 'prep_failed' | 'metal_model'
 interface DecisionOption { id: string; label: string; consequence: string; recommended: boolean; patch: JsonPatch[]; needs_ack: boolean; policy_answerable: boolean }
 interface Decision {
   id: string; kind: DecisionKind; question: string; required: boolean
@@ -1554,7 +1554,7 @@ interface Policy { id: Id; name: string; class: 'over_limit' | 'supplied_pdbqt' 
 ```
 `answer` values: `over_limit`: `skip_and_list` | `fail_visibly` | `pause_and_ask`; `supplied_pdbqt`: `re_prepare_when_structure_else_ask`;
 `engine_cannot_honour`: `run_with_change` | `skip_for_engine`. A policy MUST NOT answer `rigid_ack`, `hetero_group`,
-`msa_server`, `box_conflict` or `nonstandard_residue` (**422** `POLICY_CLASS` otherwise). `GET` → `{ policies: Policy[] }`;
+`msa_server`, `box_conflict`, `nonstandard_residue` or `metal_model` (**422** `POLICY_CLASS` otherwise). `GET` → `{ policies: Policy[] }`;
 `POST` **201** `Policy`; `PUT` **200**; `DELETE` **200** `{ ok: true }` (never changes a finished screen's Record).
 Files: new `ligandry/plan/policies.py` (`<data>/policies.json`).
 
@@ -2110,6 +2110,7 @@ type PoseValidity =
                                                                              // bond_lengths, bond_angles, aromatic_ring_flatness, double_bond_flatness, internal_steric_clash, internal_energy,
                                                                              // minimum_distance_to_protein, ..._organic_cofactors, ..._inorganic_cofactors, volume_overlap_with_protein, ..._organic_cofactors, ..._inorganic_cofactors
       added_checks: Check[]                                                  // checks the package added after the paper: reported, never part of 'passes'
+                                                                             // and Ligandry's own: `metal_contact` (no atom that cannot coordinate a metal within 1.3 x the covalent-radii sum of one; detail { closest_A, limit_A, relative, ligand_atom, ligand_element, metal_element, atoms_in_range }, threshold { bond_factor, radii })
       computed_at: string; cached: boolean; tool: { name: 'PoseBusters'; version: string; rdkit: string; preset: string }
       planned: { source: 'prepared_sdf' | 'prepared_pdbqt_smiles' | 'input_smiles' | null; how?: string; stereo?: object } | null
       inputs: { receptor_sha256: string; pose_sha256: string; receptor: string; cofactor_atoms: number } }

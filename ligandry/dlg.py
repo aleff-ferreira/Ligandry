@@ -13,11 +13,21 @@ import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 R_KCAL = 1.98719e-3          # kcal/(mol K)
 T_KELVIN = 298.15
 SCORE_UNCERTAINTY_KCAL = 2.0  # the usual statement for AutoDock scores; drives the Ki range
+NOT_CONVERGED_REASONS = ("evaluation_cap", "generation_cap")   # `stop_reason()` values: a limit, not the engine's own convergence test, ended the search
+
+
+def ended_at_limit(stop: Any) -> Optional[bool]:
+    """From a stored `stop_reason()` document: True if a limit ended the search, False if the engine's own convergence test did,
+    None if the engine did not say (so a screen of engines that say nothing is never called converged or unconverged)."""
+    reason = stop.get("reason") if isinstance(stop, dict) else None
+    if reason in (None, "unknown"):
+        return None
+    return reason in NOT_CONVERGED_REASONS
 
 _ENERGY = re.compile(r"Estimated Free Energy of Binding\s*=\s*([+-]?\d+\.\d+)\s*kcal/mol")
 _RUN = re.compile(r"DOCKED:\s*USER\s+Run\s*=\s*(\d+)")
@@ -75,12 +85,24 @@ def ki_range(delta_g_kcal: Optional[float], uncertainty: float = SCORE_UNCERTAIN
     return (estimate_ki(delta_g_kcal - uncertainty) or 0.0, centre, estimate_ki(delta_g_kcal + uncertainty) or math.inf)
 
 
+_KI_UNITS = ((1e-9, 1e12, "pM"), (1e-6, 1e9, "nM"), (1e-3, 1e6, "µM"), (1.0, 1e3, "mM"))
+
+
 def format_ki(ki_molar: Optional[float]) -> str:
+    """A Ki with two significant digits and the unit its rounded number needs (`700 nM`, `1 µM`).
+
+    A docking score is good to about 2 kcal/mol, a thirty-fold range on Ki (UX_SPEC 8.11): a third digit, or the
+    `696.22 nM` this printed before, claims a precision the number does not have. The rounded number picks the unit,
+    so 999.6 nM reads `1 µM`, never `1000 nM`.
+    """
     if ki_molar is None:
         return "N/A"
-    for limit, scale, unit in ((1e-9, 1e12, "pM"), (1e-6, 1e9, "nM"), (1e-3, 1e6, "µM"), (1.0, 1e3, "mM")):
+    for i, (limit, scale, unit) in enumerate(_KI_UNITS):
         if ki_molar < limit:
-            return f"{ki_molar * scale:.2f} {unit}"
+            value = float(f"{ki_molar * scale:.2g}")
+            if value >= 1000 and i + 1 < len(_KI_UNITS):
+                value, unit = float(f"{ki_molar * _KI_UNITS[i + 1][1]:.2g}"), _KI_UNITS[i + 1][2]
+            return f"{value:g} {unit}"
     return "> 1 M (non-binder)"
 
 
