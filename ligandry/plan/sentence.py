@@ -168,11 +168,21 @@ def methods(facts: Dict[str, Any]) -> str:
         parts.append(_ligand_preparation(facts, tools))
     if facts.get("receptor"):
         treatment = facts.get("protein") or "The protein is held rigid."
+        chains_note = f" ({facts['chains']})" if facts.get("chains") else ""
         if treatment == "The protein is held rigid.":
-            parts.append(f"The protein {facts['receptor']} was held rigid" + (f" ({facts['protein_prep']})" if facts.get("protein_prep") else "") + ".")
+            parts.append(f"The protein {facts['receptor']}{chains_note} was held rigid" + (f" ({facts['protein_prep']})" if facts.get("protein_prep") else "") + ".")
         else:
-            parts.append(f"The input protein was {facts['receptor']}.")
+            parts.append(f"The input protein was {facts['receptor']}{chains_note}.")
             parts.append(treatment.replace(" is ", " was "))
+        if facts.get("prep_ph") is not None:
+            parts.append(f"Hydrogens were added at pH {facts['prep_ph']:g} with PDB2PQR and PROPKA.")
+        if facts.get("kept"):
+            parts.append(f"Kept as part of the receptor: {join_names(facts['kept'])}.")
+        if facts.get("removed"):
+            parts.append(f"Removed before docking: {join_names(facts['removed'])}.")
+        if facts.get("histidine_overrides"):
+            his_list = ", ".join(f"{k}={v}" for k, v in sorted(facts["histidine_overrides"].items()))
+            parts.append(f"Histidine protonation overrides: {his_list}.")
     if facts.get("box"):
         size, center = facts["box"]
         parts.append(f"The search box was {fmt_box_exact(size, center)} ({facts.get('spacing', 0.375)} Å grid spacing).")

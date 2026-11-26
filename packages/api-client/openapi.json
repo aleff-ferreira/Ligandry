@@ -9407,6 +9407,98 @@
         }
       }
     },
+    "/api/libraries/lookup": {
+      "post": {
+        "operationId": "lookupCompound",
+        "summary": "resolve compound name, CAS, or PubChem CID on the server",
+        "tags": [
+          "libraries"
+        ],
+        "x-owner": "ligandry/api/libraries.py",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LookupIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "resolved compound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LookupOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "host, origin or upload header refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "compound not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "offline or upstream unreachable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "validation (fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "E_INTERNAL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/libraries/kmers": {
       "post": {
         "operationId": "generateKmers",
@@ -28199,6 +28291,16 @@
               ]
             }
           },
+          "additives": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "keep",
+                "remove"
+              ]
+            }
+          },
           "nonstandard": {
             "type": "object",
             "additionalProperties": {
@@ -28215,11 +28317,15 @@
           "histidines": {
             "type": "object",
             "additionalProperties": {
-              "type": "string",
+              "type": [
+                "string",
+                "null"
+              ],
               "enum": [
                 "HID",
                 "HIE",
-                "HIP"
+                "HIP",
+                null
               ]
             }
           }
@@ -29906,6 +30012,67 @@
           "would_remove",
           "would_keep",
           "sample"
+        ]
+      },
+      "LookupIn": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "LookupOut": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "cid": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "smiles": {
+            "type": "string"
+          },
+          "inchikey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "formula": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mw": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "pubchem"
+            ]
+          }
+        },
+        "required": [
+          "query",
+          "cid",
+          "name",
+          "smiles",
+          "source"
         ]
       },
       "KmersIn": {
@@ -36015,6 +36182,124 @@
               }
             ]
           },
+          "smiles": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "heavy_atoms": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "formal_charge": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "protonation": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "parent": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "label": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "probability": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "ph": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                "additionalProperties": true
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ligand_efficiency": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Figure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lle": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Figure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "chemotype": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "cluster_id": {
+                    "type": "integer"
+                  },
+                  "cluster_size": {
+                    "type": "integer"
+                  },
+                  "is_rep": {
+                    "type": "boolean"
+                  },
+                  "representative": {
+                    "type": "string"
+                  },
+                  "similarity_to_rep": {
+                    "type": "number"
+                  },
+                  "cutoff_tanimoto": {
+                    "type": "number"
+                  },
+                  "protomer_count": {
+                    "type": "integer"
+                  },
+                  "skeleton_count": {
+                    "type": "integer"
+                  },
+                  "is_protomer_group": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": true
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
           "engines": {
             "type": "object",
             "additionalProperties": {
@@ -36362,6 +36647,121 @@
               "string",
               "null"
             ]
+          },
+          "heavy_atoms": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "formal_charge": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "protonation": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "parent": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "label": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "probability": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "ph": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                "additionalProperties": true
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ligand_efficiency": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Figure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lle": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Figure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "chemotype": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "cluster_id": {
+                    "type": "integer"
+                  },
+                  "cluster_size": {
+                    "type": "integer"
+                  },
+                  "is_rep": {
+                    "type": "boolean"
+                  },
+                  "representative": {
+                    "type": "string"
+                  },
+                  "similarity_to_rep": {
+                    "type": "number"
+                  },
+                  "cutoff_tanimoto": {
+                    "type": "number"
+                  },
+                  "protomer_count": {
+                    "type": "integer"
+                  },
+                  "skeleton_count": {
+                    "type": "integer"
+                  },
+                  "is_protomer_group": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": true
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "problems": {
+            "type": "integer"
           },
           "sequence": {
             "type": [

@@ -79,4 +79,29 @@ test.describe('W5 wizard steps: NEW.TARGET, NEW.POCKET, NEW.MOLECULES', () => {
     expect(await unexplainedDisabled(page)).toEqual([]);
     await expectNoSeriousAxeViolations(page);
   });
+
+  test('O5: Paste SMILES includes compound name/CAS/CID lookup backed by /api/libraries/lookup', async ({ page }) => {
+    await installDouble(page, {
+      draft: {
+        target: { receptor_id: 'tgt-tr' },
+        molecules: { library_id: 'lib-example', selection: null, controls: [], shape: 'keep_file_3d', shape_seed: 42 },
+      },
+    });
+    await signIn(page, '/screens/new/molecules', SCENARIO);
+
+    await page.getByRole('radio', { name: /Paste SMILES/ }).check();
+    const lookup = page.getByRole('textbox', { name: 'Look up by name, CAS, or PubChem CID' });
+    await lookup.fill('117-39-5');
+    await page.getByRole('button', { name: 'Look up and add' }).click();
+
+    await expect(page.locator('[data-lookup-result]')).toContainText('Added Quercetin (CID 5280343)', { timeout: 8000 });
+    await expect(page.getByRole('textbox', { name: 'SMILES', exact: true })).toHaveValue(/O=c1c\(O\)c\(-c2ccc\(O\)c\(O\)c2\)oc2cc\(O\)cc\(O\)c12 Quercetin/);
+
+    await lookup.fill('nonexistent-xyz');
+    await page.getByRole('button', { name: 'Look up and add' }).click();
+    await expect(page.locator('[data-lookup-error]')).toContainText("No compound matching 'nonexistent-xyz' was found in PubChem.", { timeout: 8000 });
+
+    expect(await unexplainedDisabled(page)).toEqual([]);
+    await expectNoSeriousAxeViolations(page);
+  });
 });

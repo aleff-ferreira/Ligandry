@@ -711,3 +711,88 @@ def test_the_prepared_structure_converts_to_mmcif_with_the_real_worker(home):
         assert r.text.startswith("data_") and "_atom_site.Cartn_x" in r.text and str(home) not in r.text
         file_answer(r, "GET", "/api/receptors/{target_id}/structure")
     assert c.get(f"/api/receptors/{tid}/structure", params={"view": "prepared", "format": "pdbqt"}).headers["content-type"].startswith("chemical/x-pdbqt")
+
+
+def test_cross_chain_cleanup_strips_deselected_ions_and_histidines_and_populates_propka(client, home, tmp_path):
+    bin_dir = standin_prefix(home) / "envs" / "rdkit-meeko" / "bin"
+    (bin_dir / "pdb2pqr").write_text("""#!/usr/bin/env python3
+import sys
+args = sys.argv[1:]
+assert '--drop-water' not in args
+out = args[args.index('--pdb-output') + 1]
+src = args[-2]
+lines = [l for l in open(src).read().splitlines() if l.startswith(('ATOM', 'HETATM'))]
+extra = []
+for l in lines:
+    if l[17:20].strip() == 'HOH':
+        extra.append('HETATM    0  OW  WAT ' + l[21:27] + l[27:54] + '  1.00  0.00           O')
+        extra.append('HETATM    0  HW  WAT ' + l[21:27] + l[27:54] + '  1.00  0.00           H')
+        extra.append('HETATM    0  HW  WAT ' + l[21:27] + l[27:54] + '  1.00  0.00           H')
+        continue
+    if l[17:20].strip() == 'HIS':
+        l = l[:17] + 'HID' + l[20:]
+        extra.append(l)
+        if l[12:16].strip() == 'ND1':
+            extra.append('ATOM      0  HD1 HID ' + l[21:27] + l[27:54] + '  1.00  0.00           H')
+        continue
+    extra.append(l)
+    extra.append('ATOM      0  H   ' + l[17:30] + l[30:54] + '  1.00  0.00           H')
+open(out, 'w').write('\\n'.join(extra) + '\\nEND\\n')
+open(args[-1], 'w').write('')
+""")
+    pdb = tmp_path / "multichain.pdb"
+    pdb.write_text(
+        "ATOM      1  N   HIS A  10       0.000   0.000   0.000  1.00 20.00           N\n"
+        "ATOM      2  CA  HIS A  10       1.400   0.000   0.000  1.00 20.00           C\n"
+        "ATOM      3  C   HIS A  10       2.000   1.200   0.000  1.00 20.00           C\n"
+        "ATOM      4  O   HIS A  10       3.200   1.200   0.000  1.00 20.00           O\n"
+        "ATOM      5  CG  HIS A  10       1.500  -1.400   0.000  1.00 20.00           C\n"
+        "ATOM      6  ND1 HIS A  10       2.600  -2.200   0.000  1.00 20.00           N\n"
+        "ATOM      7  CD2 HIS A  10       0.400  -2.200   0.000  1.00 20.00           C\n"
+        "ATOM      8  CE1 HIS A  10       2.200  -3.500   0.000  1.00 20.00           C\n"
+        "ATOM      9  NE2 HIS A  10       0.900  -3.500   0.000  1.00 20.00           N\n"
+        "TER\n"
+        "ATOM     10  N   HIS M 222      30.000   0.000   0.000  1.00 20.00           N\n"
+        "ATOM     11  CA  HIS M 222      31.400   0.000   0.000  1.00 20.00           C\n"
+        "ATOM     12  C   HIS M 222      32.000   1.200   0.000  1.00 20.00           C\n"
+        "ATOM     13  O   HIS M 222      33.200   1.200   0.000  1.00 20.00           O\n"
+        "ATOM     14  CG  HIS M 222      31.500  -1.400   0.000  1.00 20.00           C\n"
+        "ATOM     15  ND1 HIS M 222      32.600  -2.200   0.000  1.00 20.00           N\n"
+        "ATOM     16  CD2 HIS M 222      30.400  -2.200   0.000  1.00 20.00           C\n"
+        "ATOM     17  CE1 HIS M 222      32.200  -3.500   0.000  1.00 20.00           C\n"
+        "ATOM     18  NE2 HIS M 222      30.900  -3.500   0.000  1.00 20.00           N\n"
+        "TER\n"
+        "HETATM   19 ZN    ZN A 301       5.000   0.000   0.000  1.00 20.00          ZN\n"
+        "HETATM   20 CA    CA A 302       8.000   0.000   0.000  1.00 20.00          CA\n"
+        "HETATM   21 ZN    ZN M 301      30.900  -5.700   0.000  1.00 20.00          ZN\n"
+        "HETATM   22 CA    CA M 302      40.000   0.000   0.000  1.00 20.00          CA\n"
+        "HETATM   23  O   HOH M 501      30.900  -8.000   0.000  1.00 20.00           O\n"
+        "END\n"
+    )
+    doc = upload(client, pdb).json()
+    tid = doc["id"]
+    # Both chains kept initially -> ZN and CA are deduplicated to 1 Decision each
+    assert [d["id"] for d in doc["decisions"]] == ["hetero_group:ZN", "hetero_group:CA"]
+    assert len(doc["histidines"]) == 2 and all(h["propka"] is None for h in doc["histidines"])
+
+    # Keep only chain M, keep ZN/CA and keep waters
+    doc = client.patch(f"/api/receptors/{tid}", json={"chains": ["M"], "hetero": {"ZN": "keep", "CA": "keep"}, "waters": "keep"},
+                       headers={"If-Match": doc["etag"]}).json()
+    assert [h["chain"] for h in doc["hetero"]] == ["M", "M"]
+    assert [h["id"] for h in doc["histidines"]] == ["M:222"]
+    assert doc["histidines"][0]["propka"] is None
+
+    # Cleaned PDB must contain only chain M ions and water
+    cleaned = client.get(f"/api/receptors/{tid}/structure").text
+    assert " ZN A " not in cleaned and " CA A " not in cleaned
+    assert " ZN M " in cleaned and " CA M " in cleaned and " HOH M " in cleaned
+
+    # Prepare and verify propka is populated and cleaned.json invalidated on next patch
+    prepped = client.post(f"/api/receptors/{tid}/prepare?wait=1").json()
+    assert prepped["prepared"]["state"] if "state" in prepped["prepared"] else prepped["prepared_state"]["state"] == "done"
+    assert prepped["histidines"] == [{"id": "M:222", "near_pocket": None, "from_file": None, "propka": "HID", "choice": None}]
+    pdbqt = client.get(f"/api/receptors/{tid}/structure?view=prepared&format=pdbqt").text
+    assert "HOH M 501" in pdbqt
+    assert (targets.root() / tid / "cleaned.json").is_file()
+    client.patch(f"/api/receptors/{tid}", json={"waters": "remove"}, headers={"If-Match": prepped["etag"]})
+    assert not (targets.root() / tid / "cleaned.json").is_file()

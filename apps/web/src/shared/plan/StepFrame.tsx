@@ -127,14 +127,15 @@ function DraftHeader({ step }: { step: WizardStepId }) {
   const { draft, patch, sync, saveNow, unsaved, planApi } = useWizard();
   const { plan } = planApi;
   const defaultName = copy('plan.frame.name_default');
-  const [text, setText] = useState<string>(draft?.name ?? '');
+  const displayValue = (name: string | null | undefined) => (!name || name === defaultName ? '' : name);
+  const [text, setText] = useState<string>(() => displayValue(draft?.name));
   const focused = useRef(false);
   const id = 'plan-draft-name';
 
-  // The field follows the draft until the person types in it.
+  // The field follows the draft until the person types in it; the server's placeholder default is rendered via placeholder, not input value.
   useEffect(() => {
-    if (!focused.current) setText(draft?.name ?? '');
-  }, [draft?.name]);
+    if (!focused.current) setText(!draft?.name || draft.name === defaultName ? '' : draft.name);
+  }, [draft?.name, defaultName]);
 
   const suggestion =
     plan?.target?.name && plan.molecules?.selected
@@ -191,10 +192,19 @@ function DraftHeader({ step }: { step: WizardStepId }) {
           }}
           onBlur={() => {
             focused.current = false;
+            if (text.trim() === '') {
+              setText('');
+              if (draft?.name && draft.name !== defaultName) patch({ name: defaultName });
+            }
           }}
           onChange={(event) => {
-            setText(event.target.value);
-            patch({ name: event.target.value });
+            const next = event.target.value;
+            setText(next);
+            if (next.trim() !== '') {
+              patch({ name: next });
+            } else if (draft?.name && draft.name !== defaultName) {
+              patch({ name: defaultName });
+            }
           }}
         />
         {suggestion && isDefault ? (

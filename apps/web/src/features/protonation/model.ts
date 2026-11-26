@@ -24,8 +24,23 @@ export type State = {
   changes: Change[];
   populations: (number | null)[];
 };
-export type Basis = 'model' | 'reference37' | 'titration25';
+export type Basis = 'model' | 'reference37' | 'titration25' | 'custom';
+export type MeasuredPkaStep = { from_charge: number; to_charge: number; pka: number; sd?: number | null };
+export type ChargeTotal = { charge: number; states: number; populations: (number | null)[] };
 export type Macro = { from_charge: number; to_charge: number; pka: number; source?: string; sd?: number };
+export type ReferenceDoc = {
+  name: string;
+  pka: number;
+  sd?: number | null;
+  from_charge: number;
+  to_charge: number;
+  conditions: string;
+  url?: string | null;
+  source?: string | null;
+  site_order?: number[] | null;
+  mixed_scale?: boolean;
+  measured_steps?: MeasuredPkaStep[];
+};
 export type Analysis = {
   id: string;
   name: string;
@@ -35,6 +50,7 @@ export type Analysis = {
   points: number[];
   range: { lower: number; upper: number; step: number };
   states: State[];
+  charge_totals?: ChargeTotal[] | null;
   coverage: number[];
   returned: number[];
   rejected: number;
@@ -42,20 +58,21 @@ export type Analysis = {
   source?: { library_id: string; ligand: string } | null;
   method: {
     predictor: string; version: string; model: string; rdkit: string; torch: string;
-    population_basis?: { id: Basis; raw_macro: Macro[]; conditional_ph?: number; reference?: { url: string } };
+    population_basis?: {
+      id: Basis;
+      raw_macro: Macro[];
+      conditional_ph?: number;
+      mixed_scale?: boolean;
+      conditions?: string | null;
+      source?: string | null;
+      site_order?: number[] | null;
+      reference?: Partial<ReferenceDoc>;
+    };
   };
   /** `hbond`: the server found this hydroxyl hydrogen-bonded to a neighbouring carbonyl (absent in analyses saved before it was measured). */
   site_pkas: { atom: number; element: string; site?: string | null; kind: 'acid' | 'base'; pka: number; hbond?: boolean }[];
   macro: Macro[];
-  reference?: {
-    name: string;
-    pka: number;
-    sd: number;
-    from_charge: number;
-    to_charge: number;
-    conditions: string;
-    url: string;
-  } | null;
+  reference?: ReferenceDoc | null;
 };
 export type Input = {
   structure?: string;
@@ -67,6 +84,12 @@ export type Input = {
   lower: number;
   upper: number;
   step: number;
+  population_basis?: 'auto' | 'model' | 'titration25' | 'custom';
+  conditional_ph?: number;
+  measured_pkas?: MeasuredPkaStep[];
+  measurement_conditions?: string;
+  measurement_source?: string;
+  site_order?: number[];
 };
 export type Saved = { id: string; name: string };
 export const pathFor = (id: string) => apiRoot + '/analyses/' + encodeURIComponent(id);
@@ -116,6 +139,30 @@ export function defaultIds(doc: Analysis, index: number) {
   return [...new Set([doc.supplied_id, ordered(doc, index)[0]!.id])];
 }
 export const inputClass = 'w-full rounded-2 border border-line bg-surface px-3 py-2 text-ink';
+
+export function isMixedScale(doc: Pick<Analysis, 'macro' | 'method' | 'reference'>): boolean {
+  const explicit = doc.method?.population_basis?.mixed_scale ?? doc.reference?.mixed_scale;
+  if (typeof explicit === 'boolean') return explicit;
+  const hasMeasured = doc.macro.some((m) => m.source === 'measurement');
+  const hasModel = doc.macro.some((m) => m.source === 'model');
+  return hasMeasured && hasModel;
+}
+
+export function parseSiteOrder(text: string): number[] | null {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  const parts = trimmed.split(/[\s,;]+/).filter(Boolean);
+  const nums: number[] = [];
+  const seen = new Set<number>();
+  for (const part of parts) {
+    if (!/^\d+$/.test(part)) return null;
+    const n = Number(part);
+    if (!Number.isSafeInteger(n) || n < 1 || seen.has(n)) return null;
+    seen.add(n);
+    nums.push(n);
+  }
+  return nums;
+}
 
 /**
  * The one case the page warns about on its own: the singly deprotonated structure the model prefers gives up the hydrogen of a hydroxyl that the

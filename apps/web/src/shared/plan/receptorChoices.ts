@@ -4,20 +4,75 @@
 // chemistry: it carries the values the server sent and sends them back (L2, L11).
 import type { QueryClient } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
-import { api, keys, unwrap, type ReceptorChoices, type ReceptorDoc } from '../api';
+import { AppError, api, keys, unwrap, type ReceptorChoices, type ReceptorDoc } from '../api';
 import { formatDecimal } from '../lib';
 import { copy } from '../messages';
 import { normalizeReceptor, type NormalizedReceptor } from './receptor';
 import { wizard } from './store';
 
+function isReceptorDoc(v: unknown): v is ReceptorDoc {
+  return (
+    typeof v === 'object' &&
+    v !== null &&
+    typeof (v as Record<string, unknown>).id === 'string' &&
+    typeof (v as Record<string, unknown>).etag === 'string'
+  );
+}
+
+function choicesSignature(raw: ReceptorDoc | undefined): string | null {
+  if (!raw) return null;
+  const rec = raw as unknown as Record<string, unknown>;
+  if ('choices' in rec && rec.choices !== undefined) {
+    return JSON.stringify(rec.choices);
+  }
+  const n = normalizeReceptor(raw);
+  return JSON.stringify({
+    chains: n.chains.filter((c) => c.keep).map((c) => c.id),
+    model: n.modelChosen,
+    altloc: n.altlocChoice,
+    waters: n.waterChoice,
+    ph: n.ph,
+    additives: n.additives.map((a) => [a.key, a.chain, a.choice]),
+    otherHetero: n.otherHetero.map((h) => [h.key, h.chain, h.choice]),
+    nonstandard: n.nonstandard.map((ns) => [ns.resname, ns.choice]),
+    histidines: n.histidines.map((h) => [h.id, h.choice]),
+  });
+}
+
 /** The one request that changes a receptor's choices, with its ETag; the cached document and the Plan follow the answer. */
 export async function patchReceptorChoices(queryClient: QueryClient, receptorId: string, choices: ReceptorChoices): Promise<ReceptorDoc> {
-  const cached = queryClient.getQueryData<{ etag?: string }>(keys.receptor(receptorId));
-  const header = (cached?.etag ? { 'If-Match': cached.etag } : {}) as { 'If-Match': string };
-  const doc = unwrap(await api.PATCH('/api/receptors/{id}', { params: { path: { id: receptorId }, header }, body: choices }));
-  queryClient.setQueryData(keys.receptor(doc.id), doc);
-  wizard.refreshPlan();
-  return doc;
+  const cached = queryClient.getQueryData<ReceptorDoc & { etag?: string }>(keys.receptor(receptorId));
+  const sendPatch = async (etag: string | undefined) => {
+    const header = (etag ? { 'If-Match': etag } : {}) as { 'If-Match': string };
+    return unwrap(await api.PATCH('/api/receptors/{id}', { params: { path: { id: receptorId }, header }, body: choices }));
+  };
+  try {
+    const doc = await sendPatch(cached?.etag);
+    queryClient.setQueryData(keys.receptor(doc.id), doc);
+    wizard.refreshPlan();
+    return doc;
+  } catch (err) {
+    if (err instanceof AppError && err.status === 412) {
+      const current = err.current;
+      if (isReceptorDoc(current)) {
+        queryClient.setQueryData(keys.receptor(receptorId), current);
+        const cachedChoices = (cached as unknown as Record<string, unknown> | undefined)?.choices;
+        const currentChoices = (current as unknown as Record<string, unknown>).choices;
+        const sameChoices =
+          cachedChoices !== undefined || currentChoices !== undefined
+            ? JSON.stringify(cachedChoices) === JSON.stringify(currentChoices)
+            : cached !== undefined && choicesSignature(cached) === choicesSignature(current);
+        if (sameChoices) {
+          const retryDoc = await sendPatch(current.etag);
+          queryClient.setQueryData(keys.receptor(retryDoc.id), retryDoc);
+          wizard.refreshPlan();
+          return retryDoc;
+        }
+      }
+      void queryClient.invalidateQueries({ queryKey: keys.receptor(receptorId) });
+    }
+    throw err;
+  }
 }
 
 /** The label of the button that puts a previous value back: a number reads as it is (`Restore 7.4`), words are quoted (`Restore “Remove”`). */

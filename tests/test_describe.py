@@ -236,6 +236,10 @@ def test_schema_fixes_of_the_contract(scratch):
     assert "maps_fld" not in adg["required"] and adg["properties"]["maps_fld"]["x-ligandry"]["level"] == "managed"
     assert "maps_fld" in adg["x-ligandry"]["managed"] and adg["properties"]["gbest"]["x-ligandry"]["engine_default"] is False
     assert adg["properties"]["lsmet"]["x-ligandry"]["requires"] == ["lsmet in ['ad', 'sw'] or heuristics == false"]
+    assert adg["properties"]["heuristics"]["x-ligandry"]["level"] == "basic"
+    assert adg["properties"]["heuristics"]["x-ligandry"]["group"] == "Search effort"
+    assert adg["properties"]["nev"]["x-ligandry"]["level"] == "basic"
+    assert adg["properties"]["nev"]["x-ligandry"]["visible_if"] == "heuristics == false"
     assert adg["properties"]["nrun"]["x-ligandry"]["recommended"] == {"low": 20, "high": 100}
     assert adg["properties"]["nrun"]["x-ligandry"]["presets"] == {"fast_triage": 10, "balanced": 50, "max_accuracy": 200}
     assert adg["properties"]["device"]["x-ligandry"]["index_base"] == 1 and adg["properties"]["device"]["x-ligandry"]["kind"] == "device"

@@ -926,6 +926,23 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/libraries/lookup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** resolve compound name, CAS, or PubChem CID on the server */
+        post: operations["lookupCompound"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/libraries/paths": {
         parameters: {
             query?: never;
@@ -4308,6 +4325,19 @@ export type components = {
             validation?: components["schemas"]["JobRef"] | null;
         };
         LigandDetail: {
+            chemotype?: ({
+                cluster_id?: number;
+                cluster_size?: number;
+                cutoff_tanimoto?: number;
+                is_protomer_group?: boolean;
+                is_rep?: boolean;
+                protomer_count?: number;
+                representative?: string;
+                similarity_to_rep?: number;
+                skeleton_count?: number;
+            } & {
+                [key: string]: unknown;
+            }) | null;
             /** @enum {string|null} */
             control: "binder" | "nonbinder" | null;
             drawing: components["schemas"]["Drawing"] | null;
@@ -4348,7 +4378,11 @@ export type components = {
             };
             flags: components["schemas"]["AuditFlagCode"][];
             flex: components["schemas"]["FlexSummary"] | null;
+            formal_charge?: number | null;
+            heavy_atoms?: number | null;
             ligand: string;
+            ligand_efficiency?: components["schemas"]["Figure"] | null;
+            lle?: components["schemas"]["Figure"] | null;
             medchem?: {
                 alerts: {
                     category: string;
@@ -4384,6 +4418,15 @@ export type components = {
                 };
                 warnings: string[];
             };
+            problems?: number;
+            protonation?: ({
+                label?: string | null;
+                parent?: string | null;
+                ph?: number | null;
+                probability?: number | null;
+            } & {
+                [key: string]: unknown;
+            }) | null;
             provenance: {
                 box: components["schemas"]["BoxDoc"] | null;
                 device: string | null;
@@ -4421,6 +4464,7 @@ export type components = {
             }[];
             sequence: string | null;
             smiles: string | null;
+            status?: string;
             urls: {
                 contacts: string;
                 energy: string;
@@ -4449,6 +4493,19 @@ export type components = {
             tags?: string[];
         };
         LigandResultRow: {
+            chemotype?: ({
+                cluster_id?: number;
+                cluster_size?: number;
+                cutoff_tanimoto?: number;
+                is_protomer_group?: boolean;
+                is_rep?: boolean;
+                protomer_count?: number;
+                representative?: string;
+                similarity_to_rep?: number;
+                skeleton_count?: number;
+            } & {
+                [key: string]: unknown;
+            }) | null;
             combined: components["schemas"]["Figure"] | null;
             complete: boolean | null;
             /** @enum {string|null} */
@@ -4458,9 +4515,23 @@ export type components = {
             };
             flags: components["schemas"]["AuditFlagCode"][];
             flex: components["schemas"]["FlexSummary"] | null;
+            formal_charge?: number | null;
+            heavy_atoms?: number | null;
             ligand: string;
+            ligand_efficiency?: components["schemas"]["Figure"] | null;
+            lle?: components["schemas"]["Figure"] | null;
             problems: number;
+            protonation?: ({
+                label?: string | null;
+                parent?: string | null;
+                ph?: number | null;
+                probability?: number | null;
+            } & {
+                [key: string]: unknown;
+            }) | null;
             rank: number | null;
+            smiles?: string | null;
+            status?: string;
             thumbnail_url: string;
         };
         LigandRow: {
@@ -4556,6 +4627,20 @@ export type components = {
             next_offset: number;
             offset: number;
             total: number;
+        };
+        LookupIn: {
+            query: string;
+        };
+        LookupOut: {
+            cid: number;
+            formula?: string | null;
+            inchikey?: string | null;
+            mw?: number | null;
+            name: string;
+            query: string;
+            smiles: string;
+            /** @enum {string} */
+            source: "pubchem";
         };
         MappingIn: {
             file: string;
@@ -5539,6 +5624,9 @@ export type components = {
             sequence?: string;
         };
         ReceptorChoices: {
+            additives?: {
+                [key: string]: "keep" | "remove";
+            };
             /** @enum {string} */
             altloc?: "highest_occupancy" | "A" | "B";
             chains?: string[];
@@ -5546,7 +5634,7 @@ export type components = {
                 [key: string]: "keep" | "remove";
             };
             histidines?: {
-                [key: string]: "HID" | "HIE" | "HIP";
+                [key: string]: "HID" | "HIE" | "HIP" | null;
             };
             model?: number;
             name?: string;
@@ -13200,6 +13288,84 @@ export interface operations {
             };
             /** @description E_WORKER_UNAVAILABLE */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    lookupCompound: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LookupIn"];
+            };
+        };
+        responses: {
+            /** @description resolved compound */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LookupOut"];
+                };
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description host, origin or upload header refused */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description compound not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description offline or upstream unreachable */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description validation (fields) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description E_INTERNAL */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

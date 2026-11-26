@@ -6,6 +6,7 @@ import csv
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import subprocess
@@ -15,7 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -33,6 +34,13 @@ SLOT = threading.BoundedSemaphore(1)
 SAVE_LOCK = threading.Lock()
 
 
+class MeasuredPkaStep(BaseModel):
+    from_charge: int = Field(ge=-10, le=10)
+    to_charge: int = Field(ge=-10, le=10)
+    pka: float = Field(ge=0, le=14, allow_inf_nan=False)
+    sd: float | None = Field(None, ge=0, le=5, allow_inf_nan=False)
+
+
 class Analyze(BaseModel):
     structure: str = Field(default="", max_length=250_000)
     format: Literal["smiles", "mol"] = "smiles"
@@ -43,8 +51,12 @@ class Analyze(BaseModel):
     lower: float = Field(0, ge=0, le=14, allow_inf_nan=False)
     upper: float = Field(14, ge=0, le=14, allow_inf_nan=False)
     step: Literal[0.25, 0.5, 1.0] = 0.5
-    population_basis: Literal["auto", "model", "titration25"] = "auto"
+    population_basis: Literal["auto", "model", "titration25", "custom"] = "auto"
     conditional_ph: float = Field(7.5, ge=0, le=14, allow_inf_nan=False)
+    measured_pkas: list[MeasuredPkaStep] | None = Field(None, max_length=20)
+    measurement_conditions: str | None = Field(None, max_length=300)
+    measurement_source: str | None = Field(None, max_length=500)
+    site_order: list[int] | None = Field(None, max_length=20)
 
 
 class Selection(BaseModel):
@@ -80,6 +92,7 @@ class AnalysisSummary(BaseModel):
     source: dict[str, Any] | None
     basis: str = "model"
     conditional_ph: float | None = None
+    mixed_scale: bool = False
 
 
 class ProtonationState(BaseModel):
@@ -102,6 +115,7 @@ class AnalysisResult(BaseModel):
     parent_smiles: str
     points: list[float]
     states: list[ProtonationState]
+    charge_totals: list[dict[str, Any]] | None = None
     coverage: list[float]
     rejected: int
     state_cap: int
@@ -138,8 +152,26 @@ def _folder(key):
     return path
 
 
+def _charge_totals(doc):
+    points = doc.get("points") or []
+    states = doc.get("states") or []
+    charges = sorted({s["charge"] for s in states}, reverse=True)
+    out = []
+    for q in charges:
+        q_states = [s for s in states if s["charge"] == q]
+        pops = []
+        for i in range(len(points)):
+            vals = [s["populations"][i] for s in q_states if i < len(s["populations"]) and s["populations"][i] is not None]
+            pops.append(math.fsum(vals) if vals else None)
+        out.append({"charge": q, "states": len(q_states), "populations": pops})
+    return out
+
+
 def _result(key):
-    return json.loads((_folder(key) / "result.json").read_text(encoding="utf-8"))
+    doc = json.loads((_folder(key) / "result.json").read_text(encoding="utf-8"))
+    if "charge_totals" not in doc:
+        doc["charge_totals"] = _charge_totals(doc)
+    return doc
 
 
 def _source(body):
@@ -192,6 +224,7 @@ def status():
 
 def _summary(doc):
     parent = next(state for state in doc["states"] if state["supplied"])
+    basis = doc["method"].get("population_basis", {})
     return dict(
         id=doc["id"],
         name=doc["name"],
@@ -201,8 +234,9 @@ def _summary(doc):
         charge=parent["charge"],
         range=doc["range"],
         source=doc["source"],
-        basis=doc["method"].get("population_basis", {}).get("id", "model"),
-        conditional_ph=doc["method"].get("population_basis", {}).get("conditional_ph"),
+        basis=basis.get("id", "model"),
+        conditional_ph=basis.get("conditional_ph"),
+        mixed_scale=bool(basis.get("mixed_scale", False)),
     )
 
 
@@ -231,11 +265,53 @@ def calculate(body: Analyze):
         raise api_error(
             422, "E_PROTONATION_PH", "The pH range must include the selected pH and span at least two values."
         )
+    if body.population_basis == "custom" and not body.measured_pkas:
+        raise api_error(
+            422, "E_PROTONATION_INPUT", "Enter at least one measured pKa transition for a custom profile."
+        )
+    if body.measured_pkas:
+        seen_pairs: set[tuple[int, int]] = set()
+        for step in body.measured_pkas:
+            if step.to_charge != step.from_charge - 1:
+                raise api_error(
+                    422,
+                    "E_PROTONATION_INPUT",
+                    f"Measured pKa transition {step.from_charge} -> {step.to_charge} must change charge by -1.",
+                )
+            pair = (step.from_charge, step.to_charge)
+            if pair in seen_pairs:
+                raise api_error(
+                    422,
+                    "E_PROTONATION_INPUT",
+                    f"Duplicate measured pKa transition {step.from_charge} -> {step.to_charge}.",
+                )
+            seen_pairs.add(pair)
+    if body.site_order is not None:
+        if any(a < 1 for a in body.site_order) or len(set(body.site_order)) != len(body.site_order):
+            raise api_error(
+                422,
+                "E_PROTONATION_INPUT",
+                "Site order must list distinct positive 1-based atom indices.",
+            )
     structure, fmt, name, source = _source(body)
     n = int((body.upper - body.lower) / body.step + 1e-9)
     points = sorted({round(body.lower + i * body.step, 8) for i in range(n + 1)} | {body.ph, body.upper})
-    request = {"structure": structure, "format": fmt, "points": points, "population_basis": body.population_basis,
-               "conditional_ph": body.conditional_ph}
+    request: dict[str, Any] = {
+        "structure": structure,
+        "format": fmt,
+        "points": points,
+        "population_basis": body.population_basis,
+        "conditional_ph": body.conditional_ph,
+    }
+    if body.measured_pkas:
+        request["measured_pkas"] = [step.model_dump(exclude_none=True) for step in body.measured_pkas]
+        request["name"] = name
+    if body.measurement_conditions and body.measurement_conditions.strip():
+        request["measurement_conditions"] = body.measurement_conditions.strip()
+    if body.measurement_source and body.measurement_source.strip():
+        request["measurement_source"] = body.measurement_source.strip()
+    if body.site_order:
+        request["site_order"] = list(body.site_order)
     identity = [
         SCHEMA,
         VERSION,
@@ -387,14 +463,50 @@ def _selection(doc, selection):
 
 
 @router.get("/analyses/{key}/populations.csv", response_class=Response, responses=_download("text/csv"))
-def populations(key: str):
+def populations(key: str, group: Literal["state", "charge"] = Query("state")):
     data = _result(key)
     basis = data["method"].get("population_basis", {})
+    ref = basis.get("reference") or data.get("reference") or {}
+    source_val = ref.get("url") or ref.get("source") or basis.get("source") or ""
+    conditions_val = ref.get("conditions") or basis.get("conditions") or ""
+    mixed_val = bool(basis.get("mixed_scale", ref.get("mixed_scale", False)))
+    site_order_val = ",".join(str(a) for a in (basis.get("site_order") or ref.get("site_order") or []))
     out = io.StringIO()
     writer = csv.writer(out)
+    if group == "charge":
+        writer.writerow(
+            ["formal_charge", "states_in_charge", "pH", "pooled_fraction", "model", "version",
+             "population_basis", "mixed_scale", "measurement_conditions", "measurement_source",
+             "site_order", "analysis_id", "within_charge_reference_pH"]
+        )
+        for row in data.get("charge_totals") or _charge_totals(data):
+            for ph, value in zip(data["points"], row["populations"]):
+                writer.writerow(
+                    [
+                        row["charge"],
+                        row["states"],
+                        ph,
+                        value,
+                        "MolGpKa",
+                        VERSION,
+                        basis.get("id", "model"),
+                        mixed_val,
+                        conditions_val,
+                        source_val,
+                        site_order_val,
+                        key,
+                        basis.get("conditional_ph"),
+                    ]
+                )
+        return Response(
+            out.getvalue(),
+            media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="protonation-charge-populations.csv"'},
+        )
     writer.writerow(
         ["state", "smiles", "formal_charge", "supplied", "pH", "predicted_fraction", "model", "version",
-         "population_basis", "measurement_source", "analysis_id", "within_charge_reference_pH"]
+         "population_basis", "measurement_source", "analysis_id", "within_charge_reference_pH",
+         "mixed_scale", "measurement_conditions", "site_order"]
     )
     for state in data["states"]:
         for ph, value in zip(data["points"], state["populations"]):
@@ -409,9 +521,12 @@ def populations(key: str):
                     "MolGpKa",
                     VERSION,
                     basis.get("id", "model"),
-                    basis.get("reference", {}).get("url", ""),
+                    source_val,
                     key,
                     basis.get("conditional_ph"),
+                    mixed_val,
+                    conditions_val,
+                    site_order_val,
                 ]
             )
     return Response(
@@ -425,6 +540,11 @@ def populations(key: str):
 def export_sdf(key: str, body: Selection):
     doc = _result(key)
     basis = doc["method"].get("population_basis", {})
+    ref = basis.get("reference") or doc.get("reference") or {}
+    source_val = ref.get("url") or ref.get("source") or basis.get("source")
+    conditions_val = ref.get("conditions") or basis.get("conditions")
+    site_order_list = basis.get("site_order") or ref.get("site_order")
+    mixed_val = basis.get("mixed_scale")
     blocks = []
     for row in _selection(doc, body):
         block = (_folder(key) / (row["id"] + ".mol")).read_text().split("\n", 1)[1].rstrip()
@@ -435,7 +555,10 @@ def export_sdf(key: str, body: Selection):
             "PREDICTED_FRACTION": row["probability"],
             "PREDICTOR": "pKasso " + VERSION + " / MolGpKa",
             "POPULATION_BASIS": basis.get("id", "model"),
-            "MEASUREMENT_SOURCE": basis.get("reference", {}).get("url"),
+            "MEASUREMENT_SOURCE": source_val,
+            "MEASUREMENT_CONDITIONS": conditions_val,
+            "MIXED_SCALE": str(bool(mixed_val)).lower() if mixed_val is not None else None,
+            "SITE_ORDER": ",".join(str(a) for a in site_order_list) if site_order_list else None,
             "WITHIN_CHARGE_REFERENCE_PH": basis.get("conditional_ph"),
             "ANALYSIS_ID": key,
         }
@@ -452,6 +575,7 @@ def export_sdf(key: str, body: Selection):
 def save_set(key: str, body: Save):
     doc = _result(key)
     states = _selection(doc, body)
+    basis = doc.get("method", {}).get("population_basis", {})
     receipt = dict(
         kind="protonation",
         analysis_id=key,
@@ -464,6 +588,8 @@ def save_set(key: str, body: Save):
         reference=doc["reference"],
         macro=doc["macro"],
         site_pkas=doc["site_pkas"],
+        mixed_scale=bool(basis.get("mixed_scale", False)),
+        charge_totals=doc.get("charge_totals") or _charge_totals(doc),
         retained_population=doc["coverage"][doc["points"].index(body.ph)],
         state_cap=doc["state_cap"],
         rejected_structures=doc["rejected"],

@@ -211,3 +211,219 @@ it('warns, above the structures, when the model prefers to deprotonate a hydroxy
   await second.findAllByRole('heading', { level: 2 });
   expect(second.queryByText(/Check the site the model prefers/)).toBeNull();
 });
+
+it('shows per-charge-class totals, mixed-scale warning, and submits custom measured pKa profiles for non-quercetin molecules', async () => {
+  const state = (id: string, charge: number, populations: (number | null)[], site?: string): State => ({
+    id,
+    charge,
+    populations,
+    supplied: !site,
+    smiles: 'O=C(O)c1ccccc1O',
+    changes: site ? [{ atom: 3, site, element: 'O', before_h: 1, after_h: 0, before_q: 0, after_q: -1 }] : [],
+  });
+  const doc: Analysis = {
+    id: 'salicylic-mixed-check',
+    name: 'Salicylic acid',
+    parent_smiles: 'O=C(O)c1ccccc1O',
+    supplied_id: 'neutral',
+    ph: 7.4,
+    points: [7.4],
+    range: { lower: 7.4, upper: 7.4, step: 0.5 },
+    states: [
+      state('neutral', 0, [0.001]),
+      state('anion', -1, [0.998], '1-O'),
+      state('dianion', -2, [0.001], '2-O'),
+    ],
+    coverage: [1],
+    returned: [3],
+    rejected: 0,
+    state_cap: 128,
+    site_pkas: [],
+    macro: [
+      { from_charge: 0, to_charge: -1, pka: 2.97, sd: 0.02, source: 'measurement' },
+      { from_charge: -1, to_charge: -2, pka: 13.4, source: 'model' },
+    ],
+    method: {
+      predictor: 'pKasso',
+      version: 'test',
+      model: 'MolGpKa',
+      rdkit: 'test',
+      torch: 'test',
+      population_basis: {
+        id: 'custom',
+        raw_macro: [
+          { from_charge: 0, to_charge: -1, pka: 3.12 },
+          { from_charge: -1, to_charge: -2, pka: 13.4 },
+        ],
+        mixed_scale: true,
+        conditions: '25 C aqueous',
+        source: 'Albert 1962',
+        site_order: [3, 9],
+      },
+    },
+  };
+  const onCalculated = vi.fn();
+  const root = createRootRoute({
+    component: () => <Report doc={doc} onEdit={vi.fn()} onCalculated={onCalculated} />,
+  });
+  const router = createRouter({ routeTree: root, history: createMemoryHistory() });
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  await router.load();
+
+  // Per-charge-class totals & charge CSV download are visible even for non-quercetin molecules
+  const totalsRegion = await screen.findByLabelText(/Solution fractions by net charge/);
+  expect(totalsRegion.textContent).toContain('99.8%');
+  expect(totalsRegion.textContent).toContain('0.1%');
+  const chargeCsv = within(totalsRegion).getByRole('link', { name: 'Download charge-class totals CSV' });
+  expect(chargeCsv.getAttribute('href')).toContain('/populations.csv?group=charge');
+
+  // Mixed-scale warning banner is explicitly displayed
+  const warning = view.container.querySelector('[data-mixed-scale-warning]');
+  expect(warning).toBeTruthy();
+  expect(warning!.textContent).toMatch(/Mixed pKa scale/i);
+
+  // Switch basis to custom and submit user-supplied measured pKa
+  const migrated = { ...doc, id: 'salicylic-custom-resubmitted' };
+  const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response('salicylic MOL'))
+    .mockResolvedValueOnce(new Response(JSON.stringify(migrated)));
+  try {
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Population basis' }), 'custom');
+    const editor = view.container.querySelector('[data-custom-pka-editor]')! as HTMLElement;
+    expect(editor).toBeTruthy();
+    const removeButtons = within(editor).getAllByRole('button', { name: 'Remove' });
+    if (removeButtons.length > 1) {
+      await userEvent.click(removeButtons[1]!);
+    }
+    await userEvent.clear(within(editor).getByLabelText('Measured pKa'));
+    await userEvent.type(within(editor).getByLabelText('Measured pKa'), '2.97');
+    await userEvent.clear(within(editor).getByLabelText('SD (optional)'));
+    await userEvent.type(within(editor).getByLabelText('SD (optional)'), '0.02');
+    await userEvent.clear(within(editor).getByLabelText(/Conditions/));
+    await userEvent.type(within(editor).getByLabelText(/Conditions/), '25 C, I=0.1 M');
+    await userEvent.clear(within(editor).getByLabelText(/Citation or URL/));
+    await userEvent.type(within(editor).getByLabelText(/Citation or URL/), 'Serjeant & Dempsey 1979');
+    await userEvent.clear(within(editor).getByLabelText(/Site order/));
+    await userEvent.type(within(editor).getByLabelText(/Site order/), '3, 9');
+    await userEvent.click(within(editor).getByRole('button', { name: 'Apply measured pKa profile' }));
+    await waitFor(() => expect(onCalculated).toHaveBeenCalledWith(migrated));
+    const body = JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body));
+    expect(body).toMatchObject({
+      structure: 'salicylic MOL',
+      format: 'mol',
+      population_basis: 'custom',
+      measured_pkas: [{ from_charge: 0, to_charge: -1, pka: 2.97, sd: 0.02 }],
+      measurement_conditions: '25 C, I=0.1 M',
+      measurement_source: 'Serjeant & Dempsey 1979',
+      site_order: [3, 9],
+    });
+  } finally {
+    fetcher.mockRestore();
+  }
+});
+
+it('forwards active measured_pkas, conditions, source, and site_order when applying positional sensitivity anchor pH on a custom profile', async () => {
+  const state = (id: string, charge: number, populations: (number | null)[], site?: string): State => ({
+    id,
+    charge,
+    populations,
+    supplied: !site,
+    smiles: 'O=C(O)c1ccccc1O',
+    changes: site ? [{ atom: 3, site, element: 'O', before_h: 1, after_h: 0, before_q: 0, after_q: -1 }] : [],
+  });
+  const doc: Analysis = {
+    id: 'salicylic-custom-anchor',
+    name: 'Salicylic acid',
+    parent_smiles: 'O=C(O)c1ccccc1O',
+    supplied_id: 'neutral',
+    ph: 7.4,
+    points: [7.4],
+    range: { lower: 7.4, upper: 7.4, step: 0.5 },
+    states: [
+      state('neutral', 0, [0.001]),
+      state('anion', -1, [0.998], '1-O'),
+      state('dianion', -2, [0.001], '2-O'),
+    ],
+    coverage: [1],
+    returned: [3],
+    rejected: 0,
+    state_cap: 128,
+    site_pkas: [],
+    macro: [
+      { from_charge: 0, to_charge: -1, pka: 2.97, sd: 0.02, source: 'measurement' },
+      { from_charge: -1, to_charge: -2, pka: 13.4, source: 'model' },
+    ],
+    reference: {
+      name: 'Salicylic acid',
+      pka: 2.97,
+      sd: 0.02,
+      from_charge: 0,
+      to_charge: -1,
+      conditions: '25 C aqueous',
+      source: 'Albert 1962',
+      site_order: [3, 9],
+      measured_steps: [{ from_charge: 0, to_charge: -1, pka: 2.97, sd: 0.02 }],
+      mixed_scale: true,
+    },
+    method: {
+      predictor: 'pKasso',
+      version: 'test',
+      model: 'MolGpKa',
+      rdkit: 'test',
+      torch: 'test',
+      population_basis: {
+        id: 'custom',
+        conditional_ph: 7.5,
+        raw_macro: [
+          { from_charge: 0, to_charge: -1, pka: 3.12 },
+          { from_charge: -1, to_charge: -2, pka: 13.4 },
+        ],
+        mixed_scale: true,
+        conditions: '25 C aqueous',
+        source: 'Albert 1962',
+        site_order: [3, 9],
+      },
+    },
+  };
+  const onCalculated = vi.fn();
+  const root = createRootRoute({
+    component: () => <Report doc={doc} onEdit={vi.fn()} onCalculated={onCalculated} />,
+  });
+  const router = createRouter({ routeTree: root, history: createMemoryHistory() });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  await router.load();
+
+  const migrated = { ...doc, id: 'salicylic-custom-anchor-6' };
+  const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response('salicylic MOL'))
+    .mockResolvedValueOnce(new Response(JSON.stringify(migrated)));
+  try {
+    await userEvent.click(await screen.findByText('Advanced · test site proportions'));
+    const anchorInput = screen.getByLabelText('Reference pH for site proportions');
+    await userEvent.clear(anchorInput);
+    await userEvent.type(anchorInput, '6');
+    await userEvent.click(screen.getByRole('button', { name: 'Recalculate site proportions' }));
+    await waitFor(() => expect(onCalculated).toHaveBeenCalledWith(migrated));
+    const body = JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body));
+    expect(body).toMatchObject({
+      structure: 'salicylic MOL',
+      format: 'mol',
+      population_basis: 'custom',
+      conditional_ph: 6,
+      measured_pkas: [{ from_charge: 0, to_charge: -1, pka: 2.97, sd: 0.02 }],
+      measurement_conditions: '25 C aqueous',
+      measurement_source: 'Albert 1962',
+      site_order: [3, 9],
+    });
+  } finally {
+    fetcher.mockRestore();
+  }
+});

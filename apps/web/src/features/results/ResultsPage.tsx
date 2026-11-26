@@ -52,6 +52,16 @@ interface ChemotypeInfo {
   is_rep: boolean;
   representative: string;
   similarity_to_rep?: number;
+  protomer_count?: number;
+  skeleton_count?: number;
+  is_protomer_group?: boolean;
+}
+
+interface ProtonationMeta {
+  parent?: string | null;
+  label?: string | null;
+  probability?: number | null;
+  ph?: number | null;
 }
 
 interface RawRowInput {
@@ -64,6 +74,8 @@ interface RawRowInput {
   stamp?: string | null;
   invalid?: "ENGINE_DISAGREES" | "FROZEN_MOVED" | "POSE_OUTSIDE_BOX" | null;
   heavy_atoms?: number | null;
+  formal_charge?: number | null;
+  protonation?: ProtonationMeta | null;
   ligand_efficiency?: FigureDoc | null;
   lle?: FigureDoc | null;
   chemotype?: ChemotypeInfo | null;
@@ -92,6 +104,8 @@ interface NormalizedResultRow {
   stamp: string | null;
   invalid: "ENGINE_DISAGREES" | "FROZEN_MOVED" | "POSE_OUTSIDE_BOX" | null;
   heavyAtoms: number | null;
+  formalCharge: number | null;
+  protonation: ProtonationMeta | null;
   ligandEfficiency: FigureDoc | null;
   lle: FigureDoc | null;
   chemotype: ChemotypeInfo | null;
@@ -145,6 +159,12 @@ function readInitialUrlState() {
   };
 }
 
+function formatCharge(q: number): string {
+  if (q > 0) return `+${q}`;
+  if (q < 0) return `−${Math.abs(q)}`;
+  return "0";
+}
+
 function normalizeRow(raw: RawRowInput): NormalizedResultRow {
   const scores: Record<string, FigureDoc | undefined> = raw.scores
     ? { ...raw.scores }
@@ -181,6 +201,8 @@ function normalizeRow(raw: RawRowInput): NormalizedResultRow {
     stamp: raw.stamp ?? null,
     invalid: derivedInvalid,
     heavyAtoms: typeof raw.heavy_atoms === "number" ? raw.heavy_atoms : null,
+    formalCharge: typeof raw.formal_charge === "number" ? raw.formal_charge : null,
+    protonation: raw.protonation ?? null,
     ligandEfficiency: raw.ligand_efficiency ?? firstEngineLe,
     lle: raw.lle ?? firstEngineLle,
     chemotype: raw.chemotype ?? null,
@@ -328,6 +350,24 @@ export function ResultsPage() {
       normalizedRows.some((r) => typeof r.ligandEfficiency?.value === "number"),
     [normalizedRows],
   );
+  const hasChargedProtomers = useMemo(
+    () =>
+      normalizedRows.some(
+        (r) => typeof r.formalCharge === "number" && r.formalCharge !== 0,
+      ),
+    [normalizedRows],
+  );
+  const hasAnyLle = useMemo(
+    () => normalizedRows.some((r) => typeof r.lle?.value === "number"),
+    [normalizedRows],
+  );
+  const hiddenByDiversity = useMemo(
+    () =>
+      diverseMode === "reps" && hasChemotypes
+        ? normalizedRows.filter((r) => r.chemotype?.is_rep === false).length
+        : 0,
+    [diverseMode, hasChemotypes, normalizedRows],
+  );
 
   const visibleRows = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -400,7 +440,11 @@ export function ResultsPage() {
   const summaryDoc = summary.data as
     | {
         text?: string;
-        found?: { text?: string; comparable?: { text?: string[] } };
+        found?: {
+          text?: string;
+          rule?: { kind?: string; small_set?: boolean; effective_fraction?: number; text?: string };
+          comparable?: { text?: string[] };
+        };
         comparable?: string[];
         not_comparable?: string[];
         histogram?: { bins: number[]; counts: number[] };
@@ -602,7 +646,7 @@ export function ResultsPage() {
     vItems.length > 0 && lastVirtual
       ? rowVirtualizer.getTotalSize() - lastVirtual.end
       : 0;
-  const totalCols = 4 + columns.length;
+  const totalCols = 5 + columns.length;
 
   const filterSummaryParts: string[] = [];
   if (q.trim()) filterSummaryParts.push(`"${q.trim()}"`);
@@ -636,6 +680,11 @@ export function ResultsPage() {
         <div>
           <h1 className="page-title">{copy('ui.results_page.title')}</h1>
           {summaryText ? <p className="mt-1 text-sm text-ink-2">{summaryText}</p> : null}
+          {summaryDoc?.found?.rule?.small_set && summaryDoc.found.rule.text ? (
+            <p className="mt-0.5 text-xs text-ink-3" data-small-set-rule="">
+              {copy("results.grid.small_set_rule", { rule: summaryDoc.found.rule.text })}
+            </p>
+          ) : null}
         </div>
         <div className="flex flex-wrap items-end gap-2">
           <TextField
@@ -727,6 +776,25 @@ export function ResultsPage() {
           </span>
         </Banner>
       ))}
+
+      {hasChargedProtomers && (hasLigandEfficiency || hasAnyLle) ? (
+        <Banner kind="info" title={copy("results.grid.charged_le_banner_title")}>
+          <span data-charged-le-banner="">
+            {copy("results.grid.charged_le_banner_body")}
+          </span>
+        </Banner>
+      ) : null}
+
+      {hiddenByDiversity > 0 ? (
+        <div data-diverse-hidden="">
+          <Banner
+            kind="info"
+            title={copy("results.grid.diverse_hidden_protomers", {
+              hidden: formatCount(hiddenByDiversity),
+            })}
+          />
+        </div>
+      ) : null}
 
       {summaryDoc ? (
         <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -884,6 +952,9 @@ export function ResultsPage() {
                   <th scope="col" className="py-2.5 pr-3 align-top">
                     {copy("ui.results_page.col.ligand")}
                   </th>
+                  <th scope="col" className="py-2.5 pr-3 text-right align-top">
+                    {copy("results.grid.col_charge")}
+                  </th>
                   <th scope="col" className="py-2.5 pr-3 align-top">
                     {copy("ui.results_page.col.flex")}
                   </th>
@@ -991,6 +1062,11 @@ export function ResultsPage() {
                             </Tag>
                           ) : null}
                           {row.stamp === "rigid_body" ? <RigidStamp /> : null}
+                          {row.protonation?.label ? (
+                            <span data-protonation-label="">
+                              <Tag>{row.protonation.label}</Tag>
+                            </span>
+                          ) : null}
                           {row.chemotype &&
                           (row.chemotype.cluster_size > 1 ||
                             diverseMode === "reps") ? (
@@ -1004,12 +1080,19 @@ export function ResultsPage() {
                             >
                               {row.chemotype.is_rep &&
                               row.chemotype.cluster_size > 1
-                                ? copy("results.grid.chemotype_rep", {
-                                    id: formatCount(row.chemotype.cluster_id),
-                                    size: formatCount(
-                                      row.chemotype.cluster_size,
-                                    ),
-                                  })
+                                ? row.chemotype.is_protomer_group
+                                  ? copy("results.grid.chemotype_protomer_rep", {
+                                      id: formatCount(row.chemotype.cluster_id),
+                                      size: formatCount(
+                                        row.chemotype.cluster_size,
+                                      ),
+                                    })
+                                  : copy("results.grid.chemotype_rep", {
+                                      id: formatCount(row.chemotype.cluster_id),
+                                      size: formatCount(
+                                        row.chemotype.cluster_size,
+                                      ),
+                                    })
                                 : copy("results.grid.chemotype_badge", {
                                     id: formatCount(row.chemotype.cluster_id),
                                   })}
@@ -1017,10 +1100,44 @@ export function ResultsPage() {
                           ) : null}
                           {row.invalid === null &&
                           typeof row.ligandEfficiency?.value === "number" ? (
-                            <Tag>{`${copy("results.grid.le_inline")} ${formatDecimal(row.ligandEfficiency.value, 2)}`}</Tag>
+                            <span
+                              data-charged-le={
+                                typeof row.formalCharge === "number" &&
+                                row.formalCharge !== 0
+                                  ? "true"
+                                  : undefined
+                              }
+                              title={
+                                typeof row.formalCharge === "number" &&
+                                row.formalCharge !== 0
+                                  ? copy("results.grid.le_charged_caution", {
+                                      charge: formatCharge(row.formalCharge),
+                                    })
+                                  : undefined
+                              }
+                            >
+                              <Tag>
+                                {typeof row.formalCharge === "number" &&
+                                row.formalCharge !== 0
+                                  ? `${copy("results.grid.le_inline")} ${formatDecimal(row.ligandEfficiency.value, 2)} · ${copy("results.grid.le_charged_tag")}`
+                                  : `${copy("results.grid.le_inline")} ${formatDecimal(row.ligandEfficiency.value, 2)}`}
+                              </Tag>
+                            </span>
                           ) : null}
                         </div>
                       </th>
+                      <td
+                        className="num py-2 pr-3 text-right text-ink-2"
+                        data-charge={
+                          row.formalCharge !== null
+                            ? String(row.formalCharge)
+                            : undefined
+                        }
+                      >
+                        {row.formalCharge !== null
+                          ? formatCharge(row.formalCharge)
+                          : null}
+                      </td>
                       <td className="py-2 pr-3">
                         <div className="flex flex-wrap items-center gap-2">
                           {row.flexBadgeSummary ? (

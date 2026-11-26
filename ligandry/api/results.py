@@ -144,6 +144,8 @@ class LigandResultRow(BaseModel):
     flex: Optional[Dict[str, Any]] = None
     smiles: Optional[str] = None
     heavy_atoms: Optional[int] = None
+    formal_charge: Optional[int] = None
+    protonation: Optional[Dict[str, Any]] = None
     ligand_efficiency: Optional[Figure] = None
     lle: Optional[Figure] = None
     chemotype: Optional[Dict[str, Any]] = None
@@ -315,6 +317,8 @@ class LigandDetail(BaseModel):
     ligand: str
     smiles: Optional[str] = None
     heavy_atoms: Optional[int] = None
+    formal_charge: Optional[int] = None
+    protonation: Optional[Dict[str, Any]] = None
     ligand_efficiency: Optional[Figure] = None
     lle: Optional[Figure] = None
     chemotype: Optional[Dict[str, Any]] = None
@@ -449,6 +453,24 @@ def _invalid(code: str, title: str, cause: Optional[str] = None) -> LigandryErro
     return LigandryError(422, code, title, cause=cause)
 
 
+def _protonation_label(sel_row: Dict[str, Any]) -> str:
+    if sel_row.get("supplied"):
+        return "supplied"
+    changes = sel_row.get("changes") or []
+    if changes:
+        parts = []
+        for c in changes:
+            site = c.get("site") or f"{c.get('element', '')}{c.get('atom', '')}"
+            if c.get("after_h", 0) < c.get("before_h", 0):
+                parts.append(f"{site} (-H)")
+            elif c.get("after_h", 0) > c.get("before_h", 0):
+                parts.append(f"{site} (+H)")
+            else:
+                parts.append(site)
+        return ", ".join(parts)
+    return str(sel_row.get("name") or "state")
+
+
 def _ligand_info(run: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     """name -> {smiles, ...} for the molecules the run was started with, when it kept them."""
     cfg = run.get("config") or {}
@@ -457,8 +479,28 @@ def _ligand_info(run: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     if isinstance(lib_id, str) and lib_id:
         try:
             from . import libraries
-            cols = ("name", "smiles", "tags", "role", "heavy_atoms", "mw", "logp")
-            for name, smiles, raw_tags, role, heavy_atoms, mw, logp in libraries._store(libraries._dir(lib_id)).iter_columns(cols):
+            lib_dir = libraries._dir(lib_id)
+            prot_map: Dict[str, Dict[str, Any]] = {}
+            prot_path = lib_dir / "protonation.json"
+            if prot_path.is_file():
+                try:
+                    receipt = json.loads(prot_path.read_text(encoding="utf-8"))
+                    if receipt.get("kind") == "protonation":
+                        parent_name = receipt.get("parent_name") or receipt.get("parent")
+                        ph_val = receipt.get("ph")
+                        for sel_row in receipt.get("selected") or []:
+                            if sel_row.get("name"):
+                                prot_map[sel_row["name"]] = {
+                                    "parent": parent_name,
+                                    "label": _protonation_label(sel_row),
+                                    "probability": sel_row.get("probability"),
+                                    "ph": ph_val,
+                                    "charge": sel_row.get("charge"),
+                                }
+                except Exception:
+                    pass
+            cols = ("name", "smiles", "tags", "role", "heavy_atoms", "mw", "logp", "charge")
+            for name, smiles, raw_tags, role, heavy_atoms, mw, logp, charge in libraries._store(lib_dir).iter_columns(cols):
                 if name:
                     tags = json.loads(raw_tags) if isinstance(raw_tags, str) else list(raw_tags or [])
                     entry: Dict[str, Any] = {
@@ -473,6 +515,14 @@ def _ligand_info(run: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
                         entry["mw"] = float(mw)
                     if logp is not None:
                         entry["logp"] = float(logp)
+                    if charge is not None:
+                        entry["formal_charge"] = int(charge)
+                    if name in prot_map:
+                        prot_info = dict(prot_map[name])
+                        if entry.get("formal_charge") is None and prot_info.get("charge") is not None:
+                            entry["formal_charge"] = int(prot_info["charge"])
+                        prot_info.pop("charge", None)
+                        entry["protonation"] = prot_info
                     out[name] = entry
         except Exception:
             pass
@@ -584,7 +634,7 @@ def _page_row(row: Dict[str, Any], ranked: Dict[str, Dict[str, Any]]) -> Dict[st
         "problems": row["problems"], "thumbnail_url": None,
         "engines": engines,
     }
-    for k in ("heavy_atoms", "ligand_efficiency", "lle", "chemotype"):
+    for k in ("heavy_atoms", "formal_charge", "protonation", "ligand_efficiency", "lle", "chemotype"):
         if row.get(k) is not None:
             out[k] = row[k]
     return out
@@ -738,7 +788,7 @@ def result_detail(run_id: str, ligand: str) -> Dict[str, Any]:
         "urls": {"poses": f"{base}/poses", "flex": f"{base}/flex", "energy": f"{base}/energy",
                  "contacts": f"{base}/contacts", "log": f"/api/runs/{run_id}/log"},
     }
-    for k in ("heavy_atoms", "ligand_efficiency", "lle", "chemotype"):
+    for k in ("heavy_atoms", "formal_charge", "protonation", "ligand_efficiency", "lle", "chemotype"):
         if row.get(k) is not None:
             out[k] = row[k]
     mc = medchem_profile(row.get("smiles"))

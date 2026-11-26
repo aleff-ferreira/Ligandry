@@ -149,3 +149,98 @@ def test_population_basis_survives_exports_and_sealing(client, example):
     saved = client.post(route + "/libraries", json={**selection, "name": "Measured", "request_id": str(uuid.uuid4())})
     sealed = record.seal(None, "123abc", {"library_id": saved.json()["id"]})
     assert sealed["inputs"]["library"]["protonation"]["model"]["population_basis"] == basis
+
+
+def test_custom_profile_and_mixed_scale_guard():
+    import math
+    from ligandry.prep import protonation_profiles as profiles
+
+    raw = [
+        {"from_charge": 0, "to_charge": -1, "pka": 4.5},
+        {"from_charge": -1, "to_charge": -2, "pka": 9.5},
+    ]
+    partial_macro, partial_ref = profiles.custom_profile(
+        raw,
+        [{"from_charge": 0, "to_charge": -1, "pka": 7.0, "sd": 0.05}],
+        conditions="25 C, aqueous",
+        source="https://example.org/pka",
+        site_order=[4, 7],
+        name="Diprotic acid",
+    )
+    assert partial_ref["mixed_scale"] is True
+    assert [m["source"] for m in partial_macro] == ["measurement", "model"]
+    assert partial_ref["site_order"] == [4, 7]
+
+    full_macro, full_ref = profiles.custom_profile(
+        raw,
+        [
+            {"from_charge": 0, "to_charge": -1, "pka": 7.0},
+            {"from_charge": -1, "to_charge": -2, "pka": 10.0},
+        ],
+    )
+    assert full_ref["mixed_scale"] is False
+    assert [m["source"] for m in full_macro] == ["measurement", "measurement"]
+
+    states = [
+        {"id": "s0", "charge": 0, "populations": [0.0]},
+        {"id": "s1a", "charge": -1, "populations": [0.0]},
+        {"id": "s1b", "charge": -1, "populations": [0.0]},
+        {"id": "s2", "charge": -2, "populations": [0.0]},
+    ]
+    weights = {"s0": 0.5, "s1a": 0.6, "s1b": 0.2, "s2": 0.1}
+    cov = profiles.mass_action_populations(states, weights, full_macro, [7.0])
+    assert cov == pytest.approx([1.0])
+    q0 = states[0]["populations"][0]
+    q1 = states[1]["populations"][0] + states[2]["populations"][0]
+    q2 = states[3]["populations"][0]
+    assert q0 == pytest.approx(q1, abs=1e-9)
+    assert math.log10(q1 / q2) == pytest.approx(3.0, abs=1e-9)
+
+    q_raw = [{"from_charge": -i, "to_charge": -i - 1, "pka": 5.3 + i} for i in range(5)]
+    _, q_auto_ref = profiles.quercetin_profile("auto", q_raw)
+    _, q_t25_ref = profiles.quercetin_profile("titration25", q_raw)
+    assert q_auto_ref["mixed_scale"] is True
+    assert q_t25_ref["mixed_scale"] is False
+
+    for bad_steps in (
+        [],
+        [{"from_charge": 0, "to_charge": -2, "pka": 7.0}],
+        [{"from_charge": 0, "to_charge": -1, "pka": 7.0}, {"from_charge": 0, "to_charge": -1, "pka": 7.2}],
+        [{"from_charge": 0, "to_charge": -1, "pka": 15.0}],
+    ):
+        with pytest.raises(ValueError):
+            profiles.custom_profile(raw, bad_steps)
+
+
+def test_custom_measured_pka_validation_and_charge_totals_csv(client, example):
+    import csv
+    import io
+
+    key, _ = example
+    assert client.post("/api/protonation/analyses", json={"structure": "CC(=O)O", "population_basis": "custom"}).status_code == 422
+    assert client.post(
+        "/api/protonation/analyses",
+        json={
+            "structure": "CC(=O)O",
+            "population_basis": "custom",
+            "measured_pkas": [{"from_charge": 0, "to_charge": -2, "pka": 4.76}],
+        },
+    ).status_code == 422
+    assert client.post(
+        "/api/protonation/analyses",
+        json={
+            "structure": "CC(=O)O",
+            "population_basis": "custom",
+            "measured_pkas": [{"from_charge": 0, "to_charge": -1, "pka": 4.76}],
+            "site_order": [1, 1],
+        },
+    ).status_code == 422
+
+    detail = client.get(f"/api/protonation/analyses/{key}").json()
+    assert [c["charge"] for c in detail["charge_totals"]] == [0, -1]
+    assert detail["charge_totals"][1]["populations"] == [1.0, 0.99]
+
+    rows = list(csv.DictReader(io.StringIO(client.get(f"/api/protonation/analyses/{key}/populations.csv?group=charge").text)))
+    assert len(rows) == 4
+    assert rows[0]["formal_charge"] == "0" and rows[1]["pooled_fraction"] == "0.01"
+    assert rows[2]["formal_charge"] == "-1" and rows[3]["pooled_fraction"] == "0.99"

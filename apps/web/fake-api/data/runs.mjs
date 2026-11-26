@@ -131,6 +131,7 @@ const RESULTS = [
     gnState: "pending",
     heavy: 22,
     logp: 4.88,
+    formal_charge: 1,
     chemotype: {
       cluster_id: 3,
       cluster_size: 2,
@@ -170,6 +171,7 @@ const RESULTS = [
     control: "binder",
     heavy: 26,
     logp: -1.4,
+    formal_charge: -1,
     chemotype: {
       cluster_id: 4,
       cluster_size: 1,
@@ -365,6 +367,8 @@ function resultRow(row) {
     ligand: row.ligand,
     smiles: null,
     heavy_atoms: row.heavy ?? null,
+    formal_charge: row.formal_charge ?? 0,
+    protonation: row.protonation ?? null,
     ligand_efficiency: leFig,
     lle: lleFig,
     chemotype: row.chemotype ?? null,

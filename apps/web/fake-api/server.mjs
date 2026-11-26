@@ -244,6 +244,140 @@ function repoFile(res, relative, contentType) {
 
 // ---- routes -------------------------------------------------------------------------------------------------------
 const started = Date.now();
+const receptorStore = new Map();
+const prepareJobs = new Map();
+const protonationAnalyses = new Map();
+
+function buildFakeProtonation(body = {}) {
+  const name = String(body.name || 'Ligand');
+  const ph = Number(body.ph ?? 7.4);
+  const lower = Number(body.lower ?? 0);
+  const upper = Number(body.upper ?? 14);
+  const step = Number(body.step ?? 0.5);
+  const points = [ph === 7.5 ? 7.5 : ph];
+  if (!points.includes(7.5)) points.push(7.5);
+  points.sort((a, b) => a - b);
+  const phIndex = points.indexOf(ph);
+  const basisReq = body.population_basis ?? 'auto';
+  const measured = Array.isArray(body.measured_pkas) ? body.measured_pkas : [];
+  const rawMacro = [
+    { from_charge: 0, to_charge: -1, pka: 5.33, source: 'model' },
+    { from_charge: -1, to_charge: -2, pka: 8.85, source: 'model' },
+  ];
+  let macro = rawMacro;
+  let basisId = 'model';
+  let mixedScale = false;
+  let reference = null;
+  if (basisReq === 'custom' && measured.length > 0) {
+    basisId = 'custom';
+    const byPair = new Map(rawMacro.map((m) => [`${m.from_charge}:${m.to_charge}`, { ...m }]));
+    for (const s of measured) {
+      byPair.set(`${s.from_charge}:${s.to_charge}`, {
+        from_charge: Number(s.from_charge),
+        to_charge: Number(s.to_charge),
+        pka: Number(s.pka),
+        ...(s.sd != null ? { sd: Number(s.sd) } : {}),
+        source: 'measurement',
+      });
+    }
+    macro = [...byPair.values()].sort((a, b) => b.from_charge - a.from_charge);
+    mixedScale = macro.some((m) => m.source === 'measurement') && macro.some((m) => m.source === 'model');
+    const first = [...measured].sort((a, b) => Number(b.from_charge) - Number(a.from_charge))[0];
+    reference = {
+      name,
+      pka: Number(first.pka),
+      sd: first.sd != null ? Number(first.sd) : null,
+      from_charge: Number(first.from_charge),
+      to_charge: Number(first.to_charge),
+      measured_steps: measured,
+      conditions: body.measurement_conditions || 'User-supplied measurement',
+      source: body.measurement_source || null,
+      url: typeof body.measurement_source === 'string' && /^https?:\/\//.test(body.measurement_source) ? body.measurement_source : null,
+      site_order: Array.isArray(body.site_order) ? body.site_order : null,
+      mixed_scale: mixedScale,
+    };
+  }
+  const popsFor = (charge) =>
+    points.map((p) => {
+      const pka1 = macro[0]?.pka ?? 5.33;
+      const pka2 = macro[1]?.pka ?? 8.85;
+      const w0 = 1;
+      const w1 = 10 ** (p - pka1);
+      const w2 = 10 ** (2 * p - pka1 - pka2);
+      const sum = w0 + w1 + w2;
+      if (charge === 0) return w0 / sum;
+      if (charge === -1) return w1 / sum;
+      return w2 / sum;
+    });
+  const prefix = basisId === 'custom' ? 'c0' : 'a0';
+  const pkaDigits = String(Math.abs(Math.round((macro[0]?.pka ?? 5.33) * 100))).padStart(6, '0');
+  const id = (prefix + pkaDigits).padEnd(24, '0').slice(0, 24);
+  const states = [
+    { id: '1'.repeat(16), smiles: body.structure || 'Oc1ccccc1O', charge: 0, supplied: true, changes: [], populations: popsFor(0) },
+    { id: '2'.repeat(16), smiles: 'Oc1ccccc1[O-]', charge: -1, supplied: false, changes: [{ atom: 1, element: 'O', site: null, before_h: 1, after_h: 0, before_q: 0, after_q: -1 }], populations: popsFor(-1) },
+    { id: '3'.repeat(16), smiles: '[O-]c1ccccc1[O-]', charge: -2, supplied: false, changes: [{ atom: 1, element: 'O', site: null, before_h: 1, after_h: 0, before_q: 0, after_q: -1 }, { atom: 8, element: 'O', site: null, before_h: 1, after_h: 0, before_q: 0, after_q: -1 }], populations: popsFor(-2) },
+  ];
+  const doc = {
+    id,
+    name,
+    ph: points[phIndex] ?? ph,
+    points,
+    range: { lower, upper, step },
+    parent_smiles: body.structure || 'Oc1ccccc1O',
+    supplied_id: '1'.repeat(16),
+    states,
+    coverage: points.map(() => 1),
+    returned: points.map(() => states.length),
+    rejected: 0,
+    state_cap: 128,
+    source: null,
+    site_pkas: [{ atom: 1, element: 'O', site: null, kind: 'acid', pka: 5.33, hbond: false }],
+    macro,
+    reference,
+    method: {
+      predictor: 'pKasso',
+      version: '0.6.5',
+      model: 'MolGpKa',
+      rdkit: '2024.03.5',
+      torch: '2.5.0',
+      population_basis: {
+        id: basisId,
+        raw_macro: rawMacro,
+        conditional_ph: Number(body.conditional_ph ?? 7.5),
+        mixed_scale: mixedScale,
+        conditions: reference?.conditions ?? null,
+        source: reference?.source ?? null,
+        site_order: reference?.site_order ?? null,
+        reference: reference ?? undefined,
+      },
+    },
+  };
+  protonationAnalyses.set(id, doc);
+  return doc;
+}
+
+function getClientReceptor(sc, client, id) {
+  const key = `${client}:${id}`;
+  if (receptorStore.has(key)) return receptorStore.get(key);
+  const base = receptorDoc(sc, id);
+  if (!base) return null;
+  const copy = structuredClone(base);
+  copy.version = 1;
+  copy.choices = {
+    chains: Array.isArray(copy.chains) ? copy.chains.map((c) => c.id) : [],
+    model: copy.model_chosen ?? 1,
+    altloc: 'highest_occupancy',
+    waters: typeof copy.waters === 'object' && copy.waters ? copy.waters.choice : 'remove',
+    additives: {},
+    hetero: {},
+    nonstandard: {},
+    ph: copy.ph ?? 7.4,
+    histidines: {},
+  };
+  copy.prepared_state = copy.prepared ? { state: 'done', text: null, error: null, job_id: null } : { state: 'none', text: null, error: null, job_id: null };
+  receptorStore.set(key, copy);
+  return copy;
+}
 
 async function api(req, res, url, sel) {
   const p = url.pathname;
@@ -388,7 +522,49 @@ async function api(req, res, url, sel) {
   }
   {
     const m = is('GET', '/api/jobs/{id}');
-    if (m) return send(res, 200, { job_id: m.id, kind: 'doctor', status: 'finished', events_url: `/api/jobs/${m.id}/events`, result_url: null, created_at: new Date().toISOString(), started_at: new Date().toISOString(), finished_at: new Date().toISOString(), progress: { phase: null, done: 6, total: 6, indeterminate: false, elapsed_s: 4 }, result_ref: null, error: null, last_event_seq: 2, epoch: 1, cancellable: false });
+    if (m) {
+      const pj = prepareJobs.get(m.id);
+      if (pj) {
+        pj.polls += 1;
+        if (!pj.finished && (Date.now() - pj.createdAt >= 150 || pj.polls >= 2)) {
+          pj.finished = true;
+          const doc = getClientReceptor(sc, pj.client, pj.targetId);
+          if (doc) {
+            doc.version = (doc.version ?? 1) + 1;
+            doc.etag = `"${doc.id}-${doc.version}"`;
+            doc.updated_at = new Date().toISOString();
+            doc.prepare_job = null;
+            doc.prepared_state = { state: 'done', text: null, error: null, job_id: null };
+            doc.prepared = {
+              ok: true,
+              at: doc.updated_at,
+              sha256: `${doc.sha256.slice(0, 56)}${String(doc.version).padStart(8, '0')}`,
+              actions: [`added hydrogens at pH ${doc.ph}`],
+              text: `Prepared protein sha256 ${doc.sha256.slice(0, 8)}...`,
+            };
+          }
+        }
+        return send(res, 200, {
+          job_id: m.id,
+          id: m.id,
+          kind: 'receptor.prepare',
+          title: `Preparing ${pj.targetId}`,
+          status: pj.finished ? 'finished' : 'running',
+          events_url: `/api/jobs/${m.id}/events`,
+          result_url: `/api/receptors/${pj.targetId}`,
+          created_at: new Date(pj.createdAt).toISOString(),
+          started_at: new Date(pj.createdAt).toISOString(),
+          finished_at: pj.finished ? new Date().toISOString() : null,
+          progress: { phase: 'preparing', done: pj.finished ? 1 : 0, total: 1, indeterminate: false, elapsed_s: 0.2 },
+          result_ref: pj.finished ? { kind: 'target', id: pj.targetId } : null,
+          error: null,
+          last_event_seq: pj.finished ? 2 : 0,
+          epoch: 1,
+          cancellable: false,
+        });
+      }
+      return send(res, 200, { job_id: m.id, kind: 'doctor', status: 'finished', events_url: `/api/jobs/${m.id}/events`, result_url: null, created_at: new Date().toISOString(), started_at: new Date().toISOString(), finished_at: new Date().toISOString(), progress: { phase: null, done: 6, total: 6, indeterminate: false, elapsed_s: 4 }, result_ref: null, error: null, last_event_seq: 2, epoch: 1, cancellable: false });
+    }
   }
 
   // ---- samples, receptors, libraries (contract 5, 6, 10) ---------------------------------------------------------
@@ -412,11 +588,102 @@ async function api(req, res, url, sel) {
     }
   }
   {
+    const m = is('POST', '/api/receptors/{id}/prepare');
+    if (m) {
+      const doc = getClientReceptor(sc, sel.client, m.id);
+      if (!doc) return fail(res, 404, 'E_NOT_FOUND', { title: 'This target is not here.' });
+      await readJson(req);
+      const jobId = `job-prep-${m.id}-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 6)}`;
+      const ref = { job_id: jobId, kind: 'receptor.prepare', status: 'running', events_url: `/api/jobs/${jobId}/events`, result_url: `/api/receptors/${m.id}` };
+      doc.prepare_job = ref;
+      doc.prepared_state = { state: 'running', text: null, error: null, job_id: jobId };
+      prepareJobs.set(jobId, { client: sel.client, targetId: m.id, createdAt: Date.now(), polls: 0, finished: false });
+      return send(res, 202, ref);
+    }
+  }
+  {
+    const m = is('PATCH', '/api/receptors/{id}');
+    if (m) {
+      const doc = getClientReceptor(sc, sel.client, m.id);
+      if (!doc) return fail(res, 404, 'E_NOT_FOUND', { title: 'This target is not here.' });
+      const ifMatch = req.headers['if-match'];
+      const patch = await readJson(req);
+      const norm = (s) => String(s).trim().replace(/^W\//, '').replace(/^"|"$/g, '');
+      if (ifMatch && norm(ifMatch) !== norm(doc.etag)) {
+        return fail(res, 412, 'E_PRECONDITION', { title: 'The target changed since this page loaded.', cause: 'Its version is not the one this tab last read.', current: doc });
+      }
+      if (typeof patch.name === 'string' && patch.name) doc.name = patch.name.slice(0, 120);
+      if (Array.isArray(patch.chains)) {
+        doc.choices.chains = patch.chains;
+        doc.chains = doc.chains.map((c) => ({ ...c, keep: patch.chains.includes(c.id) }));
+      }
+      if (typeof patch.ph === 'number') {
+        doc.ph = patch.ph;
+        doc.choices.ph = patch.ph;
+      }
+      if (patch.waters === 'keep' || patch.waters === 'remove') {
+        doc.choices.waters = patch.waters;
+        doc.waters = typeof doc.waters === 'object' && doc.waters ? { ...doc.waters, choice: patch.waters } : { count: Number(doc.waters ?? 0), choice: patch.waters };
+      }
+      if (typeof patch.model === 'number') {
+        doc.model_chosen = patch.model;
+        doc.choices.model = patch.model;
+      }
+      if (typeof patch.altloc === 'string') {
+        doc.choices.altloc = patch.altloc;
+      }
+      if (patch.hetero && typeof patch.hetero === 'object') {
+        doc.choices.hetero = { ...doc.choices.hetero, ...patch.hetero };
+        doc.hetero = doc.hetero.map((h) => {
+          const key = h.key ?? h.code ?? h.resname;
+          return patch.hetero[key] ? { ...h, choice: patch.hetero[key] } : h;
+        });
+      }
+      if (patch.histidines && typeof patch.histidines === 'object') {
+        for (const [hid, state] of Object.entries(patch.histidines)) {
+          if (state === null) delete doc.choices.histidines[hid];
+          else doc.choices.histidines[hid] = state;
+        }
+        doc.histidines = doc.histidines.map((h) => (Object.prototype.hasOwnProperty.call(patch.histidines, h.id) ? { ...h, choice: patch.histidines[h.id] } : h));
+      }
+      doc.version = (doc.version ?? 1) + 1;
+      doc.etag = `"${doc.id}-${doc.version}"`;
+      doc.updated_at = new Date().toISOString();
+      doc.prepared = null;
+      doc.prepared_state = { state: 'stale', text: 'The choices changed after the protein was prepared. Prepare it again.', error: null, job_id: null };
+      return send(res, 200, doc, { etag: doc.etag });
+    }
+  }
+  {
     const m = is('GET', '/api/receptors/{id}');
     if (m) {
-      const doc = receptorDoc(sc, m.id);
-      return doc ? send(res, 200, doc) : fail(res, 404, 'E_NOT_FOUND', { title: 'This target is not here.' });
+      const doc = getClientReceptor(sc, sel.client, m.id);
+      return doc ? send(res, 200, doc, { etag: doc.etag }) : fail(res, 404, 'E_NOT_FOUND', { title: 'This target is not here.' });
     }
+  }
+  if (is('POST', '/api/libraries/lookup')) {
+    const body = await readJson(req);
+    const q = String(body?.query ?? '').trim();
+    if (!q) {
+      return fail(res, 422, 'E_VALIDATION', { title: 'Enter a compound name, CAS number, or PubChem CID.' });
+    }
+    if (sc.faults.includes('net_down') || q.toLowerCase() === 'offline') {
+      return fail(res, 409, 'E_OFFLINE', { title: 'Needs the internet.', cause: 'PubChem could not be reached.', effect: 'Nothing was added.' });
+    }
+    const key = q.toLowerCase();
+    const compounds = {
+      quercetin: { cid: 5280343, name: 'Quercetin', smiles: 'O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12', inchikey: 'REFJWTPEDVJJIY-UHFFFAOYSA-N', formula: 'C15H10O7', mw: 302.23 },
+      '5280343': { cid: 5280343, name: 'Quercetin', smiles: 'O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12', inchikey: 'REFJWTPEDVJJIY-UHFFFAOYSA-N', formula: 'C15H10O7', mw: 302.23 },
+      '117-39-5': { cid: 5280343, name: 'Quercetin', smiles: 'O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12', inchikey: 'REFJWTPEDVJJIY-UHFFFAOYSA-N', formula: 'C15H10O7', mw: 302.23 },
+      aspirin: { cid: 2244, name: 'Aspirin', smiles: 'CC(=O)Oc1ccccc1C(=O)O', inchikey: 'BSYNRYMUTXBXSQ-UHFFFAOYSA-N', formula: 'C9H8O4', mw: 180.16 },
+      '2244': { cid: 2244, name: 'Aspirin', smiles: 'CC(=O)Oc1ccccc1C(=O)O', inchikey: 'BSYNRYMUTXBXSQ-UHFFFAOYSA-N', formula: 'C9H8O4', mw: 180.16 },
+      '50-78-2': { cid: 2244, name: 'Aspirin', smiles: 'CC(=O)Oc1ccccc1C(=O)O', inchikey: 'BSYNRYMUTXBXSQ-UHFFFAOYSA-N', formula: 'C9H8O4', mw: 180.16 },
+    };
+    const hit = compounds[key];
+    if (!hit) {
+      return fail(res, 404, 'E_NOT_FOUND', { title: 'Not found', cause: `No compound matching '${q}' was found in PubChem.`, effect: 'Nothing was added.' });
+    }
+    return send(res, 200, { query: q, ...hit, source: 'pubchem' });
   }
   if (is('GET', '/api/libraries')) return send(res, 200, librariesPage(sc));
   {
@@ -428,6 +695,40 @@ async function api(req, res, url, sel) {
         return send(res, 200, libraryLigands(doc, { cursor: q.get('cursor'), limit: Number(q.get('limit') ?? 200), q: q.get('q') }));
       }
       return send(res, 200, doc);
+    }
+  }
+
+  // ---- protonation workbench -----------------------------------------------------------------------------------
+  if (is('GET', '/api/protonation/status')) return send(res, 200, { available: true, component: 'ligand-protonation', version: '0.6.5' });
+  if (is('GET', '/api/protonation/analyses')) return send(res, 200, [...protonationAnalyses.values()].slice(0, 8).map((d) => ({ id: d.id, name: d.name, ph: d.ph, states: d.states.length, parent: d.parent_smiles, charge: 0, range: d.range, source: d.source, basis: d.method.population_basis.id, conditional_ph: d.method.population_basis.conditional_ph, mixed_scale: d.method.population_basis.mixed_scale })));
+  if (is('POST', '/api/protonation/analyses')) {
+    const body = await readJson(req);
+    return send(res, 200, buildFakeProtonation(body));
+  }
+  {
+    const m = is('GET', '/api/protonation/analyses/{key}');
+    if (m) {
+      const doc = protonationAnalyses.get(m.key) ?? buildFakeProtonation({});
+      return send(res, 200, doc);
+    }
+  }
+  {
+    const m = is('GET', '/api/protonation/analyses/{key}/populations.csv');
+    if (m) {
+      return send(res, 200, 'formal_charge,pH,pooled_fraction\n0,7.4,0.1\n-1,7.4,0.9\n', { 'content-type': MIME['.csv'] });
+    }
+  }
+  {
+    const m = is('GET', '/api/protonation/analyses/{key}/sites.png') ?? is('GET', '/api/protonation/analyses/{key}/structures/{state}.png');
+    if (m) {
+      const png1x1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
+      return send(res, 200, png1x1, { 'content-type': MIME['.png'] });
+    }
+  }
+  {
+    const m = is('GET', '/api/protonation/analyses/{key}/structures/{state}.mol');
+    if (m) {
+      return send(res, 200, 'Ligand\n  FakeAPI\n\n  1  0  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\nM  END\n', { 'content-type': 'chemical/x-mdl-molfile' });
     }
   }
 

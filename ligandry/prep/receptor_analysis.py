@@ -519,9 +519,11 @@ def clean_atoms(atoms: List[Atom], choices: Dict[str, Any]) -> Tuple[List[str], 
             if remove_waters:
                 changes["removed_waters"] += 1
                 continue
-            if kept_chains is not None and chain not in kept_chains:
+            if kept_chains is not None and chain and chain not in kept_chains:
                 changes["removed_waters"] += 1
                 continue
+            for a in _resolve_altlocs(ratoms, altloc_policy, changes):
+                out_atoms.append((a, None, None, None))
         elif _is_polymer_residue(resname, ratoms):
             if kept_chains is not None and chain not in kept_chains:
                 continue
@@ -542,6 +544,8 @@ def clean_atoms(atoms: List[Atom], choices: Dict[str, Any]) -> Tuple[List[str], 
             for a in _resolve_altlocs(ratoms, altloc_policy, changes):
                 out_atoms.append((a, None, None, None))
         else:
+            if kept_chains is not None and chain and chain not in kept_chains:
+                continue
             decision = hetero.get(resname)
             if decision == "remove":
                 changes["removed_groups"][resname] = changes["removed_groups"].get(resname, 0) + 1
