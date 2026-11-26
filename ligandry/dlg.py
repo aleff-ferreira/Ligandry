@@ -13,11 +13,21 @@ import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 R_KCAL = 1.98719e-3          # kcal/(mol K)
 T_KELVIN = 298.15
 SCORE_UNCERTAINTY_KCAL = 2.0  # the usual statement for AutoDock scores; drives the Ki range
+NOT_CONVERGED_REASONS = ("evaluation_cap", "generation_cap")   # `stop_reason()` values: a limit, not the engine's own convergence test, ended the search
+
+
+def ended_at_limit(stop: Any) -> Optional[bool]:
+    """From a stored `stop_reason()` document: True if a limit ended the search, False if the engine's own convergence test did,
+    None if the engine did not say (so a screen of engines that say nothing is never called converged or unconverged)."""
+    reason = stop.get("reason") if isinstance(stop, dict) else None
+    if reason in (None, "unknown"):
+        return None
+    return reason in NOT_CONVERGED_REASONS
 
 _ENERGY = re.compile(r"Estimated Free Energy of Binding\s*=\s*([+-]?\d+\.\d+)\s*kcal/mol")
 _RUN = re.compile(r"DOCKED:\s*USER\s+Run\s*=\s*(\d+)")

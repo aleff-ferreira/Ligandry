@@ -82,7 +82,8 @@ PRESETS: Dict[str, Tuple[Preset, ...]] = {
                ("engines.adg.preset.balanced.note",), "engines.adg.preset.balanced.accuracy"),
         Preset("max_accuracy", "autodock-gpu", {"nrun": 200, "heurmax": 50_000_000, "stopstd": 0.05}, (2.17, 2.17), ESTIMATE,
                f"2.17 s per molecule, one seed, 31 drug-like molecules on the TR protein ({NOTES_HOST})",
-               _adg_buckets([{"nrun": 100, "stopstd": 0.05}, {"nrun": 200, "heurmax": 50_000_000},
+               _adg_buckets([{"nrun": 100, "stopstd": 0.05, "heuristics": False, "nev": 2_500_000},      # runs to AutoStop (plan/presets.py)
+                             {"nrun": 200, "heurmax": 50_000_000},
                              {"nrun": 300, "heurmax": 50_000_000}, {"nrun": 300, "heurmax": 50_000_000}]),
                ("engines.adg.preset.max_accuracy.note",), "engines.adg.preset.max_accuracy.accuracy"),
     ),

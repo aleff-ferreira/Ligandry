@@ -13,7 +13,7 @@ import json
 import time
 from typing import Any, Dict, List, Optional, Sequence
 
-from .results import ResultsTable, histogram
+from .results import ResultsTable, histogram, search_census
 
 CSS = """
 :root { color-scheme: light dark; --ink: #1b1f24; --muted: #5c6670; --line: #d9dee3; --accent: #2b6cb0; --bg: #ffffff; }
@@ -36,6 +36,22 @@ def _e(value: Any) -> str:
 def _control_tag(kind: Optional[str]) -> str:
     """What the person said the molecule is, in words: a binder control and a non-binder control are not the same thing."""
     return {"binder": " <b>binder control</b>", "nonbinder": " <b>non-binder control</b>"}.get(kind or "", "")
+
+
+def _convergence_note(census: Dict[str, Dict[str, int]]) -> str:
+    """How each search ended, for every engine that explained its stops (nothing is claimed for the others).
+
+    A screen whose searches stopped at a limit is never summarised as having no problems: its best poses can change with a
+    larger search budget.
+    """
+    notes = []
+    for engine, c in census.items():
+        if c["not_converged"]:
+            notes.append(f'<p class="warn">{_e(engine)}: {c["not_converged"]:,} of {c["searched"]:,} searches ended at the search limit, not at the '
+                         "engine's convergence test. Their best pose and score can change with a larger search budget.</p>")
+        else:
+            notes.append(f'<p class="muted">{_e(engine)}: all {c["searched"]:,} searches ended at the engine\'s convergence test.</p>')
+    return "".join(notes)
 
 
 def _fig(fig: Optional[Dict[str, Any]]) -> str:
@@ -172,6 +188,7 @@ def render(run: Dict[str, Any], doc: Dict[str, Any], table: ResultsTable, top: i
 <table><thead><tr>{"".join(f"<th class=num>{_e(k.replace('_', ' '))}</th>" for k in ("input", "prepared", "prep_failed", "docked", "failed", "skipped", "not_attempted"))}</tr></thead>
 <tbody><tr>{"".join(f"<td class=num>{_e(funnel.get(k, 0))}</td>" for k in ("input", "prepared", "prep_failed", "docked", "failed", "skipped", "not_attempted"))}</tr></tbody></table>
 <p class="muted">{_e(problems)} molecule(s) have problems; every one is listed on the Problems page and in table.csv with the engine's own message.</p>
+{_convergence_note(search_census(table))}
 <table><thead><tr><th>Engine</th><th class="num">docked</th><th class="num">failed</th><th class="num">skipped</th><th class="num">pending</th><th class="num">not run</th></tr></thead><tbody>{"".join(per_engine)}</tbody></table>
 <h2>Scores</h2>
 <figure>{distribution_svg(table)}<figcaption class="muted">Score distribution per engine (server-computed bins; the unit and direction are in each panel's title).</figcaption></figure>

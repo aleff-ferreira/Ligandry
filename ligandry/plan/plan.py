@@ -1018,7 +1018,8 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                                    sample_ligand=sample_name))
         role = PRESET_NAMES[pid] if engine.id != "gnina" else ("re-scoring" if ed.params.get("cnn_scoring", "rescore") == "rescore" else PRESET_NAMES[pid])
         facts_engines.append((engine.name, role))
-        engine_methods.append((engine.name, f"{PRESET_NAMES[pid]}: " + ", ".join(f"{k} {v}" for k, v in sorted(params.items()) if k not in ("maps_fld",))))
+        engine_methods.append((engine.name, f"{PRESET_NAMES[pid]}: " + ", ".join(
+            f"{k} {'on' if v is True else 'off' if v is False else v}" for k, v in sorted(params.items()) if k not in ("maps_fld",))))
         any_chosen_engine = any_chosen_engine or pid != "balanced" or bool(chosen)
 
     # ---- flexibility summary ----------------------------------------------------------------------
