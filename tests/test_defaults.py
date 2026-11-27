@@ -31,7 +31,7 @@ def test_the_documented_defaults_are_the_servers(client):
     assert d["pocket.padding"]["value"] == 4.0 and d["pocket.padding"]["unit"] == "Å"
     assert d["molecules.shape"]["value"] == "keep_file_3d" and d["molecules.shape"]["options"] == ["keep_file_3d", "rebuild_all"]
     assert d["target.ph"]["value"] == 7.4 and d["target.ph"]["minimum"] == 0 and d["target.ph"]["maximum"] == 14
-    assert d["target.waters"]["value"] == "remove" and d["target.waters"]["options"] == ["remove", "keep"]
+    assert d["target.waters"]["value"] == "remove" and d["target.waters"]["options"] == ["remove", "keep", "selected"]
     assert d["target.additives"]["value"] == "remove" and d["target.hydrogens"]["value"] == "auto"
     assert d["target.hydrogens"]["options"] == ["auto", "keep", "add"]
     assert d["trust_checks.redock"]["value"] is False and d["trust_checks.controls_first"]["value"] is False

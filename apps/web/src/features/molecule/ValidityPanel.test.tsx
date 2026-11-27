@@ -157,4 +157,63 @@ describe('ValidityPanel', () => {
     expect(container.querySelector('[data-validity-reading]')).toBeTruthy();
     expect(container.querySelector('[data-pose-validity]')).toBeNull();
   });
+
+  it('surfaces non-donor metal clashes outside details and shows cofactor/paired-receptor warnings for extension engines', () => {
+    const donor = {
+      id: 'metal_contact', group: 'intermolecular', state: 'pass',
+      detail: { closest_A: 2.15, limit_A: 2.57, ligand_atom: 'O17', ligand_element: 'O', metal_element: 'Zn', is_donor: true },
+      threshold: { bond_factor: 1.3, radii: 'covalent' },
+    };
+    const nonDonor = {
+      id: 'non_donor_metal_contact', group: 'intermolecular', state: 'fail',
+      detail: { closest_A: 2.42, limit_A: 2.8, ligand_atom: 'C9', ligand_element: 'C', metal_element: 'Zn', is_donor: false },
+      threshold: { cutoff_A: 2.8 },
+    };
+    const doc = {
+      ...DOC,
+      engines: {
+        'autodock-gpu': { ...DOC.engines['autodock-gpu'], poses: [pose('a-1', 'passes', checks(), { added_checks: [donor, nonDonor] })] },
+        dynamicbind: {
+          state: 'value', frame: 'paired_receptor', scope: 'top', computed: 1, total_poses: 5,
+          cofactors_excluded: true, excluded_cofactors: ['ZN'], waters_excluded: true,
+          poses: [pose('d-1', 'fails', checks({ minimum_distance_to_protein: { state: 'fail', detail: { closest_A: 1.48, relative: 0.49 } } }))],
+        },
+      },
+    };
+    const { container } = mount(doc);
+    const banner = container.querySelector('[data-non-donor-metal-banner="a-1"]') as HTMLElement;
+    expect(banner).toBeTruthy();
+    expect(banner.textContent).toContain('C9');
+    expect(banner.textContent).toContain('2.42');
+    expect(banner.textContent).toContain('Zn');
+    const details = container.querySelector('[data-pose-validity="a-1"] details') as HTMLDetailsElement;
+    expect(details.open).toBe(true);
+    expect(within(details.querySelector('[data-check="metal_contact"]') as HTMLElement).getByText('Polar ZBG donor coordination')).toBeTruthy();
+    expect(within(details.querySelector('[data-check="non_donor_metal_contact"]') as HTMLElement).getByText('Non-donor metal clash')).toBeTruthy();
+    const cofactorBanner = container.querySelector('[data-cofactor-warning="dynamicbind"]') as HTMLElement;
+    expect(cofactorBanner.textContent).toContain('ZN');
+    expect(container.querySelector('[data-paired-receptor="dynamicbind"]')).toBeTruthy();
+  });
+
+  it('does not render Non-donor metal clash tag on passing metal checks with is_donor false', () => {
+    const passingMetal = {
+      id: 'metal_contact', group: 'intermolecular', state: 'pass',
+      detail: { closest_A: 4.5, limit_A: 2.574, relative: 1.748, ligand_atom: 1, ligand_element: 'C', metal_element: 'Zn', atoms_in_range: 0, is_donor: false },
+      threshold: { bond_factor: 1.3, radii: 'covalent' },
+    };
+    const passingNonDonor = {
+      id: 'non_donor_metal_contact', group: 'intermolecular', state: 'pass',
+      detail: { closest_A: 4.5, limit_A: 2.8, covalent_limit_A: 2.574, ligand_atom: 1, ligand_element: 'C', metal_element: 'Zn', atoms_in_range: 0, is_donor: false },
+      threshold: { cutoff_A: 2.8 },
+    };
+    const doc = {
+      ...DOC,
+      engines: {
+        'autodock-gpu': { ...DOC.engines['autodock-gpu'], poses: [pose('a-pass', 'passes', checks(), { added_checks: [passingMetal, passingNonDonor] })] },
+      },
+    };
+    const { container } = mount(doc);
+    expect(container.querySelector('[data-non-donor-metal-banner="a-pass"]')).toBeNull();
+    expect(screen.queryByText('Non-donor metal clash')).toBeNull();
+  });
 });

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import importlib.metadata
 import json
 import os
 import re
@@ -26,6 +27,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .engines import REGISTRY
 from .engines.base import known_version
+from .engines.records import read_record
 from .library import protonation_receipt
 from .paths import get_data, get_home
 from .prep.meeko_worker import canonical_json, safe_name
@@ -37,9 +39,9 @@ CITATIONS = {
                      "J. Chem. Theory Comput. 17, 1060-1073 (2021).",
                      "bibtex": "@article{santosmartins2021autodockgpu, title={Accelerating AutoDock4 with GPUs and Gradient-Based Local Search}, "
                                "author={Santos-Martins, Diogo and others}, journal={J. Chem. Theory Comput.}, volume={17}, pages={1060--1073}, year={2021}}"},
-    "gnina": {"engine": "GNINA", "text": "McNutt A. T. et al. GNINA 1.0: molecular docking with deep learning. J. Cheminform. 13, 43 (2021).",
-              "bibtex": "@article{mcnutt2021gnina, title={GNINA 1.0: molecular docking with deep learning}, author={McNutt, Andrew T. and others}, "
-                        "journal={J. Cheminform.}, volume={13}, pages={43}, year={2021}}"},
+    "gnina": {"engine": "GNINA", "text": "McNutt A. T., Li Y., Meli R., Aggarwal R., Koes D. R. GNINA 1.3: the next increment in molecular docking with deep learning. J. Cheminform. 17, 28 (2025). doi:10.1186/s13321-025-00973-x",
+              "bibtex": "@article{mcnutt2025gnina, title={GNINA 1.3: the next increment in molecular docking with deep learning}, author={McNutt, Andrew T. and Li, Yanjing and Meli, Rocco and Aggarwal, Rishal and Koes, David Ryan}, "
+                        "journal={J. Cheminform.}, volume={17}, pages={28}, year={2025}, doi={10.1186/s13321-025-00973-x}}"},
     "vina-gpu": {"engine": "AutoDock-Vina-GPU 2.1", "text": "Ding J. et al. Vina-GPU 2.0: further accelerating AutoDock Vina and its derivatives with graphics processing units. "
                  "J. Chem. Inf. Model. 63, 1982-1998 (2023).",
                  "bibtex": "@article{ding2023vinagpu2, title={Vina-GPU 2.0: Further Accelerating AutoDock Vina and Its Derivatives with Graphics Processing Units}, "
@@ -144,24 +146,131 @@ def past_tense(tokens: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
+GNINA_1_0_CITATION: Dict[str, str] = {
+    "engine": "GNINA",
+    "text": "McNutt A. T. et al. GNINA 1.0: molecular docking with deep learning. J. Cheminform. 13, 43 (2021).",
+    "bibtex": "@article{mcnutt2021gnina, title={GNINA 1.0: molecular docking with deep learning}, author={McNutt, Andrew T. and others}, "
+              "journal={J. Cheminform.}, volume={13}, pages={43}, year={2021}}",
+}
+
+
+def _gnina_citation(version: Optional[str] = None) -> Dict[str, str]:
+    m = re.search(r"(\d+)\.(\d+)", str(version or ""))
+    if m and (int(m.group(1)), int(m.group(2))) < (1, 3):
+        return dict(GNINA_1_0_CITATION)
+    return dict(CITATIONS["gnina"])
+
+
+def _read_build_info(pkg_dir: Path) -> Optional[Dict[str, Any]]:
+    info_path = pkg_dir / "_build_info.json"
+    if not info_path.is_file():
+        return None
+    try:
+        data = json.loads(info_path.read_text(encoding="utf-8", errors="ignore"))
+        return data if isinstance(data, dict) else None
+    except ValueError:
+        return None
+
+
+def _package_tree_sha256(pkg_dir: Path) -> Optional[str]:
+    if not pkg_dir.is_dir():
+        return None
+    h = hashlib.sha256()
+    count = 0
+    for path in sorted(pkg_dir.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(pkg_dir).as_posix()
+        if "__pycache__/" in rel or rel.endswith(".pyc") or rel == "_build_info.json":
+            continue
+        h.update(rel.encode("utf-8"))
+        h.update(b"\0")
+        h.update(path.read_bytes())
+        h.update(b"\0")
+        count += 1
+    return h.hexdigest() if count else None
+
+
+def _record_manifest_sha256(dist: importlib.metadata.Distribution) -> Optional[str]:
+    try:
+        record_text = dist.read_text("RECORD")
+    except OSError:
+        return None
+    if not record_text:
+        return None
+    rows: List[str] = []
+    for line in record_text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        rel = line.split(",", 1)[0]
+        if ".dist-info/" in rel:
+            continue
+        rows.append(line)
+    if not rows:
+        return None
+    rows.sort()
+    return hashlib.sha256("\n".join(rows).encode("utf-8")).hexdigest()
+
+
 def ligandry_component(root: Optional[Path] = None) -> Dict[str, Any]:
     """Ligandry itself, as the first line of the Record's environment: the version that sealed the record and, when it runs from a git
-    checkout, the commit it was built from (and whether tracked files were modified). A record that does not say which build wrote it
-    cannot be reproduced from the Methods of a paper: results from two builds look identical in it."""
+    checkout, the commit it was built from (and whether tracked files were modified), or for an installed wheel, the build/RECORD sha256."""
     from . import __version__
 
     entry: Dict[str, Any] = {"id": "ligandry", "version": __version__, "sha256": None, "source": "installed package"}
     root = root or Path(__file__).resolve().parents[1]
-    if not (root / ".git").exists():
+    if (root / ".git").exists():
+        try:
+            head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5, check=False).stdout.strip()
+            changed = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
+                                     capture_output=True, text=True, timeout=5, check=False).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return entry
+        if re.fullmatch(r"[0-9a-f]{40}", head):
+            entry["source"] = f"git checkout {head[:12]}" + (" with uncommitted changes" if changed else "")
         return entry
+
+    pkg_dir = root / "ligandry" if (root / "ligandry").is_dir() else root
+    build_info = _read_build_info(pkg_dir)
+    dist: Optional[importlib.metadata.Distribution] = None
     try:
-        head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5, check=False).stdout.strip()
-        changed = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
-                                 capture_output=True, text=True, timeout=5, check=False).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
+        dists = list(importlib.metadata.Distribution.discover(path=[str(root)], name="ligandry"))
+        dist = dists[0] if dists else None
+    except Exception:                                              # noqa: BLE001
+        dist = None
+    if build_info is None and dist is None:
         return entry
-    if re.fullmatch(r"[0-9a-f]{40}", head):
-        entry["source"] = f"git checkout {head[:12]}" + (" with uncommitted changes" if changed else "")
+
+    sha256: Optional[str] = None
+    source = "installed wheel"
+    if dist is not None:
+        try:
+            direct_raw = dist.read_text("direct_url.json")
+            if direct_raw:
+                direct = json.loads(direct_raw)
+                archive_sha = ((direct.get("archive_info") or {}).get("hashes") or {}).get("sha256")
+                vcs_commit = (direct.get("vcs_info") or {}).get("commit_id")
+                if isinstance(archive_sha, str) and re.fullmatch(r"[0-9a-fA-F]{64}", archive_sha):
+                    sha256 = archive_sha.lower()
+                if isinstance(vcs_commit, str) and vcs_commit:
+                    source = f"installed wheel ({vcs_commit[:12]})"
+        except (OSError, ValueError):
+            pass
+    if build_info:
+        bsha = build_info.get("sha256") or build_info.get("package_sha256")
+        if sha256 is None and isinstance(bsha, str) and re.fullmatch(r"[0-9a-fA-F]{64}", bsha):
+            sha256 = bsha.lower()
+        commit = build_info.get("commit")
+        dirty = bool(build_info.get("dirty"))
+        if isinstance(commit, str) and commit:
+            source = f"installed wheel (git {commit[:12]}{' with uncommitted changes' if dirty else ''})"
+    if sha256 is None and dist is not None:
+        sha256 = _record_manifest_sha256(dist)
+    if sha256 is None:
+        sha256 = _package_tree_sha256(pkg_dir)
+    entry["sha256"] = sha256
+    entry["source"] = source
     return entry
 
 
@@ -171,6 +280,15 @@ def _this_build() -> str:
     return json.dumps(ligandry_component())
 
 
+def _valid_engine_version(engine_or_comp: str, val: Any) -> Optional[str]:
+    kv = known_version(val)
+    if not kv:
+        return None
+    if engine_or_comp == "boltz2" and kv.strip().lower().startswith("torch "):
+        return None
+    return kv
+
+
 def _environment(plan: Dict[str, Any]) -> Dict[str, Any]:
     try:
         from .runner import host_info
@@ -178,6 +296,7 @@ def _environment(plan: Dict[str, Any]) -> Dict[str, Any]:
     except Exception:                                              # noqa: BLE001  the host card is a convenience
         host = {}
     prefix = get_home()
+    data_dir = get_data()
     components_lock: Dict[str, Any] = {}
     state_file = prefix / "state.json"
     if state_file.is_file():
@@ -187,6 +306,32 @@ def _environment(plan: Dict[str, Any]) -> Dict[str, Any]:
                 components_lock = redact(raw_state.get("components") if isinstance(raw_state.get("components"), dict) else raw_state)
         except ValueError:
             components_lock = {}
+    probe_versions: Dict[str, str] = {}
+    for ep in plan.get("engines", []):
+        eid = ep["id"]
+        for rec_name in ("health", "selftest"):
+            rec = read_record(eid, rec_name, data_dir)
+            if not isinstance(rec, dict):
+                continue
+            kv = _valid_engine_version(eid, rec.get("version")) or _valid_engine_version(eid, rec.get("engine_version"))
+            if kv:
+                probe_versions[eid] = kv
+                break
+    for probe_name in ("health.json", "selftest.json"):
+        probe_file = prefix / probe_name
+        if not probe_file.is_file():
+            continue
+        try:
+            raw_probe = json.loads(probe_file.read_text(errors="ignore"))
+        except ValueError:
+            continue
+        if isinstance(raw_probe, dict):
+            eng_map = raw_probe.get("engines") if isinstance(raw_probe.get("engines"), dict) else raw_probe
+            for k, v in eng_map.items():
+                val = v.get("version") if isinstance(v, dict) else (v if isinstance(v, str) else None)
+                kv = _valid_engine_version(k, val)
+                if kv and k not in probe_versions:
+                    probe_versions[k] = kv
     versions = (plan.get("reproducibility") or {}).get("versions") or {}
     engines = []
     components = [json.loads(_this_build())]
@@ -207,7 +352,11 @@ def _environment(plan: Dict[str, Any]) -> Dict[str, Any]:
         if exe_sha is None and isinstance(locked, dict):
             exe_sha = locked.get("sha256")
         if version is None and isinstance(locked, dict):
-            version = known_version(locked.get("version"))
+            version = _valid_engine_version(comp_id, locked.get("version"))
+        if version is None:
+            version = _valid_engine_version(ep["id"], probe_versions.get(ep["id"])) or _valid_engine_version(
+                comp_id, probe_versions.get(comp_id)
+            )
         engines.append({"id": ep["id"], "version": version, "limits": ep.get("limits")})
         components.append({"id": comp_id, "version": version, "sha256": exe_sha, "source": "installed"})
     for tool in ("meeko", "rdkit", "autogrid4", "pdb2pqr"):
@@ -238,6 +387,8 @@ def seal(plan: Optional[Dict[str, Any]], run_id: str, config: Dict[str, Any], ru
     sentence = plan.get("sentence") or []
     plan_doc = redact({k: v for k, v in plan.items()}) if plan else {"legacy": True, "config": redact({k: v for k, v in config.items() if k != "notes"})}
     plan_hash = plan.get("plan_hash") or config.get("plan_hash") or content_hash(plan_doc)
+    env_doc = _environment(plan)
+    env_versions = {e["id"]: e.get("version") for e in env_doc.get("engines") or [] if isinstance(e, dict)}
     record = {
         "schema": SCHEMA, "run_id": run_id, "plan_id": plan.get("plan_id") or config.get("plan_id"), "plan_hash": plan_hash,
         "record_hash": None, "sealed_at": _iso(), "finished_at": None,
@@ -245,7 +396,7 @@ def seal(plan: Optional[Dict[str, Any]], run_id: str, config: Dict[str, Any], ru
         "sentence": past_tense(sentence), "sentence_plain": plan.get("sentence_past") or "".join(t.get("text", "") for t in past_tense(sentence)),
         "sentence_as_approved": sentence, "sentence_as_approved_plain": plan.get("sentence_plain", ""),
         "plan": plan_doc,
-        "environment": _environment(plan),
+        "environment": env_doc,
         "inputs": {"receptor": {"id": receptor_in.get("id"), "filename": receptor_in.get("name") or (Path(receptor_path).name if receptor_path else None),
                                 "sha256": receptor_sha, "prepared_sha256": (target.get("prepared") or {}).get("sha256") if target else None,
                                 "atoms": None, "retained": False, "verify_url": f"/api/runs/{run_id}/record/verify"},
@@ -263,7 +414,7 @@ def seal(plan: Optional[Dict[str, Any]], run_id: str, config: Dict[str, Any], ru
         "failures": [], "failures_url": f"/api/runs/{run_id}/ledger",
         "flexibility": {**flex, "audit_hash": audit_hash, "engine_confirmed_summary": {}},
         "notes": {"text": "", "tags": [], "updated_at": None},
-        "methods": plan.get("methods", ""), "citations": _citations(plan),
+        "methods": plan.get("methods", ""), "citations": _citations(plan, engine_versions=env_versions),
         "hashes": {"plan": plan_hash, "result": None, "audit": audit_hash},
         "legacy": legacy, "sealed_by": "ligandry.record.seal",
     }
@@ -278,18 +429,22 @@ def seal(plan: Optional[Dict[str, Any]], run_id: str, config: Dict[str, Any], ru
     return record
 
 
-def _citations(plan: Dict[str, Any]) -> List[Dict[str, str]]:
+def _citations(plan: Dict[str, Any], engine_versions: Optional[Dict[str, Any]] = None) -> List[Dict[str, str]]:
     out = []
     seen = set()
+    versions = (plan.get("reproducibility") or {}).get("versions") or {}
     for ep in plan.get("engines", []):
         eid = ep["id"]
-        if eid in CITATIONS and eid not in seen:
+        if eid == "gnina" and eid not in seen:
+            gnina_ver = (engine_versions or {}).get("gnina") or ep.get("version") or versions.get("engine:gnina")
+            out.append(_gnina_citation(gnina_ver))
+            seen.add(eid)
+        elif eid in CITATIONS and eid not in seen:
             out.append(CITATIONS[eid])
             seen.add(eid)
         if eid == "autodock-gpu" and "autogrid4" not in seen:
             out.append(CITATIONS["autogrid4"])
             seen.add("autogrid4")
-    versions = (plan.get("reproducibility") or {}).get("versions") or {}
     for tool in ("meeko", "rdkit", "pdb2pqr"):
         if versions.get(tool) and tool not in seen:
             out.append(CITATIONS[tool])
@@ -338,6 +493,25 @@ def finish(record: Dict[str, Any], run: Dict[str, Any], results: Iterable[Dict[s
     record.setdefault("flexibility", {})["engine_confirmed_summary"] = confirmed
     receipts, summary = receipts_for(run, rows, record)
     record["receipts_summary"] = summary
+    if isinstance(record.get("citations"), list):
+        gnina_ver = (meta.get("versions") or {}).get("gnina")
+        if not gnina_ver:
+            gnina_ver = next(
+                ((r.get("meta") or {}).get("engine_version") for r in rows if r.get("engine") == "gnina" and (r.get("meta") or {}).get("engine_version")),
+                None,
+            )
+        if not gnina_ver:
+            gnina_ver = next(
+                (e.get("version") for e in (record.get("environment") or {}).get("engines") or [] if isinstance(e, dict) and e.get("id") == "gnina"),
+                None,
+            )
+        updated_cits = []
+        for cit in record["citations"]:
+            if isinstance(cit, dict) and cit.get("engine") == "GNINA":
+                updated_cits.append(_gnina_citation(gnina_ver))
+            else:
+                updated_cits.append(cit)
+        record["citations"] = updated_cits
     terminal = run.get("status") in ("done", "failed", "stopped")
     if terminal:
         record["finished_at"] = _iso(run.get("finished")) if run.get("finished") else _iso()

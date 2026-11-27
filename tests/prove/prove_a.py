@@ -107,9 +107,9 @@ def main() -> int:
     step("GET", "/api/system", status, f"gpus={[g['name'] for g in system['gpus']]} capabilities={system['capabilities']}")
     expect(status == 200, "system answers 200")
     expect("gpu:blackwell" in system["capabilities"] and "os:linux" in system["capabilities"], "this host is os:linux and gpu:blackwell", system["capabilities"])
-    expect(all(features[k] for k in ("plan_api", "install_api", "samples", "flex_audit", "pose_serving", "receipts", "export_jobs", "limits_probe")),
+    expect(all(features[k] for k in ("plan_api", "install_api", "samples", "flex_audit", "pose_serving", "receipts", "export_jobs", "limits_probe", "redock_check")),
            "the feature flags of the shipped endpoints are true", features)
-    expect(features["remote_backends"] is False and features["offline_bundle"] is False and features["redock_check"] is False,
+    expect(features["remote_backends"] is False and features["offline_bundle"] is False,
            "the unbuilt features say false (never a flag for a missing endpoint)", features)
     SUMMARY["system"] = {"capabilities": system["capabilities"], "features_true": sorted(k for k, v in features.items() if v),
                          "features_false": sorted(k for k, v in features.items() if not v), "gpu": system["gpus"][0]["name"]}

@@ -72,6 +72,8 @@ describe('format (UX_SPEC 8.11)', () => {
     expect(formatBytes(371 * 1024 ** 2)).toBe(`371${NBSP}MB`);
     expect(formatBytes(444 * 1024 ** 3)).toBe(`444${NBSP}GB`);
     expect(formatHash('a3f9c2e1b7')).toBe('a3f9c2');
+    expect(formatHash(null)).toBe('');
+    expect(formatHash(undefined)).toBe('');
   });
   it('prints relative times', () => {
     const now = Date.parse('2026-10-14T12:04:00Z');

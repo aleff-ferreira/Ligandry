@@ -15,11 +15,12 @@ import shutil
 import time
 import zipfile
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import poses as pose_layer
 from .poses import PoseError
-from .results import ResultsTable, csv_text, parse_atoms
+from .results import ResultsTable, csv_text, parse_atoms, summary as results_summary
+from .xlsx import results_xlsx_bytes
 
 CITATIONS = {
     "autodock-gpu": ("Santos-Martins D, et al. Accelerating AutoDock4 with GPUs and gradient-based local search. "
@@ -27,10 +28,11 @@ CITATIONS = {
                      "@article{santosmartins2021autodockgpu, title={Accelerating AutoDock4 with GPUs and Gradient-Based Local Search}, "
                      "author={Santos-Martins, Diogo and Solis-Vasquez, Leonardo and Tillack, Andreas F and Sanner, Michel F and Koch, Andreas and Forli, Stefano}, "
                      "journal={Journal of Chemical Theory and Computation}, volume={17}, number={2}, pages={1060--1073}, year={2021}}"),
-    "gnina": ("McNutt AT, et al. GNINA 1.0: molecular docking with deep learning. J Cheminform 2021;13:43.",
-              "@article{mcnutt2021gnina, title={GNINA 1.0: molecular docking with deep learning}, author={McNutt, Andrew T and Francoeur, Paul and "
-              "Aggarwal, Rishal and Masuda, Tomohide and Meli, Rocco and Ragoza, Matthew and Sunseri, Jocelyn and Koes, David Ryan}, "
-              "journal={Journal of Cheminformatics}, volume={13}, number={1}, pages={43}, year={2021}}"),
+    "gnina": ("McNutt AT, Li Y, Meli R, Aggarwal R, Koes DR. GNINA 1.3: the next increment in molecular docking with deep learning. "
+              "J Cheminform 2025;17:28. doi:10.1186/s13321-025-00973-x.",
+              "@article{mcnutt2025gnina, title={GNINA 1.3: the next increment in molecular docking with deep learning}, "
+              "author={McNutt, Andrew T and Li, Yanjing and Meli, Rocco and Aggarwal, Rishal and Koes, David Ryan}, "
+              "journal={Journal of Cheminformatics}, volume={17}, pages={28}, year={2025}, doi={10.1186/s13321-025-00973-x}}"),
     "vina-gpu": ("Ding J, et al. Vina-GPU 2.0: further accelerating AutoDock Vina and its derivatives with graphics processing units. "
                  "J Chem Inf Model 2023;63:1982-1998.",
                  "@article{ding2023vinagpu2, title={Vina-GPU 2.0: Further Accelerating AutoDock Vina and Its Derivatives with Graphics Processing Units}, "
@@ -105,6 +107,8 @@ def preview(run: Dict[str, Any], table: ResultsTable, names: Sequence[str], requ
         files.append({"path": f"{folder}/table.csv", "bytes_estimate": ROW_BYTES * max(1, len(names)), "count": len(names)})
     if include.get("record_json", True):
         files.append({"path": f"{folder}/record.json", "bytes_estimate": 20_000, "count": None})
+    if include.get("table_xlsx", True):
+        files.append({"path": f"{folder}/table.xlsx", "bytes_estimate": 6_000 + ROW_BYTES * max(1, len(names)), "count": len(names)})
     if include.get("best_pose_sdf", True):
         files.append({"path": f"{folder}/poses/", "bytes_estimate": POSE_BYTES * len(cells), "count": len(cells)})
     all_poses = include.get("all_poses")
@@ -140,7 +144,12 @@ def preview(run: Dict[str, Any], table: ResultsTable, names: Sequence[str], requ
         maps = _map_files(run)
         files.append({"path": f"{folder}/maps/", "bytes_estimate": sum(p.stat().st_size for p in maps), "count": len(maps)})
     if include.get("figures"):
-        files.append({"path": f"{folder}/figures/", "bytes_estimate": 20_000, "count": 1})
+        fig_count = 2
+        if results_summary(table).get("enrichment"):
+            fig_count += 1
+        if len(table.engines) >= 2:
+            fig_count += 1
+        files.append({"path": f"{folder}/figures/", "bytes_estimate": 15_000 * fig_count, "count": fig_count})
     return {"files": files, "total_bytes_estimate": sum(f["bytes_estimate"] for f in files), "caps": caps, "molecules": len(names),
             "what": what.get("kind", "all")}
 
@@ -214,14 +223,31 @@ def _viewer_script(kind: str, files: Sequence[str]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _citations(engines: Sequence[str]) -> str:
+GNINA_1_0_CITATION: Tuple[str, str] = (
+    "McNutt AT, et al. GNINA 1.0: molecular docking with deep learning. J Cheminform 2021;13:43.",
+    "@article{mcnutt2021gnina, title={GNINA 1.0: molecular docking with deep learning}, author={McNutt, Andrew T and Francoeur, Paul and "
+    "Aggarwal, Rishal and Masuda, Tomohide and Meli, Rocco and Ragoza, Matthew and Sunseri, Jocelyn and Koes, David Ryan}, "
+    "journal={Journal of Cheminformatics}, volume={13}, number={1}, pages={43}, year={2021}}",
+)
+
+
+def _gnina_citation(version: Optional[str] = None) -> Tuple[str, str]:
+    m = re.search(r"(\d+)\.(\d+)", str(version or ""))
+    if m and (int(m.group(1)), int(m.group(2))) < (1, 3):
+        return GNINA_1_0_CITATION
+    return CITATIONS["gnina"]
+
+
+def _citations(engines: Sequence[str], versions: Optional[Dict[str, Any]] = None) -> str:
     keys = [e for e in engines if e in CITATIONS]
     if "autodock-gpu" in engines and "autogrid4" not in keys:
         keys.append("autogrid4")
     for tool in ("meeko", "rdkit"):
         if tool not in keys:
             keys.append(tool)
-    return "\n\n".join(CITATIONS[k][1] for k in keys) + "\n"
+    gnina_ver = (versions or {}).get("gnina")
+    entries = [_gnina_citation(gnina_ver)[1] if k == "gnina" else CITATIONS[k][1] for k in keys]
+    return "\n\n".join(entries) + "\n"
 
 
 def _ro_crate(run: Dict[str, Any], folder: str, plan_hash: str, files: Sequence[Dict[str, Any]], created_at: str) -> Dict[str, Any]:
@@ -283,13 +309,15 @@ def build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path,
         if ctx is not None:
             ctx.progress(phase, done, total, label=phase)
 
-    def add_text(zf: zipfile.ZipFile, path: str, text: str, count: Optional[int] = None) -> None:
-        data = text.encode("utf-8")
+    def add_bytes(zf: zipfile.ZipFile, path: str, data: bytes, count: Optional[int] = None) -> None:
         sha = hashlib.sha256(data).hexdigest()
         zf.writestr(f"{folder}/{path}", data)
         files.append({"path": f"{folder}/{path}", "bytes": len(data), "sha256": sha, "count": count})
         if ctx is not None:
             ctx.emit("export.file", path=f"{folder}/{path}", bytes=len(data), sha256=sha, count=count)
+
+    def add_text(zf: zipfile.ZipFile, path: str, text: str, count: Optional[int] = None) -> None:
+        add_bytes(zf, path, text.encode("utf-8"), count=count)
 
     def add_file(zf: zipfile.ZipFile, path: str, source: Path) -> None:
         zf.write(source, f"{folder}/{path}")
@@ -308,12 +336,25 @@ def build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path,
     with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         if include.get("table_csv", True):
             progress("table", 0, 1)
-            add_text(zf, "table.csv", csv_text(run, table, names=names, header_comments=bool(csv_opts.get("header_comments"))), count=len(names))
+            add_text(
+                zf,
+                "table.csv",
+                csv_text(
+                    run,
+                    table,
+                    names=names,
+                    header_comments=bool(csv_opts.get("header_comments")),
+                    bom=bool(csv_opts.get("bom")),
+                ),
+                count=len(names),
+            )
         if include.get("record_json", True):
             record = run.get("record") if isinstance(run.get("record"), dict) else {"run_id": run_id, "legacy": True}
             record = {**record, "record_hash": run.get("record_hash"), "plan_hash": plan_hash or record.get("plan_hash"),
                       "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "export": {"what": request.get("what"), "molecules": len(names)}}
             add_text(zf, "record.json", json.dumps(_public(record), indent=2, default=str))
+        if include.get("table_xlsx", True):
+            add_bytes(zf, "table.xlsx", results_xlsx_bytes(run, table, names=names), count=len(names))
         cells = _done_cells(table, names)
         receptor_text = None
         try:
@@ -428,7 +469,7 @@ def build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path,
                     continue
                 add_text(zf, f"flexibility/{_safe(name)}.flex.json", json.dumps({**doc, "plan_hash": plan_hash}, indent=1), count=1)
         if include.get("citations_bibtex"):
-            add_text(zf, "citations.bib", f"% Ligandry export, plan_hash {plan_hash}\n" + _citations(table.engines))
+            add_text(zf, "citations.bib", f"% Ligandry export, plan_hash {plan_hash}\n" + _citations(table.engines, (run.get("meta") or {}).get("versions")))
         if include.get("engine_outputs"):
             for _, engine, path in _engine_outputs(table, names):
                 add_file(zf, f"engine_outputs/{engine}/{path.name}", path)
@@ -436,7 +477,13 @@ def build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path,
             for path in _map_files(run):
                 add_file(zf, f"maps/{path.name}", path)
         if include.get("figures"):
-            add_text(zf, "figures/scores.svg", report_module.distribution_svg(table))
+            add_text(zf, "figures/scores.svg", report_module.distribution_svg(table), count=1)
+            add_text(zf, "figures/size_vs_score.svg", report_module.size_scatter_svg(table), count=1)
+            enr = results_summary(table).get("enrichment")
+            if isinstance(enr, dict):
+                add_text(zf, "figures/enrichment_roc.svg", report_module.enrichment_svg(table, enr), count=1)
+            if len(table.engines) >= 2:
+                add_text(zf, "figures/engine_agreement.svg", report_module.agreement_svg(table), count=1)
         created_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         add_text(zf, "ro-crate-metadata.json", json.dumps(_ro_crate(run, folder, plan_hash, list(files), created_at), indent=2))
         add_text(zf, "MANIFEST.json", json.dumps({"plan_hash": plan_hash, "record_hash": run.get("record_hash"), "run_id": run_id,

@@ -23,6 +23,7 @@ import {
   type LibraryProblem,
   type LibrarySummary,
   type LigandRow,
+  type LookupOut,
 } from '../../../shared/api';
 import { formatCount } from '../../../shared/lib';
 import { copy } from '../../../shared/messages';
@@ -85,6 +86,8 @@ export function NewMoleculesPage() {
   const [uploadFiles, setUploadFiles] = useState<File[]>([]);
   const [pasteName, setPasteName] = useState<string>('');
   const [smilesText, setSmilesText] = useState<string>('');
+  const [lookupQuery, setLookupQuery] = useState<string>('');
+  const [lookupResult, setLookupResult] = useState<LookupOut | null>(null);
 
   useEffect(() => {
     if (!userPickedSource.current && libraries.data && libraries.data.length === 0 && !activeLibraryId) {
@@ -243,6 +246,25 @@ export function NewMoleculesPage() {
       const norm = normalizeLibrarySummary(doc);
       if (norm && norm.problems > 0) setShowProblems(true);
       selectLibrary(doc.id, doc);
+    },
+  });
+
+  const lookupMutation = useMutation({
+    mutationFn: async (query: string) =>
+      unwrap(
+        await api.POST('/api/libraries/lookup', {
+          body: { query },
+        }),
+      ),
+    onSuccess: (res) => {
+      setLookupResult(res);
+      const safeName = res.name.replace(/\s+/g, '_');
+      const line = `${res.smiles} ${safeName}`;
+      setSmilesText((prev) => (prev.trim() ? `${prev.trimEnd()}\n${line}` : line));
+      if (!pasteName.trim()) {
+        setPasteName(res.name);
+      }
+      setLookupQuery('');
     },
   });
 
@@ -505,6 +527,8 @@ export function NewMoleculesPage() {
 
   const trimmedFilter = filterExpr.trim();
   const previewMatchesCurrent = Boolean(filterPreview && filterPreview.forExpr === trimmedFilter && trimmedFilter.length > 0);
+  const offline = Boolean(settings.data?.network?.work_offline);
+  const lookupErr = lookupMutation.error ? asAppError(lookupMutation.error) : null;
 
   return (
     <StepFrame
@@ -600,6 +624,59 @@ export function NewMoleculesPage() {
 
           {source === 'paste' ? (
             <div className="space-y-3 border-t border-line pt-4" data-smiles-paste="">
+              <div className="space-y-2 rounded-2 border border-line bg-surface-2 p-3" data-compound-lookup="">
+                <div className="flex flex-wrap items-end gap-2">
+                  <div className="min-w-[14rem] flex-1">
+                    <TextField
+                      label={copy('plan.molecules.lookup_label')}
+                      help={copy('plan.molecules.lookup_help')}
+                      placeholder={copy('plan.molecules.lookup_placeholder')}
+                      value={lookupQuery}
+                      onChange={(e) => {
+                        setLookupQuery(e.target.value);
+                        if (lookupMutation.error) lookupMutation.reset();
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !offline && lookupQuery.trim() && !lookupMutation.isPending) {
+                          e.preventDefault();
+                          lookupMutation.mutate(lookupQuery.trim());
+                        }
+                      }}
+                    />
+                  </div>
+                  <Button
+                    loading={lookupMutation.isPending}
+                    disabledReason={
+                      offline
+                        ? copy('plan.molecules.lookup_offline')
+                        : lookupMutation.isPending
+                          ? copy('plan.molecules.lookup_pending')
+                          : !lookupQuery.trim()
+                            ? copy('plan.molecules.lookup_empty')
+                            : undefined
+                    }
+                    onClick={() => lookupMutation.mutate(lookupQuery.trim())}
+                  >
+                    {copy('plan.molecules.lookup_button')}
+                  </Button>
+                </div>
+                {lookupErr ? (
+                  <div data-lookup-error="">
+                    <Banner kind="failure" title={lookupErr.title} live="status">
+                      {lookupErr.cause_text ? <p>{lookupErr.cause_text}</p> : null}
+                    </Banner>
+                  </div>
+                ) : null}
+                {lookupResult ? (
+                  <p className="text-xs text-ink-2" role="status" data-lookup-result="">
+                    {copy('plan.molecules.lookup_added', {
+                      name: lookupResult.name,
+                      cid: String(lookupResult.cid),
+                      smiles: lookupResult.smiles,
+                    })}
+                  </p>
+                ) : null}
+              </div>
               <TextField
                 label={copy('plan.molecules.paste_name')}
                 value={pasteName}

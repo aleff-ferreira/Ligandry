@@ -11,6 +11,7 @@ import {
   poseMetaQuery,
   posesQuery,
   resultQuery,
+  resultSummaryQuery,
   resultsQuery,
   runQuery,
 } from "../../shared/api";
@@ -60,6 +61,16 @@ interface PoseChecksSummary {
   passed?: boolean;
   passed_count?: number;
   total_checks?: number;
+  bond_lengths_ok?: boolean;
+  intramolecular_clash_free?: boolean;
+  intramolecular_clashes?: number;
+  min_intra_distance_A?: number | null;
+  intermolecular_clash_free?: boolean | null;
+  intermolecular_clashes?: number;
+  min_inter_distance_A?: number | null;
+  in_box?: boolean | null;
+  plausible?: boolean;
+  failed_checks?: string[];
 }
 
 interface NormalizedPose {
@@ -87,6 +98,7 @@ interface RawBackendPose {
   pocket_backbone_rmsd_A?: FigureLike | null;
   plddt_mean?: number | null;
   protein_url?: string | null;
+  checks_frame?: string | null;
   checks?: PoseChecksSummary | null;
 }
 
@@ -263,6 +275,7 @@ export function MoleculePage() {
   const poses = useQuery(posesQuery(id, ligand));
   const energy = useQuery(energyQuery(id, ligand));
   const resultsList = useQuery({ ...resultsQuery(id, {}), retry: false });
+  const summary = useQuery({ ...resultSummaryQuery(id), retry: false });
 
   useBreadcrumb([
     { label: copy("ui.screens.title"), href: "/screens" },
@@ -530,6 +543,13 @@ export function MoleculePage() {
     stamp?: string | null;
     invalid?: "ENGINE_DISAGREES" | "FROZEN_MOVED" | "POSE_OUTSIDE_BOX" | null;
     heavy_atoms?: number | null;
+    formal_charge?: number | null;
+    protonation?: {
+      parent?: string | null;
+      label?: string | null;
+      probability?: number | null;
+      ph?: number | null;
+    } | null;
     ligand_efficiency?: FigureLike | null;
     lle?: FigureLike | null;
     chemotype?: {
@@ -538,6 +558,8 @@ export function MoleculePage() {
       is_rep: boolean;
       representative: string;
       similarity_to_rep?: number;
+      protomer_count?: number;
+      is_protomer_group?: boolean;
     } | null;
     medchem?: {
       heavy_atoms?: number;
@@ -1004,13 +1026,35 @@ export function MoleculePage() {
         <h2 className="text-md font-[600] text-ink">{copy("results.molecule.contacts_for_pose", { rank: effectivePose.rank })}</h2>
       ) : null}
       {measured?.zinc.length ? (
-        <section className="panel space-y-2 p-5">
-          <h3 className="text-sm font-[600] text-ink">{copy("results.molecule.zinc_distances")}</h3>
+        <section className="panel space-y-2 p-5" data-zinc-donors="">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-[600] text-ink">{copy("results.molecule.zinc_distances")}</h3>
+            <Tag>{copy("results.molecule.zinc_donor_label")}</Tag>
+          </div>
           <dl className="space-y-2 text-sm">
             {measured.zinc.map(({ site, atoms }) => (
               <div key={site} className="flex flex-wrap items-baseline gap-2">
                 <dt className="mono text-ink">{site}</dt>
                 <dd className="num text-ink-2">{atoms.map(({ label, distance }) => label + " " + formatDecimal(distance, 2) + " Å").join(" · ")}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      ) : null}
+      {measured?.zincNonDonors.length ? (
+        <section className="panel border-l-4 border-l-danger space-y-2 p-5" data-zinc-non-donors="">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-[600] text-ink">{copy("results.molecule.zinc_non_donor_title")}</h3>
+            <Tag tone="strong">{copy("results.molecule.zinc_non_donor_label")}</Tag>
+          </div>
+          <p className="text-xs text-ink-2">{copy("results.molecule.zinc_non_donor_note")}</p>
+          <dl className="space-y-2 text-sm">
+            {measured.zincNonDonors.map(({ site, atoms }) => (
+              <div key={site} className="flex flex-wrap items-baseline gap-2">
+                <dt className="mono text-ink">{site}</dt>
+                <dd className="num font-[500] text-ink">
+                  {atoms.map(({ label, distance }) => `${label} ${formatDecimal(distance, 2)} Å`).join(" · ")}
+                </dd>
               </div>
             ))}
           </dl>
@@ -1506,6 +1550,100 @@ export function MoleculePage() {
     <p className="text-sm text-ink-2">{copy("ui.state.no_data")}</p>
   );
 
+  const formatCharge = (q: number) => (q > 0 ? `+${q}` : q < 0 ? `−${Math.abs(q)}` : "0");
+  const isChargedProtomer = typeof data.formal_charge === "number" && data.formal_charge !== 0;
+
+  const summaryDoc = summary.data as
+    | {
+        hit_gated?: boolean;
+        hit_names?: string[];
+        hit_gate?: { gated?: boolean; reason?: string | null; auc?: number | null; auc_threshold?: number | null } | null;
+        found?: {
+          hit_gated?: boolean;
+          hit_names?: string[];
+          hit_gate?: { gated?: boolean; reason?: string | null; auc?: number | null; auc_threshold?: number | null } | null;
+        };
+      }
+    | undefined;
+  const rawMol = data as typeof data & {
+    is_hit?: boolean;
+    hit_gated?: boolean;
+    hit_gate?: { gated?: boolean; reason?: string | null; auc?: number | null; auc_threshold?: number | null } | null;
+    engines?: Record<string, {
+      receptor_mode?: string | null;
+      cofactors_excluded?: boolean | null;
+      excluded_cofactors?: string[] | null;
+      waters_excluded?: boolean | null;
+    }>;
+  };
+  const hitGate = rawMol.hit_gate ?? summaryDoc?.found?.hit_gate ?? summaryDoc?.hit_gate ?? null;
+  const isHitGated = Boolean(
+    rawMol.hit_gated ?? summaryDoc?.found?.hit_gated ?? summaryDoc?.hit_gated ?? hitGate?.gated,
+  );
+  const hitNames = summaryDoc?.found?.hit_names ?? summaryDoc?.hit_names ?? [];
+  const isHit = !isHitGated && !data.control && Boolean(rawMol.is_hit ?? hitNames.includes(data.ligand));
+
+  const cofactorExcludedEngines = (() => {
+    const map = new Map<string, { cofactors: string[]; excluded: boolean }>();
+    for (const [eng, cell] of Object.entries(rawMol.engines ?? {})) {
+      if (cell?.cofactors_excluded || cell?.waters_excluded || (cell?.receptor_mode && cell.receptor_mode !== "holo")) {
+        map.set(eng, {
+          cofactors: Array.isArray(cell.excluded_cofactors) ? cell.excluded_cofactors : [],
+          excluded: Boolean(cell.cofactors_excluded || cell.waters_excluded),
+        });
+      }
+    }
+    for (const [eng, engPoses] of Object.entries(rawPoses?.engines ?? {})) {
+      const ext = engPoses as typeof engPoses & {
+        cofactors_excluded?: boolean | null;
+        excluded_cofactors?: string[] | null;
+        waters_excluded?: boolean | null;
+        receptor_mode?: string | null;
+      };
+      if (ext?.cofactors_excluded || ext?.waters_excluded || (ext?.receptor_mode && ext.receptor_mode !== "holo")) {
+        const prev = map.get(eng);
+        map.set(eng, {
+          cofactors: Array.isArray(ext.excluded_cofactors) ? ext.excluded_cofactors : (prev?.cofactors ?? []),
+          excluded: Boolean(ext?.cofactors_excluded || ext?.waters_excluded || prev?.excluded),
+        });
+      }
+    }
+    return [...map.entries()];
+  })();
+
+  const pairedClashEngines = (() => {
+    const clashes: Array<{ engine: string; checks: string[] }> = [];
+    for (const [eng, engPoses] of Object.entries(rawPoses?.engines ?? {})) {
+      const ext = engPoses as typeof engPoses & { checks_frame?: string; frame?: string };
+      const enginePaired = ext.checks_frame === "paired_receptor" || ext.frame === "paired_receptor";
+      const failed = new Set<string>();
+      for (const p of engPoses.poses ?? []) {
+        const extPose = p as typeof p & {
+          checks_frame?: string | null;
+          checks?: PoseChecksSummary | null;
+        };
+        const posePaired = extPose.checks_frame === "paired_receptor" || enginePaired;
+        if (!posePaired) continue;
+        const chk = extPose.checks;
+        if (!chk) continue;
+        const poseFailed: string[] = [];
+        if (chk.intermolecular_clash_free === false) poseFailed.push("intermolecular_clash");
+        if (chk.intramolecular_clash_free === false) poseFailed.push("intramolecular_clash");
+        if (chk.bond_lengths_ok === false) poseFailed.push("bond_lengths");
+        if (chk.in_box === false) poseFailed.push("in_box");
+        if (chk.plausible === false) {
+          for (const f of chk.failed_checks ?? []) poseFailed.push(f);
+        }
+        if (chk.passed === false && poseFailed.length === 0) {
+          poseFailed.push("geometry_checks");
+        }
+        for (const f of poseFailed) failed.add(f);
+      }
+      if (failed.size > 0) clashes.push({ engine: eng, checks: [...failed] });
+    }
+    return clashes;
+  })();
+
   return (
     <div
       className="content-gutter mx-auto w-full max-w-[var(--layout-content-max)] space-y-6 py-6"
@@ -1516,6 +1654,11 @@ export function MoleculePage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="page-title">{data.ligand}</h1>
+          {isHit ? (
+            <span data-hit-badge="">
+              <Tag tone="strong">{copy("results.grid.hit_badge")}</Tag>
+            </span>
+          ) : null}
           {currentRankIdx >= 0 ? (
             <Tag>
               {copy("results.molecule.rank_of", {
@@ -1539,6 +1682,22 @@ export function MoleculePage() {
               })}
             </Tag>
           ) : null}
+          {typeof data.formal_charge === "number" ? (
+            <span data-molecule-charge={String(data.formal_charge)}>
+              <Tag tone={isChargedProtomer ? "strong" : "neutral"}>
+                {copy("results.molecule.charge_badge", {
+                  charge: formatCharge(data.formal_charge),
+                })}
+              </Tag>
+            </span>
+          ) : null}
+          {data.protonation?.label ? (
+            <Tag>
+              {copy("results.molecule.protonation_badge", {
+                label: data.protonation.label,
+              })}
+            </Tag>
+          ) : null}
           {data.chemotype ? (
             <Tag
               tone={
@@ -1548,10 +1707,15 @@ export function MoleculePage() {
               }
             >
               {data.chemotype.is_rep
-                ? copy("results.molecule.chemotype_rep_badge", {
-                    id: formatCount(data.chemotype.cluster_id),
-                    size: formatCount(data.chemotype.cluster_size),
-                  })
+                ? data.chemotype.is_protomer_group
+                  ? copy("results.molecule.chemotype_protomer_rep_badge", {
+                      id: formatCount(data.chemotype.cluster_id),
+                      size: formatCount(data.chemotype.cluster_size),
+                    })
+                  : copy("results.molecule.chemotype_rep_badge", {
+                      id: formatCount(data.chemotype.cluster_id),
+                      size: formatCount(data.chemotype.cluster_size),
+                    })
                 : copy("results.molecule.chemotype_member_badge", {
                     id: formatCount(data.chemotype.cluster_id),
                     rep: data.chemotype.representative,
@@ -1594,6 +1758,16 @@ export function MoleculePage() {
               </Button>
             </>
           ) : null}
+          {effectivePose ? (
+            <Link
+              to="/screens/$id/rescore"
+              params={{ id }}
+              search={{ ligand: data.ligand, engine: effectivePose.engine, pose: effectivePose.rank }}
+              className="no-underline"
+            >
+              <Button size="sm" variant="secondary">{copy("ui.rescore_page.open_btn")}</Button>
+            </Link>
+          ) : null}
           <Link
             to="/screens/$id/results"
             params={{ id }}
@@ -1603,6 +1777,40 @@ export function MoleculePage() {
           </Link>
         </div>
       </div>
+
+      {isHitGated ? (
+        <div data-testid="hit-gated-banner" data-hit-gated="true">
+          <Banner kind="heads_up" title={copy("results.grid.hit_gated_title")}>
+            {hitGate?.reason ?? null}
+          </Banner>
+        </div>
+      ) : null}
+
+      {cofactorExcludedEngines.length > 0 ? (
+        <div data-molecule-cofactor-warning="">
+          <Banner kind="heads_up" title={copy("results.molecule.cofactor_banner_title")}>
+            {copy("results.molecule.cofactor_banner_body", {
+              engines: cofactorExcludedEngines.map(([eng]) => eng).join(", "),
+              cofactors:
+                [...new Set(cofactorExcludedEngines.flatMap(([, info]) => info.cofactors))].join(", ") ||
+                (cofactorExcludedEngines.some(([, info]) => info.excluded)
+                  ? copy("results.molecule.cofactor_waters_detail")
+                  : copy("results.molecule.cofactor_apo_detail")),
+            })}
+          </Banner>
+        </div>
+      ) : null}
+
+      {pairedClashEngines.length > 0 ? (
+        <div data-molecule-paired-clash-warning="">
+          <Banner kind="failure" title={copy("results.molecule.paired_clash_banner_title")}>
+            {copy("results.molecule.paired_clash_banner_body", {
+              engines: pairedClashEngines.map((e) => e.engine).join(", "),
+              checks: [...new Set(pairedClashEngines.flatMap((e) => e.checks))].join(", "),
+            })}
+          </Banner>
+        </div>
+      ) : null}
 
       <section className="space-y-3 panel p-5">
         <h2 className="text-base font-[600] text-ink">
@@ -1647,6 +1855,9 @@ export function MoleculePage() {
             >
               <dt className="flex items-center gap-2 text-xs font-[600] text-ink">
                 <span>{copy("results.molecule.le_label")}</span>
+                {isChargedProtomer ? (
+                  <Tag>{copy("results.molecule.charged_metric_tag")}</Tag>
+                ) : null}
               </dt>
               <dd className="space-y-1">
                 <div className="text-base font-[600]">
@@ -1660,6 +1871,13 @@ export function MoleculePage() {
                 <p className="text-xs text-ink-3">
                   {copy("results.molecule.le_hint")}
                 </p>
+                {isChargedProtomer && typeof data.formal_charge === "number" ? (
+                  <p className="text-xs text-ink-2" data-charged-le-caution="">
+                    {copy("results.molecule.le_charged_caution", {
+                      charge: formatCharge(data.formal_charge),
+                    })}
+                  </p>
+                ) : null}
               </dd>
             </div>
           ) : null}
@@ -1670,6 +1888,9 @@ export function MoleculePage() {
             >
               <dt className="flex items-center gap-2 text-xs font-[600] text-ink">
                 <span>{copy("results.molecule.lle_label")}</span>
+                {isChargedProtomer ? (
+                  <Tag>{copy("results.molecule.charged_metric_tag")}</Tag>
+                ) : null}
               </dt>
               <dd className="space-y-1">
                 <div className="text-base font-[600]">
@@ -1683,6 +1904,13 @@ export function MoleculePage() {
                 <p className="text-xs text-ink-3">
                   {copy("results.molecule.lle_hint")}
                 </p>
+                {isChargedProtomer && typeof data.formal_charge === "number" ? (
+                  <p className="text-xs text-ink-2" data-charged-lle-caution="">
+                    {copy("results.molecule.lle_charged_caution", {
+                      charge: formatCharge(data.formal_charge),
+                    })}
+                  </p>
+                ) : null}
               </dd>
             </div>
           ) : null}

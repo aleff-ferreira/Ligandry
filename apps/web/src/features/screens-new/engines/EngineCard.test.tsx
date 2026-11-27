@@ -78,12 +78,18 @@ describe('AC-NEW.ENGINES-01: a preset shows its values; editing one turns the ch
     expect((screen.getByRole('radio', { name: 'Balanced' }) as HTMLInputElement).checked).toBe(true);
   });
 
-  it('keeps every value as it is when Custom is chosen on purpose', async () => {
+  it('keeps every value as it is and opens Fine-tuning when Custom is chosen on purpose', async () => {
     render(<Harness />);
+    const fold = () => screen.getByText('Fine-tuning').closest('details') as HTMLDetailsElement;
+    expect(fold().open).toBe(false);
     await userEvent.click(screen.getByRole('radio', { name: 'Custom' }));
     expect((screen.getByRole('radio', { name: 'Custom' }) as HTMLInputElement).checked).toBe(true);
-    await userEvent.click(screen.getByText('Fine-tuning'));
+    expect(fold().open).toBe(true);
     expect((screen.getByRole('textbox', { name: 'Search repetitions (runs)' }) as HTMLInputElement).value).toBe('50');
+    const autoBudget = screen.getByRole('switch', { name: /^Automatic search budget/ }) as HTMLInputElement;
+    expect(autoBudget.getAttribute('aria-checked')).toBe('true');
+    await userEvent.click(autoBudget);
+    expect(screen.getByRole('textbox', { name: 'Hard evaluation limit' })).not.toBeNull();
   });
 });
 

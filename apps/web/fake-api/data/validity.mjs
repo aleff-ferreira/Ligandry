@@ -66,6 +66,44 @@ function pose(id, n, outcome, list, extra = {}) {
 export function validityDoc(sc, id, ligand, scope = 'top') {
   const passing = pose(`${ligand}-1`, 1, 'passes', checks());
   const failing = pose(`${ligand}-2`, 1, 'fails', checks({ bond_angles: { state: 'fail', detail: { outliers: 1, of: 28, most_extreme_relative: 1.31 } } }));
+  if (ligand === 'nifurtimox') {
+    const metalAdded = [
+      ...passing.added_checks,
+      {
+        id: 'metal_contact',
+        group: 'intermolecular',
+        state: 'pass',
+        detail: { closest_A: 2.15, limit_A: 2.574, relative: 0.835, ligand_atom: 'O17', ligand_element: 'O', metal_element: 'Zn', is_donor: true, atoms_in_range: 1 },
+        threshold: { bond_factor: 1.3, radii: 'covalent' },
+      },
+      {
+        id: 'non_donor_metal_contact',
+        group: 'intermolecular',
+        state: 'fail',
+        detail: { closest_A: 2.42, limit_A: 2.8, covalent_limit_A: 2.574, ligand_atom: 'C9', ligand_element: 'C', metal_element: 'Zn', is_donor: false, atoms_in_range: 1 },
+        threshold: { cutoff_A: 2.8 },
+      },
+    ];
+    const adgPose = pose(`${ligand}-1`, 1, 'passes', checks(), { added_checks: metalAdded });
+    const dbPose = pose(`${ligand}-3`, 1, 'fails', checks({
+      minimum_distance_to_protein: {
+        state: 'fail',
+        detail: { closest_A: 1.48, relative: 0.49, pairs_in_clash: 2, ligand_atom: 4, protein_atom: 210, ligand_element: 'C', protein_element: 'C' },
+      },
+    }));
+    const b2Pose = pose(`${ligand}-4`, 1, 'passes', checks());
+    return {
+      ligand, diagnostic: true,
+      paper: { authors: 'Buttenschoen M, Morris GM, Deane CM', title: 'PoseBusters: AI-based docking methods fail to generate physically valid poses or generalise to novel sequences', journal: 'Chem Sci 2024;15(9):3130-3139', doi: '10.1039/d3sc04185a' },
+      tool: passing.tool, thresholds: { ...THRESHOLDS, non_donor_metal_contact: { cutoff_A: 2.8 } }, planned: passing.planned,
+      receptor: { source: 'prepared PDBQT', frame: 'docking', sha256: 'ab'.repeat(32), cofactor_atoms: 1 }, reference_url: '/api/validity/reference',
+      engines: {
+        'autodock-gpu': { state: 'value', frame: 'receptor', scope, poses: [adgPose], computed: 1, total_poses: 20, best_pose_id: adgPose.pose_id, receptor_mode: 'holo', cofactors_excluded: false, excluded_cofactors: [], waters_excluded: false },
+        dynamicbind: { state: 'value', frame: 'paired_receptor', scope, poses: [dbPose], computed: 1, total_poses: 5, best_pose_id: dbPose.pose_id, receptor_mode: 'protein_only', cofactors_excluded: true, excluded_cofactors: ['ZN'], waters_excluded: true },
+        boltz2: { state: 'value', frame: 'paired_receptor', scope, poses: [b2Pose], computed: 1, total_poses: 1, best_pose_id: b2Pose.pose_id, receptor_mode: 'sequence_only', cofactors_excluded: true, excluded_cofactors: ['ZN', 'CA'], waters_excluded: true },
+      },
+    };
+  }
   return {
     ligand, diagnostic: true,
     paper: { authors: 'Buttenschoen M, Morris GM, Deane CM', title: 'PoseBusters: AI-based docking methods fail to generate physically valid poses or generalise to novel sequences', journal: 'Chem Sci 2024;15(9):3130-3139', doi: '10.1039/d3sc04185a' },

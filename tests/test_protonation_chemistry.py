@@ -14,14 +14,18 @@ pytestmark = pytest.mark.skipif(
 WORKER = Path(__file__).parents[1] / "ligandry/prep/protonation_worker.py"
 
 
-def predict(tmp_path, smiles, points, basis="auto", conditional_ph=7.5):
+def predict(tmp_path, smiles, points, basis="auto", conditional_ph=7.5, extra=None):
     target = tmp_path / ("case_" + str(len(list(tmp_path.iterdir()))))
     target.mkdir()
     payload = json.dumps({"structure": smiles, "format": "smiles", "points": points,
-                          "population_basis": basis, "conditional_ph": conditional_ph})
-    subprocess.run(
-        [PYTHON, "-B", str(WORKER), str(target)], input=payload, text=True, check=True, timeout=150
+                          "population_basis": basis, "conditional_ph": conditional_ph, **(extra or {})})
+    proc = subprocess.run(
+        [PYTHON, "-B", str(WORKER), str(target)], input=payload, text=True, capture_output=True, timeout=150
     )
+    if proc.returncode != 0:
+        err_file = target / "error.json"
+        detail = err_file.read_text() if err_file.is_file() else proc.stderr
+        raise AssertionError(f"worker failed ({proc.returncode}): {detail}")
     return json.loads((target / "result.json").read_text())
 
 
@@ -112,3 +116,35 @@ def test_the_flag_follows_the_structure_not_the_atom_order():
     out = subprocess.run([PYTHON, "-B", "-c", script, str(WORKER.parent)], capture_output=True, text=True, check=True, timeout=60).stdout
     assert json.loads(out) == {"quercetin": 1, "kaempferol": 1, "7-hydroxyflavone": 0, "o-hydroxyacetophenone": 1,
                                "p-hydroxyacetophenone": 0, "phenol": 0, "quercetin 5-O anion": 0}
+
+
+def test_generic_molecule_custom_measured_pka_calibration(tmp_path):
+    """Any ionisable molecule (not just quercetin) supports custom measured pKas and mixed-scale detection."""
+    import math
+
+    # Salicylic acid: COOH (0 -> -1) and phenolic OH (-1 -> -2); supply only pKa1 = 2.97 -> mixed_scale=True
+    doc = predict(
+        tmp_path,
+        "O=C(O)c1ccccc1O",
+        [2.97, 7.4],
+        basis="custom",
+        conditional_ph=7.4,
+        extra={
+            "name": "Salicylic acid",
+            "measured_pkas": [{"from_charge": 0, "to_charge": -1, "pka": 2.97, "sd": 0.02}],
+            "measurement_conditions": "25 C, aqueous",
+            "measurement_source": "https://example.org/salicylate",
+            "site_order": [3, 10],
+        },
+    )
+    basis = doc["method"]["population_basis"]
+    assert basis["id"] == "custom"
+    assert basis["mixed_scale"] is True
+    assert basis["conditions"] == "25 C, aqueous"
+    assert basis["site_order"] == [3, 10]
+    assert doc["reference"]["pka"] == 2.97
+    assert doc["macro"][0]["source"] == "measurement"
+    assert doc["macro"][1]["source"] == "model"
+    totals_at_297 = {c["charge"]: c["populations"][0] for c in doc["charge_totals"]}
+    assert totals_at_297[0] == pytest.approx(totals_at_297[-1], abs=1e-8)
+    assert math.log10(totals_at_297[-1] / totals_at_297[0]) == pytest.approx(0.0, abs=1e-8)

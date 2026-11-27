@@ -66,7 +66,29 @@ interface LiveScoredHit {
   ligand: string;
   engine: string;
   score: number;
+  direction?: 'lower_better' | 'higher_better' | null;
+  unit?: string | null;
+  label?: string | null;
   scoreFigure?: FigureLike;
+}
+
+interface ControlsFirstState {
+  enabled?: boolean;
+  phase?: string | null;
+  engine?: string | null;
+  controls_done?: number;
+  controls_total?: number;
+  failed_controls?: string[];
+  roc_auc?: number | null;
+  passed?: boolean | null;
+  by_engine?: Record<string, ControlsFirstState>;
+}
+
+function liveScoreKind(unit?: string | null): FigureProps['kind'] {
+  if (unit === 'kcal/mol') return 'energy';
+  if (unit === 'probability' || unit === 'confidence' || unit === '0 to 1') return 'probability';
+  if (unit === 'pKd' || unit === 'pK' || (unit ?? '').includes('IC50')) return 'affinity';
+  return 'generic';
 }
 
 export function RunLivePage() {
@@ -81,6 +103,8 @@ export function RunLivePage() {
   const [rateHistory, setRateHistory] = useState<Record<string, number[]>>({});
   const lastSample = useRef<Record<string, number>>({});
   const [liveHits, setLiveHits] = useState<LiveScoredHit[]>([]);
+  const [selectedTopEngine, setSelectedTopEngine] = useState<string>('all');
+  const [controlsByEngine, setControlsByEngine] = useState<Record<string, ControlsFirstState>>({});
   const [logOpen, setLogOpen] = useState(false);
   const [logFilter, setLogFilter] = useState('');
   const [serverLogLines, setServerLogLines] = useState<string[]>([]);
@@ -109,6 +133,15 @@ export function RunLivePage() {
         }
       : null,
   );
+
+  const engineMetaById = useMemo(() => {
+    const map: Record<string, { label?: string | null; unit?: string | null; direction?: 'lower_better' | 'higher_better' | null }> = {};
+    for (const eng of data?.engines ?? []) {
+      const sm = (eng as { score_meta?: { label?: string | null; unit?: string | null; direction?: 'lower_better' | 'higher_better' | null } | null }).score_meta;
+      if (sm) map[eng.id] = sm;
+    }
+    return map;
+  }, [data?.engines]);
 
   const isLiveStatus = data?.status === 'running' || data?.status === 'queued';
 
@@ -158,6 +191,32 @@ export function RunLivePage() {
               setRateHistory((prev) => ({ ...prev, [p.engine]: [...(prev[p.engine] ?? []).slice(-(SPARK_CAPACITY - 1)), rate] }));
             }
           }
+          if (ev.type === 'run.stage' && (ev as { stage?: string }).stage === 'controls_first') {
+            const cf = ev as unknown as {
+              state?: string;
+              engine?: string | null;
+              counts?: { done?: number; total?: number };
+              controls_passed?: boolean | null;
+              failed_controls?: string[];
+              roc_auc?: number | null;
+            };
+            const engineKey = cf.engine || 'default';
+            const passed = typeof cf.controls_passed === 'boolean' ? cf.controls_passed : cf.state === 'done' ? true : cf.state === 'failed' ? false : null;
+            setControlsByEngine((prev) => ({
+              ...prev,
+              [engineKey]: {
+                enabled: true,
+                phase: cf.state === 'running' ? 'controls' : 'controls_done',
+                engine: cf.engine ?? null,
+                controls_done: cf.counts?.done,
+                controls_total: cf.counts?.total,
+                failed_controls: cf.failed_controls ?? [],
+                roc_auc: cf.roc_auc ?? null,
+                passed,
+              },
+            }));
+            shouldRefetch = true;
+          }
           if (ev.type === 'result' && 'ligand' in ev && 'score' in ev) {
             const r = ev as unknown as {
               ligand?: string;
@@ -165,10 +224,19 @@ export function RunLivePage() {
               status?: string;
               score?: number | null;
               invalid?: string | null;
-              score_figure?: FigureLike;
+              score_figure?: FigureLike & { label?: string | null };
             };
             if (r.status === 'done' && !r.invalid && typeof r.ligand === 'string' && typeof r.engine === 'string' && typeof r.score === 'number' && Number.isFinite(r.score)) {
-              incomingHits.push({ ligand: r.ligand, engine: r.engine, score: r.score, scoreFigure: r.score_figure });
+              const laneMeta = engineMetaById[r.engine];
+              incomingHits.push({
+                ligand: r.ligand,
+                engine: r.engine,
+                score: r.score,
+                direction: r.score_figure?.direction ?? laneMeta?.direction ?? null,
+                unit: r.score_figure?.unit ?? laneMeta?.unit ?? null,
+                label: r.score_figure?.label ?? laneMeta?.label ?? null,
+                scoreFigure: r.score_figure,
+              });
             }
           }
           if (ev.type === 'log.batch') sawLog = true;
@@ -182,7 +250,7 @@ export function RunLivePage() {
             for (const item of [...prev, ...incomingHits]) {
               merged.set(`${item.engine}:${item.ligand}`, item);
             }
-            return [...merged.values()].sort((a, b) => a.score - b.score).slice(0, 5);
+            return [...merged.values()];
           });
         }
         if (sawLog) setLogTick((n) => n + 1);
@@ -194,7 +262,7 @@ export function RunLivePage() {
       handle.close();
       if (streamRef.current === handle) streamRef.current = null;
     };
-  }, [id, isLiveStatus, data?.urls?.events, data?.epoch, refetch]);
+  }, [id, isLiveStatus, data?.urls?.events, data?.epoch, refetch, engineMetaById]);
 
   useEffect(() => {
     if (!logOpen) return;
@@ -253,6 +321,88 @@ export function RunLivePage() {
   );
   usePageShortcut(pauseShortcut);
   usePageShortcut(logShortcut);
+
+  const hitsByEngine = useMemo(() => {
+    const byEngine = new Map<string, LiveScoredHit[]>();
+    for (const hit of liveHits) {
+      const list = byEngine.get(hit.engine) ?? [];
+      list.push(hit);
+      byEngine.set(hit.engine, list);
+    }
+    const order: string[] = [];
+    for (const eng of data?.engines ?? []) {
+      if (byEngine.has(eng.id)) order.push(eng.id);
+    }
+    for (const engId of byEngine.keys()) {
+      if (!order.includes(engId)) order.push(engId);
+    }
+    return order.map((engId) => {
+      const items = byEngine.get(engId) ?? [];
+      const laneMeta = engineMetaById[engId];
+      const sample = items.find((h) => h.direction || h.unit || h.label) ?? items[0];
+      const direction: 'lower_better' | 'higher_better' = sample?.direction ?? laneMeta?.direction ?? 'lower_better';
+      const unit = sample?.unit ?? laneMeta?.unit ?? '';
+      const label = sample?.label ?? laneMeta?.label ?? null;
+      const sorted = [...items]
+        .sort((a, b) => {
+          const cmp = direction === 'higher_better' ? b.score - a.score : a.score - b.score;
+          return cmp !== 0 ? cmp : a.ligand.localeCompare(b.ligand);
+        })
+        .slice(0, 5);
+      return { engine: engId, direction, unit, label, hits: sorted };
+    });
+  }, [liveHits, data?.engines, engineMetaById]);
+
+  const visibleHitGroups = useMemo(() => {
+    if (selectedTopEngine === 'all' || !hitsByEngine.some((g) => g.engine === selectedTopEngine)) {
+      return hitsByEngine;
+    }
+    return hitsByEngine.filter((g) => g.engine === selectedTopEngine);
+  }, [hitsByEngine, selectedTopEngine]);
+
+  const controlsFirstMeta = (data as typeof data & { controls_first?: ControlsFirstState | null } | undefined)?.controls_first ?? null;
+  const activeControlsFirst = useMemo<ControlsFirstState | null>(() => {
+    const mergedByEngine: Record<string, ControlsFirstState> = {
+      ...(controlsFirstMeta?.by_engine ?? {}),
+      ...controlsByEngine,
+    };
+    const entries = Object.values(mergedByEngine);
+    if (entries.length === 0) return controlsFirstMeta;
+    const failedSet = new Set<string>();
+    const aucs: number[] = [];
+    let anyFailed = false;
+    let anyPending = false;
+    let maxTotal = controlsFirstMeta?.controls_total;
+    for (const entry of entries) {
+      for (const c of entry.failed_controls ?? []) failedSet.add(c);
+      if (typeof entry.roc_auc === 'number' && Number.isFinite(entry.roc_auc)) aucs.push(entry.roc_auc);
+      if (entry.passed === false) anyFailed = true;
+      else if (entry.passed !== true) anyPending = true;
+      if (typeof entry.controls_total === 'number') {
+        maxTotal = typeof maxTotal === 'number' ? Math.max(maxTotal, entry.controls_total) : entry.controls_total;
+      }
+    }
+    const failedControls = Array.from(failedSet).sort();
+    const passed = anyFailed ? false : anyPending ? null : true;
+    const rocAuc = aucs.length > 0 ? Math.min(...aucs) : null;
+    const controlsDone =
+      entries.length === 1
+        ? (entries[0]?.controls_done ?? controlsFirstMeta?.controls_done)
+        : typeof maxTotal === 'number'
+          ? Math.max(0, maxTotal - failedControls.length)
+          : controlsFirstMeta?.controls_done;
+    return {
+      enabled: true,
+      phase: anyPending ? 'controls' : 'controls_done',
+      engine: entries[entries.length - 1]?.engine ?? controlsFirstMeta?.engine ?? null,
+      controls_done: controlsDone,
+      controls_total: maxTotal,
+      failed_controls: failedControls,
+      roc_auc: rocAuc,
+      passed,
+      by_engine: mergedByEngine,
+    };
+  }, [controlsFirstMeta, controlsByEngine]);
 
   const combinedLogLines = useMemo(() => {
     void logTick;
@@ -377,6 +527,47 @@ export function RunLivePage() {
         </Banner>
       ) : null}
 
+      {activeControlsFirst?.enabled ? (
+        <div data-testid="controls-first-banner" data-controls-passed={activeControlsFirst.passed === false ? 'false' : activeControlsFirst.passed === true ? 'true' : 'pending'}>
+          {activeControlsFirst.passed === false ? (
+            <Banner
+              kind="heads_up"
+              title={copy('results.live.controls_first_failed', {
+                detail:
+                  activeControlsFirst.failed_controls && activeControlsFirst.failed_controls.length > 0
+                    ? activeControlsFirst.failed_controls.join(', ')
+                    : typeof activeControlsFirst.roc_auc === 'number'
+                      ? `ROC-AUC ${formatDecimal(activeControlsFirst.roc_auc, 2)}`
+                      : 'control check',
+              })}
+            />
+          ) : activeControlsFirst.passed === true ? (
+            <Banner
+              kind="info"
+              title={
+                typeof activeControlsFirst.roc_auc === 'number'
+                  ? copy('results.live.controls_first_passed_auc', {
+                      done: formatCount(activeControlsFirst.controls_done ?? activeControlsFirst.controls_total ?? 0),
+                      total: formatCount(activeControlsFirst.controls_total ?? activeControlsFirst.controls_done ?? 0),
+                      auc: formatDecimal(activeControlsFirst.roc_auc, 2),
+                    })
+                  : copy('results.live.controls_first_passed', {
+                      done: formatCount(activeControlsFirst.controls_done ?? activeControlsFirst.controls_total ?? 0),
+                      total: formatCount(activeControlsFirst.controls_total ?? activeControlsFirst.controls_done ?? 0),
+                    })
+              }
+            />
+          ) : (
+            <Banner
+              kind="info"
+              title={copy('results.live.controls_first_running', {
+                count: formatCount(activeControlsFirst.controls_total ?? 0),
+              })}
+            />
+          )}
+        </div>
+      ) : null}
+
       <nav aria-label={copy('ui.run.live.title')} className="flex flex-wrap gap-2 border-b border-line pb-3 text-sm">
         <Link to="/screens/$id/results" params={{ id }} className="no-underline">
           <Button variant="primary" size="sm">
@@ -421,39 +612,83 @@ export function RunLivePage() {
         </section>
       ) : null}
 
-      {liveHits.length > 0 ? (
-        <section className="space-y-2 rounded-3 border border-line-2 bg-surface-1 p-4" data-live-top-hits="">
+      {hitsByEngine.length > 0 ? (
+        <section className="space-y-3 rounded-3 border border-line-2 bg-surface-1 p-4" data-live-top-hits="">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="text-sm font-[600] text-ink">{copy('results.live.top_so_far')}</h2>
             <p className="text-xs text-ink-3">{copy('results.live.top_honesty')}</p>
           </div>
-          <div className="grid gap-2 sm:grid-cols-5">
-            {liveHits.map((hit) => (
-              <Link
-                key={`${hit.engine}:${hit.ligand}`}
-                to="/screens/$id/results/$ligand"
-                params={{ id, ligand: hit.ligand }}
-                className="flex flex-col justify-between gap-1 rounded-2 border border-line bg-surface-2 p-2.5 no-underline hover:bg-hover"
+          {hitsByEngine.length > 1 ? (
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={copy('results.live.top_filter_label')} data-live-engine-filter="">
+              <Button
+                size="sm"
+                variant={selectedTopEngine === 'all' ? 'primary' : 'ghost'}
+                onClick={() => setSelectedTopEngine('all')}
               >
-                <div className="flex items-center justify-between gap-1.5">
-                  <span className="truncate text-xs font-[600] text-ink">{hit.ligand}</span>
-                  <EngineChip engine={hit.engine} />
+                {copy('results.live.top_all_engines')}
+              </Button>
+              {hitsByEngine.map((group) => (
+                <Button
+                  key={group.engine}
+                  size="sm"
+                  variant={selectedTopEngine === group.engine ? 'primary' : 'ghost'}
+                  onClick={() => setSelectedTopEngine(group.engine)}
+                >
+                  <EngineChip engine={group.engine} full />
+                </Button>
+              ))}
+            </div>
+          ) : null}
+          <div className="space-y-3">
+            {visibleHitGroups.map((group) => (
+              <div key={group.engine} className="space-y-2" data-live-engine-group={group.engine}>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <EngineChip engine={group.engine} full />
+                    {group.label ? <span className="font-[500] text-ink">{group.label}</span> : null}
+                    {group.unit ? <span className="unit text-ink-3">({group.unit})</span> : null}
+                  </div>
+                  <span className="text-ink-3">
+                    {group.direction === 'higher_better' ? `↑ ${copy('results.grid.dir_higher')}` : `↓ ${copy('results.grid.dir_lower')}`}
+                  </span>
                 </div>
-                <div className="text-xs font-[600] text-ink">
-                  <Figure
-                    figure={
-                      hit.scoreFigure ?? {
-                        state: 'value',
-                        value: hit.score,
-                        unit: 'kcal/mol',
-                        basis: `live:${hit.engine}:${hit.ligand}`,
-                      }
-                    }
-                    basis={`live:${hit.engine}:${hit.ligand}`}
-                    kind="energy"
-                  />
+                <div className="grid gap-2 sm:grid-cols-5">
+                  {group.hits.map((hit) => {
+                    const hitUnit = hit.scoreFigure?.unit ?? hit.unit ?? group.unit ?? '';
+                    const hitFigure: FigureLike =
+                      hit.scoreFigure && typeof hit.scoreFigure === 'object' && 'state' in hit.scoreFigure && hit.scoreFigure.state
+                        ? hit.scoreFigure
+                        : {
+                            state: 'value',
+                            value: hit.score,
+                            unit: hitUnit,
+                            direction: hit.direction ?? group.direction,
+                            basis: `live:${hit.engine}:${hit.ligand}`,
+                          };
+                    return (
+                      <Link
+                        key={`${hit.engine}:${hit.ligand}`}
+                        to="/screens/$id/results/$ligand"
+                        params={{ id, ligand: hit.ligand }}
+                        className="flex flex-col justify-between gap-1 rounded-2 border border-line bg-surface-2 p-2.5 no-underline hover:bg-hover"
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="truncate text-xs font-[600] text-ink">{hit.ligand}</span>
+                          <EngineChip engine={hit.engine} />
+                        </div>
+                        <div className="text-xs font-[600] text-ink">
+                          <Figure
+                            figure={hitFigure}
+                            basis={hitFigure.basis ?? `live:${hit.engine}:${hit.ligand}`}
+                            kind={liveScoreKind(hitUnit)}
+                            decimals={hitUnit === 'confidence' || hitUnit === 'probability' ? 3 : undefined}
+                          />
+                        </div>
+                      </Link>
+                    );
+                  })}
                 </div>
-              </Link>
+              </div>
             ))}
           </div>
         </section>

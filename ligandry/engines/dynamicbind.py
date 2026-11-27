@@ -147,12 +147,16 @@ class DynamicBind(BatchEngine):
                         indexed.setdefault(int(match[1]), []).append(row)
             return indexed
 
+        from ..poses import engine_receptor_provenance
+        rec_text = batch.receptor.read_text(errors="ignore") if batch.receptor and batch.receptor.is_file() else None
+        rec_prov = engine_receptor_provenance(self.id, receptor_text=rec_text)
         off, com = by_ligand(official), by_ligand(complete)
         results: List[Result] = []
         for i, lig in enumerate(batch.ligands):
             o, c = off.get(i), com.get(i)
             if not o or not c:
-                results.append(Result(lig.name, self.id, error="no prediction for this ligand"))
+                results.append(Result(lig.name, self.id, error="no prediction for this ligand",
+                                      extras={"_details": dict(rec_prov)}))
                 continue
             best = max(c, key=lambda row: float(row["lddt"]))
             lig_dir = out_dir / f"index{i}_idx_{i}"
@@ -164,7 +168,8 @@ class DynamicBind(BatchEngine):
                 lig.name, self.id, score=float(o[0]["affinity"]), score_direction="higher_better",
                 pose_path=pose_path,
                 extras={"lddt": float(best["lddt"]), "lddt_mean": sum(float(row["lddt"]) for row in c) / len(c),
-                        "affinity_best_pose": float(best["affinity"]), "n_poses": float(len(c))}))
+                        "affinity_best_pose": float(best["affinity"]), "n_poses": float(len(c)),
+                        "_details": dict(rec_prov)}))
         return results
 
     # ---- single-ligand API (satisfies Engine; a batch of one) ----------------------------------

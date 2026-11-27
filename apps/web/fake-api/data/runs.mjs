@@ -62,7 +62,162 @@ const RUNS = {
     problems: 0,
     is_example: true,
   },
+  "run-gated": {
+    name: "Control-gated screen (low AUC)",
+    status: "done",
+    stage: "finished",
+    paused: false,
+    problems: 1,
+    is_example: false,
+  },
+  "run-control-failed": {
+    name: "Control-gated screen (failed control)",
+    status: "done",
+    stage: "finished",
+    paused: false,
+    problems: 1,
+    is_example: false,
+  },
+  "run-controls": {
+    name: "Controls-first screen",
+    status: "running",
+    stage: "controls_first",
+    paused: false,
+    problems: 0,
+    is_example: false,
+    controls_first: {
+      enabled: true,
+      phase: "controls",
+      controls_done: 1,
+      controls_total: 2,
+      passed: null,
+      failed_controls: [],
+      roc_auc: null,
+      by_engine: {
+        "autodock-gpu": {
+          enabled: true,
+          phase: "controls",
+          engine: "autodock-gpu",
+          controls_done: 1,
+          controls_total: 2,
+          passed: null,
+          failed_controls: [],
+          roc_auc: null,
+        },
+      },
+    },
+  },
+  "run-protomers": {
+    name: "Quercetin protomers vs MMP-1",
+    status: "done",
+    stage: "finished",
+    paused: false,
+    problems: 0,
+    is_example: false,
+    receptor_id: "tgt-cofactor",
+  },
+  "run-clean": {
+    name: "Clean converged screen",
+    status: "done",
+    stage: "finished",
+    paused: false,
+    problems: 0,
+    is_example: false,
+  },
 };
+
+const PROTOMER_RESULTS = [
+  {
+    ligand: "quercetin_neutral",
+    status: "done",
+    rank: 1,
+    free: 6,
+    adg: -7.6,
+    gn: 6.1,
+    flags: [],
+    heavy: 22,
+    logp: 1.99,
+    formal_charge: 0,
+    protonation: { parent: "Quercetin", label: "pH 7.4 · 0 · 32%", probability: 0.32, ph: 7.4 },
+    chemotype: {
+      cluster_id: 1,
+      cluster_size: 2,
+      protomer_count: 2,
+      skeleton_count: 1,
+      is_protomer_group: true,
+      is_rep: true,
+      representative: "quercetin_neutral",
+      similarity_to_rep: 1.0,
+    },
+  },
+  {
+    ligand: "quercetin_4primeO",
+    status: "done",
+    rank: 2,
+    free: 6,
+    adg: -8.2,
+    gn: 6.4,
+    flags: [],
+    heavy: 22,
+    logp: 0.95,
+    formal_charge: -1,
+    protonation: { parent: "Quercetin", label: "pH 7.4 · −1 · 68%", probability: 0.68, ph: 7.4 },
+    chemotype: {
+      cluster_id: 1,
+      cluster_size: 2,
+      protomer_count: 2,
+      skeleton_count: 1,
+      is_protomer_group: true,
+      is_rep: false,
+      representative: "quercetin_neutral",
+      similarity_to_rep: 1.0,
+    },
+  },
+  {
+    ligand: "apigenin",
+    status: "done",
+    rank: 3,
+    free: 4,
+    adg: -7.1,
+    gn: 5.5,
+    flags: [],
+    heavy: 20,
+    logp: 2.58,
+    formal_charge: 0,
+    chemotype: {
+      cluster_id: 2,
+      cluster_size: 1,
+      protomer_count: 1,
+      skeleton_count: 1,
+      is_protomer_group: false,
+      is_rep: true,
+      representative: "apigenin",
+      similarity_to_rep: 1.0,
+    },
+  },
+  {
+    ligand: "kaempferol",
+    status: "done",
+    rank: 4,
+    free: 5,
+    adg: -6.9,
+    gn: 5.3,
+    flags: [],
+    heavy: 21,
+    logp: 2.28,
+    formal_charge: 0,
+    chemotype: {
+      cluster_id: 3,
+      cluster_size: 1,
+      protomer_count: 1,
+      skeleton_count: 1,
+      is_protomer_group: false,
+      is_rep: true,
+      representative: "kaempferol",
+      similarity_to_rep: 1.0,
+    },
+  },
+];
 
 /** The six Example molecules plus the rows that show the remaining Figure states and an invalid score. */
 const RESULTS = [
@@ -131,6 +286,7 @@ const RESULTS = [
     gnState: "pending",
     heavy: 22,
     logp: 4.88,
+    formal_charge: 1,
     chemotype: {
       cluster_id: 3,
       cluster_size: 2,
@@ -170,6 +326,7 @@ const RESULTS = [
     control: "binder",
     heavy: 26,
     logp: -1.4,
+    formal_charge: -1,
     chemotype: {
       cluster_id: 4,
       cluster_size: 1,
@@ -365,6 +522,8 @@ function resultRow(row) {
     ligand: row.ligand,
     smiles: null,
     heavy_atoms: row.heavy ?? null,
+    formal_charge: row.formal_charge ?? 0,
+    protonation: row.protonation ?? null,
     ligand_efficiency: leFig,
     lle: lleFig,
     chemotype: row.chemotype ?? null,
@@ -483,7 +642,8 @@ export function runDoc(sc, id) {
     id,
     name: r.name,
     status: r.status,
-    config: {},
+    config: { receptor_id: r.receptor_id ?? (id === "run-finished" ? "tgt-cofactor" : "tgt-tr") },
+    ...(r.controls_first ? { controls_first: r.controls_first } : {}),
     created: Date.now() / 1000 - 7200,
     finished: r.status === "done" ? Date.now() / 1000 - 3600 : null,
     counts: {
@@ -544,6 +704,11 @@ export function runDoc(sc, id) {
         seeds: [8415],
         version: "1.6.0",
         device: "gpu-0",
+        score_meta: {
+          label: "AutoDock-GPU binding energy",
+          unit: "kcal/mol",
+          direction: "lower_better",
+        },
       },
       {
         id: "gnina",
@@ -562,6 +727,11 @@ export function runDoc(sc, id) {
         seeds: [8415],
         version: "1.3.3",
         device: "gpu-0",
+        score_meta: {
+          label: "CNNaffinity",
+          unit: "",
+          direction: "higher_better",
+        },
       },
     ],
     funnel: {
@@ -611,7 +781,7 @@ export function runDoc(sc, id) {
       ? planDoc(sc, "drf-rehearsal").decisions.slice(0, 1)
       : [],
     problems: r.problems,
-    last_event_seq: r.status === "running" ? 6 : 24,
+    last_event_seq: id === "run-controls" ? 0 : r.status === "running" ? 6 : 24,
     epoch: 1,
     events_persisted: true,
     urls: {
@@ -651,6 +821,25 @@ export function runTimeline(sc, id) {
     expected: { "autodock-gpu": 12, gnina: 12 },
     epoch_reason: "start",
   });
+  if (id === "run-controls") {
+    push("run.stage", {
+      stage: "controls_first",
+      state: "failed",
+      engine: "autodock-gpu",
+      counts: { done: 2, total: 2 },
+      controls_passed: false,
+      failed_controls: ["apigenin"],
+      roc_auc: 0.30,
+    });
+    push("log.batch", {
+      engine: "autodock-gpu",
+      ligand: null,
+      stream: "stdout",
+      offset: 0,
+      lines: ["Controls-first: apigenin failed control check (ROC-AUC 0.30)"],
+    });
+    return events;
+  }
   push("run.stage", {
     stage: "prep",
     state: "running",
@@ -743,6 +932,23 @@ export function runTimeline(sc, id) {
       },
       invalid: row.invalid ?? null,
     });
+    if (typeof row.gn === "number" && !row.gnState) {
+      push("result", {
+        engine: "gnina",
+        ligand: row.ligand,
+        status: "done",
+        score: row.gn,
+        score_figure: { ...gninaCell(row), label: "CNNaffinity" },
+        error: null,
+        code: null,
+        flex: {
+          free_bonds: row.free,
+          engine_confirmed: null,
+          basis: "n/a",
+        },
+        invalid: row.invalid ?? null,
+      });
+    }
   }
   if (id === "run-paused") {
     push("decision.opened", {
@@ -829,7 +1035,8 @@ export function resultsPage(
   const start = cursor
     ? Number(Buffer.from(cursor, "base64").toString("utf8"))
     : 0;
-  let rows = RESULTS.map(resultRow);
+  const sourceRows = id === "run-protomers" ? PROTOMER_RESULTS : RESULTS;
+  let rows = sourceRows.map(resultRow);
   if (q)
     rows = rows.filter((r) => r.ligand.toLowerCase().includes(q.toLowerCase()));
   const page = rows.slice(start, start + limit);
@@ -884,9 +1091,134 @@ export function resultsPage(
 }
 
 export function resultSummary(sc, id) {
+  if (id === "run-control-failed") {
+    const reason =
+      "Hit calls withheld: designated positive control trypanothione-fragment failed docking.";
+    const hitGate = {
+      gated: true,
+      reason_code: "HIT_GATED_CONTROL_FAILED",
+      reason,
+      auc: 0.62,
+      auc_threshold: 0.5,
+      raw_hits: 2,
+      raw_hit_names: ["benznidazole", "nifurtimox"],
+      failed_controls: ["trypanothione-fragment"],
+    };
+    return {
+      run_id: id,
+      text: `0 validated hits (2 candidates withheld). ${reason}`,
+      hits: 0,
+      hit_names: [],
+      hit_gated: true,
+      hit_gate: hitGate,
+      found: {
+        text: `0 validated hits (2 candidates withheld). ${reason}`,
+        hits: 0,
+        hit_names: [],
+        hit_gated: true,
+        hit_gate: hitGate,
+        rule: { kind: "beats_control", applicable: true, text: "better than the control (trypanothione-fragment)" },
+        comparable: { protein: true, box: true, flexibility: true, engine_versions: true, seeds: true, text: ["same protein", "same box"] },
+      },
+      counts: { docked: 10, failed: 1, skipped: 1, invalid: 1 },
+      comparable: ["same protein", "same box", "same seeds", "same engine versions"],
+      not_comparable: [],
+      top: [],
+      histogram: { bins: [-9, -8, -7, -6, -5, -4], counts: [1, 2, 2, 2, 2, 1] },
+      enrichment: null,
+      diversity: { clusters: 6, clustered: 8, cutoff_tanimoto: 0.65 },
+    };
+  }
+  if (id === "run-protomers") {
+    return {
+      run_id: id,
+      text: "Finished: 4 of 4 protomers/molecules docked by AutoDock-GPU and GNINA.",
+      hits: 1,
+      hit_names: ["quercetin_neutral"],
+      hit_gated: false,
+      found: {
+        text: "Finished: 4 of 4 protomers/molecules docked by AutoDock-GPU and GNINA.",
+        hits: 1,
+        hit_names: ["quercetin_neutral"],
+        hit_gated: false,
+        rule: {
+          kind: "top_percent",
+          small_set: true,
+          effective_fraction: 0.25,
+          text: "top 5% (effective 25%: rank 1 of 4)",
+        },
+        comparable: { protein: true, box: true, flexibility: true, engine_versions: true, seeds: true, text: ["same protein", "same box"] },
+      },
+      counts: { docked: 4, failed: 0, skipped: 0, invalid: 0 },
+      comparable: ["same protein", "same box", "same seeds", "same engine versions"],
+      not_comparable: [],
+      cofactor_warnings: [
+        { engine: "boltz2", receptor_mode: "sequence_only", cofactors_excluded: true, excluded_cofactors: ["ZN"], waters_excluded: true },
+        { engine: "dynamicbind", receptor_mode: "protein_only", cofactors_excluded: true, excluded_cofactors: ["ZN"], waters_excluded: true },
+      ],
+      top: PROTOMER_RESULTS.slice(0, 2).map((r) => ({ ligand: r.ligand, score: scoreCell(r) })),
+      histogram: { bins: [-9, -8, -7, -6], counts: [1, 2, 1, 0] },
+      enrichment: null,
+      diversity: { clusters: 3, clustered: 4, cutoff_tanimoto: 0.65 },
+    };
+  }
+  if (id === "run-gated") {
+    const reason =
+      "Hit calls withheld: control ROC-AUC is 0.42 (<= 0.50 threshold; control separation is no better than random).";
+    const hitGate = {
+      gated: true,
+      reason_code: "HIT_GATED_LOW_AUC",
+      reason,
+      auc: 0.42,
+      auc_threshold: 0.5,
+      raw_hits: 3,
+      raw_hit_names: ["benznidazole", "nifurtimox", "mepacrine"],
+      failed_controls: [],
+    };
+    return {
+      run_id: id,
+      text: `0 validated hits (3 candidates withheld). ${reason}`,
+      hits: 0,
+      hit_names: [],
+      hit_gated: true,
+      hit_gate: hitGate,
+      found: {
+        text: `0 validated hits (3 candidates withheld). ${reason}`,
+        hits: 0,
+        hit_names: [],
+        hit_gated: true,
+        hit_gate: hitGate,
+        rule: { kind: "beats_control", applicable: true, text: "better than the control (nifurtimox)" },
+        comparable: { protein: true, box: true, flexibility: true, engine_versions: true, seeds: true, text: ["same protein", "same box"] },
+      },
+      counts: { docked: 10, failed: 1, skipped: 1, invalid: 1 },
+      comparable: ["same protein", "same box", "same seeds", "same engine versions"],
+      not_comparable: ["2 engines on different torsion models (info)"],
+      top: [],
+      histogram: { bins: [-9, -8, -7, -6, -5, -4], counts: [1, 2, 2, 2, 2, 1] },
+      enrichment: {
+        n_actives: 3,
+        n_total: 10,
+        roc_auc: figure("value", { value: 0.42, unit: "0 to 1", direction: "higher_better", basis: "derived:enrichment" }),
+        bedroc_20: figure("value", { value: 0.31, unit: "0 to 1", direction: "higher_better", basis: "derived:enrichment:alpha=20" }),
+        ef_1pct: figure("value", { value: 0.5, unit: "× random", direction: "higher_better", basis: "derived:enrichment:top_1pct" }),
+        ef_5pct: figure("value", { value: 0.5, unit: "× random", direction: "higher_better", basis: "derived:enrichment:top_5pct" }),
+        ef_10pct: figure("value", { value: 0.5, unit: "× random", direction: "higher_better", basis: "derived:enrichment:top_10pct" }),
+        curve: [
+          { x: 0.0, y: 0.0 },
+          { x: 0.5, y: 0.3333 },
+          { x: 1.0, y: 1.0 },
+        ],
+      },
+      diversity: { clusters: 6, clustered: 8, cutoff_tanimoto: 0.65 },
+    };
+  }
   return {
     run_id: id,
     text: "Finished: 10 of 12 molecules docked by AutoDock-GPU, 9 by GNINA. 2 have problems.",
+    hits: 3,
+    hit_names: ["benznidazole", "nifurtimox", "mepacrine"],
+    hit_gated: false,
     counts: { docked: 10, failed: 1, skipped: 1, invalid: 1 },
     comparable: [
       "same protein",
@@ -947,7 +1279,7 @@ export function resultSummary(sc, id) {
 }
 
 export function moleculeDoc(sc, id, ligand) {
-  const row = RESULTS.find((r) => r.ligand === ligand);
+  const row = (id === "run-protomers" ? PROTOMER_RESULTS : RESULTS).find((r) => r.ligand === ligand) ?? RESULTS.find((r) => r.ligand === ligand);
   if (!row) return null;
   const audit = planLigandAudit(sc, ligand);
   const dg = typeof row.adg === "number" ? row.adg : null;
@@ -1107,6 +1439,26 @@ export function moleculeDoc(sc, id, ligand) {
     poses_url: `/api/runs/${id}/results/${ligand}/poses`,
     energy_url: `/api/runs/${id}/results/${ligand}/energy`,
     contacts_url: `/api/runs/${id}/results/${ligand}/contacts`,
+    ...(ligand === "nifurtimox"
+      ? {
+          engines: {
+            boltz2: {
+              status: "done",
+              receptor_mode: "sequence_only",
+              cofactors_excluded: true,
+              excluded_cofactors: ["ZN", "CA"],
+              waters_excluded: true,
+            },
+            dynamicbind: {
+              status: "done",
+              receptor_mode: "protein_only",
+              cofactors_excluded: true,
+              excluded_cofactors: ["ZN"],
+              waters_excluded: true,
+            },
+          },
+        }
+      : {}),
     explain: {
       "adg.dg": {
         what: "The energy AutoDock-GPU estimated for the best pose.",
@@ -1214,6 +1566,46 @@ export function posesDoc(sc, id, ligand) {
         checks,
       },
     ],
+    ...(ligand === "nifurtimox"
+      ? {
+          engines: {
+            dynamicbind: {
+              available: true,
+              reason: null,
+              native_format: "sdf",
+              frame: "receptor",
+              receptor_mode: "protein_only",
+              cofactors_excluded: true,
+              excluded_cofactors: ["ZN"],
+              waters_excluded: true,
+              best_pose_id: `${ligand}-3`,
+              engine_top_pose_id: `${ligand}-3`,
+              poses: [
+                {
+                  pose_id: `${ligand}-3`,
+                  engine: "dynamicbind",
+                  rank: 1,
+                  index: 1,
+                  checks_frame: "paired_receptor",
+                  checks: {
+                    passed: false,
+                    passed_count: 3,
+                    total_checks: 4,
+                    bond_lengths_ok: true,
+                    intramolecular_clash_free: true,
+                    intramolecular_clashes: 0,
+                    min_intra_distance_A: null,
+                    intermolecular_clash_free: false,
+                    intermolecular_clashes: 1,
+                    min_inter_distance_A: 1.48,
+                    in_box: true,
+                  },
+                },
+              ],
+            },
+          },
+        }
+      : {}),
     cross_engine_rmsd_A: {
       "autodock-gpu:gnina": figure("value", {
         value: 1.42,
@@ -1348,6 +1740,42 @@ export function poseContactsDoc(sc, id, ligand, poseId, cutoff) {
       distance_angstrom: distance_A,
     };
   });
+  if (ligand === "nifurtimox" && cutoff >= 2.5) {
+    pairs.push(
+      {
+        chain: "M",
+        resname: "ZN",
+        resnum: "301",
+        receptor_atom: "ZN",
+        receptor_element: "ZN",
+        ligand_atom: "O17",
+        ligand_element: "O",
+        ligand_atom_index: 98,
+        distance_angstrom: 2.15,
+        is_metal_donor: true,
+        non_donor_metal_clash: false,
+        non_donor_metal_cutoff_A: 2.8,
+        covalent_metal_clash: false,
+        covalent_limit_A: 2.574,
+      },
+      {
+        chain: "M",
+        resname: "ZN",
+        resnum: "301",
+        receptor_atom: "ZN",
+        receptor_element: "ZN",
+        ligand_atom: "C9",
+        ligand_element: "C",
+        ligand_atom_index: 99,
+        distance_angstrom: 2.42,
+        is_metal_donor: false,
+        non_donor_metal_clash: true,
+        non_donor_metal_cutoff_A: 2.8,
+        covalent_metal_clash: true,
+        covalent_limit_A: 2.574,
+      },
+    );
+  }
   return {
     method: "distance_only",
     pose_id: pose.pose_id,
@@ -1434,11 +1862,32 @@ export function recordDoc(sc, id) {
         bibtex: "@article{santosmartins2021autodockgpu, title={Accelerating AutoDock4 with GPUs and Gradient-Based Local Search}, journal={J. Chem. Theory Comput.}, volume={17}, pages={1060--1073}, year={2021}}",
       },
       {
+        engine: "GNINA",
+        text: "McNutt A. T., Li Y., Meli R., Aggarwal R., Koes D. R. GNINA 1.3: the next increment in molecular docking with deep learning. J. Cheminform. 17, 28 (2025). doi:10.1186/s13321-025-00973-x",
+        bibtex: "@article{mcnutt2025gnina, title={GNINA 1.3: the next increment in molecular docking with deep learning}, author={McNutt, Andrew T. and Li, Yanjing and Meli, Rocco and Aggarwal, Rishal and Koes, David Ryan}, journal={J. Cheminform.}, volume={17}, pages={28}, year={2025}, doi={10.1186/s13321-025-00973-x}}",
+      },
+      {
         engine: "Meeko",
         text: "Forli Lab. Meeko: preparation of small molecules for AutoDock. https://github.com/forlilab/Meeko",
         bibtex: "@misc{meeko, title={Meeko}, author={{Forli Lab}}, howpublished={https://github.com/forlilab/Meeko}}",
       },
     ],
+    environment: {
+      components: [
+        { id: "ligandry", version: "0.3.6", sha256: "b1c2d3e4".repeat(8), source: "installed wheel" },
+        { id: "autodock-gpu", version: "1.6.0", sha256: null, source: "installed" },
+        { id: "gnina", version: "v1.3.3", sha256: null, source: "installed" },
+        { id: "boltz2", version: "Boltz 2.2.1", sha256: null, source: "installed" },
+      ],
+    },
+    observed: {
+      versions: {
+        gnina: "v1.3.3",
+        boltz2: "Boltz 2.2.1",
+        tools: { meeko: "0.8.0", rdkit: "2024.03.5" },
+        autogrid: { version: "4.2.6" },
+      },
+    },
     inputs: {
       target: { id: "tgt-tr", name: "tr.pdb", sha256: "d41d8cd9".repeat(8) },
       library: {
@@ -1582,6 +2031,8 @@ export function runLog() {
 
 export function compareDoc(sc, a, b, mode = "screens", x = null, y = null) {
   const isEngines = mode === "engines";
+  const isReplicates = mode === "replicates";
+  const isPoses = mode === "poses";
   const engX = x || "autodock-gpu";
   const engY = y || (isEngines ? "gnina" : "autodock-gpu");
   const permutedRanks = [1, 4, 2, 5, 3, 6];
@@ -1620,7 +2071,7 @@ export function compareDoc(sc, a, b, mode = "screens", x = null, y = null) {
       changed: rB !== rA,
     };
   });
-  return {
+  const baseDoc = {
     mode,
     available_engines: {
       a: ["autodock-gpu", "gnina"],
@@ -1642,12 +2093,15 @@ export function compareDoc(sc, a, b, mode = "screens", x = null, y = null) {
         : "Replicate screen (Seed 9021)",
       engine: engY,
     },
-    comparable: false,
-    why_not: [
-      isEngines
-        ? "Two engines score on different scales: showing ranks only."
-        : "The two screens used different seeds and molecule options, so only the shared molecules are compared.",
-    ],
+    comparable: isReplicates,
+    replicates: isReplicates,
+    why_not: isReplicates
+      ? []
+      : [
+          isEngines
+            ? "Two engines score on different scales: showing ranks only."
+            : "The two screens used different seeds and molecule options, so only the shared molecules are compared.",
+        ],
     differences: isEngines
       ? [{ field: "engine", a: engX, b: engY }]
       : [
@@ -1681,6 +2135,44 @@ export function compareDoc(sc, a, b, mode = "screens", x = null, y = null) {
       basis: "computed:spearman",
     }),
   };
+  if (isReplicates) {
+    baseDoc.replicate_group = "cmp-demo:dry__autodock-gpu";
+    baseDoc.replicate_summary = {
+      seed_runs: [
+        { run_id: a ?? "run-finished", name: "Seed 42", status: "done" },
+        { run_id: b ?? "run-paused", name: "Seed 43", status: "done" },
+        { run_id: "run-seed-44", name: "Seed 44", status: "done" },
+      ],
+      per_ligand: RESULTS.slice(0, 4).map((r, idx) => ({
+        ligand: r.ligand,
+        engine: engX,
+        n_seeds: 3,
+        n_converged: 3,
+        convergence_rate: 1.0,
+        mean: Number(((r.adg ?? -7.0) + 0.08).toFixed(2)),
+        sd: Number((0.14 + idx * 0.05).toFixed(2)),
+        median: r.adg ?? -7.0,
+        iqr: 0.21,
+        pose_stability_rate: idx === 0 ? 1.0 : 0.67,
+        median_pairwise_rmsd_A: Number((0.62 + idx * 0.45).toFixed(2)),
+      })),
+      summary: {
+        n_runs: 3,
+        n_ligands: 4,
+        mean_convergence_rate: 1.0,
+        mean_pose_stability_rate: 0.75,
+        median_pairwise_rmsd_A: 1.18,
+        rmsd_cutoff_A: 2.0,
+      },
+    };
+  }
+  if (isPoses) {
+    baseDoc.pose_rescores = {
+      a: rescoresListDoc(a ?? "run-finished").rows,
+      b: [],
+    };
+  }
+  return baseDoc;
 }
 
 export function exportJob(sc, id) {
@@ -1723,6 +2215,9 @@ export function exportPreviewDoc(_sc, id, body = {}) {
   if (include.record_json !== false) {
     files.push({ path: `${folder}/record.json`, bytes_estimate: 20_000, count: null });
   }
+  if (include.table_xlsx !== false) {
+    files.push({ path: `${folder}/table.xlsx`, bytes_estimate: 6_000 + 400 * mols, count: mols });
+  }
   if (include.best_pose_sdf !== false) {
     files.push({ path: `${folder}/poses/`, bytes_estimate: 6_000 * cells, count: cells });
   }
@@ -1754,6 +2249,9 @@ export function exportPreviewDoc(_sc, id, body = {}) {
   }
   if (include.citations_bibtex) {
     files.push({ path: `${folder}/citations.bib`, bytes_estimate: 2_000, count: null });
+  }
+  if (include.figures) {
+    files.push({ path: `${folder}/figures/`, bytes_estimate: 60_000, count: 4 });
   }
   return {
     files,
@@ -1790,4 +2288,347 @@ export function exportScriptText(body = {}) {
     'echo "Running Ligandry Bash pipeline in $WORKDIR"',
   ].join("\n");
 }
+
+// ---- Campaign Matrix & Saved-Pose Rescoring (O9e) ------------------------------------------------------------------
+const FAKE_CAMPAIGNS = new Map();
+const FAKE_RESCORES = new Map();
+
+function buildApplicability(treatments = [], engines = []) {
+  const first = new Map();
+  const out = [];
+  for (const t of treatments) {
+    for (const eid of engines) {
+      const cellId = `${t.id}__${eid}`;
+      const ins = eid === "boltz2" || eid === "dynamicbind";
+      if (ins && first.has(eid)) {
+        out.push({
+          cell_id: cellId,
+          treatment_id: t.id,
+          treatment_label: t.label || t.id,
+          waters: t.waters || "remove",
+          selected_waters: t.selected_waters || [],
+          engine_id: eid,
+          active: false,
+          deduplicated_to: first.get(eid),
+          sensitivity_mode: eid === "boltz2" ? "sequence_only" : "protein_only",
+          rationale:
+            eid === "boltz2"
+              ? "Boltz-2 reads only polymer sequence and ignores crystallographic waters; collapsed."
+              : "DynamicBind uses polymer heavy atoms only and strips waters; collapsed.",
+          status: "deduplicated (done)",
+          run_ids: [],
+        });
+      } else {
+        if (ins) first.set(eid, cellId);
+        out.push({
+          cell_id: cellId,
+          treatment_id: t.id,
+          treatment_label: t.label || t.id,
+          waters: t.waters || "remove",
+          selected_waters: t.selected_waters || [],
+          engine_id: eid,
+          active: true,
+          deduplicated_to: null,
+          sensitivity_mode: ins ? (eid === "boltz2" ? "sequence_only" : "protein_only") : "water_sensitive",
+          rationale: "Coordinate-based docking engine; runs independently for each water treatment.",
+          status: "done",
+          run_ids: ["run-finished", "run-paused"],
+        });
+      }
+    }
+  }
+  return out;
+}
+
+function defaultCampaignDetail() {
+  const treatments = [
+    { id: "dry", label: "Dry (no waters)", waters: "remove", selected_waters: [] },
+    { id: "hydrated", label: "All crystallographic waters", waters: "keep", selected_waters: [] },
+  ];
+  const engines = ["autodock-gpu", "gnina", "boltz2"];
+  const cells = buildApplicability(treatments, engines);
+  return {
+    id: "cmp-mmp1-demo",
+    name: "Quercetin MMP-1 water matrix",
+    status: "done",
+    base_receptor_id: "tgt-tr",
+    library_id: "lib-example",
+    replicates: 3,
+    seed_base: 42,
+    created_at: iso(-3600_000),
+    treatments,
+    engines: [
+      { engine: "autodock-gpu", label: "AutoDock-GPU", unit: "kcal/mol", direction: "lower_better" },
+      { engine: "gnina", label: "GNINA", unit: "kcal/mol", direction: "lower_better" },
+      { engine: "boltz2", label: "Boltz-2", unit: "probability", direction: "higher_better" },
+    ],
+    cells,
+    matrix_rows: [
+      {
+        treatment_id: "dry",
+        treatment_label: "Dry (no waters)",
+        waters: "remove",
+        ligand: "benznidazole",
+        engines: {
+          "autodock-gpu": {
+            cell_id: "dry__autodock-gpu",
+            active: true,
+            status: "done",
+            unit: "kcal/mol",
+            stats: { median: -7.82, mean: -7.79, sd: 0.14, convergence_rate: 1.0, pose_stability_rate: 1.0, median_pairwise_rmsd_A: 0.72 },
+          },
+          gnina: {
+            cell_id: "dry__gnina",
+            active: true,
+            status: "done",
+            unit: "kcal/mol",
+            stats: { median: -7.45, mean: -7.41, sd: 0.18, convergence_rate: 1.0, pose_stability_rate: 0.67, median_pairwise_rmsd_A: 1.35 },
+          },
+          boltz2: {
+            cell_id: "dry__boltz2",
+            active: true,
+            status: "done",
+            unit: "probability",
+            stats: { median: 0.84, mean: 0.83, sd: 0.02, convergence_rate: 1.0, pose_stability_rate: 1.0, median_pairwise_rmsd_A: 0.48 },
+          },
+        },
+      },
+      {
+        treatment_id: "hydrated",
+        treatment_label: "All crystallographic waters",
+        waters: "keep",
+        ligand: "benznidazole",
+        engines: {
+          "autodock-gpu": {
+            cell_id: "hydrated__autodock-gpu",
+            active: true,
+            status: "done",
+            unit: "kcal/mol",
+            stats: { median: -7.12, mean: -7.08, sd: 0.22, convergence_rate: 1.0, pose_stability_rate: 0.67, median_pairwise_rmsd_A: 1.62 },
+          },
+          gnina: {
+            cell_id: "hydrated__gnina",
+            active: true,
+            status: "done",
+            unit: "kcal/mol",
+            stats: { median: -6.95, mean: -6.91, sd: 0.19, convergence_rate: 1.0, pose_stability_rate: 0.67, median_pairwise_rmsd_A: 1.44 },
+          },
+          boltz2: {
+            cell_id: "hydrated__boltz2",
+            active: false,
+            deduplicated_to: "dry__boltz2",
+            status: "deduplicated (done)",
+            unit: "probability",
+            stats: { median: 0.84, mean: 0.83, sd: 0.02, convergence_rate: 1.0, pose_stability_rate: 1.0, median_pairwise_rmsd_A: 0.48 },
+          },
+        },
+      },
+    ],
+  };
+}
+
+export function campaignsListDoc() {
+  if (!FAKE_CAMPAIGNS.has("cmp-mmp1-demo")) {
+    FAKE_CAMPAIGNS.set("cmp-mmp1-demo", defaultCampaignDetail());
+  }
+  const rows = [...FAKE_CAMPAIGNS.values()].map((c) => {
+    const activeCells = c.cells.filter((x) => x.active);
+    return {
+      id: c.id,
+      name: c.name,
+      status: c.status,
+      base_receptor_id: c.base_receptor_id,
+      library_id: c.library_id,
+      replicates: c.replicates,
+      n_treatments: c.treatments.length,
+      n_engines: c.engines.length,
+      n_active_cells: activeCells.length,
+      n_deduplicated_cells: c.cells.length - activeCells.length,
+      n_runs: activeCells.length * c.replicates,
+      created_at: c.created_at,
+    };
+  });
+  return { rows };
+}
+
+export function campaignPreflightDoc(body = {}) {
+  const treatments = body.treatments ?? [];
+  const engines = body.engines ?? [];
+  const replicates = Number(body.replicates ?? 3);
+  const matrix = buildApplicability(treatments, engines);
+  const active = matrix.filter((c) => c.active).length;
+  return {
+    n_treatments: treatments.length,
+    n_engines: engines.length,
+    n_total_cells: matrix.length,
+    n_active_cells: active,
+    n_deduplicated_cells: matrix.length - active,
+    replicates,
+    n_runs_to_launch: active * replicates,
+    n_ligands: 6,
+    applicability: matrix,
+  };
+}
+
+export function createCampaignDoc(body = {}) {
+  const id = `cmp-${Math.random().toString(16).slice(2, 10)}`;
+  const treatments = body.treatments ?? [{ id: "dry", label: "Dry (no waters)", waters: "remove", selected_waters: [] }];
+  const engines = body.engines ?? ["autodock-gpu", "gnina"];
+  const replicates = Number(body.replicates ?? 3);
+  const cells = buildApplicability(treatments, engines);
+  const engineMeta = engines.map((eid) => ({
+    engine: eid,
+    label: eid,
+    unit: eid === "boltz2" ? "probability" : "kcal/mol",
+    direction: eid === "boltz2" ? "higher_better" : "lower_better",
+  }));
+  const matrixRows = treatments.map((t, tIdx) => {
+    const rowEngs = {};
+    for (const eid of engines) {
+      const cell = cells.find((c) => c.treatment_id === t.id && c.engine_id === eid);
+      rowEngs[eid] = {
+        cell_id: cell.cell_id,
+        active: cell.active,
+        deduplicated_to: cell.deduplicated_to,
+        status: cell.status,
+        unit: eid === "boltz2" ? "probability" : "kcal/mol",
+        stats: {
+          median: eid === "boltz2" ? 0.84 : Number((-7.6 + tIdx * 0.45).toFixed(2)),
+          mean: eid === "boltz2" ? 0.83 : Number((-7.55 + tIdx * 0.45).toFixed(2)),
+          sd: eid === "boltz2" ? 0.02 : 0.16,
+          convergence_rate: 1.0,
+          pose_stability_rate: 0.83,
+          median_pairwise_rmsd_A: 0.94,
+        },
+      };
+    }
+    return {
+      treatment_id: t.id,
+      treatment_label: t.label || t.id,
+      waters: t.waters || "remove",
+      ligand: "benznidazole",
+      engines: rowEngs,
+    };
+  });
+  const doc = {
+    id,
+    name: body.name || "Campaign matrix",
+    status: "done",
+    base_receptor_id: body.base_receptor_id || "tgt-tr",
+    library_id: body.library_id || "lib-example",
+    replicates,
+    seed_base: Number(body.seed_base ?? 42),
+    created_at: iso(),
+    treatments,
+    engines: engineMeta,
+    cells,
+    matrix_rows: matrixRows,
+  };
+  FAKE_CAMPAIGNS.set(id, doc);
+  return doc;
+}
+
+export function campaignDetailDoc(id) {
+  if (!FAKE_CAMPAIGNS.has("cmp-mmp1-demo")) {
+    FAKE_CAMPAIGNS.set("cmp-mmp1-demo", defaultCampaignDetail());
+  }
+  return FAKE_CAMPAIGNS.get(id) ?? null;
+}
+
+export function rescoresListDoc(runId, ligand = null) {
+  const base = FAKE_RESCORES.get(runId) ?? [
+    {
+      rescore_id: "rsc-demo001",
+      run_id: runId,
+      ligand: "benznidazole",
+      source_engine: "autodock-gpu",
+      pose_rank: 1,
+      pose_id: "benznidazole-1",
+      rescore_engine: "gnina",
+      cnn_scoring: "rescore",
+      minimize: false,
+      fixed_geometry: true,
+      created_at: iso(-120_000),
+      treatments: [
+        {
+          id: "dry",
+          label: "Dry (no waters)",
+          waters: "remove",
+          selected_waters: [],
+          status: "done",
+          vina_affinity: figure("value", { value: -7.42, unit: "kcal/mol", direction: "lower_better", basis: "rescore:gnina" }),
+          cnn_score: figure("value", { value: 0.781, unit: "0 to 1", direction: "higher_better", basis: "rescore:gnina" }),
+          cnn_affinity: figure("value", { value: 6.14, unit: "pK", direction: "higher_better", basis: "rescore:gnina" }),
+          delta_vina_kcal: 0.0,
+          water_contacts: { water_count: 0, min_water_dist_A: null, nearest_water_id: null, clash_count: 0, hbond_candidate_count: 0 },
+        },
+        {
+          id: "hydrated",
+          label: "All crystallographic waters",
+          waters: "keep",
+          selected_waters: [],
+          status: "done",
+          vina_affinity: figure("value", { value: -5.85, unit: "kcal/mol", direction: "lower_better", basis: "rescore:gnina" }),
+          cnn_score: figure("value", { value: 0.412, unit: "0 to 1", direction: "higher_better", basis: "rescore:gnina" }),
+          cnn_affinity: figure("value", { value: 5.31, unit: "pK", direction: "higher_better", basis: "rescore:gnina" }),
+          delta_vina_kcal: 1.57,
+          water_contacts: { water_count: 112, min_water_dist_A: 1.78, nearest_water_id: "HOH:A:70", clash_count: 2, hbond_candidate_count: 1 },
+        },
+      ],
+    },
+  ];
+  return {
+    run_id: runId,
+    rows: ligand ? base.filter((r) => r.ligand === ligand) : base,
+  };
+}
+
+export function createRescoreDoc(runId, body = {}) {
+  const rescoreId = `rsc-${Math.random().toString(16).slice(2, 10)}`;
+  const treatments = (body.treatments ?? []).map((t, idx) => {
+    const dry = t.waters === "remove";
+    const vina = dry ? -7.42 : Number((-7.42 + idx * 1.45).toFixed(2));
+    return {
+      id: t.id,
+      label: t.label || t.id,
+      waters: t.waters || "remove",
+      selected_waters: t.selected_waters || [],
+      status: "done",
+      vina_affinity: figure("value", { value: vina, unit: "kcal/mol", direction: "lower_better", basis: "rescore:gnina" }),
+      cnn_score: figure("value", { value: dry ? 0.781 : 0.435, unit: "0 to 1", direction: "higher_better", basis: "rescore:gnina" }),
+      cnn_affinity: figure("value", { value: dry ? 6.14 : 5.42, unit: "pK", direction: "higher_better", basis: "rescore:gnina" }),
+      delta_vina_kcal: Number((vina - -7.42).toFixed(2)),
+      water_contacts: dry
+        ? { water_count: 0, min_water_dist_A: null, nearest_water_id: null, clash_count: 0, hbond_candidate_count: 0 }
+        : { water_count: (t.selected_waters?.length || 12), min_water_dist_A: 1.84, nearest_water_id: t.selected_waters?.[0] ?? "HOH:A:70", clash_count: 1, hbond_candidate_count: 1 },
+    };
+  });
+  const doc = {
+    rescore_id: rescoreId,
+    run_id: runId,
+    ligand: body.ligand || "benznidazole",
+    source_engine: body.source_engine || "autodock-gpu",
+    pose_rank: Number(body.pose_rank ?? 1),
+    pose_id: `${body.ligand || "benznidazole"}-${Number(body.pose_rank ?? 1)}`,
+    rescore_engine: body.rescore_engine || "gnina",
+    cnn_scoring: body.cnn_scoring || "rescore",
+    minimize: Boolean(body.minimize),
+    fixed_geometry: !body.minimize,
+    created_at: iso(),
+    treatments,
+  };
+  const existing = FAKE_RESCORES.get(runId) ?? [];
+  FAKE_RESCORES.set(runId, [doc, ...existing]);
+  return doc;
+}
+
+export function runReportHtml(sc, id) {
+  const r = RUNS[id];
+  if (!r) return null;
+  if (id === "run-clean") {
+    return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Ligandry report: ${r.name}</title></head><body><header><h1>${r.name}</h1><div class="muted">Status: done. Finished: 6 of 6 molecules docked by AutoDock-GPU. No problems.</div></header><p class="muted">0 molecule(s) have problems.</p></body></html>`;
+  }
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Ligandry report: ${r.name}</title></head><body><header><h1>${r.name}</h1><div class="muted">Status: ${r.status}. No execution failures (see cautions below).</div><div class="warn-box" role="alert" data-hit-gated="true"><strong>Hit calls withheld (0 validated hits):</strong> Control ROC-AUC 0.42 (&lt;= 0.50).</div><div class="warn-box" role="alert" data-metal-clash-warning="true"><strong>Non-donor metal clash detected (1 pose(s)):</strong> nifurtimox (autodock-gpu): C9 to ZN 2.42 Å (&lt; 2.8 Å).</div></header><p class="warn" data-honest-problems="true">0 execution or flexibility failures, but scientific cautions apply: searches stopped at the search budget limit before convergence; hit calls are withheld by control validation.</p></body></html>`;
+}
+
 

@@ -29,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..engines import REGISTRY, Box, Ligand
 from ..engines.autodock_gpu import count_branches
-from ..results import sha256_of
+from ..results import score_metadata, sha256_of
 from ..runner import Campaign, EngineRun, host_fingerprint
 from . import capabilities
 from . import jobs as jobs_api
@@ -107,6 +107,7 @@ class RunIn(BaseModel):
     controls: List[str] = Field(default_factory=list, description="names of control molecules")
     decisions: Dict[str, Dict[str, str]] = Field(default_factory=dict,
                                                  description="answered decisions: kind -> molecule name -> option id")
+    controls_first: bool = Field(False, description="dock controls before the remaining molecules")
     flexibility: Optional[Dict[str, Any]] = Field(None, description="FlexibilityOptions (partial): the run default")
     seeds: Dict[str, List[int]] = Field(default_factory=dict, description="engine id -> planned seeds")
     tags: List[str] = Field(default_factory=list)
@@ -154,6 +155,7 @@ class EngineLane(BaseModel):
     seeds: List[int] = Field(default_factory=list)
     version: Optional[str] = None
     device: Optional[str] = None
+    score_meta: Optional[Dict[str, Any]] = None
     state: str
     progress: Optional[Dict[str, Any]] = None
 
@@ -213,6 +215,7 @@ class RunOut(BaseModel):
     draft_id: Optional[str] = None
     is_example: bool = False
     is_trust_check: bool = False
+    controls_first: Optional[Dict[str, Any]] = None
     replicate_group: Optional[str] = None
     starred: bool = False
     tags: List[str] = Field(default_factory=list)
@@ -617,10 +620,26 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
         raise _refused("PLAN_STALE", "The protein file this plan was computed from is gone.",
                        "Changed since you looked: protein file.", current={"plan": plan, "diff": _diff_doc(["protein file"])}, plan_id=plan_id)
     conformer_seed = int(private.get("seed") or ((plan.get("molecules") or {}).get("shape_seed")) or 42)
+    keep_waters = bool(private.get("keep_waters", False))
+    histidines: Dict[str, str] = dict(private.get("histidines") or {})
+    if target_id:
+        try:
+            from .. import targets
+            tdoc = targets.load(target_id)
+            tch = tdoc.get("choices") or {}
+            keep_waters = tch.get("waters") == "keep"
+            kept_chains = set(tch.get("chains") or [])
+            kept_his_ids = {hs["id"] for hs in (tdoc.get("analysis") or {}).get("histidines", [])
+                            if not (hs.get("chain") and kept_chains and hs["chain"] not in kept_chains)}
+            histidines = {k: v for k, v in (tch.get("histidines") or {}).items() if v and k in kept_his_ids}
+        except Exception:                                           # noqa: BLE001  target store optional
+            pass
     config: Dict[str, Any] = {"plan_id": plan_id, "plan_hash": plan.get("plan_hash"), "name": body.name or plan.get("name"),
                               "receptor": receptor, "target_id": target_id, "engines": engines_cfg,
                               "controls": list((plan.get("molecules") or {}).get("controls") or []),
+                              "controls_first": bool(private.get("controls_first", (plan.get("trust_checks") or {}).get("controls_first", False))),
                               "ph": (plan.get("target") or {}).get("ph") or 7.4, "grid_spacing": 0.375, "decisions": body.decisions,
+                              "keep_waters": keep_waters, "histidines": histidines,
                               "flexibility": private.get("flexibility"), "overrides": private.get("overrides") or {},
                               "reads_file": private.get("reads_file") or {}, "ligand_dir": private.get("ligand_dir"),
                               "conformer_seed": conformer_seed, "tags": body.tags}
@@ -744,6 +763,18 @@ def _through_gate(body: RunIn) -> Dict[str, Any]:
     receptor = _receptor_path(body)
     config = body.model_dump()
     config["receptor"] = str(receptor)
+    if body.target_id:
+        try:
+            from .. import targets
+            tdoc = targets.load(body.target_id)
+            tch = tdoc.get("choices") or {}
+            config["keep_waters"] = tch.get("waters") in ("keep", "selected")
+            kept_chains = set(tch.get("chains") or [])
+            kept_his_ids = {hs["id"] for hs in (tdoc.get("analysis") or {}).get("histidines", [])
+                            if not (hs.get("chain") and kept_chains and hs["chain"] not in kept_chains)}
+            config["histidines"] = {k: v for k, v in (tch.get("histidines") or {}).items() if v and k in kept_his_ids}
+        except Exception:                                           # noqa: BLE001
+            pass
     for engine in config["engines"]:
         if not engine.get("seeds") and body.seeds.get(engine["engine_id"]):
             engine["seeds"] = [int(s) for s in body.seeds[engine["engine_id"]]]
@@ -891,8 +922,13 @@ def _launch(run_id: str, config: Dict[str, Any], audits: Optional[Dict[str, Any]
         camp = Campaign(store(), run_id, receptor, ligands, _engine_runs(config), prefix=prefix_dir(),
                         workdir=run_dir(run_id), box=box, on_event=fanout, plan_id=config.get("plan_id"), audits=audits,
                         flexibility=config.get("flexibility"), overrides=config.get("overrides"), reads_file=config.get("reads_file"),
-                        ligand_dir=ligand_dir, controls=config.get("controls"), epoch_reason=epoch_reason, plan=plan)
+                        ligand_dir=ligand_dir, controls=config.get("controls"),
+                        controls_first=bool(config.get("controls_first", False)),
+                        control_roles=config.get("control_roles"),
+                        epoch_reason=epoch_reason, plan=plan)
         camp.ph, camp.grid_spacing = config.get("ph", 7.4), config.get("grid_spacing", 0.375)
+        camp.keep_waters = bool(config.get("keep_waters", False))
+        camp.histidines = dict(config.get("histidines") or {})
         camp.conformer_seed = int(config.get("conformer_seed") or ((plan or {}).get("molecules") or {}).get("shape_seed") or 42)
         active()[run_id] = camp
 
@@ -913,11 +949,12 @@ def _capabilities(config: Dict[str, Any]) -> Dict[str, bool]:
     return {"stop_keeps_partial": any(getattr(e, "stop_keeps_partial", False) for e in engines if e),
             "engine_progress_per_ligand": any(hasattr(e, "log_reader") for e in engines if e) or any(
                 not hasattr(e, "parse_batch") for e in engines if e),
-            "pose_serving": True, "replicate_runs": False, "export_jobs": True}
+            "pose_serving": True, "replicate_runs": True, "export_jobs": True}
 
 
 # ---- the run document ------------------------------------------------------------------------------
-def _lane(engine_id: str, doc: Dict[str, Any], expected: int, tally: Dict[str, int]) -> Dict[str, Any]:
+def _lane(engine_id: str, doc: Dict[str, Any], expected: int, tally: Dict[str, int],
+          meta_score: Optional[Dict[str, Any]] = None, receptor_text: Optional[str] = None) -> Dict[str, Any]:
     progress = doc.get("progress") or {}
     done = int(doc.get("done", tally.get("done", 0)) or 0)
     failed = int(doc.get("failed", tally.get("failed", 0)) or 0)
@@ -932,12 +969,20 @@ def _lane(engine_id: str, doc: Dict[str, Any], expected: int, tally: Dict[str, i
                    else batches.get("current_started_at"), "buckets": batches.get("buckets")}
     engine = REGISTRY.get(engine_id)
     source = "engine_log" if hasattr(engine, "log_reader") else ("batch" if hasattr(engine, "parse_batch") else "per_ligand")
+    from ..poses import engine_receptor_provenance
+    rec_prov = engine_receptor_provenance(
+        engine_id,
+        result={"meta": doc} if isinstance(doc.get("excluded_cofactors"), list) else None,
+        receptor_text=receptor_text,
+    )
     return {"id": engine_id, "status": status, "state": status, "expected": int(expected or 0), "done": done, "failed": failed,
             "skipped": skipped, "pending": max(0, int(expected or 0) - done - failed - skipped), "batches": batches,
             "rate_per_s": progress.get("rate_per_s", progress.get("rate")), "eta_s": progress.get("eta_s"),
             "eta_evidence": progress.get("eta_evidence"), "source": source if progress else "plan",
             "message": doc.get("message"), "seeds": [int(s) for s in (doc.get("seeds") or []) if isinstance(s, (int, float))],
-            "version": doc.get("version"), "device": doc.get("device"), "progress": progress or None, "seconds": doc.get("seconds")}
+            "version": doc.get("version"), "device": doc.get("device"), "score_meta": meta_score,
+            "progress": progress or None, "seconds": doc.get("seconds"),
+            **rec_prov}
 
 
 def _flex_facts(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -973,7 +1018,23 @@ def run_document(run: Dict[str, Any]) -> Dict[str, Any]:
             engine_ids.append(eid)
     total = int(meta.get("total") or len(config.get("ligands") or []) or 0)
     expected_per = {eid: int((meta.get("expected") or {}).get(eid, total) or 0) for eid in engine_ids}
-    lanes = [_lane(eid, (meta.get("engines") or {}).get(eid) or {}, expected_per.get(eid, 0), by_engine.get(eid, {})) for eid in engine_ids]
+    rec_path = meta.get("receptor_cleaned") or config.get("receptor")
+    rec_text: Optional[str] = None
+    if rec_path:
+        try:
+            rp = Path(rec_path)
+            if rp.is_file():
+                rec_text = rp.read_text(errors="ignore")
+        except OSError:
+            rec_text = None
+    lanes = []
+    for eid in engine_ids:
+        latest_done = next((r for r in rows if r.get("engine") == eid and r.get("status") == "done"), None)
+        smeta = score_metadata(eid, run, latest_done) or None
+        if smeta:
+            smeta = {"label": smeta.get("label"), "unit": smeta.get("unit"), "direction": smeta.get("direction")}
+        lanes.append(_lane(eid, (meta.get("engines") or {}).get(eid) or {}, expected_per.get(eid, 0), by_engine.get(eid, {}),
+                           meta_score=smeta, receptor_text=rec_text))
     funnel = {k: int((meta.get("funnel") or {}).get(k, 0) or 0) for k in FUNNEL_KEYS}
     if not meta.get("funnel"):
         funnel["input"] = total
@@ -1036,7 +1097,8 @@ def run_document(run: Dict[str, Any]) -> Dict[str, Any]:
             "updated_at": _iso(run.get("updated")), "plan_id": run.get("plan_id"), "plan_hash": run.get("plan_hash") or record.get("plan_hash"),
             "record_hash": run.get("record_hash"), "script_unavailable_reason": script_unavailable_reason(run),
             "draft_id": run.get("draft_id"), "is_example": bool(run.get("is_example")),
-            "is_trust_check": bool(run.get("is_trust_check")), "replicate_group": run.get("replicate_group"),
+            "is_trust_check": bool(run.get("is_trust_check")), "controls_first": meta.get("controls_first"),
+            "replicate_group": run.get("replicate_group"),
             "starred": bool(run.get("starred")), "tags": run.get("tags") or [], "notes": run.get("notes"),
             "config": redact({k: v for k, v in config.items() if k not in ("overrides", "ligand_dir")}), "counts": counts,
             "problems": counts.get("failed", 0) + counts.get("skipped", 0) + invalid, "total": total or None,
@@ -1132,7 +1194,8 @@ def list_runs(status: Optional[str] = None, tag: Optional[str] = None, q: Option
     """Screens, newest first; filter by status, tag, star or text. Without `cursor` or `limit` the existing bare list
     (API_CONTRACT 8.2); with either, `Page<RunRow>` whose cursor is bound to the sort and filter (422 `E_CURSOR` otherwise)."""
     paged = cursor is not None or limit is not None
-    rows = store().list_runs(status=status, q=q, tag=tag, starred=bool(starred) if starred is not None else None)
+    rows = [r for r in store().list_runs(status=status, q=q, tag=tag, starred=bool(starred) if starred is not None else None)
+            if not r.get("is_trust_check")]
     key = (sort or "-created").strip()
     reverse = key.startswith("-")
     field = key.lstrip("-")
@@ -1869,7 +1932,7 @@ def compare(a: str = Query(..., description="run id"), b: str = Query(..., descr
             cursor: Optional[str] = None, limit: int = Query(200, ge=1, le=1000)) -> Dict[str, Any]:
     """Two screens (or two engines of one screen): the Plan diff in words, the comparability gate, the per-molecule
     table, a summary (Spearman, Kendall tau, top-20 overlap/Jaccard, selectivity counts) and the biggest movers (UX_SPEC 6.7)."""
-    if a == b and mode not in ("engines", "poses", "molecules"):
+    if a == b and mode not in ("engines", "poses", "molecules", "replicates"):
         raise LigandryError(422, "E_VALIDATION", "Compare needs two different screens.", cause="`a` and `b` are the same id.")
     run_a, run_b = get_run(a), get_run(b)
     table_a, table_b = results_api.table_for(a), results_api.table_for(b)
@@ -1941,9 +2004,10 @@ def compare(a: str = Query(..., description="run id"), b: str = Query(..., descr
             control = {"name": row["ligand"], "a": sa[row["ligand"]]["figure"], "b": sb[row["ligand"]]["figure"]}
             break
     movers = sorted((r for r in rows if r["rank_change"] is not None), key=lambda r: -abs(r["rank_change"]))[:10]
-    return {"a": {"id": a, "name": run_a["name"], "engine": engine_x}, "b": {"id": b, "name": run_b["name"], "engine": engine_y}, "mode": mode,
+    out_doc: Dict[str, Any] = {
+            "a": {"id": a, "name": run_a["name"], "engine": engine_x}, "b": {"id": b, "name": run_b["name"], "engine": engine_y}, "mode": mode,
             "available_engines": {"a": list(table_a.engines), "b": list(table_b.engines)},
-            "plan_diff": diff, "comparable": comparable, "replicates": replicates,
+            "plan_diff": diff, "comparable": comparable, "replicates": replicates or mode == "replicates",
             "rows": {"rows": page, "next_cursor": jobs_api.encode_cursor(offset + limit, view) if offset + limit < len(rows) else None,
                      "total": len(rows), "total_is_estimate": False, "applied": {"sort": "rank_a", "filter": "", "q": ""}},
             "summary": {"spearman": rho, "kendall_tau": tau, "n": len(common), "top20_overlap": len(top_a & top_b),
@@ -1953,7 +2017,24 @@ def compare(a: str = Query(..., description="run id"), b: str = Query(..., descr
                         "shared_top_count": sum(1 for r in rows if r["selectivity_class"] == "shared_top"),
                         "only_a": len(set(sa) - set(sb)),
                         "only_b": len(set(sb) - set(sa)), "control": control},
-            "movers": [{"ligand": r["ligand"], "rank_change": r["rank_change"]} for r in movers]}
+            "movers": [{"ligand": r["ligand"], "rank_change": r["rank_change"]} for r in movers],
+    }
+    if mode == "replicates":
+        from .. import replicates as rep_mod
+        grp_a = run_a.get("replicate_group")
+        grp_b = run_b.get("replicate_group")
+        if grp_a and (grp_a == grp_b or a == b):
+            group_runs = [r["id"] for r in store().list_runs() if r.get("replicate_group") == grp_a]
+        else:
+            group_runs = list(dict.fromkeys([a, b]))
+        out_doc["replicate_group"] = grp_a if grp_a and (grp_a == grp_b or a == b) else None
+        out_doc["replicate_summary"] = rep_mod.aggregate_runs(store(), group_runs, engine=engine_x, prefix=prefix_dir())
+    elif mode == "poses":
+        from .. import rescore as rescore_mod
+        res_a = rescore_mod.list_rescores(run_dir(a), a)
+        res_b = rescore_mod.list_rescores(run_dir(b), b) if b != a else []
+        out_doc["pose_rescores"] = {"a": res_a, "b": res_b}
+    return out_doc
 
 
 
@@ -1973,6 +2054,7 @@ class ExportScript(BaseModel):
 
 class ExportInclude(BaseModel):
     table_csv: bool = True
+    table_xlsx: bool = True
     table_parquet: bool = False
     best_pose_sdf: bool = True
     all_poses: Optional[Dict[str, int]] = Field(None, description="{max: n}: every pose up to n per molecule and engine")
@@ -1991,6 +2073,7 @@ class ExportInclude(BaseModel):
 
 class ExportCsv(BaseModel):
     header_comments: bool = False
+    bom: bool = False
 
 
 class ExportIn(BaseModel):
@@ -2125,4 +2208,4 @@ def run_report(run_id: str, top: int = Query(20, ge=1, le=500)) -> HTMLResponse:
 
 
 router.include_router(results_api.router)
-capabilities.enable("stop_keeps_partial", "engine_progress_per_ligand", "export_jobs", "consensus_custom")
+capabilities.enable("stop_keeps_partial", "engine_progress_per_ligand", "export_jobs", "consensus_custom", "replicate_runs")

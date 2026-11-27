@@ -13,7 +13,7 @@ import json
 import time
 from typing import Any, Dict, List, Optional, Sequence
 
-from .results import ResultsTable, histogram, search_census
+from .results import ResultsTable, aggregates as results_aggregates, histogram, search_census, summary as results_summary
 
 CSS = """
 :root { color-scheme: light dark; --ink: #1b1f24; --muted: #5c6670; --line: #d9dee3; --accent: #2b6cb0; --bg: #ffffff; }
@@ -25,6 +25,7 @@ h1 { font-size: 26px; margin: 0 0 4px; } h2 { font-size: 18px; margin: 32px 0 8p
 table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; } th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
 td.num, th.num { text-align: right; } .flag { font-size: 12px; color: var(--muted); } svg text { fill: var(--ink); font-size: 11px; }
 .state { font-size: 12px; color: var(--muted); } .warn { color: #b7791f; } .draw svg { width: 120px; height: 90px; }
+.warn-box { border: 1px solid #c53030; border-left-width: 4px; border-radius: 6px; padding: 10px 14px; margin: 12px 0; background: rgba(197, 48, 48, 0.08); }
 @media print { body { padding: 0; max-width: none; } h2 { break-after: avoid; } table { break-inside: auto; } tr { break-inside: avoid; } .noprint { display: none; } a { color: inherit; text-decoration: none; } }
 """
 
@@ -93,6 +94,96 @@ def distribution_svg(table: ResultsTable, width: int = 420, height: int = 140) -
     total_w = max(1, len(engines)) * (width + 24)
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {total_w} {height}" width="{total_w}" height="{height}" role="img" '
             f'aria-label="Score distribution per engine">{"".join(panels)}</svg>')
+
+
+def size_scatter_svg(table: ResultsTable, width: int = 440, height: int = 240) -> str:
+    """Free rotatable bonds vs primary score scatter as standalone SVG."""
+    agg = results_aggregates(table, charts=("size",))
+    engine = table.main_engine or (table.engines[0] if table.engines else "")
+    size_doc = (agg.get("size") or {}).get(engine) or {}
+    pts = size_doc.get("points") or []
+    pad_l, pad_r, pad_t, pad_b = 54, 18, 24, 34
+    plot_w, plot_h = max(1, width - pad_l - pad_r), max(1, height - pad_t - pad_b)
+    unit = table.metrics.get(engine, {}).get("unit", "")
+    parts = [f'<text x="{pad_l}" y="15">{_e(engine)} score ({_e(unit)}) vs free rotatable bonds (n={len(pts)})</text>']
+    if not pts:
+        parts.append(f'<text x="{pad_l}" y="{height // 2}">No size-vs-score points available</text>')
+    else:
+        xs = [float(p[0]) for p in pts]
+        ys = [float(p[1]) for p in pts]
+        x0, x1 = min(xs), max(xs)
+        y0, y1 = min(ys), max(ys)
+        dx = (x1 - x0) or 1.0
+        dy = (y1 - y0) or 1.0
+        parts.append(f'<line x1="{pad_l}" y1="{pad_t}" x2="{pad_l}" y2="{pad_t + plot_h}" stroke="#9aa5b1" stroke-width="1"/>')
+        parts.append(f'<line x1="{pad_l}" y1="{pad_t + plot_h}" x2="{pad_l + plot_w}" y2="{pad_t + plot_h}" stroke="#9aa5b1" stroke-width="1"/>')
+        for x, y in zip(xs, ys):
+            px = pad_l + ((x - x0) / dx) * plot_w
+            py = pad_t + plot_h - ((y - y0) / dy) * plot_h
+            parts.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="3.2" fill="#2b6cb0" fill-opacity="0.72"/>')
+        parts.append(f'<text x="{pad_l}" y="{height - 10}">{x0:g} bonds</text>')
+        parts.append(f'<text x="{pad_l + plot_w - 40}" y="{height - 10}">{x1:g} bonds</text>')
+        parts.append(f'<text x="4" y="{pad_t + 8}">{y1:.2f}</text>')
+        parts.append(f'<text x="4" y="{pad_t + plot_h}">{y0:.2f}</text>')
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img" '
+            f'aria-label="Free bonds versus docking score">{"".join(parts)}</svg>')
+
+
+def enrichment_svg(table: ResultsTable, enrichment: Optional[Dict[str, Any]] = None, width: int = 440, height: int = 240) -> str:
+    """ROC / active enrichment curve as standalone SVG."""
+    enr = enrichment if isinstance(enrichment, dict) else (results_summary(table).get("enrichment") or {})
+    curve = enr.get("roc_curve") or enr.get("curve") or []
+    pad_l, pad_r, pad_t, pad_b = 44, 18, 24, 34
+    plot_w, plot_h = max(1, width - pad_l - pad_r), max(1, height - pad_t - pad_b)
+    auc_fig = enr.get("roc_auc") if isinstance(enr, dict) else None
+    auc_val = auc_fig.get("value") if isinstance(auc_fig, dict) else None
+    auc_str = f"{auc_val:.3f}" if isinstance(auc_val, (int, float)) else "n/a"
+    parts = [
+        f'<text x="{pad_l}" y="15">Control / active ROC enrichment (AUC = {_e(auc_str)})</text>',
+        f'<line x1="{pad_l}" y1="{pad_t + plot_h}" x2="{pad_l + plot_w}" y2="{pad_t}" stroke="#9aa5b1" stroke-dasharray="4 3" stroke-width="1"/>',
+        f'<rect x="{pad_l}" y="{pad_t}" width="{plot_w}" height="{plot_h}" fill="none" stroke="#9aa5b1" stroke-width="1"/>',
+    ]
+    if curve:
+        coords = []
+        for pt in curve:
+            fpr = float(pt.get("fpr", pt.get("x", 0.0)))
+            tpr = float(pt.get("tpr", pt.get("y", 0.0)))
+            px = pad_l + max(0.0, min(1.0, fpr)) * plot_w
+            py = pad_t + plot_h - max(0.0, min(1.0, tpr)) * plot_h
+            coords.append(f"{px:.1f},{py:.1f}")
+        parts.append(f'<polyline fill="none" stroke="#2b6cb0" stroke-width="2" points="{" ".join(coords)}"/>')
+    else:
+        parts.append(f'<text x="{pad_l + 12}" y="{height // 2}">No ROC curve points</text>')
+    parts.append(f'<text x="{pad_l}" y="{height - 10}">FPR 0.0</text>')
+    parts.append(f'<text x="{pad_l + plot_w - 42}" y="{height - 10}">FPR 1.0</text>')
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img" '
+            f'aria-label="Enrichment ROC curve">{"".join(parts)}</svg>')
+
+
+def agreement_svg(table: ResultsTable, width: int = 440, height: int = 240) -> str:
+    """Multi-engine Spearman rank correlation matrix as standalone SVG."""
+    agg = results_aggregates(table, charts=("matrix",))
+    mat = agg.get("matrix") or {}
+    engines = mat.get("engines") or table.engines or []
+    rho = mat.get("spearman") or []
+    n = max(1, len(engines))
+    pad_l, pad_t = 90, 34
+    cell = max(24, min((width - pad_l - 16) // n, (height - pad_t - 16) // n))
+    parts = [f'<text x="{pad_l}" y="16">Engine rank agreement (Spearman rho)</text>']
+    for i, ei in enumerate(engines):
+        y = pad_t + i * cell
+        parts.append(f'<text x="{pad_l - 6}" y="{y + cell // 2 + 4}" text-anchor="end">{_e(ei[:12])}</text>')
+        parts.append(f'<text x="{pad_l + i * cell + cell // 2}" y="{pad_t - 6}" text-anchor="middle">{_e(ei[:8])}</text>')
+        for j, _ej in enumerate(engines):
+            val = rho[i][j] if i < len(rho) and j < len(rho[i]) else None
+            opacity = f"{min(1.0, max(0.15, abs(val))):.2f}" if isinstance(val, (int, float)) else "0.1"
+            fill = "#2b6cb0" if (not isinstance(val, (int, float)) or val >= 0) else "#c53030"
+            x = pad_l + j * cell
+            parts.append(f'<rect x="{x}" y="{y}" width="{cell - 2}" height="{cell - 2}" fill="{fill}" fill-opacity="{opacity}" stroke="#d9dee3"/>')
+            txt = f"{val:.2f}" if isinstance(val, (int, float)) else "n/a"
+            parts.append(f'<text x="{x + cell // 2}" y="{y + cell // 2 + 4}" text-anchor="middle">{txt}</text>')
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img" '
+            f'aria-label="Multi-engine Spearman agreement matrix">{"".join(parts)}</svg>')
 
 
 def _drawing_svg(drawing: Optional[Dict[str, Any]]) -> str:
@@ -176,19 +267,106 @@ def render(run: Dict[str, Any], doc: Dict[str, Any], table: ResultsTable, top: i
     commands = doc.get("commands") or {}
     flex_doc = doc.get("flexibility") or {}
     generated = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
+    sum_doc = results_summary(table)
+    hit_gate = sum_doc.get("hit_gate") or {}
+    enrichment = sum_doc.get("enrichment")
+    census = search_census(table)
+    total_not_converged = sum(c.get("not_converged", 0) for c in census.values())
+    notices = doc.get("notices") or []
+    unconverged_notices = [n for n in notices if isinstance(n, dict) and n.get("code") == "ADG-NOT-CONVERGED"]
+    metal_clashes: List[Dict[str, Any]] = []
+    if run.get("id"):
+        try:
+            from .api.runstate import run_dir
+            from .validity import cached_metal_clashes
+            rdir = run_dir(str(run["id"]))
+            raw_rows = [
+                {"ligand": r["ligand"], "engine": eng, "key": cell.get("key")}
+                for r in table.rows
+                for eng, cell in r["engines"].items()
+                if cell.get("key")
+            ]
+            metal_clashes = cached_metal_clashes(rdir, raw_rows)
+        except Exception:                                            # noqa: BLE001  report render never crashes on missing run dir
+            metal_clashes = []
+    has_caveats = bool(
+        total_not_converged > 0
+        or unconverged_notices
+        or sum_doc.get("hit_gated")
+        or metal_clashes
+    )
+    summary_text = str(doc.get("summary") or "")
+    if has_caveats and "No problems." in summary_text:
+        summary_text = summary_text.replace("No problems.", "No execution failures (see cautions below).")
+    gate_callout = ""
+    if sum_doc.get("hit_gated"):
+        auc_txt = f"{hit_gate['auc']:.2f}" if isinstance(hit_gate.get("auc"), (int, float)) else "n/a"
+        failed_txt = f" Failed controls: {', '.join(hit_gate['failed_controls'])}." if hit_gate.get("failed_controls") else ""
+        gate_callout = (
+            f'<div class="warn-box" role="alert" data-hit-gated="true">'
+            f'<strong>Hit calls withheld (0 validated hits):</strong> {_e(hit_gate.get("reason") or "Control validation failed.")} '
+            f'Raw candidates above cutoff: {_e(hit_gate.get("raw_hits", 0))}. Control ROC-AUC: {_e(auc_txt)} '
+            f'(threshold &gt; {_e(hit_gate.get("auc_threshold", 0.5))}).{_e(failed_txt)}</div>'
+        )
+    metal_callout = ""
+    if metal_clashes:
+        items = "; ".join(
+            f"{m.get('ligand')} ({m.get('engine')}): "
+            f"{m.get('ligand_atom') or 'non-donor'} to {m.get('metal_atom') or 'metal'} "
+            f"{m['closest_angstrom']:.2f} Å (< {m['cutoff_angstrom']} Å)"
+            if isinstance(m.get("closest_angstrom"), (int, float))
+            else f"{m.get('ligand')} ({m.get('engine')})"
+            for m in metal_clashes[:10]
+        )
+        metal_callout = (
+            f'<div class="warn-box" role="alert" data-metal-clash-warning="true">'
+            f'<strong>Non-donor metal clash detected ({len(metal_clashes)} pose(s)):</strong> '
+            f'Short C/non-donor–metal contact(s) below 2.8 Å (not polar O/N/S coordination): {_e(items)}.</div>'
+        )
+    if problems == 0 and has_caveats:
+        caveat_bits = []
+        if total_not_converged > 0 or unconverged_notices:
+            caveat_bits.append("searches stopped at the search budget limit before convergence")
+        if sum_doc.get("hit_gated"):
+            caveat_bits.append("hit calls are withheld by control validation")
+        if metal_clashes:
+            caveat_bits.append(f"{len(metal_clashes)} pose(s) have cached non-donor metal clashes (< 2.8 Å)")
+        problems_line = (
+            f'<p class="warn" data-honest-problems="true">0 execution or flexibility failures, '
+            f'but scientific cautions apply: {"; ".join(caveat_bits)}.</p>'
+        )
+    else:
+        problems_line = (
+            f'<p class="muted">{_e(problems)} molecule(s) have problems; every one is listed on the Problems page '
+            "and in table.csv with the engine's own message.</p>"
+        )
+    legacy_unconverged_note = ""
+    if not census and unconverged_notices:
+        legacy_unconverged_note = (
+            '<p class="warn">At least one search ended at the search budget limit before convergence '
+            "(recorded notice); best poses and scores can change with a larger search budget.</p>"
+        )
+    enr_note = ""
+    if isinstance(enrichment, dict):
+        enr_note = (
+            f'<p class="muted">Control enrichment (n={_e(enrichment.get("n_actives"))} actives / '
+            f'{_e(enrichment.get("n_total"))} total): ROC-AUC {_fig(enrichment.get("roc_auc"))}, '
+            f'BEDROC(20) {_fig(enrichment.get("bedroc_20"))}, EF1% {_fig(enrichment.get("ef_1pct"))}.</p>'
+        )
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="ligandry-plan-hash" content="{_e(plan_hash)}"><meta name="ligandry-record-hash" content="{_e(doc.get('record_hash') or '')}">
 <title>Ligandry report: {_e(run.get('name'))}</title><style>{CSS}</style></head>
 <body>
-<header><h1>{_e(run.get('name'))}</h1><div class="muted">Ligandry report, generated {generated}. Status: {_e(doc.get('status'))}. {_e(doc.get('summary') or '')}</div>
+<header><h1>{_e(run.get('name'))}</h1><div class="muted">Ligandry report, generated {generated}. Status: {_e(doc.get('status'))}. {_e(summary_text)}</div>
 <p class="sentence">{_e(doc.get('sentence_plain'))}</p>
-<div class="chips">{"".join(f"<span>{_e(c)}</span>" for c in chips if c)}</div></header>
+<div class="chips">{"".join(f"<span>{_e(c)}</span>" for c in chips if c)}</div>{gate_callout}{metal_callout}</header>
 <h2>What happened</h2>
 <table><thead><tr>{"".join(f"<th class=num>{_e(k.replace('_', ' '))}</th>" for k in ("input", "prepared", "prep_failed", "docked", "failed", "skipped", "not_attempted"))}</tr></thead>
 <tbody><tr>{"".join(f"<td class=num>{_e(funnel.get(k, 0))}</td>" for k in ("input", "prepared", "prep_failed", "docked", "failed", "skipped", "not_attempted"))}</tr></tbody></table>
-<p class="muted">{_e(problems)} molecule(s) have problems; every one is listed on the Problems page and in table.csv with the engine's own message.</p>
-{_convergence_note(search_census(table))}
+{problems_line}
+{_convergence_note(census)}{legacy_unconverged_note}
+{enr_note}
 <table><thead><tr><th>Engine</th><th class="num">docked</th><th class="num">failed</th><th class="num">skipped</th><th class="num">pending</th><th class="num">not run</th></tr></thead><tbody>{"".join(per_engine)}</tbody></table>
 <h2>Scores</h2>
 <figure>{distribution_svg(table)}<figcaption class="muted">Score distribution per engine (server-computed bins; the unit and direction are in each panel's title).</figcaption></figure>

@@ -138,7 +138,7 @@ export const BASE_FEATURES = {
   box_suggest: true,
   box_drag: false,
   pocket_scan: false,
-  redock_check: false,
+  redock_check: true,
   depictions: false,
   csv_gz_intake: true,
   flex_audit: true,

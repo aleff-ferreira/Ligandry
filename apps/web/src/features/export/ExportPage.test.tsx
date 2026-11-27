@@ -62,13 +62,18 @@ describe('ExportPage', () => {
     const recordCheckbox = screen.getByRole('checkbox', { name: 'Sealed scientific record (record.json)' });
     expect(recordCheckbox.getAttribute('aria-checked')).toBe('true');
 
-    // Untick all five default-checked checkboxes -> Build export bundle disables with visible reason.
+    // Untick all default-checked checkboxes -> Build export bundle disables with visible reason.
     for (const label of [
       'Results table (results.csv)',
+      'Spreadsheet workbook (table.xlsx)',
       'Saved poses (poses.sdf)',
       'Sealed scientific record (record.json)',
       'Per-molecule flexibility audit (flex_audit.json)',
+      'Standalone summary report (report.html)',
+      'Publication figures (figures/*.svg)',
       'Reproducible command script (run.sh)',
+      'Grid maps used for docking',
+      'Aligned receptor-ligand complexes (complexes/*.pdb)',
     ]) {
       fireEvent.click(screen.getByRole('checkbox', { name: label }));
     }
@@ -107,7 +112,7 @@ describe('ExportPage', () => {
       const complexesBox = screen.getByRole('checkbox', {
         name: 'Aligned receptor-ligand complexes (complexes/*.pdb)',
       });
-      expect(complexesBox.getAttribute('aria-checked')).toBe('false');
+      expect(complexesBox.getAttribute('aria-checked')).toBe('true');
 
       fireEvent.click(screen.getByRole('radio', { name: 'PyMOL (load.pml)' }));
       expect(complexesBox.getAttribute('aria-checked')).toBe('true');
@@ -122,6 +127,8 @@ describe('ExportPage', () => {
         expect.objectContaining({
           body: expect.objectContaining({
             include: expect.objectContaining({
+              table_xlsx: true,
+              figures: true,
               complexes_pdb: true,
               viewer_script: 'pymol',
               script: { format: 'slurm', flavor: 'ligandry' },

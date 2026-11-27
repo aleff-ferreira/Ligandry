@@ -158,9 +158,24 @@ def analyze(request, folder):
     match = core.GetSubstructMatch(ref_core, useChirality=True)
     is_quercetin = bool(match) and core_id == Chem.MolToSmiles(ref_core)
     mode = request.get("population_basis", "auto")
+    custom_steps = request.get("measured_pkas") or []
+    conditions = request.get("measurement_conditions")
+    source_ref = request.get("measurement_source")
+    site_order = request.get("site_order")
+    if site_order is not None:
+        if not isinstance(site_order, list) or any(
+            not isinstance(a, int) or isinstance(a, bool) or a < 1 or a > parent.GetNumAtoms()
+            for a in site_order
+        ):
+            raise ValueError("Site order entries must be valid 1-based atom indices for this molecule.")
+        if len(set(site_order)) != len(site_order):
+            raise ValueError("Site order cannot repeat atom indices.")
+    has_custom = mode == "custom" or (mode == "auto" and bool(custom_steps))
+    if mode == "custom" and not custom_steps:
+        raise ValueError("Provide at least one measured pKa transition for a custom profile.")
     if mode == "titration25" and not is_quercetin:
         raise ValueError("This measured titration series is available for quercetin.")
-    calibrated = is_quercetin and mode != "model"
+    calibrated = has_custom or (is_quercetin and mode != "model")
     sites = {match[idx]: label for idx, label in QUERCETIN_SITES.items()} if is_quercetin else {}
     rdDepictor.Compute2DCoords(parent)
     points = request["points"]
@@ -176,7 +191,7 @@ def analyze(request, folder):
     # The displayed range can change without changing the reference for a reported macroscopic pKa.
     macro_grid = [i / 2 for i in range(29)]
     anchor = request.get("conditional_ph", profiles.SHARES_PH)
-    scan_parent = Chem.MolToSmiles(Chem.MolFromSmiles(QUERCETIN)) if calibrated else parent_smiles
+    scan_parent = Chem.MolToSmiles(Chem.MolFromSmiles(QUERCETIN)) if (is_quercetin and calibrated) else parent_smiles
     scan_points = set(points) | set(macro_grid)
     if calibrated:
         scan_points.add(anchor)
@@ -255,21 +270,77 @@ def analyze(request, folder):
         key=lambda item: item["pka"],
     )
     reference = dict(profiles.REFERENCE_37) if is_quercetin else None
-    basis = {"id": "model", "raw_macro": macro}
+    if reference is not None:
+        reference["mixed_scale"] = False
+    basis = {"id": "model", "raw_macro": macro, "mixed_scale": False}
     if calibrated:
-        macro, reference = profiles.quercetin_profile(mode, macro)
         weights = {}
         for mol in scan.molecule_at(anchor).mols:
             key = add(mol)
             if key in states:
                 weights[key] = weights.get(key, 0.0) + float(mol.GetProp("Probability"))
-        if len(weights) != 32 or set(weights) != set(states) or ignored:
-            raise ValueError("Measurement-informed estimates require all 32 quercetin protonation graphs. Choose model only to inspect a partial prediction.")
-        coverage = profiles.mass_action_populations(list(states.values()), weights, macro, points)
-        counts = [len(states)] * len(points)
-        basis.update(id="reference37" if mode == "auto" else mode, reference=reference,
-                     conditional_model="MolGpKa", conditional_ph=anchor,
-                     conditional_input_smiles=scan_parent)
+        if has_custom:
+            macro, reference = profiles.custom_profile(
+                macro,
+                custom_steps,
+                conditions=conditions,
+                source=source_ref,
+                site_order=site_order,
+                name=request.get("name"),
+            )
+            charges = [macro[0]["from_charge"], *(r["to_charge"] for r in macro)]
+            for q in charges:
+                total_q = math.fsum(weights.get(s["id"], 0.0) for s in states.values() if s["charge"] == q)
+                if not math.isfinite(total_q) or total_q <= 0:
+                    raise ValueError(
+                        f"Custom measured-pKa calibration requires positive model weight for charge {q} at reference pH {anchor}."
+                    )
+            calibrated_states = [
+                s for s in states.values()
+                if s["charge"] in charges and weights.get(s["id"], 0.0) > 0
+            ]
+            cal_weights = {s["id"]: weights[s["id"]] for s in calibrated_states}
+            for s in states.values():
+                if s["id"] not in cal_weights:
+                    s["populations"] = [None] * len(points)
+            coverage = profiles.mass_action_populations(calibrated_states, cal_weights, macro, points)
+            counts = [len(calibrated_states)] * len(points)
+            basis.update(
+                id="custom",
+                mixed_scale=bool(reference.get("mixed_scale")),
+                conditions=reference.get("conditions"),
+                source=reference.get("source"),
+                site_order=reference.get("site_order"),
+                reference=reference,
+                conditional_model="MolGpKa",
+                conditional_ph=anchor,
+                conditional_input_smiles=scan_parent,
+            )
+        else:
+            macro, reference = profiles.quercetin_profile(mode, macro)
+            if len(weights) != 32 or set(weights) != set(states) or ignored:
+                raise ValueError("Measurement-informed estimates require all 32 quercetin protonation graphs. Choose model only to inspect a partial prediction.")
+            coverage = profiles.mass_action_populations(list(states.values()), weights, macro, points)
+            counts = [len(states)] * len(points)
+            basis.update(
+                id="reference37" if mode == "auto" else mode,
+                mixed_scale=bool(reference.get("mixed_scale")),
+                conditions=reference.get("conditions"),
+                source=reference.get("url"),
+                reference=reference,
+                conditional_model="MolGpKa",
+                conditional_ph=anchor,
+                conditional_input_smiles=scan_parent,
+            )
+    charge_values = sorted({s["charge"] for s in states.values()}, reverse=True)
+    charge_totals = []
+    for q in charge_values:
+        q_states = [s for s in states.values() if s["charge"] == q]
+        pops = []
+        for i in range(len(points)):
+            vals = [s["populations"][i] for s in q_states if s["populations"][i] is not None]
+            pops.append(math.fsum(vals) if vals else None)
+        charge_totals.append({"charge": q, "states": len(q_states), "populations": pops})
     site_pkas = site_estimates(parent, sites)
     annotations = {}
     for site in site_pkas:
@@ -288,6 +359,7 @@ def analyze(request, folder):
         supplied_id=supplied,
         points=points,
         states=list(states.values()),
+        charge_totals=charge_totals,
         macro=macro,
         coverage=coverage,
         returned=counts,

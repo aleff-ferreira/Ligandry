@@ -108,6 +108,18 @@ test.describe('NEW.* frame', () => {
     expect([...double.drafts.values()][0]?.name).toBe('My name');
   });
 
+  test('O8e: Untitled screen appears as placeholder so clicking and typing replaces it instead of appending', async ({ page }) => {
+    const double = await installDouble(page);
+    await signIn(page, '/screens/new/engines', SCENARIO);
+    const nameInput = page.getByRole('textbox', { name: 'Screen name' });
+    await expect(nameInput).toHaveValue('');
+    await expect(nameInput).toHaveAttribute('placeholder', 'Untitled screen');
+    await nameInput.click();
+    await nameInput.pressSequentially('26_Nov');
+    await expect(nameInput).toHaveValue('26_Nov');
+    await expect.poll(() => [...double.drafts.values()][0]?.name, { timeout: 8000 }).toBe('26_Nov');
+  });
+
   test('AC-NEW-03: the primary button names the next step, and Alt+Right and Alt+Left move between steps', async ({ page }) => {
     await installDouble(page);
     await signIn(page, '/screens/new/engines', SCENARIO);

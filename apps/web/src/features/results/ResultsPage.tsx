@@ -30,6 +30,7 @@ import {
   cn,
   engineKey,
   type FigureKind,
+  type FigureProps,
 } from "../../shared/ui";
 
 /** A scatter of fewer dots than this says nothing a table does not. */
@@ -52,6 +53,16 @@ interface ChemotypeInfo {
   is_rep: boolean;
   representative: string;
   similarity_to_rep?: number;
+  protomer_count?: number;
+  skeleton_count?: number;
+  is_protomer_group?: boolean;
+}
+
+interface ProtonationMeta {
+  parent?: string | null;
+  label?: string | null;
+  probability?: number | null;
+  ph?: number | null;
 }
 
 interface RawRowInput {
@@ -64,6 +75,8 @@ interface RawRowInput {
   stamp?: string | null;
   invalid?: "ENGINE_DISAGREES" | "FROZEN_MOVED" | "POSE_OUTSIDE_BOX" | null;
   heavy_atoms?: number | null;
+  formal_charge?: number | null;
+  protonation?: ProtonationMeta | null;
   ligand_efficiency?: FigureDoc | null;
   lle?: FigureDoc | null;
   chemotype?: ChemotypeInfo | null;
@@ -92,6 +105,8 @@ interface NormalizedResultRow {
   stamp: string | null;
   invalid: "ENGINE_DISAGREES" | "FROZEN_MOVED" | "POSE_OUTSIDE_BOX" | null;
   heavyAtoms: number | null;
+  formalCharge: number | null;
+  protonation: ProtonationMeta | null;
   ligandEfficiency: FigureDoc | null;
   lle: FigureDoc | null;
   chemotype: ChemotypeInfo | null;
@@ -145,6 +160,12 @@ function readInitialUrlState() {
   };
 }
 
+function formatCharge(q: number): string {
+  if (q > 0) return `+${q}`;
+  if (q < 0) return `−${Math.abs(q)}`;
+  return "0";
+}
+
 function normalizeRow(raw: RawRowInput): NormalizedResultRow {
   const scores: Record<string, FigureDoc | undefined> = raw.scores
     ? { ...raw.scores }
@@ -181,6 +202,8 @@ function normalizeRow(raw: RawRowInput): NormalizedResultRow {
     stamp: raw.stamp ?? null,
     invalid: derivedInvalid,
     heavyAtoms: typeof raw.heavy_atoms === "number" ? raw.heavy_atoms : null,
+    formalCharge: typeof raw.formal_charge === "number" ? raw.formal_charge : null,
+    protonation: raw.protonation ?? null,
     ligandEfficiency: raw.ligand_efficiency ?? firstEngineLe,
     lle: raw.lle ?? firstEngineLle,
     chemotype: raw.chemotype ?? null,
@@ -328,6 +351,24 @@ export function ResultsPage() {
       normalizedRows.some((r) => typeof r.ligandEfficiency?.value === "number"),
     [normalizedRows],
   );
+  const hasChargedProtomers = useMemo(
+    () =>
+      normalizedRows.some(
+        (r) => typeof r.formalCharge === "number" && r.formalCharge !== 0,
+      ),
+    [normalizedRows],
+  );
+  const hasAnyLle = useMemo(
+    () => normalizedRows.some((r) => typeof r.lle?.value === "number"),
+    [normalizedRows],
+  );
+  const hiddenByDiversity = useMemo(
+    () =>
+      diverseMode === "reps" && hasChemotypes
+        ? normalizedRows.filter((r) => r.chemotype?.is_rep === false).length
+        : 0,
+    [diverseMode, hasChemotypes, normalizedRows],
+  );
 
   const visibleRows = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -400,15 +441,110 @@ export function ResultsPage() {
   const summaryDoc = summary.data as
     | {
         text?: string;
-        found?: { text?: string; comparable?: { text?: string[] } };
+        hit_gated?: boolean;
+        hit_names?: string[];
+        hit_gate?: {
+          gated?: boolean;
+          reason_code?: string | null;
+          reason?: string | null;
+          auc?: number | null;
+          auc_threshold?: number | null;
+          raw_hits?: number;
+          raw_hit_names?: string[];
+          failed_controls?: string[];
+        } | null;
+        found?: {
+          text?: string;
+          hits?: number;
+          hit_names?: string[];
+          hit_gated?: boolean;
+          hit_gate?: {
+            gated?: boolean;
+            reason_code?: string | null;
+            reason?: string | null;
+            auc?: number | null;
+            auc_threshold?: number | null;
+            raw_hits?: number;
+            raw_hit_names?: string[];
+            failed_controls?: string[];
+          } | null;
+          rule?: { kind?: string; small_set?: boolean; effective_fraction?: number; text?: string };
+          comparable?: { text?: string[] };
+        };
         comparable?: string[];
         not_comparable?: string[];
         histogram?: { bins: number[]; counts: number[] };
         enrichment?: EnrichmentData | null;
         diversity?: { clusters?: number; clustered?: number } | null;
+        per_engine?: Record<string, {
+          receptor_mode?: string | null;
+          cofactors_excluded?: boolean | null;
+          excluded_cofactors?: string[] | null;
+          waters_excluded?: boolean | null;
+        }>;
+        cofactor_warnings?: Array<{
+          engine: string;
+          receptor_mode?: string | null;
+          cofactors_excluded?: boolean | null;
+          excluded_cofactors?: string[] | null;
+          waters_excluded?: boolean | null;
+        }> | null;
       }
     | undefined;
+  const cofactorWarnings = useMemo(() => {
+    const out: Array<{ engine: string; cofactors: string[]; waters: boolean; excluded: boolean; receptorMode: string | null }> = [];
+    const seen = new Set<string>();
+    for (const w of summaryDoc?.cofactor_warnings ?? []) {
+      if (!w?.engine || seen.has(w.engine)) continue;
+      if (w.cofactors_excluded || w.waters_excluded || (w.receptor_mode && w.receptor_mode !== "holo")) {
+        seen.add(w.engine);
+        out.push({
+          engine: w.engine,
+          cofactors: Array.isArray(w.excluded_cofactors) ? w.excluded_cofactors : [],
+          waters: Boolean(w.waters_excluded),
+          excluded: Boolean(w.cofactors_excluded || w.waters_excluded),
+          receptorMode: w.receptor_mode ?? null,
+        });
+      }
+    }
+    for (const [eng, cell] of Object.entries(summaryDoc?.per_engine ?? {})) {
+      if (seen.has(eng)) continue;
+      if (cell?.cofactors_excluded || cell?.waters_excluded || (cell?.receptor_mode && cell.receptor_mode !== "holo")) {
+        seen.add(eng);
+        out.push({
+          engine: eng,
+          cofactors: Array.isArray(cell.excluded_cofactors) ? cell.excluded_cofactors : [],
+          waters: Boolean(cell.waters_excluded),
+          excluded: Boolean(cell.cofactors_excluded || cell.waters_excluded),
+          receptorMode: cell.receptor_mode ?? null,
+        });
+      }
+    }
+    return out;
+  }, [summaryDoc?.cofactor_warnings, summaryDoc?.per_engine]);
   const summaryText = summaryDoc?.text ?? summaryDoc?.found?.text;
+  const hitGate = summaryDoc?.found?.hit_gate ?? summaryDoc?.hit_gate ?? null;
+  const isHitGated = Boolean(
+    summaryDoc?.found?.hit_gated ?? summaryDoc?.hit_gated ?? hitGate?.gated,
+  );
+  const validatedHitSet = useMemo(() => {
+    if (isHitGated) return new Set<string>();
+    const names = summaryDoc?.found?.hit_names ?? summaryDoc?.hit_names ?? [];
+    return new Set<string>(names);
+  }, [isHitGated, summaryDoc]);
+  const rawEnrichRoc = summaryDoc?.enrichment?.roc_auc as unknown;
+  const hitGateAucFig: FigureProps["figure"] | null =
+    typeof hitGate?.auc === "number"
+      ? {
+          state: "value",
+          value: hitGate.auc,
+          unit: "0 to 1",
+          direction: "higher_better",
+          basis: "enrichment",
+        }
+      : rawEnrichRoc && typeof rawEnrichRoc === "object" && "state" in rawEnrichRoc
+        ? (rawEnrichRoc as FigureProps["figure"])
+        : null;
   const comparableList: string[] =
     summaryDoc?.comparable ?? summaryDoc?.found?.comparable?.text ?? [];
   const notComparableList: string[] = summaryDoc?.not_comparable ?? [];
@@ -602,7 +738,7 @@ export function ResultsPage() {
     vItems.length > 0 && lastVirtual
       ? rowVirtualizer.getTotalSize() - lastVirtual.end
       : 0;
-  const totalCols = 4 + columns.length;
+  const totalCols = 5 + columns.length;
 
   const filterSummaryParts: string[] = [];
   if (q.trim()) filterSummaryParts.push(`"${q.trim()}"`);
@@ -636,6 +772,11 @@ export function ResultsPage() {
         <div>
           <h1 className="page-title">{copy('ui.results_page.title')}</h1>
           {summaryText ? <p className="mt-1 text-sm text-ink-2">{summaryText}</p> : null}
+          {summaryDoc?.found?.rule?.small_set && summaryDoc.found.rule.text ? (
+            <p className="mt-0.5 text-xs text-ink-3" data-small-set-rule="">
+              {copy("results.grid.small_set_rule", { rule: summaryDoc.found.rule.text })}
+            </p>
+          ) : null}
         </div>
         <div className="flex flex-wrap items-end gap-2">
           <TextField
@@ -701,8 +842,68 @@ export function ResultsPage() {
           >
             <Button size="sm">{copy("ui.run.live.open_export")}</Button>
           </Link>
+          <Link to="/campaigns/new" className="no-underline">
+            <Button size="sm">{copy("ui.campaigns_page.new_from_screen")}</Button>
+          </Link>
         </div>
       </div>
+
+      {isHitGated ? (
+        <div data-testid="hit-gated-banner" data-hit-gated="true">
+          <Banner kind="heads_up" title={copy("results.grid.hit_gated_title")}>
+            <div className="space-y-1.5">
+              {hitGate?.reason ? <p>{hitGate.reason}</p> : null}
+              {typeof hitGate?.raw_hits === "number" ? (
+                <p>
+                  {copy("results.grid.hit_gated_candidates", {
+                    raw: formatCount(hitGate.raw_hits),
+                  })}
+                </p>
+              ) : null}
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                {hitGateAucFig ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span>{copy("results.grid.hit_gated_auc")}:</span>
+                    <Figure
+                      figure={hitGateAucFig}
+                      basis={hitGateAucFig.basis ?? "enrichment"}
+                      kind="decimal"
+                      decimals={2}
+                    />
+                  </span>
+                ) : null}
+                {typeof hitGate?.auc_threshold === "number" ? (
+                  <span className="text-ink-3">
+                    {copy("results.grid.hit_gated_threshold", {
+                      threshold: formatDecimal(hitGate.auc_threshold, 2),
+                    })}
+                  </span>
+                ) : null}
+              </div>
+            </div>
+          </Banner>
+        </div>
+      ) : null}
+
+      {cofactorWarnings.length > 0 ? (
+        <div data-results-cofactor-warning="">
+          <Banner kind="heads_up" title={copy("results.summary.cofactor_banner_title")}>
+            {copy("results.summary.cofactor_banner_body", {
+              summary: cofactorWarnings
+                .map((w) => {
+                  if (w.excluded) {
+                    const list = w.cofactors.length > 0 ? w.cofactors.join(", ") : copy("results.summary.cofactor_waters_word");
+                    return copy("results.summary.cofactor_excluded_item", { engine: w.engine, items: list });
+                  }
+                  return w.receptorMode === "sequence_only"
+                    ? copy("results.summary.cofactor_apo_sequence_only", { engine: w.engine })
+                    : copy("results.summary.cofactor_apo_protein_only", { engine: w.engine });
+                })
+                .join("; "),
+            })}
+          </Banner>
+        </div>
+      ) : null}
 
       {initial.ignoredCount > 0 ? (
         <Banner
@@ -727,6 +928,25 @@ export function ResultsPage() {
           </span>
         </Banner>
       ))}
+
+      {hasChargedProtomers && (hasLigandEfficiency || hasAnyLle) ? (
+        <Banner kind="info" title={copy("results.grid.charged_le_banner_title")}>
+          <span data-charged-le-banner="">
+            {copy("results.grid.charged_le_banner_body")}
+          </span>
+        </Banner>
+      ) : null}
+
+      {hiddenByDiversity > 0 ? (
+        <div data-diverse-hidden="">
+          <Banner
+            kind="info"
+            title={copy("results.grid.diverse_hidden_protomers", {
+              hidden: formatCount(hiddenByDiversity),
+            })}
+          />
+        </div>
+      ) : null}
 
       {summaryDoc ? (
         <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -884,6 +1104,9 @@ export function ResultsPage() {
                   <th scope="col" className="py-2.5 pr-3 align-top">
                     {copy("ui.results_page.col.ligand")}
                   </th>
+                  <th scope="col" className="py-2.5 pr-3 text-right align-top">
+                    {copy("results.grid.col_charge")}
+                  </th>
                   <th scope="col" className="py-2.5 pr-3 align-top">
                     {copy("ui.results_page.col.flex")}
                   </th>
@@ -990,7 +1213,17 @@ export function ResultsPage() {
                               })}
                             </Tag>
                           ) : null}
+                          {!isHitGated && validatedHitSet.has(row.ligand) && !row.control ? (
+                            <span data-hit-badge="">
+                              <Tag tone="strong">{copy("results.grid.hit_badge")}</Tag>
+                            </span>
+                          ) : null}
                           {row.stamp === "rigid_body" ? <RigidStamp /> : null}
+                          {row.protonation?.label ? (
+                            <span data-protonation-label="">
+                              <Tag>{row.protonation.label}</Tag>
+                            </span>
+                          ) : null}
                           {row.chemotype &&
                           (row.chemotype.cluster_size > 1 ||
                             diverseMode === "reps") ? (
@@ -1004,12 +1237,19 @@ export function ResultsPage() {
                             >
                               {row.chemotype.is_rep &&
                               row.chemotype.cluster_size > 1
-                                ? copy("results.grid.chemotype_rep", {
-                                    id: formatCount(row.chemotype.cluster_id),
-                                    size: formatCount(
-                                      row.chemotype.cluster_size,
-                                    ),
-                                  })
+                                ? row.chemotype.is_protomer_group
+                                  ? copy("results.grid.chemotype_protomer_rep", {
+                                      id: formatCount(row.chemotype.cluster_id),
+                                      size: formatCount(
+                                        row.chemotype.cluster_size,
+                                      ),
+                                    })
+                                  : copy("results.grid.chemotype_rep", {
+                                      id: formatCount(row.chemotype.cluster_id),
+                                      size: formatCount(
+                                        row.chemotype.cluster_size,
+                                      ),
+                                    })
                                 : copy("results.grid.chemotype_badge", {
                                     id: formatCount(row.chemotype.cluster_id),
                                   })}
@@ -1017,10 +1257,44 @@ export function ResultsPage() {
                           ) : null}
                           {row.invalid === null &&
                           typeof row.ligandEfficiency?.value === "number" ? (
-                            <Tag>{`${copy("results.grid.le_inline")} ${formatDecimal(row.ligandEfficiency.value, 2)}`}</Tag>
+                            <span
+                              data-charged-le={
+                                typeof row.formalCharge === "number" &&
+                                row.formalCharge !== 0
+                                  ? "true"
+                                  : undefined
+                              }
+                              title={
+                                typeof row.formalCharge === "number" &&
+                                row.formalCharge !== 0
+                                  ? copy("results.grid.le_charged_caution", {
+                                      charge: formatCharge(row.formalCharge),
+                                    })
+                                  : undefined
+                              }
+                            >
+                              <Tag>
+                                {typeof row.formalCharge === "number" &&
+                                row.formalCharge !== 0
+                                  ? `${copy("results.grid.le_inline")} ${formatDecimal(row.ligandEfficiency.value, 2)} · ${copy("results.grid.le_charged_tag")}`
+                                  : `${copy("results.grid.le_inline")} ${formatDecimal(row.ligandEfficiency.value, 2)}`}
+                              </Tag>
+                            </span>
                           ) : null}
                         </div>
                       </th>
+                      <td
+                        className="num py-2 pr-3 text-right text-ink-2"
+                        data-charge={
+                          row.formalCharge !== null
+                            ? String(row.formalCharge)
+                            : undefined
+                        }
+                      >
+                        {row.formalCharge !== null
+                          ? formatCharge(row.formalCharge)
+                          : null}
+                      </td>
                       <td className="py-2 pr-3">
                         <div className="flex flex-wrap items-center gap-2">
                           {row.flexBadgeSummary ? (

@@ -31,7 +31,8 @@ def test_a_nonbinder_is_never_the_reference_even_when_it_scores_best_and_comes_f
     t = table({"n": "control_nonbinder", "k": "control_binder", "c": None}, {"n": -9.0, "k": -6.0, "c": -7.0}, controls=["n", "k"])
     doc = summary(t)
     assert doc["control"]["ligand"] == "k" and doc["control"]["kind"] == "binder" and doc["control"]["chosen_by"] == "only_binder"
-    assert doc["hit_names"] == ["c"]                                           # -7.0 beats the binder, -6.0
+    assert doc["hit_gated"] is True and doc["hit_names"] == []
+    assert doc["hit_gate"]["raw_hit_names"] == ["c"]                         # -7.0 beats the binder (-6.0), gated because nonbinder beat binder (AUC <= 0.5)
 
 
 def test_several_binders_are_summarised_by_the_weakest_one_and_the_text_says_so():

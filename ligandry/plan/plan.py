@@ -98,6 +98,10 @@ class ReceptorInfo:
     as_supplied: bool = False
     water_choice: str = "remove"
     ions: List[dict] = field(default_factory=list)               # the analysis' ion documents: residue name, chain, centroid of each instance
+    histidines: Dict[str, str] = field(default_factory=dict)
+    hydrogens_will_add: Optional[bool] = None
+    has_reference: bool = False
+    redock: Optional[Dict[str, Any]] = None
 
 
 def file_sha(path: Path) -> str:
@@ -122,26 +126,57 @@ def default_receptor_resolver(target) -> Optional[ReceptorInfo]:
         choices = doc.get("choices") or {}
         prepared = doc.get("prepared") or {}
         prepared_path = d / "prepared" / prepared["file"] if prepared.get("state") == "done" and prepared.get("file") else None
-        hetero = [{"id": g["resname"], "count": g.get("count", 1), "role": (g.get("role") or {}).get("label") if isinstance(g.get("role"), dict) else g.get("role")}
-                  for g in list(analysis.get("hetero_groups", [])) + list(analysis.get("ions", [])) if not g.get("additive")]
+        kept_chains = set(choices.get("chains") or [])
+        hetero_by_name: Dict[str, dict] = {}
+        for g in list(analysis.get("hetero_groups", [])) + list(analysis.get("ions", [])):
+            if g.get("additive"):
+                continue
+            if g.get("chain") and kept_chains and g["chain"] not in kept_chains:
+                continue
+            rn = g["resname"]
+            role = (g.get("role") or {}).get("label") if isinstance(g.get("role"), dict) else g.get("role")
+            if rn not in hetero_by_name:
+                hetero_by_name[rn] = {"id": rn, "count": g.get("count", 1), "role": role}
+            else:
+                hetero_by_name[rn]["count"] += g.get("count", 1)
+        hetero = list(hetero_by_name.values())
+        additives = list(dict.fromkeys(
+            g["resname"] for g in analysis.get("hetero_groups", [])
+            if g.get("additive") and not (g.get("chain") and kept_chains and g["chain"] not in kept_chains)
+        ))
+        ions = [dict(i) for i in analysis.get("ions", [])
+                if isinstance(i, dict) and not (i.get("chain") and kept_chains and i["chain"] not in kept_chains)]
+        kept_his_ids = {hs["id"] for hs in analysis.get("histidines", [])
+                        if not (hs.get("chain") and kept_chains and hs["chain"] not in kept_chains)}
+        histidines = {k: v for k, v in (choices.get("histidines") or {}).items() if v and k in kept_his_ids}
         hydrogens = "auto"
         if as_supplied:
             hydrogens = "kept"
             prepared_path = path
         elif prepared.get("state") == "done":
             hydrogens = "added" if prepared.get("hydrogens_added") else "kept"
+        hydrogens_will_add = False if as_supplied else (not (analysis.get("hydrogens") or {}).get("present", False))
+        has_reference = bool(
+            doc.get("references")
+            or any(
+                not g.get("additive")
+                for g in analysis.get("hetero_groups", [])
+                if not (g.get("chain") and kept_chains and g["chain"] not in kept_chains)
+            )
+        )
         return ReceptorInfo(Path(path), doc.get("name") or Path(doc["filename"]).name, doc["sha256"], doc["id"],
                             list(choices.get("chains") or []), hetero,
                             [{"id": r["resname"], "count": r.get("count", 1), "standard": r.get("standard")} for r in analysis.get("nonstandard_residues", [])],
                             int((analysis.get("waters") or {}).get("count", 0)) if isinstance(analysis.get("waters"), dict) else 0,
-                            [g["resname"] for g in analysis.get("hetero_groups", []) if g.get("additive")],
+                            additives,
                             [] if as_supplied else list(doc.get("decisions") or []),
                             prepared_path, file_sha(path) if as_supplied else prepared.get("sha256"), hydrogens,
                             choices.get("ph"),
                             {g["id"]: "keep" for g in hetero} if as_supplied else
                             {k: v for k, v in (choices.get("hetero") or {}).items() if v},
                             as_supplied=as_supplied, water_choice="keep" if as_supplied else choices.get("waters", "remove"),
-                            ions=[dict(i) for i in analysis.get("ions", []) if isinstance(i, dict)])
+                            ions=ions, histidines=histidines, hydrogens_will_add=hydrogens_will_add,
+                            has_reference=has_reference, redock=doc.get("redock"))
     if target.path and Path(target.path).is_file():
         return ReceptorInfo(Path(target.path), Path(target.path).name, file_sha(Path(target.path)))
     return None
@@ -275,6 +310,45 @@ def ledger_row(row: _Row, plan_id: str, per_bond: float = AD4_TORSIONAL_KCAL_PER
                       error=row.error, code=row.error_code),
         audited=row.audited, audit_url=f"/api/plan/{plan_id}/ligands/{row.name}/audit", state=row.state,
         options_hash=row.options_hash, count_basis=dict(row.count_basis))
+
+
+def _drawn_neutral_names(draft: Draft, active: Sequence[Ligand], ctx: PlanContext) -> List[str]:
+    lib_id = draft.molecules.library_id
+    if not lib_id or not active:
+        return []
+    active_names = {l.name for l in active}
+    try:
+        from ..api.libraries import _dir, _store
+        directory = _dir(lib_id)
+        store = _store(directory)
+        found: List[str] = []
+        for name, raw_flags in store.iter_columns(("name", "flags")):
+            if name not in active_names:
+                continue
+            flags = json.loads(raw_flags) if isinstance(raw_flags, str) else list(raw_flags or [])
+            if "IONISABLE_DRAWN_NEUTRAL" in flags:
+                found.append(name)
+        return found
+    except Exception:                                          # noqa: BLE001  inline ligands or mocked load_library
+        sqlite_path = ctx.data_dir / "libraries" / lib_id / "set.sqlite"
+        if not sqlite_path.is_file():
+            return []
+        try:
+            from ..libstore import LibStore
+            local_store = LibStore(sqlite_path)
+            try:
+                found = []
+                for name, raw_flags in local_store.iter_columns(("name", "flags")):
+                    if name not in active_names:
+                        continue
+                    flags = json.loads(raw_flags) if isinstance(raw_flags, str) else list(raw_flags or [])
+                    if "IONISABLE_DRAWN_NEUTRAL" in flags:
+                        found.append(name)
+                return found
+            finally:
+                local_store.close()
+        except Exception:                                      # noqa: BLE001
+            return []
 
 
 def resolve_molecules(draft: Draft, ctx: PlanContext) -> Tuple[List[Ligand], InputRef, List[Notice], int]:
@@ -510,6 +584,15 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
             if lig.path and lig.path.suffix.lower() == ".pdbqt":
                 lig.path = next(iter(lig.files.values()), None)
     active = [l for l in ligands if l.name not in left_out]
+    neutral_ionisable = _drawn_neutral_names(draft, active, ctx)
+    if neutral_ionisable:
+        n_neutral = len(neutral_ionisable)
+        neutral_title = (
+            "1 molecule has an acid or amine drawn neutral. It will be docked neutral."
+            if n_neutral == 1
+            else f"{n_neutral:,} molecules have an acid or amine drawn neutral. They will be docked neutral."
+        )
+        notices.append(_notice("X-LIG-PROTONATION", "info", neutral_title, count=n_neutral, ligands=neutral_ionisable[:50]))
 
     # ---- engines ----------------------------------------------------------------------------------
     engine_rows: List[Tuple[Engine, Any, bool, str]] = []        # (engine, draft entry, installed, detect message)
@@ -1155,7 +1238,9 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         removed_groups = [g for g, choice in sorted(hetero_answers.items()) if choice == "remove"]
         kept = [g for g, choice in sorted(hetero_answers.items()) if choice == "keep"]
         if receptor.waters:
-            (kept if water_choice == "keep" else removed_phrases).append("waters")
+            (kept if water_choice in ("keep", "selected") else removed_phrases).append(
+                "selected waters" if water_choice == "selected" else "waters"
+            )
         if receptor.additives:
             (kept if receptor.as_supplied or draft.target.additives == "keep" else removed_phrases).extend(receptor.additives)
         if removed_groups:
@@ -1184,6 +1269,11 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         protein_treatment = "Protein treatment varies by engine."
     else:
         protein_treatment = copy.PROTEIN_RIGID
+    prep_ph = (
+        receptor.ph if receptor is not None and not receptor.as_supplied
+        and (receptor.hydrogens == "added" or (receptor.hydrogens == "auto" and receptor.hydrogens_will_add is not False and draft.target.hydrogens != "keep"))
+        else None
+    )
     facts = {"n": len(active), "flex_clause": clause, "needs_box": needs_box_any, "chains": f"chains {join_names(receptor.chains)}" if receptor and receptor.chains else None,
              "receptor": receptor.name if receptor else None, "box": (box.size, box.center) if box else None, "engines": facts_engines,
              "protein": protein_treatment, "removed": removed_phrases, "kept": kept, "seed": shared_seed,
@@ -1193,6 +1283,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
              "hetero_status": "decision" if any(d.kind == "hetero_group" for d in open_) else ("chosen" if (draft.target.hetero or (receptor and receptor.hetero_choices)) else "default"),
              "tools": versions, "conformer": conformer_text, "flex_text": _flex_text(flex), "spacing": draft.pocket.spacing,
              "protein_prep": "prepared PDBQT used as supplied" if receptor and receptor.as_supplied else None,
+             "prep_ph": prep_ph, "histidine_overrides": dict(receptor.histidines) if receptor else {},
              "supplied_ligands": len(supplied_all) if supplied_answer and supplied_answer.option == "dock_as_is" else 0,
              "supplied_grids": supplied_grids, "engine_methods": engine_methods, "metal_treatments": metal_treatments}
     tokens, sentence_plain = sentence(facts, "future")
@@ -1237,6 +1328,14 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         label = "Start blocked: " + (", ".join(parts) if parts else "the plan is not complete")
     readiness = _readiness(receptor, box, needs_box_any, active, engine_rows, open_, blockers, audit_doc, failures, decisions, estimates)
 
+    redock_available = bool((receptor and receptor.has_reference) or draft.pocket.reference_file_id)
+    if redock_available:
+        redock_doc: Dict[str, Any] = {"available": True, "seconds": (receptor.redock or {}).get("seconds") if receptor else 20, "reason": None}
+        if receptor and receptor.redock:
+            redock_doc["result"] = receptor.redock
+    else:
+        redock_doc = {"available": False, "seconds": None, "reason": "No reference molecule in this plan."}
+
     plan = Plan(
         plan_id=plan_id, plan_hash=plan_hash, draft_id=draft.id, draft_hash=dhash, created_at=now(), created=now(), valid=valid,
         can_start=can_start, start_label=label, blockers=blockers, notices=others, decisions=decisions, sentence=tokens,
@@ -1246,7 +1345,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                                 selected=len(active), selection=draft.molecules.selection or {"kind": "all", "count": len(active), "total": set_total,
                                                                                                "names": None, "filter": None, "q": None, "n": None, "seed": None, "recorded": True},
                                 controls=list(draft.molecules.controls), supplied_pdbqt=len(supplied_all), shape=draft.molecules.shape,
-                                shape_seed=draft.molecules.shape_seed, protonation_note=PROTONATION_NOTE, drawn_neutral=0) if (ligands or draft.molecules.library_id) else None,
+                                shape_seed=draft.molecules.shape_seed, protonation_note=PROTONATION_NOTE, drawn_neutral=len(neutral_ionisable)) if (ligands or draft.molecules.library_id) else None,
         engines=engine_plans, flexibility=flex_plan, steps=steps, estimates=estimates, reuse=reuse,
         reproducibility=Reproducibility(versions={**(versions or {}), **engine_versions},
                                         limits={eid: _limits_model(lim) for eid, lim in limits_by_engine.items() if lim},
@@ -1255,8 +1354,10 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                                                 **{f"supplied_maps:{eid}": sha for eid, sha in supplied_grids.items()}}, seeds=seeds,
                                         device={"id": d, "name": d} if (d := next((ed.device for _, ed, _, _ in engine_rows if ed.device), None)) else None),
         policies_applied=policies_applied, commands=commands, methods=methods(facts),
-        trust_checks=TrustChecksDoc(redock={"available": False, "seconds": None, "reason": "No reference molecule in this plan."},
-                                    controls=len(draft.molecules.controls), pilot=draft.trust_checks.pilot),
+        trust_checks=TrustChecksDoc(redock=redock_doc,
+                                    controls=len(draft.molecules.controls),
+                                    controls_first=bool(draft.trust_checks.controls_first),
+                                    pilot=draft.trust_checks.pilot),
         legacy=ctx.legacy, name=draft.name,
         inputs={"receptor": InputRef(kind="receptor", id=receptor.id, name=receptor.name, sha256=receptor.sha256) if receptor else InputRef(kind="receptor"),
                 "molecules": mol_ref}, seeds=seeds, audit=audit_doc)
@@ -1273,6 +1374,9 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                "skips": {ep.id: {r.name: r.cells[ep.id][1] for r in rows if r.cells.get(ep.id, ("", ""))[0] in ("skipped", "left_out")} for ep in engine_plans},
                "engine_params": {ep.id: ep.params for ep in engine_plans}, "box": {"center": list(box.center), "size": list(box.size)} if box else None,
                "ph": draft.target.ph, "spacing": draft.pocket.spacing, "controls": list(draft.molecules.controls),
+               "controls_first": bool(draft.trust_checks.controls_first), "redock": bool(draft.trust_checks.redock),
+               "keep_waters": (receptor.water_choice in ("keep", "selected")) if receptor else (draft.target.waters in ("keep", "selected")),
+               "histidines": dict(receptor.histidines) if receptor else {},
                "needs_audit": needs_audit, "versions": versions, "supplied_grids": supplied_grids}
     return plan, ledger, private
 

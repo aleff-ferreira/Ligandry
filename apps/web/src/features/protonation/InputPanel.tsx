@@ -4,7 +4,9 @@ import { StructureEditor } from './StructureEditor';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { API_ORIGIN, librariesQuery } from '../../shared/api';
 import { Button } from '../../shared/ui';
-import { apiRoot, inputClass, label, quercetin, request, type Analysis, type Input } from './model';
+import { apiRoot, inputClass, label, parseSiteOrder, quercetin, request, type Analysis, type Input, type MeasuredPkaStep } from './model';
+
+type CustomRow = { from: string; to: string; pka: string; sd: string };
 
 type Mode = 'smiles' | 'draw' | 'file' | 'saved';
 type Props = { library?: string; initial?: Analysis; editMol?: string; onCalculated: (doc: Analysis) => void };
@@ -28,6 +30,23 @@ export function InputPanel({ library, initial, editMol, onCalculated }: Props) {
   const [filter, setFilter] = useState('');
   const [parent, setParent] = useState('');
   const [problem, setProblem] = useState('');
+  const initialBasis = initial?.method.population_basis;
+  const [customEnabled, setCustomEnabled] = useState(initialBasis?.id === 'custom');
+  const [customRows, setCustomRows] = useState<CustomRow[]>(() =>
+    initial?.reference?.measured_steps?.length
+      ? initial.reference.measured_steps.map((s) => ({
+          from: String(s.from_charge),
+          to: String(s.to_charge),
+          pka: String(s.pka),
+          sd: s.sd != null ? String(s.sd) : '',
+        }))
+      : [{ from: '0', to: '-1', pka: '', sd: '' }],
+  );
+  const [customConditions, setCustomConditions] = useState(
+    initialBasis?.conditions ?? (initial?.reference?.conditions !== 'User-supplied measurement' ? initial?.reference?.conditions ?? '' : ''),
+  );
+  const [customSource, setCustomSource] = useState(initialBasis?.source ?? initial?.reference?.source ?? initial?.reference?.url ?? '');
+  const [customSiteOrder, setCustomSiteOrder] = useState((initialBasis?.site_order ?? initial?.reference?.site_order ?? []).join(', '));
   const availability = useQuery({
     queryKey: ['protonation-runtime'],
     queryFn: () => request<{ available: boolean }>(apiRoot + '/status'),
@@ -69,12 +88,60 @@ export function InputPanel({ library, initial, editMol, onCalculated }: Props) {
 
   function run() {
     setProblem('');
+    let customPayload: Partial<Input> = {};
+    if (customEnabled) {
+      const parsedSteps: MeasuredPkaStep[] = [];
+      const seen = new Set<string>();
+      for (const row of customRows) {
+        const fq = Number(row.from);
+        const tq = Number(row.to);
+        const pkaVal = Number(row.pka);
+        if (
+          row.from.trim() === '' ||
+          row.to.trim() === '' ||
+          row.pka.trim() === '' ||
+          !Number.isInteger(fq) ||
+          !Number.isInteger(tq) ||
+          tq !== fq - 1 ||
+          !Number.isFinite(pkaVal) ||
+          pkaVal < 0 ||
+          pkaVal > 14 ||
+          seen.has(`${fq}:${tq}`)
+        ) {
+          setProblem(label('custom_invalid'));
+          return;
+        }
+        seen.add(`${fq}:${tq}`);
+        let sd: number | undefined;
+        if (row.sd.trim() !== '') {
+          sd = Number(row.sd);
+          if (!Number.isFinite(sd) || sd < 0) {
+            setProblem(label('custom_invalid'));
+            return;
+          }
+        }
+        parsedSteps.push({ from_charge: fq, to_charge: tq, pka: pkaVal, ...(sd !== undefined ? { sd } : {}) });
+      }
+      const siteOrder = parseSiteOrder(customSiteOrder);
+      if (siteOrder === null) {
+        setProblem(label('custom_site_invalid'));
+        return;
+      }
+      customPayload = {
+        population_basis: 'custom',
+        measured_pkas: parsedSteps,
+        ...(customConditions.trim() ? { measurement_conditions: customConditions.trim() } : {}),
+        ...(customSource.trim() ? { measurement_source: customSource.trim() } : {}),
+        ...(siteOrder.length ? { site_order: siteOrder } : {}),
+      };
+    }
     calc.mutate({
       name: name.trim() || (mode === 'file' ? file!.name.replace(/\.[^.]+$/, '') : label('ligand')),
       ph: +ph,
       lower: +low,
       upper: +high,
       step: +step,
+      ...customPayload,
       ...(mode === 'saved'
         ? { library_id: selectedSet, ligand: choice }
         : { structure, format: mode === 'file' || mode === 'draw' ? 'mol' : 'smiles' }),
@@ -270,6 +337,141 @@ export function InputPanel({ library, initial, editMol, onCalculated }: Props) {
                 ))}
               </select>
             </label>
+          </div>
+        </details>
+        <details className="text-sm" open={customEnabled || undefined}>
+          <summary className="cursor-pointer text-ink-2">{label('custom_title')}</summary>
+          <div className="mt-3 space-y-3 rounded-2 border border-line bg-surface-2 p-3">
+            <label className="inline-flex items-center gap-2 text-xs">
+              <input
+                type="checkbox"
+                checked={customEnabled}
+                onChange={(e) => {
+                  setCustomEnabled(e.target.checked);
+                  setProblem('');
+                }}
+              />
+              <span>{label('basis_custom')}</span>
+            </label>
+            <p className="text-xs text-ink-2">{label('custom_help')}</p>
+            {customEnabled && (
+              <div className="space-y-3">
+                <div className="space-y-2">
+                  {customRows.map((row, idx) => (
+                    <div key={idx} className="flex flex-wrap items-end gap-2">
+                      <label className="grid gap-1 text-xs">
+                        {label('custom_from')}
+                        <input
+                          type="number"
+                          step="1"
+                          className="w-20 rounded-2 border border-line bg-surface px-2 py-1"
+                          value={row.from}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const num = Number(val);
+                            setCustomRows((prev) =>
+                              prev.map((r, i) =>
+                                i === idx
+                                  ? { ...r, from: val, to: Number.isInteger(num) && val.trim() !== '' ? String(num - 1) : r.to }
+                                  : r,
+                              ),
+                            );
+                          }}
+                        />
+                      </label>
+                      <label className="grid gap-1 text-xs">
+                        {label('custom_to')}
+                        <input
+                          type="number"
+                          step="1"
+                          className="w-20 rounded-2 border border-line bg-surface px-2 py-1"
+                          value={row.to}
+                          onChange={(e) =>
+                            setCustomRows((prev) => prev.map((r, i) => (i === idx ? { ...r, to: e.target.value } : r)))
+                          }
+                        />
+                      </label>
+                      <label className="grid gap-1 text-xs">
+                        {label('custom_pka')}
+                        <input
+                          type="number"
+                          min="0"
+                          max="14"
+                          step="any"
+                          className="w-24 rounded-2 border border-line bg-surface px-2 py-1"
+                          value={row.pka}
+                          onChange={(e) =>
+                            setCustomRows((prev) => prev.map((r, i) => (i === idx ? { ...r, pka: e.target.value } : r)))
+                          }
+                        />
+                      </label>
+                      <label className="grid gap-1 text-xs">
+                        {label('custom_sd')}
+                        <input
+                          type="number"
+                          min="0"
+                          max="5"
+                          step="any"
+                          className="w-20 rounded-2 border border-line bg-surface px-2 py-1"
+                          value={row.sd}
+                          onChange={(e) =>
+                            setCustomRows((prev) => prev.map((r, i) => (i === idx ? { ...r, sd: e.target.value } : r)))
+                          }
+                        />
+                      </label>
+                      {customRows.length > 1 && (
+                        <button
+                          type="button"
+                          className="py-1 text-xs underline"
+                          onClick={() => setCustomRows((prev) => prev.filter((_, i) => i !== idx))}
+                        >
+                          {label('custom_remove')}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className="text-xs underline"
+                  onClick={() => {
+                    const last = customRows[customRows.length - 1];
+                    const nextFrom = last && Number.isInteger(Number(last.to)) ? Number(last.to) : 0;
+                    setCustomRows((prev) => [...prev, { from: String(nextFrom), to: String(nextFrom - 1), pka: '', sd: '' }]);
+                  }}
+                >
+                  {label('custom_add')}
+                </button>
+                <div className="grid gap-2 sm:grid-cols-3">
+                  <label className="grid gap-1 text-xs">
+                    {label('custom_conditions')}
+                    <input
+                      className="rounded-2 border border-line bg-surface px-2 py-1"
+                      value={customConditions}
+                      maxLength={300}
+                      onChange={(e) => setCustomConditions(e.target.value)}
+                    />
+                  </label>
+                  <label className="grid gap-1 text-xs">
+                    {label('custom_source')}
+                    <input
+                      className="rounded-2 border border-line bg-surface px-2 py-1"
+                      value={customSource}
+                      maxLength={500}
+                      onChange={(e) => setCustomSource(e.target.value)}
+                    />
+                  </label>
+                  <label className="grid gap-1 text-xs">
+                    {label('custom_site_order')}
+                    <input
+                      className="rounded-2 border border-line bg-surface px-2 py-1"
+                      value={customSiteOrder}
+                      onChange={(e) => setCustomSiteOrder(e.target.value)}
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
           </div>
         </details>
       </fieldset>

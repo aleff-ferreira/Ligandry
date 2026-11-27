@@ -129,6 +129,10 @@ class EngineCell(BaseModel):
     in_box: Optional[bool] = None
     spread: Optional[Dict[str, Any]] = None
     invalid: Optional[Invalid] = None
+    receptor_mode: Optional[str] = None
+    cofactors_excluded: Optional[bool] = None
+    excluded_cofactors: Optional[List[str]] = None
+    waters_excluded: Optional[bool] = None
 
 
 class LigandResultRow(BaseModel):
@@ -144,6 +148,8 @@ class LigandResultRow(BaseModel):
     flex: Optional[Dict[str, Any]] = None
     smiles: Optional[str] = None
     heavy_atoms: Optional[int] = None
+    formal_charge: Optional[int] = None
+    protonation: Optional[Dict[str, Any]] = None
     ligand_efficiency: Optional[Figure] = None
     lle: Optional[Figure] = None
     chemotype: Optional[Dict[str, Any]] = None
@@ -185,6 +191,18 @@ class Comparable(BaseModel):
     text: List[str]
 
 
+class HitGateDoc(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    gated: bool = False
+    reason_code: Optional[str] = None
+    reason: Optional[str] = None
+    auc: Optional[float] = None
+    auc_threshold: float = 0.5
+    raw_hits: int = 0
+    raw_hit_names: List[str] = Field(default_factory=list)
+    failed_controls: List[str] = Field(default_factory=list)
+
+
 class SummaryFound(BaseModel):
     """The 'what we found' sentence with the rule that produced it; no threshold lives in the page (AC-RESULTS-03)."""
     model_config = ConfigDict(extra="allow")
@@ -192,6 +210,8 @@ class SummaryFound(BaseModel):
     hits: int
     rule: Dict[str, Any]
     hit_names: List[str] = Field(default_factory=list)
+    hit_gated: bool = False
+    hit_gate: Optional[HitGateDoc] = None
     comparable: Comparable
 
 
@@ -208,6 +228,10 @@ class EngineSummary(BaseModel):
     best: Figure
     median: Figure
     worst: Figure
+    receptor_mode: Optional[str] = None
+    cofactors_excluded: Optional[bool] = None
+    excluded_cofactors: Optional[List[str]] = None
+    waters_excluded: Optional[bool] = None
 
 
 class ResultsSummary(BaseModel):
@@ -219,11 +243,14 @@ class ResultsSummary(BaseModel):
     how_sure: HowSure
     counts: Dict[str, Any]
     per_engine: Dict[str, EngineSummary]
+    cofactor_warnings: Optional[List[Dict[str, Any]]] = None
     enrichment: Optional[Dict[str, Any]] = None
     diversity: Optional[Dict[str, Any]] = None
     rule: Optional[Dict[str, Any]] = None
     hits: Optional[int] = None
     hit_names: Optional[List[str]] = None
+    hit_gated: Optional[bool] = None
+    hit_gate: Optional[HitGateDoc] = None
     engine: Optional[str] = None
     direction: Optional[Direction] = None
     unit: Optional[str] = None
@@ -287,7 +314,7 @@ class Overlap(BaseModel):
 
 class Aggregates(BaseModel):
     """`GET /api/runs/{id}/results/aggregates`: bins, agreement and overlap computed on the server (UX_SPEC 6.3, API_CONTRACT 8.10).
-    A section that `charts=` did not name is absent; `profile` and `stability` are reserved (`{}`, `null`)."""
+    A section that `charts=` did not name is absent; `profile` is reserved (`{}`) and `stability` holds multi-seed replicate statistics keyed by engine ID when available (`null` otherwise)."""
     model_config = ConfigDict(extra="forbid")
     engines: List[str]
     n: int
@@ -299,7 +326,7 @@ class Aggregates(BaseModel):
     matrix: Optional[RankMatrix] = None
     overlap: Optional[Overlap] = None
     profile: Optional[Dict[str, Dict[str, Optional[float]]]] = None
-    stability: Optional[List[Dict[str, Any]]] = None
+    stability: Optional[Dict[str, Any]] = None
 
 
 class RankPosition(BaseModel):
@@ -315,6 +342,8 @@ class LigandDetail(BaseModel):
     ligand: str
     smiles: Optional[str] = None
     heavy_atoms: Optional[int] = None
+    formal_charge: Optional[int] = None
+    protonation: Optional[Dict[str, Any]] = None
     ligand_efficiency: Optional[Figure] = None
     lle: Optional[Figure] = None
     chemotype: Optional[Dict[str, Any]] = None
@@ -423,6 +452,10 @@ class CsvResponse(Response):
     media_type = "text/csv"
 
 
+class XlsxResponse(Response):
+    media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
 _ERROR_TEXT = {404: "No such screen, or no such molecule in it.", 422: "Validation: `error.fields` names the fields."}
 
 
@@ -449,6 +482,24 @@ def _invalid(code: str, title: str, cause: Optional[str] = None) -> LigandryErro
     return LigandryError(422, code, title, cause=cause)
 
 
+def _protonation_label(sel_row: Dict[str, Any]) -> str:
+    if sel_row.get("supplied"):
+        return "supplied"
+    changes = sel_row.get("changes") or []
+    if changes:
+        parts = []
+        for c in changes:
+            site = c.get("site") or f"{c.get('element', '')}{c.get('atom', '')}"
+            if c.get("after_h", 0) < c.get("before_h", 0):
+                parts.append(f"{site} (-H)")
+            elif c.get("after_h", 0) > c.get("before_h", 0):
+                parts.append(f"{site} (+H)")
+            else:
+                parts.append(site)
+        return ", ".join(parts)
+    return str(sel_row.get("name") or "state")
+
+
 def _ligand_info(run: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     """name -> {smiles, ...} for the molecules the run was started with, when it kept them."""
     cfg = run.get("config") or {}
@@ -457,8 +508,28 @@ def _ligand_info(run: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     if isinstance(lib_id, str) and lib_id:
         try:
             from . import libraries
-            cols = ("name", "smiles", "tags", "role", "heavy_atoms", "mw", "logp")
-            for name, smiles, raw_tags, role, heavy_atoms, mw, logp in libraries._store(libraries._dir(lib_id)).iter_columns(cols):
+            lib_dir = libraries._dir(lib_id)
+            prot_map: Dict[str, Dict[str, Any]] = {}
+            prot_path = lib_dir / "protonation.json"
+            if prot_path.is_file():
+                try:
+                    receipt = json.loads(prot_path.read_text(encoding="utf-8"))
+                    if receipt.get("kind") == "protonation":
+                        parent_name = receipt.get("parent_name") or receipt.get("parent")
+                        ph_val = receipt.get("ph")
+                        for sel_row in receipt.get("selected") or []:
+                            if sel_row.get("name"):
+                                prot_map[sel_row["name"]] = {
+                                    "parent": parent_name,
+                                    "label": _protonation_label(sel_row),
+                                    "probability": sel_row.get("probability"),
+                                    "ph": ph_val,
+                                    "charge": sel_row.get("charge"),
+                                }
+                except Exception:
+                    pass
+            cols = ("name", "smiles", "tags", "role", "heavy_atoms", "mw", "logp", "charge")
+            for name, smiles, raw_tags, role, heavy_atoms, mw, logp, charge in libraries._store(lib_dir).iter_columns(cols):
                 if name:
                     tags = json.loads(raw_tags) if isinstance(raw_tags, str) else list(raw_tags or [])
                     entry: Dict[str, Any] = {
@@ -473,6 +544,14 @@ def _ligand_info(run: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
                         entry["mw"] = float(mw)
                     if logp is not None:
                         entry["logp"] = float(logp)
+                    if charge is not None:
+                        entry["formal_charge"] = int(charge)
+                    if name in prot_map:
+                        prot_info = dict(prot_map[name])
+                        if entry.get("formal_charge") is None and prot_info.get("charge") is not None:
+                            entry["formal_charge"] = int(prot_info["charge"])
+                        prot_info.pop("charge", None)
+                        entry["protonation"] = prot_info
                     out[name] = entry
         except Exception:
             pass
@@ -557,7 +636,11 @@ def _decorate(row: Dict[str, Any]) -> Dict[str, Any]:
                           "format": {"autodock-gpu": "pdbqt", "gnina": "sdf", "vina-gpu": "pdbqt", "boltz2": "pdb", "dynamicbind": "sdf"}.get(row["engine"])}
                          if cell["has_pose"] else None),
                 "poses_url": f"/api/runs/{run_id}/results/{ligand}/poses" if cell["has_pose"] else None,
-                "replicate": None, "control": None})
+                "replicate": None, "control": None,
+                "receptor_mode": cell.get("receptor_mode"),
+                "cofactors_excluded": cell.get("cofactors_excluded"),
+                "excluded_cofactors": cell.get("excluded_cofactors"),
+                "waters_excluded": cell.get("waters_excluded")})
     return out
 
 
@@ -570,6 +653,14 @@ def _page_row(row: Dict[str, Any], ranked: Dict[str, Dict[str, Any]]) -> Dict[st
             "message": c["error"], "notices": c["notices"], "seeds": c["seeds"],
             "best_pose_id": c["pose_id"], "in_box": None, "spread": None, "invalid": None,
         }
+        if c.get("receptor_mode") is not None:
+            cell_out["receptor_mode"] = c["receptor_mode"]
+        if c.get("cofactors_excluded") is not None:
+            cell_out["cofactors_excluded"] = c["cofactors_excluded"]
+        if c.get("excluded_cofactors") is not None:
+            cell_out["excluded_cofactors"] = c["excluded_cofactors"]
+        if c.get("waters_excluded") is not None:
+            cell_out["waters_excluded"] = c["waters_excluded"]
         if c.get("ligand_efficiency") is not None:
             cell_out["ligand_efficiency"] = c["ligand_efficiency"]
         if c.get("lle") is not None:
@@ -584,7 +675,7 @@ def _page_row(row: Dict[str, Any], ranked: Dict[str, Dict[str, Any]]) -> Dict[st
         "problems": row["problems"], "thumbnail_url": None,
         "engines": engines,
     }
-    for k in ("heavy_atoms", "ligand_efficiency", "lle", "chemotype"):
+    for k in ("heavy_atoms", "formal_charge", "protonation", "ligand_efficiency", "lle", "chemotype"):
         if row.get(k) is not None:
             out[k] = row[k]
     return out
@@ -638,9 +729,11 @@ def results(run_id: str, preset: Optional[str] = None, method: str = "minmax", w
                              "content": {"text/csv": {"schema": {"type": "string"}}}}, **_json_errors(404, 422)})
 def results_csv(run_id: str, preset: Optional[str] = None, method: str = "minmax", weights: Optional[str] = None,
                 header: int = Query(0, ge=0, le=1, description="1: `#` comment lines with the Sentence and provenance first"),
+                bom: bool = Query(False, description="Prepend UTF-8 BOM for Excel compatibility"),
                 filter: List[str] = Query(default_factory=list), q: Optional[str] = None, sort: Optional[str] = None) -> Response:
     """The results as CSV (API_CONTRACT 8.10): the existing columns first, then `status`, `error`, `code`, `state`, the
-    flexibility columns, `torsional_term_kcal`, `seed` and `record_hash`. The paging filters export exactly what is shown."""
+    flexibility columns, `torsional_term_kcal`, `seed`, `stop_reason`, `control_role`, `formal_charge`, protonation,
+    receptor/water/validity metadata and `record_hash`. The paging filters export exactly what is shown."""
     run = get_run(run_id)
     _check_method(method)
     terms = _terms_for(preset, weights, run_id)
@@ -653,9 +746,35 @@ def results_csv(run_id: str, preset: Optional[str] = None, method: str = "minmax
         except ValueError as exc:
             raise _invalid("E_FILTER", str(exc))
         names = [r["ligand"] for r in rows]
-    text = shaped.csv_text(run, table, store().score_table(run_id), terms, method, names=names, header_comments=bool(header))
+    text = shaped.csv_text(run, table, store().score_table(run_id), terms, method, names=names, header_comments=bool(header), bom=bool(bom))
     return Response(text, media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="ligandry_{run_id}.csv"'})
+
+
+@router.get("/runs/{run_id}/results.xlsx", response_class=XlsxResponse,
+            responses={200: {"description": "Multi-sheet Excel workbook (`Results` and `Units & Metadata`).",
+                             "content": {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {"schema": {"type": "string", "format": "binary"}}}},
+                       **_json_errors(404, 422)})
+def results_xlsx(run_id: str, preset: Optional[str] = None, method: str = "minmax", weights: Optional[str] = None,
+                 filter: List[str] = Query(default_factory=list), q: Optional[str] = None, sort: Optional[str] = None) -> Response:
+    """Publication Excel workbook (`Results` with units in headers + `Units & Metadata` sheet)."""
+    from ..xlsx import results_xlsx_bytes
+    run = get_run(run_id)
+    _check_method(method)
+    terms = _terms_for(preset, weights, run_id)
+    table = table_for(run_id)
+    names = None
+    clauses = shaped.split_filters(filter)
+    if clauses or q or sort:
+        try:
+            rows = table.sort(table.filter(table.rows, clauses, q), sort)
+        except ValueError as exc:
+            raise _invalid("E_FILTER", str(exc))
+        names = [r["ligand"] for r in rows]
+    payload = results_xlsx_bytes(run, table, store().score_table(run_id), terms, method, names=names)
+    return Response(payload,
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="ligandry_{run_id}.xlsx"'})
 
 
 # ---- summary and charts ------------------------------------------------------------------------
@@ -673,25 +792,56 @@ def results_summary(run_id: str, hit_rule: Optional[str] = Query(None, descripti
     unit = table.metrics.get(engine or "", {}).get("unit")
     direction = out.get("direction")
     per_engine = {}
+    cofactor_warnings: List[Dict[str, Any]] = []
+    from ..poses import engine_receptor_provenance
+    run_engines_meta = (table.run.get("meta") or {}).get("engines") or {}
     for e in table.engines:
         values = sorted(c["score_value"] for r in table.rows for eid, c in r["engines"].items()
                         if eid == e and c.get("score_value") is not None and (c.get("flex") or {}).get("valid", True))
+        sample_cell = next((r["engines"].get(e) for r in table.rows if r["engines"].get(e)), None)
+        if sample_cell and sample_cell.get("receptor_mode"):
+            rec_prov = {
+                "receptor_mode": sample_cell.get("receptor_mode"),
+                "cofactors_excluded": bool(sample_cell.get("cofactors_excluded", False)),
+                "excluded_cofactors": list(sample_cell.get("excluded_cofactors") or []),
+                "waters_excluded": bool(sample_cell.get("waters_excluded", False)),
+            }
+        else:
+            eng_meta = run_engines_meta.get(e) or {}
+            rec_prov = engine_receptor_provenance(
+                e,
+                result={"meta": eng_meta} if isinstance(eng_meta.get("excluded_cofactors"), list) else None,
+                receptor_text=table.receptor_text,
+            )
         if values:
             best, worst = (values[0], values[-1]) if table.metrics.get(e, {}).get("direction", "lower_better") == "lower_better" else (values[-1], values[0])
             per_engine[e] = {"docked": len(values), "best": shaped.figure(best, "results", unit=table.metrics.get(e, {}).get("unit")),
                              "median": shaped.figure(values[len(values) // 2], "results", unit=table.metrics.get(e, {}).get("unit")),
-                             "worst": shaped.figure(worst, "results", unit=table.metrics.get(e, {}).get("unit"))}
+                             "worst": shaped.figure(worst, "results", unit=table.metrics.get(e, {}).get("unit")),
+                             **rec_prov}
         else:
             per_engine[e] = {"docked": 0, "best": shaped.missing("no score from this engine yet"), "median": shaped.missing("no score from this engine yet"),
-                             "worst": shaped.missing("no score from this engine yet")}
+                             "worst": shaped.missing("no score from this engine yet"),
+                             **rec_prov}
+        if rec_prov["cofactors_excluded"] or rec_prov["waters_excluded"] or rec_prov["receptor_mode"] != "holo":
+            cofactor_warnings.append({"engine": e, **rec_prov})
     n = out.get("hits", 0)
-    text = (f"{n} of {out['counts']['scored']} molecules {'is' if n == 1 else 'are'} {rule.get('text', 'hits')}."
-            if rule.get("applicable", True) else rule.get("text", ""))
+    hit_gated = bool(out.get("hit_gated", False))
+    hit_gate = out.get("hit_gate")
+    if hit_gated:
+        raw_n = (hit_gate or {}).get("raw_hits", 0)
+        reason = (hit_gate or {}).get("reason") or "Control validation failed."
+        text = f"0 validated hits ({raw_n} candidate{'s' if raw_n != 1 else ''} withheld). {reason}"
+    else:
+        text = (f"{n} of {out['counts']['scored']} molecules {'is' if n == 1 else 'are'} {rule.get('text', 'hits')}."
+                if rule.get("applicable", True) else rule.get("text", ""))
     out["found"] = {"text": text, "hits": n, "rule": rule, "hit_names": out.get("hit_names", []),
+                    "hit_gated": hit_gated, "hit_gate": hit_gate,
                     "comparable": {"protein": True, "box": True, "flexibility": True, "engine_versions": True, "seeds": True,
                                    "text": ["same protein", "same box", "same flexibility settings"] + (
                                        ["engines on different scoring models (ranks, not scores, compare across them)"] if len(table.engines) > 1 else [])}}
     out["per_engine"] = per_engine
+    out["cofactor_warnings"] = cofactor_warnings
     out["unit"], out["direction"] = unit, direction
     return out
 
@@ -729,8 +879,12 @@ def result_detail(run_id: str, ligand: str) -> Dict[str, Any]:
     rank = ({"position": row["rank"], "of": scored, "top_pct": round(100.0 * row["rank"] / scored, 2)}
             if row["rank"] else None)
     meta = run.get("meta") or {}
+    sum_doc = shaped.summary(table)
     out: Dict[str, Any] = {
         "ligand": ligand, "smiles": row.get("smiles"), "rank": rank, "control": row["control"],
+        "hit_gated": bool(sum_doc.get("hit_gated", False)),
+        "hit_gate": sum_doc.get("hit_gate"),
+        "is_hit": False if sum_doc.get("hit_gated") else (ligand in set(sum_doc.get("hit_names") or [])),
         "flags": row["flags"], "flex": row["flex"] or None, "status": row["status"], "problems": row["problems"],
         "engines": row["engines"],
         "provenance": {"versions": meta.get("versions", {}), "seeds": meta.get("seeds", {}), "box": meta.get("box"),
@@ -738,7 +892,7 @@ def result_detail(run_id: str, ligand: str) -> Dict[str, Any]:
         "urls": {"poses": f"{base}/poses", "flex": f"{base}/flex", "energy": f"{base}/energy",
                  "contacts": f"{base}/contacts", "log": f"/api/runs/{run_id}/log"},
     }
-    for k in ("heavy_atoms", "ligand_efficiency", "lle", "chemotype"):
+    for k in ("heavy_atoms", "formal_charge", "protonation", "ligand_efficiency", "lle", "chemotype"):
         if row.get(k) is not None:
             out[k] = row[k]
     mc = medchem_profile(row.get("smiles"))

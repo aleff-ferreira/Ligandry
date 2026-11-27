@@ -1,8 +1,8 @@
 import { QueryClient } from '@tanstack/react-query';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, keys, type ReceptorDoc } from '../api';
-import { applyReceptorChoices, clearReceptorEdits, describeChoices, inverseChoices, recordReceptorEdit, restoreLabel, useReceptorEdits } from './receptorChoices';
+import { AppError, api, keys, type ReceptorDoc } from '../api';
+import { applyReceptorChoices, clearReceptorEdits, describeChoices, inverseChoices, patchReceptorChoices, recordReceptorEdit, restoreLabel, useReceptorEdits } from './receptorChoices';
 import { normalizeReceptor } from './receptor';
 import { wizard } from './store';
 
@@ -171,6 +171,41 @@ describe('applyReceptorChoices', () => {
     await expect(applyReceptorChoices(client, normalizeReceptor(doc()), { ph: 99 })).rejects.toBeTruthy();
     expect(result.current).toEqual([]);
     expect(wizard.refreshPlan).not.toHaveBeenCalled();
+  });
+
+  it('on 412 with matching choices in err.current, refreshes cache and retries once with current.etag', async () => {
+    const initial = { ...doc(), etag: '"v1"', choices: { ph: 7.4, waters: 'remove', chains: ['A'] } } as unknown as ReceptorDoc;
+    const afterPrep = { ...doc(), etag: '"v2"', choices: { ph: 7.4, waters: 'remove', chains: ['A'] }, prepared: { sha256: 'abc', actions: [] } } as unknown as ReceptorDoc;
+    const afterPatch = { ...doc({ waters: { count: 3, choice: 'keep' } }), etag: '"v3"', choices: { ph: 7.4, waters: 'keep', chains: ['A'] } } as unknown as ReceptorDoc;
+    client.setQueryData(keys.receptor('r1'), initial);
+    const patch = vi.spyOn(api, 'PATCH')
+      .mockRejectedValueOnce(new AppError({ code: 'E_PRECONDITION', status: 412, title: 'Target changed', current: afterPrep }))
+      .mockResolvedValueOnce(answer(afterPatch));
+    const res = await patchReceptorChoices(client, 'r1', { waters: 'keep' });
+    expect(patch).toHaveBeenCalledTimes(2);
+    expect(patch.mock.calls[0]?.[1]).toMatchObject({ params: { header: { 'If-Match': '"v1"' } } });
+    expect(patch.mock.calls[1]?.[1]).toMatchObject({ params: { header: { 'If-Match': '"v2"' } } });
+    expect(res).toBe(afterPatch);
+    expect((client.getQueryData(keys.receptor('r1')) as { etag?: string }).etag).toBe('"v3"');
+    expect(wizard.refreshPlan).toHaveBeenCalledTimes(1);
+  });
+
+  it('on 412 without err.current or with changed choices, invalidates and throws without retrying', async () => {
+    const initial = { ...doc(), etag: '"v1"', choices: { ph: 7.4, waters: 'remove', chains: ['A'] } } as unknown as ReceptorDoc;
+    const otherTab = { ...doc({ ph: 6.5 }), etag: '"v2"', choices: { ph: 6.5, waters: 'remove', chains: ['A'] } } as unknown as ReceptorDoc;
+    client.setQueryData(keys.receptor('r1'), initial);
+    const inv = vi.spyOn(client, 'invalidateQueries');
+    const patch = vi.spyOn(api, 'PATCH')
+      .mockRejectedValueOnce(new AppError({ code: 'E_ETAG', status: 412, title: 'Another tab' }))
+      .mockRejectedValueOnce(new AppError({ code: 'E_PRECONDITION', status: 412, title: 'Another tab', current: otherTab }));
+
+    await expect(patchReceptorChoices(client, 'r1', { waters: 'keep' })).rejects.toMatchObject({ status: 412 });
+    expect(patch).toHaveBeenCalledTimes(1);
+    expect(inv).toHaveBeenCalledTimes(1);
+
+    await expect(patchReceptorChoices(client, 'r1', { waters: 'keep' })).rejects.toMatchObject({ status: 412 });
+    expect(patch).toHaveBeenCalledTimes(2);
+    expect((client.getQueryData(keys.receptor('r1')) as { etag?: string }).etag).toBe('"v2"');
   });
 });
 

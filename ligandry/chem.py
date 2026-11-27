@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 RT_LN10_298K = 1.98720425864083e-3 * 298.15 * math.log(10.0)   # 1.36429 kcal/mol per pKd unit at 298.15 K
@@ -34,6 +34,7 @@ class AtomNode:
     aromatic: bool
     charge: int
     explicit_h: Optional[int]
+    chiral: Optional[str] = None
 
 
 @dataclass
@@ -46,6 +47,10 @@ class SmilesGraph:
     mw: float
     logp: float
     ring_closures: int
+    formal_charge: int = 0
+    chiral_orders: Tuple[Tuple[int, ...], ...] = ()
+    bond_dirs: Dict[Tuple[int, int], int] = field(default_factory=dict)
+    h_dirs: Dict[int, List[int]] = field(default_factory=dict)
 
 
 def _parse_bracket(content: str) -> Optional[AtomNode]:
@@ -76,10 +81,21 @@ def _parse_bracket(content: str) -> Optional[AtomNode]:
         return AtomNode(element="H", aromatic=False, charge=0, explicit_h=0)
     explicit_h = 0
     charge = 0
+    chiral: Optional[str] = None
     while idx < n:
         ch = content[idx]
         if ch == "@":
-            idx += 1
+            at_count = 0
+            while idx < n and content[idx] == "@":
+                at_count += 1
+                idx += 1
+            if at_count == 1 and idx + 2 < n and content[idx:idx + 2] == "TH" and content[idx + 2] in ("1", "2"):
+                chiral = "@" if content[idx + 2] == "1" else "@@"
+                idx += 3
+            elif at_count == 1:
+                chiral = "@"
+            elif at_count == 2:
+                chiral = "@@"
         elif ch == "H":
             idx += 1
             h_digits = ""
@@ -105,17 +121,22 @@ def _parse_bracket(content: str) -> Optional[AtomNode]:
                 charge += sign * (int(c_digits) if c_digits else 1)
         else:
             idx += 1
-    return AtomNode(element=el, aromatic=aromatic, charge=charge, explicit_h=explicit_h)
+    return AtomNode(element=el, aromatic=aromatic, charge=charge, explicit_h=explicit_h, chiral=chiral)
 
 
 def _parse_single_fragment(frag: str) -> Optional[SmilesGraph]:
     atoms: List[AtomNode] = []
     adj: List[List[Tuple[int, int]]] = []
     extra_h: List[int] = []
+    chiral_orders: List[List[int]] = []
+    bond_dirs: Dict[Tuple[int, int], int] = {}
+    h_dirs: Dict[int, List[int]] = {}
     stack: List[int] = []
-    rings: Dict[int, Tuple[int, Optional[int]]] = {}
+    rings: Dict[int, Tuple[int, Optional[int], Optional[int], int]] = {}
     prev: Optional[int] = None
     pending_bond: Optional[int] = None
+    pending_dir: Optional[int] = None
+    has_leading_h = False
     ring_closures = 0
 
     i = 0
@@ -131,14 +152,17 @@ def _parse_single_fragment(frag: str) -> Optional[SmilesGraph]:
             if stack:
                 prev = stack.pop()
             pending_bond = None
+            pending_dir = None
             i += 1
             continue
         if ch in "-=#:":
             pending_bond = {"-": 1, "=": 2, "#": 3, ":": 4}[ch]
+            pending_dir = None
             i += 1
             continue
         if ch in "/\\":
             pending_bond = pending_bond or 1
+            pending_dir = 1 if ch == "/" else -1
             i += 1
             continue
         if ch.isdigit() or ch == "%":
@@ -153,17 +177,31 @@ def _parse_single_fragment(frag: str) -> Optional[SmilesGraph]:
             if prev is None:
                 return None
             if rnum in rings:
-                other, r_bond = rings.pop(rnum)
+                other, r_bond, r_dir, other_slot = rings.pop(rnum)
                 bcode = pending_bond or r_bond
                 if bcode is None:
                     bcode = 4 if (atoms[prev].aromatic and atoms[other].aromatic) else 1
                 if other != prev and all(nb != other for nb, _ in adj[prev]):
                     adj[prev].append((other, bcode))
                     adj[other].append((prev, bcode))
+                    chiral_orders[prev].append(other)
+                    chiral_orders[other][other_slot] = prev
+                    if pending_dir is not None:
+                        bond_dirs[(prev, other)] = pending_dir
+                        bond_dirs[(other, prev)] = -pending_dir
+                    elif r_dir is not None:
+                        bond_dirs[(other, prev)] = r_dir
+                        bond_dirs[(prev, other)] = -r_dir
                     ring_closures += 1
+                else:
+                    # Remove unused placeholder if duplicate/self ring closure
+                    chiral_orders[other].pop(other_slot)
             else:
-                rings[rnum] = (prev, pending_bond)
+                slot_idx = len(chiral_orders[prev])
+                chiral_orders[prev].append(-2)
+                rings[rnum] = (prev, pending_bond, pending_dir, slot_idx)
             pending_bond = None
+            pending_dir = None
             continue
 
         node: Optional[AtomNode] = None
@@ -193,21 +231,44 @@ def _parse_single_fragment(frag: str) -> Optional[SmilesGraph]:
         if node.element == "H":
             if prev is not None:
                 extra_h[prev] += 1
+                chiral_orders[prev].append(-1)
+                if pending_dir is not None:
+                    h_dirs.setdefault(prev, []).append(pending_dir)
+            else:
+                has_leading_h = True
             pending_bond = None
+            pending_dir = None
             continue
 
         cur = len(atoms)
         atoms.append(node)
         adj.append([])
         extra_h.append(0)
+        chiral_orders.append([])
         if prev is not None:
             bcode = pending_bond
             if bcode is None:
                 bcode = 4 if (atoms[prev].aromatic and node.aromatic) else 1
             adj[prev].append((cur, bcode))
             adj[cur].append((prev, bcode))
+            chiral_orders[prev].append(cur)
+            chiral_orders[cur].append(prev)
+            if pending_dir is not None:
+                bond_dirs[(prev, cur)] = pending_dir
+                bond_dirs[(cur, prev)] = -pending_dir
+        elif has_leading_h:
+            if node.explicit_h is not None:
+                extra_h[cur] += 1
+            chiral_orders[cur].append(-1)
+            if pending_dir is not None:
+                h_dirs.setdefault(cur, []).append(-pending_dir)
+            has_leading_h = False
+        if node.explicit_h:
+            for _ in range(node.explicit_h):
+                chiral_orders[cur].append(-1)
         prev = cur
         pending_bond = None
+        pending_dir = None
 
     if not atoms or rings:
         return None
@@ -254,6 +315,7 @@ def _parse_single_fragment(frag: str) -> Optional[SmilesGraph]:
         mw += _ATOMIC_WEIGHTS.get(atom.element, 12.0) + total_h[idx] * _ATOMIC_WEIGHTS["H"]
 
     logp = _estimate_crippen_logp(atoms, adj, total_h)
+    formal_charge = sum(atom.charge for atom in atoms)
     return SmilesGraph(
         atoms=atoms,
         adj=adj,
@@ -263,6 +325,10 @@ def _parse_single_fragment(frag: str) -> Optional[SmilesGraph]:
         mw=round(mw, 2),
         logp=round(logp, 2),
         ring_closures=ring_closures,
+        formal_charge=formal_charge,
+        chiral_orders=tuple(tuple(x for x in row if x != -2) for row in chiral_orders),
+        bond_dirs=bond_dirs,
+        h_dirs=h_dirs,
     )
 
 
@@ -366,6 +432,125 @@ def circular_fp(smiles: Optional[str], radius: int = 2, n_bits: int = 2048) -> O
     return bits
 
 
+def _canonical_tetrahedral_parity(
+    chiral: Optional[str],
+    order: Sequence[int],
+    ids: Sequence[int],
+) -> int:
+    """Canonicalize SMILES `@`/`@@` parity against protonation-invariant neighbor ranks (-1 = hydrogen)."""
+    if chiral not in ("@", "@@") or len(order) not in (3, 4):
+        return 0
+    keys = [(-1, 0) if nb < 0 else (1, ids[nb]) for nb in order]
+    if len(set(keys)) != len(keys):
+        return 0
+    invs = 0
+    for i in range(len(keys)):
+        for j in range(i + 1, len(keys)):
+            if keys[i] > keys[j]:
+                invs += 1
+    base = 1 if chiral == "@" else -1
+    return base if invs % 2 == 0 else -base
+
+
+def _substituent_dir(g: SmilesGraph, center: int, partner: int, ids: Sequence[int]) -> int:
+    """Directional bond orientation (+1='/', -1='\\', 0=unspecified/achiral) from `center` to its canonical substituent."""
+    if any(nb != partner and bcode != 1 for nb, bcode in g.adj[center]):
+        return 0
+    single_nbs = [nb for nb, bcode in g.adj[center] if nb != partner and bcode == 1]
+    if len(single_nbs) == 0 or len(single_nbs) > 2:
+        return 0
+    if len(single_nbs) == 2:
+        a, b = single_nbs
+        if ids[a] == ids[b]:
+            return 0
+        ref, other = (a, b) if ids[a] > ids[b] else (b, a)
+        d_ref = g.bond_dirs.get((center, ref), 0)
+        if d_ref != 0:
+            return d_ref
+        d_other = g.bond_dirs.get((center, other), 0)
+        return -d_other if d_other != 0 else 0
+    a = single_nbs[0]
+    d_a = g.bond_dirs.get((center, a), 0)
+    if d_a != 0:
+        return d_a
+    h_list = g.h_dirs.get(center)
+    return -h_list[0] if h_list else 0
+
+
+def _compute_ez_map(g: SmilesGraph, ids: Sequence[int]) -> Dict[Tuple[int, int], str]:
+    """Compute canonical E/Z stereo tags for double bonds relative to canonicalized substituent ranks."""
+    ez: Dict[Tuple[int, int], str] = {}
+    for u in range(g.heavy_atoms):
+        for v, bcode in g.adj[u]:
+            if u < v and bcode == 2:
+                du = _substituent_dir(g, u, v, ids)
+                dv = _substituent_dir(g, v, u, ids)
+                if du != 0 and dv != 0:
+                    tag = "Z" if du == dv else "E"
+                    ez[(u, v)] = tag
+                    ez[(v, u)] = tag
+    return ez
+
+
+def protomer_skeleton_key(smiles: Optional[str]) -> Optional[str]:
+    """Protonation-invariant stereochemical heavy-atom skeleton signature (neutralizes formal charge and H counts)."""
+    g = parse_smiles_graph(smiles)
+    if g is None or g.heavy_atoms == 0:
+        return None
+    n = g.heavy_atoms
+    cur_ids: List[int] = [
+        _hash64(f"skel0:{atom.element}:{len(g.adj[i])}:{int(atom.aromatic)}:{int(g.in_ring[i])}")
+        for i, atom in enumerate(g.atoms)
+    ]
+    rounds = max(4, min(n, 8))
+    for r in range(1, rounds + 1):
+        next_ids: List[int] = []
+        for i in range(n):
+            nbr_sig = sorted((bcode, cur_ids[nb]) for nb, bcode in g.adj[i])
+            env = f"skel{r}:{cur_ids[i]}:" + ",".join(f"{b}:{nid}" for b, nid in nbr_sig)
+            next_ids.append(_hash64(env))
+        cur_ids = next_ids
+
+    ez_map: Dict[Tuple[int, int], str] = {}
+    for sr in range(1, 4):
+        t_parities = [
+            _canonical_tetrahedral_parity(
+                g.atoms[i].chiral,
+                g.chiral_orders[i] if i < len(g.chiral_orders) else (),
+                cur_ids,
+            )
+            for i in range(n)
+        ]
+        ez_map = _compute_ez_map(g, cur_ids)
+        next_ids = []
+        for i in range(n):
+            nbr_sig = sorted(
+                (bcode, ez_map.get((i, nb), ""), cur_ids[nb])
+                for nb, bcode in g.adj[i]
+            )
+            env = (
+                f"stereo{sr}:{cur_ids[i]}:t{t_parities[i]}:"
+                + ",".join(f"{b}{ez}:{nid}" for b, ez, nid in nbr_sig)
+            )
+            next_ids.append(_hash64(env))
+        cur_ids = next_ids
+
+    ez_map = _compute_ez_map(g, cur_ids)
+    edges = sorted(
+        (min(cur_ids[u], cur_ids[v]), max(cur_ids[u], cur_ids[v]), bcode, ez_map.get((u, v), ""))
+        for u in range(n)
+        for v, bcode in g.adj[u]
+        if u < v
+    )
+    payload = (
+        f"{n}:"
+        + ",".join(str(x) for x in sorted(cur_ids))
+        + "|"
+        + ",".join(f"{a}-{b}:{c}{ez}" for a, b, c, ez in edges)
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+
+
 def tanimoto(fp_a: Set[int], fp_b: Set[int]) -> float:
     """Exact Tanimoto (Jaccard) similarity in [0.0, 1.0]."""
     if not fp_a and not fp_b:
@@ -378,46 +563,74 @@ def cluster_chemotypes(
     ranked_items: Sequence[Tuple[str, Optional[str]]],
     cutoff: float = DEFAULT_TANIMOTO_CUTOFF,
 ) -> Dict[str, Dict[str, Any]]:
-    """Leader-follower sphere-exclusion clustering in rank order.
+    """Leader-follower sphere-exclusion clustering in rank order, grouping protomers of the same skeleton together.
 
-    Rank 1 seeds Cluster 1 (`is_rep=True`); each subsequent molecule joins the most similar existing cluster
-    centroid with Tanimoto >= `cutoff`, or starts a new chemotype cluster (`is_rep=True`).
+    Rank 1 seeds Cluster 1 (`is_rep=True`); protomers sharing a heavy-atom skeleton (`protomer_skeleton_key`) join
+    the same cluster as the first-seen protomer of that scaffold, and other molecules join the most similar existing
+    cluster centroid with Tanimoto >= `cutoff`, or start a new chemotype cluster (`is_rep=True`).
     """
     leaders: List[Tuple[int, str, Set[int]]] = []   # (cluster_id, rep_ligand, fp)
+    skel_cluster: Dict[str, Tuple[int, str, Set[int]]] = {}
     members_by_cluster: Dict[int, List[str]] = {}
-    raw_assignments: Dict[str, Tuple[int, bool, str, float]] = {}
+    skel_counts_by_cluster: Dict[int, Dict[str, int]] = {}
+    raw_assignments: Dict[str, Tuple[int, bool, str, float, Optional[str]]] = {}
 
     for ligand, smiles in ranked_items:
         fp = circular_fp(smiles)
         if fp is None:
             continue
+        skel = protomer_skeleton_key(smiles)
+        if skel is not None and skel in skel_cluster:
+            best_cid, best_rep, rep_fp = skel_cluster[skel]
+            members_by_cluster[best_cid].append(ligand)
+            skel_counts_by_cluster[best_cid][skel] = skel_counts_by_cluster[best_cid].get(skel, 0) + 1
+            raw_assignments[ligand] = (best_cid, False, best_rep, round(tanimoto(fp, rep_fp), 3), skel)
+            continue
+
         best_cid: Optional[int] = None
         best_rep = ligand
         best_sim = 0.0
+        best_rep_fp = fp
         for cid, rep_lig, rep_fp in leaders:
             sim = tanimoto(fp, rep_fp)
             if sim >= cutoff and sim > best_sim:
                 best_cid = cid
                 best_rep = rep_lig
                 best_sim = sim
+                best_rep_fp = rep_fp
         if best_cid is None:
             cid = len(leaders) + 1
             leaders.append((cid, ligand, fp))
             members_by_cluster[cid] = [ligand]
-            raw_assignments[ligand] = (cid, True, ligand, 1.0)
+            s_key = skel or ligand
+            skel_counts_by_cluster[cid] = {s_key: 1}
+            if skel is not None:
+                skel_cluster[skel] = (cid, ligand, fp)
+            raw_assignments[ligand] = (cid, True, ligand, 1.0, skel)
         else:
             members_by_cluster[best_cid].append(ligand)
-            raw_assignments[ligand] = (best_cid, False, best_rep, round(best_sim, 3))
+            s_key = skel or ligand
+            skel_counts_by_cluster[best_cid][s_key] = skel_counts_by_cluster[best_cid].get(s_key, 0) + 1
+            if skel is not None:
+                skel_cluster.setdefault(skel, (best_cid, best_rep, best_rep_fp))
+            raw_assignments[ligand] = (best_cid, False, best_rep, round(best_sim, 3), skel)
 
     out: Dict[str, Dict[str, Any]] = {}
-    for ligand, (cid, is_rep, rep_lig, sim) in raw_assignments.items():
+    for ligand, (cid, is_rep, rep_lig, sim, skel) in raw_assignments.items():
+        s_key = skel or ligand
+        cluster_size = len(members_by_cluster[cid])
+        protomer_count = skel_counts_by_cluster[cid][s_key]
+        skeleton_count = len(skel_counts_by_cluster[cid])
         out[ligand] = {
             "cluster_id": cid,
-            "cluster_size": len(members_by_cluster[cid]),
+            "cluster_size": cluster_size,
             "is_rep": is_rep,
             "representative": rep_lig,
             "similarity_to_rep": sim,
             "cutoff_tanimoto": cutoff,
+            "protomer_count": protomer_count,
+            "skeleton_count": skeleton_count,
+            "is_protomer_group": skeleton_count == 1 and cluster_size > 1,
         }
     return out
 

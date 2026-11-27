@@ -210,6 +210,7 @@ export function EngineCard({ engine, draftEngine, planEngine, planCurrent, schem
 
   // ---- settings: what each value returns to, how it resets, how it compares, what the fold of advanced settings shows ----
   const [query, setQuery] = useState('');
+  const [openRequest, setOpenRequest] = useState(0);
   const fieldOf = (key: string): FormField | undefined => schema?.fields.find((f) => f.key === key);
   const show = (key: string, value: unknown): string => {
     const field = fieldOf(key);
@@ -348,7 +349,8 @@ export function EngineCard({ engine, draftEngine, planEngine, planCurrent, schem
                             value={option.id}
                             checked={state.chip === option.id}
                             className="h-5 w-5 accent-[var(--ink-1)]"
-                            onChange={() =>
+                            onChange={() => {
+                              if (option.id === 'custom') setOpenRequest((c) => c + 1);
                               onEdit(
                                 (entry) => (option.id === 'custom' ? applyCustom(entry, values) : applyPreset(entry, presets.find((p) => p.id === option.id) ?? null, option.id)),
                                 settingMeta({
@@ -358,8 +360,8 @@ export function EngineCard({ engine, draftEngine, planEngine, planCurrent, schem
                                   from: state.chip === 'custom' ? copyCode('engines', 'preset.custom', 'title') : (presets.find((p) => p.id === state.chip)?.title ?? state.chip),
                                   to: option.title,
                                 }),
-                              )
-                            }
+                              );
+                            }}
                           />
                           <span>{option.title}</span>
                         </label>
@@ -391,7 +393,7 @@ export function EngineCard({ engine, draftEngine, planEngine, planCurrent, schem
               ) : null}
 
               {schema && schema.fields.length > 0 ? (
-                <AdvancedPanel persistKey={`engines:${engine.id}`} title={copy('plan.engines.fine_tuning')} changed={changedItems} rowCount={asked.length} query={query} onQuery={setQuery} defaultOpen={workbench}>
+                <AdvancedPanel persistKey={`engines:${engine.id}`} title={copy('plan.engines.fine_tuning')} changed={changedItems} rowCount={asked.length} query={query} onQuery={setQuery} defaultOpen={workbench} openRequest={openRequest}>
                   {fieldOf('maps_fld') ? (
                     <TextField
                       label={copy('engines.card.supplied_maps')}
@@ -422,6 +424,7 @@ export function EngineCard({ engine, draftEngine, planEngine, planCurrent, schem
                     onReset={resetParam}
                     renderCompare={renderCompare}
                     query={query}
+                    openAdvanced={openRequest > 0 && state.chip === 'custom'}
                   />
                 </AdvancedPanel>
               ) : null}

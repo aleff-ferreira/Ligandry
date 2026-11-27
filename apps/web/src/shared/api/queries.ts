@@ -44,6 +44,8 @@ export type FilterPreviewIn = Schemas['FilterPreviewIn'];
 export type FilterPreviewOut = Schemas['FilterPreviewOut'];
 export type KmersIn = Schemas['KmersIn'];
 export type KmersPreview = Schemas['KmersPreview'];
+export type LookupIn = Schemas['LookupIn'];
+export type LookupOut = Schemas['LookupOut'];
 export type SelectionIn = Schemas['SelectionIn'];
 export type LigandPatchIn = Schemas['LigandPatchIn'];
 export type StorageBrowse = Schemas['StorageBrowse'];
@@ -87,6 +89,12 @@ export type LedgerRow = Schemas['LedgerRow'];
 export type CompareDoc = Schemas['CompareDoc'];
 export type CompareRow = Schemas['CompareRow'];
 export type ExportDoc = Schemas['ExportDoc'];
+export type CampaignSummary = Schemas['CampaignSummaryOut'];
+export type CampaignDetail = Schemas['CampaignDetailOut'];
+export type CampaignIn = Schemas['CampaignIn'];
+export type CampaignPreflightIn = Schemas['CampaignPreflightIn'];
+export type RescoreIn = Schemas['RescoreIn'];
+export type RescoreRecord = Schemas['RescoreRecordOut'];
 
 /** The capability flags of UX_SPEC 11.5. The contract names the object `features` (1.7); the current server still
  *  sends it as `capabilities` (a boolean record) with the host tokens in `capability_tokens`. Both are read. */
@@ -500,7 +508,7 @@ export const receiptsQuery = (id: string) =>
 export const compareQuery = (
   a: string,
   b: string,
-  opts?: { mode?: 'screens' | 'engines'; x?: string; y?: string },
+  opts?: { mode?: 'screens' | 'engines' | 'replicates' | 'poses'; x?: string; y?: string },
 ) => {
   const mode = opts?.mode ?? 'screens';
   const x = opts?.x || undefined;
@@ -516,6 +524,33 @@ export const compareQuery = (
     staleTime: STALE.live,
   });
 };
+
+export const campaignsQuery = () =>
+  queryOptions({
+    queryKey: keys.campaigns(),
+    queryFn: async () => unwrap(await api.GET('/api/campaigns')),
+    staleTime: STALE.live,
+    select: (data): CampaignSummary[] => data.rows,
+  });
+
+export const campaignQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.campaign(id),
+    queryFn: async () => unwrap(await api.GET('/api/campaigns/{id}', { params: { path: { id } } })),
+    staleTime: STALE.live,
+  });
+
+export const rescoresQuery = (id: string, ligand?: string) =>
+  queryOptions({
+    queryKey: keys.rescores(id, ligand),
+    queryFn: async () =>
+      unwrap(
+        await api.GET('/api/runs/{id}/rescores', {
+          params: { path: { id }, query: ligand ? { ligand } : {} },
+        }),
+      ),
+    staleTime: STALE.live,
+  });
 
 export const exportJobQuery = (id: string) =>
   queryOptions({

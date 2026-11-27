@@ -317,4 +317,308 @@ describe('ResultsPage', () => {
     const sortedNodes = Array.from(container.querySelectorAll('[data-result-row]')).map((el) => el.getAttribute('data-result-row'));
     expect(sortedNodes).toEqual(['fragment-compact-b1', 'hit-large-scaffold-a1']);
   });
+
+  it('displays formal charge column, protomer-grouped scaffold badges, diverse-leads hidden notice, small-set nuance, and charged LE cautions', async () => {
+    const rows = [
+      {
+        rank: 1,
+        ligand: 'lig_state_anion',
+        status: 'done',
+        heavy_atoms: 22,
+        formal_charge: -1,
+        protonation: { parent: 'lig', label: 'pH 7.4 · -1 · 82%', probability: 0.82, ph: 7.4 },
+        ligand_efficiency: { state: 'value', value: 0.41, unit: 'kcal/(mol·atom)', direction: 'higher_better', basis: 'derived:le' },
+        chemotype: { cluster_id: 1, cluster_size: 2, is_rep: true, representative: 'lig_state_anion', protomer_count: 2, is_protomer_group: true },
+        scores: { autodock_dg: { state: 'value', value: -9.0, unit: 'kcal/mol', basis: 'autodock-gpu' } },
+      },
+      {
+        rank: 2,
+        ligand: 'lig_state_neutral',
+        status: 'done',
+        heavy_atoms: 22,
+        formal_charge: 0,
+        protonation: { parent: 'lig', label: 'pH 7.4 · 0 · 18%', probability: 0.18, ph: 7.4 },
+        ligand_efficiency: { state: 'value', value: 0.35, unit: 'kcal/(mol·atom)', direction: 'higher_better', basis: 'derived:le' },
+        chemotype: { cluster_id: 1, cluster_size: 2, is_rep: false, representative: 'lig_state_anion', protomer_count: 2, is_protomer_group: true },
+        scores: { autodock_dg: { state: 'value', value: -7.7, unit: 'kcal/mol', basis: 'autodock-gpu' } },
+      },
+    ];
+
+    const { container } = await mountResults(rows, {
+      text: 'Summary for small protomer set.',
+      comparable: ['AutoDock-GPU free energy'],
+      diversity: { clusters: 1, clustered: 2 },
+      found: {
+        rule: {
+          kind: 'top_fraction',
+          fraction: 0.05,
+          n: 1,
+          small_set: true,
+          effective_fraction: 0.5,
+          text: 'Hits: top 5% by AutoDock-GPU free energy (small set: rank 1 of 2 = 50%, 1 molecule)',
+        },
+      },
+    });
+
+    // Charge column displays formal charges and charged LE caution banner/tag appear
+    expect(container.querySelector('[data-result-row="lig_state_anion"] [data-charge="-1"]')!.textContent).toBe('−1');
+    expect(container.querySelector('[data-result-row="lig_state_neutral"] [data-charge="0"]')!.textContent).toBe('0');
+    expect(container.querySelector('[data-result-row="lig_state_anion"] [data-protonation-label]')!.textContent).toContain('pH 7.4 · -1 · 82%');
+    expect(container.querySelector('[data-result-row="lig_state_anion"] [data-charged-le="true"]')!.textContent).toContain('charged');
+    expect(container.querySelector('[data-result-row="lig_state_neutral"] [data-charged-le="true"]')).toBeNull();
+    expect(container.querySelector('[data-charged-le-banner]')).toBeTruthy();
+
+    // Protomer-grouped scaffold badge and small-set rule nuance
+    expect(container.querySelector('[data-result-row="lig_state_anion"]')!.textContent).toContain('Scaffold #1 (2 protomers)');
+    expect(container.querySelector('[data-small-set-rule]')!.textContent).toMatch(/Small set/i);
+
+    // Toggling Diverse leads shows hidden protomer indicator
+    fireEvent.click(screen.getByRole('radio', { name: /Diverse leads/i }));
+    expect(container.querySelectorAll('[data-result-row]').length).toBe(1);
+    expect(container.querySelector('[data-diverse-hidden]')!.textContent).toMatch(/1 sibling protomers or cluster members are hidden/i);
+  });
+
+  it('distinguishes multi-skeleton clusters (e.g. stereoisomers) from protomer groups while Diverse leads hides non-representatives', async () => {
+    const rows = [
+      {
+        rank: 1,
+        ligand: 'ibuprofen_R',
+        status: 'done',
+        heavy_atoms: 15,
+        formal_charge: -1,
+        chemotype: {
+          cluster_id: 1,
+          cluster_size: 2,
+          is_rep: true,
+          representative: 'ibuprofen_R',
+          protomer_count: 1,
+          skeleton_count: 2,
+          is_protomer_group: false,
+        },
+        scores: { autodock_dg: { state: 'value', value: -7.8, unit: 'kcal/mol', basis: 'autodock-gpu' } },
+      },
+      {
+        rank: 2,
+        ligand: 'ibuprofen_S',
+        status: 'done',
+        heavy_atoms: 15,
+        formal_charge: -1,
+        chemotype: {
+          cluster_id: 1,
+          cluster_size: 2,
+          is_rep: false,
+          representative: 'ibuprofen_R',
+          protomer_count: 1,
+          skeleton_count: 2,
+          is_protomer_group: false,
+        },
+        scores: { autodock_dg: { state: 'value', value: -7.1, unit: 'kcal/mol', basis: 'autodock-gpu' } },
+      },
+    ];
+
+    const { container } = await mountResults(rows, {
+      text: 'Stereoisomer cluster summary.',
+      comparable: ['AutoDock-GPU free energy'],
+      diversity: { clusters: 1, clustered: 2 },
+    });
+
+    const repRow = container.querySelector('[data-result-row="ibuprofen_R"]')!;
+    expect(repRow.textContent).toContain('Cluster #1 (2)');
+    expect(repRow.textContent).not.toContain('protomers');
+
+    fireEvent.click(screen.getByRole('radio', { name: /Diverse leads/i }));
+    expect(Array.from(container.querySelectorAll('[data-result-row]')).map((el) => el.getAttribute('data-result-row'))).toEqual(['ibuprofen_R']);
+    expect(container.querySelector('[data-diverse-hidden]')!.textContent).toMatch(/1 sibling protomers or cluster members are hidden/i);
+  });
+
+  it('shows hit-gated banner and suppresses unvalidated hit badges when control ROC-AUC gates hits (O7)', async () => {
+    const rows = [
+      {
+        rank: 1,
+        ligand: 'lig_candidate',
+        status: 'done',
+        heavy_atoms: 18,
+        scores: { autodock_dg: { state: 'value', value: -9.1, unit: 'kcal/mol', basis: 'autodock-gpu' } },
+      },
+    ];
+    const { container } = await mountResults(rows, {
+      text: '0 validated hits (1 candidate(s) withheld).',
+      comparable: ['AutoDock-GPU free energy'],
+      found: {
+        hits: 0,
+        hit_names: [],
+        total: 1,
+        text: '0 validated hits (1 candidate(s) withheld). Control ROC-AUC was <= 0.50.',
+        hit_gated: true,
+        hit_gate: {
+          gated: true,
+          reason_code: 'HIT_GATED_LOW_AUC',
+          reason: 'Control separation is no better than random (ROC-AUC 0.42 <= 0.50); positive hit calls are withheld.',
+          auc: 0.42,
+          auc_threshold: 0.5,
+          raw_hits: 1,
+          raw_hit_names: ['lig_candidate'],
+          failed_controls: [],
+        },
+        rule: { kind: 'top_n', text: 'top 1' },
+      },
+      hit_gated: true,
+      hit_gate: {
+        gated: true,
+        reason_code: 'HIT_GATED_LOW_AUC',
+        reason: 'Control separation is no better than random (ROC-AUC 0.42 <= 0.50); positive hit calls are withheld.',
+        auc: 0.42,
+        auc_threshold: 0.5,
+        raw_hits: 1,
+        raw_hit_names: ['lig_candidate'],
+        failed_controls: [],
+      },
+      enrichment: {
+        roc_auc: { state: 'value', value: 0.42, unit: '0 to 1', direction: 'higher_better', basis: 'enrichment' },
+        bedroc: { state: 'value', value: 0.18, unit: '0 to 1', direction: 'higher_better', basis: 'enrichment' },
+        ef_1: { state: 'value', value: 0.5, basis: 'enrichment' },
+        ef_5: { state: 'value', value: 0.5, basis: 'enrichment' },
+        n_actives: 2,
+        n_decoys: 2,
+      },
+    });
+
+    const banner = container.querySelector('[data-testid="hit-gated-banner"]');
+    expect(banner).toBeTruthy();
+    expect(banner?.getAttribute('data-hit-gated')).toBe('true');
+    expect(banner?.textContent).toContain('0.42');
+    expect(banner?.textContent).toMatch(/Control separation is no better than random/i);
+    expect(container.querySelectorAll('[data-hit-badge]').length).toBe(0);
+  });
+
+  it('prefers hitGate.auc over enrichment.roc_auc in the hit-gated banner when they differ', async () => {
+    const rows = [
+      {
+        rank: 1,
+        ligand: 'lig_candidate',
+        status: 'done',
+        heavy_atoms: 18,
+        scores: { autodock_dg: { state: 'value', value: -9.4, unit: 'kcal/mol', basis: 'autodock-gpu' } },
+      },
+    ];
+    const { container } = await mountResults(rows, {
+      text: '0 validated hits (1 candidate(s) withheld). Control ROC-AUC was <= 0.50.',
+      comparable: ['AutoDock-GPU free energy'],
+      found: {
+        hits: 0,
+        hit_names: [],
+        total: 1,
+        text: '0 validated hits (1 candidate(s) withheld). Control ROC-AUC was <= 0.50.',
+        hit_gated: true,
+        hit_gate: {
+          gated: true,
+          reason_code: 'HIT_GATED_LOW_AUC',
+          reason: 'Control separation is no better than random (ROC-AUC 0.42 <= 0.50); positive hit calls are withheld.',
+          auc: 0.42,
+          auc_threshold: 0.5,
+          raw_hits: 1,
+          raw_hit_names: ['lig_candidate'],
+          failed_controls: [],
+        },
+        rule: { kind: 'top_n', text: 'top 1' },
+      },
+      hit_gated: true,
+      hit_gate: {
+        gated: true,
+        reason_code: 'HIT_GATED_LOW_AUC',
+        reason: 'Control separation is no better than random (ROC-AUC 0.42 <= 0.50); positive hit calls are withheld.',
+        auc: 0.42,
+        auc_threshold: 0.5,
+        raw_hits: 1,
+        raw_hit_names: ['lig_candidate'],
+        failed_controls: [],
+      },
+      enrichment: {
+        roc_auc: { state: 'value', value: 0.65, unit: '0 to 1', direction: 'higher_better', basis: 'enrichment' },
+        bedroc: { state: 'value', value: 0.31, unit: '0 to 1', direction: 'higher_better', basis: 'enrichment' },
+        ef_1: { state: 'value', value: 1.2, basis: 'enrichment' },
+        ef_5: { state: 'value', value: 1.1, basis: 'enrichment' },
+        n_actives: 2,
+        n_decoys: 4,
+      },
+    });
+
+    const banner = container.querySelector('[data-testid="hit-gated-banner"]');
+    expect(banner).toBeTruthy();
+    expect(banner?.textContent).toContain('0.42');
+    expect(banner?.textContent).not.toContain('0.65');
+  });
+
+  it('renders hit badge on validated hit_names when not gated', async () => {
+    const rows = [
+      {
+        rank: 1,
+        ligand: 'lig_valid_hit',
+        status: 'done',
+        heavy_atoms: 18,
+        scores: { autodock_dg: { state: 'value', value: -9.6, unit: 'kcal/mol', basis: 'autodock-gpu' } },
+      },
+    ];
+    const { container } = await mountResults(rows, {
+      text: '1 of 1 molecule is a hit.',
+      comparable: ['AutoDock-GPU free energy'],
+      found: {
+        hits: 1,
+        hit_names: ['lig_valid_hit'],
+        total: 1,
+        text: '1 of 1 molecule is a hit.',
+        hit_gated: false,
+        rule: { kind: 'top_n', text: 'top 1' },
+      },
+      hit_gated: false,
+    });
+
+    expect(container.querySelector('[data-testid="hit-gated-banner"]')).toBeNull();
+    expect(container.querySelectorAll('[data-hit-badge]').length).toBe(1);
+  });
+
+  it('surfaces cofactor-free receptor warning banner when extension engines excluded cofactors', async () => {
+    const rows = [
+      {
+        rank: 1,
+        ligand: 'lig_b2',
+        status: 'done',
+        heavy_atoms: 18,
+        scores: { boltz2: { state: 'value', value: 0.85, unit: 'confidence', basis: 'boltz2' } },
+      },
+    ];
+    const { container } = await mountResults(rows, {
+      text: 'Completed.',
+      cofactor_warnings: [
+        { engine: 'boltz2', receptor_mode: 'sequence_only', cofactors_excluded: true, excluded_cofactors: ['ZN', 'CA'], waters_excluded: true },
+      ],
+    });
+    const banner = container.querySelector('[data-results-cofactor-warning]') as HTMLElement;
+    expect(banner).toBeTruthy();
+    expect(banner.textContent).toContain('boltz2');
+    expect(banner.textContent).toContain('ZN, CA');
+  });
+
+  it('uses apo sequence-only wording instead of excluded cofactors when apo receptor has no cofactors or waters', async () => {
+    const rows = [
+      {
+        rank: 1,
+        ligand: 'lig_b2_apo',
+        status: 'done',
+        heavy_atoms: 18,
+        scores: { boltz2: { state: 'value', value: 0.85, unit: 'confidence', basis: 'boltz2' } },
+      },
+    ];
+    const { container } = await mountResults(rows, {
+      text: 'Completed.',
+      cofactor_warnings: [
+        { engine: 'boltz2', receptor_mode: 'sequence_only', cofactors_excluded: false, excluded_cofactors: [], waters_excluded: false },
+      ],
+    });
+    const banner = container.querySelector('[data-results-cofactor-warning]') as HTMLElement;
+    expect(banner).toBeTruthy();
+    expect(banner.textContent).toContain('boltz2');
+    expect(banner.textContent).toContain('sequence-only prediction; no cofactors or waters in input');
+    expect(banner.textContent).not.toContain('excluded');
+  });
 });

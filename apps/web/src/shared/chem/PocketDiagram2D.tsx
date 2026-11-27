@@ -3,8 +3,9 @@
 import { useMemo, useRef } from 'react';
 import { formatCount, formatDecimal } from '../lib';
 import { copy } from '../messages';
-import { themeColors } from '../theme';
-import { Button, Tag } from '../ui';
+import { Button, Tag, downloadPngElement, downloadSvgElement, resolveSvgTokens } from '../ui';
+
+export { resolveSvgTokens };
 
 export interface PocketContact {
   residue: string;
@@ -325,14 +326,6 @@ function HydrophobicArc({ node }: { node: ResidueNode }) {
   );
 }
 
-/** Resolve CSS custom properties into print-ready light theme palette values for standalone SVG export. */
-export function resolveSvgTokens(svgMarkup: string): string {
-  const palette = themeColors.light as Record<string, string>;
-  return svgMarkup.replace(/var\(--([a-z0-9-]+)\)/gi, (_match, key: string) => {
-    return palette[key] ?? palette['ink-1'] ?? 'currentColor';
-  });
-}
-
 export function PocketDiagram2D({
   ligandName,
   contacts,
@@ -361,20 +354,11 @@ export function PocketDiagram2D({
     ligandName.length > 14 ? `${ligandName.slice(0, 13)}…` : ligandName;
 
   const handleDownloadSvg = () => {
-    if (!svgRef.current || typeof XMLSerializer === 'undefined') return;
-    const raw = new XMLSerializer().serializeToString(svgRef.current);
-    const resolved = resolveSvgTokens(raw);
-    const blob = new Blob([resolved], {
-      type: 'image/svg+xml;charset=utf-8',
-    });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = `${ligandName}-pocket-2d.svg`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    URL.revokeObjectURL(url);
+    downloadSvgElement(svgRef.current, `${ligandName}-pocket-2d.svg`);
+  };
+
+  const handleDownloadPng = () => {
+    downloadPngElement(svgRef.current, `${ligandName}-pocket-2d.png`);
   };
 
   const presentKinds = Array.from(new Set(nodes.map((n) => n.interaction)));
@@ -393,9 +377,14 @@ export function PocketDiagram2D({
             {copy('results.molecule.diagram_subtitle')}
           </p>
         </div>
-        <Button size="sm" variant="secondary" onClick={handleDownloadSvg}>
-          {copy('results.molecule.diagram_export_svg')}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="secondary" onClick={handleDownloadSvg}>
+            {copy('results.molecule.diagram_export_svg')}
+          </Button>
+          <Button size="sm" variant="secondary" onClick={handleDownloadPng}>
+            {copy('results.molecule.diagram_export_png')}
+          </Button>
+        </div>
       </div>
 
       <div className="flex justify-center overflow-x-auto rounded-2 border border-line bg-surface-2 p-3">

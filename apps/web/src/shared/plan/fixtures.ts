@@ -178,7 +178,7 @@ export function engineSchema(id: 'autodock-gpu' | 'gnina'): Record<string, unkno
           default: 'ad',
           'x-ligandry': x({ label: 'Local-search method', help: 'How each candidate pose is refined.', level: 'advanced', engine_default: 'ad', kind: 'choice', warnings: ['ADG-LS-HEUR', 'ADG-LS-NOT-DOCKING'] }),
         },
-        nev: { type: 'integer', default: 2500000, minimum: 1, 'x-ligandry': x({ label: 'Hard evaluation limit', help: 'An absolute cap on evaluations per run.', unit: 'evaluations', level: 'advanced', engine_default: 2500000, visible_if: 'heuristics == false' }) },
+        nev: { type: 'integer', default: 2500000, minimum: 1, 'x-ligandry': x({ label: 'Hard evaluation limit', help: 'An absolute cap on evaluations per run.', unit: 'evaluations', level: 'basic', engine_default: 2500000, visible_if: 'heuristics == false' }) },
         seed: { type: 'integer', 'x-ligandry': x({ label: 'Random seed', help: 'Makes a run repeatable.', level: 'basic', group: 'Reproducibility', kind: 'seed' }) },
         devnum: { type: 'integer', 'x-ligandry': x({ label: 'Graphics card', help: 'Which graphics card to use.', level: 'basic', group: 'Hardware', kind: 'device', index_base: 1 }) },
         gbest: { type: 'boolean', default: true, 'x-ligandry': x({ label: 'Save the best pose file', help: 'Ligandry needs it for the viewer.', level: 'managed', group: 'Results', kind: 'switch', engine_default: true }) },
