@@ -64,6 +64,11 @@ const TARGETS = {
     chains: [{ id: 'A', residues: 212, atoms: 3184, kind: 'protein' }],
     altlocs: [{ residue: 'A:3', altlocs: ['A', 'B'], chosen: 'A' }],
     waters: 112,
+    water_instances: [
+      { id: 'A:301', chain: 'A', resname: 'HOH', resseq: 301, polymer_distance_A: 2.7 },
+      { id: 'A:302', chain: 'A', resname: 'HOH', resseq: 302, polymer_distance_A: 2.9 },
+      { id: 'A:315', chain: 'A', resname: 'HOH', resseq: 315, polymer_distance_A: 3.4 },
+    ],
     // The two hetero groups that make the hetero_group Decision real (MD7, HT20): neither has a default.
     hetero: [
       { code: 'FAD', copies: 1, atoms: 53, kind: 'cofactor', in_pocket: true, decision: 'hetero_group', default: null },
@@ -79,10 +84,55 @@ const TARGETS = {
     pockets: [],
     used_by: [],
   },
+  'tgt-mmp1-zn': {
+    id: 'tgt-mmp1-zn',
+    name: '3SHI_mmp1_zn.pdb',
+    filename: '3SHI_mmp1_zn.pdb',
+    format: 'pdb',
+    sha256: '35h1000000000000000000000000000000000000000000000000000000000000',
+    size_bytes: 284_000,
+    atoms: 4120,
+    heavy_atoms: 4120,
+    hydrogens: 0,
+    hydrogens_state: 'absent',
+    models: 1,
+    model_chosen: 1,
+    chains: [
+      { id: 'A', residues: 162, atoms: 1370, keep: true, kind: 'protein', gaps: [] },
+      { id: 'M', residues: 162, atoms: 1375, keep: true, kind: 'protein', gaps: [] },
+      { id: 'G', residues: 162, atoms: 1375, keep: false, kind: 'protein', gaps: [] },
+    ],
+    altlocs: [],
+    waters: { count: 86, choice: 'remove' },
+    water_instances: [
+      { id: 'M:70', chain: 'M', resname: 'HOH', resseq: 70, polymer_distance_A: 2.1 },
+      { id: 'M:268', chain: 'M', resname: 'HOH', resseq: 268, polymer_distance_A: 2.8 },
+    ],
+    hetero: [
+      { key: 'ZN', resname: 'ZN', chain: 'A', count: 2, atoms: 2, category: 'metal', role_label: 'zinc ion', default: null, choice: null, decision_id: 'hetero_group:ZN' },
+      { key: 'ZN', resname: 'ZN', chain: 'M', count: 2, atoms: 2, category: 'metal', role_label: 'zinc ion', default: null, choice: null, decision_id: 'hetero_group:ZN' },
+      { key: 'CA', resname: 'CA', chain: 'M', count: 3, atoms: 3, category: 'metal', role_label: 'calcium ion', default: null, choice: null, decision_id: 'hetero_group:CA' },
+      { key: 'ZN', resname: 'ZN', chain: 'G', count: 2, atoms: 2, category: 'metal', role_label: 'zinc ion', default: null, choice: null, decision_id: 'hetero_group:ZN' },
+    ],
+    nonstandard_residues: [],
+    disulfides: 0,
+    ph: 7.4,
+    ph_used: true,
+    histidines: [
+      { id: 'A:10', chain: 'A', from_file: null, propka: null, choice: null },
+      { id: 'M:222', chain: 'M', from_file: null, propka: null, choice: null },
+      { id: 'M:218', chain: 'M', from_file: 'HIE', propka: null, choice: null },
+      { id: 'G:50', chain: 'G', from_file: null, propka: null, choice: null },
+    ],
+    prepared: null,
+    is_example: false,
+    pockets: [],
+    used_by: [],
+  },
 };
 
 export function receptorsPage() {
-  const rows = Object.values(TARGETS).map((t) => ({ ...t, created_at: iso(-86400_000), updated_at: iso(-3600_000), etag: `"${t.id}-1"`, source: { kind: 'sample', detail: 'Example data' }, flexibility: null, prepared: { ok: true, at: iso(-3600_000), sha256: t.sha256 }, prepare_job: null, bounding_box: null, center_of_mass: null }));
+  const rows = Object.values(TARGETS).map((t) => ({ ...t, created_at: iso(-86400_000), updated_at: iso(-3600_000), etag: `"${t.id}-1"`, source: { kind: 'sample', detail: 'Example data' }, flexibility: null, prepared: t.prepared === undefined ? { ok: true, at: iso(-3600_000), sha256: t.sha256 } : t.prepared, prepare_job: null, bounding_box: null, center_of_mass: null }));
   return { rows, next_cursor: null, total: rows.length, total_is_estimate: false, applied: { sort: '', filter: '', q: '' } };
 }
 export function receptorDoc(scenarioUnused, id) {
@@ -741,7 +791,7 @@ export function settingsDoc(sc, patch, session = 'default') {
       ],
     },
     advanced: { expert_controls: false, lan_access: false, port: 8000, background_at_login: false, log_level: 'info', allow_server_paths: false },
-    about: { version: PKG_VERSION, licences_url: '/api/settings/licences', citations: [{ id: 'autodock-gpu', text: 'Santos-Martins et al. (2021) J. Chem. Theory Comput. 17:1060.' }, { id: 'gnina', text: 'McNutt et al. (2021) J. Cheminform. 13:43.' }] },
+    about: { version: PKG_VERSION, licences_url: '/api/settings/licences', citations: [{ id: 'autodock-gpu', text: 'Santos-Martins et al. (2021) J. Chem. Theory Comput. 17:1060.' }, { id: 'gnina', text: 'McNutt et al. (2025) J. Cheminform. 17:28.' }] },
     updated_at: iso(),
     etag: '"settings-1"',
   };

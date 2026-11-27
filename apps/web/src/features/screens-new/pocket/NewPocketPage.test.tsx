@@ -3,8 +3,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { keys, type BoxCheckDoc, type Draft, type ReceptorDoc } from '../../../shared/api';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { api, keys, type BoxCheckDoc, type Draft, type ReceptorDoc } from '../../../shared/api';
 import { planFixtures as f, unexplainedDisabledControls, wizard, type DraftTransport } from '../../../shared/plan';
 import { CapabilitiesProvider, type FeatureFlags } from '../../../shared/shell';
 import { ToastProvider, TooltipProvider } from '../../../shared/ui';
@@ -223,6 +223,157 @@ describe('NEW.POCKET page', () => {
       expect(screen.getByText(/Box exceeds AutoDock-GPU grid ceiling/)).toBeTruthy();
     });
     expect(screen.getByText('blocked')).toBeTruthy();
+    expect(unexplainedDisabledControls(container)).toEqual([]);
+  });
+
+  it('runs cognate redock job, polls status, and renders RMSD figure + pass tag against server threshold (O7)', async () => {
+    const baseDraft = f.draftDoc();
+    const boxedDraft = f.draftDoc({
+      id: 'drf-redock',
+      target: { ...baseDraft.target, receptor_id: RECEPTOR_DOC.id },
+      pocket: {
+        ...baseDraft.pocket,
+        box: { center: [59, 58.5, 49], size: [30, 26.25, 26.25] },
+        source: { way: 'ligand', detail: 'FAD' },
+      },
+      engines: [{ ...baseDraft.engines[0]!, id: 'autodock-gpu', use: true, preset: 'balanced' }],
+    });
+    bindDraft(boxedDraft);
+
+    const checkDoc: BoxCheckDoc = {
+      box: {
+        center: [59, 58.5, 49],
+        size: [30, 26.25, 26.25],
+        size_snapped: [30, 26.25, 26.25],
+        spacing: 0.375,
+        intervals: [80, 70, 70],
+        points: [81, 71, 71],
+        volume_A3: 20671.875,
+        source: { way: 'ligand', detail: 'FAD' },
+        snapped_notes: [],
+      },
+      checks: [],
+      residues_inside: { count: 42, names: ['A:461'] },
+      buried_fraction: 0.55,
+      per_engine: {
+        'autodock-gpu': { status: 'ok', notice_ids: [], limit: { max_points: 128, max_edge_A: 47.625 } },
+      },
+      cost: {
+        autogrid_seconds: { low: 1, high: 3 },
+        maps_bytes: 1024,
+        evidence: 'estimate',
+        basis: 'autodock-gpu',
+        cached: false,
+        cache_key: null,
+        receptor_atoms: 7420,
+      },
+      longest_molecule: null,
+    } as unknown as BoxCheckDoc;
+
+    const postSpy = vi.spyOn(api, 'POST').mockImplementation(async (url: string) => {
+      if (url === '/api/receptors/{id}/redock') {
+        return { data: { job_id: 'job-redock-1', kind: 'receptor.redock', status: 'queued' } } as never;
+      }
+      if (url === '/api/receptors/{id}/box/check') {
+        return { data: checkDoc } as never;
+      }
+      return { data: {} } as never;
+    });
+    const getSpy = vi.spyOn(api, 'GET').mockImplementation(async (url: string) => {
+      if (url === '/api/engines') {
+        return { data: [{ id: 'autodock-gpu', name: 'AutoDock-GPU', state: 'ready', installed: true }] } as never;
+      }
+      if (url === '/api/receptors/{id}') {
+        return { data: RECEPTOR_DOC } as never;
+      }
+      if (url === '/api/jobs/{id}') {
+        return { data: { job_id: 'job-redock-1', kind: 'receptor.redock', status: 'finished' } } as never;
+      }
+      if (url === '/api/receptors/{id}/redock') {
+        return {
+          data: {
+            run_id: 'run-redock-1',
+            pose_id: 'pose-1',
+            rmsd_A: { state: 'value', value: 1.14, unit: 'Å', basis: 'redock:symmetry_rmsd' },
+            threshold_A: { value: 2.0, source: 'Pose redocking standard (< 2.0 Å)' },
+            pass: true,
+            seconds: 1.8,
+            engine: 'autodock-gpu',
+            sentence: 'Cognate ligand FAD redocked to 1.14 Å RMSD (< 2.0 Å threshold).',
+          },
+        } as never;
+      }
+      return { data: {} } as never;
+    });
+
+    try {
+      const { container } = await mountPocket({ redock_check: true }, (client) => {
+        client.setQueryData(keys.receptor(RECEPTOR_DOC.id), RECEPTOR_DOC);
+        client.setQueryData(
+          ['box-check', RECEPTOR_DOC.id, [59, 58.5, 49], [30, 26.25, 26.25], null, ['autodock-gpu'], undefined, null],
+          checkDoc,
+        );
+      });
+
+      const runBtn = container.querySelector('[data-testid="redock-run-btn"]') as HTMLButtonElement;
+      expect(runBtn).toBeTruthy();
+      fireEvent.click(runBtn);
+
+      await waitFor(() => {
+        expect(postSpy).toHaveBeenCalledWith('/api/receptors/{id}/redock', expect.objectContaining({ params: { path: { id: RECEPTOR_DOC.id } } }));
+      });
+
+      await waitFor(() => {
+        const res = container.querySelector('[data-testid="redock-result"]');
+        expect(res).toBeTruthy();
+        expect(res?.textContent).toContain('1.14');
+        expect(res?.textContent).toMatch(/Cognate ligand FAD redocked/i);
+        expect(res?.textContent).toMatch(/Pose redocking standard/i);
+      });
+      expect(getSpy).toHaveBeenCalled();
+    } finally {
+      postSpy.mockRestore();
+      getSpy.mockRestore();
+    }
+  });
+
+  it('excludes metal, ion, and additive hetero groups from redockable reference options on metalloproteins', async () => {
+    const metalloproteinDoc = {
+      ...RECEPTOR_DOC,
+      id: 'mmp1-zn-only',
+      name: 'MMP-1 catalytic zinc',
+      hetero: [
+        { key: 'ZN', resname: 'ZN', chain: 'A', count: 1, atoms: 1, category: 'metal', role_label: 'zinc ion', per_engine: [] },
+        { key: 'GOL', resname: 'GOL', chain: 'A', count: 1, atoms: 6, category: 'additive', role_label: 'glycerol', per_engine: [] },
+      ],
+    } as unknown as ReceptorDoc;
+
+    const draft = f.draftDoc({
+      id: 'drf-zn-only',
+      target: { receptor_id: metalloproteinDoc.id },
+      pocket: {
+        box: { center: [10, 10, 10], size: [20, 20, 20] },
+        spacing: 0.375,
+        padding: 4,
+        source: { way: 'coordinates', detail: null },
+        pocket_id: null,
+        reference_file_id: null,
+      },
+    });
+    bindDraft(draft);
+
+    const { container } = await mountPocket({ redock_check: true }, (client) => {
+      client.setQueryData(keys.receptor(metalloproteinDoc.id), metalloproteinDoc);
+      client.setQueryData(['receptor-structure', metalloproteinDoc.id, 'cleaned'], SAMPLE_PDB);
+      client.setQueryDefaults(['box-check'], { queryFn: async () => null });
+    });
+
+    const runBtn = (await screen.findByTestId('redock-run-btn')) as HTMLButtonElement;
+    expect(runBtn.disabled).toBe(true);
+    expect(screen.getAllByText('No molecule to compare with. Add a known binder as a control in the Molecules step instead.').length).toBeGreaterThan(0);
+    // ZN remains available for pocket centering ("Around a molecule already in the structure"), only redocking is disabled
+    const wayRadio = screen.getByRole('radio', { name: /Around a molecule already in the structure/ }) as HTMLInputElement;
+    expect(wayRadio.disabled).toBe(false);
     expect(unexplainedDisabledControls(container)).toEqual([]);
   });
 });

@@ -119,8 +119,12 @@ export function AdditivesSetting({ receptor, onPatchChoices }: RowProps) {
     <div className="space-y-2" data-setting="target:additives">
       {receptor.additives.map((a) => (
         <Switch
-          key={a.key}
-          label={copy('plan.target.report.additive_keep', { name: `${a.resname} (×${formatCount(a.count)})` })}
+          key={`${a.key}:${a.chain ?? ''}`}
+          label={copy('plan.target.report.additive_keep', {
+            name: a.chain
+              ? copy('plan.target.report.additive_chain', { resname: a.resname, chain: a.chain, count: formatCount(a.count) })
+              : `${a.resname} (×${formatCount(a.count)})`,
+          })}
           checked={a.choice === 'keep'}
           onChange={(keep) => onPatchChoices({ hetero: { [a.key]: keep ? 'keep' : 'remove' } })}
         />

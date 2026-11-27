@@ -36,8 +36,9 @@ WORKER = Path(__file__).parent / "validity_worker.py"
 REFERENCE = Path(__file__).parent / "reference" / "posebusters_reference.json"
 ENV_OVERRIDE = "LIGANDRY_VALIDITY_PYTHON"
 SCHEMA = 1                                               # of the cached answers; raise it when their shape changes
-WORKER_VERSION = 2                                       # raise it when the worker's answers change for the same input (2: the metal_contact check)
+WORKER_VERSION = 3                                       # raise it when the worker's answers change for the same input (3: non_donor_metal_contact + paired_receptor)
 RECEPTOR_FRAME_ENGINES = ("autodock-gpu", "gnina", "vina-gpu")
+PAIRED_FRAME_ENGINES = ("boltz2", "dynamicbind")
 PUBLISHED_IDS = [(cid, group) for cid, group, _ in PUBLISHED]
 ADDED_IDS = [(cid, group) for cid, group, _ in ADDED]
 GROUPS = ("chemistry", "intramolecular", "intermolecular")
@@ -175,12 +176,53 @@ def outcome_of(checks: Dict[str, Dict[str, Any]]) -> Tuple[str, List[str]]:
 
 
 def cached_summary(run_directory: Path, row: Dict[str, Any], n: int) -> Optional[Dict[str, Any]]:
-    """What is already known about one pose (outcome, failed checks, tool), or None. Never computes: used by exports."""
+    """What is already known about one pose (outcome, failed checks, tool, non-donor metal clash), or None. Never computes: used by exports/reports."""
     entry = _read_cache(_cache_file(run_directory, row.get("key") or "")).get("poses", {}).get(str(n))
     if not entry:
         return None
     outcome, failed = outcome_of(entry.get("checks") or {})
-    return {"outcome": outcome, "failed": failed, "tool": f"PoseBusters {(entry.get('versions') or {}).get('posebusters')}"}
+    added = entry.get("added") or {}
+    nd_check = added.get("non_donor_metal_contact")
+    nd_state = nd_check.get("state") if isinstance(nd_check, dict) else None
+    nd_clash: Optional[bool] = True if nd_state == "fail" else (False if nd_state == "pass" else None)
+    nd_detail = nd_check.get("detail") if isinstance(nd_check, dict) and isinstance(nd_check.get("detail"), dict) else None
+    return {
+        "outcome": outcome,
+        "failed": failed,
+        "tool": f"PoseBusters {(entry.get('versions') or {}).get('posebusters')}",
+        "non_donor_metal_clash": nd_clash,
+        "non_donor_metal_detail": nd_detail,
+    }
+
+
+def cached_metal_clashes(run_directory: Path, rows: Sequence[Dict[str, Any]], n: int = 1) -> List[Dict[str, Any]]:
+    """Collect cached `non_donor_metal_contact` failures across result rows without spawning PoseBusters."""
+    clashes: List[Dict[str, Any]] = []
+    if not run_directory or not Path(run_directory).is_dir():
+        return clashes
+    for row in rows:
+        key = row.get("key")
+        if not key:
+            continue
+        cache = _read_cache(_cache_file(Path(run_directory), key))
+        poses = cache.get("poses") or {}
+        for pose_n_str, entry in poses.items():
+            if not isinstance(entry, dict):
+                continue
+            nd_check = (entry.get("added") or {}).get("non_donor_metal_contact")
+            if isinstance(nd_check, dict) and nd_check.get("state") == "fail":
+                detail = nd_check.get("detail") if isinstance(nd_check.get("detail"), dict) else {}
+                clashes.append({
+                    "ligand": row.get("ligand"),
+                    "engine": row.get("engine"),
+                    "pose": pose_n_str,
+                    "closest_angstrom": detail.get("closest_angstrom"),
+                    "cutoff_angstrom": detail.get("cutoff_angstrom") or detail.get("limit_angstrom") or 2.8,
+                    "ligand_atom": detail.get("ligand_atom"),
+                    "metal_atom": detail.get("metal_atom"),
+                })
+                break
+    return clashes
 
 
 # ---- the worker -----------------------------------------------------------------------------------
@@ -225,16 +267,22 @@ def compute(run_directory: Path, run: Dict[str, Any], wanted: Sequence[Tuple[Dic
     receptor_text, receptor_info = pose_layer.receptor_pdb(run, Path(run_directory))
     planned = planned_for(run, ligand, Path(run_directory))
     texts: Dict[Tuple[str, int], str] = {}
+    pose_receptors: Dict[Tuple[str, int], Tuple[str, str, str]] = {}
     errors: Dict[Tuple[str, int], Dict[str, Any]] = {}
+    receptor_sha = _sha(receptor_text)
     for row, n in wanted:
+        slot = (row["key"], n)
         try:
-            texts[(row["key"], n)] = _record(pose_layer.pose_text(row, n, "sdf", prefix)[0])
+            texts[slot] = _record(pose_layer.pose_text(row, n, "sdf", prefix, receptor_text=receptor_text)[0])
+            if row["engine"] in PAIRED_FRAME_ENGINES:
+                paired_text, _ = pose_layer.pose_text(row, n, "pdb", prefix, receptor_text=receptor_text, part="protein")
+                pose_receptors[slot] = (paired_text, _sha(paired_text), "paired predicted protein (cofactor-free)")
+            else:
+                pose_receptors[slot] = (receptor_text, receptor_sha, str(receptor_info.get("source") or ""))
         except PoseError as exc:
             if exc.code == "E_POSE_CONVERTER_MISSING":
                 raise ValidityError("E_WORKER_UNAVAILABLE", exc.title, cause=exc.cause, status=503, install="rdkit-meeko")
-            errors[(row["key"], n)] = {"error": {"code": exc.code, "title": exc.title, "cause": exc.cause}}
-    receptor_sha = _sha(receptor_text)
-    base = _sha(SCHEMA, WORKER_VERSION, receptor_sha, planned["sha"])
+            errors[slot] = {"error": {"code": exc.code, "title": exc.title, "cause": exc.cause}}
     caches: Dict[str, Dict[str, Any]] = {}
     todo: List[Tuple[Dict[str, Any], int, str]] = []
     for row, n in wanted:
@@ -243,7 +291,8 @@ def compute(run_directory: Path, run: Dict[str, Any], wanted: Sequence[Tuple[Dic
             out[slot] = errors[slot]
             continue
         cache = caches.setdefault(row["key"], _read_cache(_cache_file(run_directory, row["key"])))
-        input_sha = _sha(base, texts[slot])
+        _, rec_sha_i, _ = pose_receptors[slot]
+        input_sha = _sha(SCHEMA, WORKER_VERSION, rec_sha_i, planned["sha"], texts[slot])
         entry = cache["poses"].get(str(n))
         if not refresh and _fresh(entry, input_sha):
             out[slot] = {**entry, "cached": True}
@@ -257,8 +306,17 @@ def compute(run_directory: Path, run: Dict[str, Any], wanted: Sequence[Tuple[Dic
         workdir.mkdir(parents=True, exist_ok=True)
         try:
             (workdir / "poses.sdf").write_text("".join(texts[(row["key"], n)] for row, n, _ in todo))
-            (workdir / "receptor.pdb").write_text(receptor_text)
-            job = {"poses": str(workdir / "poses.sdf"), "protein": str(workdir / "receptor.pdb"), "out": str(workdir / "out.json"),
+            rec_files: Dict[str, str] = {}
+            proteins_list: List[str] = []
+            for row, n, _ in todo:
+                r_text, r_sha, _ = pose_receptors[(row["key"], n)]
+                if r_sha not in rec_files:
+                    r_path = workdir / f"receptor_{len(rec_files)}.pdb"
+                    r_path.write_text(r_text)
+                    rec_files[r_sha] = str(r_path)
+                proteins_list.append(rec_files[r_sha])
+            job = {"poses": str(workdir / "poses.sdf"), "protein": proteins_list[0], "proteins": proteins_list,
+                   "out": str(workdir / "out.json"),
                    "planned": {"sdf": planned["sdf"], "smiles": planned["smiles"]} if planned["source"] else None,
                    "workers": 0 if len(todo) < 16 else min(4, len(todo) // 16)}
             answer = _run_worker(python, job, workdir, timeout=min(900.0, 90.0 + 4.0 * len(todo)))
@@ -276,12 +334,13 @@ def compute(run_directory: Path, run: Dict[str, Any], wanted: Sequence[Tuple[Dic
                                        "cause": (posed or {}).get("error") or "the pose could not be read"}}
                 continue
             published_ids, added_ids = {i for i, _ in PUBLISHED_IDS}, {i for i, _ in ADDED_IDS}
+            r_text, r_sha, r_src = pose_receptors[slot]
             entry = {"input_sha": input_sha, "at": now, "versions": answer.get("versions") or {},
                      "planned": {**(answer.get("planned") or {}), "source": planned["source"]}, "thresholds": answer.get("thresholds") or {},
                      "checks": {cid: c for cid, c in posed["checks"].items() if cid in published_ids},
                      "added": {cid: c for cid, c in posed["checks"].items() if cid in added_ids},
-                     "inputs": {"receptor_sha256": receptor_sha, "pose_sha256": _sha(texts[slot]), "receptor": receptor_info.get("source"),
-                                "cofactor_atoms": cofactor_atoms(receptor_text)}}
+                     "inputs": {"receptor_sha256": r_sha, "pose_sha256": _sha(texts[slot]), "receptor": r_src,
+                                "cofactor_atoms": cofactor_atoms(r_text)}}
             fresh_entries.setdefault(row["key"], {})[str(n)] = entry
             out[slot] = {**entry, "cached": False}
         for key, entries in fresh_entries.items():              # merge into what is on disk now, not what was read before the run
@@ -330,20 +389,33 @@ def pose_doc(run_id: str, row: Dict[str, Any], n: int, answer: Dict[str, Any], b
             "planned": answer.get("planned"), "inputs": answer.get("inputs")}
 
 
-def _engine_doc(row: Dict[str, Any], listing: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _has_paired_complex(row: Dict[str, Any], listing: Dict[str, Any]) -> bool:
+    engine = row["engine"]
+    if engine not in PAIRED_FRAME_ENGINES or not listing.get("available"):
+        return False
+    poses = listing.get("poses") or []
+    return any(p.get("has_induced_receptor") and (engine != "boltz2" or p.get("has_ligand", True)) for p in poses)
+
+
+def _engine_doc(row: Dict[str, Any], listing: Dict[str, Any], rec_prov: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """None when the engine's poses can be checked; otherwise the engine's whole answer: not applicable, with the reason."""
     engine = row["engine"]
     frame = pose_layer.FRAME.get(engine, "receptor")
     if row["status"] != "done":
-        return {"state": "not_applicable", "frame": frame, "reason": f"this molecule has no result from {engine}: {row.get('error') or row['status']}", "code": "VAL-NO-RESULT", "poses": []}
-    if engine == "boltz2":
-        return {"state": "not_applicable", "frame": frame, "code": "VAL-BOLTZ2-FRAME", "poses": [],
-                "reason": "Boltz-2 predicts the protein and the molecule together in its own frame. The published checks were not validated for such structures, so none is reported."}
+        return {"state": "not_applicable", "frame": frame, "reason": f"this molecule has no result from {engine}: {row.get('error') or row['status']}", "code": "VAL-NO-RESULT", "poses": [], **rec_prov}
+    if engine in PAIRED_FRAME_ENGINES:
+        if _has_paired_complex(row, listing):
+            return None
+        if engine == "boltz2":
+            return {"state": "not_applicable", "frame": frame, "code": "VAL-BOLTZ2-FRAME", "poses": [], **rec_prov,
+                    "reason": "Boltz-2 predicts the protein and the molecule together in its own frame. The published checks were not validated for such structures, so none is reported."}
+        return {"state": "not_applicable", "frame": frame, "code": listing.get("code") or "VAL-ENGINE", "poses": [], **rec_prov,
+                "reason": listing.get("reason") or f"{engine} uses a predicted receptor. These checks use the fixed docking receptor."}
     if engine not in RECEPTOR_FRAME_ENGINES:
-        return {"state": "not_applicable", "frame": frame, "code": listing.get("code") or "VAL-ENGINE", "poses": [],
+        return {"state": "not_applicable", "frame": frame, "code": listing.get("code") or "VAL-ENGINE", "poses": [], **rec_prov,
                 "reason": listing.get("reason") or f"{engine} uses a predicted receptor. These checks use the fixed docking receptor."}
     if not listing.get("available"):
-        return {"state": "not_applicable", "frame": frame, "code": listing.get("code") or "VAL-NO-POSES", "poses": [],
+        return {"state": "not_applicable", "frame": frame, "code": listing.get("code") or "VAL-NO-POSES", "poses": [], **rec_prov,
                 "reason": listing.get("reason") or "this engine's poses are not saved"}
     return None
 
@@ -364,28 +436,35 @@ def ligand_doc(run_id: str, run: Dict[str, Any], rows: Sequence[Dict[str, Any]],
     `only_pose` asks for one pose of the one engine named in `engine`."""
     engines: Dict[str, Any] = {}
     wanted: List[Tuple[Dict[str, Any], int]] = []
-    plan: Dict[str, Tuple[Dict[str, Any], Dict[str, Any], List[int]]] = {}
+    plan: Dict[str, Tuple[Dict[str, Any], Dict[str, Any], List[int], Dict[str, Any]]] = {}
+    try:
+        ref_rec_text, _ = pose_layer.receptor_pdb(run, Path(run_directory))
+    except PoseError:
+        ref_rec_text = None
     for row in rows:
         if engine and row["engine"] != engine:
             continue
-        listing = pose_layer.list_poses(row) if row["status"] == "done" else {}
-        doc = _engine_doc(row, listing)
+        listing = pose_layer.list_poses(row, receptor_text=ref_rec_text) if row["status"] == "done" else {}
+        rec_prov = pose_layer.engine_receptor_provenance(row["engine"], row, receptor_text=ref_rec_text)
+        doc = _engine_doc(row, listing, rec_prov)
         if doc is not None:
             engines[row["engine"]] = doc
             continue
         numbers = [only_pose] if only_pose is not None and only_pose in [int(x["n"]) for x in listing.get("poses", [])] else \
             ([] if only_pose is not None else wanted_poses(listing, row["engine"], scope))
-        plan[row["engine"]] = (row, listing, numbers)
+        plan[row["engine"]] = (row, listing, numbers, rec_prov)
         wanted.extend((row, n) for n in numbers)
     answers = compute(run_directory, run, wanted, prefix, refresh=refresh) if wanted else {}
     first: Optional[Dict[str, Any]] = None
-    for eid, (row, listing, numbers) in plan.items():
+    for eid, (row, listing, numbers, rec_prov) in plan.items():
         best = listing.get("best")
         top = {"autodock-gpu": best, "gnina": 1, "vina-gpu": 1}.get(eid, best)
         poses = [pose_doc(run_id, row, n, answers[(row["key"], n)], best, top) for n in numbers]
         first = first or next((answers[(row["key"], n)] for n in numbers if "error" not in answers[(row["key"], n)]), None)
-        engines[eid] = {"state": "value", "frame": pose_layer.FRAME.get(eid, "receptor"), "scope": scope, "poses": poses,
-                        "computed": len(poses), "total_poses": len(listing.get("poses", [])), "best_pose_id": pose_layer.pose_id(row.get("key") or "", best) if best else None}
+        frame = "paired_receptor" if eid in PAIRED_FRAME_ENGINES else pose_layer.FRAME.get(eid, "receptor")
+        engines[eid] = {"state": "value", "frame": frame, "scope": scope, "poses": poses,
+                        "computed": len(poses), "total_poses": len(listing.get("poses", [])),
+                        "best_pose_id": pose_layer.pose_id(row.get("key") or "", best) if best else None, **rec_prov}
     receptor = None
     if first:
         receptor = {"source": (first.get("inputs") or {}).get("receptor"), "frame": "docking", "sha256": (first.get("inputs") or {}).get("receptor_sha256"),

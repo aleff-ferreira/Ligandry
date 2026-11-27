@@ -131,10 +131,13 @@ const runEvents = [
   run.extend({ type: z.literal('run.started'), plan_id: nStr, engines: strArr, total: z.number(), expected: z.record(z.string(), z.number()), epoch_reason: z.enum(['start', 'restart', 'retry']) }),
   run.extend({
     type: z.literal('run.stage'),
-    stage: z.enum(['prep', 'engine', 'rank', 'finished']),
+    stage: z.enum(['prep', 'engine', 'rank', 'finished', 'controls_first']),
     state: z.enum(['running', 'done', 'failed', 'skipped']),
     engine: nStr,
-    counts: funnel.partial(),
+    counts: funnel.extend({ done: z.number(), total: z.number() }).partial(),
+    controls_passed: z.boolean().nullable().optional(),
+    failed_controls: strArr.optional(),
+    roc_auc: nNum.optional(),
   }),
   run.extend({ type: z.literal('prep.started'), ligands: z.number(), receptor: z.boolean(), maps: z.enum(['build', 'cached', 'none']) }),
   run.extend({

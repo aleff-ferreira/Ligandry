@@ -325,20 +325,35 @@ export interface AdvancedPanelProps {
   onQuery?: (query: string) => void;
   /** Open on a first visit, before anything is remembered: the Workbench layout opens advanced settings, Guided keeps them one fold away. */
   defaultOpen?: boolean;
+  /** Incrementing signal that opens the fold programmatically (e.g. when Custom effort is explicitly selected). */
+  openRequest?: number;
   children: ReactNode;
   className?: string;
 }
 
-export function AdvancedPanel({ persistKey, title, changed = [], rowCount = 0, searchAbove = 6, query = '', onQuery, defaultOpen = false, children, className }: AdvancedPanelProps) {
+export function AdvancedPanel({ persistKey, title, changed = [], rowCount = 0, searchAbove = 6, query = '', onQuery, defaultOpen = false, openRequest = 0, children, className }: AdvancedPanelProps) {
   // `open` is handed to the element once and never changed by React afterwards: a native <details> is the person's to toggle, and a
   // re-render must not shut what they just opened. The state below only follows the toggle, for what is drawn under a shut fold.
   const [initial] = useState(() => (typeof window === 'undefined' ? defaultOpen : readOpen(persistKey, defaultOpen)));
   const [isOpen, setIsOpen] = useState(initial);
+  const detailsRef = useRef<HTMLDetailsElement>(null);
+  const lastOpenReq = useRef(openRequest);
+  useEffect(() => {
+    if (openRequest > 0 && openRequest !== lastOpenReq.current) {
+      lastOpenReq.current = openRequest;
+      if (detailsRef.current && !detailsRef.current.open) {
+        detailsRef.current.open = true;
+      }
+      setIsOpen(true);
+      writeOpen(persistKey, true);
+    }
+  }, [openRequest, persistKey]);
   const searchId = useId();
   const searchable = Boolean(onQuery) && rowCount > searchAbove;
   return (
     <div className={cn('panel-well', className)} data-advanced={persistKey} data-changed-count={changed.length}>
       <details
+        ref={detailsRef}
         open={initial}
         onToggle={(e) => {
           const next = (e.currentTarget as HTMLDetailsElement).open;

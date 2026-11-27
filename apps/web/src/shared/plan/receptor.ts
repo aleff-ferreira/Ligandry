@@ -40,7 +40,7 @@ export interface NormalizedReceptor {
   altlocCount: number;
   altlocChoice: 'highest_occupancy' | 'A' | 'B';
   waterCount: number;
-  waterChoice: 'remove' | 'keep';
+  waterChoice: 'remove' | 'keep' | 'selected';
   additives: NormalizedHetero[];
   otherHetero: NormalizedHetero[];
   nonstandard: { resname: string; count: number; mapping: string | null; choice: 'map' | 'remove' | null }[];
@@ -51,6 +51,9 @@ export interface NormalizedReceptor {
   phUsed: boolean;
   flexibilityText: string | null;
   prepared: { ready: boolean; sha256: string | null; actions: string[]; keptHeteroVerified: boolean } | null;
+  prepareJobId: string | null;
+  preparedState: 'none' | 'running' | 'done' | 'failed' | 'stale';
+  preparedError: string | null;
 }
 
 export function normalizeReceptor(raw: ReceptorDoc): NormalizedReceptor {
@@ -72,13 +75,13 @@ export function normalizeReceptor(raw: ReceptorDoc): NormalizedReceptor {
 
   // Waters: number in fake-api, {count, choice} in contract
   let waterCount = 0;
-  let waterChoice: 'remove' | 'keep' = 'remove';
+  let waterChoice: 'remove' | 'keep' | 'selected' = 'remove';
   if (typeof rec.waters === 'number') {
     waterCount = rec.waters;
   } else if (rec.waters && typeof rec.waters === 'object') {
     const w = rec.waters as Record<string, unknown>;
     waterCount = typeof w.count === 'number' ? w.count : 0;
-    waterChoice = w.choice === 'keep' ? 'keep' : 'remove';
+    waterChoice = w.choice === 'keep' ? 'keep' : w.choice === 'selected' ? 'selected' : 'remove';
   }
 
   // Altlocs: array in fake-api, {count, choice} or array in contract
@@ -171,6 +174,22 @@ export function normalizeReceptor(raw: ReceptorDoc): NormalizedReceptor {
         keptHeteroVerified: Boolean(prepObj.kept_hetero_verified),
       }
     : null;
+  const prepJobObj = rec.prepare_job && typeof rec.prepare_job === 'object' ? (rec.prepare_job as Record<string, unknown>) : null;
+  const prepStateObj = rec.prepared_state && typeof rec.prepared_state === 'object' ? (rec.prepared_state as Record<string, unknown>) : null;
+  const rawPrepState = typeof prepStateObj?.state === 'string' ? prepStateObj.state : null;
+  const preparedState: NormalizedReceptor['preparedState'] =
+    rawPrepState === 'running' || rawPrepState === 'done' || rawPrepState === 'failed' || rawPrepState === 'stale' || rawPrepState === 'none'
+      ? rawPrepState
+      : prepared?.ready
+        ? 'done'
+        : 'none';
+  const prepareJobId =
+    typeof prepJobObj?.job_id === 'string'
+      ? prepJobObj.job_id
+      : typeof prepStateObj?.job_id === 'string' && preparedState === 'running'
+        ? prepStateObj.job_id
+        : null;
+  const preparedError = typeof prepStateObj?.error === 'string' ? prepStateObj.error : null;
 
   return {
     id: String(rec.id ?? ''),
@@ -197,6 +216,9 @@ export function normalizeReceptor(raw: ReceptorDoc): NormalizedReceptor {
     phUsed,
     flexibilityText,
     prepared,
+    prepareJobId,
+    preparedState,
+    preparedError,
   };
 }
 

@@ -206,11 +206,13 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
                 onHeteroDecision?.(h.key, choice, h.decisionId);
               };
               return (
-                <li key={h.key} className="space-y-2 rounded-2 border border-line-2 bg-surface-2 p-3" data-hetero-group={h.resname}>
+                <li key={`${h.key}:${h.chain ?? ''}`} className="space-y-2 rounded-2 border border-line-2 bg-surface-2 p-3" data-hetero-group={h.resname}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="mono font-[600] text-ink">
-                        {h.resname} ×{formatCount(h.count)}
+                        {h.chain
+                          ? copy('plan.target.report.hetero_chain', { resname: h.resname, chain: h.chain, count: formatCount(h.count) })
+                          : `${h.resname} ×${formatCount(h.count)}`}
                       </span>
                       {h.roleLabel ? <Tag>{h.roleLabel}</Tag> : null}
                       {h.roleGuess ? <Tag>{copy('plan.target.report.hetero_guess')}</Tag> : null}
@@ -297,19 +299,28 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
           <h3 className="text-sm font-[600] text-ink">{copy('plan.target.report.histidines')}</h3>
           <p className="text-sm text-ink-2">{copy('plan.target.report.histidines_help')}</p>
           <div className="grid gap-2 sm:grid-cols-2">
-            {receptor.histidines.map((h) => (
-              <Select
-                key={h.id}
-                label={h.id}
-                value={h.choice ?? h.fromFile ?? h.propka ?? 'HIE'}
-                options={[
-                  { value: 'HID', label: 'HID (delta-protonated)' },
-                  { value: 'HIE', label: 'HIE (epsilon-protonated)' },
-                  { value: 'HIP', label: 'HIP (doubly protonated, +1)' },
-                ]}
-                onChange={(v) => onPatchChoices({ histidines: { [h.id]: v as 'HID' | 'HIE' | 'HIP' } })}
-              />
-            ))}
+            {receptor.histidines.map((h) => {
+              const tag = h.propka
+                ? copy('plan.target.report.histidine_propka', { state: h.propka })
+                : h.fromFile
+                  ? copy('plan.target.report.histidine_file', { state: h.fromFile })
+                  : undefined;
+              return (
+                <Select
+                  key={h.id}
+                  label={h.id}
+                  help={tag}
+                  value={h.choice ?? h.fromFile ?? h.propka ?? 'auto'}
+                  options={[
+                    { value: 'auto', label: copy('plan.target.report.histidine_auto') },
+                    { value: 'HID', label: 'HID (delta-protonated)' },
+                    { value: 'HIE', label: 'HIE (epsilon-protonated)' },
+                    { value: 'HIP', label: 'HIP (doubly protonated, +1)' },
+                  ]}
+                  onChange={(v) => onPatchChoices({ histidines: { [h.id]: v === 'auto' ? null : (v as 'HID' | 'HIE' | 'HIP') } })}
+                />
+              );
+            })}
           </div>
         </div>
       ) : null}

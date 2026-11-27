@@ -26,7 +26,7 @@ import { samplesDoc, receptorsPage, receptorDoc, librariesPage, libraryDoc, libr
 import { validityDoc, validityReference } from './data/validity.mjs';
 import { aggregatesDoc } from './data/aggregates.mjs';
 import { defaultsDoc } from './data/defaults.mjs';
-import { runsPage, runDoc, runTimeline, resultsPage, resultSummary, moleculeDoc, posesDoc, poseContactsDoc, poseMeta, poseFile, receptorFile, recordDoc, receiptsDoc, ledgerPage, compareDoc, exportJob, exportPreviewDoc, exportScriptText, runLog } from './data/runs.mjs';
+import { runsPage, runDoc, runTimeline, resultsPage, resultSummary, moleculeDoc, posesDoc, poseContactsDoc, poseMeta, poseFile, receptorFile, recordDoc, receiptsDoc, ledgerPage, compareDoc, exportJob, exportPreviewDoc, exportScriptText, runLog, campaignsListDoc, campaignPreflightDoc, createCampaignDoc, campaignDetailDoc, rescoresListDoc, createRescoreDoc, runReportHtml } from './data/runs.mjs';
 
 const here = resolve(fileURLToPath(import.meta.url), '..');
 const repoRoot = resolve(here, '../../..');
@@ -244,6 +244,148 @@ function repoFile(res, relative, contentType) {
 
 // ---- routes -------------------------------------------------------------------------------------------------------
 const started = Date.now();
+const receptorStore = new Map();
+const prepareJobs = new Map();
+const redockJobs = new Map();
+const protonationAnalyses = new Map();
+
+function buildFakeProtonation(body = {}) {
+  const name = String(body.name || 'Ligand');
+  const ph = Number(body.ph ?? 7.4);
+  const lower = Number(body.lower ?? 0);
+  const upper = Number(body.upper ?? 14);
+  const step = Number(body.step ?? 0.5);
+  const points = [ph === 7.5 ? 7.5 : ph];
+  if (!points.includes(7.5)) points.push(7.5);
+  points.sort((a, b) => a - b);
+  const phIndex = points.indexOf(ph);
+  const basisReq = body.population_basis ?? 'auto';
+  const measured = Array.isArray(body.measured_pkas) ? body.measured_pkas : [];
+  const rawMacro = [
+    { from_charge: 0, to_charge: -1, pka: 5.33, source: 'model' },
+    { from_charge: -1, to_charge: -2, pka: 8.85, source: 'model' },
+  ];
+  let macro = rawMacro;
+  let basisId = 'model';
+  let mixedScale = false;
+  let reference = null;
+  if (basisReq === 'custom' && measured.length > 0) {
+    basisId = 'custom';
+    const byPair = new Map(rawMacro.map((m) => [`${m.from_charge}:${m.to_charge}`, { ...m }]));
+    for (const s of measured) {
+      byPair.set(`${s.from_charge}:${s.to_charge}`, {
+        from_charge: Number(s.from_charge),
+        to_charge: Number(s.to_charge),
+        pka: Number(s.pka),
+        ...(s.sd != null ? { sd: Number(s.sd) } : {}),
+        source: 'measurement',
+      });
+    }
+    macro = [...byPair.values()].sort((a, b) => b.from_charge - a.from_charge);
+    mixedScale = macro.some((m) => m.source === 'measurement') && macro.some((m) => m.source === 'model');
+    const first = [...measured].sort((a, b) => Number(b.from_charge) - Number(a.from_charge))[0];
+    reference = {
+      name,
+      pka: Number(first.pka),
+      sd: first.sd != null ? Number(first.sd) : null,
+      from_charge: Number(first.from_charge),
+      to_charge: Number(first.to_charge),
+      measured_steps: measured,
+      conditions: body.measurement_conditions || 'User-supplied measurement',
+      source: body.measurement_source || null,
+      url: typeof body.measurement_source === 'string' && /^https?:\/\//.test(body.measurement_source) ? body.measurement_source : null,
+      site_order: Array.isArray(body.site_order) ? body.site_order : null,
+      mixed_scale: mixedScale,
+    };
+  }
+  const popsFor = (charge) =>
+    points.map((p) => {
+      const pka1 = macro[0]?.pka ?? 5.33;
+      const pka2 = macro[1]?.pka ?? 8.85;
+      const w0 = 1;
+      const w1 = 10 ** (p - pka1);
+      const w2 = 10 ** (2 * p - pka1 - pka2);
+      const sum = w0 + w1 + w2;
+      if (charge === 0) return w0 / sum;
+      if (charge === -1) return w1 / sum;
+      return w2 / sum;
+    });
+  const prefix = basisId === 'custom' ? 'c0' : 'a0';
+  const pkaDigits = String(Math.abs(Math.round((macro[0]?.pka ?? 5.33) * 100))).padStart(6, '0');
+  const id = (prefix + pkaDigits).padEnd(24, '0').slice(0, 24);
+  const states = [
+    { id: '1'.repeat(16), smiles: body.structure || 'Oc1ccccc1O', charge: 0, supplied: true, changes: [], populations: popsFor(0) },
+    { id: '2'.repeat(16), smiles: 'Oc1ccccc1[O-]', charge: -1, supplied: false, changes: [{ atom: 1, element: 'O', site: null, before_h: 1, after_h: 0, before_q: 0, after_q: -1 }], populations: popsFor(-1) },
+    { id: '3'.repeat(16), smiles: '[O-]c1ccccc1[O-]', charge: -2, supplied: false, changes: [{ atom: 1, element: 'O', site: null, before_h: 1, after_h: 0, before_q: 0, after_q: -1 }, { atom: 8, element: 'O', site: null, before_h: 1, after_h: 0, before_q: 0, after_q: -1 }], populations: popsFor(-2) },
+  ];
+  const doc = {
+    id,
+    name,
+    ph: points[phIndex] ?? ph,
+    points,
+    range: { lower, upper, step },
+    parent_smiles: body.structure || 'Oc1ccccc1O',
+    supplied_id: '1'.repeat(16),
+    states,
+    coverage: points.map(() => 1),
+    returned: points.map(() => states.length),
+    rejected: 0,
+    state_cap: 128,
+    source: null,
+    site_pkas: [{ atom: 1, element: 'O', site: null, kind: 'acid', pka: 5.33, hbond: false }],
+    macro,
+    reference,
+    method: {
+      predictor: 'pKasso',
+      version: '0.6.5',
+      model: 'MolGpKa',
+      rdkit: '2024.03.5',
+      torch: '2.5.0',
+      population_basis: {
+        id: basisId,
+        raw_macro: rawMacro,
+        conditional_ph: Number(body.conditional_ph ?? 7.5),
+        mixed_scale: mixedScale,
+        conditions: reference?.conditions ?? null,
+        source: reference?.source ?? null,
+        site_order: reference?.site_order ?? null,
+        reference: reference ?? undefined,
+      },
+    },
+  };
+  protonationAnalyses.set(id, doc);
+  return doc;
+}
+
+function getClientReceptor(sc, client, id) {
+  const key = `${client}:${id}`;
+  if (receptorStore.has(key)) return receptorStore.get(key);
+  const base = receptorDoc(sc, id);
+  if (!base) return null;
+  const copy = structuredClone(base);
+  const keptChains = Array.isArray(copy.chains) ? copy.chains.filter((c) => c.keep !== false).map((c) => c.id) : [];
+  copy.version = 1;
+  copy.choices = {
+    chains: keptChains,
+    model: copy.model_chosen ?? 1,
+    altloc: 'highest_occupancy',
+    waters: typeof copy.waters === 'object' && copy.waters ? copy.waters.choice : 'remove',
+    additives: {},
+    hetero: {},
+    nonstandard: {},
+    ph: copy.ph ?? 7.4,
+    histidines: {},
+  };
+  if (Array.isArray(copy.hetero)) {
+    copy.hetero = copy.hetero.filter((h) => !h.chain || keptChains.includes(h.chain));
+  }
+  if (Array.isArray(copy.histidines)) {
+    copy.histidines = copy.histidines.filter((h) => !h.chain || keptChains.includes(h.chain));
+  }
+  copy.prepared_state = copy.prepared ? { state: 'done', text: null, error: null, job_id: null } : { state: 'none', text: null, error: null, job_id: null };
+  receptorStore.set(key, copy);
+  return copy;
+}
 
 async function api(req, res, url, sel) {
   const p = url.pathname;
@@ -388,7 +530,92 @@ async function api(req, res, url, sel) {
   }
   {
     const m = is('GET', '/api/jobs/{id}');
-    if (m) return send(res, 200, { job_id: m.id, kind: 'doctor', status: 'finished', events_url: `/api/jobs/${m.id}/events`, result_url: null, created_at: new Date().toISOString(), started_at: new Date().toISOString(), finished_at: new Date().toISOString(), progress: { phase: null, done: 6, total: 6, indeterminate: false, elapsed_s: 4 }, result_ref: null, error: null, last_event_seq: 2, epoch: 1, cancellable: false });
+    if (m) {
+      const pj = prepareJobs.get(m.id);
+      if (pj) {
+        pj.polls += 1;
+        if (!pj.finished && (Date.now() - pj.createdAt >= 150 || pj.polls >= 2)) {
+          pj.finished = true;
+          const doc = getClientReceptor(sc, pj.client, pj.targetId);
+          if (doc) {
+            doc.version = (doc.version ?? 1) + 1;
+            doc.etag = `"${doc.id}-${doc.version}"`;
+            doc.updated_at = new Date().toISOString();
+            doc.prepare_job = null;
+            doc.prepared_state = { state: 'done', text: null, error: null, job_id: null };
+            doc.prepared = {
+              ok: true,
+              at: doc.updated_at,
+              sha256: `${doc.sha256.slice(0, 56)}${String(doc.version).padStart(8, '0')}`,
+              actions: [`added hydrogens at pH ${doc.ph}`],
+              text: `Prepared protein sha256 ${doc.sha256.slice(0, 8)}...`,
+            };
+            if (Array.isArray(doc.histidines)) {
+              doc.histidines = doc.histidines.map((h) => (h.id === 'M:222' ? { ...h, propka: 'HID' } : h));
+            }
+          }
+        }
+        return send(res, 200, {
+          job_id: m.id,
+          id: m.id,
+          kind: 'receptor.prepare',
+          title: `Preparing ${pj.targetId}`,
+          status: pj.finished ? 'finished' : 'running',
+          events_url: `/api/jobs/${m.id}/events`,
+          result_url: `/api/receptors/${pj.targetId}`,
+          created_at: new Date(pj.createdAt).toISOString(),
+          started_at: new Date(pj.createdAt).toISOString(),
+          finished_at: pj.finished ? new Date().toISOString() : null,
+          progress: { phase: 'preparing', done: pj.finished ? 1 : 0, total: 1, indeterminate: false, elapsed_s: 0.2 },
+          result_ref: pj.finished ? { kind: 'target', id: pj.targetId } : null,
+          error: null,
+          last_event_seq: pj.finished ? 2 : 0,
+          epoch: 1,
+          cancellable: false,
+        });
+      }
+      const rj = redockJobs.get(m.id);
+      if (rj) {
+        rj.polls += 1;
+        if (!rj.finished && (Date.now() - rj.createdAt >= 100 || rj.polls >= 1)) {
+          rj.finished = true;
+          const doc = getClientReceptor(sc, rj.client, rj.targetId);
+          if (doc) {
+            doc.redock = {
+              run_id: `run-redock-${rj.targetId}`,
+              pose_id: 'redock01-1',
+              rmsd_A: { state: 'value', value: 1.14, unit: 'Å', direction: 'lower_better', basis: 'redock:symmetry_rmsd' },
+              threshold_A: { value: 2.0, source: 'Pose redocking standard (< 2.0 Å)' },
+              pass: true,
+              seconds: 1.2,
+              engine: rj.engine,
+              sentence: `Re-docked ${rj.refLabel} with ${rj.engine}: top pose RMSD is 1.14 Å (within the 2 Å standard).`,
+              hetero_key: rj.heteroKey ?? null,
+              reference_file_id: rj.referenceFileId ?? null,
+            };
+          }
+        }
+        return send(res, 200, {
+          job_id: m.id,
+          id: m.id,
+          kind: 'receptor.redock',
+          title: `Re-docking ${rj.refLabel} in ${rj.targetId}`,
+          status: rj.finished ? 'finished' : 'running',
+          events_url: `/api/jobs/${m.id}/events`,
+          result_url: `/api/receptors/${rj.targetId}/redock`,
+          created_at: new Date(rj.createdAt).toISOString(),
+          started_at: new Date(rj.createdAt).toISOString(),
+          finished_at: rj.finished ? new Date().toISOString() : null,
+          progress: { phase: 'redocking', done: rj.finished ? 1 : 0, total: 1, indeterminate: false, elapsed_s: 0.2 },
+          result_ref: rj.finished ? { kind: 'target', id: rj.targetId } : null,
+          error: null,
+          last_event_seq: rj.finished ? 2 : 0,
+          epoch: 1,
+          cancellable: false,
+        });
+      }
+      return send(res, 200, { job_id: m.id, kind: 'doctor', status: 'finished', events_url: `/api/jobs/${m.id}/events`, result_url: null, created_at: new Date().toISOString(), started_at: new Date().toISOString(), finished_at: new Date().toISOString(), progress: { phase: null, done: 6, total: 6, indeterminate: false, elapsed_s: 4 }, result_ref: null, error: null, last_event_seq: 2, epoch: 1, cancellable: false });
+    }
   }
 
   // ---- samples, receptors, libraries (contract 5, 6, 10) ---------------------------------------------------------
@@ -412,11 +639,153 @@ async function api(req, res, url, sel) {
     }
   }
   {
+    const m = is('POST', '/api/receptors/{id}/prepare');
+    if (m) {
+      const doc = getClientReceptor(sc, sel.client, m.id);
+      if (!doc) return fail(res, 404, 'E_NOT_FOUND', { title: 'This target is not here.' });
+      await readJson(req);
+      const jobId = `job-prep-${m.id}-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 6)}`;
+      const ref = { job_id: jobId, kind: 'receptor.prepare', status: 'running', events_url: `/api/jobs/${jobId}/events`, result_url: `/api/receptors/${m.id}` };
+      doc.prepare_job = ref;
+      doc.prepared_state = { state: 'running', text: null, error: null, job_id: jobId };
+      prepareJobs.set(jobId, { client: sel.client, targetId: m.id, createdAt: Date.now(), polls: 0, finished: false });
+      return send(res, 202, ref);
+    }
+  }
+  {
+    const m = is('PATCH', '/api/receptors/{id}');
+    if (m) {
+      const doc = getClientReceptor(sc, sel.client, m.id);
+      if (!doc) return fail(res, 404, 'E_NOT_FOUND', { title: 'This target is not here.' });
+      const ifMatch = req.headers['if-match'];
+      const patch = await readJson(req);
+      const norm = (s) => String(s).trim().replace(/^W\//, '').replace(/^"|"$/g, '');
+      if (ifMatch && norm(ifMatch) !== norm(doc.etag)) {
+        return fail(res, 412, 'E_PRECONDITION', { title: 'The target changed since this page loaded.', cause: 'Its version is not the one this tab last read.', current: doc });
+      }
+      if (typeof patch.name === 'string' && patch.name) doc.name = patch.name.slice(0, 120);
+      if (Array.isArray(patch.chains)) {
+        doc.choices.chains = patch.chains;
+        doc.chains = doc.chains.map((c) => ({ ...c, keep: patch.chains.includes(c.id) }));
+        const base = receptorDoc(sc, m.id);
+        if (base && Array.isArray(base.hetero)) {
+          doc.hetero = structuredClone(base.hetero)
+            .filter((h) => !h.chain || patch.chains.includes(h.chain))
+            .map((h) => {
+              const key = h.key ?? h.code ?? h.resname;
+              return doc.choices.hetero[key] ? { ...h, choice: doc.choices.hetero[key] } : h;
+            });
+        }
+        if (base && Array.isArray(base.histidines)) {
+          doc.histidines = structuredClone(base.histidines)
+            .filter((h) => !h.chain || patch.chains.includes(h.chain))
+            .map((h) => (Object.prototype.hasOwnProperty.call(doc.choices.histidines, h.id) ? { ...h, choice: doc.choices.histidines[h.id] } : h));
+        }
+      }
+      if (typeof patch.ph === 'number') {
+        doc.ph = patch.ph;
+        doc.choices.ph = patch.ph;
+      }
+      if (patch.waters === 'keep' || patch.waters === 'remove') {
+        doc.choices.waters = patch.waters;
+        doc.waters = typeof doc.waters === 'object' && doc.waters ? { ...doc.waters, choice: patch.waters } : { count: Number(doc.waters ?? 0), choice: patch.waters };
+      }
+      if (typeof patch.model === 'number') {
+        doc.model_chosen = patch.model;
+        doc.choices.model = patch.model;
+      }
+      if (typeof patch.altloc === 'string') {
+        doc.choices.altloc = patch.altloc;
+      }
+      if (patch.hetero && typeof patch.hetero === 'object') {
+        doc.choices.hetero = { ...doc.choices.hetero, ...patch.hetero };
+        doc.hetero = doc.hetero.map((h) => {
+          const key = h.key ?? h.code ?? h.resname;
+          return patch.hetero[key] ? { ...h, choice: patch.hetero[key] } : h;
+        });
+      }
+      if (patch.histidines && typeof patch.histidines === 'object') {
+        for (const [hid, state] of Object.entries(patch.histidines)) {
+          if (state === null) delete doc.choices.histidines[hid];
+          else doc.choices.histidines[hid] = state;
+        }
+        doc.histidines = doc.histidines.map((h) => (Object.prototype.hasOwnProperty.call(patch.histidines, h.id) ? { ...h, choice: patch.histidines[h.id] } : h));
+      }
+      doc.version = (doc.version ?? 1) + 1;
+      doc.etag = `"${doc.id}-${doc.version}"`;
+      doc.updated_at = new Date().toISOString();
+      doc.prepared = null;
+      doc.prepared_state = { state: 'stale', text: 'The choices changed after the protein was prepared. Prepare it again.', error: null, job_id: null };
+      return send(res, 200, doc, { etag: doc.etag });
+    }
+  }
+  {
+    const m = is('POST', '/api/receptors/{id}/redock');
+    if (m) {
+      const doc = getClientReceptor(sc, sel.client, m.id);
+      if (!doc) return fail(res, 404, 'E_NOT_FOUND', { title: 'This target is not here.' });
+      const body = await readJson(req);
+      const refLabel = body?.hetero_key || (body?.reference_file_id ? 'reference' : doc.hetero?.[0]?.key || 'FAD');
+      const jobId = `job-redock-${m.id}-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 6)}`;
+      redockJobs.set(jobId, {
+        client: sel.client,
+        targetId: m.id,
+        refLabel,
+        heteroKey: body?.hetero_key ?? null,
+        referenceFileId: body?.reference_file_id ?? null,
+        engine: body?.engine ?? 'autodock-gpu',
+        createdAt: Date.now(),
+        polls: 0,
+        finished: false,
+      });
+      return send(res, 202, {
+        job_id: jobId,
+        kind: 'receptor.redock',
+        status: 'running',
+        events_url: `/api/jobs/${jobId}/events`,
+        result_url: `/api/receptors/${m.id}/redock`,
+      });
+    }
+  }
+  {
+    const m = is('GET', '/api/receptors/{id}/redock');
+    if (m) {
+      const doc = getClientReceptor(sc, sel.client, m.id);
+      if (!doc) return fail(res, 404, 'E_NOT_FOUND', { title: 'This target is not here.' });
+      if (!doc.redock) return fail(res, 404, 'E_NOT_FOUND', { title: 'No cognate redock check has been run on this target yet.' });
+      return send(res, 200, doc.redock);
+    }
+  }
+  {
     const m = is('GET', '/api/receptors/{id}');
     if (m) {
-      const doc = receptorDoc(sc, m.id);
-      return doc ? send(res, 200, doc) : fail(res, 404, 'E_NOT_FOUND', { title: 'This target is not here.' });
+      const doc = getClientReceptor(sc, sel.client, m.id);
+      return doc ? send(res, 200, doc, { etag: doc.etag }) : fail(res, 404, 'E_NOT_FOUND', { title: 'This target is not here.' });
     }
+  }
+  if (is('POST', '/api/libraries/lookup')) {
+    const body = await readJson(req);
+    const q = String(body?.query ?? '').trim();
+    if (!q) {
+      return fail(res, 422, 'E_VALIDATION', { title: 'Enter a compound name, CAS number, or PubChem CID.' });
+    }
+    if (sc.faults.includes('net_down') || q.toLowerCase() === 'offline') {
+      return fail(res, 409, 'E_OFFLINE', { title: 'Needs the internet.', cause: 'PubChem could not be reached.', effect: 'Nothing was added.' });
+    }
+    const key = q.toLowerCase();
+    const compounds = {
+      quercetin: { cid: 5280343, name: 'Quercetin', smiles: 'O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12', inchikey: 'REFJWTPEDVJJIY-UHFFFAOYSA-N', formula: 'C15H10O7', mw: 302.23 },
+      '5280343': { cid: 5280343, name: 'Quercetin', smiles: 'O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12', inchikey: 'REFJWTPEDVJJIY-UHFFFAOYSA-N', formula: 'C15H10O7', mw: 302.23 },
+      '117-39-5': { cid: 5280343, name: 'Quercetin', smiles: 'O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12', inchikey: 'REFJWTPEDVJJIY-UHFFFAOYSA-N', formula: 'C15H10O7', mw: 302.23 },
+      aspirin: { cid: 2244, name: 'Aspirin', smiles: 'CC(=O)Oc1ccccc1C(=O)O', inchikey: 'BSYNRYMUTXBXSQ-UHFFFAOYSA-N', formula: 'C9H8O4', mw: 180.16 },
+      '2244': { cid: 2244, name: 'Aspirin', smiles: 'CC(=O)Oc1ccccc1C(=O)O', inchikey: 'BSYNRYMUTXBXSQ-UHFFFAOYSA-N', formula: 'C9H8O4', mw: 180.16 },
+      '50-78-2': { cid: 2244, name: 'Aspirin', smiles: 'CC(=O)Oc1ccccc1C(=O)O', inchikey: 'BSYNRYMUTXBXSQ-UHFFFAOYSA-N', formula: 'C9H8O4', mw: 180.16 },
+    };
+    const hit = compounds[key];
+    if (!hit) {
+      return fail(res, 404, 'E_NOT_FOUND', { title: 'Not found', cause: `No compound matching '${q}' was found in PubChem.`, effect: 'Nothing was added.' });
+    }
+    return send(res, 200, { query: q, ...hit, source: 'pubchem' });
   }
   if (is('GET', '/api/libraries')) return send(res, 200, librariesPage(sc));
   {
@@ -428,6 +797,40 @@ async function api(req, res, url, sel) {
         return send(res, 200, libraryLigands(doc, { cursor: q.get('cursor'), limit: Number(q.get('limit') ?? 200), q: q.get('q') }));
       }
       return send(res, 200, doc);
+    }
+  }
+
+  // ---- protonation workbench -----------------------------------------------------------------------------------
+  if (is('GET', '/api/protonation/status')) return send(res, 200, { available: true, component: 'ligand-protonation', version: '0.6.5' });
+  if (is('GET', '/api/protonation/analyses')) return send(res, 200, [...protonationAnalyses.values()].slice(0, 8).map((d) => ({ id: d.id, name: d.name, ph: d.ph, states: d.states.length, parent: d.parent_smiles, charge: 0, range: d.range, source: d.source, basis: d.method.population_basis.id, conditional_ph: d.method.population_basis.conditional_ph, mixed_scale: d.method.population_basis.mixed_scale })));
+  if (is('POST', '/api/protonation/analyses')) {
+    const body = await readJson(req);
+    return send(res, 200, buildFakeProtonation(body));
+  }
+  {
+    const m = is('GET', '/api/protonation/analyses/{key}');
+    if (m) {
+      const doc = protonationAnalyses.get(m.key) ?? buildFakeProtonation({});
+      return send(res, 200, doc);
+    }
+  }
+  {
+    const m = is('GET', '/api/protonation/analyses/{key}/populations.csv');
+    if (m) {
+      return send(res, 200, 'formal_charge,pH,pooled_fraction\n0,7.4,0.1\n-1,7.4,0.9\n', { 'content-type': MIME['.csv'] });
+    }
+  }
+  {
+    const m = is('GET', '/api/protonation/analyses/{key}/sites.png') ?? is('GET', '/api/protonation/analyses/{key}/structures/{state}.png');
+    if (m) {
+      const png1x1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
+      return send(res, 200, png1x1, { 'content-type': MIME['.png'] });
+    }
+  }
+  {
+    const m = is('GET', '/api/protonation/analyses/{key}/structures/{state}.mol');
+    if (m) {
+      return send(res, 200, 'Ligand\n  FakeAPI\n\n  1  0  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\nM  END\n', { 'content-type': 'chemical/x-mdl-molfile' });
     }
   }
 
@@ -506,8 +909,18 @@ async function api(req, res, url, sel) {
     const m = is('GET', '/api/runs/{id}/results.csv');
     if (m) {
       const rows = resultsPage(sc, m.id, {}).rows;
-      const csv = ['ligand,status,adg_dg_kcal_mol,free_bonds', ...rows.map((r) => `${r.ligand},${r.status},${r.scores['adg.dg']?.value ?? ''},${r.flex?.free_bonds?.value ?? ''}`)].join('\n');
-      return send(res, 200, csv, { 'content-type': MIME['.csv'] });
+      const csv = ['ligand,status,adg_dg_kcal_mol,free_bonds,stop_reason,control_role,formal_charge,receptor_mode,waters_excluded', ...rows.map((r) => `${r.ligand},${r.status},${r.scores['adg.dg']?.value ?? ''},${r.flex?.free_bonds?.value ?? ''},autostop,${r.control ?? ''},${r.formal_charge ?? 0},holo,true`)].join('\n');
+      const payload = q.get('bom') === '1' || q.get('bom') === 'true' ? '\ufeff' + csv : csv;
+      return send(res, 200, payload, { 'content-type': MIME['.csv'] });
+    }
+  }
+  {
+    const m = is('GET', '/api/runs/{id}/results.xlsx');
+    if (m) {
+      return send(res, 200, Buffer.from('PK\x03\x04ligandry-xlsx-mock'), {
+        'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'content-disposition': `attachment; filename="ligandry_${m.id}.xlsx"`,
+      });
     }
   }
   {
@@ -591,7 +1004,64 @@ async function api(req, res, url, sel) {
     const m = is('GET', '/api/runs/{id}/log');
     if (m) return send(res, 200, runLog(sc, m.id));
   }
+  {
+    const m = is('GET', '/api/runs/{id}/report');
+    if (m) {
+      const html = runReportHtml(sc, m.id);
+      return html ? send(res, 200, html, { 'content-type': MIME['.html'] }) : fail(res, 404, 'E_NOT_FOUND', { title: 'This screen is not here.' });
+    }
+  }
   if (is('GET', '/api/compare')) return send(res, 200, compareDoc(sc, q.get('a'), q.get('b'), q.get('mode') ?? 'screens', q.get('x'), q.get('y')));
+  if (is('GET', '/api/campaigns')) return send(res, 200, campaignsListDoc());
+  if (is('POST', '/api/campaigns/preflight')) {
+    const body = await readJson(req);
+    return send(res, 200, campaignPreflightDoc(body));
+  }
+  if (is('POST', '/api/campaigns')) {
+    const body = await readJson(req);
+    return send(res, 201, createCampaignDoc(body));
+  }
+  {
+    const m = is('GET', '/api/campaigns/{id}');
+    if (m) {
+      const doc = campaignDetailDoc(m.id);
+      return doc ? send(res, 200, doc) : fail(res, 404, 'E_NOT_FOUND', { title: 'Campaign not found.' });
+    }
+  }
+  {
+    const m = is('DELETE', '/api/campaigns/{id}');
+    if (m) return send(res, 200, { ok: true, id: m.id });
+  }
+  {
+    const m = is('POST', '/api/receptors/{id}/variants');
+    if (m) {
+      const body = await readJson(req);
+      return send(res, 200, {
+        target_id: m.id,
+        variant_id: 'var-mock01',
+        waters: body.waters ?? 'remove',
+        selected_waters: body.selected_waters ?? [],
+        waters_kept: body.waters === 'remove' ? 0 : (body.selected_waters?.length || 12),
+        waters_removed: body.waters === 'keep' ? 0 : 12,
+        has_pdbqt: true,
+        cached: false,
+      });
+    }
+  }
+  {
+    const m = is('POST', '/api/runs/{id}/rescore');
+    if (m) {
+      const body = await readJson(req);
+      if (body.rescore_engine && body.rescore_engine !== 'gnina') {
+        return fail(res, 422, 'E_RESCORE_UNSUPPORTED', { title: `Fixed-pose rescoring is not supported for '${body.rescore_engine}'.` });
+      }
+      return send(res, 200, createRescoreDoc(m.id, body));
+    }
+  }
+  {
+    const m = is('GET', '/api/runs/{id}/rescores');
+    if (m) return send(res, 200, rescoresListDoc(m.id, q.get('ligand')));
+  }
   {
     const m = is('POST', '/api/runs/{id}/exports/preview');
     if (m) {

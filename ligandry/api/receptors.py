@@ -14,11 +14,13 @@ import gzip
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
@@ -333,7 +335,7 @@ class Altlocs(BaseModel):
 
 class Waters(BaseModel):
     count: int
-    choice: Literal["remove", "keep"]
+    choice: Literal["remove", "keep", "selected"]
 
 
 class PerEngineTreatment(BaseModel):
@@ -475,6 +477,7 @@ class ReceptorDoc(BaseModel):
     prepared_state: PreparedState
     pockets: List[SavedPocket]
     references: List[ReferenceOut]
+    redock: Optional[Dict[str, Any]] = None
     used_by: List[RunRef]
     prepare_job: Optional[jobs.JobRef]
     status: Literal["analysing", "ready", "needs_you", "blocked", "error"]
@@ -544,12 +547,30 @@ class ReceptorChoices(BaseModel):
     chains: Optional[List[str]] = None
     model: Optional[int] = None
     altloc: Optional[str] = None
-    waters: Optional[Literal["remove", "keep"]] = None
+    waters: Optional[Literal["remove", "keep", "selected"]] = None
+    selected_waters: Optional[List[str]] = None
     hetero: Optional[Dict[str, Literal["keep", "remove"]]] = None
     additives: Optional[Dict[str, Literal["keep", "remove"]]] = None
     nonstandard: Optional[Dict[str, str]] = Field(None, description="'map' (or the mapped residue name), or 'remove'")
     ph: Optional[float] = None
     histidines: Optional[Dict[str, Optional[Literal["HID", "HIE", "HIP"]]]] = None
+
+
+class ReceptorVariantIn(BaseModel):
+    waters: Literal["remove", "keep", "selected"] = "remove"
+    selected_waters: List[str] = Field(default_factory=list)
+    prepare_pdbqt: bool = True
+
+
+class ReceptorVariantOut(BaseModel):
+    target_id: str
+    variant_id: str
+    waters: Literal["remove", "keep", "selected"]
+    selected_waters: List[str] = Field(default_factory=list)
+    waters_kept: int = 0
+    waters_removed: int = 0
+    has_pdbqt: bool = False
+    cached: bool = False
 
 
 class PrepareIn(BaseModel):
@@ -656,8 +677,11 @@ def _check_doc(raw: Dict[str, Any], way: str, detail: Optional[str] = None, padd
 
 def _hetero_docs(a: Dict[str, Any], ch: Dict[str, Any], decisions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     open_ids = {d["id"] for d in decisions if not d.get("answered_by")}
+    kept_chains = set(ch.get("chains") or [])
     out = []
     for g in list(a.get("hetero_groups", [])) + list(a.get("ions", [])):
+        if g.get("chain") and kept_chains and g["chain"] not in kept_chains:
+            continue
         role = g.get("role") or {}
         kind = role.get("kind")
         if g.get("additive"):
@@ -707,10 +731,17 @@ def _public(doc: Dict[str, Any]) -> Dict[str, Any]:
         nonstandard.append({"resname": r["resname"], "count": r["count"], "mapping": r.get("treat_as"),
                             "choice": None if value is None else ("remove" if value == "remove" else "map"),
                             "decision_id": f"nonstandard_residue:{r['resname']}" if f"nonstandard_residue:{r['resname']}" in open_ids else None})
-    histidines = [{"id": hs["id"], "near_pocket": None,
-                   "from_file": hs.get("state_in_file") if hs.get("state_in_file") in targets.HIS_STATES else None, "propka": None,
-                   "choice": (ch.get("histidines") or {}).get(hs["id"])} for hs in a.get("histidines", [])]
+    kept_chains = set(ch.get("chains") or [])
     prepared = doc.get("prepared") or {}
+    propka_map = (prepared.get("histidines_propka") or {}) if prepared.get("state") == "done" else {}
+    histidines = [
+        {"id": hs["id"], "near_pocket": None,
+         "from_file": hs.get("state_in_file") if hs.get("state_in_file") in targets.HIS_STATES else None,
+         "propka": propka_map.get(hs["id"]),
+         "choice": (ch.get("histidines") or {}).get(hs["id"])}
+        for hs in a.get("histidines", [])
+        if not (hs.get("chain") and kept_chains and hs["chain"] not in kept_chains)
+    ]
     prepared_doc = None
     if prepared.get("state") == "done":
         prepared_doc = {"at": prepared.get("finished_at") or doc.get("updated_at") or doc["created_at"], "sha256": prepared["sha256"],
@@ -756,6 +787,7 @@ def _public(doc: Dict[str, Any]) -> Dict[str, Any]:
         "prepared_state": {"state": state, "text": prepared.get("text"), "error": prepared.get("error"), "job_id": prepared.get("job_id") or doc.get("prepare_job")},
         "pockets": [_saved_pocket(b) for b in doc.get("saved_boxes", [])],
         "references": [{k: v for k, v in r.items() if k != "file"} | {"reference_file_id": r["id"]} for r in doc.get("references", [])],
+        "redock": doc.get("redock"),
         "used_by": used, "prepare_job": prepare_job, "status": doc["status"], "open_decisions": len(open_ids),
         "residues": a.get("residues", 0), "analysis": doc.get("analysis"), "choices": doc.get("choices"),
         "analysis_backend": doc.get("analysis_backend"), "gzipped": bool(doc.get("gzipped")), "created": doc["created"],
@@ -879,8 +911,8 @@ def _pockets_cached(doc: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 # The flags of 11.5 this module backs. `receptor_keep_hetero` stays off: how preparation treats a kept cofactor is not
-# verified; `receptor_flex`, `box_drag` and `redock_check` have no backend yet.
-capabilities.enable("receptor_upload", "box_suggest", "pocket_scan")
+# verified; `receptor_flex` and `box_drag` have no backend yet.
+capabilities.enable("receptor_upload", "box_suggest", "pocket_scan", "redock_check")
 
 
 # ---- endpoints: the target -----------------------------------------------------------------------------------
@@ -1388,12 +1420,482 @@ def delete_pocket(target_id: str, pocket_id: str) -> Dict[str, Any]:
     return {"ok": True}
 
 
-@router.post("/{target_id}/redock", response_model=Capability)
-def redock(target_id: str) -> Dict[str, Any]:
-    """The trust check (re-dock the reference molecule, feature `redock_check`). Not available yet in this version:
-    the answer says so instead of pretending (U14-style honesty); nothing runs."""
-    _load(target_id)
-    return {"capability": "redock_check", "available": False, "reason": "Not available yet in this version"}
+REDOCK_THRESHOLD_A = 2.0
+REDOCK_THRESHOLD_SOURCE = "Pose redocking standard (< 2.0 Å)"
+
+
+class RedockIn(BaseModel):
+    hetero_key: Optional[str] = None
+    reference_file_id: Optional[str] = None
+    box: BoxIn
+    engine: Literal["autodock-gpu"] = "autodock-gpu"
+    preset: Literal["balanced", "fast_triage"] = "balanced"
+
+
+class RedockThreshold(BaseModel):
+    value: float
+    source: str
+
+
+class RedockResult(BaseModel):
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+    run_id: str
+    pose_id: str
+    rmsd_A: Dict[str, Any]
+    threshold_A: RedockThreshold
+    pass_: Optional[bool] = Field(None, alias="pass")
+    seconds: float
+    engine: str
+    sentence: str
+    hetero_key: Optional[str] = None
+    reference_file_id: Optional[str] = None
+
+
+def _parse_reference_atoms(text: str, filename: str = "") -> List[Dict[str, Any]]:
+    """Parse heavy atoms `[{element, x, y, z}]` from SDF V2000, PDB/PDBQT, or MOL2 reference text."""
+    from .. import results as shaped
+    name = filename.lower()
+    lines = text.splitlines()
+    if "@<TRIPOS>ATOM" in text:
+        block = text.split("@<TRIPOS>ATOM", 1)[1].split("@<TRIPOS>", 1)[0]
+        atoms: List[Dict[str, Any]] = []
+        for line in block.splitlines():
+            parts = line.split()
+            if len(parts) < 6:
+                continue
+            el = parts[5].split(".", 1)[0].strip()
+            if el.upper().startswith("H"):
+                continue
+            try:
+                atoms.append({"element": el.capitalize() if len(el) > 1 else el.upper(), "name": parts[1],
+                              "x": float(parts[2]), "y": float(parts[3]), "z": float(parts[4])})
+            except ValueError:
+                continue
+        return atoms
+    if any(l.startswith(("ATOM", "HETATM")) for l in lines) and not name.endswith((".sdf", ".sd", ".mol")):
+        return [a for a in shaped.parse_atoms(text) if a["element"] != "H"]
+    from ..poses import _sdf_atoms
+    return [a for a in _sdf_atoms(text) if a.get("element") != "H"]
+
+
+def _extract_cognate_from_pdb(pdb_text: str, group: str, chain: Optional[str] = None,
+                              resseq: Optional[int] = None,
+                              allowed_chains: Optional[set] = None) -> Tuple[str, str, List[Dict[str, Any]]]:
+    """Extract one cognate hetero residue as PDB text and return `(ligand_pdb, apo_pdb, heavy_atoms)`."""
+    from .. import results as shaped
+    target_res = group.upper()
+    matched_lines: List[Tuple[str, str]] = []
+    apo_lines: List[str] = []
+    chosen_key: Optional[Tuple[str, str]] = None
+    in_model_1 = True
+    for line in pdb_text.splitlines():
+        if line.startswith("MODEL"):
+            parts = line.split()
+            in_model_1 = len(parts) < 2 or parts[1] == "1"
+            if in_model_1:
+                apo_lines.append(line)
+            continue
+        if line.startswith("ENDMDL"):
+            if in_model_1:
+                apo_lines.append(line)
+                in_model_1 = False
+            continue
+        if not in_model_1:
+            continue
+        if line.startswith(("ATOM  ", "HETATM")) and len(line) >= 54:
+            resname = line[17:20].strip().upper()
+            lchain = line[21:22].strip()
+            lseq = line[22:27].strip()
+            alt = line[16:17]
+            chain_ok = (lchain == chain) if chain else (not allowed_chains or lchain in allowed_chains)
+            matches = (
+                resname == target_res
+                and chain_ok
+                and (resseq is None or lseq.rstrip("ABCDEFGHIJKLMNOPQRSTUVWXYZ") == str(resseq))
+            )
+            if matches:
+                key = (lchain, lseq)
+                if chosen_key is None:
+                    chosen_key = key
+                if key == chosen_key:
+                    matched_lines.append((alt, line))
+                    continue
+        apo_lines.append(line)
+    non_blank_alts: List[str] = []
+    for alt, _ in matched_lines:
+        if alt not in (" ", "") and alt not in non_blank_alts:
+            non_blank_alts.append(alt)
+    pick_alt = "A" if "A" in non_blank_alts else (non_blank_alts[0] if non_blank_alts else None)
+    lig_lines = [line for alt, line in matched_lines if alt in (" ", "") or alt == pick_alt]
+    lig_pdb = "\n".join(lig_lines) + ("\nEND\n" if lig_lines else "")
+    apo_pdb = "\n".join(apo_lines) + ("\n" if apo_lines else "")
+    atoms = [a for a in shaped.parse_atoms(lig_pdb) if a["element"] != "H"]
+    return lig_pdb, apo_pdb, atoms
+
+
+def _resolve_redock_inputs(doc: Dict[str, Any], hetero_key: Optional[str], reference_file_id: Optional[str],
+                           work_dir: Path) -> Tuple[str, Path, str, Path, List[Dict[str, Any]], Optional[str], Optional[str]]:
+    """Resolve cognate ligand file, apo receptor path, and reference heavy atoms for redocking."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    if reference_file_id:
+        entry = targets.reference_entry(doc, reference_file_id)
+        ref_path = targets.root() / doc["id"] / "references" / entry["file"]
+        ref_text = ref_path.read_text(errors="ignore")
+        ref_atoms = _parse_reference_atoms(ref_text, entry["filename"])
+        if not ref_atoms:
+            raise api_error(422, "REDOCK-NO-REF", "The chosen reference file contains no heavy atoms.")
+        fmt = entry["format"]
+        if fmt not in ("sdf", "mol2", "pdb"):
+            fmt = "sdf"
+        lig_path = work_dir / f"reference.{fmt}"
+        lig_path.write_text(ref_text)
+        prepared = doc.get("prepared") or {}
+        d = targets.root() / doc["id"]
+        if prepared.get("state") == "done" and prepared.get("file") and (d / "prepared" / prepared["file"]).is_file():
+            rec_path = d / "prepared" / prepared["file"]
+        else:
+            try:
+                rec_path, _ = targets.cleaned_pdb(doc, get_home())
+            except targets.TargetError:
+                rec_path = targets.original_path(doc)
+        ref_name = Path(entry["filename"]).stem or "reference"
+        return ref_name, lig_path, fmt, rec_path, ref_atoms, None, reference_file_id
+
+    chosen_key = hetero_key
+    choices = doc.get("choices") or {}
+    kept_chains = set(choices.get("chains") or [])
+    analysis = doc.get("analysis") or {}
+    if not chosen_key:
+        refs = doc.get("references") or []
+        if refs:
+            return _resolve_redock_inputs(doc, None, refs[0]["id"], work_dir)
+        candidates = [
+            g for g in analysis.get("hetero_groups", [])
+            if not g.get("additive")
+            and ((g.get("role") or {}).get("kind") not in ("ion", "additive"))
+            and not (g.get("chain") and kept_chains and g["chain"] not in kept_chains)
+        ]
+        if candidates:
+            g = candidates[0]
+            instances = g.get("instances") or []
+            if instances and instances[0].get("id"):
+                chosen_key = str(instances[0]["id"])
+            elif g.get("chain") and instances and instances[0].get("resseq") is not None:
+                chosen_key = f"{g['resname']}:{g['chain']}:{instances[0]['resseq']}"
+            elif g.get("chain") and g.get("resseq") is not None:
+                chosen_key = f"{g['resname']}:{g['chain']}:{g['resseq']}"
+            elif g.get("chain"):
+                chosen_key = f"{g['resname']}:{g['chain']}"
+            else:
+                chosen_key = g["resname"]
+    if not chosen_key:
+        raise api_error(422, "REDOCK-NO-REF", "No reference molecule or cognate ligand is available on this target.")
+
+    group, chain, resseq = _hetero_parts(chosen_key, None, None)
+    if not group:
+        raise api_error(422, "REDOCK-NO-REF", "No reference molecule or cognate ligand is available on this target.")
+    disallowed_groups = {
+        str(g.get("resname", "")).upper()
+        for g in analysis.get("ions", [])
+        if g.get("resname")
+    } | {
+        str(g.get("resname", "")).upper()
+        for g in analysis.get("hetero_groups", [])
+        if g.get("resname") and (g.get("additive") or (g.get("role") or {}).get("kind") in ("ion", "additive"))
+    }
+    if group.upper() in disallowed_groups:
+        raise api_error(
+            422,
+            "REDOCK-NO-REF",
+            f"Group '{group.upper()}' is a metal, ion, or crystallisation additive and cannot be used as a cognate redocking reference.",
+        )
+
+    allowed_chains = None if chain else (kept_chains or None)
+    try:
+        orig_path = targets.original_path(doc)
+        raw_bytes = orig_path.read_bytes()
+        orig_text = gzip.decompress(raw_bytes).decode("utf-8", errors="replace") if doc.get("gzipped") else raw_bytes.decode("utf-8", errors="replace")
+    except Exception:
+        orig_path = None
+        orig_text = ""
+
+    from ..prep import receptor_analysis as ra
+    if doc.get("format") == "cif" and orig_path is not None:
+        extract_choices = {
+            "model": choices.get("model", 1),
+            "chains": [chain] if chain else (choices.get("chains") or None),
+            "altloc": choices.get("altloc", "highest_occupancy"),
+            "waters": "remove",
+            "hetero": {group.upper(): "keep"},
+        }
+        worker_py = targets._worker_python(get_home())
+        if worker_py is not None:
+            extract_choices_json = work_dir / "extract_choices.json"
+            extracted_pdb = work_dir / "extracted.pdb"
+            extract_choices_json.write_text(json.dumps(extract_choices))
+            try:
+                proc = subprocess.run(
+                    [str(worker_py), str(targets.WORKER), "clean", str(orig_path), str(extract_choices_json), str(extracted_pdb)],
+                    capture_output=True, text=True, timeout=600,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise targets.TargetError(
+                    422,
+                    "REDOCK-UNREADABLE",
+                    "This receptor structure could not be read for cognate redocking.",
+                    cause=_without_paths(str(exc)[:300]),
+                ) from exc
+            if proc.returncode != 0 or not proc.stdout.strip():
+                raise targets.TargetError(
+                    422,
+                    "REDOCK-UNREADABLE",
+                    "This receptor structure could not be read for cognate redocking.",
+                    cause=_without_paths((proc.stderr or "").strip()[-300:]) or "The structure analysis worker failed.",
+                )
+            try:
+                out = json.loads(proc.stdout.splitlines()[-1])
+            except ValueError:
+                out = {"ok": False, "reason": "invalid worker output"}
+            if not isinstance(out, dict):
+                out = {"ok": False, "reason": "invalid worker output"}
+            if not out.get("ok") or not extracted_pdb.is_file():
+                reason = str(out.get("reason") or "unreadable structure")
+                if "no atoms remain" in reason:
+                    raise api_error(422, "REDOCK-NO-REF", f"No reference group '{chosen_key}' was found in this structure.")
+                raise targets.TargetError(
+                    422,
+                    "REDOCK-UNREADABLE",
+                    "This receptor structure could not be read for cognate redocking.",
+                    cause=_without_paths(reason[:300]),
+                )
+            extracted_text = extracted_pdb.read_text(errors="replace")
+        else:
+            try:
+                atoms_all, _, _, _ = ra.read_structure(orig_path)
+            except ra.Unreadable as exc:
+                raise targets.TargetError(
+                    422,
+                    "REDOCK-UNREADABLE",
+                    "This receptor structure could not be read for cognate redocking.",
+                    cause=_without_paths(exc.reason),
+                ) from exc
+            cif_lines, _ = ra.clean_atoms(atoms_all, extract_choices)
+            extracted_text = "\n".join(cif_lines)
+        lig_pdb, _, ref_atoms = _extract_cognate_from_pdb(extracted_text, group, chain, resseq, allowed_chains=allowed_chains)
+    else:
+        lig_pdb, _, ref_atoms = _extract_cognate_from_pdb(orig_text, group, chain, resseq, allowed_chains=allowed_chains)
+
+    if not ref_atoms:
+        raise api_error(422, "REDOCK-NO-REF", f"No reference group '{chosen_key}' was found in this structure.")
+    if len(ref_atoms) == 1 and str(ref_atoms[0].get("element") or "").capitalize() in METALS:
+        raise api_error(
+            422,
+            "REDOCK-NO-REF",
+            f"Group '{group.upper()}' is a single-atom metal ion and cannot be used as a cognate redocking reference.",
+        )
+
+    rm_chain = str(ref_atoms[0].get("chain") or chain or "").strip() or None
+    rm_resseq = resseq
+    if rm_resseq is None and ref_atoms[0].get("resnum") is not None:
+        digits = "".join(ch for ch in str(ref_atoms[0]["resnum"]) if ch.isdigit() or ch == "-")
+        if digits and digits != "-":
+            rm_resseq = int(digits)
+    try:
+        cleaned_path, _ = targets.cleaned_pdb(doc, get_home())
+        cleaned_text = cleaned_path.read_text(errors="replace")
+        _, apo_pdb, _ = _extract_cognate_from_pdb(cleaned_text, group, rm_chain, rm_resseq, allowed_chains=allowed_chains)
+    except (targets.TargetError, ra.Unreadable) as exc:
+        if doc.get("format") == "cif":
+            if isinstance(exc, targets.TargetError):
+                msg = f"{exc.title} {exc.cause or ''}".lower()
+                if exc.code == "T-EMPTY" or "no atoms remain" in msg:
+                    raise targets.TargetError(
+                        422,
+                        "REDOCK-NO-REF",
+                        "No reference molecule available after applying target choices.",
+                    ) from exc
+            elif isinstance(exc, ra.Unreadable) and "no atoms remain" in (exc.reason or "").lower():
+                raise targets.TargetError(
+                    422,
+                    "REDOCK-NO-REF",
+                    "No reference molecule available after applying target choices.",
+                ) from exc
+            cause = getattr(exc, "cause", None) or getattr(exc, "reason", None) or str(exc)
+            raise targets.TargetError(
+                422,
+                "REDOCK-UNREADABLE",
+                "This receptor structure could not be read for cognate redocking.",
+                cause=_without_paths(str(cause))[:300],
+            ) from exc
+        _, apo_pdb, _ = _extract_cognate_from_pdb(orig_text, group, rm_chain, rm_resseq, allowed_chains=allowed_chains)
+        if kept_chains:
+            apo_pdb = "\n".join(
+                line for line in apo_pdb.splitlines()
+                if not (line.startswith(("ATOM  ", "HETATM")) and len(line) >= 22 and line[21:22].strip() not in kept_chains)
+            ) + ("\n" if apo_pdb else "")
+
+    lig_path = work_dir / f"{group}.pdb"
+    lig_path.write_text(lig_pdb)
+    rec_path = work_dir / "receptor_apo.pdb"
+    rec_path.write_text(apo_pdb)
+    return group, lig_path, "pdb", rec_path, ref_atoms, chosen_key, None
+
+
+@router.get("/{target_id}/redock", response_model=RedockResult)
+def get_redock(target_id: str) -> Dict[str, Any]:
+    """Return the latest cognate redocking check result for this target."""
+    doc = _load(target_id)
+    res = doc.get("redock")
+    if not res:
+        raise api_error(404, "E_NOT_FOUND", "No cognate redock check has been run on this target yet.")
+    return res
+
+
+@router.post("/{target_id}/redock", status_code=202, response_model=jobs.JobRef)
+def redock(target_id: str, body: RedockIn) -> Dict[str, Any]:
+    """The trust check (re-dock the reference molecule, feature `redock_check`): runs a hidden one-molecule screen,
+    computes symmetry-corrected RMSD against the experimental reference pose, and checks against < 2.0 Å."""
+    doc = _load(target_id)
+    if not doc.get("analysis"):
+        raise api_error(409, "E_TARGET_NOT_ANALYSED", "This file could not be analysed, so it cannot be re-docked.")
+    bad = [i for i, s in enumerate(body.box.size) if not (s > 0 and s == s and abs(s) != float("inf"))]
+    if bad:
+        raise api_error(422, "BOX-SIZE", "Each box size must be a positive number.",
+                        fields=[{"type": "value_error", "loc": ["body", "box", "size", i], "msg": "positive number", "input": body.box.size[i]} for i in bad])
+
+    from .. import results as shaped
+    from ..engines import REGISTRY, Box, Ligand
+    from ..plan import presets
+    from ..poses import _pose_atoms, heavy_rmsd, list_poses, symmetry_rmsd
+    from ..runner import Campaign, EngineRun
+    from . import runstate
+
+    prefix = get_home()
+    eng = REGISTRY.get(body.engine)
+    if eng is None or eng.detect(prefix).executable is None:
+        raise api_error(409, "NOT_INSTALLED", f"{eng.name if eng else body.engine} is not installed.",
+                        cause=f"{body.engine} executable was not found in the Ligandry prefix.",
+                        fixes=[Fix(id="setup", label="Install engine", kind="navigate", to="/setup")])
+
+    work_dir = targets.root() / target_id / f"redock_tmp_{uuid.uuid4().hex[:8]}"
+    try:
+        ref_name, lig_path, fmt, rec_path, ref_atoms, resolved_hetero, resolved_ref_id = _resolve_redock_inputs(
+            doc, body.hetero_key, body.reference_file_id, work_dir
+        )
+    except targets.TargetError as exc:
+        shutil.rmtree(work_dir, ignore_errors=True)
+        _raise(exc)
+    except Exception:
+        shutil.rmtree(work_dir, ignore_errors=True)
+        raise
+
+    def work(ctx: jobs.JobContext) -> str:
+        t0 = time.monotonic()
+        ctx.progress("redocking", 0, 1, label=f"Re-docking {ref_name} in {doc['name']}")
+        try:
+            st = runstate.store()
+            params = presets.preset_values(body.engine, body.preset)
+            run_cfg = {
+                "name": f"Redock {ref_name} ({doc['name']})",
+                "target_id": target_id,
+                "receptor": str(rec_path),
+                "engines": [{"engine_id": body.engine, "params": params}],
+                "box": {"center": list(body.box.center), "size": list(body.box.size)},
+                "is_trust_check": True,
+            }
+            run_id = st.create_run(run_cfg["name"], run_cfg, is_trust_check=True)
+            run_wdir = runstate.run_dir(run_id)
+            lig = Ligand(ref_name, files={fmt: lig_path})
+            camp = Campaign(
+                st,
+                run_id,
+                rec_path,
+                [lig],
+                [EngineRun(body.engine, dict(params), workers=1)],
+                prefix=prefix,
+                workdir=run_wdir,
+                box=Box(tuple(body.box.center), tuple(body.box.size)),
+            )
+            choices = doc.get("choices") or {}
+            camp.ph = float(choices.get("ph", targets.DEFAULT_PH))
+            camp.keep_waters = choices.get("waters") in ("keep", "selected")
+            camp.histidines = dict(choices.get("histidines") or {})
+            camp.run()
+            rows = st.results(run_id, engine=body.engine)
+            row = rows[0] if rows else None
+            rmsd: Optional[float] = None
+            pose_id = f"{(row or {}).get('key') or run_id}-1"
+            if row and row.get("status") == "done" and row.get("pose_path"):
+                listing = list_poses(row)
+                best_n = int(listing.get("best") or 1)
+                pose_id = f"{row.get('key')}-{best_n}"
+                docked_atoms = _pose_atoms(row, best_n)
+                if not docked_atoms and Path(row["pose_path"]).is_file():
+                    docked_atoms = _parse_reference_atoms(Path(row["pose_path"]).read_text(errors="ignore"), row["pose_path"])
+                if docked_atoms:
+                    rmsd = symmetry_rmsd(docked_atoms, ref_atoms)
+                    if rmsd is None:
+                        rmsd = heavy_rmsd(docked_atoms, ref_atoms)
+            seconds = round(time.monotonic() - t0, 2)
+            if rmsd is not None:
+                passed: Optional[bool] = rmsd <= REDOCK_THRESHOLD_A
+                rmsd_fig = shaped.figure(rmsd, "redock:symmetry_rmsd", unit="Å", direction="lower_better")
+                sentence = (
+                    f"Re-docked {ref_name} with {body.engine} ({body.preset}): top pose RMSD is {rmsd:.2f} Å "
+                    f"({'within' if passed else 'above'} the {REDOCK_THRESHOLD_A:g} Å standard)."
+                )
+            else:
+                passed = None
+                reason = (row or {}).get("error") or "Re-docking did not produce a comparable pose."
+                rmsd_fig = shaped.failed(reason, code=(row or {}).get("code"), basis="redock:symmetry_rmsd") if (row and row.get("status") == "failed") else shaped.missing(reason, basis="redock:symmetry_rmsd")
+                sentence = f"Re-docking {ref_name} with {body.engine} did not produce a comparable pose ({reason})."
+            result = {
+                "run_id": run_id,
+                "pose_id": pose_id,
+                "rmsd_A": rmsd_fig,
+                "threshold_A": {"value": REDOCK_THRESHOLD_A, "source": REDOCK_THRESHOLD_SOURCE},
+                "pass": passed,
+                "seconds": seconds,
+                "engine": body.engine,
+                "sentence": sentence,
+                "hetero_key": resolved_hetero,
+                "reference_file_id": resolved_ref_id,
+            }
+            fresh = targets.load(target_id)
+            fresh["redock"] = result
+            targets.save(fresh)
+            ctx.progress("redocking", 1, 1)
+            return f"/api/receptors/{target_id}/redock"
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+    job = jobs.start("receptor.redock", work, title=f"Re-docking {ref_name} in {doc['name']}", cancellable=False)
+    return jobs.ref_of(job).model_dump()
+
+
+@router.post("/{target_id}/variants", response_model=ReceptorVariantOut, responses=answers.errors(404, 422))
+def create_variant(target_id: str, body: ReceptorVariantIn) -> Dict[str, Any]:
+    """Materialize and cache a receptor water-treatment variant (`remove`, `keep`, or `selected`)."""
+    try:
+        info = targets.materialize_variant(
+            target_id,
+            waters=body.waters,
+            selected_waters=body.selected_waters,
+            prefix=get_home(),
+            prepare_pdbqt=body.prepare_pdbqt,
+        )
+    except targets.TargetError as exc:
+        _raise(exc)
+    return {
+        "target_id": info["target_id"],
+        "variant_id": info["variant_id"],
+        "waters": info["waters"],
+        "selected_waters": info["selected_waters"],
+        "waters_kept": info["waters_kept"],
+        "waters_removed": info["waters_removed"],
+        "has_pdbqt": bool(info.get("pdbqt")),
+        "cached": bool(info.get("cached")),
+    }
 
 
 @router.delete("/{target_id}", response_model=Deleted)

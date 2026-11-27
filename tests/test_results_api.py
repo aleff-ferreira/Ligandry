@@ -752,16 +752,16 @@ def test_the_api_names_each_control_by_the_role_the_person_gave_it(client):
     measure against a binder, never against a molecule the person said does not bind."""
     c, tmp = client
     lib = library(c, tmp, "CCO aa\nCCN bbbb\nCCC cccccc\nCCCC dddddddd\n")
-    for name, role in (("aa", "control_binder"), ("bbbb", "control_nonbinder")):
+    for name, role in (("bbbb", "control_binder"), ("aa", "control_nonbinder")):
         assert c.patch(f"/api/libraries/{lib}/ligands/{name}", json={"role": role}).status_code == 200
     rid = start(c, tmp, library_id=lib, ligands=[], controls=["aa", "bbbb"])["id"]
     wait_done(c, rid)
     rows = {r["ligand"]: r["control"] for r in c.get(f"/api/runs/{rid}/results?limit=10").json()["rows"]}
-    assert rows == {"aa": "binder", "bbbb": "nonbinder", "cccccc": None, "dddddddd": None}
-    assert c.get(f"/api/runs/{rid}/results/bbbb").json()["control"] == "nonbinder"
-    assert c.get(f"/api/runs/{rid}/results/aa").json()["control"] == "binder"
+    assert rows == {"aa": "nonbinder", "bbbb": "binder", "cccccc": None, "dddddddd": None}
+    assert c.get(f"/api/runs/{rid}/results/aa").json()["control"] == "nonbinder"
+    assert c.get(f"/api/runs/{rid}/results/bbbb").json()["control"] == "binder"
     doc = c.get(f"/api/runs/{rid}/results/summary").json()
-    assert doc["control"]["ligand"] == "aa" and doc["control"]["kind"] == "binder" and doc["control"]["n_nonbinders"] == 1
+    assert doc["control"]["ligand"] == "bbbb" and doc["control"]["kind"] == "binder" and doc["control"]["n_nonbinders"] == 1
     assert doc["found"]["hits"] == 2 and doc["counts"]["scored"] == 2           # the two unflagged molecules; neither control is a candidate
 
 
@@ -774,4 +774,333 @@ def test_a_run_keeps_the_roles_its_controls_had_when_it_started(client):
         assert c.patch(f"/api/libraries/{lib}/ligands/{name}", json={"role": role}).status_code == 200
     assert _control_roles(lib, ["aa", "bbbb", "cccccc"]) == {"aa": "control_binder", "bbbb": "control_nonbinder"}
     assert _control_roles(lib, []) == {} and _control_roles("no-such-set", ["aa"]) == {}
+
+
+def test_protomer_aware_clustering_charge_provenance_small_set_and_charged_le_cautions(client):
+    from ligandry.api import libraries
+    from ligandry.chem import cluster_chemotypes, parse_smiles_graph, protomer_skeleton_key
+    from ligandry.results import ResultsTable, explain, summary
+
+    q_neutral = "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12"
+    q_mono_3 = "O=c1c([O-])c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12"
+    q_mono_4p = "O=c1c(O)c(-c2ccc([O-])c(O)c2)oc2cc(O)cc(O)c12"
+    q_dianion = "O=c1c([O-])c(-c2ccc([O-])c(O)c2)oc2cc(O)cc(O)c12"
+    kaempferol = "O=c1c(O)c(-c2ccc(O)cc2)oc2cc(O)cc(O)c12"
+
+    assert parse_smiles_graph(q_neutral).formal_charge == 0
+    assert parse_smiles_graph(q_mono_3).formal_charge == -1
+    assert parse_smiles_graph(q_dianion).formal_charge == -2
+
+    skel_n = protomer_skeleton_key(q_neutral)
+    assert skel_n is not None
+    assert protomer_skeleton_key(q_mono_3) == skel_n
+    assert protomer_skeleton_key(q_mono_4p) == skel_n
+    assert protomer_skeleton_key(q_dianion) == skel_n
+    assert protomer_skeleton_key(kaempferol) != skel_n
+
+    clusters = cluster_chemotypes([
+        ("quercetin_3O", q_mono_3),
+        ("quercetin_neutral", q_neutral),
+        ("quercetin_4pO", q_mono_4p),
+        ("quercetin_di", q_dianion),
+        ("kaempferol", kaempferol),
+    ], cutoff=0.80)
+    assert clusters["quercetin_3O"]["cluster_id"] == 1
+    assert clusters["quercetin_3O"]["cluster_size"] == 4
+    assert clusters["quercetin_3O"]["protomer_count"] == 4
+    assert clusters["quercetin_3O"]["is_protomer_group"] is True
+    assert all(clusters[k]["cluster_id"] == 1 for k in ("quercetin_neutral", "quercetin_4pO", "quercetin_di"))
+    assert clusters["kaempferol"]["cluster_id"] == 2 and clusters["kaempferol"]["is_rep"] is True
+
+    # Small-set nuance (16 scored molecules with top 5% = rank 1 of 16, 6%) + charged LE/LLE explain cautions
+    run_doc = {"id": "run-prot", "status": "done", "config": {"engines": ["autodock-gpu"]}}
+    raw_results = [
+        {"run_id": "run-prot", "ligand": f"q_{i}", "engine": "autodock-gpu", "status": "done", "score": -9.0 + i * 0.1, "key": f"k{i}"}
+        for i in range(16)
+    ]
+    lig_info = {
+        f"q_{i}": {"smiles": q_mono_3 if i == 0 else q_neutral, "formal_charge": -1 if i == 0 else 0}
+        for i in range(16)
+    }
+    table = ResultsTable(run_doc, raw_results, (), lig_info)
+    sum_doc = summary(table, rule="top_fraction:0.05")
+    assert sum_doc["rule"]["small_set"] is True
+    assert sum_doc["rule"]["effective_fraction"] == pytest.approx(1 / 16, abs=1e-4)
+    assert "top 5%" in sum_doc["rule"]["text"] and "small set: rank 1 of 16" in sum_doc["rule"]["text"]
+
+    charged_row = next(r for r in table.rows if r["ligand"] == "q_0")
+    neutral_row = next(r for r in table.rows if r["ligand"] == "q_1")
+    assert "formal charge -1" in explain("ligand_efficiency", charged_row["engines"]["autodock-gpu"], "autodock-gpu", charged_row, run_doc)["how_sure"]
+    assert "formal charge -1" in explain("lle", charged_row["engines"]["autodock-gpu"], "autodock-gpu", charged_row, run_doc)["how_sure"]
+    assert "Caution:" not in explain("ligand_efficiency", neutral_row["engines"]["autodock-gpu"], "autodock-gpu", neutral_row, run_doc)["how_sure"]
+
+    # End-to-end API route: formal_charge & protonation.json receipt surface on results & detail
+    c, tmp = client
+    lib = library(c, tmp, f"{q_neutral} q_neut\n{q_mono_3} q_mono\n")
+    lib_dir = libraries._dir(lib)
+    libraries._store(lib_dir).update("q_mono", charge=-1)
+    (lib_dir / "protonation.json").write_text(json.dumps({
+        "kind": "protonation",
+        "parent": q_neutral,
+        "parent_name": "Quercetin",
+        "ph": 7.5,
+        "selected": [
+            {"name": "q_neut", "smiles": q_neutral, "charge": 0, "supplied": True, "changes": [], "probability": 0.25},
+            {"name": "q_mono", "smiles": q_mono_3, "charge": -1, "supplied": False, "changes": [{"atom": 4, "element": "O", "site": "3-O", "before_h": 1, "after_h": 0}], "probability": 0.75},
+        ],
+    }))
+    rid = start(c, tmp, library_id=lib, ligands=[])["id"]
+    wait_done(c, rid)
+    page = c.get(f"/api/runs/{rid}/results?limit=10").json()
+    by_name = {r["ligand"]: r for r in page["rows"]}
+    assert by_name["q_neut"]["formal_charge"] == 0 and by_name["q_neut"]["protonation"]["label"] == "supplied"
+    assert by_name["q_mono"]["formal_charge"] == -1 and by_name["q_mono"]["protonation"]["label"] == "3-O (-H)"
+    assert by_name["q_mono"]["chemotype"]["cluster_id"] == by_name["q_neut"]["chemotype"]["cluster_id"]
+    assert by_name["q_mono"]["chemotype"]["is_protomer_group"] is True
+    detail = c.get(f"/api/runs/{rid}/results/q_mono").json()
+    assert detail["formal_charge"] == -1 and detail["protonation"]["parent"] == "Quercetin"
+
+
+def test_protomer_skeleton_key_preserves_tetrahedral_and_ez_stereochemistry():
+    from ligandry.chem import cluster_chemotypes, protomer_skeleton_key
+
+    # (R) vs (S) ibuprofen across neutral and carboxylate forms and reversed SMILES traversals
+    ibu_r_neutral = "CC(C)Cc1ccc([C@H](C)C(=O)O)cc1"
+    ibu_r_rev = "O=C(O)[C@@H](C)c1ccc(CC(C)C)cc1"
+    ibu_r_coo = "CC(C)Cc1ccc([C@H](C)C(=O)[O-])cc1"
+    ibu_r_coo_rev = "[O-]C(=O)[C@@H](C)c1ccc(CC(C)C)cc1"
+    ibu_s_neutral = "CC(C)Cc1ccc([C@@H](C)C(=O)O)cc1"
+    ibu_s_rev = "O=C(O)[C@H](C)c1ccc(CC(C)C)cc1"
+    ibu_s_coo = "CC(C)Cc1ccc([C@@H](C)C(=O)[O-])cc1"
+
+    key_r = protomer_skeleton_key(ibu_r_neutral)
+    key_s = protomer_skeleton_key(ibu_s_neutral)
+    assert key_r is not None and key_s is not None
+    assert key_r != key_s
+    assert protomer_skeleton_key(ibu_r_rev) == key_r
+    assert protomer_skeleton_key(ibu_r_coo) == key_r
+    assert protomer_skeleton_key(ibu_r_coo_rev) == key_r
+    assert protomer_skeleton_key(ibu_s_rev) == key_s
+    assert protomer_skeleton_key(ibu_s_coo) == key_s
+
+    # (E) fumaric vs (Z) maleic acid across neutral, monoanion, dianion, and reversed/branched slash directionality
+    fumaric_e = "O=C(O)/C=C/C(=O)O"
+    fumaric_e_alt = "O=C(O)\\C=C\\C(=O)O"
+    fumaric_e_mono = "O=C([O-])/C=C/C(=O)O"
+    fumaric_e_di = "O=C([O-])/C=C/C(=O)[O-]"
+    maleic_z = "O=C(O)/C=C\\C(=O)O"
+    maleic_z_alt = "O=C(O)\\C=C/C(=O)O"
+    maleic_z_di = "O=C([O-])/C=C\\C(=O)[O-]"
+
+    key_e = protomer_skeleton_key(fumaric_e)
+    key_z = protomer_skeleton_key(maleic_z)
+    assert key_e is not None and key_z is not None
+    assert key_e != key_z
+    assert protomer_skeleton_key(fumaric_e_alt) == key_e
+    assert protomer_skeleton_key(fumaric_e_mono) == key_e
+    assert protomer_skeleton_key(fumaric_e_di) == key_e
+    assert protomer_skeleton_key(maleic_z_alt) == key_z
+    assert protomer_skeleton_key(maleic_z_di) == key_z
+
+    # (2R,3R) vs (2S,3S) taxifolin (ring chiral centers + phenolate protomers)
+    tax_2r3r = "O=C1c2c(O)cc(O)cc2O[C@H](c2ccc(O)c(O)c2)[C@@H]1O"
+    tax_2r3r_ani = "O=C1c2c(O)cc([O-])cc2O[C@H](c2ccc(O)c(O)c2)[C@@H]1O"
+    tax_2s3s = "O=C1c2c(O)cc(O)cc2O[C@@H](c2ccc(O)c(O)c2)[C@H]1O"
+    tax_2s3s_ani = "O=C1c2c(O)cc([O-])cc2O[C@@H](c2ccc(O)c(O)c2)[C@H]1O"
+    assert protomer_skeleton_key(tax_2r3r) == protomer_skeleton_key(tax_2r3r_ani)
+    assert protomer_skeleton_key(tax_2s3s) == protomer_skeleton_key(tax_2s3s_ani)
+    assert protomer_skeleton_key(tax_2r3r) != protomer_skeleton_key(tax_2s3s)
+
+    # All 16 quercetin protomers (1 neutral + 5 monoanions + 10 dianions across 3,5,7,3',4'-OH) collapse to 1 key/cluster
+    from itertools import combinations
+    q_sites = [1, 3, 5, 7, 9]
+    quercetin_16 = [
+        "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12",  # neutral
+        "O=c1c([O-])c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12",
+        "O=c1c(O)c(-c2ccc([O-])c(O)c2)oc2cc(O)cc(O)c12",
+        "O=c1c(O)c(-c2ccc(O)c([O-])c2)oc2cc(O)cc(O)c12",
+        "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc([O-])cc(O)c12",
+        "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc([O-])c12",
+    ]
+    # Generate all 10 dianions programmatically by replacing pairs of phenolic (O) tokens
+    base_parts = ["O=c1c(", ")c(-c2ccc(", ")c(", ")c2)oc2cc(", ")cc(", ")c12"]
+    for i, j in combinations(range(len(q_sites)), 2):
+        tokens = ["[O-]" if idx in (i, j) else "O" for idx in range(5)]
+        quercetin_16.append("".join(p + t for p, t in zip(base_parts, tokens)) + base_parts[-1])
+    assert len(quercetin_16) == 16
+    assert len({protomer_skeleton_key(s) for s in quercetin_16}) == 1
+    q_clusters = cluster_chemotypes([(f"q_{idx}", s) for idx, s in enumerate(quercetin_16)])
+    assert q_clusters["q_0"]["cluster_size"] == 16
+    assert q_clusters["q_0"]["protomer_count"] == 16
+    assert q_clusters["q_0"]["skeleton_count"] == 1
+    assert q_clusters["q_0"]["is_protomer_group"] is True
+
+    # Stereoisomers are NOT marked as is_protomer_group=True, while protomers of (R) share protomer_count=2
+    ibu_clusters = cluster_chemotypes([
+        ("ibu_r", ibu_r_neutral),
+        ("ibu_r_coo", ibu_r_coo),
+        ("ibu_s", ibu_s_neutral),
+    ])
+    assert ibu_clusters["ibu_r"]["skeleton_count"] == 2
+    assert ibu_clusters["ibu_r"]["protomer_count"] == 2
+    assert ibu_clusters["ibu_s"]["protomer_count"] == 1
+    assert ibu_clusters["ibu_r"]["is_protomer_group"] is False
+    assert ibu_clusters["ibu_s"]["is_protomer_group"] is False
+
+
+def test_multi_engine_score_meta_and_sse_score_figure(client, monkeypatch):
+    import sys
+    from ligandry.engines import REGISTRY, Engine, EngineStatus, Result
+
+    class FakeHigher(Engine):
+        id, name, component, capabilities = "dynamicbind", "DynamicBind", "dynamicbind", frozenset()
+        ligand_formats = ()
+
+        def detect(self, prefix):
+            return EngineStatus(True, executable=Path(sys.executable))
+
+        def schema(self):
+            return {}
+
+        def build_command(self, job, executable):
+            return [str(executable), "-c", "print('SCORE %d')" % len(job.ligand.name)]
+
+        def parse(self, job, stdout):
+            val = float(stdout.split("SCORE")[1].split()[0])
+            return Result(job.ligand.name, self.id, score=val, score_direction="higher_better")
+
+    monkeypatch.setitem(REGISTRY, "dynamicbind", FakeHigher())
+    c, tmp = client
+    rid = start(
+        c,
+        tmp,
+        ligands=[{"name": "aa"}, {"name": "bbbb"}],
+        engines=[{"engine_id": "apifake"}, {"engine_id": "dynamicbind"}],
+    )["id"]
+    wait_done(c, rid)
+    snap = c.get(f"/api/runs/{rid}").json()
+    lanes = {e["id"]: e for e in snap["engines"]}
+    assert lanes["dynamicbind"]["score_meta"]["direction"] == "higher_better"
+    assert lanes["dynamicbind"]["score_meta"]["unit"] == "pKd"
+    with c.stream("GET", f"/api/runs/{rid}/events?v=2") as r:
+        events = [json.loads(l[6:]) for l in r.iter_lines() if l.startswith("data: ")]
+    db_results = [e for e in events if e.get("type") == "result" and e.get("engine") == "dynamicbind"]
+    assert len(db_results) == 2
+    assert all(ev["score_figure"]["unit"] == "pKd" and ev["score_figure"]["direction"] == "higher_better" for ev in db_results)
+
+
+def test_control_auc_and_failed_control_hit_gating_across_api_and_report(client, monkeypatch):
+    import sys
+    from ligandry import report
+    from ligandry.api.runstate import store
+    from ligandry.engines import REGISTRY, Engine, EngineStatus, Result
+    from ligandry.results import ResultsTable, summary
+
+    c, tmp = client
+    # Case 1: Low control ROC-AUC (<= 0.5) gates hits across summary API, molecule detail, and HTML report
+    lib = library(c, tmp, "CCO aa\nCCN bbbb\nCCC cccccc\nCCCC dddddddd\n")
+    for name, role in (("aa", "control_binder"), ("bbbb", "control_nonbinder")):
+        assert c.patch(f"/api/libraries/{lib}/ligands/{name}", json={"role": role}).status_code == 200
+    rid = start(c, tmp, library_id=lib, ligands=[], controls=["aa", "bbbb"])["id"]
+    wait_done(c, rid)
+    doc = c.get(f"/api/runs/{rid}/results/summary").json()
+    assert doc["hit_gated"] is True and doc["found"]["hit_gated"] is True
+    assert doc["found"]["hits"] == 0 and doc["found"]["hit_names"] == []
+    assert doc["found"]["hit_gate"]["reason_code"] == "HIT_GATED_LOW_AUC"
+    assert doc["found"]["hit_gate"]["auc"] == 0.0 and doc["found"]["hit_gate"]["raw_hits"] == 2
+    assert "0 validated hits" in doc["found"]["text"] and "molecules are hits" not in doc["found"]["text"]
+    mol_doc = c.get(f"/api/runs/{rid}/results/ddddddddd" if False else f"/api/runs/{rid}/results/dddddddd").json()
+    assert mol_doc["hit_gated"] is True and mol_doc["is_hit"] is False
+
+    run = store().get_run(rid)
+    table = ResultsTable(run, store().results(rid), store().notices(rid), {l: {"role": r} for l, r in (("aa", "control_binder"), ("bbbb", "control_nonbinder"))})
+    html_out = report.render(run, c.get(f"/api/runs/{rid}").json(), table)
+    assert 'data-hit-gated="true"' in html_out and "Hit calls withheld" in html_out
+
+    # Case 2: Failed positive/binder control gates hits even when no nonbinder control exists
+    class FailBinder(Engine):
+        id, name, component, capabilities = "failctrl", "FailCtrl", "failctrl", frozenset()
+
+        def detect(self, prefix):
+            return EngineStatus(True, executable=Path(sys.executable))
+
+        def schema(self):
+            return {}
+
+        def build_command(self, job, executable):
+            code = "import sys; sys.exit(1)" if job.ligand.name == "posctrl" else "print('SCORE -%d')" % len(job.ligand.name)
+            return [str(executable), "-c", code]
+
+        def parse(self, job, stdout):
+            return Result(job.ligand.name, self.id, score=float(stdout.split("SCORE")[1].split()[0]))
+
+    monkeypatch.setitem(REGISTRY, "failctrl", FailBinder())
+    rid2 = start(
+        c,
+        tmp,
+        ligands=[{"name": "posctrl"}, {"name": "cand1"}, {"name": "cand2"}],
+        controls=["posctrl"],
+        engines=[{"engine_id": "failctrl"}],
+    )["id"]
+    wait_done(c, rid2)
+    doc2 = c.get(f"/api/runs/{rid2}/results/summary?hit_rule=top_n:2").json()
+    assert doc2["hit_gated"] is True
+    assert doc2["found"]["hits"] == 0 and doc2["found"]["hit_names"] == []
+    assert doc2["found"]["hit_gate"]["reason_code"] == "HIT_GATED_CONTROL_FAILED"
+    assert doc2["found"]["hit_gate"]["failed_controls"] == ["posctrl"]
+    REGISTRY.pop("failctrl", None)
+
+    # Case 3: Passing controls (binder beats nonbinder, ROC-AUC = 1.0) do NOT gate hits
+    tbl_ok = ResultsTable(
+        {"id": "r-ok", "config": {"engines": [{"engine_id": "apifake"}], "controls": ["b1", "nb1"], "control_roles": {"b1": "control_binder", "nb1": "control_nonbinder"}}},
+        [
+            {"ligand": "b1", "engine": "apifake", "status": "done", "score": -7.5, "direction": "lower_better", "extras": {}, "flex": {"valid": True}},
+            {"ligand": "nb1", "engine": "apifake", "status": "done", "score": -3.0, "direction": "lower_better", "extras": {}, "flex": {"valid": True}},
+            {"ligand": "cand_good", "engine": "apifake", "status": "done", "score": -9.0, "direction": "lower_better", "extras": {}, "flex": {"valid": True}},
+        ],
+    )
+    sum_ok = summary(tbl_ok)
+    assert sum_ok["hit_gated"] is False and sum_ok["hits"] == 1 and sum_ok["hit_names"] == ["cand_good"]
+
+
+def test_results_summary_and_detail_surface_cofactor_provenance_for_extension_engines(client, tmp_path):
+    from ligandry.engines import Result
+
+    c, home = client
+    rec = tmp_path / "holo_zn.pdb"
+    rec.write_text(
+        "ATOM      1  CA  HIS A  10       0.000   0.000   0.000  1.00 20.00           C\n"
+        "HETATM    2  ZN   ZN M 301       2.000   0.000   0.000  1.00 20.00          ZN\n"
+        "END\n"
+    )
+    st = store()
+    rid = st.create_run(
+        "cofactor-test",
+        {"receptor": str(rec), "engines": [{"engine_id": "autodock-gpu"}, {"engine_id": "boltz2"}], "ligands": [{"name": "lig1", "smiles": "CCO"}]},
+    )
+    st.set_status(rid, "done")
+    st.save_result(rid, Result("lig1", "autodock-gpu", score=-8.2))
+    st.save_result(
+        rid,
+        Result(
+            "lig1",
+            "boltz2",
+            score=0.77,
+            extras={"_details": {"receptor_mode": "sequence_only", "cofactors_excluded": True, "excluded_cofactors": ["ZN"], "waters_excluded": False}},
+        ),
+    )
+    summary_doc = c.get(f"/api/runs/{rid}/results/summary").json()
+    assert summary_doc["per_engine"]["autodock-gpu"]["receptor_mode"] == "holo"
+    assert summary_doc["per_engine"]["autodock-gpu"]["cofactors_excluded"] is False
+    assert summary_doc["per_engine"]["boltz2"]["receptor_mode"] == "sequence_only"
+    assert summary_doc["per_engine"]["boltz2"]["cofactors_excluded"] is True
+    assert summary_doc["per_engine"]["boltz2"]["excluded_cofactors"] == ["ZN"]
+    assert len(summary_doc["cofactor_warnings"]) == 1
+    assert summary_doc["cofactor_warnings"][0]["engine"] == "boltz2"
+
+    detail_doc = c.get(f"/api/runs/{rid}/results/lig1").json()
+    assert detail_doc["engines"]["boltz2"]["cofactors_excluded"] is True
+    assert detail_doc["engines"]["boltz2"]["excluded_cofactors"] == ["ZN"]
+    assert detail_doc["engines"]["autodock-gpu"]["receptor_mode"] == "holo"
+
 

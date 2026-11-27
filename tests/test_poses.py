@@ -888,3 +888,50 @@ def test_predicted_pose_contacts_use_the_protein_from_the_same_model(monkeypatch
     result = {"engine": "boltz2", "key": "sample"}
     doc = poses.contacts_doc(result, 2, reference, 4.0, None)
     assert doc["pairs"][0]["distance_angstrom"] == 3.0
+
+
+def test_contacts_doc_marks_zinc_donor_vs_non_donor_clash(monkeypatch):
+    from ligandry import poses
+
+    reference = "HETATM 9001 ZN    ZN M 301       0.000   0.000   0.000  1.00 10.00          ZN\n"
+    ligand = (
+        "HETATM    1  O17 LIG L   1       2.150   0.000   0.000  1.00  0.00           O\n"
+        "HETATM    2  C9  LIG L   1       0.000   2.450   0.000  1.00  0.00           C\n"
+        "HETATM    3  C10 LIG L   1       0.000   0.000   2.850  1.00  0.00           C\n"
+    )
+
+    def fake_pose_text(result, n, fmt, prefix, receptor_text, part="ligand"):
+        return (reference if part == "protein" else ligand), "chemical/x-pdb"
+
+    monkeypatch.setattr(poses, "pose_text", fake_pose_text)
+    doc = poses.contacts_doc({"engine": "autodock-gpu", "key": "k1"}, 1, reference, 4.0, None)
+    by_atom = {p["ligand_atom"]: p for p in doc["pairs"]}
+    assert by_atom["O17"]["is_metal_donor"] is True and by_atom["O17"]["non_donor_metal_clash"] is False
+    assert by_atom["C9"]["is_metal_donor"] is False and by_atom["C9"]["non_donor_metal_clash"] is True
+    assert by_atom["C9"]["non_donor_metal_cutoff_A"] == 2.8
+    assert by_atom["C10"]["is_metal_donor"] is False and by_atom["C10"]["non_donor_metal_clash"] is False
+
+
+def test_pose_list_doc_checks_paired_receptor_for_boltz2(tmp_path):
+    from ligandry import poses
+
+    # Reference receptor is far away (20 A); paired protein in pred_model_0.pdb clashes at 1.4 A with ligand.
+    ref_rec = tmp_path / "rec.pdb"
+    ref_rec.write_text(
+        "ATOM      1  CA  ALA A   1      20.000   0.000   0.000  1.00 20.00           C\n"
+        "HETATM    2  ZN   ZN M 301      22.000   0.000   0.000  1.00 20.00          ZN\n"
+        "END\n"
+    )
+    pred = tmp_path / "pred_model_0.pdb"
+    pred.write_text(
+        "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 90.00           C\n"
+        "HETATM    2  C1  LIG L   1       1.400   0.000   0.000  1.00 90.00           C\n"
+        "END\n"
+    )
+    res = {"ligand": "lig1", "engine": "boltz2", "key": "k-b2", "status": "done", "score": 0.8, "pose_path": str(pred), "extras": {}, "meta": {}}
+    doc = poses.pose_list_doc("r1", [res], {"center": [0, 0, 0], "size": [20, 20, 20]}, receptor_text=ref_rec.read_text())
+    b2 = doc["engines"]["boltz2"]
+    assert b2["cofactors_excluded"] is True and b2["excluded_cofactors"] == ["ZN"]
+    assert b2["receptor_mode"] == "sequence_only"
+    assert b2["poses"][0]["checks_frame"] == "paired_receptor"
+    assert b2["poses"][0]["checks"]["intermolecular_clash_free"] is False

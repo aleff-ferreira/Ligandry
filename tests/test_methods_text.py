@@ -34,3 +34,19 @@ def test_the_rest_of_the_paragraph_is_unchanged():
     assert text.startswith("Molecules were prepared with Meeko 0.8.0 and RDKit 2026.09.1 (ETKDGv3 seed 42 + MMFF94 for every molecule;")
     assert "Docking used AutoDock-GPU (Max accuracy: nrun 100, seed 173, stopstd 0.05)." in text
     assert text.endswith("Random seed 173.")
+
+
+def test_methods_includes_chains_waters_ph_and_histidine_overrides():
+    text = methods({
+        **FACTS,
+        "chains": "chains M",
+        "prep_ph": 7.4,
+        "kept": ["ZN", "waters"],
+        "removed": ["GOL"],
+        "histidine_overrides": {"M:222": "HID"},
+    })
+    assert "3SHI_M_dry.pdbqt (chains M)" in text
+    assert "Hydrogens were added at pH 7.4 with PDB2PQR and PROPKA." in text
+    assert "Kept as part of the receptor: ZN and waters." in text
+    assert "Removed before docking: GOL." in text
+    assert "Histidine protonation overrides: M:222=HID." in text

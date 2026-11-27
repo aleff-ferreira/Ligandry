@@ -57,6 +57,9 @@ export const keys = {
   record: (id: string) => [...keys.all, 'runs', id, 'record'] as const,
   receipts: (id: string) => [...keys.all, 'runs', id, 'receipts'] as const,
   compare: (a: string, b: string, mode = 'screens', x = '', y = '') => [...keys.all, 'compare', a, b, mode, x, y] as const,
+  campaigns: () => [...keys.all, 'campaigns'] as const,
+  campaign: (id: string) => [...keys.all, 'campaigns', id] as const,
+  rescores: (id: string, ligand?: string) => [...keys.all, 'runs', id, 'rescores', ligand ?? ''] as const,
   exportJob: (id: string) => [...keys.all, 'exports', id] as const,
   job: (id: string) => [...keys.all, 'jobs', id] as const,
 };

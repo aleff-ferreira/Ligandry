@@ -187,6 +187,25 @@ test.describe('target step settings: default, Changed, Reset, Undo and Compare',
     await expect(waters(page).getByRole('button', { name: /^Restore/ })).toHaveCount(0);
     expect(held.doc().waters.choice).toBe('remove');
   });
+
+  test('preparing the protein polls until finished and updates ETag so immediate settings edits succeed without 412', async ({ page }) => {
+    await installDouble(page, {
+      draft: {
+        target: { receptor_id: 'tgt-cofactor' },
+        molecules: { library_id: 'lib-example', selection: null, controls: [], shape: 'keep_file_3d', shape_seed: 42 },
+      },
+    });
+    await signIn(page, '/screens/new/target', SCENARIO);
+    await expect(waters(page)).toBeVisible();
+
+    const prepBtn = page.getByRole('button', { name: 'Prepare protein now' });
+    await prepBtn.click();
+    await expect(page.getByText(/added hydrogens at pH 7\.4/)).toBeVisible();
+
+    await waters(page).getByRole('switch').click();
+    await expect(waters(page).locator('[data-changed-chip]')).toBeVisible();
+    await expect(page.getByText(/This target changed|Another tab/i)).toHaveCount(0);
+  });
 });
 
 test.describe('target step settings: accessibility', () => {

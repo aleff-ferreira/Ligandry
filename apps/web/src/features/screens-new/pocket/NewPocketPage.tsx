@@ -11,6 +11,7 @@ import {
   api,
   asAppError,
   fetchText,
+  jobQuery,
   keys,
   receptorQuery,
   toAppError,
@@ -46,6 +47,7 @@ import {
   Checkbox,
   ChoiceCardGroup,
   EvidenceChip,
+  Figure,
   FileDrop,
   NumberField,
   ResidueInput,
@@ -56,12 +58,27 @@ import {
   parseResidues,
   useToast,
   type ChoiceCardOption,
+  type FigureProps,
   type StateKind,
 } from "../../../shared/ui";
+
+interface RedockResultDoc {
+  run_id: string;
+  pose_id: string;
+  rmsd_A: FigureProps["figure"];
+  threshold_A: { value: number; source: string };
+  pass: boolean | null;
+  seconds: number;
+  engine: string;
+  sentence: string;
+  hetero_key?: string | null;
+  reference_file_id?: string | null;
+}
 import { ViewerShell, type ViewerBox } from "../../../shared/viewer";
 import {
   computeGridReadout,
   extractHeteroOptions,
+  extractRedockableHeteroOptions,
   extractSavedPockets,
   initialWayFromSource,
   isValidBox,
@@ -109,6 +126,10 @@ export function NewPocketPage() {
 
   const heteroOptions = useMemo(
     () => extractHeteroOptions(receptor.data),
+    [receptor.data],
+  );
+  const redockableHeteroOptions = useMemo(
+    () => extractRedockableHeteroOptions(receptor.data),
     [receptor.data],
   );
   const savedPockets = useMemo(
@@ -633,19 +654,86 @@ export function NewPocketPage() {
       draftBox ? computeGridReadout(draftBox, spacing, checkQuery.data) : null,
     [draftBox, spacing, checkQuery.data],
   );
+  const [redockJobId, setRedockJobId] = useState<string | null>(null);
+  const [redockResult, setRedockResult] = useState<RedockResultDoc | null>(null);
+  const [redockJobError, setRedockJobError] = useState<string | null>(null);
+
+  const redockJob = useQuery({
+    ...jobQuery(redockJobId ?? "", 500),
+    enabled: Boolean(redockJobId),
+  });
+
+  const redockMutation = useMutation({
+    mutationFn: async () => {
+      if (!receptorId || !draftBox) {
+        throw new Error(copy("plan.pocket.redock_needs_box"));
+      }
+      setRedockJobError(null);
+      const preferredRedockHetero =
+        selectedHetero && redockableHeteroOptions.some((opt) => opt.key === selectedHetero)
+          ? selectedHetero
+          : redockableHeteroOptions[0]?.key;
+      const res = await api.POST("/api/receptors/{id}/redock", {
+        params: { path: { id: receptorId } },
+        body: {
+          hetero_key: referenceFileId ? undefined : (preferredRedockHetero || undefined),
+          reference_file_id: referenceFileId ?? undefined,
+          box: { center: draftBox.center, size: draftBox.size },
+          engine: "autodock-gpu",
+          preset: "balanced",
+        },
+      });
+      return unwrap(res);
+    },
+    onSuccess: (ref) => {
+      if (ref?.job_id) setRedockJobId(ref.job_id);
+    },
+  });
+
+  useEffect(() => {
+    if (!redockJobId || !redockJob.data || !receptorId) return;
+    if (redockJob.data.status === "finished") {
+      setRedockJobId(null);
+      void api
+        .GET("/api/receptors/{id}/redock", { params: { path: { id: receptorId } } })
+        .then((res) => {
+          const doc = unwrap(res) as unknown as RedockResultDoc | undefined;
+          if (doc) setRedockResult(doc);
+          void queryClient.invalidateQueries({ queryKey: keys.receptor(receptorId) });
+        })
+        .catch((err: unknown) => {
+          setRedockJobError(asAppError(err).title);
+        });
+    } else if (redockJob.data.status === "failed" || redockJob.data.status === "cancelled") {
+      setRedockJobId(null);
+      setRedockJobError(redockJob.data.error?.title ?? copy("plan.pocket.redock_inconclusive"));
+    }
+  }, [redockJobId, redockJob.data, receptorId, queryClient]);
+
   const actionError =
     suggestMutation.error ??
     scanMutation.error ??
     uploadRefMutation.error ??
-    savePocketMutation.error;
+    savePocketMutation.error ??
+    redockMutation.error;
   const appErr = actionError ? asAppError(actionError) : null;
 
   const hasReferenceMolecule = Boolean(
-    referenceFileId || heteroOptions.length > 0,
+    referenceFileId || redockableHeteroOptions.length > 0,
   );
   const redockDisabledReason = !hasReferenceMolecule
     ? copy("plan.pocket.trust_no_ref")
     : redockFeature.reason;
+  const redockRunDisabledReason =
+    redockDisabledReason ??
+    (!draftBox
+      ? copy("plan.pocket.redock_needs_box")
+      : redockMutation.isPending || Boolean(redockJobId)
+        ? copy("plan.pocket.redock_running")
+        : undefined);
+  const effectiveRedock =
+    redockResult ??
+    ((receptor.data as (typeof receptor.data & { redock?: RedockResultDoc | null }) | undefined)?.redock ?? null);
 
   return (
     <StepFrame
@@ -1248,8 +1336,21 @@ export function NewPocketPage() {
             ) : null}
 
             {/* Trust check (re-dock reference molecule, gated behind redock_check) */}
-            <section className="space-y-2 panel p-5">
-              <h2 className="text-sm font-[600] text-ink">{copy('plan.pocket.trust_heading')}</h2>
+            <section className="space-y-3 panel p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-sm font-[600] text-ink">{copy('plan.pocket.trust_heading')}</h2>
+                <Button
+                  size="sm"
+                  data-testid="redock-run-btn"
+                  loading={redockMutation.isPending || Boolean(redockJobId)}
+                  disabledReason={redockRunDisabledReason}
+                  onClick={() => redockMutation.mutate()}
+                >
+                  {redockMutation.isPending || Boolean(redockJobId)
+                    ? copy("plan.pocket.redock_running")
+                    : copy("plan.pocket.redock_run")}
+                </Button>
+              </div>
               <Checkbox
                 label={copy("plan.pocket.trust_redock")}
                 checked={Boolean(draft?.trust_checks?.redock)}
@@ -1265,6 +1366,39 @@ export function NewPocketPage() {
                   })
                 }
               />
+              {redockJobError ? (
+                <Banner kind="heads_up" title={redockJobError} />
+              ) : null}
+              {effectiveRedock ? (
+                <div
+                  className="space-y-2 rounded-2 border border-line bg-surface-2 p-3 text-sm"
+                  data-testid="redock-result"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 font-[600] text-ink">
+                      <Figure
+                        figure={effectiveRedock.rmsd_A}
+                        basis={effectiveRedock.rmsd_A.basis ?? "redock:symmetry_rmsd"}
+                        kind="distance"
+                      />
+                      <Tag tone={effectiveRedock.pass ? "strong" : "neutral"}>
+                        {effectiveRedock.pass === true
+                          ? copy("plan.pocket.redock_pass")
+                          : effectiveRedock.pass === false
+                            ? copy("plan.pocket.redock_fail")
+                            : copy("plan.pocket.redock_inconclusive")}
+                      </Tag>
+                    </div>
+                    <span className="text-xs text-ink-3">
+                      {copy("plan.pocket.redock_threshold", {
+                        value: formatDecimal(effectiveRedock.threshold_A.value, 1),
+                        source: effectiveRedock.threshold_A.source,
+                      })}
+                    </span>
+                  </div>
+                  <p className="text-xs text-ink-2">{effectiveRedock.sentence}</p>
+                </div>
+              ) : null}
             </section>
           </>
         )}

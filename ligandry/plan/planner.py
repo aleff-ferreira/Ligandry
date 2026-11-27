@@ -98,6 +98,8 @@ def run_config(plan: Dict[str, Any], private: Dict[str, Any], draft: Optional[Di
     return {"name": name or plan.get("name") or draft.get("name") or "screen", "receptor": receptor, "target_id": private.get("receptor_id"),
             "ligands": ligands, "library_id": library_id, "engines": engines, "box": private.get("box"),
             "ph": private.get("ph", 7.4), "grid_spacing": private.get("spacing", 0.375), "controls": list(private.get("controls") or []),
+            "controls_first": bool(private.get("controls_first", (draft.get("trust_checks") or {}).get("controls_first", False))),
+            "redock": bool(private.get("redock", (draft.get("trust_checks") or {}).get("redock", False))),
             "decisions": answers, "tags": [], "notes": None,
             "flexibility": private.get("flexibility"), "overrides": private.get("overrides") or {}, "reads_file": private.get("reads_file") or {},
             "ligand_dir": private.get("ligand_dir"), "plan_id": plan.get("plan_id"), "plan_hash": plan.get("plan_hash"),

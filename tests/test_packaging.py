@@ -96,6 +96,8 @@ def source_copy(dest: Path, *, built: bool) -> Path:
     dest.mkdir(parents=True)
     for name in ("pyproject.toml", "README.md"):
         shutil.copy(ROOT / name, dest / name)
+    if (ROOT / "setup.py").is_file():
+        shutil.copy(ROOT / "setup.py", dest / "setup.py")
     shutil.copytree(ROOT / "ligandry", dest / "ligandry", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     testing = dest / "ligandry" / "_testing"                  # the real package (simulate.py, make_fixtures.py) plus a marker
     testing.mkdir(exist_ok=True)

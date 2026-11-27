@@ -36,15 +36,18 @@ export function ExportPage() {
   const [search, setSearch] = useState('');
   const [topN, setTopN] = useState<number | null>(50);
   const [incCsv, setIncCsv] = useState(true);
+  const [incTableXlsx, setIncTableXlsx] = useState(true);
   const [incPoses, setIncPoses] = useState(true);
   const [incRecord, setIncRecord] = useState(true);
   const [incAudit, setIncAudit] = useState(true);
-  const [incReport, setIncReport] = useState(false);
+  const [incReport, setIncReport] = useState(true);
+  const [incFigures, setIncFigures] = useState(true);
   const [incScript, setIncScript] = useState(true);
-  const [incComplexes, setIncComplexes] = useState(false);
+  const [incComplexes, setIncComplexes] = useState(true);
   const [incBibtex, setIncBibtex] = useState(false);
-  const [incMaps, setIncMaps] = useState(false);
+  const [incMaps, setIncMaps] = useState(true);
   const [incEngineOutputs, setIncEngineOutputs] = useState(false);
+  const [csvBom, setCsvBom] = useState(false);
   const [viewerScript, setViewerScript] = useState<ViewerScriptMode>('none');
   const [scriptFormat, setScriptFormat] = useState<ScriptFormatMode>('bash');
 
@@ -55,7 +58,7 @@ export function ExportPage() {
   ]);
 
   const anySelected =
-    incCsv || incPoses || incRecord || incAudit || incReport || (canExportScript && incScript) || incComplexes || incBibtex || incMaps || incEngineOutputs;
+    incCsv || incTableXlsx || incPoses || incRecord || incAudit || incReport || incFigures || (canExportScript && incScript) || incComplexes || incBibtex || incMaps || incEngineOutputs;
 
   const disabledReason = whatMode === 'filter' && !search.trim()
     ? copy('results.export.filter_required')
@@ -70,6 +73,7 @@ export function ExportPage() {
           : { kind: 'all' },
     include: {
       table_csv: incCsv,
+      table_xlsx: incTableXlsx,
       table_parquet: false,
       best_pose_sdf: incPoses,
       all_poses: null,
@@ -79,13 +83,13 @@ export function ExportPage() {
       flex_audit_json: incAudit,
       report_html: incReport,
       citations_bibtex: incBibtex,
-      figures: false,
+      figures: incFigures,
       maps: incMaps,
       engine_outputs: incEngineOutputs,
       script: canExportScript && incScript ? { format: scriptFormat, flavor: 'ligandry' } : null,
       viewer_script: incComplexes && viewerScript !== 'none' ? viewerScript : null,
     },
-    csv: { header_comments: true },
+    csv: { header_comments: true, bom: csvBom },
   });
 
   const manifestPreview = useMutation({
@@ -196,10 +200,12 @@ export function ExportPage() {
           <h2 className="text-base font-[600] text-ink">{copy('ui.export_page.includes')}</h2>
           <div className="grid gap-2 sm:grid-cols-2">
             <Checkbox label={copy('results.export.file.results_csv')} checked={incCsv} onChange={setIncCsv} />
+            <Checkbox label={copy('results.export.file.results_xlsx')} checked={incTableXlsx} onChange={setIncTableXlsx} />
             <Checkbox label={copy('results.export.file.poses_sdf')} checked={incPoses} onChange={setIncPoses} />
             <Checkbox label={copy('results.export.file.record_json')} checked={incRecord} onChange={setIncRecord} />
             <Checkbox label={copy('results.export.file.flex_audit_json')} checked={incAudit} onChange={setIncAudit} />
             <Checkbox label={copy('results.export.file.report_html')} checked={incReport} onChange={setIncReport} />
+            <Checkbox label={copy('results.export.file.figures')} checked={incFigures} onChange={setIncFigures} />
             {canExportScript ? <Checkbox label={copy('results.export.file.script')} checked={incScript} onChange={setIncScript} /> : null}
             <Checkbox label={copy('results.export.file.maps')} checked={incMaps} onChange={setIncMaps} />
             <Checkbox label={copy('results.export.file.engine_outputs')} checked={incEngineOutputs} onChange={setIncEngineOutputs} />
@@ -212,6 +218,7 @@ export function ExportPage() {
               }}
             />
             <Checkbox label={copy('results.export.file.citations_bib')} checked={incBibtex} onChange={setIncBibtex} />
+            {incCsv ? <Checkbox label={copy('results.export.file.csv_bom')} checked={csvBom} onChange={setCsvBom} /> : null}
           </div>
         </div>
 
@@ -265,6 +272,12 @@ export function ExportPage() {
           </Button>
           <a href={`/api/runs/${encodeURIComponent(id)}/results.csv`} download className="no-underline">
             <Button>{copy('ui.export_page.download')}</Button>
+          </a>
+          <a href={`/api/runs/${encodeURIComponent(id)}/results.csv?bom=1`} download className="no-underline">
+            <Button>{copy('ui.export_page.download_csv_bom')}</Button>
+          </a>
+          <a href={`/api/runs/${encodeURIComponent(id)}/results.xlsx`} download className="no-underline">
+            <Button>{copy('ui.export_page.download_xlsx')}</Button>
           </a>
           {canExportScript ? (
             <Button onClick={() => scriptPreview.mutate()} loading={scriptPreview.isPending}>

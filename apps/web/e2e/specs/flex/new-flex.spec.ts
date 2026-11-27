@@ -233,4 +233,11 @@ test.describe('NEW.FLEX', () => {
     expect(await visibleText(page.locator('[data-headline-text]'))).toContain(before.slice(0, 40));
     await expect(ledgerRow(page, 'benznidazole').locator('[data-col="free"] [data-figure-state]')).toContainText('5');
   });
+
+  test('O6 ChemistryPanel surfaces drawn_neutral > 0 and X-LIG-PROTONATION notice on NEW.FLEX', async ({ page }) => {
+    await openStep(page, { drawnNeutral: 2 });
+    const chargeRow = page.locator('[data-chemistry] [data-chem-row="charge"]');
+    await expect(chargeRow).toBeVisible();
+    await expect(chargeRow).toContainText('2 molecules have an acid or amine drawn neutral. They will be docked neutral.');
+  });
 });

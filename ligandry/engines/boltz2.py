@@ -254,19 +254,25 @@ class Boltz2(BatchEngine):
         conf = self._first_json(job.workdir, "confidence_*_model_0.json")
         pose = next(iter(sorted(job.workdir.rglob("*_model_0.pdb")) +
                          sorted(job.workdir.rglob("*_model_0.cif"))), None)
+        from ..poses import engine_receptor_provenance
+        rec_text = job.receptor.read_text(errors="ignore") if job.receptor and job.receptor.is_file() else None
+        rec_prov = engine_receptor_provenance(self.id, receptor_text=rec_text)
         if not job.params.get("predict_affinity", True):
             if not conf:
-                return Result(name, self.id, error="no confidence output found")
+                return Result(name, self.id, error="no confidence output found", extras={"_details": dict(rec_prov)})
+            conf_extras: Dict[str, Any] = {k: v for k, v in conf.items() if isinstance(v, (int, float))}
+            conf_extras["_details"] = dict(rec_prov)
             return Result(name, self.id, score=conf.get("confidence_score"), score_direction="higher_better",
-                          pose_path=pose, extras={k: v for k, v in conf.items() if isinstance(v, (int, float))})
+                          pose_path=pose, extras=conf_extras)
         if not aff:
             return Result(name, self.id, error="no affinity output found (is the ligand over 128 atoms?)",
-                          pose_path=pose)
-        extras: Dict[str, float] = {k: float(v) for k, v in aff.items() if isinstance(v, (int, float))}
+                          pose_path=pose, extras={"_details": dict(rec_prov)})
+        extras: Dict[str, Any] = {k: float(v) for k, v in aff.items() if isinstance(v, (int, float))}
         extras["binder_probability"] = extras.get("affinity_probability_binary", float("nan"))
         extras["affinity_value"] = extras.get("affinity_pred_value", float("nan"))
         if conf:
             extras.update({k: float(v) for k, v in conf.items() if isinstance(v, (int, float))})
+        extras["_details"] = dict(rec_prov)
         if job.params.get("primary_score", "binder_probability") == "affinity_value":
             score, direction = extras["affinity_value"], "lower_better"
         else:

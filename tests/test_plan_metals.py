@@ -178,3 +178,29 @@ def test_supplied_maps_are_the_persons_own_zinc_model_so_nothing_is_asked(home, 
                       resolve_receptor=lambda target: native(tmp_path, [zn_ion((1.0, 2.0, 3.0))]))
     with_maps = compute_plan(Draft(**document), ctx)[0]
     assert metal_decisions(with_maps) == []
+
+
+def test_default_receptor_resolver_filters_ions_by_kept_chains(home, tmp_path, monkeypatch):
+    from ligandry import targets
+    from ligandry.plan.models import TargetDraft
+    from ligandry.plan.plan import default_receptor_resolver
+    monkeypatch.setenv("LIGANDRY_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("LIGANDRY_HOME", str(home))
+    pdb_bytes = (
+        "ATOM      1  N   ALA A   1       0.000   0.000   0.000  1.00 20.00           N\n"
+        "ATOM      2  CA  ALA A   1       1.400   0.000   0.000  1.00 20.00           C\n"
+        "ATOM      3  C   ALA A   1       2.000   1.200   0.000  1.00 20.00           C\n"
+        "ATOM      4  N   ALA M   1      30.000   0.000   0.000  1.00 20.00           N\n"
+        "ATOM      5  CA  ALA M   1      31.400   0.000   0.000  1.00 20.00           C\n"
+        "ATOM      6  C   ALA M   1      32.000   1.200   0.000  1.00 20.00           C\n"
+        "HETATM    7 ZN    ZN A 301       1.000   1.000   1.000  1.00 20.00          ZN\n"
+        "HETATM    8 ZN    ZN M 301      31.000   1.000   1.000  1.00 20.00          ZN\n"
+        "END\n"
+    ).encode()
+    doc = targets.create("zn_chains.pdb", pdb_bytes, {"kind": "upload"})
+    targets.apply_choices(doc, {"chains": ["M"]})
+    targets.save(doc)
+    info = default_receptor_resolver(TargetDraft(receptor_id=doc["id"]))
+    assert info is not None
+    assert [i["chain"] for i in info.ions] == ["M"]
+    assert zinc_exposure(BOX, None, info.ions, info.hetero_choices) is None

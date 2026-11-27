@@ -8,12 +8,15 @@ import {
   UPLOAD_HEADERS,
   api,
   asAppError,
+  jobQuery,
   keys,
   networkQuery,
   receptorQuery,
   receptorsQuery,
   settingsQuery,
+  toAppError,
   unwrap,
+  type AppError,
   type ReceptorChoices,
   type ReceptorDoc,
 } from '../../../shared/api';
@@ -71,6 +74,15 @@ export function NewTargetPage() {
   const [chosenFiles, setChosenFiles] = useState<File[]>([]);
   const [pdbCode, setPdbCode] = useState("");
   const [pickerRoot, setPickerRoot] = useState("");
+  const [prepJobId, setPrepJobId] = useState<string | null>(null);
+  const [prepError, setPrepError] = useState<AppError | null>(null);
+  const finishingJobRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    setPrepJobId(null);
+    setPrepError(null);
+    finishingJobRef.current = null;
+  }, [activeReceptorId]);
 
   useEffect(() => {
     if (
@@ -169,12 +181,23 @@ export function NewTargetPage() {
         }),
       );
     },
-    onSuccess: () => {
-      if (activeReceptorId)
-        void queryClient.invalidateQueries({
-          queryKey: keys.receptor(activeReceptorId),
-        });
-      planApi.refresh();
+    onMutate: () => {
+      setPrepError(null);
+      finishingJobRef.current = null;
+    },
+    onSuccess: (res) => {
+      const obj = res as unknown as Record<string, unknown>;
+      if (obj && typeof obj === "object" && "id" in obj && "etag" in obj) {
+        setPrepJobId(null);
+        if (activeReceptorId) {
+          queryClient.setQueryData(keys.receptor(activeReceptorId), res as ReceptorDoc);
+        }
+        planApi.refresh();
+        return;
+      }
+      if (obj && typeof obj === "object" && typeof obj.job_id === "string") {
+        setPrepJobId(obj.job_id);
+      }
     },
   });
 
@@ -186,6 +209,57 @@ export function NewTargetPage() {
     [activeReceptorQuery.data],
   );
 
+  const activePrepJobId =
+    prepJobId ??
+    (normalized?.preparedState === "running" ? normalized.prepareJobId : null);
+
+  const prepJobQuery = useQuery({
+    ...jobQuery(activePrepJobId ?? ""),
+    enabled: Boolean(activePrepJobId),
+    refetchInterval: (q) => {
+      const status = q.state.data?.status;
+      return status === "finished" || status === "failed" || status === "cancelled"
+        ? false
+        : 500;
+    },
+  });
+
+  useEffect(() => {
+    if (!activePrepJobId) return;
+    if (prepJobQuery.error) {
+      setPrepError(asAppError(prepJobQuery.error));
+      setPrepJobId(null);
+      if (activeReceptorId) {
+        void queryClient.invalidateQueries({ queryKey: keys.receptor(activeReceptorId) });
+      }
+      return;
+    }
+    const job = prepJobQuery.data;
+    if (!job || job.job_id !== activePrepJobId) return;
+    if (job.status !== "finished" && job.status !== "failed" && job.status !== "cancelled") return;
+    if (finishingJobRef.current === activePrepJobId) return;
+    finishingJobRef.current = activePrepJobId;
+    if (job.status === "failed") {
+      setPrepError(
+        job.error
+          ? toAppError(500, { error: job.error }, API_ORIGIN)
+          : asAppError(new Error(normalized?.preparedError ?? "Preparing the protein failed.")),
+      );
+    } else {
+      setPrepError(null);
+    }
+    void (async () => {
+      if (activeReceptorId) {
+        await queryClient.invalidateQueries({ queryKey: keys.receptor(activeReceptorId) });
+        await activeReceptorQuery.refetch();
+      }
+      planApi.refresh();
+      setPrepJobId(null);
+    })();
+  }, [activePrepJobId, prepJobQuery.data, prepJobQuery.error, activeReceptorId, queryClient, activeReceptorQuery, planApi, normalized?.preparedError]);
+
+  const isPrepRunning = Boolean(activePrepJobId) || normalized?.preparedState === "running";
+
   const stepDecisions = useMemo(
     () => targetDecisionsOf(plan?.decisions),
     [plan?.decisions],
@@ -193,8 +267,10 @@ export function NewTargetPage() {
 
   const notes = useMemo<MarginNotes>(() => {
     const noticed = (normalized?.otherHetero ?? []).map((h) => ({
-      id: `het-${h.key}`,
-      text: `${h.resname} ×${formatCount(h.count)}`,
+      id: `het-${h.key}-${h.chain ?? ""}`,
+      text: h.chain
+        ? copy("plan.target.report.hetero_chain", { resname: h.resname, chain: h.chain, count: formatCount(h.count) })
+        : `${h.resname} ×${formatCount(h.count)}`,
       href: "#hetero",
     }));
     return {
@@ -526,13 +602,26 @@ export function NewTargetPage() {
               }
             />
           ) : normalized ? (
-            <TargetReport
-              receptor={normalized}
-              onPatchChoices={(choices, options) => patchChoicesMutation.mutate({ choices, afterRestore: options?.afterRestore })}
-              onHeteroDecision={onHeteroDecision}
-              onPrepare={() => prepareMutation.mutate()}
-              preparing={prepareMutation.isPending}
-            />
+            <div className="space-y-4">
+              {patchChoicesMutation.error ? (
+                <ErrorPanel error={asAppError(patchChoicesMutation.error)} />
+              ) : null}
+              {prepareMutation.error ? (
+                <ErrorPanel error={asAppError(prepareMutation.error)} />
+              ) : null}
+              {prepError ? (
+                <ErrorPanel error={prepError} />
+              ) : normalized.preparedState === "failed" && normalized.preparedError ? (
+                <ErrorPanel error={asAppError(new Error(normalized.preparedError))} />
+              ) : null}
+              <TargetReport
+                receptor={normalized}
+                onPatchChoices={(choices, options) => patchChoicesMutation.mutate({ choices, afterRestore: options?.afterRestore })}
+                onHeteroDecision={onHeteroDecision}
+                onPrepare={() => prepareMutation.mutate()}
+                preparing={prepareMutation.isPending || isPrepRunning}
+              />
+            </div>
           ) : null
         ) : null}
       </div>

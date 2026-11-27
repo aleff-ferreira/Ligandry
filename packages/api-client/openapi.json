@@ -7390,6 +7390,46 @@
             }
           }
         }
+      },
+      "get": {
+        "operationId": "getRedock",
+        "summary": "latest cognate redocking result (5.9)",
+        "tags": [
+          "receptors"
+        ],
+        "x-owner": "ligandry/api/receptors.py",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "latest redock result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedockResult"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/receptors/{id}/pockets/save": {
@@ -9396,6 +9436,98 @@
           },
           "503": {
             "description": "E_WORKER_UNAVAILABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/libraries/lookup": {
+      "post": {
+        "operationId": "lookupCompound",
+        "summary": "resolve compound name, CAS, or PubChem CID on the server",
+        "tags": [
+          "libraries"
+        ],
+        "x-owner": "ligandry/api/libraries.py",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LookupIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "resolved compound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LookupOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "host, origin or upload header refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "compound not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "offline or upstream unreachable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "validation (fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "E_INTERNAL",
             "content": {
               "application/json": {
                 "schema": {
@@ -15192,6 +15324,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "bom",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -18413,6 +18553,505 @@
           },
           "422": {
             "description": "validation (fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/campaigns": {
+      "get": {
+        "tags": [
+          "campaigns"
+        ],
+        "summary": "List Campaigns",
+        "operationId": "list_campaigns_api_campaigns_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CampaignListOut"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "campaigns"
+        ],
+        "summary": "Create Campaign",
+        "operationId": "create_campaign_api_campaigns_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CampaignIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CampaignDetailOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/campaigns/preflight": {
+      "post": {
+        "tags": [
+          "campaigns"
+        ],
+        "summary": "Preflight Campaign",
+        "operationId": "preflight_campaign_api_campaigns_preflight_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CampaignPreflightIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CampaignPreflightOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/campaigns/{id}": {
+      "get": {
+        "tags": [
+          "campaigns"
+        ],
+        "summary": "Get Campaign",
+        "operationId": "get_campaign_api_campaigns__campaign_id__get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Campaign Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CampaignDetailOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "campaigns"
+        ],
+        "summary": "Delete Campaign",
+        "operationId": "delete_campaign_api_campaigns__campaign_id__delete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Campaign Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CampaignDeleteOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/{id}/rescore": {
+      "post": {
+        "tags": [
+          "rescore"
+        ],
+        "summary": "Rescore Saved Pose",
+        "description": "Rescore a saved pose SDF with GNINA `--score_only` across receptor/water treatments without re-docking.",
+        "operationId": "rescore_saved_pose_api_runs__run_id__rescore_post",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RescoreIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RescoreRecordOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/{id}/rescores": {
+      "get": {
+        "tags": [
+          "rescore"
+        ],
+        "summary": "List Saved Pose Rescores",
+        "description": "List saved-pose rescore records persisted under `runs/<id>/rescore/`.",
+        "operationId": "list_saved_pose_rescores_api_runs__run_id__rescores_get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "ligand",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ligand"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RescoreListOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/{id}/results.xlsx": {
+      "get": {
+        "tags": [
+          "runs",
+          "results"
+        ],
+        "summary": "Results Xlsx",
+        "description": "Publication Excel workbook (`Results` with units in headers + `Units & Metadata` sheet).",
+        "operationId": "results_xlsx_api_runs__run_id__results_xlsx_get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "preset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Preset"
+            }
+          },
+          {
+            "name": "method",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "minmax",
+              "title": "Method"
+            }
+          },
+          {
+            "name": "weights",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Weights"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "title": "Filter"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Multi-sheet Excel workbook (`Results` and `Units & Metadata`).",
+            "content": {
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such screen, or no such molecule in it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation: `error.fields` names the fields.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/receptors/{id}/variants": {
+      "post": {
+        "tags": [
+          "receptors"
+        ],
+        "summary": "Create Variant",
+        "description": "Materialize and cache a receptor water-treatment variant (`remove`, `keep`, or `selected`).",
+        "operationId": "create_variant_api_receptors__target_id__variants_post",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Target Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReceptorVariantIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReceptorVariantOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation: `error.fields` names the fields.",
             "content": {
               "application/json": {
                 "schema": {
@@ -22734,7 +23373,12 @@
       "ComponentDoc": {
         "type": "object",
         "properties": {
-          "provided_by": { "type": ["string", "null"] },
+          "provided_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "type": "string"
           },
@@ -28047,6 +28691,18 @@
             "items": {
               "$ref": "#/components/schemas/Decision"
             }
+          },
+          "redock": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Redock"
           }
         },
         "required": [
@@ -28186,10 +28842,21 @@
             "type": "string",
             "enum": [
               "remove",
-              "keep"
+              "keep",
+              "selected"
             ]
           },
           "hetero": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "keep",
+                "remove"
+              ]
+            }
+          },
+          "additives": {
             "type": "object",
             "additionalProperties": {
               "type": "string",
@@ -28215,12 +28882,22 @@
           "histidines": {
             "type": "object",
             "additionalProperties": {
-              "type": "string",
+              "type": [
+                "string",
+                "null"
+              ],
               "enum": [
                 "HID",
                 "HIE",
-                "HIP"
+                "HIP",
+                null
               ]
+            }
+          },
+          "selected_waters": {
+            "type": "array",
+            "items": {
+              "type": "string"
             }
           }
         }
@@ -28710,7 +29387,6 @@
           },
           "reference_file_id": {
             "type": "string",
-            "pattern": "^[0-9a-f]{12}$",
             "description": "12 lowercase hex characters"
           },
           "box": {
@@ -29906,6 +30582,67 @@
           "would_remove",
           "would_keep",
           "sample"
+        ]
+      },
+      "LookupIn": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "LookupOut": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "cid": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "smiles": {
+            "type": "string"
+          },
+          "inchikey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "formula": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mw": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "pubchem"
+            ]
+          }
+        },
+        "required": [
+          "query",
+          "cid",
+          "name",
+          "smiles",
+          "source"
         ]
       },
       "KmersIn": {
@@ -33893,6 +34630,13 @@
               "result",
               "audit"
             ]
+          },
+          "observed": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
           }
         },
         "required": [
@@ -34778,7 +35522,12 @@
               "null"
             ]
           },
-          "script_unavailable_reason": { "type": ["string", "null"] },
+          "script_unavailable_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "record_hash": {
             "type": [
               "string",
@@ -35941,6 +36690,33 @@
             "items": {
               "type": "string"
             }
+          },
+          "receptor_mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cofactors_excluded": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "excluded_cofactors": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "waters_excluded": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "required": [
@@ -36014,6 +36790,124 @@
                 "type": "null"
               }
             ]
+          },
+          "smiles": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "heavy_atoms": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "formal_charge": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "protonation": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "parent": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "label": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "probability": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "ph": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                "additionalProperties": true
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ligand_efficiency": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Figure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lle": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Figure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "chemotype": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "cluster_id": {
+                    "type": "integer"
+                  },
+                  "cluster_size": {
+                    "type": "integer"
+                  },
+                  "is_rep": {
+                    "type": "boolean"
+                  },
+                  "representative": {
+                    "type": "string"
+                  },
+                  "similarity_to_rep": {
+                    "type": "number"
+                  },
+                  "cutoff_tanimoto": {
+                    "type": "number"
+                  },
+                  "protomer_count": {
+                    "type": "integer"
+                  },
+                  "skeleton_count": {
+                    "type": "integer"
+                  },
+                  "is_protomer_group": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": true
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string"
           },
           "engines": {
             "type": "object",
@@ -36329,6 +37223,33 @@
                 },
                 "worst": {
                   "$ref": "#/components/schemas/Figure"
+                },
+                "receptor_mode": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "cofactors_excluded": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "excluded_cofactors": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "waters_excluded": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
                 }
               },
               "required": [
@@ -36338,6 +37259,37 @@
                 "worst"
               ]
             }
+          },
+          "cofactor_warnings": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "hit_gated": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hit Gated"
+          },
+          "hit_gate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HitGateDoc"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -36362,6 +37314,121 @@
               "string",
               "null"
             ]
+          },
+          "heavy_atoms": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "formal_charge": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "protonation": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "parent": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "label": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "probability": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "ph": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                "additionalProperties": true
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ligand_efficiency": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Figure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lle": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Figure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "chemotype": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "cluster_id": {
+                    "type": "integer"
+                  },
+                  "cluster_size": {
+                    "type": "integer"
+                  },
+                  "is_rep": {
+                    "type": "boolean"
+                  },
+                  "representative": {
+                    "type": "string"
+                  },
+                  "similarity_to_rep": {
+                    "type": "number"
+                  },
+                  "cutoff_tanimoto": {
+                    "type": "number"
+                  },
+                  "protomer_count": {
+                    "type": "integer"
+                  },
+                  "skeleton_count": {
+                    "type": "integer"
+                  },
+                  "is_protomer_group": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": true
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "problems": {
+            "type": "integer"
           },
           "sequence": {
             "type": [
@@ -37811,6 +38878,9 @@
               },
               "maps": {
                 "type": "boolean"
+              },
+              "table_xlsx": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -37835,6 +38905,9 @@
             "type": "object",
             "properties": {
               "header_comments": {
+                "type": "boolean"
+              },
+              "bom": {
                 "type": "boolean"
               }
             },
@@ -38171,7 +39244,35 @@
                   "type": "string",
                   "enum": [
                     "receptor",
-                    "prediction"
+                    "prediction",
+                    "paired_receptor"
+                  ]
+                },
+                "receptor_mode": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "cofactors_excluded": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "excluded_cofactors": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "waters_excluded": {
+                  "type": [
+                    "boolean",
+                    "null"
                   ]
                 },
                 "best_pose_id": {
@@ -38670,6 +39771,13 @@
           },
           "note": {
             "type": "string"
+          },
+          "pairs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
           }
         },
         "required": [
@@ -39131,6 +40239,16 @@
                 },
                 {
                   "type": "string"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  }
                 }
               ]
             }
@@ -39384,11 +40502,39 @@
                   "type": "string",
                   "enum": [
                     "value",
+                    "partial",
                     "not_applicable"
                   ]
                 },
                 "frame": {
                   "type": "string"
+                },
+                "receptor_mode": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "cofactors_excluded": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "excluded_cofactors": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "waters_excluded": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
                 },
                 "reason": {
                   "type": "string"
@@ -39913,7 +41059,7 @@
       },
       "Aggregates": {
         "additionalProperties": false,
-        "description": "`GET /api/runs/{id}/results/aggregates`: bins, agreement and overlap computed on the server (UX_SPEC 6.3, API_CONTRACT 8.10).\nA section that `charts=` did not name is absent; `profile` and `stability` are reserved (`{}`, `null`).",
+        "description": "`GET /api/runs/{id}/results/aggregates`: bins, agreement and overlap computed on the server (UX_SPEC 6.3, API_CONTRACT 8.10).\nA section that `charts=` did not name is absent; `profile` is reserved (`{}`) and `stability` holds multi-seed replicate statistics keyed by engine ID when available (`null` otherwise).",
         "properties": {
           "engines": {
             "items": {
@@ -40029,11 +41175,8 @@
           "stability": {
             "anyOf": [
               {
-                "items": {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                "type": "array"
+                "additionalProperties": true,
+                "type": "object"
               },
               {
                 "type": "null"
@@ -40468,6 +41611,998 @@
           "code",
           "reason"
         ]
+      },
+      "RedockResult": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "pose_id": {
+            "type": "string",
+            "title": "Pose Id"
+          },
+          "rmsd_A": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Rmsd A"
+          },
+          "threshold_A": {
+            "$ref": "#/components/schemas/RedockThreshold"
+          },
+          "pass": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pass"
+          },
+          "seconds": {
+            "type": "number",
+            "title": "Seconds"
+          },
+          "engine": {
+            "type": "string",
+            "title": "Engine"
+          },
+          "sentence": {
+            "type": "string",
+            "title": "Sentence"
+          },
+          "hetero_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hetero Key"
+          },
+          "reference_file_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference File Id"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "run_id",
+          "pose_id",
+          "rmsd_A",
+          "threshold_A",
+          "seconds",
+          "engine",
+          "sentence"
+        ],
+        "title": "RedockResult"
+      },
+      "RedockThreshold": {
+        "properties": {
+          "value": {
+            "type": "number",
+            "title": "Value"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "value",
+          "source"
+        ],
+        "title": "RedockThreshold"
+      },
+      "HitGateDoc": {
+        "properties": {
+          "gated": {
+            "type": "boolean",
+            "title": "Gated",
+            "default": false
+          },
+          "reason_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Code"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "auc": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auc"
+          },
+          "auc_threshold": {
+            "type": "number",
+            "title": "Auc Threshold",
+            "default": 0.5
+          },
+          "raw_hits": {
+            "type": "integer",
+            "title": "Raw Hits",
+            "default": 0
+          },
+          "raw_hit_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Raw Hit Names"
+          },
+          "failed_controls": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Failed Controls"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "title": "HitGateDoc"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      },
+      "CampaignPreflightIn": {
+        "properties": {
+          "base_receptor_id": {
+            "type": "string",
+            "title": "Base Receptor Id"
+          },
+          "library_id": {
+            "type": "string",
+            "title": "Library Id"
+          },
+          "treatments": {
+            "items": {
+              "$ref": "#/components/schemas/TreatmentIn"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Treatments"
+          },
+          "engines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Engines"
+          },
+          "replicates": {
+            "type": "integer",
+            "enum": [
+              1,
+              3,
+              5
+            ],
+            "title": "Replicates",
+            "default": 3
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "base_receptor_id",
+          "library_id",
+          "treatments",
+          "engines"
+        ],
+        "title": "CampaignPreflightIn"
+      },
+      "TreatmentIn": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Id"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "waters": {
+            "type": "string",
+            "enum": [
+              "remove",
+              "keep",
+              "selected"
+            ],
+            "title": "Waters",
+            "default": "remove"
+          },
+          "selected_waters": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Selected Waters"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "waters"
+        ],
+        "title": "TreatmentIn"
+      },
+      "CampaignDeleteOut": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ok",
+          "id"
+        ],
+        "title": "CampaignDeleteOut"
+      },
+      "RescoreListOut": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/RescoreRecordOut"
+            },
+            "type": "array",
+            "title": "Rows"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "rows"
+        ],
+        "title": "RescoreListOut"
+      },
+      "RescoreRecordOut": {
+        "properties": {
+          "rescore_id": {
+            "type": "string",
+            "title": "Rescore Id"
+          },
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "ligand": {
+            "type": "string",
+            "title": "Ligand"
+          },
+          "source_engine": {
+            "type": "string",
+            "title": "Source Engine"
+          },
+          "rescore_engine": {
+            "type": "string",
+            "title": "Rescore Engine"
+          },
+          "pose_rank": {
+            "type": "integer",
+            "title": "Pose Rank"
+          },
+          "fixed_geometry": {
+            "type": "boolean",
+            "title": "Fixed Geometry"
+          },
+          "cnn_scoring": {
+            "type": "string",
+            "title": "Cnn Scoring"
+          },
+          "treatments": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Treatments"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "rescore_id",
+          "run_id",
+          "ligand",
+          "source_engine",
+          "rescore_engine",
+          "pose_rank",
+          "fixed_geometry",
+          "cnn_scoring",
+          "treatments",
+          "created_at"
+        ],
+        "title": "RescoreRecordOut"
+      },
+      "CampaignPreflightOut": {
+        "properties": {
+          "n_treatments": {
+            "type": "integer",
+            "title": "N Treatments"
+          },
+          "n_engines": {
+            "type": "integer",
+            "title": "N Engines"
+          },
+          "replicates": {
+            "type": "integer",
+            "title": "Replicates"
+          },
+          "n_ligands": {
+            "type": "integer",
+            "title": "N Ligands"
+          },
+          "n_total_cells": {
+            "type": "integer",
+            "title": "N Total Cells"
+          },
+          "n_active_cells": {
+            "type": "integer",
+            "title": "N Active Cells"
+          },
+          "n_deduplicated_cells": {
+            "type": "integer",
+            "title": "N Deduplicated Cells"
+          },
+          "n_runs_to_launch": {
+            "type": "integer",
+            "title": "N Runs To Launch"
+          },
+          "applicability": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Applicability"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "n_treatments",
+          "n_engines",
+          "replicates",
+          "n_ligands",
+          "n_total_cells",
+          "n_active_cells",
+          "n_deduplicated_cells",
+          "n_runs_to_launch"
+        ],
+        "title": "CampaignPreflightOut"
+      },
+      "ReceptorVariantIn": {
+        "properties": {
+          "waters": {
+            "type": "string",
+            "enum": [
+              "remove",
+              "keep",
+              "selected"
+            ],
+            "title": "Waters",
+            "default": "remove"
+          },
+          "selected_waters": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Selected Waters"
+          },
+          "prepare_pdbqt": {
+            "type": "boolean",
+            "title": "Prepare Pdbqt",
+            "default": true
+          }
+        },
+        "type": "object",
+        "title": "ReceptorVariantIn",
+        "required": []
+      },
+      "CampaignListOut": {
+        "properties": {
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/CampaignSummaryOut"
+            },
+            "type": "array",
+            "title": "Rows"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "rows"
+        ],
+        "title": "CampaignListOut"
+      },
+      "CampaignSummaryOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "base_receptor_id": {
+            "type": "string",
+            "title": "Base Receptor Id"
+          },
+          "library_id": {
+            "type": "string",
+            "title": "Library Id"
+          },
+          "replicates": {
+            "type": "integer",
+            "title": "Replicates"
+          },
+          "n_treatments": {
+            "type": "integer",
+            "title": "N Treatments"
+          },
+          "n_engines": {
+            "type": "integer",
+            "title": "N Engines"
+          },
+          "n_active_cells": {
+            "type": "integer",
+            "title": "N Active Cells"
+          },
+          "n_deduplicated_cells": {
+            "type": "integer",
+            "title": "N Deduplicated Cells"
+          },
+          "n_runs": {
+            "type": "integer",
+            "title": "N Runs"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "status",
+          "base_receptor_id",
+          "library_id",
+          "replicates",
+          "n_treatments",
+          "n_engines",
+          "n_active_cells",
+          "n_deduplicated_cells",
+          "n_runs",
+          "created_at"
+        ],
+        "title": "CampaignSummaryOut"
+      },
+      "RescoreIn": {
+        "properties": {
+          "ligand": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Ligand"
+          },
+          "pose_rank": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Pose Rank",
+            "default": 1
+          },
+          "source_engine": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Source Engine"
+          },
+          "rescore_engine": {
+            "type": "string",
+            "title": "Rescore Engine",
+            "default": "gnina"
+          },
+          "cnn_scoring": {
+            "type": "string",
+            "title": "Cnn Scoring",
+            "default": "rescore"
+          },
+          "minimize": {
+            "type": "boolean",
+            "title": "Minimize",
+            "default": false
+          },
+          "treatments": {
+            "items": {
+              "$ref": "#/components/schemas/RescoreTreatmentIn"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Treatments"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ligand",
+          "source_engine",
+          "treatments"
+        ],
+        "title": "RescoreIn"
+      },
+      "RescoreTreatmentIn": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Id"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "receptor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receptor Id"
+          },
+          "waters": {
+            "type": "string",
+            "enum": [
+              "remove",
+              "keep",
+              "selected"
+            ],
+            "title": "Waters",
+            "default": "remove"
+          },
+          "selected_waters": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Selected Waters"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "waters"
+        ],
+        "title": "RescoreTreatmentIn"
+      },
+      "CampaignIn": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "base_receptor_id": {
+            "type": "string",
+            "title": "Base Receptor Id"
+          },
+          "library_id": {
+            "type": "string",
+            "title": "Library Id"
+          },
+          "treatments": {
+            "items": {
+              "$ref": "#/components/schemas/TreatmentIn"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Treatments"
+          },
+          "engines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Engines"
+          },
+          "replicates": {
+            "type": "integer",
+            "enum": [
+              1,
+              3,
+              5
+            ],
+            "title": "Replicates",
+            "default": 3
+          },
+          "seed_base": {
+            "type": "integer",
+            "title": "Seed Base",
+            "default": 42
+          },
+          "pocket": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CampaignBoxIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "control_group": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Control Group"
+          },
+          "controls_first": {
+            "type": "boolean",
+            "title": "Controls First",
+            "default": false
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "launch": {
+            "type": "boolean",
+            "title": "Launch",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "base_receptor_id",
+          "library_id",
+          "treatments",
+          "engines"
+        ],
+        "title": "CampaignIn"
+      },
+      "CampaignBoxIn": {
+        "properties": {
+          "center": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Center"
+          },
+          "size": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Size"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "center",
+          "size"
+        ],
+        "title": "CampaignBoxIn"
+      },
+      "ReceptorVariantOut": {
+        "properties": {
+          "target_id": {
+            "type": "string",
+            "title": "Target Id"
+          },
+          "variant_id": {
+            "type": "string",
+            "title": "Variant Id"
+          },
+          "waters": {
+            "type": "string",
+            "enum": [
+              "remove",
+              "keep",
+              "selected"
+            ],
+            "title": "Waters"
+          },
+          "selected_waters": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Selected Waters"
+          },
+          "waters_kept": {
+            "type": "integer",
+            "title": "Waters Kept",
+            "default": 0
+          },
+          "waters_removed": {
+            "type": "integer",
+            "title": "Waters Removed",
+            "default": 0
+          },
+          "has_pdbqt": {
+            "type": "boolean",
+            "title": "Has Pdbqt",
+            "default": false
+          },
+          "cached": {
+            "type": "boolean",
+            "title": "Cached",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "target_id",
+          "variant_id",
+          "waters"
+        ],
+        "title": "ReceptorVariantOut"
+      },
+      "CampaignDetailOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "base_receptor_id": {
+            "type": "string",
+            "title": "Base Receptor Id"
+          },
+          "library_id": {
+            "type": "string",
+            "title": "Library Id"
+          },
+          "replicates": {
+            "type": "integer",
+            "title": "Replicates"
+          },
+          "seed_base": {
+            "type": "integer",
+            "title": "Seed Base"
+          },
+          "treatments": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Treatments"
+          },
+          "engines": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Engines"
+          },
+          "cells": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Cells"
+          },
+          "matrix_rows": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Matrix Rows"
+          },
+          "scale_warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scale Warning"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "preflight": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CampaignPreflightOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "status",
+          "base_receptor_id",
+          "library_id",
+          "replicates",
+          "seed_base",
+          "treatments",
+          "engines",
+          "cells",
+          "matrix_rows"
+        ],
+        "title": "CampaignDetailOut"
       }
     },
     "securitySchemes": {

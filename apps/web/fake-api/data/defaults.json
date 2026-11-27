@@ -70,7 +70,8 @@
       "recommended": null,
       "options": [
         "remove",
-        "keep"
+        "keep",
+        "selected"
       ],
       "reason": "Crystal waters are removed because the docking engines would treat them as part of the pocket. Keep them only when you know one matters.",
       "basis": "common practice for docking preparation"

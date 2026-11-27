@@ -22,6 +22,12 @@ TITRATION_25 = [(7.24, 0.05), (8.44, 0.04), (9.89, 0.10), (10.79, 0.03), (11.95,
 SHARES_PH = 7.5
 
 
+def is_mixed_scale(macro):
+    """True when measured macroscopic pKas are combined with uncalibrated model transitions."""
+    sources = {row.get("source") for row in macro if row.get("source")}
+    return "measurement" in sources and "model" in sources
+
+
 def quercetin_profile(mode, raw_transitions):
     """Keep each temperature and its experimental coverage distinct."""
     rows = sorted(raw_transitions, key=lambda row: -row["from_charge"])
@@ -36,7 +42,61 @@ def quercetin_profile(mode, raw_transitions):
     active = [dict(row, source="model") for row in rows]
     for row, (pka, sd) in zip(active, measured):
         row.update(pka=pka, sd=sd, source="measurement")
-    return active, dict(reference)
+    ref = dict(reference)
+    ref["mixed_scale"] = is_mixed_scale(active)
+    return active, ref
+
+
+def custom_profile(raw_transitions, measured_pkas, *, conditions=None, source=None, site_order=None, name=None):
+    """Merge user-supplied macroscopic pKa measurements onto modeled transitions for any molecule."""
+    if not measured_pkas:
+        raise ValueError("Provide at least one measured pKa transition for a custom profile.")
+    rows = sorted(raw_transitions, key=lambda row: -row["from_charge"])
+    active_by_pair = {(int(r["from_charge"]), int(r["to_charge"])): dict(r, source="model") for r in rows}
+    seen_pairs = set()
+    cleaned_steps = []
+    for step in measured_pkas:
+        fq = int(step["from_charge"])
+        tq = int(step["to_charge"])
+        if tq != fq - 1:
+            raise ValueError(f"Transition {fq} -> {tq} must change formal charge by -1.")
+        if (fq, tq) in seen_pairs:
+            raise ValueError(f"Duplicate measured pKa transition {fq} -> {tq}.")
+        seen_pairs.add((fq, tq))
+        pka = float(step["pka"])
+        if not math.isfinite(pka) or not (0.0 <= pka <= 14.0):
+            raise ValueError("Measured pKa values must lie between 0 and 14.")
+        sd_val = step.get("sd")
+        entry = {"from_charge": fq, "to_charge": tq, "pka": pka, "source": "measurement"}
+        if sd_val is not None:
+            sd = float(sd_val)
+            if not math.isfinite(sd) or sd < 0.0:
+                raise ValueError("Measured pKa SD must be non-negative.")
+            entry["sd"] = sd
+        active_by_pair[(fq, tq)] = entry
+        cleaned_steps.append(entry)
+    active = sorted(active_by_pair.values(), key=lambda r: -int(r["from_charge"]))
+    for a, b in zip(active, active[1:]):
+        if int(a["to_charge"]) != int(b["from_charge"]):
+            raise ValueError("Measured and modeled charge transitions must form a contiguous charge ladder.")
+    cleaned_steps.sort(key=lambda s: -s["from_charge"])
+    first = cleaned_steps[0]
+    src_text = source.strip() if isinstance(source, str) and source.strip() else None
+    cond_text = conditions.strip() if isinstance(conditions, str) and conditions.strip() else "User-supplied measurement"
+    ref = {
+        "name": name or "Custom measurement",
+        "pka": first["pka"],
+        "sd": first.get("sd"),
+        "from_charge": first["from_charge"],
+        "to_charge": first["to_charge"],
+        "measured_steps": cleaned_steps,
+        "conditions": cond_text,
+        "source": src_text,
+        "url": src_text if src_text and src_text.startswith(("http://", "https://")) else None,
+        "site_order": list(site_order) if site_order else None,
+        "mixed_scale": is_mixed_scale(active),
+    }
+    return active, ref
 
 
 def mass_action_populations(states, weights, macro, points):

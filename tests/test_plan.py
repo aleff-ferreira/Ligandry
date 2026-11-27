@@ -613,3 +613,61 @@ def test_matching_supplied_maps_have_a_review_step_and_input_fingerprint(client,
     mismatch = plan_of(client, draft)
     assert any(notice["code"] == "E_SUPPLIED_MAPS" for notice in mismatch["blockers"])
     assert not mismatch["can_start"]
+
+
+def test_plan_emits_drawn_neutral_count_and_x_lig_protonation_notice(client, tmp_path):
+    from ligandry.api import libraries
+    from ligandry.libstore import LibStore
+
+    smi = tmp_path / "acids.smi"
+    smi.write_text("CC(=O)O acetate_neutral\nCCN ethylamine_neutral\nCCO ethanol\n")
+    r = client.post("/api/libraries/paths", json={"paths": [str(smi)], "name": "Acids"})
+    assert r.status_code == 201, r.text
+    lib_id = r.json()["id"]
+    lib_dir = libraries._dir(lib_id)
+    store = libraries._store(lib_dir)
+    store.update("acetate_neutral", flags=["IONISABLE_DRAWN_NEUTRAL"])
+    store.update("ethylamine_neutral", flags=["IONISABLE_DRAWN_NEUTRAL"])
+
+    doc = {
+        "name": "neutral-check",
+        "target": {"path": str(tmp_path / "rec.pdb")},
+        "molecules": {"library_id": lib_id},
+        "engines": [{"id": "fakesmiles"}],
+    }
+    plan = plan_of(client, doc)
+    assert plan["molecules"]["drawn_neutral"] == 2
+    notices = [n for n in plan["notices"] if n["code"] == "X-LIG-PROTONATION"]
+    assert len(notices) == 1
+    assert notices[0]["count"] == 2
+    assert set(notices[0]["ligands"]) == {"acetate_neutral", "ethylamine_neutral"}
+    assert "2 molecules have an acid or amine drawn neutral" in notices[0]["title"]
+
+    # Inline ligands without a library_id safely fall back to drawn_neutral=0 without crashing
+    inline_doc = draft_doc(tmp_path, [{"name": "ethanol", "smiles": "CCO"}], engines=("fakesmiles",))
+    inline_plan = plan_of(client, inline_doc)
+    assert inline_plan["molecules"]["drawn_neutral"] == 0
+    assert not any(n["code"] == "X-LIG-PROTONATION" for n in inline_plan["notices"])
+
+
+def test_controls_first_flag_propagates_from_draft_through_plan_to_run_config(client, tmp_path):
+    from ligandry.api.runs import RunIn, _config_from_plan
+    from ligandry.plan import planner
+
+    doc = draft_doc(tmp_path, supplied(tmp_path, {"ctrl_pos": 4, "lig_a": 5}), engines=("fakesmiles",))
+    doc["molecules"]["controls"] = ["ctrl_pos"]
+    doc["trust_checks"] = {"redock": False, "controls_first": True, "pilot": None}
+
+    p = plan_of(client, doc)
+    assert p["trust_checks"]["controls_first"] is True
+
+    priv = json.loads((plan_module.plans().root / p["plan_id"] / "private.json").read_text())
+    assert priv["controls_first"] is True
+
+    cfg = planner.run_config(p, priv, doc)
+    assert cfg["controls_first"] is True
+    assert cfg["controls"] == ["ctrl_pos"]
+
+    run_cfg = _config_from_plan(p, priv, [], RunIn(plan_id=p["plan_id"]))
+    assert run_cfg["controls_first"] is True
+    assert run_cfg["controls"] == ["ctrl_pos"]

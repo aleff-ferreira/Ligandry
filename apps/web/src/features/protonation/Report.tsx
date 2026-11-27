@@ -13,17 +13,23 @@ import {
   defaultIds,
   hbondCaution,
   inputClass,
+  isMixedScale,
   label,
   ordered,
+  parseSiteOrder,
   pathFor,
   percent,
+  quercetin,
   request,
   siteName,
   stateName,
   type Analysis,
   type Basis,
+  type MeasuredPkaStep,
   type Saved,
 } from './model';
+
+type CustomRow = { from: string; to: string; pka: string; sd: string };
 
 type Choice = { index: number; pins: string[] | null; focus: string | null };
 function restore(doc: Analysis): Choice {
@@ -110,10 +116,48 @@ export function Report({
     ? doc.states.filter((s) => s.charge === known.from_charge || s.charge === known.to_charge)
     : [];
   const missingAlternatives = referenceAlternatives.filter((s) => !selected.includes(s.id));
-  const rawFirst = (basis?.raw_macro ?? doc.macro).find((m) => m.from_charge === 0 && m.to_charge === -1);
+  const rawFirst = (basis?.raw_macro ?? doc.macro).find((m) => m.from_charge === 0 && m.to_charge === -1) ?? (basis?.raw_macro ?? doc.macro)[0];
+  const mixedScale = isMixedScale(doc);
+  const measuredCount = doc.macro.filter((m) => m.source === 'measurement').length;
+  const modeledCount = doc.macro.filter((m) => m.source === 'model').length;
+  const hasPresetReference = Boolean((known && !known.measured_steps && basisId !== 'custom') || doc.parent_smiles === quercetin);
+  const basisOptions: Basis[] = hasPresetReference ? ['reference37', 'titration25', 'model', 'custom'] : ['model', 'custom'];
+  const [customOpen, setCustomOpen] = useState(basisId === 'custom');
+  const [customRows, setCustomRows] = useState<CustomRow[]>(() => {
+    if (known?.measured_steps?.length) {
+      return known.measured_steps.map((s) => ({
+        from: String(s.from_charge),
+        to: String(s.to_charge),
+        pka: String(s.pka),
+        sd: s.sd != null ? String(s.sd) : '',
+      }));
+    }
+    if (doc.macro.length) {
+      return doc.macro.map((m) => ({
+        from: String(m.from_charge),
+        to: String(m.to_charge),
+        pka: String(Math.round(m.pka * 100) / 100),
+        sd: m.sd != null ? String(m.sd) : '',
+      }));
+    }
+    return [{ from: '0', to: '-1', pka: '', sd: '' }];
+  });
+  const [customConditions, setCustomConditions] = useState(
+    basis?.conditions ?? (known?.conditions !== 'User-supplied measurement' ? known?.conditions ?? '' : ''),
+  );
+  const [customSource, setCustomSource] = useState(basis?.source ?? known?.source ?? known?.url ?? '');
+  const [customSiteOrder, setCustomSiteOrder] = useState((basis?.site_order ?? known?.site_order ?? []).join(', '));
+  const [customError, setCustomError] = useState('');
   const caution = hbondCaution(doc, index);
   const changeBasis = useMutation({
-    mutationFn: async (next: { id: Basis; ph: number }) => {
+    mutationFn: async (next: {
+      id: Basis;
+      ph: number;
+      measured_pkas?: MeasuredPkaStep[];
+      measurement_conditions?: string;
+      measurement_source?: string;
+      site_order?: number[];
+    }) => {
       let input: { library_id: string; ligand: string } | { structure: string; format: string };
       if (doc.source) {
         input = doc.source;
@@ -124,7 +168,12 @@ export function Report({
       }
       return request<Analysis>(apiRoot + '/analyses', {
         ...input, ...doc.range, name: doc.name, ph: doc.ph,
-        population_basis: next.id === 'reference37' ? 'auto' : next.id, conditional_ph: next.ph,
+        population_basis: next.id === 'reference37' ? 'auto' : next.id,
+        conditional_ph: next.ph,
+        ...(next.measured_pkas?.length ? { measured_pkas: next.measured_pkas } : {}),
+        ...(next.measurement_conditions ? { measurement_conditions: next.measurement_conditions } : {}),
+        ...(next.measurement_source ? { measurement_source: next.measurement_source } : {}),
+        ...(next.site_order?.length ? { site_order: next.site_order } : {}),
       });
     },
     onSuccess: (next) => {
@@ -134,6 +183,118 @@ export function Report({
       onCalculated?.(next);
     },
   });
+  function parseCustomProfileInputs(): {
+    measured_pkas: MeasuredPkaStep[];
+    measurement_conditions?: string;
+    measurement_source?: string;
+    site_order?: number[];
+  } | null {
+    setCustomError('');
+    const parsedSteps: MeasuredPkaStep[] = [];
+    const seen = new Set<string>();
+    for (const row of customRows) {
+      const fq = Number(row.from);
+      const tq = Number(row.to);
+      const pka = Number(row.pka);
+      if (
+        row.from.trim() === '' ||
+        row.to.trim() === '' ||
+        row.pka.trim() === '' ||
+        !Number.isInteger(fq) ||
+        !Number.isInteger(tq) ||
+        tq !== fq - 1 ||
+        !Number.isFinite(pka) ||
+        pka < 0 ||
+        pka > 14
+      ) {
+        setCustomError(label('custom_invalid'));
+        return null;
+      }
+      const key = `${fq}:${tq}`;
+      if (seen.has(key)) {
+        setCustomError(label('custom_invalid'));
+        return null;
+      }
+      seen.add(key);
+      let sd: number | undefined;
+      if (row.sd.trim() !== '') {
+        sd = Number(row.sd);
+        if (!Number.isFinite(sd) || sd < 0) {
+          setCustomError(label('custom_invalid'));
+          return null;
+        }
+      }
+      parsedSteps.push({ from_charge: fq, to_charge: tq, pka, ...(sd !== undefined ? { sd } : {}) });
+    }
+    if (!parsedSteps.length) {
+      setCustomError(label('custom_invalid'));
+      return null;
+    }
+    const siteOrder = parseSiteOrder(customSiteOrder);
+    if (siteOrder === null) {
+      setCustomError(label('custom_site_invalid'));
+      return null;
+    }
+    return {
+      measured_pkas: parsedSteps,
+      measurement_conditions: customConditions.trim() || undefined,
+      measurement_source: customSource.trim() || undefined,
+      site_order: siteOrder.length ? siteOrder : undefined,
+    };
+  }
+  function activeCustomProfileInputs(): {
+    measured_pkas: MeasuredPkaStep[];
+    measurement_conditions?: string;
+    measurement_source?: string;
+    site_order?: number[];
+  } | null {
+    const activeSteps = known?.measured_steps?.length
+      ? known.measured_steps.map((s) => ({
+          from_charge: s.from_charge,
+          to_charge: s.to_charge,
+          pka: s.pka,
+          ...(s.sd != null ? { sd: s.sd } : {}),
+        }))
+      : doc.macro
+          .filter((m) => m.source === 'measurement')
+          .map((m) => ({
+            from_charge: m.from_charge,
+            to_charge: m.to_charge,
+            pka: m.pka,
+            ...(m.sd != null ? { sd: m.sd } : {}),
+          }));
+    if (!activeSteps.length) {
+      return parseCustomProfileInputs();
+    }
+    const activeConditions = (
+      basis?.conditions ??
+      (known?.conditions && known.conditions !== 'User-supplied measurement' ? known.conditions : undefined) ??
+      customConditions
+    ).trim();
+    const activeSource = (basis?.source ?? known?.source ?? known?.url ?? customSource).trim();
+    const activeSiteOrder = basis?.site_order ?? known?.site_order;
+    const fallbackSiteOrder = parseSiteOrder(customSiteOrder);
+    const resolvedSiteOrder = activeSiteOrder?.length
+      ? activeSiteOrder
+      : fallbackSiteOrder?.length
+        ? fallbackSiteOrder
+        : undefined;
+    return {
+      measured_pkas: activeSteps,
+      measurement_conditions: activeConditions || undefined,
+      measurement_source: activeSource || undefined,
+      site_order: resolvedSiteOrder,
+    };
+  }
+  function applyCustomProfile() {
+    const parsed = parseCustomProfileInputs();
+    if (!parsed) return;
+    changeBasis.mutate({
+      id: 'custom',
+      ph: validAnchor ? anchor : activeAnchor,
+      ...parsed,
+    });
+  }
   function addStates(ids: string[]) {
     setChoice((c) => ({ ...c, pins: [...new Set([...selected, ...ids])] }));
     setSaved(null);
@@ -262,69 +423,257 @@ export function Report({
           </select>
         </label>
       </section>
-      {known && computed && (
-        <aside aria-label={label('basis')} className="panel space-y-3 border-l-4 border-l-accent p-4 text-sm">
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <div>
-              <h2 className="font-semibold">{label('basis')}</h2>
+      <aside aria-label={label('basis')} className="panel space-y-3 border-l-4 border-l-accent p-4 text-sm">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h2 className="font-semibold">{label('basis')}</h2>
+            {known && computed ? (
               <p className="mt-1 text-base">{label('first_transition', { pka: formatDecimal(computed.pka, 2) })}</p>
-            </div>
-            <select aria-label={label('basis')} value={changeBasis.isPending ? changeBasis.variables.id : basisId}
-              className="max-w-full rounded-2 border border-line bg-surface px-3 py-2"
-              disabled={locked || !onCalculated}
-              onChange={(e) => changeBasis.mutate({ id: e.target.value as Basis, ph: activeAnchor })}>
-              {(['reference37', 'titration25', 'model'] as const).map((id) =>
-                <option key={id} value={id}>{label('basis_' + id)}</option>)}
-            </select>
+            ) : (
+              <p className="mt-1 text-ink-2">{label('basis_' + basisId)}</p>
+            )}
           </div>
-          {changeBasis.isPending && <p role="status">{label('basis_updating')}</p>}
-          {changeBasis.error && <p role="alert">{changeBasis.error.message}</p>}
+          <select
+            aria-label={label('basis')}
+            value={changeBasis.isPending ? changeBasis.variables.id : customOpen ? 'custom' : basisId}
+            className="max-w-full rounded-2 border border-line bg-surface px-3 py-2"
+            disabled={locked || !onCalculated}
+            onChange={(e) => {
+              const next = e.target.value as Basis;
+              if (next === 'custom') {
+                setCustomOpen(true);
+                setCustomError('');
+                return;
+              }
+              setCustomOpen(false);
+              changeBasis.mutate({ id: next, ph: activeAnchor });
+            }}
+          >
+            {basisOptions.map((id) => (
+              <option key={id} value={id}>{label('basis_' + id)}</option>
+            ))}
+          </select>
+        </div>
+        {changeBasis.isPending && <p role="status">{label('basis_updating')}</p>}
+        {changeBasis.error && <p role="alert">{changeBasis.error.message}</p>}
+        {mixedScale && (
+          <div data-mixed-scale-warning="">
+            <Banner kind="heads_up" title={label('mixed_scale_title')}>
+              {label('mixed_scale_body', {
+                measured: measuredCount,
+                modeled: modeledCount,
+              })}
+            </Banner>
+          </div>
+        )}
+        {known && computed && (
           <p>{label('basis_note_' + basisId, { raw: formatDecimal(rawFirst?.pka ?? computed.pka, 2) })}</p>
-          {basisId !== 'model' && <p>{label('positional_note')}</p>}
-          {basisId !== 'model' && <details open={activeAnchor !== 7.5 || undefined} className="text-sm">
-            <summary className="cursor-pointer text-ink-2">{label('positional_sensitivity')}</summary>
-            <p className="my-2">{label('anchor_help', { ph: activeAnchor })}</p>
-            <div className="flex flex-wrap items-end gap-2">
-              <label className="grid gap-1">{label('anchor_input')}
-                <input className="w-28 rounded-2 border border-line bg-surface px-2 py-1" type="number"
-                  min="0" max="14" step="any" value={anchorText} aria-invalid={!validAnchor}
-                  disabled={locked} onChange={(e) => setAnchorText(e.target.value)}/>
+        )}
+        {!known && rawFirst && (
+          <p>{label('basis_note_' + basisId, { raw: formatDecimal(rawFirst.pka, 2) })}</p>
+        )}
+        {basisId !== 'model' && <p>{label('positional_note')}</p>}
+        {customOpen && (
+          <div className="space-y-3 rounded-2 border border-line bg-surface-2 p-3" data-custom-pka-editor="">
+            <div>
+              <h3 className="font-semibold">{label('custom_title')}</h3>
+              <p className="text-xs text-ink-2">{label('custom_help')}</p>
+            </div>
+            <div className="space-y-2">
+              {customRows.map((row, idx) => (
+                <div key={idx} className="flex flex-wrap items-end gap-2">
+                  <label className="grid gap-1 text-xs">
+                    {label('custom_from')}
+                    <input
+                      type="number"
+                      step="1"
+                      className="w-20 rounded-2 border border-line bg-surface px-2 py-1"
+                      value={row.from}
+                      disabled={locked}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const num = Number(val);
+                        setCustomRows((prev) =>
+                          prev.map((r, i) =>
+                            i === idx
+                              ? { ...r, from: val, to: Number.isInteger(num) && val.trim() !== '' ? String(num - 1) : r.to }
+                              : r,
+                          ),
+                        );
+                      }}
+                    />
+                  </label>
+                  <label className="grid gap-1 text-xs">
+                    {label('custom_to')}
+                    <input
+                      type="number"
+                      step="1"
+                      className="w-20 rounded-2 border border-line bg-surface px-2 py-1"
+                      value={row.to}
+                      disabled={locked}
+                      onChange={(e) =>
+                        setCustomRows((prev) => prev.map((r, i) => (i === idx ? { ...r, to: e.target.value } : r)))
+                      }
+                    />
+                  </label>
+                  <label className="grid gap-1 text-xs">
+                    {label('custom_pka')}
+                    <input
+                      type="number"
+                      min="0"
+                      max="14"
+                      step="any"
+                      className="w-24 rounded-2 border border-line bg-surface px-2 py-1"
+                      value={row.pka}
+                      disabled={locked}
+                      onChange={(e) =>
+                        setCustomRows((prev) => prev.map((r, i) => (i === idx ? { ...r, pka: e.target.value } : r)))
+                      }
+                    />
+                  </label>
+                  <label className="grid gap-1 text-xs">
+                    {label('custom_sd')}
+                    <input
+                      type="number"
+                      min="0"
+                      max="5"
+                      step="any"
+                      className="w-20 rounded-2 border border-line bg-surface px-2 py-1"
+                      value={row.sd}
+                      disabled={locked}
+                      onChange={(e) =>
+                        setCustomRows((prev) => prev.map((r, i) => (i === idx ? { ...r, sd: e.target.value } : r)))
+                      }
+                    />
+                  </label>
+                  {customRows.length > 1 && (
+                    <button
+                      type="button"
+                      className="py-1 text-xs underline"
+                      disabled={locked}
+                      onClick={() => setCustomRows((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      {label('custom_remove')}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="text-xs underline"
+              disabled={locked}
+              onClick={() => {
+                const last = customRows[customRows.length - 1];
+                const nextFrom = last && Number.isInteger(Number(last.to)) ? Number(last.to) : 0;
+                setCustomRows((prev) => [...prev, { from: String(nextFrom), to: String(nextFrom - 1), pka: '', sd: '' }]);
+              }}
+            >
+              {label('custom_add')}
+            </button>
+            <div className="grid gap-2 sm:grid-cols-3">
+              <label className="grid gap-1 text-xs">
+                {label('custom_conditions')}
+                <input
+                  className="rounded-2 border border-line bg-surface px-2 py-1"
+                  value={customConditions}
+                  maxLength={300}
+                  disabled={locked}
+                  onChange={(e) => setCustomConditions(e.target.value)}
+                />
               </label>
-              <Button disabledReason={locked ? label('basis_updating') : !validAnchor ? label('anchor_range')
-                : anchor === activeAnchor ? label('anchor_current') : undefined}
-                onClick={() => changeBasis.mutate({ id: basisId, ph: anchor })}>{label('anchor_apply')}</Button>
+              <label className="grid gap-1 text-xs">
+                {label('custom_source')}
+                <input
+                  className="rounded-2 border border-line bg-surface px-2 py-1"
+                  value={customSource}
+                  maxLength={500}
+                  disabled={locked}
+                  onChange={(e) => setCustomSource(e.target.value)}
+                />
+              </label>
+              <label className="grid gap-1 text-xs">
+                {label('custom_site_order')}
+                <input
+                  className="rounded-2 border border-line bg-surface px-2 py-1"
+                  value={customSiteOrder}
+                  disabled={locked}
+                  onChange={(e) => setCustomSiteOrder(e.target.value)}
+                />
+              </label>
             </div>
-          </details>}
-          <p className="text-ink-2">
-            {known.pka} ± {known.sd} · {known.conditions}.{' '}
-            <a className="underline" href={known.url} target="_blank" rel="noreferrer">{label('measurement')}</a>
-          </p>
-          <div className="flex flex-wrap gap-x-6 gap-y-1" aria-label={label('charge_totals')}>
-            {netCharges.map((q) => {
-              const values = doc.states.filter((s) => s.charge === q).map((s) => s.populations[index]);
-              const total = values.some((v) => v != null) ? values.reduce<number>((sum, v) => sum + (v ?? 0), 0) : null;
-              return <span key={q}>{label('charge', { q: charge(q) })} · <strong>{percent(total)}</strong></span>;
-            })}
+            {customError && <p role="alert" className="text-xs">{customError}</p>}
+            <Button
+              disabledReason={locked ? label('basis_updating') : !onCalculated ? label('saving') : undefined}
+              onClick={applyCustomProfile}
+            >
+              {label('custom_apply')}
+            </Button>
           </div>
-          {referenceAlternatives.length > 0 && (
-            <div className="space-y-2 pt-1">
-              <p>{label('reference_choices', { from: charge(known.from_charge), to: charge(known.to_charge) })}</p>
-              <Button
-                disabledReason={locked ? label('saving') : undefined}
-                onClick={() => missingAlternatives.length ? addStates(missingAlternatives.map((s) => s.id)) : reviewStates()}
-              >
-                {missingAlternatives.length ? label('add_reference_states', { n: missingAlternatives.length }) : label('review_states')}
-              </Button>
-              <p role="status" className="text-ink-2">
-                {label('reference_selected', {
-                  selected: referenceAlternatives.length - missingAlternatives.length,
-                  total: referenceAlternatives.length,
-                })}
-              </p>
-            </div>
-          )}
-        </aside>
-      )}
+        )}
+        {basisId !== 'model' && <details open={activeAnchor !== 7.5 || undefined} className="text-sm">
+          <summary className="cursor-pointer text-ink-2">{label('positional_sensitivity')}</summary>
+          <p className="my-2">{label('anchor_help', { ph: activeAnchor })}</p>
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="grid gap-1">{label('anchor_input')}
+              <input className="w-28 rounded-2 border border-line bg-surface px-2 py-1" type="number"
+                min="0" max="14" step="any" value={anchorText} aria-invalid={!validAnchor}
+                disabled={locked} onChange={(e) => setAnchorText(e.target.value)}/>
+            </label>
+            <Button disabledReason={locked ? label('basis_updating') : !validAnchor ? label('anchor_range')
+              : anchor === activeAnchor ? label('anchor_current') : undefined}
+              onClick={() => {
+                if (basisId === 'custom') {
+                  const custom = activeCustomProfileInputs();
+                  if (!custom) return;
+                  changeBasis.mutate({ id: basisId, ph: anchor, ...custom });
+                  return;
+                }
+                changeBasis.mutate({ id: basisId, ph: anchor });
+              }}>{label('anchor_apply')}</Button>
+          </div>
+        </details>}
+        {known && (
+          <p className="text-ink-2">
+            {known.pka}{known.sd != null ? ` ± ${known.sd}` : ''} · {known.conditions}.{' '}
+            {known.url ? (
+              <a className="underline" href={known.url} target="_blank" rel="noreferrer">{label('measurement')}</a>
+            ) : known.source ? (
+              <span>{label('measured_source_label', { source: known.source })}</span>
+            ) : null}
+            {(basis?.site_order ?? known.site_order)?.length ? (
+              <span>{' · '}{label('site_order_label', { atoms: (basis?.site_order ?? known.site_order ?? []).join(', ') })}</span>
+            ) : null}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-1" aria-label={label('charge_totals')}>
+          {netCharges.map((q) => {
+            const values = doc.states.filter((s) => s.charge === q).map((s) => s.populations[index]);
+            const total = values.some((v) => v != null) ? values.reduce<number>((sum, v) => sum + (v ?? 0), 0) : null;
+            return <span key={q}>{label('charge', { q: charge(q) })} · <strong>{percent(total)}</strong></span>;
+          })}
+          <a className="text-xs underline" href={root + '/populations.csv?group=charge'} download>
+            {label('csv_charge')}
+          </a>
+        </div>
+        {known && computed && referenceAlternatives.length > 0 && (
+          <div className="space-y-2 pt-1">
+            <p>{label('reference_choices', { from: charge(known.from_charge), to: charge(known.to_charge) })}</p>
+            <Button
+              disabledReason={locked ? label('saving') : undefined}
+              onClick={() => missingAlternatives.length ? addStates(missingAlternatives.map((s) => s.id)) : reviewStates()}
+            >
+              {missingAlternatives.length ? label('add_reference_states', { n: missingAlternatives.length }) : label('review_states')}
+            </Button>
+            <p role="status" className="text-ink-2">
+              {label('reference_selected', {
+                selected: referenceAlternatives.length - missingAlternatives.length,
+                total: referenceAlternatives.length,
+              })}
+            </p>
+          </div>
+        )}
+      </aside>
       {caution && (
         <div data-site-caution="">
           <Banner kind="heads_up" title={label('hbond_title', { site: caution.site })}>
@@ -597,6 +946,10 @@ export function Report({
             </p>
             <a href={root + '/populations.csv'} download>
               {label('csv')}
+            </a>
+            {' · '}
+            <a href={root + '/populations.csv?group=charge'} download>
+              {label('csv_charge')}
             </a>
             {' · '}
             <a href={root} target="_blank" rel="noreferrer">

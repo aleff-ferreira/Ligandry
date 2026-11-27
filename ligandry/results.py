@@ -16,6 +16,7 @@ import io
 import json
 import math
 import re
+from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .dlg import SCORE_UNCERTAINTY_KCAL, ended_at_limit, format_ki, ki_range
@@ -50,8 +51,18 @@ EXTRA_META: Dict[str, Dict[str, Optional[str]]] = {
 HIDDEN_EXTRAS = ("_details",)
 
 # What the person said a molecule is: the molecule set's `role` and the contract's `control` name the same two things.
-CONTROL_KINDS = {"control_binder": "binder", "control_nonbinder": "nonbinder", "binder": "binder", "nonbinder": "nonbinder",
-                 "non_binder": "nonbinder"}
+CONTROL_KINDS = {
+    "control_binder": "binder",
+    "control_nonbinder": "nonbinder",
+    "control_cognate": "binder",
+    "binder": "binder",
+    "cognate": "binder",
+    "positive": "binder",
+    "nonbinder": "nonbinder",
+    "non_binder": "nonbinder",
+    "negative": "nonbinder",
+    "decoy": "nonbinder",
+}
 
 
 def control_kind(role: Optional[str], listed: bool = False) -> Optional[str]:
@@ -179,10 +190,19 @@ from .chem import cluster_chemotypes, compute_efficiencies, parse_smiles_graph
 
 
 def _cell(row: Dict[str, Any], engine: str, notice_ids: List[str],
-          heavy_atoms: Optional[int] = None, logp: Optional[float] = None, metric: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+          heavy_atoms: Optional[int] = None, logp: Optional[float] = None, metric: Optional[Dict[str, Any]] = None,
+          run: Optional[Dict[str, Any]] = None, receptor_text: Optional[str] = None) -> Dict[str, Any]:
     if metric is None:
         metric = score_metadata(engine, row=row)
     meta = row.get("meta") or {}
+    from .poses import engine_receptor_provenance
+    run_eng_meta = ((run or {}).get("meta") or {}).get("engines", {}).get(engine) or {}
+    if isinstance(meta.get("excluded_cofactors"), list):
+        rec_prov = engine_receptor_provenance(engine, result=row, receptor_text=receptor_text)
+    elif isinstance(run_eng_meta.get("excluded_cofactors"), list):
+        rec_prov = engine_receptor_provenance(engine, result={"meta": run_eng_meta}, receptor_text=receptor_text)
+    else:
+        rec_prov = engine_receptor_provenance(engine, result=row, receptor_text=receptor_text)
     unit = metric.get("unit")
     direction = row.get("direction") or metric.get("direction")
     score_val = row.get("score") if row["status"] == "done" else None
@@ -204,7 +224,11 @@ def _cell(row: Dict[str, Any], engine: str, notice_ids: List[str],
             "code": row.get("code"), "notices": notice_ids, "flex": row.get("flex") or {},
             "stop": meta.get("stop"), "engine_version": meta.get("engine_version"), "seeds": meta.get("seeds"),
             "key": row.get("key"), "batch": row.get("batch"), "has_pose": bool(row.get("pose_path")) and row["status"] == "done",
-            "pose_id": f"{row.get('key')}-{meta.get('best_run') or 1}" if row.get("pose_path") and row["status"] == "done" else None}
+            "pose_id": f"{row.get('key')}-{meta.get('best_run') or 1}" if row.get("pose_path") and row["status"] == "done" else None,
+            "receptor_mode": rec_prov["receptor_mode"],
+            "cofactors_excluded": rec_prov["cofactors_excluded"],
+            "excluded_cofactors": rec_prov["excluded_cofactors"],
+            "waters_excluded": rec_prov["waters_excluded"]}
 
 
 class ResultsTable:
@@ -233,6 +257,15 @@ class ResultsTable:
             if subject.get("kind") == "ligand":
                 notice_ids.setdefault((subject.get("id"), n.get("engine")), []).append(n["id"])
         expected = {e: (run.get("meta") or {}).get("expected", {}).get(e) for e in self.engines}
+        rec_path = (run.get("meta") or {}).get("receptor_cleaned") or config.get("receptor")
+        self.receptor_text: Optional[str] = None
+        if rec_path:
+            try:
+                p = Path(rec_path)
+                if p.is_file():
+                    self.receptor_text = p.read_text(errors="ignore")
+            except OSError:
+                self.receptor_text = None
         terminal = run.get("status") in ("done", "failed", "stopped")
         self.rows: List[Dict[str, Any]] = []
         for ligand, by_engine in by_ligand.items():
@@ -241,7 +274,10 @@ class ResultsTable:
             heavy_atoms = lig_meta.get("heavy_atoms")
             logp = lig_meta.get("logp")
             mw = lig_meta.get("mw")
-            if smiles and (heavy_atoms is None or logp is None or mw is None):
+            formal_charge = lig_meta.get("formal_charge")
+            if formal_charge is None:
+                formal_charge = lig_meta.get("charge")
+            if smiles and (heavy_atoms is None or logp is None or mw is None or formal_charge is None):
                 parsed = parse_smiles_graph(smiles)
                 if parsed is not None:
                     if heavy_atoms is None:
@@ -250,12 +286,21 @@ class ResultsTable:
                         logp = parsed.logp
                     if mw is None:
                         mw = parsed.mw
+                    if formal_charge is None:
+                        formal_charge = parsed.formal_charge
             cells: Dict[str, Dict[str, Any]] = {}
             flags: List[str] = []
             problems = 0
             for engine in self.engines:
                 r = by_engine.get(engine)
                 if r is None:
+                    from .poses import engine_receptor_provenance
+                    run_eng_meta = ((run.get("meta") or {}).get("engines") or {}).get(engine) or {}
+                    rec_prov = engine_receptor_provenance(
+                        engine,
+                        result={"meta": run_eng_meta} if isinstance(run_eng_meta.get("excluded_cofactors"), list) else None,
+                        receptor_text=self.receptor_text,
+                    )
                     reason = f"{engine} did not run this molecule" if terminal else f"waiting for {engine}"
                     cells[engine] = {"status": "pending" if not terminal else "missing", "score": pending(reason) if not terminal else missing(reason),
                                      "score_value": None, "direction": self.metrics.get(engine, {}).get("direction"),
@@ -263,9 +308,14 @@ class ResultsTable:
                                      "ligand_efficiency": None, "lle": None,
                                      "error": None, "code": None,
                                      "notices": [], "flex": {}, "stop": None, "engine_version": None, "seeds": None,
-                                     "key": None, "batch": None, "has_pose": False, "pose_id": None}
+                                     "key": None, "batch": None, "has_pose": False, "pose_id": None,
+                                     "receptor_mode": rec_prov["receptor_mode"],
+                                     "cofactors_excluded": rec_prov["cofactors_excluded"],
+                                     "excluded_cofactors": rec_prov["excluded_cofactors"],
+                                     "waters_excluded": rec_prov["waters_excluded"]}
                     continue
-                cells[engine] = _cell(r, engine, notice_ids.get((ligand, engine), []), heavy_atoms=heavy_atoms, logp=logp, metric=self.metrics[engine])
+                cells[engine] = _cell(r, engine, notice_ids.get((ligand, engine), []), heavy_atoms=heavy_atoms, logp=logp, metric=self.metrics[engine],
+                                      run=run, receptor_text=self.receptor_text)
                 for flag in (r.get("flex") or {}).get("flags", []):
                     if flag not in flags:
                         flags.append(flag)
@@ -287,6 +337,8 @@ class ResultsTable:
             role = self.control_roles.get(ligand) or lig_meta.get("role")             # the run's own record before the set's current one
             self.rows.append({"ligand": ligand, "smiles": smiles, "role": role,
                               "heavy_atoms": heavy_atoms, "mw": mw, "logp": logp,
+                              "formal_charge": int(formal_charge) if formal_charge is not None else None,
+                              "protonation": lig_meta.get("protonation"),
                               "ligand_efficiency": main.get("ligand_efficiency"),
                               "lle": main.get("lle"),
                               "control": control_kind(role, listed=ligand in self.controls or bool(lig_meta.get("control"))),
@@ -335,7 +387,7 @@ class ResultsTable:
             return row["ligand"], None
         if name == "rank":
             return row["rank"], "lower_better"
-        if name in ("status", "problems", "control", "has_pose", "smiles", "heavy_atoms", "mw", "logp"):
+        if name in ("status", "problems", "control", "has_pose", "smiles", "heavy_atoms", "mw", "logp", "formal_charge"):
             return row.get(name), None
         if name in ("ligand_efficiency", "lle"):
             fig = row.get(name)
@@ -622,11 +674,22 @@ def search_census(table: ResultsTable) -> Dict[str, Dict[str, int]]:
     out: Dict[str, Dict[str, int]] = {}
     for row in table.rows:
         for engine, cell in row["engines"].items():
-            at_limit = ended_at_limit(cell.get("stop")) if cell.get("status") == "done" else None
+            if cell.get("status") != "done":
+                continue
+            stop = cell.get("stop")
+            at_limit = ended_at_limit(stop)
+            if at_limit is None and stop is None:
+                extras = cell.get("extras") or {}
+                ep = extras.get("evals_performed")
+                es = extras.get("evals_set")
+                ep_v = ep.get("value") if isinstance(ep, dict) else ep
+                es_v = es.get("value") if isinstance(es, dict) else es
+                if isinstance(ep_v, (int, float)) and isinstance(es_v, (int, float)) and es_v > 0:
+                    at_limit = ep_v >= es_v
             if at_limit is not None:
                 tally = out.setdefault(engine, {"searched": 0, "not_converged": 0})
                 tally["searched"] += 1
-                tally["not_converged"] += at_limit
+                tally["not_converged"] += int(bool(at_limit))
     return out
 
 
@@ -671,10 +734,25 @@ def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[s
         pass
     elif kind == "top_fraction":
         fraction = float(arg) if arg else 0.05
-        n = math.ceil(len(scored) * fraction)
+        n_scored = len(scored)
+        n = math.ceil(n_scored * fraction)
         hits = by_rank[:n]
-        out["rule"] = {"kind": kind, "fraction": fraction, "n": n, "applicable": True,
-                       "text": f"top {fraction:.0%} by the main ranking ({engine})"}
+        small_set = n_scored > 0 and n == 1 and fraction < (1.0 / n_scored)
+        effective_fraction = (n / n_scored) if n_scored > 0 else 0.0
+        rule_text = (
+            f"top {fraction:.0%} by the main ranking ({engine}; small set: rank 1 of {n_scored}, {effective_fraction:.0%})"
+            if small_set
+            else f"top {fraction:.0%} by the main ranking ({engine})"
+        )
+        out["rule"] = {
+            "kind": kind,
+            "fraction": fraction,
+            "n": n,
+            "small_set": small_set,
+            "effective_fraction": round(effective_fraction, 4),
+            "applicable": True,
+            "text": rule_text,
+        }
     elif kind == "top_n":
         n = int(arg or 10)
         hits = by_rank[:n]
@@ -687,8 +765,6 @@ def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[s
                                f"{table.metrics.get(engine or '', {}).get('unit', '')} (you chose this number)".strip()}
     else:
         raise ValueError(f"unknown hit rule '{kind}' (beats_control, top_fraction, top_n, score_threshold)")
-    out["hits"] = len(hits)
-    out["hit_names"] = [r["ligand"] for r in hits[:200]]
     out["seeds"] = (table.run.get("meta") or {}).get("seeds", {})
     out["search"] = search_census(table)                  # {engine: {searched, not_converged}}; empty when no engine explained its stops
     ranked_all = sorted((r for r in table.rows if r["rank"] is not None), key=lambda r: r["rank"])
@@ -700,6 +776,64 @@ def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[s
     enr = enrichment_metrics(active_flags, scores=[r["main_score"] for r in ranked_all], direction=direction)
     if enr is not None:
         out["enrichment"] = enr
+
+    failed_controls = sorted(
+        r["ligand"] for r in table.rows
+        if r["control"] == "binder" and (
+            r["main_score"] is None
+            or r["status"] == "failed"
+            or (r["engines"].get(engine or "", {}).get("status") == "failed")
+            or not r["flex"].get("valid", True)
+        )
+    )
+    control_ranked = [r for r in ranked_all if r["control"] in ("binder", "nonbinder")]
+    control_enr = enrichment_metrics(
+        [r["control"] == "binder" for r in control_ranked],
+        scores=[r["main_score"] for r in control_ranked],
+        direction=direction,
+    )
+    auc_fig = control_enr.get("roc_auc") if isinstance(control_enr, dict) else None
+    auc_val = auc_fig.get("value") if isinstance(auc_fig, dict) else None
+    auc_threshold = 0.5
+    low_auc = auc_val is not None and math.isfinite(auc_val) and auc_val <= auc_threshold
+    gated = bool(failed_controls or low_auc)
+    if failed_controls and low_auc:
+        reason_code: Optional[str] = "HIT_GATED_CONTROL_FAILED"
+        reason: Optional[str] = (
+            f"Hit calls withheld: control ROC-AUC is {auc_val:.2f} (<= {auc_threshold:.2f}) and designated positive control(s) failed ({', '.join(failed_controls)})."
+        )
+    elif low_auc:
+        reason_code = "HIT_GATED_LOW_AUC"
+        reason = (
+            f"Hit calls withheld: control ROC-AUC is {auc_val:.2f} (<= {auc_threshold:.2f} threshold; control separation is no better than random)."
+        )
+    elif failed_controls:
+        reason_code = "HIT_GATED_CONTROL_FAILED"
+        reason = f"Hit calls withheld: designated positive control(s) failed docking ({', '.join(failed_controls)})."
+    else:
+        reason_code = None
+        reason = None
+
+    raw_hit_count = len(hits)
+    raw_hit_names = [r["ligand"] for r in hits[:200]]
+    hit_gate = {
+        "gated": gated,
+        "reason_code": reason_code,
+        "reason": reason,
+        "auc": auc_val,
+        "auc_threshold": auc_threshold,
+        "raw_hits": raw_hit_count,
+        "raw_hit_names": raw_hit_names,
+        "failed_controls": failed_controls,
+    }
+    out["hit_gated"] = gated
+    out["hit_gate"] = hit_gate
+    if gated:
+        out["hits"] = 0
+        out["hit_names"] = []
+    else:
+        out["hits"] = raw_hit_count
+        out["hit_names"] = raw_hit_names
     clustered_rows = [r for r in table.rows if isinstance(r.get("chemotype"), dict)]
     all_cids = {r["chemotype"]["cluster_id"] for r in clustered_rows}
     if all_cids:
@@ -896,7 +1030,11 @@ def aggregates(table: ResultsTable, top_n: int = 20, point_limit: int = ROW_CAP,
     if "profile" in wanted:
         out["profile"] = {}
     if "stability" in wanted:
-        out["stability"] = None
+        rep_meta = (table.run.get("meta") or {}).get("replicates")
+        if isinstance(rep_meta, dict) and rep_meta:
+            out["stability"] = rep_meta
+        else:
+            out["stability"] = None
     return out
 
 
@@ -1038,15 +1176,27 @@ def explain(field: str, cell: Dict[str, Any], engine: str, row: Dict[str, Any], 
                 "compare_with": compare, "source": source}
     if field == "ligand_efficiency":
         heavy = row.get("heavy_atoms")
+        q = row.get("formal_charge")
+        charge_caution = (
+            f" Caution: this protomer carries formal charge {q:+d}; docking scores include uncalibrated formal-charge electrostatics, so LE is not directly comparable across charge states."
+            if isinstance(q, int) and q != 0
+            else ""
+        )
         return {"field": field, "what": "Ligand Efficiency (LE): predicted binding free energy per non-hydrogen heavy atom (higher is better).",
                 "how": f"LE = −ΔG / {heavy or 'N_heavy'} heavy atoms (or 1.364 × pKd / N_heavy at 298.15 K).",
-                "how_sure": "Propagates the uncertainty of the underlying docking score divided by heavy-atom count; corrects for raw molecular-size inflation.",
+                "how_sure": "Propagates the uncertainty of the underlying docking score divided by heavy-atom count; corrects for raw molecular-size inflation." + charge_caution,
                 "compare_with": f"Other ligands scored by {engine} on this target; compact lead-like binders typically exceed 0.30 kcal/(mol·atom).",
                 "source": source}
     if field == "lle":
+        q = row.get("formal_charge")
+        charge_caution = (
+            f" Caution: this protomer carries formal charge {q:+d}; Crippen logP is calculated on the charged species (e.g. phenolate [O−] lowers logP and inflates LLE) rather than neutral cLogP or logD."
+            if isinstance(q, int) and q != 0
+            else ""
+        )
         return {"field": field, "what": "Lipophilic Ligand Efficiency (LLE / LipE): predicted potency minus lipophilicity (pKd − logP, higher is better).",
                 "how": f"LLE = pKd_equiv − logP (with logP = {row.get('logp') if row.get('logp') is not None else 'estimated'}).",
-                "how_sure": "Derived from the engine's score and calculated logP; highlights potency gained via specific polar interactions rather than lipophilic bulk.",
+                "how_sure": "Derived from the engine's score and calculated logP; highlights potency gained via specific polar interactions rather than lipophilic bulk." + charge_caution,
                 "compare_with": f"Other ligands scored by {engine} on this target.",
                 "source": source}
     fig = (cell.get("extras") or {}).get(field)
@@ -1058,8 +1208,12 @@ def explain(field: str, cell: Dict[str, Any], engine: str, row: Dict[str, Any], 
 
 
 # ---- CSV (API_CONTRACT 8.10; shared by results.csv and the export zip) ---------------------------------
-ADDED_CSV_COLUMNS = ("status", "error", "code", "state", "flex_mode", "flex_free_bonds", "flex_rdkit", "flex_frozen_by_user",
-                     "flex_flags", "flex_options_hash", "flex_engine_confirmed", "flex_basis", "torsional_term_kcal", "seed", "record_hash")
+ADDED_CSV_COLUMNS = (
+    "status", "error", "code", "state", "flex_mode", "flex_free_bonds", "flex_rdkit", "flex_frozen_by_user",
+    "flex_flags", "flex_options_hash", "flex_engine_confirmed", "flex_basis", "torsional_term_kcal", "seed",
+    "stop_reason", "control_role", "formal_charge", "protonation_label", "protonation_ph", "protonation_probability",
+    "receptor_mode", "waters_excluded", "validity_outcome", "non_donor_metal_clash", "record_hash",
+)
 
 
 def csv_cell(value: Any) -> str:
@@ -1087,6 +1241,31 @@ def _row_state(row: Dict[str, Any], main_engine: Optional[str]) -> str:
     return {"zero": "value", "estimated": "value", "pending": "missing"}.get(state, state)
 
 
+def _cached_validity_for_cell(run: Dict[str, Any], cell: Dict[str, Any]) -> Tuple[Optional[str], Optional[bool]]:
+    run_id = run.get("id")
+    key = cell.get("key")
+    if not run_id or not key:
+        return None, None
+    try:
+        from .api.runstate import run_dir
+        from .validity import cached_summary
+        rdir = run_dir(str(run_id))
+        if not rdir.is_dir():
+            return None, None
+        pose_n = 1
+        pose_id = cell.get("pose_id")
+        if isinstance(pose_id, str) and "-" in pose_id:
+            tail = pose_id.rsplit("-", 1)[-1]
+            if tail.isdigit():
+                pose_n = int(tail)
+        cached = cached_summary(rdir, {"key": key}, pose_n)
+        if not cached:
+            return None, None
+        return cached.get("outcome"), cached.get("non_donor_metal_clash")
+    except Exception:                                                    # noqa: BLE001  export/CSV never fails on missing cache
+        return None, None
+
+
 def added_columns(row: Dict[str, Any], run: Dict[str, Any], main_engine: Optional[str]) -> List[str]:
     flex = row.get("flex") or {}
     errors = [f"{e}: {c.get('error')}" for e, c in row["engines"].items() if c.get("error")]
@@ -1104,26 +1283,66 @@ def added_columns(row: Dict[str, Any], run: Dict[str, Any], main_engine: Optiona
     torsional = ((main.get("extras") or {}).get("torsional_term_kcal") or {}).get("value")
     seeds = ((run.get("meta") or {}).get("seeds") or {}).get(main_engine or "", {})
     seed = main.get("seeds") or (seeds.get("value") if isinstance(seeds, dict) else None)
-    return [csv_cell(v) for v in (row.get("status"), " | ".join(errors), codes[0] if codes else None, _row_state(row, main_engine),
-                                    flex.get("mode"), flex.get("free_bonds"), flex.get("rdkit"), flex.get("frozen_by_user"),
-                                    flex.get("flags") or [], flex.get("options_hash"), confirmed_value, basis, torsional,
-                                    seed if not isinstance(seed, list) else "|".join(str(x) for x in seed), run.get("record_hash"))]
+    stop = main.get("stop")
+    stop_reason = (stop.get("reason") or stop.get("text")) if isinstance(stop, dict) else (stop if isinstance(stop, str) else None)
+    control_role = row.get("control") or row.get("role")
+    prot = row.get("protonation") if isinstance(row.get("protonation"), dict) else {}
+    val_outcome, nd_clash = _cached_validity_for_cell(run, main)
+    return [csv_cell(v) for v in (
+        row.get("status"), " | ".join(errors), codes[0] if codes else None, _row_state(row, main_engine),
+        flex.get("mode"), flex.get("free_bonds"), flex.get("rdkit"), flex.get("frozen_by_user"),
+        flex.get("flags") or [], flex.get("options_hash"), confirmed_value, basis, torsional,
+        seed if not isinstance(seed, list) else "|".join(str(x) for x in seed),
+        stop_reason, control_role, row.get("formal_charge"),
+        prot.get("label"), prot.get("ph"), prot.get("probability"),
+        main.get("receptor_mode"), main.get("waters_excluded"),
+        val_outcome, nd_clash, run.get("record_hash"),
+    )]
 
 
-def csv_header_comments(run: Dict[str, Any], sentence: Optional[str] = None) -> List[str]:
+def csv_header_comments(run: Dict[str, Any], sentence: Optional[str] = None, table: Optional[ResultsTable] = None) -> List[str]:
     meta = run.get("meta") or {}
     record = run.get("record") if isinstance(run.get("record"), dict) else {}
     seeds = {e: (s or {}).get("value") for e, s in (meta.get("seeds") or {}).items()}
-    return [f"# Ligandry results for screen {run.get('name')} ({run['id']})",
-            f"# {sentence or record.get('sentence_plain') or ''}".rstrip(),
-            f"# plan_hash {run.get('plan_hash') or record.get('plan_hash') or 'none'}; record_hash {run.get('record_hash') or 'not sealed'}",
-            f"# versions {json.dumps({k: v for k, v in (meta.get('versions') or {}).items() if k != 'autogrid'}, default=str)}",
-            f"# seeds {json.dumps(seeds)}", "# booleans lower-case; NaN written NaN; missing empty; state says why a cell is empty"]
+    lines = [
+        f"# Ligandry results for screen {run.get('name')} ({run['id']})",
+        f"# {sentence or record.get('sentence_plain') or ''}".rstrip(),
+        f"# plan_hash {run.get('plan_hash') or record.get('plan_hash') or 'none'}; record_hash {run.get('record_hash') or 'not sealed'}",
+        f"# versions {json.dumps({k: v for k, v in (meta.get('versions') or {}).items() if k != 'autogrid'}, default=str)}",
+        f"# seeds {json.dumps(seeds)}",
+    ]
+    if table is not None:
+        units_map = {
+            f"{e}.score": {"unit": m.get("unit"), "direction": m.get("direction")}
+            for e, m in table.metrics.items()
+        }
+        for key, em in EXTRA_META.items():
+            if any(key in (c.get("extras") or {}) for r in table.rows for c in r["engines"].values()):
+                units_map[key] = {"unit": em.get("unit"), "direction": em.get("direction")}
+        lines.append(f"# units {json.dumps(units_map)}")
+        rec_modes = {}
+        for e in table.engines:
+            sample = next((r["engines"].get(e) for r in table.rows if r["engines"].get(e)), None)
+            if sample:
+                rec_modes[e] = {
+                    "receptor_mode": sample.get("receptor_mode"),
+                    "waters_excluded": sample.get("waters_excluded"),
+                }
+        if rec_modes:
+            lines.append(f"# receptor {json.dumps(rec_modes)}")
+        census = search_census(table)
+        if census:
+            lines.append(f"# search_census {json.dumps(census)}")
+        sum_doc = summary(table)
+        if sum_doc.get("hit_gate"):
+            lines.append(f"# hit_gate {json.dumps(sum_doc['hit_gate'])}")
+    lines.append("# booleans lower-case; NaN written NaN; missing empty; state says why a cell is empty")
+    return lines
 
 
 def csv_text(run: Dict[str, Any], table: ResultsTable, score_table: Optional[Dict[str, Dict[str, Optional[float]]]] = None,
              terms: Optional[Sequence[Any]] = None, method: str = "minmax", names: Optional[Sequence[str]] = None,
-             header_comments: bool = False) -> str:
+             header_comments: bool = False, bom: bool = False) -> str:
     """The results CSV: the existing columns and order first (`ligand`, then `<engine>.score` and `<engine>.<extra>` sorted;
     with a recipe `ligand,combined_score,complete,<sources>`), then the added columns of API_CONTRACT 8.10."""
     from . import consensus
@@ -1143,7 +1362,7 @@ def csv_text(run: Dict[str, Any], table: ResultsTable, score_table: Optional[Dic
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
     if header_comments:
-        for line in csv_header_comments(run):
+        for line in csv_header_comments(run, table=table):
             buf.write(line + "\n")
     main = table.main_engine
     if terms:
@@ -1168,4 +1387,5 @@ def csv_text(run: Dict[str, Any], table: ResultsTable, score_table: Optional[Dic
             row = rows_by_name.get(ligand)
             writer.writerow([ligand] + [csv_cell(values.get(c)) for c in columns]
                             + (added_columns(row, run, main) if row else [""] * len(ADDED_CSV_COLUMNS)))
-    return buf.getvalue()
+    text = buf.getvalue()
+    return ("\ufeff" + text) if bom else text

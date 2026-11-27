@@ -160,6 +160,12 @@ export function engineSchema(sc, id) {
         default: true,
         'x-ligandry': { label: 'Automatic search budget', help: 'Lets the engine choose how long to search from the number of free bonds.', level: 'basic', group: 'Search effort', engine_default: true, cost_hint: 'time' },
       },
+      nev: {
+        type: 'integer',
+        default: 2500000,
+        minimum: 1,
+        'x-ligandry': { label: 'Hard evaluation limit', help: 'An absolute cap on evaluations per run.', unit: 'evaluations', level: 'basic', group: 'Search effort', engine_default: 2500000, visible_if: 'heuristics == false' },
+      },
       autostop: {
         type: 'boolean',
         default: true,

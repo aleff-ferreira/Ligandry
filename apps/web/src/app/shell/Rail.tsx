@@ -1,7 +1,7 @@
 // The rail (UX_SPEC 2.2): Home, Screens, Targets, Molecules, Engines, Doctor, Settings (bottom). Icon and label in
 // Guided; icon with the accessible name when collapsed (`[`). The current item carries aria-current and a 2 px bar.
 import { Link, useRouterState } from '@tanstack/react-router';
-import { Activity, Atom, Boxes, Cpu, FlaskConical, Home, PanelLeftClose, PanelLeftOpen, Plus, Settings, Stethoscope } from 'lucide-react';
+import { Activity, Atom, Boxes, Cpu, FlaskConical, Home, Layers, PanelLeftClose, PanelLeftOpen, Plus, Settings, Stethoscope } from 'lucide-react';
 import { copy } from '../../shared/messages';
 import { useUiStore } from '../../shared/shell';
 import { IconButton, cn } from '../../shared/ui';
@@ -9,6 +9,7 @@ import { IconButton, cn } from '../../shared/ui';
 const ITEMS = [
   { to: '/', label: () => copy('ui.rail.home'), icon: Home, exact: true },
   { to: '/screens', label: () => copy('ui.rail.screens'), icon: Activity, exact: false },
+  { to: '/campaigns', label: () => copy('ui.rail.campaigns'), icon: Layers, exact: false },
   { to: '/targets', label: () => copy('ui.rail.targets'), icon: Boxes, exact: false },
   { to: '/molecules', label: () => copy('ui.rail.molecules'), icon: FlaskConical, exact: false },
   { to: '/protonation', label: () => copy('ui.rail.protonation'), icon: Atom, exact: false },

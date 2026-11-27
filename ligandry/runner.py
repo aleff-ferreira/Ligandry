@@ -238,8 +238,9 @@ class Campaign:
                  plan_id: Optional[str] = None, audits: Optional[Dict[str, Dict[str, Any]]] = None,
                  flexibility: Optional[Dict[str, Any]] = None, overrides: Optional[Dict[str, Dict[str, Any]]] = None,
                  reads_file: Optional[Dict[str, str]] = None, ligand_dir: Optional[Path] = None,
-                 controls: Optional[Sequence[str]] = None, epoch_reason: str = "start", plan: Optional[Dict[str, Any]] = None,
-                 conformer_seed: int = 42):
+                 controls: Optional[Sequence[str]] = None, controls_first: bool = False,
+                 control_roles: Optional[Dict[str, str]] = None, epoch_reason: str = "start",
+                 plan: Optional[Dict[str, Any]] = None, conformer_seed: int = 42):
         self.store, self.run_id, self.receptor = store, run_id, Path(receptor)
         self.ligands, self.back = sanitize_ligand_names(ligands)
         self.engines, self.prefix, self.workdir, self.box = engines, Path(prefix), Path(workdir), box
@@ -253,7 +254,15 @@ class Campaign:
         self.flexibility, self.overrides = flexibility, dict(overrides or {})
         self.reads_file, self.ligand_dir = dict(reads_file or {}), (Path(ligand_dir) if ligand_dir else None)
         self.controls = set(controls or [])
+        self.controls_first = bool(controls_first)
+        self.control_roles: Dict[str, str] = dict(control_roles or {})
+        if self.controls_first and self.controls:
+            ctrl = [l for l in self.ligands if self.back[l.name] in self.controls]
+            rest = [l for l in self.ligands if self.back[l.name] not in self.controls]
+            self.ligands = ctrl + rest
         self.grid_spacing, self.ph = 0.375, 7.4          # AutoGrid spacing (A) and receptor protonation pH
+        self.keep_waters: bool = False
+        self.histidines: Dict[str, str] = {}
         self.ligand_errors: Dict[str, str] = {}          # filled by _prepare: ligand -> why it could not be prepared
         self.ligand_error_codes: Dict[str, str] = {}
         self.engine_errors: Dict[str, str] = {}          # filled by _prepare: engine -> why it cannot run
@@ -438,6 +447,10 @@ class Campaign:
             self.store.update_meta(self.run_id, names=self.back, plan_id=self.plan_id, started=time.time(),
                                    host=host, expected=expected, total=len(self.ligands), stopping=self._cancel.is_set(),
                                    pausing=self._pausing_meta(), epoch_reason=self.epoch_reason, controls=sorted(self.controls),
+                                   controls_first={"enabled": True, "phase": "queued", "controls": sorted(self.controls),
+                                                   "controls_total": len(self.controls), "controls_done": 0,
+                                                   "passed": None, "failed_controls": [], "roc_auc": None, "by_engine": {}}
+                                   if (self.controls_first and self.controls) else None,
                                    engines={e.engine_id: {"state": "waiting", "done": prior.get(e.engine_id, {}).get("done", 0),
                                                           "failed": 0, "skipped": prior.get(e.engine_id, {}).get("skipped", 0),
                                                           "expected": expected[e.engine_id], "seeds": list(e.seeds)} for e in self.engines},
@@ -536,9 +549,40 @@ class Campaign:
         rows = self.store.results(self.run_id)
         problems = sum(1 for r in rows if r["status"] in ("failed", "skipped") or (r.get("flex") or {}).get("valid") is False)
         explained, capped = search_census(rows)
-        # Never "No problems." over searches that stopped at a limit: the score and pose of those can change with a larger budget.
-        tail = ("No failures." if capped else "No problems.") if not problems else (
-            f"{problems:,} has problems." if problems == 1 else f"{problems:,} have problems.")
+        hit_gated = False
+        if self.controls and rows:
+            from .results import control_kind, enrichment_metrics, score_metadata
+            main_eng = self.engines[0].engine_id if self.engines else None
+            main_rows = [r for r in rows if r["engine"] == main_eng] if main_eng else rows
+            by_lig = {r["ligand"]: r for r in main_rows}
+            binders = [c for c in self.controls if control_kind(self.control_roles.get(c), listed=True) == "binder"]
+            failed_ctrls = [
+                c for c in binders
+                if (by_lig.get(c) or {}).get("status") != "done"
+                or (by_lig.get(c) or {}).get("score") is None
+                or ((by_lig.get(c) or {}).get("flex") or {}).get("valid") is False
+            ]
+            ctrl_scored = [
+                (c, float(by_lig[c]["score"]), control_kind(self.control_roles.get(c), listed=True) == "binder")
+                for c in self.controls
+                if c in by_lig and by_lig[c].get("status") == "done" and by_lig[c].get("score") is not None
+                and (by_lig[c].get("flex") or {}).get("valid") is not False
+            ]
+            direction = score_metadata(main_eng).get("direction", "lower_better") if main_eng else "lower_better"
+            ctrl_scored.sort(key=lambda item: (item[1] if direction == "lower_better" else -item[1], item[0]))
+            enr = enrichment_metrics([item[2] for item in ctrl_scored], scores=[item[1] for item in ctrl_scored], direction=direction) if ctrl_scored else None
+            auc_val = (enr.get("roc_auc") or {}).get("value") if isinstance(enr, dict) else None
+            hit_gated = bool(failed_ctrls or (isinstance(auc_val, (int, float)) and auc_val <= 0.5))
+        # Never "No problems." over searches that stopped at a limit or failed control validation.
+        if not problems:
+            if capped:
+                tail = "No failures."
+            elif hit_gated:
+                tail = "No failures; hit calls withheld by control validation."
+            else:
+                tail = "No problems."
+        else:
+            tail = f"{problems:,} has problems." if problems == 1 else f"{problems:,} have problems."
         if capped:
             tail += (f" {capped:,} of {explained:,} {'search' if explained == 1 else 'searches'} ended at the search limit, not at the "
                      "engine's convergence test, so the best pose and score can change with a larger search budget.")
@@ -597,7 +641,8 @@ class Campaign:
                                   log=lambda m: self._emit("log", engine="prep", ligand="", line=m),
                                   spacing=self.grid_spacing, ph=self.ph, flexibility=self.flexibility,
                                   overrides=self.overrides, reads_file=self.reads_file, ligand_dir=self.ligand_dir,
-                                  on_ligand=on_ligand, seed=self.conformer_seed)
+                                  on_ligand=on_ligand, seed=self.conformer_seed,
+                                  keep_waters=self.keep_waters, histidines=self.histidines or None)
         self.ligands = prepared.ligands
         self.ligand_errors, self.engine_errors = prepared.ligand_errors, prepared.engine_errors
         self.ligand_error_codes = dict(getattr(prepared, "ligand_error_codes", {}) or {})
@@ -749,6 +794,9 @@ class Campaign:
         return flex
 
     def _save(self, res: Result, batch: Optional[int] = None) -> None:
+        if getattr(self, "_capture_results", None) is not None:
+            self._capture_results.append((getattr(self, "_active_seed", None), res, batch))
+            return
         flex = self._flex(res)
         original = self.back.get(res.ligand, res.ligand)
         row = self.store.save_result(self.run_id, replace(res, ligand=original), batch=batch, flex=flex)
@@ -790,10 +838,14 @@ class Campaign:
         self._emit("notice", notice=notice, id=notice.get("code") or notice["id"], code=notice.get("code"), severity=notice["severity"],
                    subject=notice.get("subject"), text=notice.get("text") or notice.get("title"), raw=notice.get("raw"), engine=engine)
 
-    @staticmethod
-    def _score_figure(row: Dict[str, Any], engine: str) -> Dict[str, Any]:
-        from .results import _score_figure
-        return _score_figure(row, engine)
+    def _score_figure(self, row: Dict[str, Any], engine: str) -> Dict[str, Any]:
+        from .results import _score_figure, score_metadata
+        run_ctx = {"config": {"engines": [{"engine_id": e.engine_id, "params": dict(e.params)} for e in self.engines]}}
+        meta = score_metadata(engine, run=run_ctx, row=row)
+        fig = _score_figure(row, engine, meta)
+        if meta.get("label") and "label" not in fig:
+            fig = {**fig, "label": meta["label"]}
+        return fig
 
     def _fail_all(self, engine_id: str, ligands: List[Ligand], msg: str, code: str = "ENGINE_FAILED",
                   batch: Optional[int] = None) -> None:
@@ -876,6 +928,11 @@ class Campaign:
         inputs = self.engine_inputs.get(er.engine_id) or EngineInputs(self.receptor, dict(er.params))
         if self.seeds[er.engine_id]["value"] is not None:          # the prepared params predate the generated seed
             inputs.params["seed"] = er.params["seed"]
+        from .poses import engine_receptor_provenance
+        rec_path = inputs.receptor or self.receptor
+        rec_text = rec_path.read_text(errors="ignore") if rec_path and Path(rec_path).is_file() else None
+        rec_prov = engine_receptor_provenance(er.engine_id, receptor_text=rec_text)
+        self.store.update_meta(self.run_id, engines={er.engine_id: dict(rec_prov)})
         runnable: List[Ligand] = []
         for lig in pending:                                          # each engine reads its own preparation of a ligand
             if "needs_smiles" in engine.capabilities and not lig.smiles:
@@ -905,7 +962,9 @@ class Campaign:
                   "index_base": getattr(engine, "device_index_base", None)}
         self.store.update_meta(self.run_id, devices={er.engine_id: device}, engines={er.engine_id: {"device": self._device_label(er)}})
 
-        if isinstance(engine, BatchEngine):
+        if takes_seed(engine) and len(er.seeds) > 1 and runnable:
+            self._run_multi_seed(engine, er, exe, runnable, env, inputs, meter)
+        elif isinstance(engine, BatchEngine):
             run_doc = self.store.get_run(self.run_id) or {}
             run_meta = run_doc.get("meta") or {}
             crashed = bool(run_meta.get("reconciled") and not run_meta.get("stopped_batch"))
@@ -925,7 +984,20 @@ class Campaign:
                     runnable = [l for l in runnable if l.name not in salvaged_names]
                     meter.add(len(salvaged_names))
                     self._progress(er.engine_id, meter, "batch")
-            if runnable:
+            if self.controls_first and self.controls:
+                ctrl_runnable = [l for l in runnable if self.back[l.name] in self.controls]
+                lib_runnable = [l for l in runnable if self.back[l.name] not in self.controls]
+                next_batch = 0
+                if ctrl_runnable:
+                    self.store.update_meta(self.run_id, controls_first={"phase": "controls", "engine": er.engine_id})
+                    self._emit("run.stage", stage="controls_first", state="running", engine=er.engine_id,
+                               counts={"done": 0, "total": len(self.controls)})
+                    next_batch = self._run_batches(engine, er, exe, ctrl_runnable, env, inputs, meter)
+                self._finish_controls_phase(er)
+                if lib_runnable and not self._cancel.is_set():
+                    self.store.update_meta(self.run_id, controls_first={"phase": "library", "engine": er.engine_id})
+                    self._run_batches(engine, er, exe, lib_runnable, env, inputs, meter, batch_offset=next_batch)
+            elif runnable:
                 self._run_batches(engine, er, exe, runnable, env, inputs, meter)
         else:
             def job(lig: Ligand) -> None:
@@ -936,8 +1008,23 @@ class Campaign:
                     meter.add(1)
                     self._progress(er.engine_id, meter, "per_ligand")
 
-            with ThreadPoolExecutor(max_workers=max(1, er.workers)) as pool:
-                list(pool.map(job, runnable))
+            if self.controls_first and self.controls:
+                ctrl_runnable = [l for l in runnable if self.back[l.name] in self.controls]
+                lib_runnable = [l for l in runnable if self.back[l.name] not in self.controls]
+                if ctrl_runnable:
+                    self.store.update_meta(self.run_id, controls_first={"phase": "controls", "engine": er.engine_id})
+                    self._emit("run.stage", stage="controls_first", state="running", engine=er.engine_id,
+                               counts={"done": 0, "total": len(self.controls)})
+                    with ThreadPoolExecutor(max_workers=max(1, er.workers)) as pool:
+                        list(pool.map(job, ctrl_runnable))
+                self._finish_controls_phase(er)
+                if lib_runnable and not self._cancel.is_set():
+                    self.store.update_meta(self.run_id, controls_first={"phase": "library", "engine": er.engine_id})
+                    with ThreadPoolExecutor(max_workers=max(1, er.workers)) as pool:
+                        list(pool.map(job, lib_runnable))
+            else:
+                with ThreadPoolExecutor(max_workers=max(1, er.workers)) as pool:
+                    list(pool.map(job, runnable))
         status = "stopped" if self._cancel.is_set() else "done"
         message = None
         if status == "stopped" and self.stopped_batch and self.stopped_batch["engine"] == er.engine_id:
@@ -948,6 +1035,218 @@ class Campaign:
                 message = (f"kept {sb['kept']} finished molecule(s) of the batch in progress; "
                            f"{sb['discarded']} will be redone on resume")
         self._finish_engine(er.engine_id, status, meter, message=message)
+
+    def _run_multi_seed(
+        self,
+        engine: Any,
+        er: EngineRun,
+        exe: Path,
+        runnable: List[Ligand],
+        env: Optional[Dict[str, str]],
+        inputs: EngineInputs,
+        meter: ProgressMeter,
+    ) -> None:
+        """Execute all `er.seeds` for multi-seed replicates and aggregate median/SD/pose-stability."""
+        from .replicates import pose_atoms_from_result, pose_stability, score_stats
+        from .results import score_metadata
+
+        seed_list = [int(s) for s in er.seeds]
+        direction = score_metadata(er.engine_id).get("direction", "lower_better")
+
+        def run_subset_across_seeds(subset: List[Ligand]) -> None:
+            if not subset:
+                return
+            per_lig: Dict[str, List[Tuple[int, Result, Optional[int]]]] = {l.name: [] for l in subset}
+            for s in seed_list:
+                if self._cancel.is_set():
+                    break
+                seed_inputs = EngineInputs(inputs.receptor, {**inputs.params, "seed": s}, inputs.ligand_formats, inputs.ligand_files)
+                seed_meter = ProgressMeter(len(subset), done=0)
+                captured: List[Tuple[int, Result, Optional[int]]] = []
+                self._capture_results = captured
+                self._active_seed = s
+                self._seed_subdir = f"seed_{s}"
+                try:
+                    if isinstance(engine, BatchEngine):
+                        self._run_batches(engine, er, exe, subset, env, seed_inputs, seed_meter)
+                    else:
+                        def job(lig: Ligand) -> None:
+                            self._gate()
+                            if self._cancel.is_set():
+                                return
+                            self._run_one(engine, er, exe, lig, env, seed_inputs)
+
+                        with ThreadPoolExecutor(max_workers=max(1, er.workers)) as pool:
+                            list(pool.map(job, subset))
+                finally:
+                    self._capture_results = None
+                    self._active_seed = None
+                    self._seed_subdir = None
+                for cap_seed, res, batch in captured:
+                    per_lig.setdefault(res.ligand, []).append((cap_seed if cap_seed is not None else s, res, batch))
+
+            control_spread: Dict[str, float] = {}
+            by_lig_summary: Dict[str, Dict[str, Any]] = {}
+            for lig in subset:
+                entries = per_lig.get(lig.name) or []
+                original = self.back.get(lig.name, lig.name)
+                if not entries:
+                    continue
+                samples = []
+                pose_lists = []
+                valid_entries: List[Tuple[int, Result, Optional[int]]] = []
+                for s, res, batch in entries:
+                    details = dict((res.extras or {}).get("_details") or {})
+                    flex = self._flex(res)
+                    is_ok = res.error is None and res.score is not None and flex.get("valid", True)
+                    samples.append({
+                        "seed": s,
+                        "score": res.score,
+                        "status": "done" if res.error is None else "failed",
+                        "stop": details.get("stop"),
+                        "valid": flex.get("valid", True),
+                    })
+                    if is_ok:
+                        valid_entries.append((s, res, batch))
+                        if res.pose_path:
+                            atoms = pose_atoms_from_result({"pose_path": str(res.pose_path), "engine": res.engine, "status": "done"}, 1, prefix=self.prefix)
+                            if atoms:
+                                pose_lists.append(atoms)
+
+                s_stats = score_stats(samples)
+                p_stats = pose_stability(pose_lists)
+                rep_stats = {**s_stats, **p_stats}
+                by_lig_summary[original] = rep_stats
+                if original in self.controls and isinstance(s_stats.get("sd"), (int, float)):
+                    control_spread[original] = float(s_stats["sd"])
+
+                if valid_entries and s_stats.get("median") is not None:
+                    med = float(s_stats["median"])
+                    rep_seed, rep_res, rep_batch = min(
+                        valid_entries,
+                        key=lambda item: (abs(float(item[1].score or 0.0) - med), item[0]),
+                    )
+                else:
+                    rep_seed, rep_res, rep_batch = entries[0]
+
+                extras = dict(rep_res.extras or {})
+                details = dict(extras.get("_details") or {})
+                details["seeds"] = seed_list
+                details["representative_seed"] = rep_seed
+                details["replicate_seeds"] = [
+                    {
+                        "seed": s,
+                        "score": res.score,
+                        "status": "done" if res.error is None else "failed",
+                        "stop": ((res.extras or {}).get("_details") or {}).get("stop"),
+                    }
+                    for s, res, _ in entries
+                ]
+                details["replicate_stats"] = rep_stats
+                extras["_details"] = details
+                final_res = replace(rep_res, extras=extras)
+                self._save(final_res, batch=rep_batch)
+                meter.add(1)
+                self._progress(er.engine_id, meter, "batch" if isinstance(engine, BatchEngine) else "per_ligand")
+
+            existing_run = self.store.get_run(self.run_id) or {}
+            existing_meta = existing_run.get("meta") or {}
+            existing_rep = (existing_meta.get("replicates") or {}).get(er.engine_id) or {}
+            merged_by_ligand = {**dict(existing_rep.get("by_ligand") or {}), **by_lig_summary}
+            if control_spread:
+                existing_spread = dict(existing_meta.get("control_spread") or {})
+                self.store.update_meta(self.run_id, control_spread={**existing_spread, **control_spread})
+            self.store.update_meta(
+                self.run_id,
+                replicates={er.engine_id: {"n_seeds": len(seed_list), "seeds": seed_list, "direction": direction, "by_ligand": merged_by_ligand}},
+            )
+
+        if self.controls_first and self.controls:
+            ctrl_runnable = [l for l in runnable if self.back[l.name] in self.controls]
+            lib_runnable = [l for l in runnable if self.back[l.name] not in self.controls]
+            if ctrl_runnable:
+                self.store.update_meta(self.run_id, controls_first={"phase": "controls", "engine": er.engine_id})
+                self._emit("run.stage", stage="controls_first", state="running", engine=er.engine_id,
+                           counts={"done": 0, "total": len(self.controls)})
+                run_subset_across_seeds(ctrl_runnable)
+            self._finish_controls_phase(er)
+            if lib_runnable and not self._cancel.is_set():
+                self.store.update_meta(self.run_id, controls_first={"phase": "library", "engine": er.engine_id})
+                run_subset_across_seeds(lib_runnable)
+        else:
+            run_subset_across_seeds(runnable)
+
+    def _finish_controls_phase(self, er: EngineRun) -> None:
+        """Evaluate Phase 1 controls before starting library molecules, persist status, and emit `run.stage`."""
+        from .results import control_kind, enrichment_metrics, score_metadata
+        rows = self.store.results(self.run_id, engine=er.engine_id)
+        by_lig = {r["ligand"]: r for r in rows}
+        ctrl_names = sorted(self.controls)
+        failed_controls = [
+            c for c in ctrl_names
+            if (by_lig.get(c) or {}).get("status") != "done"
+            or ((by_lig.get(c) or {}).get("flex") or {}).get("valid") is False
+            or (by_lig.get(c) or {}).get("score") is None
+        ]
+        ctrl_done = [c for c in ctrl_names if c not in failed_controls]
+        run_ctx = {"config": {"engines": [{"engine_id": e.engine_id, "params": dict(e.params)} for e in self.engines]}}
+        meta = score_metadata(er.engine_id, run=run_ctx)
+        direction = meta.get("direction", "lower_better")
+        scored_ctrls = []
+        for c in ctrl_done:
+            r = by_lig[c]
+            kind = control_kind(self.control_roles.get(c), listed=True)
+            row_dir = r.get("direction") or direction
+            scored_ctrls.append((c, float(r["score"]), kind == "binder", row_dir))
+        if scored_ctrls:
+            direction = scored_ctrls[0][3]
+        scored_ctrls.sort(key=lambda item: (item[1] if direction == "lower_better" else -item[1], item[0]))
+        enr = enrichment_metrics(
+            [item[2] for item in scored_ctrls],
+            scores=[item[1] for item in scored_ctrls],
+            direction=direction,
+        ) if scored_ctrls else None
+        roc_auc = (enr.get("roc_auc") or {}).get("value") if enr else None
+        passed = (not failed_controls) and (roc_auc is None or roc_auc > 0.5)
+        engine_doc = {
+            "engine": er.engine_id,
+            "controls_total": len(ctrl_names),
+            "controls_done": len(ctrl_done),
+            "failed_controls": failed_controls,
+            "roc_auc": roc_auc,
+            "passed": passed,
+        }
+        existing_cf = ((self.store.get_run(self.run_id) or {}).get("meta") or {}).get("controls_first") or {}
+        by_engine = dict(existing_cf.get("by_engine") or {})
+        by_engine[er.engine_id] = engine_doc
+        all_passed = all(bool(entry.get("passed")) for entry in by_engine.values())
+        all_failed_controls = sorted({c for entry in by_engine.values() for c in (entry.get("failed_controls") or [])})
+        aucs = [entry["roc_auc"] for entry in by_engine.values() if entry.get("roc_auc") is not None]
+        agg_roc_auc = min(aucs) if aucs else None
+        agg_done = len(ctrl_done) if len(by_engine) == 1 else max(0, len(ctrl_names) - len(all_failed_controls))
+        summary_doc = {
+            "enabled": True,
+            "phase": "controls_done",
+            "engine": er.engine_id,
+            "controls": ctrl_names,
+            "controls_total": len(ctrl_names),
+            "controls_done": agg_done,
+            "failed_controls": all_failed_controls,
+            "roc_auc": agg_roc_auc,
+            "passed": all_passed,
+            "by_engine": by_engine,
+        }
+        self.store.update_meta(self.run_id, controls_first=summary_doc)
+        self._emit(
+            "run.stage",
+            stage="controls_first",
+            state="done" if passed else "failed",
+            engine=er.engine_id,
+            counts={"done": len(ctrl_done), "total": len(ctrl_names)},
+            controls_passed=passed,
+            failed_controls=failed_controls,
+            roc_auc=roc_auc,
+        )
 
     def _device_label(self, er: EngineRun) -> Optional[str]:
         if er.params.get("all_devices"):
@@ -990,7 +1289,7 @@ class Campaign:
                  inputs: EngineInputs) -> bool:
         """Dock one molecule. True when it ended with a result row (done or failed), False when a stop cancelled it
         in flight: it has no result, is counted as discarded, and is redone on resume."""
-        wdir = self.workdir / er.engine_id / lig.name
+        wdir = (self.workdir / er.engine_id / self._seed_subdir / lig.name) if getattr(self, "_seed_subdir", None) else (self.workdir / er.engine_id / lig.name)
         tail: deque = deque(maxlen=15)
         original = self.back.get(lig.name, lig.name)
         with self._unit_lock:                                        # in flight from here: what pause waits for, stop discards
@@ -1030,7 +1329,8 @@ class Campaign:
         return 0 if free is None else bisect_left(list(er.buckets), free)
 
     def _run_batches(self, engine: BatchEngine, er: EngineRun, exe: Path, pending: List[Ligand],
-                     env: Optional[Dict[str, str]], inputs: EngineInputs, meter: ProgressMeter) -> None:
+                     env: Optional[Dict[str, str]], inputs: EngineInputs, meter: ProgressMeter,
+                     batch_offset: int = 0) -> int:
         groups: Dict[int, List[Ligand]] = {}
         for lig in pending:
             groups.setdefault(self._bucket(engine, er, lig), []).append(lig)
@@ -1044,25 +1344,25 @@ class Campaign:
             group, pos = groups[bucket], 0
             while pos < len(group):
                 if self._cancel.is_set():
-                    return
+                    return batch_offset + idx
                 self._gate()
                 if self._cancel.is_set():
-                    return
+                    return batch_offset + idx
                 chunk = group[pos:pos + planner.size(bucket, len(group) - pos)]
                 per = planner.seconds_per_ligand(bucket)
                 started_at = time.time()
                 batches = {**batches, "current_started_at": started_at}
                 self._engine_state(er.engine_id, "running", batches=batches)
                 with self._unit_lock:                                # in flight from here: `apislow: batch 2 of 5`
-                    self._batch = {"engine": er.engine_id, "index": idx, "of": max(batches["planned"], idx + 1), "count": len(chunk),
+                    self._batch = {"engine": er.engine_id, "index": batch_offset + idx, "of": batch_offset + max(batches["planned"], idx + 1), "count": len(chunk),
                                    "eta_s": round(per * len(chunk), 1) if per else None}
                 try:
-                    seconds = self._run_batch(engine, er, exe, chunk, idx, env, inputs, meter, bucket, started_at)
+                    seconds = self._run_batch(engine, er, exe, chunk, batch_offset + idx, env, inputs, meter, bucket, started_at)
                 finally:
                     with self._unit_lock:
                         self._batch = None
                 if seconds is None:                                  # stopped inside this batch
-                    return
+                    return batch_offset + idx
                 planner.observe(bucket, len(chunk), seconds)
                 pos += len(chunk)
                 idx += 1
@@ -1070,12 +1370,13 @@ class Campaign:
                 batches = {**batches, "done": idx, "current_started_at": None,
                            "planned": idx + (-(-remaining // planner.size(bucket, remaining)) if remaining else 0)}
                 self._progress(er.engine_id, meter, "batch", batches=batches)
+        return batch_offset + idx
 
     def _run_batch(self, engine: BatchEngine, er: EngineRun, exe: Path, chunk: List[Ligand], idx: int,
                    env: Optional[Dict[str, str]], inputs: EngineInputs, meter: ProgressMeter,
                    bucket: int, started_at: Optional[float] = None) -> Optional[float]:
         """Dock one batch; returns the wall time in seconds, or None when the run was stopped during it."""
-        wdir = self.workdir / er.engine_id / f"batch_{idx:05d}"
+        wdir = (self.workdir / er.engine_id / self._seed_subdir / f"batch_{idx:05d}") if getattr(self, "_seed_subdir", None) else (self.workdir / er.engine_id / f"batch_{idx:05d}")
         tail: deque = deque(maxlen=15)
         reader = engine.log_reader() if hasattr(engine, "log_reader") else None
         done_before = meter.done

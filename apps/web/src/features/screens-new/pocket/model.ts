@@ -8,6 +8,7 @@ export type PocketWay = 'ligand' | 'residues' | 'pocket' | 'reference_file' | 'c
 export interface NormalizedHeteroOption {
   key: string;
   label: string;
+  category?: string;
 }
 
 export interface NormalizedSavedPocket {
@@ -65,9 +66,16 @@ export function extractHeteroOptions(doc: ReceptorDoc | null | undefined): Norma
     const key = String(item.key ?? resname);
     const chain = typeof item.chain === 'string' && item.chain ? ` (chain ${item.chain})` : '';
     const role = typeof item.role_label === 'string' && item.role_label ? ` — ${item.role_label}` : '';
-    out.push({ key, label: `${resname}${chain}${role}` });
+    const category = typeof item.category === 'string' ? item.category : undefined;
+    out.push({ key, label: `${resname}${chain}${role}`, category });
   }
   return out;
+}
+
+const NON_REDOCKABLE_CATEGORIES = new Set(['metal', 'ion', 'additive']);
+
+export function extractRedockableHeteroOptions(doc: ReceptorDoc | null | undefined): NormalizedHeteroOption[] {
+  return extractHeteroOptions(doc).filter((opt) => !opt.category || !NON_REDOCKABLE_CATEGORIES.has(opt.category.toLowerCase()));
 }
 
 export function extractSavedPockets(doc: ReceptorDoc | null | undefined): NormalizedSavedPocket[] {
