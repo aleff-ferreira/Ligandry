@@ -1283,7 +1283,9 @@ The existing endpoints keep every field and behaviour the tests assert **[code]*
   Ligandry prepares itself (SMILES, peptide sequences, structure files) repeat each other by canonical structure or sequence.
   A supplied PDBQT is docked as it is, so its content is the molecule (atom types, charges, coordinates and the torsion
   tree; line endings and trailing blanks aside): such files repeat only a file with the same content, never a file that
-  merely shares its structure, and never an entry of another kind **[code: libstore.pdbqt_fingerprint]**.
+  merely shares its structure, and never an entry of another kind **[code: libstore.pdbqt_fingerprint]**. A Plan that
+  uses the set carries the heads-up `X-LIG-DUPLICATES` (subject: the set; `count`; `ligands`: the first 50 names;
+  `cause`: the first eight entries, each with the entry it repeats and why) so a left-out entry is never silent.
 - Large uploads: the response is still **201** with the summary; validation, descriptors and depiction coordinates run
   as a job (`validation: JobRef`); `funnel.valid` and `funnel.unique` are `null` until it finishes. Below 2,000
   molecules the server completes validation before answering **[D]**.
