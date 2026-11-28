@@ -1279,6 +1279,11 @@ The existing endpoints keep every field and behaviour the tests assert **[code]*
   are reported as `name_collisions` and the set cannot be used in a Plan until resolved (`PATCH .../ligands/{name}`).
 - Supplied PDBQT files are read back at intake (`BRANCH`, `TORSDOF`, atom count and types, `REMARK SMILES`) and flagged
   (`RIGID_BODY` when 0 `BRANCH` with candidate bonds known, else `SUPPLIED_FILE_UNAUDITED`) (I7).
+- `funnel.duplicates` counts entries that repeat an earlier one, which is then kept (`ligands[].duplicate_of`). Entries that
+  Ligandry prepares itself (SMILES, peptide sequences, structure files) repeat each other by canonical structure or sequence.
+  A supplied PDBQT is docked as it is, so its content is the molecule (atom types, charges, coordinates and the torsion
+  tree; line endings and trailing blanks aside): such files repeat only a file with the same content, never a file that
+  merely shares its structure, and never an entry of another kind **[code: libstore.pdbqt_fingerprint]**.
 - Large uploads: the response is still **201** with the summary; validation, descriptors and depiction coordinates run
   as a job (`validation: JobRef`); `funnel.valid` and `funnel.unique` are `null` until it finishes. Below 2,000
   molecules the server completes validation before answering **[D]**.

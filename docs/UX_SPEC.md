@@ -1413,7 +1413,7 @@ Cost preview before committing: `Preparing 16,212 peptides: building the 3D shap
 
 | Control | Default | Rules | Microcopy |
 |---|---|---|---|
-| Remove duplicates | on, by canonical SMILES (not by name) | the removed list is kept and downloadable (first one kept) | `6 duplicates removed (same structure). The first of each was kept. [See which]` |
+| Remove duplicates | on, by canonical SMILES (not by name); a supplied PDBQT file is a duplicate only of a file with the same content, because the file is what is docked and its atom types, charges and coordinates are the molecule (six typings of one structure are six molecules) | the removed list is kept and downloadable (first one kept) | `6 duplicates removed (same structure). The first of each was kept. [See which]` |
 | Optional filters (size, charge, peptide length) | **all off**; each shows `would remove N` before it can be turned on | never silent | `Turning this on would remove {n} molecules. [Show them]` |
 | Use | all | all, selected, or a random sample of N with a **seed shown and recorded**; never "the first 50" | `Random sample of 50, seed 7. [Show which]` |
 | Control molecules | none | per row **Mark as control** (known binder, known non-binder); controls are prepared and docked exactly like the library with the same flexibility rules; suggest one when none (`X-NO-CONTROL`) | `A control shows whether the engines can reproduce what is already known for this protein. It does not show how far they can be trusted for other molecules.` |
