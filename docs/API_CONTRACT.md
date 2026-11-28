@@ -1285,7 +1285,10 @@ The existing endpoints keep every field and behaviour the tests assert **[code]*
   tree; line endings and trailing blanks aside): such files repeat only a file with the same content, never a file that
   merely shares its structure, and never an entry of another kind **[code: libstore.pdbqt_fingerprint]**. A Plan that
   uses the set carries the heads-up `X-LIG-DUPLICATES` (subject: the set; `count`; `ligands`: the first 50 names;
-  `cause`: the first eight entries, each with the entry it repeats and why) so a left-out entry is never silent.
+  `cause`: the first eight entries, each with the entry it repeats and why) so a left-out entry is never silent. The set
+  records the rule that marked its repeats (`duplicates_rule`, 2 today); a set made before files were compared by content
+  carries none and keeps its structure-only marks until files are added to it, and its heads-up says that its prepared
+  files were matched by structure, not by content.
 - Large uploads: the response is still **201** with the summary; validation, descriptors and depiction coordinates run
   as a job (`validation: JobRef`); `funnel.valid` and `funnel.unique` are `null` until it finishes. Below 2,000
   molecules the server completes validation before answering **[D]**.

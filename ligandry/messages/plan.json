@@ -55,6 +55,8 @@
   "plan.X-LIG-DUPLICATES.entry_structure": "{name}{where} repeats {kept}: the same structure",
   "plan.X-LIG-DUPLICATES.entry_sequence": "{name}{where} repeats {kept}: the same sequence",
   "plan.X-LIG-DUPLICATES.entry_file": "{name}{where} repeats {kept}: the same file content",
+  "plan.X-LIG-DUPLICATES.entry_file_older": "{name}{where} was matched with {kept} by the structure it was made from",
+  "plan.X-LIG-DUPLICATES.effect_older": "They are not docked. This set was made before prepared PDBQT files were compared by content, so it may have left out files that differ in atom types, charges or coordinates from the file they were matched with. Upload the files again as a new molecule set to dock all of them.",
   "plan.X-LIG-DUPLICATES.more": "and {more} more",
   "plan.X-LIG-DUPLICATES.fix": "Open the molecule set",
   "plan.X-LIG-ATOMTYPE.title": "Extra maps are built for {elements} found in your molecules.",
