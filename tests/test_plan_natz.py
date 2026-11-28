@@ -15,6 +15,7 @@ from ligandry import natz
 from ligandry.plan import metals, planner
 from ligandry.plan.models import Draft
 from ligandry.plan.plan import PlanContext, ReceptorInfo, compute_plan, draft_hash
+from ligandry.plan.sentence import methods
 from ligandry.prep.meeko_worker import safe_name
 from test_plan import FakePdbqt, draft_doc, home  # noqa: F401  (home is a fixture)
 from test_plan_metals import FakeAutoDock
@@ -213,8 +214,19 @@ def test_a_prepared_molecule_is_read_from_the_file_the_audit_left(tmp_path):
     check = metals.na_tz_check(FakeAutoDock(), {"maps_fld": str(fld)}, None, ligands, directory, {"mol one": {}}, {"not yet": [25]}, None)
     assert (check.doc.checked, check.doc.total, check.doc.with_na) == (1, 2, 1) and [m.ligand for m in check.doc.molecules] == ["mol one"]
     assert check.retype == {"not yet": [25]}                                                              # not prepared yet: the runner checks it then
+    assert (check.facts["checked"], check.facts["total"]) == (1, 2)
     assert metals.na_tz_check(FakeAutoDock(), {}, None, ligands, directory, {}, {}, None) is None        # no supplied maps
     assert metals.na_tz_check(FakePdbqt(), {"maps_fld": str(fld)}, None, ligands, directory, {}, {}, None) is None      # not an AutoDock engine
+
+
+def test_the_methods_text_says_how_many_molecules_a_rule_s_count_covers():
+    facts = {"engine": "AutoDock-GPU", "molecules": 1, "atoms": 2, "kinds": "2 tertiary amine nitrogens", "rule": "recommended", "sha256": "ab" * 32,
+             "checked": 1, "total": 3000}
+    text = methods({"n": 3000, "na_tz_retype": facts})
+    assert text.endswith("the list of atoms has SHA-256 abababababab, counted among the 1 of 3,000 molecules prepared when the plan was made; "
+                         "the run's record lists every atom retyped.")
+    assert "counted among" not in methods({"n": 3, "na_tz_retype": {**facts, "checked": 3, "total": 3}})
+    assert "counted among" not in methods({"n": 3, "na_tz_retype": {**facts, "rule": None, "checked": 1, "total": 3}})
 
 
 def test_a_long_library_is_listed_up_to_a_limit_and_counted_in_full(tmp_path):

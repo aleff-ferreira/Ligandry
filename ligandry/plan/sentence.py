@@ -198,6 +198,9 @@ def methods(facts: Dict[str, Any]) -> str:
                      f"before {retyped['engine']} (your choice), so that the NA-TZ term of the AutoDock4Zn maps could not draw them onto a TZ "
                      f"pseudo-atom{' (every tertiary-amine and sulfonamide nitrogen of the molecules)' if retyped.get('rule') else ''}; "
                      f"the list of atoms has SHA-256 {str(retyped.get('sha256') or '')[:12]}.")
+        if retyped.get("rule") and retyped.get("checked", 0) < retyped.get("total", 0):      # a rule reaches molecules that were not prepared yet
+            parts[-1] = parts[-1][:-1] + (f", counted among the {retyped['checked']:,} of {retyped['total']:,} molecules prepared when the plan was made; "
+                                          "the run's record lists every atom retyped.")
     for engine, sha in (facts.get("supplied_grids") or {}).items():
         parts.append(f"{engine} used supplied AutoGrid maps (SHA-256 {sha}).")
     if facts.get("seed") is not None:
