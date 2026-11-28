@@ -190,6 +190,14 @@ def methods(facts: Dict[str, Any]) -> str:
         parts.append(f"Docking used {name} ({detail}).")
     for name, detail in facts.get("metal_treatments") or []:
         parts.append(f"{name} scored the zinc ion as a plain ion ({detail}).")
+    retyped = facts.get("na_tz_retype")
+    if retyped:
+        n, m = retyped["atoms"], retyped["molecules"]
+        what = f" ({retyped['kinds']})" if retyped.get("kinds") else ""
+        parts.append(f"{n} nitrogen atom{'s' if n != 1 else ''} in {m} molecule{'s' if m != 1 else ''}{what} had their AutoDock type changed from NA to N "
+                     f"before {retyped['engine']} (your choice), so that the NA-TZ term of the AutoDock4Zn maps could not draw them onto a TZ "
+                     f"pseudo-atom{' (every tertiary-amine and sulfonamide nitrogen of the molecules)' if retyped.get('rule') else ''}; "
+                     f"the list of atoms has SHA-256 {str(retyped.get('sha256') or '')[:12]}.")
     for engine, sha in (facts.get("supplied_grids") or {}).items():
         parts.append(f"{engine} used supplied AutoGrid maps (SHA-256 {sha}).")
     if facts.get("seed") is not None:

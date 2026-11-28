@@ -1,0 +1,26 @@
+parameter_file AD4Zn.dat
+npts 72 80 78
+gridfld 1hov_m01_tz.maps.fld
+spacing 0.375
+receptor_types A C Ca HD N NA OA SA TZ Zn
+ligand_types A C HD N NA OA S SA
+receptor 1hov_m01_tz.pdbqt
+gridcenter 5.367 18.049 21.566
+smooth 0.5
+map 1hov_m01_tz.A.map
+map 1hov_m01_tz.C.map
+map 1hov_m01_tz.HD.map
+map 1hov_m01_tz.N.map
+map 1hov_m01_tz.NA.map
+map 1hov_m01_tz.OA.map
+map 1hov_m01_tz.S.map
+map 1hov_m01_tz.SA.map
+elecmap 1hov_m01_tz.e.map
+dsolvmap 1hov_m01_tz.d.map
+dielectric -0.1465
+nbp_r_eps 0.25 23.2135 12 6 NA TZ
+nbp_r_eps 2.1   3.8453 12 6 OA Zn
+nbp_r_eps 2.25  7.5914 12 6 SA Zn
+nbp_r_eps 1.0   0.0    12 6 HD Zn
+nbp_r_eps 2.0   0.0060 12 6 NA Zn
+nbp_r_eps 2.0   0.2966 12 6  N Zn
