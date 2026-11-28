@@ -11,7 +11,7 @@ import pytest
 from ligandry.api import libraries
 from ligandry.api.app import app
 from ligandry.api.session import make_client
-from ligandry.libstore import LibStore, pdbqt_fingerprint
+from ligandry.libstore import DUPLICATES_RULE, LibStore, pdbqt_fingerprint
 from ligandry.prep.meeko_worker import read_pdbqt
 
 NEUTRAL = "CN(C)S(=O)(=O)CCN1CCOCC1"                  # a sulfonamide nitrogen and a morpholine nitrogen: what Meeko types NA
@@ -122,6 +122,20 @@ def test_the_structure_a_file_was_made_from_is_not_its_identity(tmp_path):
     assert store.mark_duplicates() == 1
     assert [(r["name"], r["duplicate_of"], r["selected"]) for r in store.rows()] == [("x", None, True), ("y", None, True), ("z", "x", False)]
     assert store.mark_duplicates() == 1                                     # idempotent: the marks are recomputed, never accumulated
+
+
+def test_a_set_records_the_rule_that_marked_its_repeats_and_adding_files_applies_the_current_one(client):
+    """A set made before files were compared by content keeps its structure-only marks (and no rule) until files are added to it."""
+    lib = upload(client, six_typings())
+    store = libraries._store(libraries._dir(lib["id"]))
+    assert store.get_meta("duplicates_rule") == DUPLICATES_RULE == 2
+    store.update_where("name IN ('I52_orig', 'I52_morphN')", (), duplicate_of="I52_both", selected=0)          # as the first rule left it
+    store.set_meta("duplicates_rule", 1)
+    assert funnel(client, lib["id"])["duplicates"] == 2 and funnel(client, lib["id"])["selected"] == 4
+    more = client.post(f"/api/libraries/{lib['id']}/files", files=[("files", ("I52_extra.pdbqt", pdbqt_text(NEUTRAL, ("N", "NA")).encode()))])
+    assert more.status_code == 200, more.text
+    assert (more.json()["funnel"]["duplicates"], more.json()["funnel"]["selected"]) == (0, 7)                    # the rule of today re-marks the set
+    assert store.get_meta("duplicates_rule") == DUPLICATES_RULE
 
 
 def test_the_fingerprint_ignores_only_what_an_editor_changes():

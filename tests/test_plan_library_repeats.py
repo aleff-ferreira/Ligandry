@@ -5,7 +5,8 @@ by structure is right for what Ligandry prepares itself, but a person who upload
 were left out and why; a prepared PDBQT file is left out only for a file with the same content.
 """
 
-from ligandry.libstore import LibStore
+from ligandry.api import libraries
+from ligandry.libstore import DUPLICATES_RULE, LibStore
 from ligandry.plan.models import Draft
 from ligandry.plan.plan import PlanContext, _library_repeats, _repeats_notice
 from test_library_supplied_pdbqt import NEUTRAL, pdbqt_text, six_typings
@@ -87,8 +88,24 @@ def test_a_plan_that_cannot_reach_the_api_store_reads_the_set_from_its_own_data_
     store.mark_duplicates()
     store.close()
     draft = Draft.model_validate({"name": "x", "molecules": {"library_id": "0123456789ab"}})
-    count, first = _library_repeats(draft, PlanContext(prefix=tmp_path, data_dir=tmp_path))
-    assert count == 1 and [(r["name"], r["duplicate_of"]) for r in first] == [("second", "first")]
+    count, first, rule = _library_repeats(draft, PlanContext(prefix=tmp_path, data_dir=tmp_path))
+    assert count == 1 and [(r["name"], r["duplicate_of"]) for r in first] == [("second", "first")] and rule == DUPLICATES_RULE
     assert _library_repeats(Draft.model_validate({"name": "x", "molecules": {"library_id": "ba9876543210"}}),
-                            PlanContext(prefix=tmp_path, data_dir=tmp_path)) == (0, [])
-    assert _library_repeats(Draft.model_validate({"name": "x"}), PlanContext(prefix=tmp_path, data_dir=tmp_path)) == (0, [])
+                            PlanContext(prefix=tmp_path, data_dir=tmp_path)) == (0, [], DUPLICATES_RULE)
+    assert _library_repeats(Draft.model_validate({"name": "x"}), PlanContext(prefix=tmp_path, data_dir=tmp_path)) == (0, [], DUPLICATES_RULE)
+
+
+def test_a_set_made_under_the_first_rule_does_not_claim_its_files_were_compared_by_content(client, tmp_path):
+    """The marks of a set made before files were compared by content are the structure-only ones, and the set carries no rule: its Plan
+    says what was done (a match by structure) and that the left-out files may differ, never `the same file content`."""
+    lib_id = library(client, {"a.pdbqt": pdbqt_text(NEUTRAL, ("NA", "NA")), "b.pdbqt": pdbqt_text(NEUTRAL, ("N", "N"))})
+    assert repeats_of(library_plan(client, tmp_path, lib_id)) == []                       # made now: two files, two molecules
+    store = libraries._store(libraries._dir(lib_id))
+    store.update_where("name = 'b'", (), duplicate_of="a", selected=0)                    # what the structure-only rule did to the two typings
+    store.set_meta("duplicates_rule", 1)
+    (notice,) = repeats_of(library_plan(client, tmp_path, lib_id))
+    assert notice["cause"] == "The set keeps the first of each group of repeats. Left out: b was matched with a by the structure it was made from."
+    assert notice["effect"].startswith("They are not docked. This set was made before prepared PDBQT files were compared by content")
+    assert "Upload the files again as a new molecule set to dock all of them." in notice["effect"]
+    smiles = _repeats_notice("0123456789ab", 1, [{"name": "dup", "source_file": "x.smi", "format": "smi", "sequence": None, "duplicate_of": "first"}], rule=1)
+    assert "the same structure" in smiles.cause and smiles.effect.startswith("They are not docked. A SMILES, a sequence or a structure file repeats")
