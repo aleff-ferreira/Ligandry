@@ -17,12 +17,16 @@ and sealed in the Plan; nothing here changes a score.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from .. import natz
 from ..engines.base import Box
+from ..messages import text as copy_text
 from ..prep.grid import pdbqt_atom_positions
+from ..prep.meeko_worker import safe_name
+from .models import Fix, NaTzAtom, NaTzDoc, NaTzMolecule, NaTzRetype, Notice, Subject
 
 Point = Tuple[float, float, float]
 
@@ -71,3 +75,155 @@ def zinc_exposure(box: Box, pdbqt: Optional[Path] = None, ions: Sequence[Dict[st
         has_tz, source = False, "analysis"             # native preparation never makes TZ atoms
     near = tuple(p for p in zinc if within_reach(p, box, reach))
     return ZincExposure(near, has_tz, source) if near else None
+
+
+# ---- the NA-TZ artefact (ligandry/natz.py) --------------------------------------------------------------------------------------
+# AutoDock4Zn rewards an atom typed NA that sits on a TZ pseudo-atom about six times more than an oxygen that coordinates the zinc, and
+# Meeko types tertiary-amine and sulfonamide nitrogens NA as well as aromatic ring nitrogens. When supplied maps carry the TZ atoms, the plan
+# lists the NA atoms of every prepared molecule with what they are and offers the retype to N; it never applies one the person did not choose.
+MAX_LISTED = 50                     # molecules named in the plan document and in the notice
+MAX_FIXES = 10                      # molecules that get a retype fix of their own in the notice
+
+
+@dataclass
+class NaTzCheck:
+    doc: NaTzDoc
+    notices: List[Notice] = field(default_factory=list)            # the notices and the blockers of the check, in one list
+    retype: Dict[str, List[int]] = field(default_factory=dict)     # resolved: molecule name -> PDBQT serials to retype from NA to N
+    facts: Optional[Dict[str, Any]] = None                         # for the Methods sentence; None when nothing is retyped
+
+
+def _prepared_pdbqt(lig: Any, directory: Path, audited: Mapping[str, Any]) -> Optional[Path]:
+    """The PDBQT the engine will read for a molecule: the supplied file, or the audited file Ligandry prepared (None until it is prepared)."""
+    if "pdbqt" in lig.files:
+        return Path(lig.files["pdbqt"])
+    if lig.name in audited:
+        path = Path(directory) / f"{safe_name(lig.name)}.pdbqt"
+        return path if path.is_file() else None
+    return None
+
+
+def _term_text(model: natz.ZincModel) -> str:
+    if model.na_tz:
+        well = model.wells()["na_tz"]
+        return f" ({model.na_tz[0]:g} Å, {model.na_tz[1]:g} kcal/mol: about {well:.1f} kcal/mol per atom at its best)"
+    return " (the usual AutoDock4Zn setting; the parameter file of these maps does not confirm it)"
+
+
+def _kinds_text(counts: Mapping[str, int]) -> str:
+    parts = [f"{n} {natz.KIND_LABELS[kind]}{'s' if n != 1 else ''}" for kind, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+    return (", ".join(parts[:-1]) + (" and " if len(parts) > 1 else "") + parts[-1]) if parts else ""
+
+
+def na_tz_check(engine: Any, params: Mapping[str, Any], receptor_pdbqt: Optional[Path], ligands: Sequence[Any], prepared_dir: Path,
+                audited: Mapping[str, Any], explicit: Mapping[str, Sequence[int]], rule: Optional[str]) -> Optional[NaTzCheck]:
+    """The NA-TZ check of one engine with supplied maps, or None when the maps carry no TZ pseudo-atoms (or the engine is not an AutoDock one).
+
+    `ligands` are the molecules the engine will dock, `prepared_dir` is where the audit left the files it prepared, `audited` names the
+    molecules that have an audit, `explicit` is the draft's `molecules.retype` and `rule` its `molecules.retype_rule`.
+    """
+    fld = params.get("maps_fld")
+    if getattr(engine, "metal_treatment", None) != "plain_ion" or not fld:
+        return None
+    model = natz.zinc_model_of_maps(Path(str(fld)), receptor_pdbqt)
+    if model is None or not model.has_tz:
+        return None
+    found: Dict[str, List[natz.NaAtom]] = {}
+    read: set = set()
+    for lig in ligands:
+        path = _prepared_pdbqt(lig, prepared_dir, audited)
+        if path is None:
+            continue
+        read.add(lig.name)
+        atoms = natz.ligand_na_atoms(path)
+        if atoms:
+            found[lig.name] = atoms
+    names = {lig.name for lig in ligands}
+
+    # ---- what is to be retyped: the draft's explicit atoms, checked against what the files say, plus the rule's ------------------
+    retype: Dict[str, List[int]] = {}
+    stale: Dict[str, List[int]] = {}
+    for name, serials in explicit.items():
+        serials = sorted(set(int(s) for s in serials))
+        if name not in names or not serials:
+            continue                                         # a molecule that left the selection: its answer stays in the draft, unused
+        if name in found:
+            valid = {a.serial for a in found[name]}
+            bad = [s for s in serials if s not in valid]
+            if bad:
+                stale[name] = bad
+            if len(bad) < len(serials):
+                retype[name] = [s for s in serials if s in valid]
+        elif name in read:
+            stale[name] = serials                            # the molecule has no NA atom at all
+        else:
+            retype[name] = serials                           # not prepared yet: the runner checks it when it is
+    if rule == "recommended":
+        for name, atoms in found.items():
+            rec = [a.serial for a in atoms if a.recommended]
+            if rec:
+                retype[name] = sorted(set(retype.get(name, [])) | set(rec))
+    retype = dict(sorted(retype.items()))
+
+    # ---- the document -----------------------------------------------------------------------------------------------------------
+    molecules = [NaTzMolecule(ligand=name, atoms=[NaTzAtom(**{**a.as_doc(), "retype": a.serial in set(retype.get(name, []))}) for a in atoms])
+                 for name, atoms in found.items()]
+    n_retyped = sum(len(s) for s in retype.values())
+    maps_have_n = (natz.RETYPE_TO in model.map_types) if model.map_types else None
+    doc = NaTzDoc(engines=[engine.id], zinc_model=model.as_doc(), checked=len(read), total=len(ligands), with_na=len(found),
+                  atoms=sum(len(a) for a in found.values()), molecules=molecules[:MAX_LISTED], truncated=len(molecules) > MAX_LISTED,
+                  maps_have_n=maps_have_n,
+                  retype=NaTzRetype(molecules=len(retype), atoms=n_retyped, rule=rule, sha256=natz.retype_sha256(retype) if retype else None,
+                                    entries=[{"ligand": n, "atoms": s} for n, s in list(retype.items())[:MAX_LISTED]]))
+    check = NaTzCheck(doc, [], retype)
+    subject = Subject(kind="engine", id=engine.id)
+
+    def notice(code: str, severity: str, title: str, **kw: Any) -> Notice:
+        return Notice(id=f"{code}:{engine.id}", code=code, severity=severity, title=title, subject=subject, group=code,       # type: ignore[arg-type]
+                      evidence="measured_here", persistent=True, **kw)
+
+    # ---- the notices ------------------------------------------------------------------------------------------------------------
+    open_names = [name for name, atoms in found.items() if any(a.serial not in set(retype.get(name, [])) for a in atoms)]
+    if open_names and model.draws_na:                                    # a parameter file that lists no NA-TZ term draws nothing onto the TZ
+        offered = {name: [a.serial for a in found[name] if a.recommended and a.serial not in set(retype.get(name, []))] for name in open_names}
+        offered = {name: serials for name, serials in offered.items() if serials}
+        fixes: List[Fix] = []
+        if offered and maps_have_n is not False:
+            fixes.append(Fix(id="retype_na", label=copy_text("plan.ADG-NA-TZ.fix.rule", atoms=sum(len(s) for s in offered.values()),
+                                                             molecules=len(offered)),
+                             kind="apply", patch=[{"op": "add", "path": "/molecules/retype_rule", "value": "recommended"}]))
+            answers = {name: sorted(int(s) for s in serials) for name, serials in explicit.items() if serials}
+            for name, serials in list(offered.items())[:MAX_FIXES]:
+                value = {**answers, name: sorted(set(answers.get(name, [])) | set(serials))}      # the whole answer: a draft with no answer yet has no `retype` to add to
+                fixes.append(Fix(id=f"retype_na:{name}", kind="apply", patch=[{"op": "add", "path": "/molecules/retype", "value": value}],
+                                 label=copy_text("plan.ADG-NA-TZ.fix.molecule", ligand=name, atoms=", ".join(f"atom {s}" for s in serials))))
+        wells = model.wells()
+        oxygen = f", about {wells['oxygen_zn']:.1f} kcal/mol" if wells["oxygen_zn"] is not None else ""
+        check.notices.append(notice(
+            "ADG-NA-TZ", "heads_up", copy_text("plan.ADG-NA-TZ.title", n=len(open_names), count=len(open_names), checked=len(read)),
+            cause=copy_text("plan.ADG-NA-TZ.cause", term=_term_text(model), oxygen=oxygen),
+            effect=copy_text("plan.ADG-NA-TZ.effect", capture=f"{natz.CAPTURE_A:g}"),
+            count=len(open_names), ligands=open_names[:MAX_LISTED], fixes=fixes))
+    if retype:
+        kinds: Dict[str, int] = {}
+        for name, serials in retype.items():
+            by_serial = {a.serial: a for a in found.get(name, [])}
+            for s in serials:
+                if s in by_serial:
+                    kinds[by_serial[s].kind] = kinds.get(by_serial[s].kind, 0) + 1
+        check.notices.append(notice(
+            "ADG-NA-TZ-RETYPED", "info", copy_text("plan.ADG-NA-TZ-RETYPED.title", atoms=n_retyped, molecules=len(retype)),
+            cause=copy_text("plan.ADG-NA-TZ-RETYPED.cause", term=_term_text(model)), effect=copy_text("plan.ADG-NA-TZ-RETYPED.effect"),
+            count=len(retype), ligands=list(retype)[:MAX_LISTED]))
+        check.facts = {"engine": engine.name, "molecules": len(retype), "atoms": n_retyped, "kinds": _kinds_text(kinds), "rule": rule,
+                       "sha256": doc.retype.sha256}
+        if maps_have_n is False:
+            check.notices.append(notice("E_NA_RETYPE_NO_MAP", "blocker", copy_text("plan.E_NA_RETYPE_NO_MAP.title"),
+                                        cause=copy_text("plan.E_NA_RETYPE_NO_MAP.cause", types=", ".join(model.map_types or ())),
+                                        fixes=[Fix(id="maps", label="Open engine settings", kind="navigate", to="engines")]))
+    if stale:
+        shown = "; ".join(f"{name}: atom{'s' if len(s) != 1 else ''} {', '.join(str(x) for x in s)}" for name, s in list(stale.items())[:5])
+        check.notices.append(notice("E_NA_RETYPE_STALE", "blocker", copy_text("plan.E_NA_RETYPE_STALE.title"),
+                                    cause=copy_text("plan.E_NA_RETYPE_STALE.cause", names=shown),
+                                    effect=copy_text("plan.E_NA_RETYPE_STALE.effect"), count=len(stale), ligands=list(stale)[:MAX_LISTED]))
+    return check
