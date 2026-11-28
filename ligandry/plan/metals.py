@@ -216,7 +216,7 @@ def na_tz_check(engine: Any, params: Mapping[str, Any], receptor_pdbqt: Optional
             cause=copy_text("plan.ADG-NA-TZ-RETYPED.cause", term=_term_text(model)), effect=copy_text("plan.ADG-NA-TZ-RETYPED.effect"),
             count=len(retype), ligands=list(retype)[:MAX_LISTED]))
         check.facts = {"engine": engine.name, "molecules": len(retype), "atoms": n_retyped, "kinds": _kinds_text(kinds), "rule": rule,
-                       "sha256": doc.retype.sha256}
+                       "sha256": doc.retype.sha256, "checked": len(read), "total": len(ligands)}
         if maps_have_n is False:
             check.notices.append(notice("E_NA_RETYPE_NO_MAP", "blocker", copy_text("plan.E_NA_RETYPE_NO_MAP.title"),
                                         cause=copy_text("plan.E_NA_RETYPE_NO_MAP.cause", types=", ".join(model.map_types or ())),
