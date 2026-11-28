@@ -2322,7 +2322,7 @@ States: *choose two* (a chooser of recent screens), *loading*, *not comparable* 
 | Command | planned argument list | executed argument list | equal modulo temporary paths |
 | Frozen bonds held | declared frozen set | dihedral spread over poses within 1 degree (I11) | Measured per pose and per molecule (API_CONTRACT 9.2, 7.13) for AutoDock-GPU, GNINA and Vina-style output; the receipt itself stays `not verifiable` (the Record holds no measurement of the poses) |
 | Pose inside the box | box | pose centroid and extent | Boltz-2 and DynamicBind: `pose landed outside your pocket` (`B2-NOT-DOCKING`, `DB-BLIND`) |
-| Files | expected outputs | parsable and complete (`dlg.is_dlg_complete`: the closing `Run time` line is present) | a truncated DLG is not "finished": the adapter reports `ADG-DLG-TRUNCATED` |
+| Files | expected outputs | parsable and complete (`dlg.is_dlg_complete`: the closing `Run time` line is present, whatever its number: the engine times a job with the wall clock and writes a negative time, `Run time -0.034 sec`, when the clock steps back during the job) | a truncated DLG is not "finished": the adapter reports `ADG-DLG-TRUNCATED` |
 | Device | planned GPU | engine log | |
 
 Build order: the free-bond receipt first, then box, seed, version, stop reason, command. The tab shows a count per verdict (`4,812 confirmed, 0 differ, 1,204 not verifiable (GNINA does not report torsions)`) and a list; every line opens. A **differs** receipt is also a flag on the affected rows (`ENGINE_DISAGREES`, `FROZEN_MOVED`) that **invalidates** the result visibly (HT15).
