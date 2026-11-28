@@ -46,6 +46,17 @@
   "plan.X-REC-RIGID.title": "The protein is held still for AutoDock-GPU, Vina-GPU and GNINA. Flexible side chains are not available yet.",
   "plan.X-LIG-STARTING-SHAPE.title": "Ring shapes, cis or trans amides and stereochemistry stay as in the starting shape.",
   "plan.X-LIG-PROTONATION.title": "{n} molecules have an acid or amine drawn neutral. They will be docked neutral.",
+  "plan.X-LIG-DUPLICATES.title": {
+    "one": "{count} entry of this molecule set repeats another and is left out.",
+    "other": "{count} entries of this molecule set repeat another and are left out."
+  },
+  "plan.X-LIG-DUPLICATES.cause": "The set keeps the first of each group of repeats. Left out: {entries}.",
+  "plan.X-LIG-DUPLICATES.effect": "They are not docked. A SMILES, a sequence or a structure file repeats another when the structure is the same. A prepared PDBQT file repeats another only when its content is the same: files that differ in atom types, charges or coordinates are separate molecules. To dock a left-out entry as well, put it in a molecule set of its own.",
+  "plan.X-LIG-DUPLICATES.entry_structure": "{name}{where} repeats {kept}: the same structure",
+  "plan.X-LIG-DUPLICATES.entry_sequence": "{name}{where} repeats {kept}: the same sequence",
+  "plan.X-LIG-DUPLICATES.entry_file": "{name}{where} repeats {kept}: the same file content",
+  "plan.X-LIG-DUPLICATES.more": "and {more} more",
+  "plan.X-LIG-DUPLICATES.fix": "Open the molecule set",
   "plan.X-LIG-ATOMTYPE.title": "Extra maps are built for {elements} found in your molecules.",
   "plan.X-HIGH-TORSIONS.title": "{n} molecules have {bonds}+ free bonds: scores may move 1 kcal/mol between seeds",
   "plan.BOX-REF-IN.title": "Part of your reference molecule is outside the box.",
