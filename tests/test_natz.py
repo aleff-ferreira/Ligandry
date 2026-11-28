@@ -187,3 +187,20 @@ def test_the_crystal_pose_of_the_control_coordinates_the_zinc_with_two_oxygens()
     assert not one["coordinated"] and one["n_oxygens"] == 1 and one["closest_A"] == [2.08] and one["metal_distance_A"] == 2.08
     both_zincs = natz.metal_coordination(oxygens, [(40.0, 0.0, 0.0), ZINC])                                  # the better of several metals is reported
     assert both_zincs["coordinated"] and both_zincs["metal_distance_A"] == 2.08
+
+
+def test_a_metal_is_read_from_its_element_or_its_residue_name_never_from_an_atom_name(tmp_path):
+    def line(record, serial, name, resname, x, element=""):
+        return f"{record:<6}{serial:5d} {name:<4} {resname:>3} A{serial:4d}    {x:8.3f}{10.0:8.3f}{10.0:8.3f}{1.0:6.2f}{20.0:6.2f}          {element:>2}"
+
+    pdb = tmp_path / "apo.pdb"
+    pdb.write_text("\n".join([
+        line("ATOM", 1, " CA ", "ALA", 10.0),                    # an alpha carbon without an element column
+        line("ATOM", 2, " CA ", "ALA", 11.0, "C"),               # ... and with one
+        line("HETATM", 3, "ZN  ", "ZN", 12.0, "ZN"),             # a zinc with its element
+        line("HETATM", 4, "ZN  ", "ZN", 13.0),                   # a zinc without it: the residue name says
+        line("HETATM", 5, " CA ", "LIG", 14.0),                  # a ligand atom named CA: not calcium
+        line("HETATM", 6, "CA  ", "CA", 15.0, "CA")]) + "\n")
+    assert natz.receptor_metals(pdb) == [(12.0, 10.0, 10.0), (13.0, 10.0, 10.0), (15.0, 10.0, 10.0)]
+    assert natz.receptor_metals(DATA / f"{STEM}_site.pdbqt") == [(16.54, 27.532, 18.822), (5.247, 22.113, 21.156)]        # the two Zn, not the TZ pseudo-atom
+    assert natz.receptor_metals(tmp_path / "missing.pdb") == []

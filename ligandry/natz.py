@@ -23,7 +23,7 @@ import hashlib
 import json
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -437,7 +437,9 @@ def receptor_metals(path: Path) -> List[Point]:
     for line in text.splitlines():
         if not line.startswith(("ATOM", "HETATM")) or len(line) < 54:
             continue
-        kind = (line[77:].strip() if path.suffix.lower() == ".pdbqt" else line[76:78].strip()) or line[12:16].strip()
+        kind = line[77:].strip() if path.suffix.lower() == ".pdbqt" else line[76:78].strip()
+        if not kind and line.startswith("HETATM"):
+            kind = line[17:20].strip()                       # no element column: an ion's residue name is its element; an atom name (CA) is not
         if kind.upper() != "TZ" and kind.capitalize() in METAL_ELEMENTS:
             try:
                 out.append((float(line[30:38]), float(line[38:46]), float(line[46:54])))

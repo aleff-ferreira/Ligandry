@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from natz_data import BOX, DATA, REFERENCE, STEM, TZ, ZINC, stage_maps, unpack_dlg
+from natz_data import BOX, DATA, REFERENCE, STEM, TZ, stage_maps, unpack_dlg
 from ligandry import natz, redock, results
 from ligandry.dlg import parse_dlg
 from ligandry.engines import REGISTRY, Engine, EngineStatus, Result
