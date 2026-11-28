@@ -133,6 +133,9 @@ class EngineCell(BaseModel):
     cofactors_excluded: Optional[bool] = None
     excluded_cofactors: Optional[List[str]] = None
     waters_excluded: Optional[bool] = None
+    na_tz: Optional[Dict[str, Any]] = Field(None, description="AutoDock4Zn NA-TZ reading of an AutoDock-GPU result whose maps carry TZ pseudo-atoms: "
+                                                              "`top` (the top pose's nearest NA atom to a TZ and whether it is within `capture_A`), "
+                                                              "`pool` and `pool_near` (poses, and those with an NA atom within `near_A`), `retyped`")
 
 
 class LigandResultRow(BaseModel):
@@ -234,6 +237,25 @@ class EngineSummary(BaseModel):
     waters_excluded: Optional[bool] = None
 
 
+class NaTzSummary(BaseModel):
+    """The AutoDock4Zn NA-TZ check of a run (ligandry/natz.py), present only when the run's maps carry TZ pseudo-atoms and a result was measured.
+
+    `top_captured` counts the top-ranked poses with an atom typed NA within `capture_A` of a TZ (the artefact's signature: it settles 0.2 to
+    0.4 A from the pseudo-atom), `pool_near` counts the poses of the whole pool (`pool_poses`) with one within `near_A`. Both are counts of what was
+    measured, with `text` as the sentence for a page or a report."""
+    model_config = ConfigDict(extra="allow")
+    measured: int = Field(description="results (molecule, engine) whose poses were measured")
+    with_na: int = Field(description="of those, the molecules with at least one atom typed NA")
+    top_captured: int
+    captured: List[str] = Field(default_factory=list, description="the first 50 molecules whose top pose is captured")
+    pool_poses: int
+    pool_near: int
+    retyped_molecules: int = Field(description="molecules docked with a retype of NA atoms to N (your choice, written in the plan)")
+    capture_A: float
+    near_A: float
+    text: str
+
+
 class ResultsSummary(BaseModel):
     """`GET /api/runs/{id}/results/summary`: the found-card. The legacy flat keys (`rule`, `hits`, `hit_names`, `engine`,
     `direction`, `unit`, `seeds`) stay beside the contract's `found`, `control`, `how_sure`, `counts` and `per_engine`."""
@@ -243,6 +265,7 @@ class ResultsSummary(BaseModel):
     how_sure: HowSure
     counts: Dict[str, Any]
     per_engine: Dict[str, EngineSummary]
+    na_tz: Optional[NaTzSummary] = None
     cofactor_warnings: Optional[List[Dict[str, Any]]] = None
     enrichment: Optional[Dict[str, Any]] = None
     diversity: Optional[Dict[str, Any]] = None

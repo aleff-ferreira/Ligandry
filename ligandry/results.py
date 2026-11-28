@@ -19,9 +19,12 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from . import natz
 from .dlg import SCORE_UNCERTAINTY_KCAL, ended_at_limit, format_ki, ki_range
 
-FIGURE_STATES = ("value", "zero", "estimated", "missing", "not_applicable", "nonfinite", "pending", "failed")
+NA_TZ_FLAG = "ADG-NA-TZ-CAPTURE"      # the row flag of a top pose with an NA atom within natz.CAPTURE_A of a TZ pseudo-atom (same code as its notice)
+NA_TZ_BACKFILL_MAX = 100              # an older run is measured on the fly only up to this many results (see ResultsTable._measure_na_tz)
+FIGURE_STATES =("value", "zero", "estimated", "missing", "not_applicable", "nonfinite", "pending", "failed")
 TORSION_COEFFICIENT_SOURCE = "AutoDock4 scoring function: +0.2983 kcal/mol per free bond (as printed in the DLG)"
 
 # Unit and direction of each engine's primary score and of the extras the adapters store (api-map 5.4).
@@ -228,7 +231,8 @@ def _cell(row: Dict[str, Any], engine: str, notice_ids: List[str],
             "receptor_mode": rec_prov["receptor_mode"],
             "cofactors_excluded": rec_prov["cofactors_excluded"],
             "excluded_cofactors": rec_prov["excluded_cofactors"],
-            "waters_excluded": rec_prov["waters_excluded"]}
+            "waters_excluded": rec_prov["waters_excluded"],
+            "na_tz": meta["na_tz"] if isinstance(meta.get("na_tz"), dict) else None}      # the AutoDock4Zn NA-TZ reading (ligandry/natz.py), when measured
 
 
 class ResultsTable:
@@ -251,6 +255,7 @@ class ResultsTable:
                 self.metrics[r["engine"]] = score_metadata(r["engine"], run, r)
             if r["engine"] not in self.engines:
                 self.engines.append(r["engine"])
+        self._measure_na_tz(by_ligand)
         notice_ids: Dict[Tuple[str, Optional[str]], List[str]] = {}
         for n in notices:
             subject = n.get("subject") or {}
@@ -319,6 +324,8 @@ class ResultsTable:
                 for flag in (r.get("flex") or {}).get("flags", []):
                     if flag not in flags:
                         flags.append(flag)
+                if ((cells[engine].get("na_tz") or {}).get("top") or {}).get("captured") and NA_TZ_FLAG not in flags:
+                    flags.append(NA_TZ_FLAG)                           # the top pose is held by a nitrogen on a TZ pseudo-atom
                 if r["status"] in ("failed", "skipped") or (r.get("flex") or {}).get("valid") is False:
                     problems += 1
             flex = self._merge_flex([by_engine[e] for e in self.engines if e in by_engine])
@@ -348,6 +355,31 @@ class ResultsTable:
                               "main_score": main.get("score_value") if not (main.get("flex") or {}).get("valid") is False else None})
         self._assign_ranks()
         self._assign_chemotypes()
+
+    def _measure_na_tz(self, by_ligand: Dict[str, Dict[str, Dict[str, Any]]]) -> None:
+        """Give a small run that was docked before the check existed its NA-TZ readings, measured now from the DLGs it kept.
+
+        A run started with this version stores the reading with each result when it is saved. An older one (the maps' TZ atoms are found again
+        from its maps and receptor) is measured here only when it has at most NA_TZ_BACKFILL_MAX results to read, so that opening a screen of
+        thousands never stalls on thousands of DLGs; the rest stay unmeasured and say nothing rather than a number that was not measured.
+        """
+        from .engines import REGISTRY
+        todo = [(ligand, engine, r) for ligand, by_engine in by_ligand.items() for engine, r in by_engine.items()
+                if r.get("status") == "done" and r.get("pose_path") and not isinstance((r.get("meta") or {}).get("na_tz"), dict)
+                and getattr(REGISTRY.get(engine), "metal_treatment", None) == "plain_ion"]      # the AutoDock family: scored by AutoDock4's terms
+        if not todo or len(todo) > NA_TZ_BACKFILL_MAX:
+            return
+        model = natz.run_zinc_model(self.run)
+        if model is None:
+            return
+        from .poses import _dlg_path
+        for ligand, engine, r in todo:
+            dlg = _dlg_path(r)
+            readings = natz.dlg_readings(dlg, model.positions) if dlg is not None else {}
+            if readings:
+                meta = dict(r.get("meta") or {})
+                meta["na_tz"] = natz.result_stat(readings, meta.get("best_run"), len(model.positions))
+                by_ligand[ligand][engine] = {**r, "meta": meta}                                    # a copy: the caller's rows are not changed
 
     @staticmethod
     def _merge_flex(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -767,6 +799,9 @@ def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[s
         raise ValueError(f"unknown hit rule '{kind}' (beats_control, top_fraction, top_n, score_threshold)")
     out["seeds"] = (table.run.get("meta") or {}).get("seeds", {})
     out["search"] = search_census(table)                  # {engine: {searched, not_converged}}; empty when no engine explained its stops
+    na_tz = natz.summarise((row["ligand"], cell["na_tz"]) for row in table.rows for cell in row["engines"].values() if cell.get("na_tz"))
+    if na_tz is not None:                                 # only a run whose maps carry TZ pseudo-atoms has the reading
+        out["na_tz"] = na_tz
     ranked_all = sorted((r for r in table.rows if r["rank"] is not None), key=lambda r: r["rank"])
     active_flags = [
         False if r["control"] == "nonbinder"
