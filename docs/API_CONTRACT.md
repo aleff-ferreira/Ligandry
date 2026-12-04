@@ -1241,10 +1241,59 @@ While the feature is false: **501** `E_NOT_AVAILABLE`. Files: new `ligandry/prep
 ### 5.9 `POST /api/receptors/{id}/redock`
 
 The trust check (feature `redock_check`, P1): re-dock a molecule already in the structure and report the RMSD.
-Body `{ hetero_key?: string; reference_file_id?: Id; box: BoxIn; engine?: 'autodock-gpu'; preset?: 'balanced' | 'fast_triage' }` →
-**202** `JobRef` (`kind: 'receptor.redock'`). Result: `{ run_id: Id; pose_id: string; rmsd_A: Figure; threshold_A: { value: number; source: string }; pass: boolean | null; seconds: number; engine: EngineId; sentence: string }`.
+Body `{ hetero_key?: string; reference_file_id?: Id; box: BoxIn; engine?: 'autodock-gpu'; preset?: 'balanced' | 'fast_triage'; maps_fld?: string; retype_na?: boolean }` →
+**202** `JobRef` (`kind: 'receptor.redock'`). Result: `{ run_id: Id; pose_id: string; rmsd_A: Figure; threshold_A: { value: number; source: string }; pass: boolean | null; seconds: number; engine: EngineId; sentence: string; ... }`
+with the fields of the two recoveries below.
 The check is a normal, hidden one-molecule run (same code path, `is_trust_check: true` on the run); `pass` is null when
-the engine failed. Errors: 404; 409 `NOT_INSTALLED` (engine); 422 no reference. Files: `ligandry/runner.py`, `ligandry/plan/planner.py`, `ligandry/prep/chem_worker.py` (symmetry-corrected RMSD).
+the engine failed. `maps_fld` docks into supplied AutoGrid maps (for example AutoDock4Zn maps that carry TZ pseudo-atoms) instead of maps built from the structure: an
+absolute path, validated against `box` (**422** `E_SUPPLIED_MAPS`), refused with **403** `E_SERVER_PATHS_OFF` when Settings do not allow server paths; the result carries its
+`maps_sha256`. `retype_na: true` retypes the reference's tertiary-amine and sulfonamide nitrogens from NA to N before docking (a diagnostic; `retyped` says it was done).
+Errors: 404; 409 `NOT_INSTALLED` (engine); 422 no reference. Files: `ligandry/runner.py`, `ligandry/plan/planner.py`, `ligandry/prep/chem_worker.py` (symmetry-corrected RMSD), `ligandry/redock.py`.
+
+**Two recoveries, not one number.** `rmsd_A` and `pass` are the **top-ranked** pose's (the pose the engine ranks first) and `pass` also needs the metal criterion below when it
+applies; `pass_rmsd` is the RMSD verdict alone. The result adds
+```ts
+{ pass_rmsd: boolean | null
+  top_ranked: Recovery | null; best_sampled: Recovery | null    // the lowest-RMSD pose of the whole pool (every run of the DLG); both with the RMSD as a Figure
+  first_pass: { rank: number; run: number; energy_kcal_mol: number | null; rmsd_A: number; gap_kcal_mol: number | null } | null   // the first pose by energy that recovers the reference, and how far above rank 1 it is
+  pool: { poses: number; measured: number; within_gate: number; metal_coordinated: number | null
+          na_tz_near: number | null; na_tz_near_share: number | null; na_tz_captured: number | null }
+  metal: { applicable: boolean; needed: number; reach_A: number; metal_atoms: number; criterion: string; reference: MetalCoordination | null } | null
+  na_tz: { tz_atoms: number; capture_A: number; near_A: number; top_captured: boolean; top: NaTzPose | null } | null
+  cause: 'na_tz_capture' | 'no_metal_coordination' | 'scoring' | 'sampling' | null
+  maps_sha256: string | null; retyped: boolean }
+type Recovery = { run: number; energy_kcal_mol: number | null; energy_rank: number | null; rmsd_A: Figure; pass_rmsd: boolean | null; pass: boolean | null
+                  metal: MetalCoordination | null; na_tz: NaTzPose | null }
+type MetalCoordination = { coordinated: boolean; n_oxygens: number; closest_A: number[]; metal_distance_A: number | null }
+type NaTzPose = { min_distance_A: number | null; atom: number | null; n_na: number; captured: boolean; near: boolean }
+```
+*The metal criterion* applies when the structure holds a metal that the reference itself coordinates: **two oxygens within 2.6 Å of the metal** (a monodentate reference is held to one;
+a metal the reference does not touch adds nothing). A pose has recovered the reference when it is within the 2.0 Å gate **and** meets it. `cause` names why a failed check failed
+when the numbers show it: `na_tz_capture` (the top-ranked pose has an atom typed NA within 1.0 Å of a TZ pseudo-atom, see 5.9a), `no_metal_coordination` (in the gate, metal not
+coordinated), `scoring` (a pose of the pool recovers the reference but is not ranked first: `first_pass` says where), `sampling` (none does). Retyping removes the capture and does
+not by itself make the top-ranked pose right: the sentence says so and never offers the retype as a rescue.
+
+### 5.9a The AutoDock4Zn NA-TZ artefact (`ligandry/natz.py`)
+
+AutoDock4Zn's grid parameters carry `nbp_r_eps 0.25 23.2135 12 6 NA TZ` (about -3.9 kcal/mol per atom at its optimum with AutoDock's 0.1662 weight) against `nbp_r_eps 2.1 3.8453 12 6 OA Zn`
+(about -0.64 kcal/mol), so a nitrogen typed `NA` on a TZ pseudo-atom beats an oxygen that coordinates the zinc. Meeko types aromatic ring nitrogens, tertiary-amine nitrogens and sulfonamide
+nitrogens `NA`. Three places carry the guard, none of which retypes anything the person did not choose:
+
+- **Planning.** When an AutoDock engine has supplied maps that carry TZ atoms (read from the maps' own parameter file: `receptor_types` with TZ and the `NA TZ` pair, then the receptor PDBQT the
+  field names) and a prepared molecule has atoms typed NA, the Plan carries the notice `ADG-NA-TZ` (`heads_up`) and `plan.na_tz` (below). The notice offers `apply` fixes that patch
+  `molecules.retype_rule = "recommended"` or `molecules.retype.<name> = [serial, ...]`. `molecules.retype` (molecule name to PDBQT atom serials) and `molecules.retype_rule` are the draft's answer;
+  the Plan resolves them, lists them (`ADG-NA-TZ-RETYPED`, `info`), seals their SHA-256 in `reproducibility.hashes.na_tz_retype` and names them in the Methods text. A serial that is not an NA atom of the
+  prepared file is the blocker `E_NA_RETYPE_STALE`; maps with no map for type N make the retype the blocker `E_NA_RETYPE_NO_MAP`. The runner applies the retype to a copy of each molecule's PDBQT
+  (`<run>/prep/retyped/`, with `retype.json`, and `meta.retype` in the run), and a serial that does not fit fails that molecule with `RETYPE_MISMATCH` instead of retyping another atom.
+- **Results.** A result of such a run keeps `na_tz` (`{ tz_atoms; pool; pool_near; pool_captured; na_atoms; top_run; top: NaTzPose | null; retyped: number[]; capture_A: 1.0; near_A: 2.6 }`). A top pose with an
+  NA atom within 1.0 Å of a TZ gets the row flag and notice `ADG-NA-TZ-CAPTURE`; `GET /api/runs/{id}/results/summary` carries `na_tz: { measured; with_na; top_captured; captured: string[];
+  pool_poses; pool_near; retyped_molecules; capture_A; near_A; text }` (the number of poses of the pool with an NA atom within 2.6 Å of a TZ), `report.html` a callout, and
+  `GET /api/runs/{id}/results/{ligand}/poses` an `na_tz` on every pose with an NA atom and on the engine entry. A run made before this check is measured on the fly when it has at most 100 results.
+- **Redock.** 5.9: top-ranked and best-sampled recovery, the first passing rank, the metal criterion and the capture share, with `cause`.
+
+`plan.na_tz`: `{ engines: EngineId[]; zinc_model: { source; receptor; gpf; tz_atoms; na_tz: { r_A; epsilon_kcal_mol; well_kcal_mol } | null; oxygen_zn: ... | null }; checked; total; with_na; atoms;
+molecules: { ligand: string; atoms: { serial; name; kind: 'sulfonamide' | 'tertiary_amine' | 'aromatic_ring' | 'imine_like' | 'nitrile' | 'other'; label; neighbours: string[]; recommended: boolean; retype: boolean }[] }[];
+truncated: boolean; maps_have_n: boolean | null; retype: { molecules; atoms; rule: 'recommended' | null; sha256: string | null; entries: { ligand: string; atoms: number[] }[] } }`, present only when the check applies.
 
 ### 5.10 `DELETE /api/receptors/{id}`
 
@@ -1371,7 +1420,8 @@ interface Draft {
   status: 'draft' | 'started'; run_id: Id | null; is_example: boolean; derived_from: { run_id: Id; kind: 'duplicate' | 'followup' | 'rerun' } | null
   target: { receptor_id: Id | null }
   pocket: { box: BoxIn | null; spacing: number; padding: number | null; source: BoxDoc['source'] | null; pocket_id: Id | null; reference_file_id: Id | null } 
-  molecules: { library_id: Id | null; selection: SelectionDoc | null; controls: string[]; shape: 'keep_file_3d' | 'rebuild_all'; shape_seed: number }
+  molecules: { library_id: Id | null; selection: SelectionDoc | null; controls: string[]; shape: 'keep_file_3d' | 'rebuild_all'; shape_seed: number
+               retype?: Record<string, number[]> /* 5.9a */; retype_rule?: 'recommended' | null }
   engines: {
     id: EngineId; use: boolean
     preset: 'fast_triage' | 'balanced' | 'max_accuracy' | 'custom'
@@ -1427,6 +1477,7 @@ interface Plan {
   target: { receptor_id: Id; name: string; sha256: string; prepared: PreparedReceptor | null; chains: string[]; hetero_actions: { key: string; action: 'keep' | 'remove'; by: 'default' | 'you' }[]; hydrogens: 'kept' | 'added'; ph: number | null; flexibility: 'rigid'; sentence: string } | null
   box: BoxDoc | null; box_check: BoxCheckDoc | null
   molecules: { library_id: Id; name: string; sha256: string; total: number; selected: number; selection: SelectionDoc; controls: string[]; supplied_pdbqt: number; shape: Draft['molecules']['shape']; shape_seed: number; protonation_note: string; drawn_neutral: number } | null
+  na_tz?: NaTzDoc   // 5.9a: present only when supplied TZ maps meet molecules with atoms typed NA
   engines: PlanEngine[]
   flexibility: PlanFlexibility
   steps: { id: 'prepare_receptor' | 'build_maps' | 'prepare_ligands' | 'dock' | 'rank'; engine: EngineId | null; title: string; seconds: Range | null; evidence: Evidence; reuse: string | null }[]
@@ -1831,7 +1882,8 @@ existing ones in this order: `status`, `error`, `code`, `state` (per row: `value
 { found: { text: string; hits: number; rule: HitRule; comparable: { protein: boolean; box: boolean; flexibility: boolean; engine_versions: boolean; seeds: boolean; text: string[] } }
   control: { name: string; values: Record<EngineId, Figure>; spread: Record<EngineId, Range | null>; runs: number } | null
   how_sure: { text: string; replicates: number; suggestion: Fix | null }
-  counts: RunDoc['funnel']; per_engine: Record<EngineId, { docked: number; best: Figure; median: Figure; worst: Figure }> }
+  counts: RunDoc['funnel']; per_engine: Record<EngineId, { docked: number; best: Figure; median: Figure; worst: Figure }>
+  na_tz?: { measured: number; with_na: number; top_captured: number; captured: string[]; pool_poses: number; pool_near: number; retyped_molecules: number; capture_A: number; near_A: number; text: string } /* 5.9a */ }
 type HitRule = { kind: 'beats_control_by_spread' } | { kind: 'top_pct'; pct: number } | { kind: 'top_n'; n: number } | { kind: 'score_below'; engine: EngineId; value: number }
 ```
 `?hit_rule=<json>` chooses the rule; the default is server-computed (with a control: beats it by its measured spread;
@@ -1971,6 +2023,7 @@ interface PoseListDoc {
       scores: Record<string, Figure>                           // per pose: energy / minimizedAffinity, CNNscore, CNNaffinity, CNN_VS, variance, lddt, confidence
       rmsd_to_best_A: Figure; rmsd_to_reference_A: Figure | null; rmsd_to_control_A: Figure | null
       is_best: boolean; is_engine_top: boolean; in_box: boolean | null; centroid: Vec3 | null
+      na_tz?: { min_distance_A: number | null; atom: number | null; n_na: number; captured: boolean; near: boolean }   // 5.9a: only for a pose with an NA atom, on a TZ run
       url: string                                              // GET /api/runs/{id}/poses/{pose_id}
     }[]
   }>

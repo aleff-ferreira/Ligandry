@@ -642,6 +642,8 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
                               "keep_waters": keep_waters, "histidines": histidines,
                               "flexibility": private.get("flexibility"), "overrides": private.get("overrides") or {},
                               "reads_file": private.get("reads_file") or {}, "ligand_dir": private.get("ligand_dir"),
+                              "retype": {str(name): [int(s) for s in serials] for name, serials in (private.get("retype") or {}).items()},
+                              "retype_rule": private.get("retype_rule"),
                               "conformer_seed": conformer_seed, "tags": body.tags}
     box = plan.get("box")
     if box and box.get("center") and box.get("size"):
@@ -929,6 +931,8 @@ def _launch(run_id: str, config: Dict[str, Any], audits: Optional[Dict[str, Any]
         camp.ph, camp.grid_spacing = config.get("ph", 7.4), config.get("grid_spacing", 0.375)
         camp.keep_waters = bool(config.get("keep_waters", False))
         camp.histidines = dict(config.get("histidines") or {})
+        camp.retype = {str(name): [int(s) for s in serials] for name, serials in (config.get("retype") or {}).items()}
+        camp.retype_rule = config.get("retype_rule") or None
         camp.conformer_seed = int(config.get("conformer_seed") or ((plan or {}).get("molecules") or {}).get("shape_seed") or 42)
         active()[run_id] = camp
 

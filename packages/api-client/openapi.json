@@ -29404,6 +29404,23 @@
               "balanced",
               "fast_triage"
             ]
+          },
+          "maps_fld": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maps Fld",
+            "description": "Absolute path of supplied AutoGrid maps (a `.maps.fld`, for example AutoDock4Zn maps that carry TZ pseudo-atoms) to dock into instead of maps built from the structure; they must match the box. Refused (`E_SERVER_PATHS_OFF`) when Settings do not allow server paths."
+          },
+          "retype_na": {
+            "type": "boolean",
+            "title": "Retype Na",
+            "description": "Retype the reference's tertiary-amine and sulfonamide nitrogens from NA to N before docking (the answer to the NA-TZ artefact of AutoDock4Zn maps; written in the result)"
           }
         },
         "required": [
@@ -30997,6 +31014,28 @@
               },
               "shape_seed": {
                 "type": "integer"
+              },
+              "retype": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "description": "The answer to the notice `ADG-NA-TZ`: molecule name to the PDBQT atom serials whose AutoDock type NA is changed to N before docking (per molecule and per atom; written in the sealed plan and in the Methods text; never applied unless asked for)"
+              },
+              "retype_rule": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "recommended",
+                  null
+                ],
+                "description": "`recommended`: retype the tertiary-amine and sulfonamide nitrogens typed NA of every molecule (the ones the notice lists as rarely metal binders); an aromatic ring nitrogen is left alone unless it is named in `retype`"
               }
             },
             "required": [
@@ -33022,6 +33061,16 @@
           },
           "legacy": {
             "type": "boolean"
+          },
+          "na_tz": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NaTzDoc"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -36717,6 +36766,19 @@
               "boolean",
               "null"
             ]
+          },
+          "na_tz": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Na Tz",
+            "description": "AutoDock4Zn NA-TZ reading of an AutoDock-GPU result whose maps carry TZ pseudo-atoms: `top` (the top pose's nearest NA atom to a TZ and whether it is within `capture_A`), `pool` and `pool_near` (poses, and those with an NA atom within `near_A`), `retyped`"
           }
         },
         "required": [
@@ -37285,6 +37347,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/HitGateDoc"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "na_tz": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NaTzSummary"
               },
               {
                 "type": "null"
@@ -41674,6 +41746,123 @@
               }
             ],
             "title": "Reference File Id"
+          },
+          "pass_rmsd": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pass Rmsd",
+            "description": "the top-ranked pose is within the gate, whatever the metal says"
+          },
+          "top_ranked": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Top Ranked"
+          },
+          "best_sampled": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best Sampled"
+          },
+          "first_pass": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Pass",
+            "description": "the first pose by energy that recovers the reference (rank, run, energy, RMSD) and `gap_kcal_mol` above rank 1; null when no pose of the pool does"
+          },
+          "pool": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pool"
+          },
+          "metal": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metal"
+          },
+          "na_tz": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Na Tz"
+          },
+          "cause": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "na_tz_capture",
+                  "no_metal_coordination",
+                  "scoring",
+                  "sampling"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cause"
+          },
+          "maps_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maps Sha256"
+          },
+          "retyped": {
+            "type": "boolean",
+            "title": "Retyped"
           }
         },
         "additionalProperties": true,
@@ -41687,7 +41876,8 @@
           "engine",
           "sentence"
         ],
-        "title": "RedockResult"
+        "title": "RedockResult",
+        "description": "The cognate re-docking check. `rmsd_A` and `pass` are the top-ranked pose's (the pose the engine ranks first); `top_ranked` and\n`best_sampled` carry both recoveries side by side (run, energy, RMSD, pass), `pool` the count of poses within the gate, `metal` the\ncoordination criterion (two oxygens within 2.6 A of a metal the reference itself coordinates) and `na_tz` the AutoDock4Zn NA-TZ reading when\nthe maps carry TZ pseudo-atoms; `cause` names why a failed check failed when the numbers show it (ligandry/redock.py)."
       },
       "RedockThreshold": {
         "properties": {
@@ -42603,6 +42793,251 @@
           "matrix_rows"
         ],
         "title": "CampaignDetailOut"
+      },
+      "NaTzDoc": {
+        "properties": {
+          "engines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Engines"
+          },
+          "zinc_model": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Zinc Model"
+          },
+          "checked": {
+            "type": "integer",
+            "title": "Checked",
+            "default": 0
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "default": 0
+          },
+          "with_na": {
+            "type": "integer",
+            "title": "With Na",
+            "default": 0
+          },
+          "atoms": {
+            "type": "integer",
+            "title": "Atoms",
+            "default": 0
+          },
+          "molecules": {
+            "items": {
+              "$ref": "#/components/schemas/NaTzMolecule"
+            },
+            "type": "array",
+            "title": "Molecules"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "default": false
+          },
+          "maps_have_n": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maps Have N"
+          },
+          "retype": {
+            "$ref": "#/components/schemas/NaTzRetype"
+          }
+        },
+        "type": "object",
+        "title": "NaTzDoc",
+        "description": "The AutoDock4Zn NA-TZ check of a plan: raised only when a TZ grid meets molecules with NA atoms (ligandry/natz.py)."
+      },
+      "NaTzMolecule": {
+        "properties": {
+          "ligand": {
+            "type": "string",
+            "title": "Ligand"
+          },
+          "atoms": {
+            "items": {
+              "$ref": "#/components/schemas/NaTzAtom"
+            },
+            "type": "array",
+            "title": "Atoms"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ligand",
+          "atoms"
+        ],
+        "title": "NaTzMolecule"
+      },
+      "NaTzAtom": {
+        "properties": {
+          "serial": {
+            "type": "integer",
+            "title": "Serial"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "neighbours": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Neighbours"
+          },
+          "recommended": {
+            "type": "boolean",
+            "title": "Recommended",
+            "default": false
+          },
+          "retype": {
+            "type": "boolean",
+            "title": "Retype",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "serial",
+          "name",
+          "kind",
+          "label"
+        ],
+        "title": "NaTzAtom",
+        "description": "One atom typed NA that the AutoDock4Zn grid draws onto a TZ pseudo-atom, with what it is (ligandry/natz.py)."
+      },
+      "NaTzRetype": {
+        "properties": {
+          "molecules": {
+            "type": "integer",
+            "title": "Molecules",
+            "default": 0
+          },
+          "atoms": {
+            "type": "integer",
+            "title": "Atoms",
+            "default": 0
+          },
+          "rule": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          },
+          "entries": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Entries"
+          }
+        },
+        "type": "object",
+        "title": "NaTzRetype",
+        "description": "What the plan retypes, resolved from the draft's `molecules.retype` and `molecules.retype_rule`."
+      },
+      "NaTzSummary": {
+        "properties": {
+          "measured": {
+            "type": "integer",
+            "title": "Measured",
+            "description": "results (molecule, engine) whose poses were measured"
+          },
+          "with_na": {
+            "type": "integer",
+            "title": "With Na",
+            "description": "of those, the molecules with at least one atom typed NA"
+          },
+          "top_captured": {
+            "type": "integer",
+            "title": "Top Captured"
+          },
+          "captured": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Captured",
+            "description": "the first 50 molecules whose top pose is captured"
+          },
+          "pool_poses": {
+            "type": "integer",
+            "title": "Pool Poses"
+          },
+          "pool_near": {
+            "type": "integer",
+            "title": "Pool Near"
+          },
+          "retyped_molecules": {
+            "type": "integer",
+            "title": "Retyped Molecules",
+            "description": "molecules docked with a retype of NA atoms to N (your choice, written in the plan)"
+          },
+          "capture_A": {
+            "type": "number",
+            "title": "Capture A"
+          },
+          "near_A": {
+            "type": "number",
+            "title": "Near A"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "measured",
+          "with_na",
+          "top_captured",
+          "pool_poses",
+          "pool_near",
+          "retyped_molecules",
+          "capture_A",
+          "near_A",
+          "text"
+        ],
+        "title": "NaTzSummary",
+        "description": "The AutoDock4Zn NA-TZ check of a run (ligandry/natz.py), present only when the run's maps carry TZ pseudo-atoms and a result was measured.\n\n`top_captured` counts the top-ranked poses with an atom typed NA within `capture_A` of a TZ (the artefact's signature: it settles 0.2 to\n0.4 A from the pseudo-atom), `pool_near` counts the poses of the whole pool (`pool_poses`) with one within `near_A`. Both are counts of what was\nmeasured, with `text` as the sentence for a page or a report."
       }
     },
     "securitySchemes": {

@@ -3242,6 +3242,15 @@ export type components = {
             molecules: {
                 controls: string[];
                 library_id: string | null;
+                /** @description The answer to the notice `ADG-NA-TZ`: molecule name to the PDBQT atom serials whose AutoDock type NA is changed to N before docking (per molecule and per atom; written in the sealed plan and in the Methods text; never applied unless asked for) */
+                retype?: {
+                    [key: string]: number[];
+                };
+                /**
+                 * @description `recommended`: retype the tertiary-amine and sulfonamide nitrogens typed NA of every molecule (the ones the notice lists as rarely metal binders); an aromatic ring nitrogen is left alone unless it is named in `retype`
+                 * @enum {string|null}
+                 */
+                retype_rule?: "recommended" | null;
                 selection: components["schemas"]["SelectionDoc"] | null;
                 /** @enum {string} */
                 shape: "keep_file_3d" | "rebuild_all";
@@ -3472,6 +3481,13 @@ export type components = {
             /** @enum {string|null} */
             invalid: "ENGINE_DISAGREES" | "FROZEN_MOVED" | "POSE_OUTSIDE_BOX" | null;
             message: string | null;
+            /**
+             * Na Tz
+             * @description AutoDock4Zn NA-TZ reading of an AutoDock-GPU result whose maps carry TZ pseudo-atoms: `top` (the top pose's nearest NA atom to a TZ and whether it is within `capture_A`), `pool` and `pool_near` (poses, and those with an NA atom within `near_A`), `retyped`
+             */
+            na_tz?: {
+                [key: string]: unknown;
+            } | null;
             notices: string[];
             receptor_mode?: string | null;
             score: components["schemas"]["Figure"];
@@ -5022,6 +5038,149 @@ export type components = {
             /** @description The audit's reason code for the bond (`user` for a bond frozen by you). */
             reason: string | null;
         };
+        /**
+         * NaTzAtom
+         * @description One atom typed NA that the AutoDock4Zn grid draws onto a TZ pseudo-atom, with what it is (ligandry/natz.py).
+         */
+        NaTzAtom: {
+            /** Kind */
+            kind: string;
+            /** Label */
+            label: string;
+            /** Name */
+            name: string;
+            /** Neighbours */
+            neighbours?: string[];
+            /**
+             * Recommended
+             * @default false
+             */
+            recommended: boolean;
+            /**
+             * Retype
+             * @default false
+             */
+            retype: boolean;
+            /** Serial */
+            serial: number;
+        };
+        /**
+         * NaTzDoc
+         * @description The AutoDock4Zn NA-TZ check of a plan: raised only when a TZ grid meets molecules with NA atoms (ligandry/natz.py).
+         */
+        NaTzDoc: {
+            /**
+             * Atoms
+             * @default 0
+             */
+            atoms: number;
+            /**
+             * Checked
+             * @default 0
+             */
+            checked: number;
+            /** Engines */
+            engines?: string[];
+            /** Maps Have N */
+            maps_have_n?: boolean | null;
+            /** Molecules */
+            molecules?: components["schemas"]["NaTzMolecule"][];
+            retype?: components["schemas"]["NaTzRetype"];
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated: boolean;
+            /**
+             * With Na
+             * @default 0
+             */
+            with_na: number;
+            /** Zinc Model */
+            zinc_model?: {
+                [key: string]: unknown;
+            };
+        };
+        /** NaTzMolecule */
+        NaTzMolecule: {
+            /** Atoms */
+            atoms: components["schemas"]["NaTzAtom"][];
+            /** Ligand */
+            ligand: string;
+        };
+        /**
+         * NaTzRetype
+         * @description What the plan retypes, resolved from the draft's `molecules.retype` and `molecules.retype_rule`.
+         */
+        NaTzRetype: {
+            /**
+             * Atoms
+             * @default 0
+             */
+            atoms: number;
+            /** Entries */
+            entries?: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Molecules
+             * @default 0
+             */
+            molecules: number;
+            /** Rule */
+            rule?: string | null;
+            /** Sha256 */
+            sha256?: string | null;
+        };
+        /**
+         * NaTzSummary
+         * @description The AutoDock4Zn NA-TZ check of a run (ligandry/natz.py), present only when the run's maps carry TZ pseudo-atoms and a result was measured.
+         *
+         *     `top_captured` counts the top-ranked poses with an atom typed NA within `capture_A` of a TZ (the artefact's signature: it settles 0.2 to
+         *     0.4 A from the pseudo-atom), `pool_near` counts the poses of the whole pool (`pool_poses`) with one within `near_A`. Both are counts of what was
+         *     measured, with `text` as the sentence for a page or a report.
+         */
+        NaTzSummary: {
+            /** Capture A */
+            capture_A: number;
+            /**
+             * Captured
+             * @description the first 50 molecules whose top pose is captured
+             */
+            captured?: string[];
+            /**
+             * Measured
+             * @description results (molecule, engine) whose poses were measured
+             */
+            measured: number;
+            /** Near A */
+            near_A: number;
+            /** Pool Near */
+            pool_near: number;
+            /** Pool Poses */
+            pool_poses: number;
+            /**
+             * Retyped Molecules
+             * @description molecules docked with a retype of NA atoms to N (your choice, written in the plan)
+             */
+            retyped_molecules: number;
+            /** Text */
+            text: string;
+            /** Top Captured */
+            top_captured: number;
+            /**
+             * With Na
+             * @description of those, the molecules with at least one atom typed NA
+             */
+            with_na: number;
+        } & {
+            [key: string]: unknown;
+        };
         NetworkDoc: {
             /** Format: date-time */
             checked_at: string | null;
@@ -5291,6 +5450,7 @@ export type components = {
                 supplied_pdbqt: number;
                 total: number;
             } | null;
+            na_tz?: components["schemas"]["NaTzDoc"] | null;
             notices: components["schemas"]["Notice"][];
             plan_hash: string;
             /** @description 12 lowercase hex characters */
@@ -6409,23 +6569,73 @@ export type components = {
             /** @enum {string} */
             engine?: "autodock-gpu";
             hetero_key?: string;
+            /**
+             * Maps Fld
+             * @description Absolute path of supplied AutoGrid maps (a `.maps.fld`, for example AutoDock4Zn maps that carry TZ pseudo-atoms) to dock into instead of maps built from the structure; they must match the box. Refused (`E_SERVER_PATHS_OFF`) when Settings do not allow server paths.
+             */
+            maps_fld?: string | null;
             /** @enum {string} */
             preset?: "balanced" | "fast_triage";
             /** @description 12 lowercase hex characters */
             reference_file_id?: string;
+            /**
+             * Retype Na
+             * @description Retype the reference's tertiary-amine and sulfonamide nitrogens from NA to N before docking (the answer to the NA-TZ artefact of AutoDock4Zn maps; written in the result)
+             */
+            retype_na?: boolean;
         };
-        /** RedockResult */
+        /**
+         * RedockResult
+         * @description The cognate re-docking check. `rmsd_A` and `pass` are the top-ranked pose's (the pose the engine ranks first); `top_ranked` and
+         *     `best_sampled` carry both recoveries side by side (run, energy, RMSD, pass), `pool` the count of poses within the gate, `metal` the
+         *     coordination criterion (two oxygens within 2.6 A of a metal the reference itself coordinates) and `na_tz` the AutoDock4Zn NA-TZ reading when
+         *     the maps carry TZ pseudo-atoms; `cause` names why a failed check failed when the numbers show it (ligandry/redock.py).
+         */
         RedockResult: {
+            /** Best Sampled */
+            best_sampled?: {
+                [key: string]: unknown;
+            } | null;
+            /** Cause */
+            cause?: ("na_tz_capture" | "no_metal_coordination" | "scoring" | "sampling") | null;
             /** Engine */
             engine: string;
+            /**
+             * First Pass
+             * @description the first pose by energy that recovers the reference (rank, run, energy, RMSD) and `gap_kcal_mol` above rank 1; null when no pose of the pool does
+             */
+            first_pass?: {
+                [key: string]: unknown;
+            } | null;
             /** Hetero Key */
             hetero_key?: string | null;
+            /** Maps Sha256 */
+            maps_sha256?: string | null;
+            /** Metal */
+            metal?: {
+                [key: string]: unknown;
+            } | null;
+            /** Na Tz */
+            na_tz?: {
+                [key: string]: unknown;
+            } | null;
             /** Pass */
             pass?: boolean | null;
+            /**
+             * Pass Rmsd
+             * @description the top-ranked pose is within the gate, whatever the metal says
+             */
+            pass_rmsd?: boolean | null;
+            /** Pool */
+            pool?: {
+                [key: string]: unknown;
+            } | null;
             /** Pose Id */
             pose_id: string;
             /** Reference File Id */
             reference_file_id?: string | null;
+            /** Retyped */
+            retyped?: boolean;
             /** Rmsd A */
             rmsd_A: {
                 [key: string]: unknown;
@@ -6437,6 +6647,10 @@ export type components = {
             /** Sentence */
             sentence: string;
             threshold_A: components["schemas"]["RedockThreshold"];
+            /** Top Ranked */
+            top_ranked?: {
+                [key: string]: unknown;
+            } | null;
         } & {
             [key: string]: unknown;
         };
@@ -6654,6 +6868,7 @@ export type components = {
                 suggestion: components["schemas"]["Fix"] | null;
                 text: string;
             };
+            na_tz?: components["schemas"]["NaTzSummary"] | null;
             per_engine: {
                 [key: string]: {
                     best: components["schemas"]["Figure"];

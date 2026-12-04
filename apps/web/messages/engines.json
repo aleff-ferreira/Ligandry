@@ -656,6 +656,9 @@
       "kind": "retry"
     }
   ],
+  "engines.ADG-NA-TZ-CAPTURE.title": "The top pose holds a nitrogen typed NA {distance} Å from a TZ pseudo-atom (atom {atom}).",
+  "engines.ADG-NA-TZ-CAPTURE.cause": "The AutoDock4Zn maps reward an atom typed NA that sits on a TZ pseudo-atom far more than an oxygen that coordinates the zinc.",
+  "engines.ADG-NA-TZ-CAPTURE.effect": "Read this pose and its score as a possible artefact of the grid, not as binding to the zinc. {near} of the {pool} poses of this molecule have an NA atom within {reach} Å of a TZ atom. Retyping those atoms from NA to N removes the capture but does not by itself make a pose right.",
   "engines.ADG-NOT-CONVERGED.title": "The evaluation limit ended the search before the engine's own convergence test was met",
   "engines.ADG-NOT-CONVERGED.cause": "{reason}",
   "engines.ADG-NOT-CONVERGED.effect": "The best score and pose can change with a larger search budget, in either direction.",
