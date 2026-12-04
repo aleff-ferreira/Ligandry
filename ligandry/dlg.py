@@ -44,7 +44,13 @@ _INT = {
     "evals_performed": re.compile(r"^Number of energy evaluations performed:\s+(\d+)"),
     "generations_used": re.compile(r"^Number of generations used:\s+(\d+)"),
 }
-_RUN_TIME = re.compile(r"^Run time\s+([\d.]+)\s*sec")
+# The closing line of a DLG. AutoDock-GPU times a job with the wall clock (`gettimeofday`). On a WSL2 host that clock is stepped
+# back by 1 to 2 s about every 30 s (measured on Ligandry's own log stamps, which go backwards: 116 steps in 84 of 216 runs,
+# a median of 30.5 s apart), so a job that a step lands in comes out shorter than it was and, when the step is the larger,
+# negative: the engine itself writes `Run time -0.034 sec`. The line is the engine's closing mark whatever its number says:
+# completeness is the line, and `run_time_s` is the number as written (wrong for the one job in seventeen a step landed in).
+_SECONDS = r"[+-]?(?:\d+\.?\d*|\.\d+)"
+_RUN_TIME = re.compile(rf"^Run time\s+({_SECONDS})\s*sec")
 _VERSION = re.compile(r"^AutoDock-GPU version:\s+(\S+)")
 _SEED = re.compile(r"^Random seed:\s+(.+?)\s*$")
 _VEC = r"([+-]?[\d.]+),\s*([+-]?[\d.]+),\s*([+-]?[\d.]+)"

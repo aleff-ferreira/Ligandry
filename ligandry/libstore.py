@@ -14,6 +14,7 @@ Filters are the DSL of UX_SPEC 2.4: `v=1;` prefix optional, clauses `field op va
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 import sqlite3
@@ -57,6 +58,9 @@ TEXT = {"name", "smiles", "canonical", "sequence", "format", "role", "source_fil
 BOOLS = {"selected", "is_3d", "duplicate", "described"}
 LISTS = {"tag": "tags", "tags": "tags", "flag": "flags", "flags": "flags", "precheck": "flags", "prechecks": "flags"}
 NULL_LAST = 1e300
+# The rule that marked a set's repeats, kept in the set's `duplicates_rule`: 1 = every entry by its canonical structure (a set
+# made before rule 2 carries no mark), 2 = a supplied PDBQT by its content.
+DUPLICATES_RULE = 2
 _CLAUSE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_.]*)\s*(<=|>=|!=|=|<|>|\s+in\s+|\s+has\s+|:)\s*(.*?)\s*$")
 _RANGE = re.compile(r"^(-?\d+(?:\.\d+)?)?\.\.(-?\d+(?:\.\d+)?)?$")
 _TRUE = ("true", "1", "yes", "on")
@@ -68,6 +72,26 @@ class StoreError(ValueError):
     def __init__(self, message: str, code: str = "E_VALIDATION"):
         super().__init__(message)
         self.code = code
+
+
+def pdbqt_fingerprint(data: bytes) -> str:
+    """SHA-256 of a prepared PDBQT file's content: the identity of a supplied molecule.
+
+    A prepared file is docked as it is, so its atom types, charges, coordinates and torsion tree are the molecule; the
+    structure it was made from is not (six typings of one structure are six molecules). Only what an editor or an
+    operating system changes without changing the molecule is ignored: the style of the line endings, blanks at the end
+    of a line and blank lines at the end of the file.
+    """
+    lines = [line.rstrip() for line in data.replace(b"\r\n", b"\n").replace(b"\r", b"\n").split(b"\n")]
+    while lines and not lines[-1]:
+        lines.pop()
+    return hashlib.sha256(b"\n".join(lines)).hexdigest()
+
+
+def structure_key(canonical: Optional[str], sequence: Optional[str], smiles: Optional[str]) -> Optional[str]:
+    """What two entries share when they are one molecule to Ligandry's own preparation: the canonical structure, else the
+    peptide sequence, else the SMILES as written. None when the entry carries none of them (it is never a repeat)."""
+    return canonical or (("seq:" + sequence) if sequence else (("smi:" + smiles) if smiles else None))
 
 
 def encode_cursor(parts: Sequence[Any]) -> str:
@@ -489,14 +513,40 @@ class LibStore:
         return {"read": valid + problems, "valid": valid, "problems": problems, "unique": valid - duplicates,
                 "duplicates": duplicates, "selected": selected, "salts": salts, "described": described, "pending": pending}
 
+    _KEY_ROWS = "SELECT seq, name, canonical, smiles, sequence, format, files FROM ligands ORDER BY seq"
+
+    def _file_fingerprint(self, row: Any) -> Optional[str]:
+        """The fingerprint of a supplied PDBQT row's staged file; None when the row names no file or the file cannot be read."""
+        try:
+            files = json.loads(row["files"]) if row["files"] else {}
+            return pdbqt_fingerprint((self.path.parent / files["pdbqt"]).read_bytes())
+        except (KeyError, TypeError, ValueError, OSError):
+            return None
+
     def mark_duplicates(self) -> int:
-        """Rows whose canonical structure (or sequence) was seen earlier point at the first one and leave the selection."""
+        """Rows that repeat an earlier row point at the first one and leave the selection (`duplicate_of`, `selected=0`).
+
+        What a repeat is depends on what is docked. Ligandry prepares a SMILES, a sequence or a structure file itself, so
+        entries with the same canonical structure (or sequence) are one molecule and the first is kept. A supplied PDBQT is
+        docked as it is: the file is the molecule, so files that share a structure and differ in atom types or charges are
+        separate molecules, and only files with the same content (`pdbqt_fingerprint`) repeat each other. A file and a
+        structure never repeat each other, and a file that cannot be read is never a repeat: nothing shows that it is one.
+        The marks are recomputed from scratch each time, and the rule that made them is kept (`DUPLICATES_RULE`), so a set made
+        before files were compared by content can say that its marks were not.
+        """
         with self._lock:
-            rows = self._db.execute("SELECT seq, name, canonical, smiles, sequence FROM ligands ORDER BY seq").fetchall()
+            rows = self._db.execute(self._KEY_ROWS).fetchall()
+        fingerprints = {r["name"]: self._file_fingerprint(r) for r in rows if r["format"] == "pdbqt"}      # file reads: no lock held
+        with self._lock:
+            rows = self._db.execute(self._KEY_ROWS).fetchall()                    # read again: a row added meanwhile is not missed
             first: Dict[str, str] = {}
             dupes = []
             for r in rows:
-                key = r["canonical"] or (("seq:" + r["sequence"]) if r["sequence"] else (("smi:" + r["smiles"]) if r["smiles"] else None))
+                if r["format"] == "pdbqt":
+                    fingerprint = fingerprints[r["name"]] if r["name"] in fingerprints else self._file_fingerprint(r)
+                    key = ("pdbqt:" + fingerprint) if fingerprint else None
+                else:
+                    key = structure_key(r["canonical"], r["sequence"], r["smiles"])
                 if not key:
                     continue
                 if key in first:
@@ -505,5 +555,6 @@ class LibStore:
                     first[key] = r["name"]
             self._db.execute("UPDATE ligands SET duplicate_of=NULL, selected=1 WHERE duplicate_of IS NOT NULL")
             self._db.executemany("UPDATE ligands SET duplicate_of=?, selected=0 WHERE name=?", dupes)
+            self._db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", ("duplicates_rule", json.dumps(DUPLICATES_RULE)))
             self._db.commit()
         return len(dupes)
