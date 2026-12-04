@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
 Severity = Literal["info", "heads_up", "decision", "blocker", "failure", "invalid"]
 Evidence = Literal["measured_here", "your_history", "engine_docs", "estimate", "unverified"]
@@ -221,11 +221,31 @@ class MoleculesDraft(BaseModel):
     controls: List[str] = Field(default_factory=list)
     shape: Literal["keep_file_3d", "rebuild_all"] = "keep_file_3d"
     shape_seed: int = 42
+    retype: Dict[str, List[int]] = Field(default_factory=dict)      # the answer to ADG-NA-TZ: molecule name -> PDBQT atom serials whose type NA becomes N
+    retype_rule: Optional[Literal["recommended"]] = None            # ... or for every molecule the tertiary-amine and sulfonamide nitrogens the notice lists
 
     @field_validator("controls", mode="before")
     @classmethod
     def _controls_as_names(cls, value: Any) -> Any:
         return sorted(value) if isinstance(value, dict) else value          # the first planner stored name -> role
+
+    @field_validator("retype")
+    @classmethod
+    def _retype_serials(cls, value: Dict[str, List[int]]) -> Dict[str, List[int]]:
+        for name, serials in value.items():
+            if any(not isinstance(s, int) or isinstance(s, bool) or s < 1 for s in serials):
+                raise ValueError(f"retype['{name}'] must list atom serials (whole numbers from 1)")
+        return {name: sorted(set(serials)) for name, serials in value.items() if serials}
+
+    @model_serializer(mode="wrap")
+    def _omit_the_answer_until_there_is_one(self, handler: Any) -> Dict[str, Any]:
+        """A draft that never met the NA-TZ notice serialises exactly as it did before the answer existed (the same `draft_hash`, the same plan id)."""
+        data = handler(self)
+        if not data.get("retype"):
+            data.pop("retype", None)
+        if data.get("retype_rule") is None:
+            data.pop("retype_rule", None)
+        return data
 
     @model_validator(mode="after")
     def _shape_and_conformer_agree(self) -> "MoleculesDraft":
@@ -692,6 +712,45 @@ class PlanTarget(BaseModel):
     sentence: str = ""
 
 
+class NaTzAtom(BaseModel):
+    """One atom typed NA that the AutoDock4Zn grid draws onto a TZ pseudo-atom, with what it is (ligandry/natz.py)."""
+    serial: int
+    name: str
+    kind: str                                   # sulfonamide | tertiary_amine | aromatic_ring | imine_like | nitrile | other
+    label: str                                  # the words for the kind: "sulfonamide nitrogen"
+    neighbours: List[str] = Field(default_factory=list)
+    recommended: bool = False                   # a kind the offered retype covers
+    retype: bool = False                        # the person (or the rule they chose) retypes it from NA to N
+
+
+class NaTzMolecule(BaseModel):
+    ligand: str
+    atoms: List[NaTzAtom]
+
+
+class NaTzRetype(BaseModel):
+    """What the plan retypes, resolved from the draft's `molecules.retype` and `molecules.retype_rule`."""
+    molecules: int = 0
+    atoms: int = 0
+    rule: Optional[str] = None
+    sha256: Optional[str] = None                # of the whole resolved list (molecule name to atom serials), for the Record
+    entries: List[Dict[str, Any]] = Field(default_factory=list)      # the first molecules: {ligand, atoms: [serial, ...]}
+
+
+class NaTzDoc(BaseModel):
+    """The AutoDock4Zn NA-TZ check of a plan: raised only when a TZ grid meets molecules with NA atoms (ligandry/natz.py)."""
+    engines: List[str] = Field(default_factory=list)
+    zinc_model: Dict[str, Any] = Field(default_factory=dict)         # where the TZ atoms come from and the grid's own NA-TZ and OA-Zn terms
+    checked: int = 0                            # molecules whose prepared file was read
+    total: int = 0                              # molecules in the plan
+    with_na: int = 0                            # of those checked, the molecules that have an atom typed NA
+    atoms: int = 0
+    molecules: List[NaTzMolecule] = Field(default_factory=list)      # the first molecules with NA atoms
+    truncated: bool = False
+    maps_have_n: Optional[bool] = None          # the supplied maps have an affinity map for type N (None: not known), so a retype can be docked
+    retype: NaTzRetype = Field(default_factory=NaTzRetype)
+
+
 class PlanMolecules(BaseModel):
     library_id: Optional[str] = None
     name: Optional[str] = None
@@ -766,6 +825,7 @@ class Plan(BaseModel):
     inputs: Dict[str, InputRef] = Field(default_factory=dict)
     seeds: Dict[str, List[int]] = Field(default_factory=dict)
     audit: AuditDoc
+    na_tz: Optional[NaTzDoc] = None             # present only when a TZ grid meets molecules with atoms typed NA
 
 
 # ---- the ledger (contract 7.4) ------------------------------------------------------------------------------------------

@@ -28,10 +28,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
+from . import natz
 from .backends import Backend, CancelledError, LocalBackend
 from .dlg import NOT_CONVERGED_REASONS, ended_at_limit
 from .engines import REGISTRY, BatchEngine, BatchSpec, Box, JobSpec, Ligand, Result
 from .engines.autodock_gpu import count_branches
+from .messages import text as message_text
 from .prep.stage import EngineInputs, prepare_inputs
 from .prep.tools import PrepError, find_tool
 from .runstore import RunStore
@@ -263,6 +265,11 @@ class Campaign:
         self.grid_spacing, self.ph = 0.375, 7.4          # AutoGrid spacing (A) and receptor protonation pH
         self.keep_waters: bool = False
         self.histidines: Dict[str, str] = {}
+        self.retype: Dict[str, List[int]] = {}           # the plan's answer to ADG-NA-TZ: original name -> PDBQT serials to retype from NA to N
+        self.retype_rule: Optional[str] = None           # ... or "recommended": every tertiary-amine and sulfonamide NA atom of every molecule
+        self.retyped: Dict[str, List[int]] = {}          # what _prepare applied (the same, less the molecules whose file did not match)
+        self._zinc_model: Optional[natz.ZincModel] = None    # the TZ atoms of the maps an AutoDock engine reads, when they draw NA atoms onto them
+        self._zinc_engines: set = set()                  # the engines whose results are measured against it
         self.ligand_errors: Dict[str, str] = {}          # filled by _prepare: ligand -> why it could not be prepared
         self.ligand_error_codes: Dict[str, str] = {}
         self.engine_errors: Dict[str, str] = {}          # filled by _prepare: engine -> why it cannot run
@@ -530,6 +537,10 @@ class Campaign:
                     "stopped_batch": self.stopped_batch, "epoch_reason": self.epoch_reason,
                     "failures": failures[:1000], "failures_total": len(failures),
                     "molecules": len(self.ligands), "prep_failed": len(self.ligand_errors)}
+        if meta.get("retype"):                                       # what was applied, not only what the plan asked for (ligandry/natz.py)
+            observed["retype"] = meta["retype"]
+        if meta.get("zinc_model"):
+            observed["zinc_model"] = {k: v for k, v in meta["zinc_model"].items() if k != "positions"} | {"tz_atoms": len(meta["zinc_model"].get("positions") or [])}
         try:
             return self.store.finalize_record(self.run_id, observed, status=status, finished=finished)
         except Exception:                                            # noqa: BLE001  the record never blocks finishing a run
@@ -643,6 +654,7 @@ class Campaign:
                                   overrides=self.overrides, reads_file=self.reads_file, ligand_dir=self.ligand_dir,
                                   on_ligand=on_ligand, seed=self.conformer_seed,
                                   keep_waters=self.keep_waters, histidines=self.histidines or None)
+        self._apply_retype(prepared)
         self.ligands = prepared.ligands
         self.ligand_errors, self.engine_errors = prepared.ligand_errors, prepared.engine_errors
         self.ligand_error_codes = dict(getattr(prepared, "ligand_error_codes", {}) or {})
@@ -666,6 +678,7 @@ class Campaign:
             by_reason[code] = by_reason.get(code, 0) + 1
         self.versions["tools"] = tool_versions(self.prefix)
         self._record_grid_provenance()
+        self._record_zinc_model()
         counts = {"input": len(self.ligands), "prepared": len(self.ligands) - len(self.ligand_errors),
                   "prep_failed": len(self.ligand_errors)}
         seconds = round(time.monotonic() - t0, 2)
@@ -762,6 +775,102 @@ class Campaign:
                 except ValueError:
                     pass
 
+    # ---- the AutoDock4Zn NA-TZ artefact (ligandry/natz.py) ------------------------------------------------------
+    def _apply_retype(self, prepared: Any) -> None:
+        """Write the retype the plan names (NA to N, atom by atom) into a copy of each molecule's PDBQT, and say so in the run.
+
+        The copy lives in the run's own folder: the molecule's prepared file, its audit and the library are not touched. A serial that is not an
+        NA atom of the file (the molecule was prepared again with other settings) fails that molecule visibly with `RETYPE_MISMATCH`: no other
+        atom is retyped and the file is not docked as it was. Nothing is retyped for a molecule the plan did not name.
+        """
+        self.retyped = {}
+        if not self.retype and not self.retype_rule:
+            return
+        directory = self.workdir / "prep" / "retyped"
+        note = f"chosen in plan {self.plan_id}" if self.plan_id else "chosen by you"
+        failed: Dict[str, str] = {}
+        merged: List[Ligand] = []
+        for lig in prepared.ligands:
+            original = self.back.get(lig.name, lig.name)
+            source = lig.files.get("pdbqt")
+            serials = sorted(self.retype.get(original) or [])
+            if self.retype_rule == "recommended" and source is not None:        # the rule reaches every molecule, audited at planning time or not
+                serials = sorted(set(serials) | {a.serial for a in natz.ligand_na_atoms(Path(source)) if a.recommended})
+            if not serials or source is None:
+                merged.append(lig)
+                continue
+            try:
+                text = natz.retype_pdbqt(Path(source).read_text(errors="ignore"), serials, note)
+            except (natz.RetypeError, OSError) as exc:
+                failed[original] = str(exc)
+                prepared.ligand_errors[lig.name] = (f"the retype of {'atom' if len(serials) == 1 else 'atoms'} {', '.join(str(s) for s in serials)} "
+                                                    f"from NA to N does not fit the prepared molecule ({exc})")
+                prepared.ligand_error_codes[lig.name] = "RETYPE_MISMATCH"
+                same = lig.path is not None and Path(lig.path) == Path(source)         # a Ligand registers its `path` under its own format again
+                merged.append(replace(lig, files={k: v for k, v in lig.files.items() if k != "pdbqt"}, path=None if same else lig.path))
+                continue
+            directory.mkdir(parents=True, exist_ok=True)
+            target = directory / f"{lig.name}.pdbqt"
+            target.write_text(text)
+            self.retyped[original] = sorted(int(s) for s in serials)
+            same = lig.path is not None and Path(lig.path) == Path(source)
+            merged.append(replace(lig, files={**lig.files, "pdbqt": target}, path=target if same else lig.path))
+        prepared.ligands = merged
+        record = {"from": natz.NA_TYPE, "to": natz.RETYPE_TO, "molecules": len(self.retyped), "atoms": sum(len(s) for s in self.retyped.values()),
+                  "rule": self.retype_rule, "sha256": natz.retype_sha256(self.retyped), "failed": len(failed)}
+        if self.retyped or failed:
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "retype.json").write_text(json.dumps({**record, "plan_id": self.plan_id, "applied": self.retyped, "refused": failed},
+                                                              indent=1, sort_keys=True))
+            self.store.update_meta(self.run_id, retype={**record, "file": "prep/retyped/retype.json",
+                                                        "entries": [{"ligand": n, "atoms": s} for n, s in list(self.retyped.items())[:50]]})
+
+    def _record_zinc_model(self) -> None:
+        """Keep the TZ pseudo-atoms of the maps an AutoDock engine reads in the run, so that every result can be measured against them later.
+
+        Only maps that draw an NA atom onto a TZ count (their parameter file lists the NA-TZ term, or there is no parameter file to say it does
+        not); an engine without TZ maps records nothing and its results carry no NA-TZ reading.
+        """
+        self._zinc_model, self._zinc_engines = None, set()
+        for engine_id, inputs in self.engine_inputs.items():
+            if getattr(REGISTRY.get(engine_id), "metal_treatment", None) != "plain_ion":
+                continue
+            fld = inputs.params.get("maps_fld")
+            receptor = Path(inputs.receptor) if inputs.receptor else None
+            model = natz.zinc_model_of_maps(Path(fld), receptor if receptor is not None and receptor.suffix.lower() == ".pdbqt" else None) if fld else None
+            if model is None or not model.draws_na or not model.positions:
+                continue
+            if self._zinc_model is None:
+                self._zinc_model = model
+                self.store.update_meta(self.run_id, zinc_model=model.snapshot())
+            self._zinc_engines.add(engine_id)
+
+    def _with_na_tz(self, res: Result) -> Result:
+        """The NA-TZ reading of a finished AutoDock-GPU result (its top pose and its pool of poses) joins what is stored with it."""
+        model = self._zinc_model
+        if model is None or res.error is not None or res.pose_path is None or res.engine not in self._zinc_engines:
+            return res
+        from .poses import _dlg_path
+        dlg = _dlg_path({"pose_path": str(res.pose_path)})
+        readings = natz.dlg_readings(dlg, model.positions) if dlg is not None else {}
+        if not readings:
+            return res
+        details = dict((res.extras or {}).get("_details") or {})
+        original = self.back.get(res.ligand, res.ligand)
+        details["na_tz"] = natz.result_stat(readings, details.get("best_run"), len(model.positions), retyped=self.retyped.get(original, ()))
+        return replace(res, extras={**(res.extras or {}), "_details": details})
+
+    def _announce_na_tz(self, res: Result, subject: Dict[str, str], stat: Dict[str, Any]) -> None:
+        """A heads-up for a top pose that an NA atom holds within `natz.CAPTURE_A` of a TZ (the stored reading says which atom and how near)."""
+        top = stat.get("top") or {}
+        if not top.get("captured"):
+            return
+        self._announce(make_notice(
+            "ADG-NA-TZ-CAPTURE", "heads_up", message_text("engines.ADG-NA-TZ-CAPTURE.title", distance=f"{top['min_distance_A']:.2f}", atom=top["atom"]),
+            cause=message_text("engines.ADG-NA-TZ-CAPTURE.cause"),
+            effect=message_text("engines.ADG-NA-TZ-CAPTURE.effect", near=stat["pool_near"], pool=stat["pool"], reach=f"{natz.NEAR_A:g}"),
+            subject=subject, evidence="measured_here", persistent=True), res.engine)
+
     # ---- results -----------------------------------------------------------------------------
     def _flex(self, res: Result) -> Dict[str, Any]:
         """Flexibility that travels with the score (FX-9): written count, what the engine confirmed, audit facts, flags."""
@@ -797,6 +906,7 @@ class Campaign:
         if getattr(self, "_capture_results", None) is not None:
             self._capture_results.append((getattr(self, "_active_seed", None), res, batch))
             return
+        res = self._with_na_tz(res)
         flex = self._flex(res)
         original = self.back.get(res.ligand, res.ligand)
         row = self.store.save_result(self.run_id, replace(res, ligand=original), batch=batch, flex=flex)
@@ -809,6 +919,8 @@ class Campaign:
                                     evidence=notice.get("evidence"), persistent=bool(notice.get("persistent", True))),
                       **{k: v for k, v in notice.items() if k not in ("id", "code", "severity", "title", "cause", "effect", "raw", "subject", "fixes", "evidence", "persistent", "group")}}
             self._announce(notice, res.engine)
+        if row["status"] == "done" and isinstance(row["meta"].get("na_tz"), dict):
+            self._announce_na_tz(res, subject, row["meta"]["na_tz"])
         stop = row["meta"].get("stop") if isinstance(row["meta"].get("stop"), dict) else None
         if row["status"] == "done" and stop and stop.get("reason") in NOT_CONVERGED:
             counters = ", ".join(f"{k} {stop[k]:,}" for k in ("evals_performed", "evals_set", "generations_used", "generations_max")

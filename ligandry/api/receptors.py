@@ -1430,6 +1430,11 @@ class RedockIn(BaseModel):
     box: BoxIn
     engine: Literal["autodock-gpu"] = "autodock-gpu"
     preset: Literal["balanced", "fast_triage"] = "balanced"
+    maps_fld: Optional[str] = Field(None, description="Absolute path of supplied AutoGrid maps (a `.maps.fld`, for example AutoDock4Zn maps that carry TZ "
+                                                      "pseudo-atoms) to dock into instead of maps built from the structure; they must match the box. "
+                                                      "Refused (`E_SERVER_PATHS_OFF`) when Settings do not allow server paths.")
+    retype_na: bool = Field(False, description="Retype the reference's tertiary-amine and sulfonamide nitrogens from NA to N before docking "
+                                               "(the answer to the NA-TZ artefact of AutoDock4Zn maps; written in the result)")
 
 
 class RedockThreshold(BaseModel):
@@ -1438,17 +1443,32 @@ class RedockThreshold(BaseModel):
 
 
 class RedockResult(BaseModel):
+    """The cognate re-docking check. `rmsd_A` and `pass` are the top-ranked pose's (the pose the engine ranks first); `top_ranked` and
+    `best_sampled` carry both recoveries side by side (run, energy, RMSD, pass), `pool` the count of poses within the gate, `metal` the
+    coordination criterion (two oxygens within 2.6 A of a metal the reference itself coordinates) and `na_tz` the AutoDock4Zn NA-TZ reading when
+    the maps carry TZ pseudo-atoms; `cause` names why a failed check failed when the numbers show it (ligandry/redock.py)."""
     model_config = ConfigDict(extra="allow", populate_by_name=True)
     run_id: str
     pose_id: str
     rmsd_A: Dict[str, Any]
     threshold_A: RedockThreshold
-    pass_: Optional[bool] = Field(None, alias="pass")
+    pass_: Optional[bool] = Field(None, alias="pass", description="the top-ranked pose is within the gate and, when a metal applies, coordinates it")
+    pass_rmsd: Optional[bool] = Field(None, description="the top-ranked pose is within the gate, whatever the metal says")
     seconds: float
     engine: str
     sentence: str
     hetero_key: Optional[str] = None
     reference_file_id: Optional[str] = None
+    top_ranked: Optional[Dict[str, Any]] = None
+    best_sampled: Optional[Dict[str, Any]] = None
+    first_pass: Optional[Dict[str, Any]] = Field(None, description="the first pose by energy that recovers the reference (rank, run, energy, RMSD) and "
+                                                                    "`gap_kcal_mol` above rank 1; null when no pose of the pool does")
+    pool: Optional[Dict[str, Any]] = None
+    metal: Optional[Dict[str, Any]] = None
+    na_tz: Optional[Dict[str, Any]] = None
+    cause: Optional[Literal["na_tz_capture", "no_metal_coordination", "scoring", "sampling"]] = None
+    maps_sha256: Optional[str] = None
+    retyped: bool = False
 
 
 def _parse_reference_atoms(text: str, filename: str = "") -> List[Dict[str, Any]]:
@@ -1763,10 +1783,13 @@ def redock(target_id: str, body: RedockIn) -> Dict[str, Any]:
         raise api_error(422, "BOX-SIZE", "Each box size must be a positive number.",
                         fields=[{"type": "value_error", "loc": ["body", "box", "size", i], "msg": "positive number", "input": body.box.size[i]} for i in bad])
 
+    from .. import natz
+    from .. import redock as redock_layer
     from .. import results as shaped
     from ..engines import REGISTRY, Box, Ligand
     from ..plan import presets
-    from ..poses import _pose_atoms, heavy_rmsd, list_poses, symmetry_rmsd
+    from ..poses import _dlg_path, _pose_atoms, adg_pose_atoms, list_poses
+    from ..prep.grid import GridSpec, supplied_grid_hash
     from ..runner import Campaign, EngineRun
     from . import runstate
 
@@ -1776,6 +1799,26 @@ def redock(target_id: str, body: RedockIn) -> Dict[str, Any]:
         raise api_error(409, "NOT_INSTALLED", f"{eng.name if eng else body.engine} is not installed.",
                         cause=f"{body.engine} executable was not found in the Ligandry prefix.",
                         fixes=[Fix(id="setup", label="Install engine", kind="navigate", to="/setup")])
+    maps_path: Optional[Path] = None
+    maps_sha: Optional[str] = None
+    zinc: Optional[natz.ZincModel] = None
+    if body.maps_fld:
+        from ..settings import allow_server_paths
+        try:
+            allowed = allow_server_paths()
+        except Exception:                                               # noqa: BLE001  unreadable settings leave the default (on)
+            allowed = True
+        if not allowed:
+            raise api_error(403, "E_SERVER_PATHS_OFF", "Server paths are not accepted.", cause="Settings, Advanced: allow_server_paths is off. "
+                            "A path was given in maps_fld.", effect="Nothing was run: no screen was created and no file was read.")
+        maps_path = Path(body.maps_fld)
+        try:
+            spacing = natz.maps_spacing(maps_path) or 0.375
+            maps_sha = supplied_grid_hash(maps_path, GridSpec.from_box(Box(tuple(body.box.center), tuple(body.box.size)), spacing))
+        except PrepError as exc:
+            raise api_error(422, "E_SUPPLIED_MAPS", "Check the supplied AutoGrid maps.", cause=_without_paths(str(exc))[:300],
+                            effect="Nothing was run.", fields=[{"type": "value_error", "loc": ["body", "maps_fld"], "msg": "not usable maps", "input": "maps_fld"}])
+        zinc = natz.zinc_model_of_maps(maps_path)
 
     work_dir = targets.root() / target_id / f"redock_tmp_{uuid.uuid4().hex[:8]}"
     try:
@@ -1795,6 +1838,8 @@ def redock(target_id: str, body: RedockIn) -> Dict[str, Any]:
         try:
             st = runstate.store()
             params = presets.preset_values(body.engine, body.preset)
+            if maps_path is not None:
+                params["maps_fld"] = str(maps_path)                      # dock into the supplied maps (AutoDock4Zn), not maps built from the structure
             run_cfg = {
                 "name": f"Redock {ref_name} ({doc['name']})",
                 "target_id": target_id,
@@ -1820,32 +1865,44 @@ def redock(target_id: str, body: RedockIn) -> Dict[str, Any]:
             camp.ph = float(choices.get("ph", targets.DEFAULT_PH))
             camp.keep_waters = choices.get("waters") in ("keep", "selected")
             camp.histidines = dict(choices.get("histidines") or {})
+            camp.retype_rule = "recommended" if body.retype_na else None
             camp.run()
             rows = st.results(run_id, engine=body.engine)
             row = rows[0] if rows else None
-            rmsd: Optional[float] = None
+            assessment: Optional[Dict[str, Any]] = None
             pose_id = f"{(row or {}).get('key') or run_id}-1"
             if row and row.get("status") == "done" and row.get("pose_path"):
                 listing = list_poses(row)
                 best_n = int(listing.get("best") or 1)
                 pose_id = f"{row.get('key')}-{best_n}"
-                docked_atoms = _pose_atoms(row, best_n)
-                if not docked_atoms and Path(row["pose_path"]).is_file():
-                    docked_atoms = _parse_reference_atoms(Path(row["pose_path"]).read_text(errors="ignore"), row["pose_path"])
-                if docked_atoms:
-                    rmsd = symmetry_rmsd(docked_atoms, ref_atoms)
-                    if rmsd is None:
-                        rmsd = heavy_rmsd(docked_atoms, ref_atoms)
+                pool = adg_pose_atoms(row)                                       # every pose of the DLG: the best-sampled recovery needs them all
+                if best_n not in pool:                                           # an engine that keeps one pose, or a pose file that is not a DLG
+                    docked_atoms = _pose_atoms(row, best_n)
+                    if not docked_atoms and Path(row["pose_path"]).is_file():
+                        docked_atoms = _parse_reference_atoms(Path(row["pose_path"]).read_text(errors="ignore"), row["pose_path"])
+                    pool = {best_n: docked_atoms} if docked_atoms else {}
+                if pool:
+                    energies = {int(p["n"]): float(p["energy_kcal_mol"]) for p in listing.get("poses") or [] if p.get("energy_kcal_mol") is not None}
+                    if best_n not in energies and row.get("score") is not None:
+                        energies[best_n] = float(row["score"])
+                    dlg = _dlg_path(row)
+                    tz = zinc is not None and zinc.draws_na and bool(zinc.positions)
+                    readings = natz.dlg_readings(dlg, zinc.positions) if tz and dlg is not None else None
+                    metals = natz.receptor_metals(rec_path) or (natz.receptor_metals(maps_path.parent / zinc.receptor)
+                                                                if maps_path is not None and zinc is not None and zinc.receptor else [])
+                    assessment = redock_layer.assess(ref_atoms, pool, best_n, energies, metals, readings, REDOCK_THRESHOLD_A,
+                                                     tz_atoms=len(zinc.positions) if tz and zinc is not None else 0)
             seconds = round(time.monotonic() - t0, 2)
-            if rmsd is not None:
-                passed: Optional[bool] = rmsd <= REDOCK_THRESHOLD_A
-                rmsd_fig = shaped.figure(rmsd, "redock:symmetry_rmsd", unit="Å", direction="lower_better")
-                sentence = (
-                    f"Re-docked {ref_name} with {body.engine} ({body.preset}): top pose RMSD is {rmsd:.2f} Å "
-                    f"({'within' if passed else 'above'} the {REDOCK_THRESHOLD_A:g} Å standard)."
-                )
+            top = (assessment or {}).get("top_ranked")
+            if top is not None and top.get("rmsd_A") is not None:
+                passed: Optional[bool] = bool(top["pass"])
+                pass_rmsd: Optional[bool] = bool(top["pass_rmsd"])
+                rmsd_fig = shaped.figure(top["rmsd_A"], "redock:symmetry_rmsd", unit="Å", direction="lower_better")
+                sentence = redock_layer.describe(ref_name, body.engine, body.preset, assessment, retyped=bool(body.retype_na))
+                for block in (assessment["top_ranked"], assessment["best_sampled"]):          # the numbers leave as Figures, with their basis
+                    block["rmsd_A"] = shaped.figure(block["rmsd_A"], f"redock:symmetry_rmsd:run{block['run']}", unit="Å", direction="lower_better")
             else:
-                passed = None
+                passed = pass_rmsd = None
                 reason = (row or {}).get("error") or "Re-docking did not produce a comparable pose."
                 rmsd_fig = shaped.failed(reason, code=(row or {}).get("code"), basis="redock:symmetry_rmsd") if (row and row.get("status") == "failed") else shaped.missing(reason, basis="redock:symmetry_rmsd")
                 sentence = f"Re-docking {ref_name} with {body.engine} did not produce a comparable pose ({reason})."
@@ -1855,11 +1912,21 @@ def redock(target_id: str, body: RedockIn) -> Dict[str, Any]:
                 "rmsd_A": rmsd_fig,
                 "threshold_A": {"value": REDOCK_THRESHOLD_A, "source": REDOCK_THRESHOLD_SOURCE},
                 "pass": passed,
+                "pass_rmsd": pass_rmsd,
                 "seconds": seconds,
                 "engine": body.engine,
                 "sentence": sentence,
                 "hetero_key": resolved_hetero,
                 "reference_file_id": resolved_ref_id,
+                "top_ranked": (assessment or {}).get("top_ranked"),
+                "best_sampled": (assessment or {}).get("best_sampled"),
+                "first_pass": (assessment or {}).get("first_pass"),
+                "pool": (assessment or {}).get("pool"),
+                "metal": (assessment or {}).get("metal"),
+                "na_tz": (assessment or {}).get("na_tz"),
+                "cause": (assessment or {}).get("cause"),
+                "maps_sha256": maps_sha,
+                "retyped": bool(body.retype_na),
             }
             fresh = targets.load(target_id)
             fresh["redock"] = result

@@ -102,5 +102,7 @@ def run_config(plan: Dict[str, Any], private: Dict[str, Any], draft: Optional[Di
             "redock": bool(private.get("redock", (draft.get("trust_checks") or {}).get("redock", False))),
             "decisions": answers, "tags": [], "notes": None,
             "flexibility": private.get("flexibility"), "overrides": private.get("overrides") or {}, "reads_file": private.get("reads_file") or {},
+            "retype": {name: list(serials) for name, serials in (private.get("retype") or {}).items()},
+            "retype_rule": private.get("retype_rule"),
             "ligand_dir": private.get("ligand_dir"), "plan_id": plan.get("plan_id"), "plan_hash": plan.get("plan_hash"),
             "draft_id": plan.get("draft_id"), "seeds": plan.get("seeds") or {}, "conformer_seed": conformer_seed}

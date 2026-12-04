@@ -25,6 +25,7 @@ import hashlib
 
 from . import atom_map
 from . import frozen_check as frozen_check_module
+from . import natz
 from .dlg import DlgResult, extract_pose, parse_dlg
 from .messages import load as _catalogue
 from .prep.tools import PrepError, find_tool
@@ -342,6 +343,32 @@ def adg_poses(result: Dict[str, Any]) -> Dict[str, Any]:
 def adg_pose_pdbqt(result: Dict[str, Any], n: int) -> Optional[str]:
     dlg = _dlg_path(result)
     return extract_pose(dlg, n) if dlg else None
+
+
+def adg_pose_atoms(result: Dict[str, Any]) -> Dict[int, List[Dict[str, Any]]]:
+    """The atoms of every pose (run) in the DLG of an AutoDock-GPU result, read in one pass: `{run: [atom, ...]}`, empty when there is no DLG.
+
+    `extract_pose` reads the whole file for each pose; the re-docking check needs all of them (best-sampled recovery) and this reads it once.
+    """
+    dlg = _dlg_path(result)
+    if dlg is None:
+        return {}
+    out: Dict[int, List[Dict[str, Any]]] = {}
+    run: Optional[int] = None
+    block: List[str] = []
+    for line in _read_text(dlg).splitlines():
+        if not line.startswith("DOCKED:"):
+            continue
+        body = line[8:] if line.startswith("DOCKED: ") else line[7:]
+        if body.startswith("MODEL"):
+            parts = body.split()
+            run, block = (int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None), []
+        elif body.startswith(("ATOM", "HETATM")):
+            block.append(body)
+        elif body.startswith("ENDMDL") and run is not None:
+            out[run] = parse_atoms("\n".join(block))
+            run, block = None, []
+    return out
 
 
 def adg_pose_properties(parsed: DlgResult) -> Dict[str, Dict[str, Any]]:
@@ -1336,8 +1363,13 @@ def _pose_atoms(result: Dict[str, Any], n: int, receptor_text: Optional[str] = N
 
 
 def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[Dict[str, Any]] = None,
-                  engine: Optional[str] = None, receptor_text: Optional[str] = None) -> Dict[str, Any]:
-    """`PoseListDoc` (API_CONTRACT 9.1) for one molecule from its stored result rows (one per engine)."""
+                  engine: Optional[str] = None, receptor_text: Optional[str] = None,
+                  zinc_model: Optional[natz.ZincModel] = None) -> Dict[str, Any]:
+    """`PoseListDoc` (API_CONTRACT 9.1) for one molecule from its stored result rows (one per engine).
+
+    With `zinc_model` (the TZ pseudo-atoms of the run's maps, `natz.run_zinc_model`) every AutoDock-GPU pose that has an atom typed NA carries
+    `na_tz`: the nearest NA atom to a TZ and whether it is within the capture distance, and the engine's entry carries the pool's count.
+    """
     engines: Dict[str, Any] = {}
     best_atoms_by_engine: Dict[str, List[Dict[str, Any]]] = {}
     ligand = results[0]["ligand"] if results else ""
@@ -1363,6 +1395,7 @@ def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[
         engine_top = {"autodock-gpu": best, "gnina": 1, "vina-gpu": 1, "boltz2": 1, "dynamicbind": 1}.get(eid, best)
         dlg = _dlg_path(result) if eid == "autodock-gpu" else None
         source = dlg.name if dlg is not None else Path(result.get("pose_path") or "").name
+        readings = natz.dlg_readings(dlg, zinc_model.positions) if (dlg is not None and zinc_model is not None and zinc_model.draws_na) else {}
         poses = []
         for p in listing["poses"]:
             n = int(p["n"])
@@ -1433,6 +1466,8 @@ def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[
                 "checks_frame": checks_frame,
                 "checks": pose_plausibility_checks(atoms, checks_receptor, in_box_val) if atoms else None,
             }
+            if n in readings and readings[n].n_na:
+                pose_entry["na_tz"] = readings[n].as_doc()                   # AutoDock4Zn: an NA atom this close to a TZ is the NA-TZ artefact
             if p.get("backbone_rmsd_angstrom") is not None:
                 pose_entry["backbone_rmsd_A"] = _rmsd_figure(p["backbone_rmsd_angstrom"], f"derived:kabsch_ca_rmsd:{basis}")
             if p.get("pocket_backbone_rmsd_angstrom") is not None:
@@ -1446,6 +1481,8 @@ def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[
         doc.update({"poses": poses, "best_pose_id": pose_id(key, best) if best is not None else None,
                     "engine_top_pose_id": pose_id(key, engine_top) if engine_top is not None else None,
                     "clusters": listing.get("clusters"), "n_runs": listing.get("n_runs")})
+        if readings and zinc_model is not None:
+            doc["na_tz"] = natz.result_stat(readings, best, len(zinc_model.positions))
         engines[eid] = doc
     for eid, doc in engines.items():
         if doc.get("available") and eid in best_atoms_by_engine:

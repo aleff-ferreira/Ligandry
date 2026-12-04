@@ -289,11 +289,14 @@ def render(run: Dict[str, Any], doc: Dict[str, Any], table: ResultsTable, top: i
             metal_clashes = cached_metal_clashes(rdir, raw_rows)
         except Exception:                                            # noqa: BLE001  report render never crashes on missing run dir
             metal_clashes = []
+    na_tz = sum_doc.get("na_tz") if isinstance(sum_doc.get("na_tz"), dict) else None
+    na_tz_captured = int((na_tz or {}).get("top_captured") or 0)
     has_caveats = bool(
         total_not_converged > 0
         or unconverged_notices
         or sum_doc.get("hit_gated")
         or metal_clashes
+        or na_tz_captured
     )
     summary_text = str(doc.get("summary") or "")
     if has_caveats and "No problems." in summary_text:
@@ -323,6 +326,18 @@ def render(run: Dict[str, Any], doc: Dict[str, Any], table: ResultsTable, top: i
             f'<strong>Non-donor metal clash detected ({len(metal_clashes)} pose(s)):</strong> '
             f'Short C/non-donor–metal contact(s) below 2.8 Å (not polar O/N/S coordination): {_e(items)}.</div>'
         )
+    na_tz_callout = ""
+    if na_tz is not None:
+        if na_tz_captured:
+            shown = ", ".join(na_tz.get("captured") or [])
+            more = f" and {na_tz_captured - len(na_tz.get('captured') or [])} more" if na_tz_captured > len(na_tz.get("captured") or []) else ""
+            na_tz_callout = (
+                f'<div class="warn-box" role="alert" data-na-tz-capture="true">'
+                f'<strong>AutoDock4Zn NA-TZ artefact ({_e(na_tz_captured)} top pose(s)):</strong> {_e(na_tz.get("text"))} '
+                f'Molecules: {_e(shown)}{_e(more)}.</div>'
+            )
+        else:
+            na_tz_callout = f'<p class="muted" data-na-tz="measured">{_e(na_tz.get("text"))}</p>'
     if problems == 0 and has_caveats:
         caveat_bits = []
         if total_not_converged > 0 or unconverged_notices:
@@ -331,6 +346,8 @@ def render(run: Dict[str, Any], doc: Dict[str, Any], table: ResultsTable, top: i
             caveat_bits.append("hit calls are withheld by control validation")
         if metal_clashes:
             caveat_bits.append(f"{len(metal_clashes)} pose(s) have cached non-donor metal clashes (< 2.8 Å)")
+        if na_tz_captured:
+            caveat_bits.append(f"{na_tz_captured} top pose(s) are held by a nitrogen typed NA on an AutoDock4Zn TZ pseudo-atom")
         problems_line = (
             f'<p class="warn" data-honest-problems="true">0 execution or flexibility failures, '
             f'but scientific cautions apply: {"; ".join(caveat_bits)}.</p>'
@@ -360,7 +377,7 @@ def render(run: Dict[str, Any], doc: Dict[str, Any], table: ResultsTable, top: i
 <body>
 <header><h1>{_e(run.get('name'))}</h1><div class="muted">Ligandry report, generated {generated}. Status: {_e(doc.get('status'))}. {_e(summary_text)}</div>
 <p class="sentence">{_e(doc.get('sentence_plain'))}</p>
-<div class="chips">{"".join(f"<span>{_e(c)}</span>" for c in chips if c)}</div>{gate_callout}{metal_callout}</header>
+<div class="chips">{"".join(f"<span>{_e(c)}</span>" for c in chips if c)}</div>{gate_callout}{metal_callout}{na_tz_callout}</header>
 <h2>What happened</h2>
 <table><thead><tr>{"".join(f"<th class=num>{_e(k.replace('_', ' '))}</th>" for k in ("input", "prepared", "prep_failed", "docked", "failed", "skipped", "not_attempted"))}</tr></thead>
 <tbody><tr>{"".join(f"<td class=num>{_e(funnel.get(k, 0))}</td>" for k in ("input", "prepared", "prep_failed", "docked", "failed", "skipped", "not_attempted"))}</tr></tbody></table>

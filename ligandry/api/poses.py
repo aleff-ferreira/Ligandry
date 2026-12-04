@@ -17,6 +17,7 @@ from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from .. import natz
 from .. import poses as pose_layer
 from .. import validity as validity_layer
 from ..engines.autodock_gpu import TORSIONAL_TERM_KCAL
@@ -229,7 +230,7 @@ def list_ligand_poses(run_id: str, ligand: str, engine: Optional[str] = None) ->
     run = get_run(run_id)
     rows = _rows_or_404(run_id, ligand)
     rec_text = _try_receptor_text(run, run_id)
-    doc = pose_layer.pose_list_doc(run_id, rows, _box(run), engine=engine, receptor_text=rec_text)
+    doc = pose_layer.pose_list_doc(run_id, rows, _box(run), engine=engine, receptor_text=rec_text, zinc_model=natz.run_zinc_model(run))
     if engine and engine not in doc["engines"]:
         raise LigandryError(422, "E_VALIDATION", f"'{engine}' did not run this molecule.", cause=f"Engines with a result: {', '.join(r['engine'] for r in rows)}.")
     return doc

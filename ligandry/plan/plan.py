@@ -35,7 +35,7 @@ from . import copy, decisions as D
 from .audit import (FULL_AUDIT_MAX, SAMPLE_METHOD, AuditJob, cached_audits, expected_for, job_for_key, ligand_dir, options_key,
                     set_hash, start_audit, stratified_sample)
 from .limits import MAX_SPACING, QUALITY_BANDS, Limits, engine_limits
-from .metals import zinc_exposure
+from .metals import na_tz_check, zinc_exposure
 from .models import (Ack, AuditDoc, Bucket, CommandDoc, Decision, DeviceDoc, Draft, EffectiveParam, EngineCell, EngineCounts,
                      EngineEstimate, EnginePlan, Estimates, Fix, FlexPlan, FlexSummary, FrozenSummary, GninaInput, Histogram,
                      InputRef, LedgerRow, LimitsModel, Notice, PerEngineEstimate, PerEngineFlex, Plan, PlanMolecules, PlanTarget,
@@ -964,6 +964,16 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                                    effect="Poses near the zinc are scored by charge alone, without coordination geometry. Check each metal contact before trusting a pose.",
                                    subject=Subject(kind="engine", id=eid), persistent=True))
 
+    # ---- the NA-TZ artefact: supplied maps with TZ pseudo-atoms meet molecules with atoms typed NA (plan/metals.py, ligandry/natz.py) ----
+    na_tz = None
+    for engine, ed, _, _ in engine_rows:
+        if engine.id in supplied_grids and active:
+            scored_pdbqt = (receptor.prepared_path or (receptor.path if receptor.path.suffix.lower() == ".pdbqt" else None)) if receptor is not None else None
+            na_tz = na_tz_check(engine, ed.params, scored_pdbqt, active, directory, cached, draft.molecules.retype, draft.molecules.retype_rule)
+            if na_tz is not None:
+                notices.extend(na_tz.notices)
+                break
+
     # ---- grouped heads-ups ------------------------------------------------------------------------
     def with_flag(flag: str) -> List[str]:
         return [r.name for r in rows if flag in r.flags]
@@ -1285,7 +1295,8 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
              "protein_prep": "prepared PDBQT used as supplied" if receptor and receptor.as_supplied else None,
              "prep_ph": prep_ph, "histidine_overrides": dict(receptor.histidines) if receptor else {},
              "supplied_ligands": len(supplied_all) if supplied_answer and supplied_answer.option == "dock_as_is" else 0,
-             "supplied_grids": supplied_grids, "engine_methods": engine_methods, "metal_treatments": metal_treatments}
+             "supplied_grids": supplied_grids, "engine_methods": engine_methods, "metal_treatments": metal_treatments,
+             "na_tz_retype": na_tz.facts if na_tz is not None else None}
     tokens, sentence_plain = sentence(facts, "future")
     _, sentence_past = sentence(facts, "past")
 
@@ -1351,7 +1362,8 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                                         limits={eid: _limits_model(lim) for eid, lim in limits_by_engine.items() if lim},
                                         hashes={"receptor": receptor.sha256 if receptor else None, "prepared_receptor": receptor.prepared_sha if receptor else None,
                                                 "library": mol_ref.sha256, "options": okey,
-                                                **{f"supplied_maps:{eid}": sha for eid, sha in supplied_grids.items()}}, seeds=seeds,
+                                                **{f"supplied_maps:{eid}": sha for eid, sha in supplied_grids.items()},
+                                                **({"na_tz_retype": na_tz.doc.retype.sha256} if na_tz is not None and na_tz.retype else {})}, seeds=seeds,
                                         device={"id": d, "name": d} if (d := next((ed.device for _, ed, _, _ in engine_rows if ed.device), None)) else None),
         policies_applied=policies_applied, commands=commands, methods=methods(facts),
         trust_checks=TrustChecksDoc(redock=redock_doc,
@@ -1360,7 +1372,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                                     pilot=draft.trust_checks.pilot),
         legacy=ctx.legacy, name=draft.name,
         inputs={"receptor": InputRef(kind="receptor", id=receptor.id, name=receptor.name, sha256=receptor.sha256) if receptor else InputRef(kind="receptor"),
-                "molecules": mol_ref}, seeds=seeds, audit=audit_doc)
+                "molecules": mol_ref}, seeds=seeds, audit=audit_doc, na_tz=na_tz.doc if na_tz is not None else None)
     ledger = [ledger_row(r, plan_id).model_dump() for r in rows]
     private = {"receptor_path": str(receptor.path) if receptor else None,
                "receptor_path_sha256": file_sha(receptor.path) if receptor and Path(receptor.path).is_file() else None,
@@ -1377,7 +1389,9 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                "controls_first": bool(draft.trust_checks.controls_first), "redock": bool(draft.trust_checks.redock),
                "keep_waters": (receptor.water_choice in ("keep", "selected")) if receptor else (draft.target.waters in ("keep", "selected")),
                "histidines": dict(receptor.histidines) if receptor else {},
-               "needs_audit": needs_audit, "versions": versions, "supplied_grids": supplied_grids}
+               "needs_audit": needs_audit, "versions": versions, "supplied_grids": supplied_grids,
+               "retype": dict(na_tz.retype) if na_tz is not None else {},
+               "retype_rule": draft.molecules.retype_rule if na_tz is not None else None}
     return plan, ledger, private
 
 
