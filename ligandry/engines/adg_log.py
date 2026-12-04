@@ -19,7 +19,8 @@ RE_MAX_ATOMS = re.compile(r"Maximum number of atoms is (\d+)")
 RE_ERROR_LINE = re.compile(r"^\s*Error:.*$", re.MULTILINE)
 RE_UNSUCCESSFUL = re.compile(r"The following jobs were not successful:\s*\n((?:\s*Job \d+: \S+\s*\n?)+)")
 RE_FAILED_JOB = re.compile(r"Job (\d+): (\S+)")
-RE_JOB_TOOK = re.compile(r"Job #(\d+) took ([\d.]+) sec")
+SECONDS = r"[+-]?(?:\d+\.?\d*|\.\d+)"           # a time as the engine prints it: negative when the wall clock stepped back during the job
+RE_JOB_TOOK = re.compile(rf"Job #(\d+) took ({SECONDS}) sec")
 RE_BUDGET_CAP = re.compile(r"set number of evals is ([\d.]+)% of the uncapped heuristics estimate")
 RE_ALL_OK = re.compile(r"All jobs ran without errors")
 

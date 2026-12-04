@@ -2,6 +2,7 @@
 
 import gzip
 import math
+import re
 from pathlib import Path
 
 import pytest
@@ -118,6 +119,34 @@ def test_truncated_dlg_is_not_complete():
     cut = text[: text.index("CLUSTERING HISTOGRAM")]
     assert is_dlg_complete(text) and not is_dlg_complete(cut)
     assert parse_dlg(cut) is not None and not parse_dlg(cut).complete    # energies exist but the engine never finished
+
+
+def test_a_negative_run_time_is_still_the_engines_closing_line():
+    """Run 3534a646c4d9 (28 Nov 2026): AutoDock-GPU times a job with the wall clock, a step of the clock during the job made it write
+    `Run time -0.034 sec`, and the DLG, complete since 14 s before the batch ended, was flagged ADG-DLG-TRUNCATED."""
+    text = real("KKFW")
+    negative = re.sub(r"^Run time \S+ sec", "Run time -0.034 sec", text, flags=re.M)
+    assert "Run time -0.034 sec" in negative and negative != text
+    assert is_dlg_complete(negative)
+    r = parse_dlg(negative)
+    assert r.complete and r.run_time_s == pytest.approx(-0.034)                  # the number as the engine wrote it
+    assert (r.best_energy, r.best_run, r.n_runs) == (-10.66, 9, 20) and r.stop_reason()["reason"] == "autostop"
+    for written, value in (("Run time 5. sec", 5.0), ("Run time +0.5 sec", 0.5), ("Run time .25 sec", 0.25), ("Run time -12.345 sec", -12.345)):
+        assert parse_dlg(re.sub(r"^Run time \S+ sec", written, text, flags=re.M)).run_time_s == pytest.approx(value)
+
+
+def test_a_dlg_the_engine_is_still_writing_is_a_result_only_once_its_closing_line_is_there(tmp_path):
+    """The check reads what is on disk and keeps no state: a file cut before the closing line is incomplete, the same file is
+    complete as soon as the engine has written it, and a closing line that only carries a strange number does not make a cut file whole."""
+    text = real("KKFW")
+    cut = text[: text.index("CLUSTERING HISTOGRAM")]
+    path = tmp_path / "live.dlg"
+    path.write_text(cut)                                         # the runs are written, the summary is not
+    assert not is_dlg_complete(path) and not parse_dlg(path).complete
+    with path.open("a") as out:                                  # the engine finishes the file
+        out.write(text[len(cut):])
+    assert is_dlg_complete(path) and parse_dlg(path).complete
+    assert not is_dlg_complete(cut + "\nRun time soon sec\n") and not is_dlg_complete(cut + "\nRun time -sec\n")
 
 
 def test_not_a_docking_result():

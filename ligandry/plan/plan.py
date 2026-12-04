@@ -24,6 +24,8 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from ..engines import REGISTRY, BatchEngine, BatchSpec, Box, Engine, JobSpec, Ligand
 from ..engines.base import known_version
 from ..library import protonation_receipt
+from ..libstore import DUPLICATES_RULE
+from ..messages import load as _catalogue
 from ..paths import get_data, get_home
 from ..prep.grid import DEFAULT_LIGAND_TYPES, GridSpec, grid_key, pdbqt_atom_types, supplied_grid_hash
 from ..prep.ligands import tool_versions, worker_python, worker_script
@@ -351,6 +353,66 @@ def _drawn_neutral_names(draft: Draft, active: Sequence[Ligand], ctx: PlanContex
             return []
 
 
+REPEATS_LISTED = 8                      # entries the sentence of `X-LIG-DUPLICATES` names; the first 50 names travel in `ligands`
+
+
+def _library_repeats(draft: Draft, ctx: PlanContext) -> Tuple[int, List[Dict[str, Any]], int]:
+    """How many entries the molecule set left out as repeats of an earlier entry, the first 50 of them, and the rule that marked
+    them (`libstore.DUPLICATES_RULE`; a set made before files were compared by content says 1)."""
+    lib_id = draft.molecules.library_id
+    if not lib_id:
+        return 0, [], DUPLICATES_RULE
+
+    def read(store: Any) -> Tuple[int, List[Dict[str, Any]], int]:
+        return (store.count("duplicate_of IS NOT NULL"), store.rows("duplicate_of IS NOT NULL", limit=50),
+                int(store.get_meta("duplicates_rule", 1)))
+
+    try:
+        from ..api.libraries import _dir, _store
+        return read(_store(_dir(lib_id)))
+    except Exception:                                          # noqa: BLE001  a mocked load_library: look in the plan's own data folder
+        sqlite_path = ctx.data_dir / "libraries" / lib_id / "set.sqlite"
+        if not sqlite_path.is_file():
+            return 0, [], DUPLICATES_RULE
+        try:
+            from ..libstore import LibStore
+            local_store = LibStore(sqlite_path)
+            try:
+                return read(local_store)
+            finally:
+                local_store.close()
+        except Exception:                                      # noqa: BLE001
+            return 0, [], DUPLICATES_RULE
+
+
+def _repeats_notice(library_id: str, count: int, first: List[Dict[str, Any]], rule: int = DUPLICATES_RULE) -> Notice:
+    """`X-LIG-DUPLICATES`: the entries of the set that the plan never sees because they repeat another, named, and why.
+
+    The intake keeps the first of each group of repeats and takes the others out of the selection, which is right for what
+    Ligandry prepares itself and was silent: a Review that says 6 molecules when the person uploaded 10 files has to say where
+    the other 4 went. A set whose marks were made by the first rule matched its prepared files by structure, so it says that and
+    never claims that the files were compared by content."""
+    cat = _catalogue()
+    entries = []
+    for row in first[:REPEATS_LISTED]:
+        if row.get("format") == "pdbqt":
+            kind = "entry_file" if rule >= DUPLICATES_RULE else "entry_file_older"
+        else:
+            kind = "entry_sequence" if row.get("sequence") else "entry_structure"
+        file = row.get("source_file")
+        where = f" ({file})" if file and Path(file).stem != row["name"] else ""                    # the file, when the name does not say it
+        entries.append(cat.text(f"plan.X-LIG-DUPLICATES.{kind}", name=row["name"], where=where, kept=row.get("duplicate_of")))
+    if count > len(entries):
+        entries.append(cat.text("plan.X-LIG-DUPLICATES.more", more=f"{count - len(entries):,}"))
+    older = rule < DUPLICATES_RULE and any(row.get("format") == "pdbqt" for row in first)
+    return _notice("X-LIG-DUPLICATES", "heads_up", cat.text("plan.X-LIG-DUPLICATES.title", n=count, count=f"{count:,}"),
+                   cause=cat.text("plan.X-LIG-DUPLICATES.cause", entries="; ".join(entries)),
+                   effect=cat.text("plan.X-LIG-DUPLICATES.effect_older" if older else "plan.X-LIG-DUPLICATES.effect"),
+                   count=count, ligands=[row["name"] for row in first],
+                   persistent=True, subject=Subject(kind="library", id=library_id),
+                   fixes=[Fix(id="molecules", label=cat.text("plan.X-LIG-DUPLICATES.fix"), kind="navigate", to="molecules")])
+
+
 def resolve_molecules(draft: Draft, ctx: PlanContext) -> Tuple[List[Ligand], InputRef, List[Notice], int]:
     """(selected ligands, the set reference, notices, total in the set)."""
     notices: List[Notice] = []
@@ -571,6 +633,9 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     # ---- molecules --------------------------------------------------------------------------------
     ligands, mol_ref, mol_notices, set_total = resolve_molecules(draft, ctx)
     notices.extend(mol_notices)
+    repeats, repeats_first, repeats_rule = _library_repeats(draft, ctx)
+    if repeats and draft.molecules.library_id:
+        notices.append(_repeats_notice(draft.molecules.library_id, repeats, repeats_first, repeats_rule))
     left_out: Dict[str, str] = {}                                  # name -> decision that left it out
     supplied_all = [l for l in ligands if "pdbqt" in l.files]
     supplied_answer = answers.get("supplied_pdbqt")

@@ -1413,7 +1413,7 @@ Cost preview before committing: `Preparing 16,212 peptides: building the 3D shap
 
 | Control | Default | Rules | Microcopy |
 |---|---|---|---|
-| Remove duplicates | on, by canonical SMILES (not by name) | the removed list is kept and downloadable (first one kept) | `6 duplicates removed (same structure). The first of each was kept. [See which]` |
+| Remove duplicates | on, by canonical SMILES (not by name); a supplied PDBQT file is a duplicate only of a file with the same content, because the file is what is docked and its atom types, charges and coordinates are the molecule (six typings of one structure are six molecules) | the removed list is kept and downloadable (first one kept); the Plan names every removed entry, what it repeats and why, in a heads-up (`X-LIG-DUPLICATES`) | `6 duplicates removed (same structure). The first of each was kept. [See which]` |
 | Optional filters (size, charge, peptide length) | **all off**; each shows `would remove N` before it can be turned on | never silent | `Turning this on would remove {n} molecules. [Show them]` |
 | Use | all | all, selected, or a random sample of N with a **seed shown and recorded**; never "the first 50" | `Random sample of 50, seed 7. [Show which]` |
 | Control molecules | none | per row **Mark as control** (known binder, known non-binder); controls are prepared and docked exactly like the library with the same flexibility rules; suggest one when none (`X-NO-CONTROL`) | `A control shows whether the engines can reproduce what is already known for this protein. It does not show how far they can be trusted for other molecules.` |
@@ -2322,7 +2322,7 @@ States: *choose two* (a chooser of recent screens), *loading*, *not comparable* 
 | Command | planned argument list | executed argument list | equal modulo temporary paths |
 | Frozen bonds held | declared frozen set | dihedral spread over poses within 1 degree (I11) | Measured per pose and per molecule (API_CONTRACT 9.2, 7.13) for AutoDock-GPU, GNINA and Vina-style output; the receipt itself stays `not verifiable` (the Record holds no measurement of the poses) |
 | Pose inside the box | box | pose centroid and extent | Boltz-2 and DynamicBind: `pose landed outside your pocket` (`B2-NOT-DOCKING`, `DB-BLIND`) |
-| Files | expected outputs | parsable and complete (`dlg.is_dlg_complete`: the closing `Run time` line is present) | a truncated DLG is not "finished": the adapter reports `ADG-DLG-TRUNCATED` |
+| Files | expected outputs | parsable and complete (`dlg.is_dlg_complete`: the closing `Run time` line is present, whatever its number: the engine times a job with the wall clock and writes a negative time, `Run time -0.034 sec`, when the clock steps back during the job) | a truncated DLG is not "finished": the adapter reports `ADG-DLG-TRUNCATED` |
 | Device | planned GPU | engine log | |
 
 Build order: the free-bond receipt first, then box, seed, version, stop reason, command. The tab shows a count per verdict (`4,812 confirmed, 0 differ, 1,204 not verifiable (GNINA does not report torsions)`) and a list; every line opens. A **differs** receipt is also a flag on the affected rows (`ENGINE_DISAGREES`, `FROZEN_MOVED`) that **invalidates** the result visibly (HT15).
