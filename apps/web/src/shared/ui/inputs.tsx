@@ -682,9 +682,14 @@ export function FileDrop({ label, accept, formats, onFiles, multiple = false, di
 }
 
 // ---- ResidueInput, SmilesInput, SeedInput ---------------------------------------------------------------------------------
-const RESIDUE = /^[A-Za-z0-9]:-?\d+[A-Za-z]?$/;
+/**
+ * The grammar of the server's `parse_residue_selection` (ligandry/pocket.py `_RES_REF`): an optional chain of one or two characters and a colon, an optional
+ * three-letter residue name, a number, an optional range end (`10-20`) and an optional insertion code. The browser must not be stricter than the server: a list
+ * the server reads would be refused here, with a message that is wrong, and "Suggest box" would stay disabled.
+ */
+const RESIDUE = /^(?:[A-Za-z0-9]{1,2}:)?(?:[A-Z]{3})?-?\d+(?:--?\d+)?[A-Z]?$/;
 
-/** Parses `A:461, B:466` into tokens and reports the first bad one (syntax only; the server validates meaning, L11). */
+/** Parses `A:461, B:466, A:10-20, 455` into tokens and reports the first bad one (syntax only; the server validates meaning, L11). */
 export function parseResidues(text: string): { tokens: string[]; bad: string | null } {
   const tokens = text
     .split(/[\s,;]+/)
