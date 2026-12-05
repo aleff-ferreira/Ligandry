@@ -437,6 +437,31 @@ def _library_checks(draft: Draft, ctx: PlanContext) -> Tuple[Optional[str], List
         return None, []
 
 
+CONTROL_ROLES = ("control_binder", "control_nonbinder")
+
+
+def library_control_roles(library_id: str, names: Sequence[str]) -> Dict[str, str]:
+    """name -> `control_binder` or `control_nonbinder` for those of `names` the molecule set flags that way now (a name with no flag is not in it). The Plan
+    keeps what it saw when it was made and Start compares it with this (`gate.stale_inputs`): a control flagged the other way, or un-flagged, in between
+    is a change the person has not reviewed (N023). Raises when the set cannot be read."""
+    wanted = set(names)
+    if not wanted:
+        return {}
+    from ..api.libraries import _dir, _store
+    rows = list(_store(_dir(library_id)).iter_columns(("name", "role"), where="role IS NOT NULL"))
+    return {name: role for name, role in rows if name in wanted and role in CONTROL_ROLES}
+
+
+def _controls_without_role_notice(library_id: str, names: List[str]) -> Notice:
+    """`X-CONTROL-NO-ROLE`: a control with no flag counts as a binder in the hit gate and the ROC AUC (`results.control_kind`: the list of controls held
+    binders alone before flags existed; the sealed Record names the ones counted that way). Said before Start, so it is never a surprise afterwards."""
+    cat = _catalogue()
+    return _notice("X-CONTROL-NO-ROLE", "heads_up", cat.text("plan.X-CONTROL-NO-ROLE.title", count=len(names)),
+                   cause=cat.text("plan.X-CONTROL-NO-ROLE.cause"), effect=cat.text("plan.X-CONTROL-NO-ROLE.effect"), count=len(names), ligands=names[:50],
+                   subject=Subject(kind="library", id=library_id), id=f"X-CONTROL-NO-ROLE:{library_id}",
+                   fixes=[Fix(id="molecules", label="Flag them on the Molecules step", kind="navigate", to="molecules")])
+
+
 def _unchecked_notice(library_id: str, state: str) -> Notice:
     """`X-LIB-NOT-CHECKED`: the check of the set (syntax, properties, flags) did not finish, so nothing the plan reads from it was ever known to be valid."""
     cat = _catalogue()
@@ -863,6 +888,15 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     check_state, salt_names = _library_checks(draft, ctx)
     if draft.molecules.library_id and check_state not in (None, "done"):         # the set's own check did not finish: the plan says so (N072)
         notices.append(_unchecked_notice(draft.molecules.library_id, check_state))
+    control_roles: Optional[Dict[str, str]] = None                              # the flags of the controls as the set has them now: Start compares them (N023)
+    if draft.molecules.library_id and draft.molecules.controls:
+        try:
+            control_roles = library_control_roles(draft.molecules.library_id, draft.molecules.controls)
+        except Exception:                                                       # noqa: BLE001  a set that cannot be read here (a mocked loader): nothing is claimed
+            control_roles = None
+    unflagged = [name for name in draft.molecules.controls if control_roles is not None and name not in control_roles]
+    if unflagged:
+        notices.append(_controls_without_role_notice(draft.molecules.library_id, unflagged))      # type: ignore[arg-type]
     in_the_plan = {l.name for l in ligands}
     unresolved = [name for name in salt_names if name in in_the_plan]           # a salt nobody chose a treatment for is a Decision, never a silent cut (N063)
     if unresolved:
@@ -1768,7 +1802,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                "left_out": left_out, "audit_mode": audit_mode, "scope": [l.name for l in scope],
                "skips": {ep.id: {r.name: r.cells[ep.id][1] for r in rows if r.cells.get(ep.id, ("", ""))[0] in ("skipped", "left_out")} for ep in engine_plans},
                "engine_params": {ep.id: ep.params for ep in engine_plans}, "box": {"center": list(box.center), "size": list(box.size)} if box else None,
-               "ph": draft.target.ph, "spacing": draft.pocket.spacing, "controls": list(draft.molecules.controls),
+               "ph": draft.target.ph, "spacing": draft.pocket.spacing, "controls": list(draft.molecules.controls), "control_roles": control_roles,
                "controls_first": bool(draft.trust_checks.controls_first), "redock": bool(draft.trust_checks.redock),
                "keep_waters": (receptor.water_choice in ("keep", "selected")) if receptor else (draft.target.waters in ("keep", "selected")),
                "histidines": dict(receptor.histidines) if receptor else {},

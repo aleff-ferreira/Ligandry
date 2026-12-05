@@ -1776,6 +1776,66 @@ def _rename_in_selection(store: LibStore, old: str, new: str) -> None:
         store.set_meta("selection", {**selection, "names": [new if n == old else n for n in selection["names"]]})
 
 
+def _renamed_in_draft(doc: Dict[str, Any], old: str, new: str) -> Optional[Dict[str, Any]]:
+    """`doc` (a stored draft) with the molecule `old` called `new` wherever the draft names it, or None when it does not name it: the molecules it selects
+    (`molecules.selection.names`) or leaves out (`exclude`, `selection.exclude`), its controls and its retype answers, the answer about the molecule's own
+    rigid-body Decision and its flexibility overrides."""
+    out = json.loads(json.dumps(doc))
+    touched = False
+
+    def swap(names: Any) -> Any:
+        nonlocal touched
+        if isinstance(names, list) and old in names:
+            touched = True
+            return [new if n == old else n for n in names]
+        return names
+
+    def rekey(mapping: Any) -> Any:
+        nonlocal touched
+        if isinstance(mapping, dict) and old in mapping:
+            touched = True
+            return {(new if k == old else k): v for k, v in mapping.items()}
+        return mapping
+
+    molecules = out.get("molecules") or {}
+    for key in ("exclude", "controls"):
+        if key in molecules:
+            molecules[key] = swap(molecules[key])
+    if isinstance(molecules.get("selection"), dict):
+        for key in ("names", "exclude"):
+            if key in molecules["selection"]:
+                molecules["selection"][key] = swap(molecules["selection"][key])
+    if "retype" in molecules:
+        molecules["retype"] = rekey(molecules["retype"])
+    flexibility = out.get("flexibility") or {}
+    for key in ("ligands", "per_ligand"):
+        if key in flexibility:
+            flexibility[key] = rekey(flexibility[key])
+    decisions, own = out.get("decisions"), f"rigid_body_found:{old}"
+    if isinstance(decisions, dict) and own in decisions:
+        out["decisions"] = {(f"rigid_body_found:{new}" if key == own else key): value for key, value in decisions.items()}
+        touched = True
+    return out if touched else None
+
+
+def _rename_in_drafts(library_id: str, old: str, new: str) -> None:
+    """The drafts that use this set name its molecules too: follow a rename, or the plan of such a draft no longer finds the molecule and leaves it out
+    without a word (N074). A draft that started a screen keeps what that screen was sealed with. A draft that is open in a tab meets the change as any other
+    edit made elsewhere: its ETag moved."""
+    from ..plan.store import DraftStore, NotFound, data_dir as drafts_dir
+    store = DraftStore(drafts_dir())
+    for summary in store.list():
+        try:
+            doc, _ = store.get(summary["id"])
+        except NotFound:
+            continue
+        if doc.get("status") == "started" or (doc.get("molecules") or {}).get("library_id") != library_id:
+            continue
+        renamed = _renamed_in_draft(doc, old, new)
+        if renamed is not None:
+            store.replace(summary["id"], renamed, None)
+
+
 STRUCTURE_FORMATS = ("sdf", "mol2", "pdb")             # the structure files the preparation builds from (`prep.ligands.BUILDABLE`)
 DESCRIBED_FLAGS = ("SALT", "ELEMENT", "ATOMTYPE_NO_MAP", "IONISABLE_DRAWN_NEUTRAL")      # the flags the worker derives from the structure
 
@@ -1855,6 +1915,7 @@ def patch_ligand(library_id: str, name: str, body: LigandPatch) -> Dict[str, Any
                 fields.update(_largest_fields(d, row))
             fields["salt_choice"] = body.salt_choice
             fields["selected"] = 0 if body.salt_choice == "reject" else (0 if row.get("duplicate_of") else 1)
+        renamed_from = name
         with store.transaction():                                         # the fields, the new name and the records that name it: all or none
             if fields:
                 store.update(name, **fields)
@@ -1863,6 +1924,8 @@ def patch_ligand(library_id: str, name: str, body: LigandPatch) -> Dict[str, Any
                 _rename_in_selection(store, name, new_name)
                 name = new_name
                 store.set_meta("name_collisions", _name_collisions(store))
+        if new_name:
+            _rename_in_drafts(library_id, renamed_from, new_name)         # the drafts that name the molecule follow it (N074)
         if new_name or body.salt_choice is not None:                      # a role or a tag is in neither the set's identity nor its export
             _seal(d, store)
         return _row_out(store.get(name), set(store.depictions([name])))
