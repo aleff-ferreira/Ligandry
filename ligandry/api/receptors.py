@@ -13,6 +13,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -27,7 +28,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 import numpy as np
 from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from .. import p2rank, pocket, targets
 from ..paths import get_home
@@ -80,9 +81,36 @@ class BoxDoc(BaseModel):
     snapped_notes: List[str] = Field(default_factory=list, description="one sentence per edge that was snapped")
 
 
+MAX_COORDINATE_A = 1.0e5        # a box centre further than this from the origin is no structure's frame (and overflows the grid arithmetic)
+
+
+def _finite(values: Optional[List[float]]) -> Optional[List[float]]:
+    if values is not None and not all(math.isfinite(v) for v in values):
+        raise ValueError("must be finite numbers")
+    return values
+
+
+def _centre(values: Optional[List[float]]) -> Optional[List[float]]:
+    _finite(values)
+    if values is not None and any(abs(v) > MAX_COORDINATE_A for v in values):
+        raise ValueError(f"must lie within {MAX_COORDINATE_A:g} Å of the origin")
+    return values
+
+
 class BoxIn(BaseModel):
+    """A box as sent: finite numbers, and a centre within reach of any structure. (The size has its own checks: `BOX-SIZE`.)"""
     center: List[float] = Field(min_length=3, max_length=3)
     size: List[float] = Field(min_length=3, max_length=3)
+
+    @field_validator("center")
+    @classmethod
+    def _centre_ok(cls, v: List[float]) -> List[float]:
+        return _centre(v)
+
+    @field_validator("size")
+    @classmethod
+    def _size_ok(cls, v: List[float]) -> List[float]:
+        return _finite(v)
 
 
 class CheckNotice(Notice):
@@ -218,6 +246,16 @@ class BoxCheckIn(BaseModel):
     spacing: float = Field(pocket.DEFAULT_SPACING, gt=0.05, le=2.0)
     engines: List[str] = Field(default_factory=lambda: ["autodock-gpu", "gnina"])
     library_id: Optional[str] = None
+
+    @field_validator("center")
+    @classmethod
+    def _centre_ok(cls, v: Optional[List[float]]) -> Optional[List[float]]:
+        return _centre(v)
+
+    @field_validator("size")
+    @classmethod
+    def _size_ok(cls, v: Optional[List[float]]) -> Optional[List[float]]:
+        return _finite(v)
     reference_file_id: Optional[str] = None
     reference: Optional[ReferenceIn] = None
     residues: Optional[Any] = None
@@ -1409,6 +1447,11 @@ def save_pocket(target_id: str, body: SavePocketIn) -> Dict[str, Any]:
     return out
 
 
+    bad = [i for i, s in enumerate(body.box.size) if not (pocket.SIZE_MIN <= s <= pocket.SIZE_MAX)]
+    if bad:                                                                    # a saved box must be one a run can use: the control's own range
+        raise api_error(422, "BOX-SIZE", f"Each box size must be between {pocket.SIZE_MIN:g} and {pocket.SIZE_MAX:g} Å.",
+                        fields=[{"type": "value_error", "loc": ["body", "box", "size", i], "msg": "between the limits",
+                                 "input": body.box.size[i]} for i in bad])
 @router.delete("/{target_id}/pockets/{pocket_id}", response_model=PocketDeleted)
 def delete_pocket(target_id: str, pocket_id: str) -> Dict[str, Any]:
     doc = _load(target_id)
