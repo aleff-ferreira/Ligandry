@@ -680,11 +680,13 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
     if not receptor or not Path(receptor).is_file():
         raise _refused("PLAN_STALE", "The protein file this plan was computed from is gone.",
                        "Changed since you looked: protein file.", current={"plan": plan, "diff": _diff_doc(["protein file"])}, plan_id=plan_id)
-    from ..plan.planner import checked_by_plan, conformer_seed_of, remainder_policy_of
+    from ..plan.planner import bands_of, checked_by_plan, conformer_seed_of, remainder_policy_of
     conformer_seed = conformer_seed_of(private.get("seed"), (plan.get("molecules") or {}).get("shape_seed"))     # 0 is a seed, not "unset"
     remainder = remainder_policy_of(plan)                           # what the run does with the molecules the sampled audit did not check (F257)
+    bands = {e["id"]: bands_of(e) for e in plan.get("engines", []) if e.get("use", True)}          # the values the Plan shows per band of free bonds
     for entry in engines_cfg:
         entry["remainder_policy"] = remainder
+        entry.update(bands.get(entry["engine_id"]) or {})
     keep_waters = bool(private.get("keep_waters", False))
     histidines: Dict[str, str] = dict(private.get("histidines") or {})
     if target_id:
@@ -952,9 +954,12 @@ class _Fanout:
 def _engine_runs(config: Dict[str, Any]) -> List[EngineRun]:
     out = []
     for e in config["engines"]:
+        bands = {int(k): dict(v) for k, v in (e.get("bucket_params") or {}).items()}      # a configuration stored before the Plan's bands ran has none
+        grouping = {"buckets": tuple(int(b) for b in e["bucket_bounds"])} if bands and e.get("bucket_bounds") else {}
         out.append(EngineRun(e["engine_id"], dict(e.get("params") or {}), e.get("workers") or 1, e.get("batch_size"), None,
                              e.get("timeout"), seconds_per_ligand=e.get("seconds_per_ligand"), skip=dict(e.get("skip") or {}),
-                             seeds=[int(s) for s in (e.get("seeds") or [])], remainder_policy=e.get("remainder_policy")))
+                             seeds=[int(s) for s in (e.get("seeds") or [])], remainder_policy=e.get("remainder_policy"),
+                             bucket_params=bands, **grouping))
     return out
 
 

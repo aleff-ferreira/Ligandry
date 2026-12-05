@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from ..engines import REGISTRY
 from .models import Ack, Draft, DecisionAnswer, EngineDraft, FlexibilityDraft, LigandDraft, MoleculesDraft, PocketDraft, REMAINDER_ANSWERS, TargetDraft
 from .plan import PlanContext, compute_plan
+from .presets import bucket_settings
 
 LEGACY_OPTIONS = {"dock_as_supplied": "dock_rigid", "dock_as_is": "dock_as_is", "leave_out": "leave_out", "re_prepare": "re_prepare",
                   "dock_rigid": "dock_rigid"}
@@ -92,6 +93,14 @@ def remainder_policy_of(plan: Dict[str, Any]) -> Optional[str]:
     return policy if audit.get("method") == "stratified_sample" and policy in REMAINDER_ANSWERS else None
 
 
+def bands_of(engine_plan: Dict[str, Any]) -> Dict[str, Any]:
+    """`bucket_bounds` and `bucket_params` for the run configuration of a Plan's engine: the values the Plan shows for each band of free bonds
+    (`engines[].buckets[]`), which the run gives to the batches of that band (`runner.EngineRun.params_for`). {} unless the bands differ: an engine
+    with one set of values runs with `params` alone. Both builders of a run configuration call this, so what the Plan shows is what runs."""
+    return bucket_settings(engine_plan.get("id") or engine_plan.get("engine_id") or "", (engine_plan.get("preset") or {}).get("id") or "balanced",
+                           engine_plan.get("buckets"))
+
+
 def checked_by_plan(ledger: Sequence[Dict[str, Any]]) -> List[str]:
     """The names of the molecules the plan audited (its ledger rows say so): the rest are what the run is left to find out."""
     return sorted(row["name"] for row in ledger if row.get("audited"))
@@ -113,7 +122,7 @@ def run_config(plan: Dict[str, Any], private: Dict[str, Any], draft: Optional[Di
         engines.append({"engine_id": ep["id"], "params": dict((private.get("engine_params") or {}).get(ep["id"]) or ep.get("params") or {}),
                         "workers": ep.get("workers") or 1, "batch_size": ep.get("batch_size"), "timeout": ep.get("timeout_s"),
                         "seconds_per_ligand": estimate.get("high"), "skip": dict((private.get("skips") or {}).get(ep["id"]) or {}),
-                        "seeds": list(ep.get("seeds") or []), "remainder_policy": remainder})
+                        "seeds": list(ep.get("seeds") or []), "remainder_policy": remainder, **bands_of(ep)})
     receptor = private.get("prepared_receptor_path") or private.get("receptor_path")
     library_id = private.get("library_id")
     ligands = [] if library_id else [{k: l.get(k) for k in ("name", "smiles", "sequence", "path")} for l in private.get("ligands") or []]

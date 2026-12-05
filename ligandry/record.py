@@ -738,20 +738,38 @@ def receipts_for(run: Dict[str, Any], results: Iterable[Dict[str, Any]], record:
             out.append(_receipt("engine_version", None, eid, planned_version, None, "not_verifiable", NOT_REPORTED.format(engine=name)))
         stops = [r["meta"].get("stop") for r in engine_rows if isinstance(r.get("meta"), dict) and r["meta"].get("stop")]
         nrun = (ep.get("params") or {}).get("nrun")
+        # an engine whose Plan showed different values per band of free bonds, and whose screen ran them (`observed.buckets`): what was planned and what
+        # was run are said band by band; a screen that ran before the bands were applied has none, and is read as it always was
+        bands_run = {int(i): info for i, info in ((meta.get("bucket_runs") or {}).get(eid) or {}).items() if isinstance(info, dict)}
+        plan_bands = {i: b for i, b in enumerate(ep.get("buckets") or []) if isinstance(b, dict)}
+        band_label = lambda i: (plan_bands.get(i) or {}).get("label") or f"band {i}"          # noqa: E731
         if nrun is not None:
+            planned_runs = {"nrun": nrun, "autostop": (ep.get("params") or {}).get("autostop", True)}
+            per_band_runs = {band_label(i): (plan_bands.get(i) or {}).get("nrun") for i in sorted(bands_run)}
+            if len(set(per_band_runs.values())) > 1:
+                planned_runs["nrun"] = per_band_runs
             if stops:
                 known = [s for s in stops if s.get("reason") != "unknown"]
-                out.append(_receipt("runs_and_stop_reason", None, eid, {"nrun": nrun, "autostop": (ep.get("params") or {}).get("autostop", True)},
+                out.append(_receipt("runs_and_stop_reason", None, eid, planned_runs,
                                     {"stop_reasons": sorted({s.get("text", "") for s in known})}, "confirmed" if known else "not_verifiable",
                                     None if known else "the DLG has no evaluation counters", {"file": "dlg", "line": None, "field": "Number of energy evaluations performed"}))
             elif engine_rows:
-                out.append(_receipt("runs_and_stop_reason", None, eid, {"nrun": nrun}, None, "not_verifiable", NOT_REPORTED.format(engine=name)))
+                out.append(_receipt("runs_and_stop_reason", None, eid, {"nrun": planned_runs["nrun"]}, None, "not_verifiable", NOT_REPORTED.format(engine=name)))
         planned_cmd = next((c.get("argv") for c in record.get("commands", []) if c.get("engine") == eid), None)
         executed = (meta.get("commands") or {}).get(eid)
-        if planned_cmd is not None:
+
+        def tokens(argv: List[str]) -> List[str]:
+            return [t for t in argv if not t.startswith("<") and "/" not in t and "\\" not in t]
+
+        planned_bands = {i: b["command"] for i, b in plan_bands.items() if b.get("command")}
+        if planned_cmd is not None and bands_run and planned_bands:
+            ran = sorted(bands_run)                                  # each band ran the command the Plan showed for it, which is what is compared
+            wrong = [band_label(i) for i in ran if tokens(planned_bands.get(i) or []) != tokens(list(bands_run[i].get("command") or []))]
+            out.append(_receipt("command", None, eid, {band_label(i): planned_bands.get(i) for i in ran},
+                                {band_label(i): redact(list(bands_run[i].get("command") or [])) for i in ran}, "differs" if wrong else "confirmed",
+                                f"the executed argument list differs from the planned one beyond file paths: {', '.join(wrong)}" if wrong else None))
+        elif planned_cmd is not None:
             if executed:
-                def tokens(argv: List[str]) -> List[str]:
-                    return [t for t in argv if not t.startswith("<") and "/" not in t and "\\" not in t]
                 ok = tokens(planned_cmd) == tokens(list(executed))
                 out.append(_receipt("command", None, eid, planned_cmd, redact(list(executed)), "confirmed" if ok else "differs",
                                     None if ok else "the executed argument list differs from the planned one beyond file paths"))

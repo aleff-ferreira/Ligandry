@@ -539,6 +539,8 @@ class Bucket(BaseModel):
     warn: Optional[str] = None
     params: Dict[str, Any] = Field(default_factory=dict)
     evidence: Evidence = "estimate"
+    # The command line this band's batches run (the engine's `command` with this band's values), only when the bands do not all run the same values.
+    command: Optional[List[str]] = None
 
 
 class PresetDoc(BaseModel):

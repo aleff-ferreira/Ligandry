@@ -26,11 +26,13 @@ CONVERGED_SEARCH = {"heuristics": False, "nev": 2_500_000}
 # ceil(heur_evals * heurmax / (heurmax + heur_evals))), so a `--nev` is overwritten and would leave the search uncapped. This table owns the
 # values; engines/presets.py (the card) reads it.
 FAST_TRIAGE_SEARCH = {"nrun": 10, "heurmax": 1_000_000, "lsit": 100}
+# Fast triage was run on drug-like molecules only (up to 15 free bonds). From 16 free bonds nobody ran it, so those two bands are `unverified`
+# like the other presets' (the time of a molecule that size comes from `ADG_SLOW_SECONDS` and says so), not `estimate`.
 ADG_BUCKETS: Dict[str, List[Tuple[Optional[int], Dict[str, Any], str]]] = {
     "fast_triage": [(8, dict(FAST_TRIAGE_SEARCH), "estimate"),
                     (15, dict(FAST_TRIAGE_SEARCH), "estimate"),
-                    (24, dict(FAST_TRIAGE_SEARCH), "estimate"),
-                    (None, dict(FAST_TRIAGE_SEARCH), "estimate")],
+                    (24, dict(FAST_TRIAGE_SEARCH), "unverified"),
+                    (None, dict(FAST_TRIAGE_SEARCH), "unverified")],
     "balanced": [(8, {"nrun": 20}, "estimate"), (15, {"nrun": 50}, "estimate"),
                  (24, {"nrun": 100, "heurmax": 50_000_000}, "unverified"),
                  (None, {"nrun": 100, "heurmax": 50_000_000}, "unverified")],
@@ -119,6 +121,51 @@ def effective_params(engine_id: str, preset: str, params: Dict[str, Any], seed: 
     if seed is not None and "seed" not in params:
         out["seed"] = seed
     return out, buckets
+
+
+# ---- what runs in each free-bond band -------------------------------------------------------------------------------------------------------
+# The Plan shows the values of every band (`plan.engines[].buckets[].params`) and the run applies them: the batches of one band are launched with that
+# band's values, not with the dominant band's for the whole engine. Both read these two functions, so what is shown and what runs are one thing.
+BUCKETED_PRESETS = {"autodock-gpu": ADG_BUCKETS}
+
+
+def bucket_keys(engine_id: str, preset: str) -> set:
+    """The settings the preset sets differently in different bands: what a band's values are made of (a name no band's preset values mention, such
+    as the seed, the device or the maps, is the engine's own and is the same in every band)."""
+    table = BUCKETED_PRESETS.get(engine_id, {}).get(preset_id(preset))
+    return set().union(*(set(values) for _, values, _ in table)) if table else set()
+
+
+def last_band_values(engine_id: str, preset: str) -> Dict[str, Any]:
+    """The values a preset gives the band with the most free bonds (25 or more for AutoDock-GPU); {} for a preset with no bands."""
+    table = BUCKETED_PRESETS.get(engine_id, {}).get(preset_id(preset))
+    return dict(table[-1][1]) if table else {}
+
+
+def bucket_settings(engine_id: str, preset: str, buckets: Optional[List[dict]]) -> Dict[str, Any]:
+    """The two keys a run configuration carries beside an engine's `params` when the Plan shows different values per band of free bonds:
+    `bucket_bounds` (the largest free-bond count of each band but the last: how the runner groups molecules) and `bucket_params` (band number, as
+    text because the configuration is JSON, -> the values of that band). {} when the bands do not differ, or the engine has none: it then runs with
+    `params` alone."""
+    keys = bucket_keys(engine_id, preset)
+    rows = [b for b in (buckets or []) if isinstance(b, dict)]
+    bands = [{k: v for k, v in (b.get("params") or {}).items() if k in keys} for b in rows]
+    if len(rows) < 2 or all(band == bands[0] for band in bands):
+        return {}
+    return {"bucket_bounds": [b["max_free_bonds"] for b in rows if b.get("max_free_bonds") is not None],
+            "bucket_params": {str(i): band for i, band in enumerate(bands)}}
+
+
+def bucket_overlay(base: Dict[str, Any], bucket_params: Optional[Dict[Any, Dict[str, Any]]], bucket: int) -> Dict[str, Any]:
+    """The parameters a batch of band `bucket` runs with: `base` (the engine's parameters: the maps, the device, the seed) with every setting some
+    band's values name set to this band's value, or, when this band's values do not name it, taken out so the engine's own default decides (a
+    `heurmax` the Balanced preset sets from 16 free bonds up does not follow a molecule of 5 free bonds into its band). Without values for the band
+    it is `base`, unchanged."""
+    bands = {int(k): v for k, v in (bucket_params or {}).items()}
+    if bucket not in bands:
+        return dict(base)
+    named = set().union(*(set(v) for v in bands.values()))
+    return {**{k: v for k, v in base.items() if k not in named}, **bands[bucket]}
 
 
 def rate(engine_id: str, preset: str) -> Optional[Tuple[float, float, str]]:
