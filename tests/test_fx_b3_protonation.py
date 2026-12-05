@@ -72,6 +72,42 @@ def test_free_text_is_one_line_of_its_own_field(client, analysis):
         assert set(fields) >= {"SMILES", "FORMAL_CHARGE", "PH", "PREDICTED_FRACTION", "POPULATION_BASIS", "ANALYSIS_ID"}
 
 
+# ---- F048: a subset of a saved-protonation set keeps the receipt of the states it holds -------------------------------------------------
+def test_a_subset_of_a_protonation_set_keeps_its_receipt_restricted_to_its_states(client, analysis):
+    import uuid
+
+    from ligandry import record
+    from ligandry.library import protonation_receipt
+    from ligandry.paths import get_data
+
+    key, ids = analysis
+    saved = client.post(f"/api/protonation/analyses/{key}/libraries",
+                        json={"request_id": str(uuid.uuid4()), "name": "States", "states": ids, "ph": 4.76})
+    assert saved.status_code == 201, saved.text
+    lib = saved.json()["id"]
+    names = [r["name"] for r in client.get(f"/api/libraries/{lib}", params={"limit": 10, "sort": "seq"}).json()["rows"]]
+    assert names == ["Acetic_acid_supplied", "Acetic_acid_O4"]
+    sub = client.post(f"/api/libraries/{lib}/subset", json={"kind": "selection", "names": [names[1]]})
+    assert sub.status_code == 201, sub.text
+    receipt = protonation_receipt(get_data(), sub.json()["id"])
+    assert receipt is not None and [s["name"] for s in receipt["selected"]] == [names[1]] and receipt["subset_of"] == lib
+    assert receipt["parent"] == "CC(=O)O" and receipt["ph"] == 4.76 and receipt["analysis_id"] == key        # how the states were chosen travels on
+    assert receipt["selected_population"] == 0.5 and receipt["enumerated_population"] == 1.0                   # for this state, of the whole enumeration
+    sealed = record.seal(None, "123abc", {"library_id": sub.json()["id"]})
+    assert [s["name"] for s in sealed["inputs"]["library"]["protonation"]["selected"]] == [names[1]]
+    again = client.post(f"/api/libraries/{sub.json()['id']}/subset", json={"kind": "random", "n": 1, "seed": 1})        # a subset of a subset
+    assert [s["name"] for s in protonation_receipt(get_data(), again.json()["id"])["selected"]] == [names[1]]
+
+
+def test_a_subset_of_an_ordinary_set_has_no_receipt(client):
+    from ligandry.library import protonation_receipt
+    from ligandry.paths import get_data
+
+    lib = client.post("/api/libraries", files=[("files", ("a.smi", b"CCO a\nCCN b\n"))]).json()["id"]
+    sub = client.post(f"/api/libraries/{lib}/subset", json={"kind": "random", "n": 1, "seed": 2}).json()["id"]
+    assert protonation_receipt(get_data(), sub) is None
+
+
 def test_a_value_that_would_start_a_line_like_a_header_or_a_record_end_is_kept_apart():
     assert protonation._sdf_text("$$$$") == " $$$$" and protonation._sdf_text("> <X>") == " > <X>"
     assert protonation._sdf_text("a\n\nb\tc\x00d  e") == "a b c d e" and protonation._sdf_text(7.4) == "7.4"
