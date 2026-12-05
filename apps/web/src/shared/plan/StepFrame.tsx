@@ -32,6 +32,7 @@ import {
   type StepStatus,
   type WizardStepId,
 } from './model';
+import { DraftElsewhereBanner } from './DraftElsewhereBanner';
 import { NoticeRow } from './NoticeRow';
 import { Sentence } from './Sentence';
 import { SoftLink } from './SoftLink';
@@ -532,6 +533,7 @@ export function StepFrame({ step, title, children, notes, primary, continueDisab
         </div>
       </header>
       <div className="content-gutter mx-auto w-full max-w-[var(--layout-wizard-column)] flex-1 space-y-6 pb-8 pt-6">
+        <DraftElsewhereBanner />
         <ConflictBanner />
         <h1 className="page-title">{title}</h1>
         <ErrorSummary errors={fieldErrors} />

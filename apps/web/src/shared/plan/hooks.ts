@@ -8,7 +8,7 @@ import { useFeature } from '../shell';
 import { isEmptyPatch, jsonPatchAsChange, type LeafChange, type PatchOp, type Plain } from './patch';
 import type { PatchMeta } from './history';
 import { patchReceptorChoices } from './receptorChoices';
-import { wizard, type DraftChange, type DraftSync, type HistorySummary, type WizardState } from './store';
+import { wizard, type DraftChange, type DraftElsewhere, type DraftSync, type HistorySummary, type WizardState } from './store';
 import type { Fix } from '../api';
 
 function useWizardState(): WizardState {
@@ -75,6 +75,11 @@ export function useDraft(): DraftApi {
     }),
     [state.effective, state.resolved, state.sync, state.pending, state.inflight, patch, saveNow],
   );
+}
+
+/** Why the wizard has no draft when the address names one that cannot be edited here (it started a screen, or it is not there); null otherwise (F163). */
+export function useDraftElsewhere(): DraftElsewhere | null {
+  return useWizardState().elsewhere;
 }
 
 /** Takes the Plan an error response carried (the fresh one of a `PLAN_STALE`) as the Plan on screen. */
