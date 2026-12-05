@@ -517,13 +517,24 @@ def _without_export(doc: Dict[str, Any]) -> Dict[str, Any]:
     return {k: v for k, v in doc.items() if k not in EXPORT_KEYS}
 
 
+def _changed_paths(before: Any, after: Any, path: str = "") -> List[str]:
+    """The JSON pointers of the values of `before` that `after` replaced (the two come from one redaction: same keys, same list lengths)."""
+    if isinstance(before, dict) and isinstance(after, dict):
+        return [p for k in before for p in _changed_paths(before[k], after.get(k), f"{path}/{str(k).replace('~', '~0').replace('/', '~1')}")]
+    if isinstance(before, list) and isinstance(after, list) and len(before) == len(after):
+        return [p for i, (x, y) in enumerate(zip(before, after)) for p in _changed_paths(x, y, f"{path}/{i}")]
+    return [path] if before != after else []
+
+
 def export_hashes(sealed: Dict[str, Any], shipped: Dict[str, Any]) -> Dict[str, Any]:
     """What an export says about the hash of the record.json it ships (`export.hashes` in that file): the recipe, the sealed record's hash
-    (the one the Record page shows), the hash of the file as shipped by the same recipe, and whether the two differ. They differ when the
-    export replaced the server's folders (`<ligandry>`, `<home>`, UX_SPEC 11.1), which the sealed record on the machine that made it still names."""
+    (the one the Record page shows), the hash of the file as shipped by the same recipe, whether the two differ and, when they do, which
+    fields differ (at most 100 JSON pointers). They differ when the export replaced the server's folders (`<ligandry>`, `<home>`,
+    UX_SPEC 11.1), which the sealed record on the machine that made it still names."""
     content = hash_of(_without_export(shipped))
+    changed = _changed_paths(_without_export(sealed), _without_export(shipped))
     return {"recipe": HASH_RECIPE, "record_hash": sealed.get("record_hash"), "content_hash": content,
-            "redacted": content != hash_of(_without_export(sealed))}
+            "redacted": content != hash_of(_without_export(sealed)), "redacted_fields": changed[:100]}
 
 
 def verify_shipped(doc: Dict[str, Any]) -> Dict[str, Any]:
@@ -549,10 +560,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     verdict = verify_shipped(json.loads(Path(args[0]).read_text(encoding="utf-8")))
     print(json.dumps(verdict, indent=2))
     return 0 if verdict["matches_declared"] else 1
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
 
 
 def finish(record: Dict[str, Any], run: Dict[str, Any], results: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
@@ -806,3 +813,7 @@ def flex_after_run(run: Dict[str, Any], ligand: str, results: Iterable[Dict[str,
     doc["results"] = [{"engine": r["engine"], "status": r.get("status"), "flags": list((r.get("flex") or {}).get("flags") or []),
                        "valid": (r.get("flex") or {}).get("valid")} for r in rows]
     return doc
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

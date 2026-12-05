@@ -14,6 +14,7 @@ import re
 import shutil
 import time
 import zipfile
+from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -527,8 +528,12 @@ def _build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path
         if include.get("citations_bibtex"):
             add_text(zf, "citations.bib", f"% Ligandry export, plan_hash {plan_hash}\n" + _citations(table.engines, (run.get("meta") or {}).get("versions")))
         if include.get("engine_outputs"):
-            for _, engine, path in _engine_outputs(table, names):
-                add_file(zf, f"engine_outputs/{engine}/{path.name}", path)
+            outputs = _engine_outputs(table, names)
+            shared = Counter((engine, path.name) for _, engine, path in outputs)
+            for ligand, engine, path in outputs:
+                # Two molecules' files can share a name (DynamicBind's rank1_ligand_*.sdf): each then goes into a folder of its molecule.
+                where = f"{stems.get(ligand) or _safe(ligand)}/" if shared[(engine, path.name)] > 1 else ""
+                add_file(zf, f"engine_outputs/{engine}/{where}{path.name}", path)
         if include.get("maps"):
             for path in _map_files(run):
                 add_file(zf, f"maps/{path.name}", path)
