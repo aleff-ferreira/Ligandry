@@ -15,6 +15,9 @@ export const MIN_POSES = 10;
 /** The plot never reaches farther than this below rank 1: a stray outlier must not flatten the part that matters. */
 const PLOT_REACH_KCAL = 3;
 
+/** Which distance `rmsdToBest` is: with symmetric atoms matched, or the engine's file order (no symmetry correction, so a flipped group counts as far). */
+export type RmsdBasis = "symmetry" | "file_order";
+
 export interface LandscapePoseInput {
   /** The pose's score in kcal/mol, lower is better. */
   energy: number | null | undefined;
@@ -23,6 +26,8 @@ export interface LandscapePoseInput {
 }
 
 export interface PoseLandscapeView {
+  /** Which distance the count of rivals was made with, so the page can say it. */
+  rmsdBasis: RmsdBasis;
   total: number;
   best: number;
   worst: number;
@@ -38,8 +43,8 @@ export interface PoseLandscapeView {
 
 const finite = (value: number | null | undefined): value is number => typeof value === 'number' && Number.isFinite(value);
 
-/** The landscape of one engine's poses, or null when there are too few scored poses to say anything. */
-export function poseLandscape(poses: readonly LandscapePoseInput[]): PoseLandscapeView | null {
+/** The landscape of one engine's poses, or null when there are too few scored poses to say anything. `rmsdBasis` names the distance the poses carry. */
+export function poseLandscape(poses: readonly LandscapePoseInput[], rmsdBasis: RmsdBasis = "file_order"): PoseLandscapeView | null {
   const scored = poses.filter((p): p is LandscapePoseInput & { energy: number } => finite(p.energy));
   if (scored.length < MIN_POSES) return null;
   const sorted = [...scored].sort((a, b) => a.energy - b.energy);
@@ -53,6 +58,7 @@ export function poseLandscape(poses: readonly LandscapePoseInput[]): PoseLandsca
   // Without distances, a crowd of five or more inside the window is the most that can honestly be said.
   const crowded = rivals === null ? withinOne >= 5 : rivals > 0;
   return {
+    rmsdBasis,
     total: sorted.length,
     best,
     worst,
