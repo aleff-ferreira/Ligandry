@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import random
 import re
 import statistics
@@ -479,6 +480,58 @@ def _engine_seed(dhash: str, engine_id: str, given: Optional[int]) -> Tuple[int,
     if given is not None:
         return given, "chosen"
     return random.Random(f"{dhash}:{engine_id}").randint(1, 99999), "managed"
+
+
+SEED_MAX = 2 ** 32 - 1                  # engines read a seed as an unsigned 32-bit number (AutoDock-GPU: sscanf %u): another value runs with another seed
+
+
+def _seed_in(params: Dict[str, Any]) -> Optional[int]:
+    """The seed the person typed among an engine's parameters, when it is a whole number."""
+    seed = params.get("seed")
+    return seed if isinstance(seed, int) and not isinstance(seed, bool) else None
+
+
+def _replicate_seeds(given: Sequence[int], first: int, replicates: int) -> List[int]:
+    """The seed of each replicate: the seeds the person listed, in the order given, one per replicate; a list shorter than the replicates (a single
+    seed, or the managed one) goes on counting up from its last seed. A listed [10, 20, 30] became [10, 11, 12]."""
+    out = list(given[:replicates]) or [first]
+    while len(out) < replicates:
+        out.append(out[-1] + 1)
+    return out
+
+
+def param_problems(schema: Dict[str, Dict[str, Any]], params: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """What the engine's own schema says is wrong with `params`, as (field, sentence): a value of another type, one outside `minimum` and `maximum`,
+    one that is not in `enum`. A key the schema does not know is the engine's business and a null is unset; the schema is whatever the engine
+    declares, so a range it adds is checked without a change here."""
+    def shown(bound: float) -> str:
+        return str(int(bound)) if float(bound).is_integer() else f"{bound:g}"
+
+    out: List[Tuple[str, str]] = []
+    for key, value in params.items():
+        prop = schema.get(key)
+        if not isinstance(prop, dict) or value is None:
+            continue
+        number = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        kind = prop.get("type")
+        low, high = prop.get("minimum"), prop.get("maximum")
+        span = ("" if low is None and high is None else f" from {shown(low)} to {shown(high)}" if None not in (low, high)
+                else f" from {shown(low)}" if high is None else f" up to {shown(high)}")
+        if kind == "integer" and not (number and float(value).is_integer()):
+            out.append((key, f"{key} must be a whole number{span}, not {value!r}."))
+        elif kind == "number" and not number:
+            out.append((key, f"{key} must be a number{span}, not {value!r}."))
+        elif kind == "boolean" and not isinstance(value, bool):
+            out.append((key, f"{key} must be on or off, not {value!r}."))
+        elif kind == "string" and not isinstance(value, str):
+            out.append((key, f"{key} must be text, not {value!r}."))
+        elif kind == "array" and not isinstance(value, (list, tuple)):
+            out.append((key, f"{key} must be a list, not {value!r}."))
+        elif number and ((low is not None and value < low) or (high is not None and value > high)):
+            out.append((key, f"{key} must be a {'whole ' if kind == 'integer' else ''}number{span}, not {value!r}."))
+        elif prop.get("enum") and value not in prop["enum"]:
+            out.append((key, f"{key} must be one of {', '.join(str(o) for o in prop['enum'])}, not {value!r}."))
+    return out
 
 
 def _device_index(device: Optional[str], engine: Engine) -> Optional[int]:
@@ -1128,14 +1181,29 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     sample_name = active[0].name if active else "<molecule>"
     for engine, ed, installed, message in engine_rows:
         pid = preset_id(ed.preset)
-        seed_value, seed_status = _engine_seed(dhash, engine.id, ed.seed)
+        seed_value, seed_status = _engine_seed(dhash, engine.id, ed.seed if ed.seed is not None else _seed_in(ed.params))
         params, buckets = effective_params(engine.id, pid, ed.params, seed_value, free_counts)
+        if seed_status == "chosen":
+            params["seed"] = seed_value                  # the first seed of the plan is the one the command gets, whichever of `seeds` and the parameters named one
         from_preset = preset_values(engine.id, pid, free_counts)
         device_key = getattr(engine, "device_param", None)
         device = _device_index(ed.device, engine)
         if device is not None and device_key:
             params[device_key] = device
-        seeds[engine.id] = [seed_value + i for i in range(ed.replicates)]
+        seeds[engine.id] = _replicate_seeds(ed.seeds, seed_value, ed.replicates)
+        out_of_range = [s for s in seeds[engine.id] if not 0 <= s <= SEED_MAX]
+        if out_of_range:
+            cat = _catalogue()
+            notices.append(_notice("E_SEED_RANGE", "blocker", cat.text("plan.E_SEED_RANGE.title", engine=engine.name, seed=out_of_range[0]),
+                                   cause=cat.text("plan.E_SEED_RANGE.cause", max=f"{SEED_MAX:,}"), effect=cat.text("plan.E_SEED_RANGE.effect"),
+                                   subject=Subject(kind="engine", id=engine.id),
+                                   fixes=[Fix(id="engines", label="Open engine settings", kind="navigate", to="engines")]))
+        for key, problem in param_problems(_schema_labels(engine), {k: v for k, v in params.items() if k != "seed"}):
+            cat = _catalogue()
+            notices.append(_notice("E_PARAM_INVALID", "blocker", cat.text("plan.E_PARAM_INVALID.title", engine=engine.name, field=key),
+                                   cause=cat.text("plan.E_PARAM_INVALID.cause", problem=problem), effect=cat.text("plan.E_PARAM_INVALID.effect"),
+                                   subject=Subject(kind="engine", id=engine.id), id=f"E_PARAM_INVALID:{engine.id}:{key}",
+                                   fixes=[Fix(id="engines", label="Open engine settings", kind="navigate", to="engines")]))
         formats = reads[engine.id]
         reads_file = formats[0] if formats else "smiles"
         honours = dict(HONOURS.get(engine.id, {}).get(reads_file) or (HONOURS.get(engine.id, {}).get("pdbqt") if formats else INTERNAL) or INTERNAL)
