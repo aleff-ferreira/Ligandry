@@ -22,6 +22,8 @@ vi.mock('../../shared/system', async (importOriginal) => ({
 }));
 
 const RUN_ID = 'run-problems-test';
+/** The page size the CSV download asks for: larger than the table's, because it takes the whole ledger. */
+const CSV_READ = 1000;
 
 /** A row of `GET /api/runs/{id}/ledger`, as the server builds it (ligandry/api/runs.py `_ledger_rows`). */
 const row = (ligand: string, engine: string, extra: Record<string, unknown> = {}) => ({
@@ -182,7 +184,7 @@ describe('RunProblemsPage', () => {
   it('F201: Download CSV writes a CSV of every row of every page, one line per molecule and engine (not a JSON file behind a ?format=csv link)', async () => {
     const all = [row('aa', 'apibroken'), row('aa', 'apibroken2'), row('bbbb', 'apibroken')];
     const { container, ledgerCalls } = await mountProblems((query) => {
-      if (query.limit === 1000 && !query.cursor) return ledgerDoc(all.slice(0, 2), { next: 'csv-2', total: 3 });
+      if (query.limit === CSV_READ && !query.cursor) return ledgerDoc(all.slice(0, 2), { next: 'csv-2', total: 3 });
       if (query.cursor === 'csv-2') return ledgerDoc(all.slice(2), { total: 3 });
       return ledgerDoc(all);
     });
@@ -204,7 +206,7 @@ describe('RunProblemsPage', () => {
 
   it('F201: a failed CSV download shows the error and writes no file', async () => {
     const { container } = await mountProblems((query) => {
-      if (query.limit === 1000) throw toAppError(500, { code: 'E_INTERNAL', severity: 'failure', title: 'The ledger could not be read.', fixes: [] });
+      if (query.limit === CSV_READ) throw toAppError(500, { code: 'E_INTERNAL', severity: 'failure', title: 'The ledger could not be read.', fixes: [] });
       return ledgerDoc([row('a', 'e1')]);
     });
     await waitFor(() => expect(container.querySelectorAll('[data-ledger-row]')).toHaveLength(1));
