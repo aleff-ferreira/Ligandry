@@ -10,7 +10,7 @@ import { api, asAppError, componentsQuery, engineQuery, engineSchemaQuery, keys,
 import { formatAbsolute, formatBytes, formatDuration, formatRelative } from '../../shared/lib';
 import { copy, copyCode, hasCopy } from '../../shared/messages';
 import { useBreadcrumb } from '../../shared/shell';
-import { ComponentCard, DeviceCard, Measure, WRAP_LABELS, useJobRun } from '../../shared/system';
+import { ComponentCard, DeviceCard, Measure, WRAP_LABELS, jobFailure, useJobRun } from '../../shared/system';
 import { Button, CopyField, ErrorPanel, Figure, Skeleton } from '../../shared/ui';
 import { cardFor } from './card';
 import { limitBasis } from './limits';
@@ -81,6 +81,8 @@ export function EngineDetailPage() {
   const card = component ? cardFor(component, doc, titles, status.data, system.data?.machine_changed) : null;
   const dependants = (component?.dependants ?? []).map((d) => titles[d] ?? d);
   const probing = probe.status === 'starting' || probe.status === 'running';
+  // A check of the limits that could not start, could not be followed or failed on the server says why, in four parts (H6).
+  const probeFailure = jobFailure(probe, copy('engines.manage.probe.job', { title: doc.name }));
   const rows: [string, number | null | undefined, string][] = [
     [copy('ui.engines_page.max_torsions'), limits?.max_torsions, copy('engines.manage.unit_free_bonds')],
     [copy('ui.engines_page.max_atoms'), limits?.max_atoms, copy('engines.manage.unit_atoms')],
@@ -93,6 +95,8 @@ export function EngineDetailPage() {
     <div className={`content-gutter mx-auto w-full max-w-[var(--layout-wizard-column)] space-y-6 py-6 ${WRAP_LABELS}`} data-engine-detail={doc.id}>
       <span className="sr-only">ENGINES</span>
       <h1 className="sr-only">{doc.name}</h1>
+
+      {actions.error ? <ErrorPanel error={actions.error} alert /> : null}
 
       {component && card ? (
         <ComponentCard
@@ -203,7 +207,7 @@ export function EngineDetailPage() {
             </div>
           ))}
         </dl>
-        {probe.error ? <p className="text-sm text-crit-text" role="alert">{probe.error.title}</p> : null}
+        {probeFailure ? <ErrorPanel error={probeFailure} alert /> : null}
       </section>
 
       {doc.selftest ? (

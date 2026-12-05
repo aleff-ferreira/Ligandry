@@ -229,6 +229,7 @@
   "ui.error.details_label": "Details to copy",
   "ui.toast.copied": "Copied",
   "ui.toast.copy_failed": "Could not copy it. Select it here and copy it yourself: {text}",
+  "ui.toast.appearance_not_saved": "Your choice applies here but was not saved: {title}",
   "ui.toast.draft_saved": "Draft saved",
   "ui.toast.label": "Notifications",
   "ui.figure.not_available": "not available: {reason}",
