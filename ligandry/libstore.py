@@ -59,6 +59,9 @@ TEXT = {"name", "smiles", "canonical", "sequence", "format", "role", "source_fil
 BOOLS = {"selected", "is_3d", "duplicate", "described"}
 LISTS = {"tag": "tags", "tags": "tags", "flag": "flags", "flags": "flags", "precheck": "flags", "prechecks": "flags"}
 NULL_LAST = 1e300
+# What a selection may contain: a repeat never enters it, and neither does a salt the user rejected. One predicate, so no kind of
+# selection and no copy of a set can bring a rejected mixture back to the planner.
+SELECTABLE = "duplicate_of IS NULL AND (salt_choice IS NULL OR salt_choice != 'reject')"
 # The rule that marked a set's repeats, kept in the set's `duplicates_rule`: 1 = every entry by its canonical structure (a set
 # made before rule 2 carries no mark), 2 = a supplied PDBQT by its content.
 DUPLICATES_RULE = 2
@@ -612,7 +615,9 @@ class LibStore:
                     dupes.append((first[key], r["name"]))
                 else:
                     first[key] = r["name"]
-            db.execute("UPDATE ligands SET duplicate_of=NULL, selected=1 WHERE duplicate_of IS NOT NULL")
+            # a row that stops being a repeat is selected again, unless the user rejected its salt: that choice stays
+            db.execute("UPDATE ligands SET duplicate_of=NULL, selected=CASE WHEN salt_choice='reject' THEN 0 ELSE 1 END "
+                       "WHERE duplicate_of IS NOT NULL")
             db.executemany("UPDATE ligands SET duplicate_of=?, selected=0 WHERE name=?", dupes)
             db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", ("duplicates_rule", json.dumps(DUPLICATES_RULE)))
         return len(dupes)
