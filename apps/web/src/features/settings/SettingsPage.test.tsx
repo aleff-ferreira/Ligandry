@@ -6,7 +6,7 @@ import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRou
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, defaultsQuery, keys, settingsQuery, systemQuery } from '../../shared/api';
+import { AppError, api, defaultsQuery, keys, settingsQuery, systemQuery } from '../../shared/api';
 import { clearReceptorEdits, planFixtures as f } from '../../shared/plan';
 import { DEFAULT_APPEARANCE, useUiStore } from '../../shared/shell';
 import { ToastProvider, TooltipProvider, clearFieldErrors } from '../../shared/ui';
@@ -268,5 +268,66 @@ describe('the glossary beside a label', () => {
     await open('privacy', doc());
     const row = document.querySelector('[data-setting="msa_server"]') as HTMLElement;
     expect(within(row).getByRole('button', { name: /^Explain/ })).not.toBeNull();
+  });
+});
+
+describe('a save the server refused', () => {
+  const refused = () => new AppError({ code: 'E_VALIDATION', status: 422, title: 'Ligandry could not save that setting.', cause: 'The server refused the value.' });
+  // The error panel, not the live region that announces it to a screen reader.
+  const errorPanel = () => document.querySelector<HTMLElement>('[data-error-code="E_VALIDATION"]');
+  const saidOnPage = async () => {
+    await waitFor(() => expect(errorPanel()).not.toBeNull());
+    expect(within(errorPanel() as HTMLElement).getByText('Ligandry could not save that setting.')).not.toBeNull();
+  };
+
+  it('says so on the page instead of letting the switch snap back unexplained, and the next save that works takes the message away', async () => {
+    const put = vi.spyOn(api, 'PUT').mockRejectedValueOnce(refused()).mockResolvedValueOnce(answer(doc({ privacy: { pdb_fetch: false } })));
+    await open('privacy', doc());
+    const row = document.querySelector('[data-setting="pdb_fetch"]') as HTMLElement;
+    await userEvent.click(within(row).getByRole('switch'));
+    await saidOnPage();
+    expect(within(errorPanel() as HTMLElement).getByText('The server refused the value.')).not.toBeNull();
+    // What is shown is what is stored: the switch is still on.
+    expect(within(row).getByRole('switch').getAttribute('aria-checked')).toBe('true');
+
+    await userEvent.click(within(row).getByRole('switch'));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(errorPanel()).toBeNull());
+  });
+
+  it('says so on a page with a text setting', async () => {
+    vi.spyOn(api, 'PUT').mockRejectedValue(refused());
+    await open('network', doc());
+    const field = screen.getByRole('textbox', { name: /Proxy/ });
+    fireEvent.change(field, { target: { value: 'http://proxy:3128' } });
+    fireEvent.blur(field);
+    await saidOnPage();
+  });
+
+  it('says so on a page with a number, and the Reset all of a page that cannot save says so too', async () => {
+    vi.spyOn(api, 'PUT').mockRejectedValue(refused());
+    await open('computer', doc({ computer: { cpu_thread_limit: 8 } }));
+    await userEvent.click(screen.getByRole('button', { name: 'Reset these settings to the defaults' }));
+    await saidOnPage();
+  });
+
+  it('a LAN switch that was refused shows no token, and says why', async () => {
+    vi.spyOn(api, 'PUT').mockRejectedValue(refused());
+    await open('advanced', doc());
+    await userEvent.click(within(document.querySelector('[data-setting="lan"]') as HTMLElement).getByRole('switch'));
+    await saidOnPage();
+    expect(screen.queryByText('This token is shown once.')).toBeNull();
+  });
+});
+
+describe('what only takes effect at the next start', () => {
+  it('says so under the LAN switch and under the port, the two settings the server reads when it starts', async () => {
+    await open('advanced', doc());
+    for (const id of ['lan', 'port']) {
+      const row = document.querySelector(`[data-setting="${id}"]`) as HTMLElement;
+      expect(within(row).getByText('Takes effect the next time Ligandry starts.')).not.toBeNull();
+    }
+    // ... and under nothing else on the page.
+    expect(screen.getAllByText('Takes effect the next time Ligandry starts.')).toHaveLength(2);
   });
 });

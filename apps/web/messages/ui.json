@@ -636,6 +636,7 @@
   "ui.settings.advanced.lan": "Allow other computers to connect",
   "ui.settings.advanced.lan_warning": "Anyone on your network who has this token can run programs on this computer through Ligandry.",
   "ui.settings.advanced.token_once": "This token is shown once.",
+  "ui.settings.advanced.restart_note": "Takes effect the next time Ligandry starts.",
   "ui.settings.advanced.port": "Port",
   "ui.settings.advanced.background": "Run Ligandry in the background at login",
   "ui.settings.advanced.background_help": "A user-level service. On WSL this needs systemd.",
