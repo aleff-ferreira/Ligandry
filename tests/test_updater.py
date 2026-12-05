@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import http.server
 import io
 import json
+import threading
 import urllib.error
+import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -160,6 +163,74 @@ def test_cli_update_check_json(monkeypatch, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["update_available"] is True
     assert out["latest_version"] == "0.2.0"
+
+
+@pytest.fixture
+def two_hosts(monkeypatch, tmp_path):
+    """Origin A (127.0.0.1) redirects `/asset` to origin B (`localhost`, another host name, as a release asset goes to a CDN) and
+    `/same` to its own `/final`; both record the Authorization header every request carried."""
+    monkeypatch.setenv("LIGANDRY_HOME", str(tmp_path / "prefix"))
+    monkeypatch.setenv("LIGANDRY_DATA", str(tmp_path / "data"))
+    for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    settings.apply({"network": {"work_offline": False}})
+    seen = {"a": [], "b": []}
+    ports = {}
+
+    def origin(key, routes):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen[key].append((self.path, self.headers.get("Authorization")))
+                status, location, body = routes(self.path)
+                self.send_response(status)
+                if location:
+                    self.send_header("Location", location)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        ports[key] = server.server_address[1]
+        return server
+
+    b = origin("b", lambda path: (200, None, b"from the cdn"))
+    a = origin("a", lambda path: (302, f"http://localhost:{ports['b']}/blob", b"") if path == "/asset"
+               else (302, "/final", b"") if path == "/same" else (200, None, b"from the origin"))
+    monkeypatch.setattr(updater, "_headers", lambda url, accept_json=False: {"User-Agent": "test", "Authorization": "Bearer ghp_TOKEN_FOR_THE_TEST"})
+    yield {"a": f"http://127.0.0.1:{ports['a']}", "seen": seen}
+    a.shutdown()
+    b.shutdown()
+
+
+def test_the_github_token_is_not_sent_to_the_host_a_download_is_redirected_to(two_hosts):
+    """F121: release assets always redirect to another host (a CDN with its own signed URL, which refuses a second credential)."""
+    assert updater._fetch_bytes(two_hosts["a"] + "/asset") == b"from the cdn"
+    assert two_hosts["seen"]["a"] == [("/asset", "Bearer ghp_TOKEN_FOR_THE_TEST")]       # the host the token was meant for gets it
+    assert two_hosts["seen"]["b"] == [("/blob", None)]                                    # the other host never sees it
+
+
+def test_the_token_stays_on_a_redirect_inside_the_same_host(two_hosts):
+    assert updater._fetch_bytes(two_hosts["a"] + "/same") == b"from the origin"
+    assert two_hosts["seen"]["a"] == [("/same", "Bearer ghp_TOKEN_FOR_THE_TEST"), ("/final", "Bearer ghp_TOKEN_FOR_THE_TEST")]
+
+
+def test_a_redirect_to_another_host_or_down_to_http_drops_the_token_and_keeps_the_other_headers():
+    handler = updater._StripAuthRedirect()
+    request = urllib.request.Request("https://api.github.com/repos/o/r/releases/assets/1",
+                                     headers={"Authorization": "Bearer t", "Accept": "application/octet-stream"})
+
+    def follow(url):
+        new = handler.redirect_request(request, None, 302, "Found", {}, url)
+        return new.get_header("Authorization"), new.get_header("Accept")
+
+    assert follow("https://api.github.com/repos/o/r/other") == ("Bearer t", "application/octet-stream")
+    assert follow("https://release-assets.githubusercontent.com/x?sig=1") == (None, "application/octet-stream")
+    assert follow("http://api.github.com/repos/o/r/other") == (None, "application/octet-stream")
 
 
 def test_private_repo_asset_api_url_and_headers(monkeypatch, tmp_path):

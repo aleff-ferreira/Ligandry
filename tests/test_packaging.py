@@ -486,6 +486,66 @@ def test_a_successful_upgrade_checks_the_new_launcher_before_it_stops_the_server
         kill_leftover(tmp_path)
 
 
+def test_the_python_fetcher_does_not_pass_the_github_token_on_to_another_host(tmp_path):
+    """F121: the fetcher of last resort (no curl, no wget) used urlopen, which re-sends the Authorization header to the host a
+    redirect points to (a release asset always redirects to a CDN). Its own source is run here against two loopback origins."""
+    script = re.search(r"cat > \"\$PYFETCH\" <<'EOF'\n(.*?)\nEOF\n", INSTALL_SH.read_text(), re.S).group(1)
+    github_only = 'url.startswith(("https://github.com/", "https://api.github.com/", "https://raw.githubusercontent.com/"))'
+    assert github_only in script
+    (tmp_path / "fetch.py").write_text(script.replace(github_only, "True"))                # the token is sent to loopback in this test
+    seen = {"a": [], "b": []}
+    ports = {}
+
+    def origin(key, redirect):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen[key].append(self.headers.get("Authorization"))
+                self.send_response(302 if redirect else 200)
+                if redirect:
+                    self.send_header("Location", f"http://localhost:{ports['b']}/blob")
+                self.send_header("Content-Length", "3")
+                self.end_headers()
+                self.wfile.write(b"cdn")
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        ports[key] = server.server_address[1]
+        return server
+
+    servers = [origin("b", False), origin("a", True)]
+    try:
+        env = {"PATH": os.environ["PATH"], "LIGANDRY_GH_AUTH_INTERNAL": "ghp_TOKEN_FOR_THE_TEST", "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
+        proc = subprocess.run([sys.executable, str(tmp_path / "fetch.py"), f"http://127.0.0.1:{ports['a']}/asset", str(tmp_path / "out")],
+                              env=env, capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 0 and (tmp_path / "out").read_bytes() == b"cdn", proc.stderr
+        assert seen == {"a": ["Bearer ghp_TOKEN_FOR_THE_TEST"], "b": [None]}
+    finally:
+        for server in servers:
+            server.shutdown()
+
+
+@pytest.mark.parametrize("fetcher, carries_token", [("curl", True), ("wget", False)])
+def test_only_the_fetchers_that_drop_the_token_on_a_redirect_carry_it(tmp_path, release, fetcher, carries_token):
+    """curl drops a custom Authorization header when a redirect leaves the host; wget (1.21 measured) passes it on, so it never gets the token."""
+    calls = tmp_path / "fetcher-calls.log"
+    binaries = tmp_path / "fetcher-bin"
+    binaries.mkdir()
+    for directory in os.environ["PATH"].split(os.pathsep):                            # every tool of this machine except the real fetchers
+        for item in Path(directory).iterdir() if directory and Path(directory).is_dir() else ():
+            if item.name not in ("curl", "wget") and not (binaries / item.name).exists():
+                (binaries / item.name).symlink_to(item)
+    (binaries / fetcher).write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{calls}'\nexit {22 if fetcher == 'curl' else 8}\n")
+    (binaries / fetcher).chmod(0o755)
+    env = environment(tmp_path, release, path=str(binaries), GITHUB_TOKEN="ghp_TOKEN_FOR_THE_TEST",
+                      LIGANDRY_UV_BASE_URL="https://github.com/astral-sh/uv/releases/download/0.0.0")
+    proc = bootstrap(tmp_path, env)
+    assert proc.returncode == 5 and "answered, but the file is not there" in proc.stdout, proc.stdout + proc.stderr
+    assert ("Authorization: Bearer ghp_TOKEN_FOR_THE_TEST" in calls.read_text()) is carries_token, calls.read_text()
+
+
 def test_not_enough_disk_names_the_numbers_and_the_way_out(tmp_path, release):
     proc = bootstrap(tmp_path, environment(tmp_path, release, LIGANDRY_MIN_FREE_MB="999999999"))
     assert proc.returncode == 6 and "[!!] Disk space" in proc.stdout and "are needed in" in proc.stdout
