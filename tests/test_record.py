@@ -177,7 +177,12 @@ def test_record_endpoints_after_a_screen(client, tmp_path):
     assert client.get(f"/api/runs/{rid}/receipts", params={"ligand": "a"}).json()["total"] == 1
     verify = client.post(f"/api/runs/{rid}/record/verify").json()
     assert verify["receptor"]["matches"] is True and verify["library"]["matches"] is None
-    (tmp_path / "rec.pdb").write_text("changed\n")
+    (tmp_path / "rec.pdb").write_text("changed\n")             # the file the screen was made from changes: the screen has its own copy of the protein it ran with (N121)
+    assert client.post(f"/api/runs/{rid}/record/verify").json()["receptor"]["matches"] is True
+    from pathlib import Path
+
+    from ligandry.api import runs as runs_api
+    Path(runs_api.store().get_run(rid)["config"]["receptor"]).write_text("changed\n")        # what the screen reads is what is verified
     assert client.post(f"/api/runs/{rid}/record/verify").json()["receptor"]["matches"] is False
     r = client.patch(f"/api/runs/{rid}/record", json={"notes": {"text": "good", "tags": ["x"]}})
     assert r.status_code == 200 and r.json()["notes"]["text"] == "good" and r.json()["record_hash"] == record["record_hash"]
