@@ -35,6 +35,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 REPO = "google/cellgemma-e4b"
 REVISION = "6212145e0131d3744171739ea5232afc6aaa7c76"          # the immutable commit every download is pinned to
+MODEL_VERSION = f"e4b-{REVISION[:7]}"                           # what the engine reports as its version: the model, not the packages
 MODEL_CARD_URL = "https://huggingface.co/google/cellgemma-e4b"
 PRODUCT_URL = "https://deepmind.google/models/gemma/cellgemma/"
 LICENCE = "Apache-2.0"
