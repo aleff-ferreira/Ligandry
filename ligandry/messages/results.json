@@ -267,6 +267,15 @@
   "results.molecule.peptide_remove": "Remove peptide",
   "results.molecule.zinc_distances": "Distances from zinc to ligand N, O and S atoms",
   "results.flag.supplied_torsions": "Supplied torsions",
+  "results.flag.na_tz_capture": "NA-TZ capture",
+  "results.flag.na_tz_capture_label": "NA-TZ capture of {ligand}: what it means",
+  "results.flag.na_tz_capture_popover": "What the NA-TZ capture flag means",
+  "results.flag.na_tz_capture_generic": "The top pose holds a nitrogen typed NA on a TZ pseudo-atom.",
+  "results.flag.na_tz_capture_effect_generic": "Read this pose and its score as a possible artefact of the grid, not as binding to the zinc. Retyping those atoms from NA to N removes the capture but does not by itself make a pose right.",
+  "results.summary.na_tz_retyped": {
+    "one": "{n} molecule was docked with its NA atoms retyped to N, your choice, written in the plan.",
+    "other": "{n} molecules were docked with their NA atoms retyped to N, your choice, written in the plan."
+  },
   "results.molecule.contacts_unavailable": "No contacts to show at this distance.",
   "results.molecule.col_term": "Term",
   "results.molecule.col_value": "Contribution",

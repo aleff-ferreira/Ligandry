@@ -624,6 +624,65 @@ describe('ResultsPage', () => {
   });
 });
 
+// ---- F097: the AutoDock4Zn NA-TZ capture, in words ----------------------------------------------------------------------------
+describe('ResultsPage and the NA-TZ capture', () => {
+  /** What the server keeps of a result whose maps carry TZ pseudo-atoms (API_CONTRACT 5.9a, ligandry/natz.py `result_stat`). */
+  const NA_TZ = { tz_atoms: 1, pool: 20, pool_near: 7, pool_captured: 4, na_atoms: 2, top_run: 3, top: { min_distance_A: 0.31, atom: 12, n_na: 2, captured: true, near: true }, retyped: [], capture_A: 1.0, near_A: 2.6 };
+  const capturedRow = {
+    ligand: 'lig-na',
+    rank: 1,
+    status: 'done',
+    flags: ['ADG-NA-TZ-CAPTURE'],
+    engines: { 'autodock-gpu': { status: 'done', score: { state: 'value', value: -9.1, unit: 'kcal/mol', direction: 'lower_better' }, na_tz: NA_TZ } },
+  };
+  const SUMMARY_TEXT =
+    '1 of 3 top-ranked poses has an NA-typed atom within 1 Å of a TZ pseudo-atom; 14 of 60 poses of the pool have one within 2.6 Å. The AutoDock4Zn grid rewards that contact more than an oxygen coordinating the zinc: read these top poses as a possible artefact of the grid, not as binding to the zinc.';
+  const naSummary = (extra: Record<string, unknown> = {}) => ({
+    text: 'Completed.',
+    na_tz: { measured: 3, with_na: 2, top_captured: 1, captured: ['lig-na'], pool_poses: 60, pool_near: 14, retyped_molecules: 0, capture_A: 1.0, near_A: 2.6, text: SUMMARY_TEXT, ...extra },
+  });
+
+  it('F097: names the flag in words and opens the pose\'s numbers, instead of a bare code', async () => {
+    const { container } = await mountResults([capturedRow]);
+    const cell = container.querySelector('[data-result-row="lig-na"]')!;
+    const trigger = screen.getByRole('button', { name: /NA-TZ capture of lig-na/ });
+    expect(trigger.textContent).toContain('NA-TZ capture');
+    expect(cell.textContent).not.toContain('ADG-NA-TZ-CAPTURE');
+    fireEvent.click(trigger);
+    expect(await screen.findByText('The top pose holds a nitrogen typed NA 0.31 Å from a TZ pseudo-atom (atom 12).')).toBeTruthy();
+    expect(screen.getByText(/The AutoDock4Zn maps reward an atom typed NA that sits on a TZ pseudo-atom/)).toBeTruthy();
+    expect(screen.getByText(/7 of the 20 poses of this molecule have an NA atom within 2.6 Å of a TZ atom/)).toBeTruthy();
+    expect(screen.getByText('ADG-NA-TZ-CAPTURE')).toBeTruthy();
+  });
+
+  it('F097: says what it can when the row carries the flag but not the measurement', async () => {
+    const bare = { ligand: 'lig-bare', rank: 1, status: 'done', flags: ['ADG-NA-TZ-CAPTURE'], scores: { autodock_dg: { state: 'value', value: -9.1, unit: 'kcal/mol', basis: 'autodock-gpu' } } };
+    await mountResults([bare]);
+    fireEvent.click(screen.getByRole('button', { name: /NA-TZ capture of lig-bare/ }));
+    expect(await screen.findByText('The top pose holds a nitrogen typed NA on a TZ pseudo-atom.')).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/\{\w+\}/);
+  });
+
+  it('F097: prints the sentence the server wrote for the whole run, as a heads-up when a top pose is captured', async () => {
+    const { container } = await mountResults([capturedRow], naSummary());
+    const banner = container.querySelector('[data-na-tz-summary]')!;
+    expect(banner.textContent).toContain(SUMMARY_TEXT);
+    expect(banner.querySelector('[data-banner]')!.getAttribute('data-banner')).toBe('heads_up');
+  });
+
+  it('F097: is an information line when nothing was captured, and says how many molecules were retyped by choice', async () => {
+    const { container } = await mountResults([capturedRow], naSummary({ top_captured: 0, captured: [], retyped_molecules: 2, text: 'No top-ranked pose of 3 measured has an NA-typed atom within 1 Å of a TZ pseudo-atom; 4 of 60 poses of the pool have one within 2.6 Å.' }));
+    const banner = container.querySelector('[data-na-tz-summary]')!;
+    expect(banner.querySelector('[data-banner]')!.getAttribute('data-banner')).toBe('info');
+    expect(banner.textContent).toContain('2 molecules were docked with their NA atoms retyped to N, your choice, written in the plan.');
+  });
+
+  it('F097: has no NA-TZ line for a run that was not measured', async () => {
+    const { container } = await mountResults([{ ligand: 'plain', rank: 1, status: 'done', scores: {} }]);
+    expect(container.querySelector('[data-na-tz-summary]')).toBeNull();
+  });
+});
+
 // ---- F205: another screen is another view -------------------------------------------------------------------------------------
 describe('ResultsPage when the screen changes under the page', () => {
   afterEach(() => {

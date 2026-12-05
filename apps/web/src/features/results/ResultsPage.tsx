@@ -14,6 +14,7 @@ import { copy } from '../../shared/messages';
 import { RunStateNotice, useWatchedRun } from '../../shared/run-state';
 import { useBreadcrumb, usePageShortcut, useRunBanner, useSearchFocus } from '../../shared/shell';
 import { flexSummaryOf, type RawFlex } from './flexSummary';
+import { NA_TZ_CAPTURE_FLAG, NaTzCaptureFlag, type NaTzStat } from './NaTzFlag';
 import { searchBudgetSummary, searchOutcomesOf, type SearchOutcome } from './searchBudget';
 import { useDebouncedValue } from './useDebouncedValue';
 import {
@@ -97,6 +98,8 @@ interface RawRowInput {
       status?: string;
       /** "CODE:ligand" strings; the server's heads-ups about how this search ended (searchBudget.ts). */
       notices?: unknown;
+      /** The AutoDock4Zn NA-TZ reading of this result's poses, when its maps carry TZ pseudo-atoms (NaTzFlag.tsx). */
+      na_tz?: NaTzStat | null;
     }
   >;
   flags?: string[];
@@ -122,6 +125,8 @@ interface NormalizedResultRow {
   flags: string[];
   /** Which finished searches the engine's evaluation limit ended (searchBudget.ts). */
   searches: SearchOutcome[];
+  /** The NA-TZ reading of the engine cell whose top pose is captured, else of the first cell that has one. */
+  naTz: NaTzStat | null;
 }
 
 const ResultsUrlSchema = z.object({
@@ -221,7 +226,17 @@ function normalizeRow(raw: RawRowInput): NormalizedResultRow {
     scores,
     flags: raw.flags ?? [],
     searches: searchOutcomesOf(raw.engines),
+    naTz: naTzOf(raw.engines),
   };
+}
+
+function naTzOf(engines: RawRowInput["engines"]): NaTzStat | null {
+  let found: NaTzStat | null = null;
+  for (const cell of Object.values(engines ?? {})) {
+    const stat = cell.na_tz;
+    if (stat && (found === null || (stat.top?.captured && !found.top?.captured))) found = stat;
+  }
+  return found;
 }
 
 /**
@@ -495,6 +510,8 @@ function Results({ id }: { id: string }) {
         histogram?: { bins: number[]; counts: number[] };
         enrichment?: EnrichmentData | null;
         diversity?: { clusters?: number; clustered?: number } | null;
+        /** The AutoDock4Zn NA-TZ check of the run, present only when its maps carry TZ pseudo-atoms and a result was measured. */
+        na_tz?: { top_captured?: number; retyped_molecules?: number; text?: string } | null;
         per_engine?: Record<string, {
           receptor_mode?: string | null;
           cofactors_excluded?: boolean | null;
@@ -922,6 +939,19 @@ function Results({ id }: { id: string }) {
                 })
                 .join("; "),
             })}
+          </Banner>
+        </div>
+      ) : null}
+
+      {summaryDoc?.na_tz?.text ? (
+        <div data-na-tz-summary="">
+          <Banner kind={(summaryDoc.na_tz.top_captured ?? 0) > 0 ? "heads_up" : "info"} title={summaryDoc.na_tz.text}>
+            {(summaryDoc.na_tz.retyped_molecules ?? 0) > 0
+              ? copy("results.summary.na_tz_retyped", {
+                  count: summaryDoc.na_tz.retyped_molecules,
+                  n: formatCount(summaryDoc.na_tz.retyped_molecules ?? 0),
+                })
+              : null}
           </Banner>
         </div>
       ) : null}
@@ -1369,11 +1399,15 @@ function Results({ id }: { id: string }) {
                       })}
                       <td className="py-2 pr-3">
                         <span className="inline-flex flex-wrap gap-1">
-                          {row.flags.map((f: string) => (
-                            <Tag key={f}>
-                              {f === "SUPPLIED_FILE_UNAUDITED" ? copy("results.flag.supplied_torsions") : <span className="mono">{f}</span>}
-                            </Tag>
-                          ))}
+                          {row.flags.map((f: string) =>
+                            f === NA_TZ_CAPTURE_FLAG ? (
+                              <NaTzCaptureFlag key={f} ligand={row.ligand} stat={row.naTz} />
+                            ) : (
+                              <Tag key={f}>
+                                {f === "SUPPLIED_FILE_UNAUDITED" ? copy("results.flag.supplied_torsions") : <span className="mono">{f}</span>}
+                              </Tag>
+                            ),
+                          )}
                         </span>
                       </td>
                     </tr>
