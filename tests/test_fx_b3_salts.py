@@ -21,7 +21,8 @@ def prefix(tmp_path, monkeypatch):
     prefix = linked_prefix(tmp_path)
     monkeypatch.setenv("LIGANDRY_HOME", str(prefix))
     monkeypatch.setenv("LIGANDRY_DATA", str(tmp_path / "data"))
-    return prefix
+    yield prefix
+    depict.shutdown()                                   # the API started a worker for this test's prefix: it must not live until the session ends
 
 
 @pytest.fixture

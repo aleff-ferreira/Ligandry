@@ -161,12 +161,15 @@ def test_the_api_draws_the_enantiomers_apart_and_replaces_a_cached_flat_drawing(
     monkeypatch.setenv("LIGANDRY_HOME", str(linked_prefix(tmp_path)))
     monkeypatch.setenv("LIGANDRY_DATA", str(tmp_path / "data"))
     client = make_client(app)
-    lib = client.post("/api/libraries", files=[("files", ("a.smi", f"{L_ALANINE} L_ala\n{D_ALANINE} D_ala\n".encode()))]).json()
-    got = client.post(f"/api/libraries/{lib['id']}/depictions", json={"names": ["L_ala", "D_ala"]}).json()["depictions"]
-    marks = {name: [(b["a"], b["b"], b["wedge"]) for b in got[name]["bonds"] if b["wedge"]] for name in got}
-    assert len(marks["L_ala"]) == len(marks["D_ala"]) == 1 and marks["L_ala"] != marks["D_ala"]
-    store = libraries._store(libraries._dir(lib["id"]))
-    flat = {"atoms": [], "bonds": [], "viewBox": "0 0 1 1"}                              # what an earlier version stored: no wedge, no version
-    store.set_depictions({"L_ala": flat})
-    again = client.post(f"/api/libraries/{lib['id']}/depictions", json={"names": ["L_ala", "D_ala"]}).json()["depictions"]
-    assert [(b["a"], b["b"], b["wedge"]) for b in again["L_ala"]["bonds"] if b["wedge"]] == marks["L_ala"]       # drawn again, not served flat
+    try:
+        lib = client.post("/api/libraries", files=[("files", ("a.smi", f"{L_ALANINE} L_ala\n{D_ALANINE} D_ala\n".encode()))]).json()
+        got = client.post(f"/api/libraries/{lib['id']}/depictions", json={"names": ["L_ala", "D_ala"]}).json()["depictions"]
+        marks = {name: [(b["a"], b["b"], b["wedge"]) for b in got[name]["bonds"] if b["wedge"]] for name in got}
+        assert len(marks["L_ala"]) == len(marks["D_ala"]) == 1 and marks["L_ala"] != marks["D_ala"]
+        store = libraries._store(libraries._dir(lib["id"]))
+        flat = {"atoms": [], "bonds": [], "viewBox": "0 0 1 1"}                          # what an earlier version stored: no wedge, no version
+        store.set_depictions({"L_ala": flat})
+        again = client.post(f"/api/libraries/{lib['id']}/depictions", json={"names": ["L_ala", "D_ala"]}).json()["depictions"]
+        assert [(b["a"], b["b"], b["wedge"]) for b in again["L_ala"]["bonds"] if b["wedge"]] == marks["L_ala"]   # drawn again, not served flat
+    finally:
+        depict.shutdown()                                                                 # the API's worker for this test's prefix

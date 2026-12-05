@@ -12,7 +12,11 @@ Validation (is the SMILES valid, is it a salt, descriptors, the pre-check flags)
 through `ligandry.prep.depict` when that environment exists; without it the set is still created, the SMILES are
 syntax-checked at intake and the funnel says `validator: "syntax"`. Sets below `VALIDATE_SYNC_MAX` rows are validated
 before the answer; larger ones validate as a job (`validation: JobRef`) and the funnel's `valid` and `unique` stay
-null until it finishes (contract 6.1 [D]).
+null until it finishes (contract 6.1 [D]). A check that is cancelled, fails or stops with the server leaves the set
+`validator: "pending"` with null counts, and `POST /{id}/validate` checks the rows it never reached; an edit never
+declares a check done (`_seal` refreshes the identity and the export, only `_finish` records the end of a check).
+Everything that changes a set holds that set's lock (`_set_lock`), and only the most recently used sets keep their files
+open (`MAX_OPEN_STORES`).
 """
 
 from __future__ import annotations
