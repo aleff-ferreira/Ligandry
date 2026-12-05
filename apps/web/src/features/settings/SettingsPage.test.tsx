@@ -399,6 +399,101 @@ describe('a save the server refused', () => {
   });
 });
 
+// H1 (UX_SPEC 0.6, 7.4): "a control whose backend is not in this version stays disabled with its reason". The server lists those settings in `not_applied`, a sentence each; the page
+// keeps their controls disabled, prints the sentence beside them, counts them among nothing, and never sends a write for them.
+describe('what this version does not use', () => {
+  const REASON = {
+    'computer.cpu_thread_limit': 'This version does not use it yet: Ligandry chooses how many threads to use.',
+    'network.mirrors.github': 'This version does not use it yet: downloads come from the original hosts.',
+    'network.mirrors.pypi': 'This version does not use it yet: downloads come from the original hosts (packages).',
+    'network.mirrors.conda': 'This version does not use it yet: downloads come from the original hosts (channel).',
+    'network.mirrors.python': 'This version does not use it yet: downloads come from the original hosts (python).',
+    'privacy.msa_server': 'This version does not use it yet: each screen asks before it sends a protein sequence.',
+    'privacy.model_downloads': 'This version does not use it yet: a download does not wait for this switch.',
+    'advanced.background_at_login': 'This version does not use it yet: it installs no background service.',
+  };
+  const served = (over: Record<string, Record<string, unknown>> = {}) => ({ ...(doc(over) as unknown as Record<string, unknown>), not_applied: REASON }) as never;
+  const row = (id: string) => document.querySelector(`[data-setting="${id}"]`) as HTMLElement;
+  const isDisabled = (el: HTMLElement) => (el as HTMLInputElement | HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true' || el.hasAttribute('data-disabled');
+
+  it('keeps the CPU thread limit disabled with the sentence beside it, and nothing typed or stepped is written', async () => {
+    const put = vi.spyOn(api, 'PUT').mockResolvedValue(answer(doc()));
+    await open('computer', served());
+    const threads = row('threads');
+    const input = within(threads).getByRole('textbox', { name: /CPU thread limit/ }) as HTMLInputElement;
+    expect(input.disabled).toBe(true);
+    expect(within(threads).getByText(REASON['computer.cpu_thread_limit'])).not.toBeNull();
+    await userEvent.type(input, '5');
+    for (const name of ['Increase', 'Decrease']) expect(isDisabled(within(threads).getByRole('button', { name }))).toBe(true);
+    expect(put).not.toHaveBeenCalled();
+    // The row prints no default and no Changed: nothing about it can be changed here.
+    expect(threads.querySelector('[data-setting-default]')).toBeNull();
+  });
+
+  it('does not count a stored value of it among the settings that differ, and offers no Reset for it', async () => {
+    await open('computer', served({ computer: { cpu_thread_limit: 8 } }));
+    expect(screen.getByText('Every setting on this page is at its default.')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: /^Reset/ })).toBeNull();
+  });
+
+  it('shows the mirrors as disabled fields with what is stored and the sentence beside each, and writes nothing', async () => {
+    const put = vi.spyOn(api, 'PUT').mockResolvedValue(answer(doc()));
+    await open('network', served({ network: { mirrors: { github: 'https://mirror.example/gh', pypi: null, conda: null } } }));
+    const github = screen.getByRole('textbox', { name: 'GitHub downloads' }) as HTMLInputElement;
+    expect(github.disabled).toBe(true);
+    expect(github.value).toBe('https://mirror.example/gh');
+    expect(screen.getByText(REASON['network.mirrors.github'])).not.toBeNull();
+    for (const name of ['Python packages', 'conda channel']) expect((screen.getByRole('textbox', { name }) as HTMLInputElement).disabled).toBe(true);
+    await userEvent.type(github, 'x');
+    fireEvent.blur(github);
+    expect(put).not.toHaveBeenCalled();
+    // A mirror that is stored is not "a change" the person can undo here.
+    expect(screen.getByText('Every setting on this page is at its default.')).not.toBeNull();
+  });
+
+  it('keeps the alignment-server and model-download switches disabled with their sentences, and a click writes nothing', async () => {
+    const put = vi.spyOn(api, 'PUT').mockResolvedValue(answer(doc()));
+    await open('privacy', served());
+    for (const [id, leaf] of [['msa_server', 'privacy.msa_server'], ['model_downloads', 'privacy.model_downloads']] as const) {
+      const toggle = within(row(id)).getByRole('switch');
+      expect(isDisabled(toggle)).toBe(true);
+      expect(within(row(id)).getByText(REASON[leaf])).not.toBeNull();
+      await userEvent.click(toggle);
+    }
+    expect(put).not.toHaveBeenCalled();
+    // ... and the switches that do something stay live and keep their default line.
+    expect(isDisabled(within(row('pdb_fetch')).getByRole('switch'))).toBe(false);
+    expect(row('pdb_fetch').querySelector('[data-setting-default]')).not.toBeNull();
+  });
+
+  it('keeps the background switch disabled with its sentence and the other Advanced controls live', async () => {
+    const put = vi.spyOn(api, 'PUT').mockResolvedValue(answer(doc()));
+    await open('advanced', served());
+    const background = within(row('background')).getByRole('switch');
+    expect(isDisabled(background)).toBe(true);
+    expect(within(row('background')).getByText(REASON['advanced.background_at_login'])).not.toBeNull();
+    await userEvent.click(background);
+    expect(put).not.toHaveBeenCalled();
+    expect(isDisabled(within(row('expert')).getByRole('switch'))).toBe(false);
+    expect(isDisabled(within(row('lan')).getByRole('switch'))).toBe(false);
+  });
+
+  it('resets the live settings of a page with one request that leaves out the ones nothing reads', async () => {
+    const put = vi.spyOn(api, 'PUT').mockResolvedValue(answer(doc()));
+    await open('privacy', served({ privacy: { pdb_fetch: false, msa_server: true, model_downloads: false } }));
+    expect(screen.getByText('1 setting differs from the defaults.')).not.toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Reset these settings to the defaults' }));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(body(put)).toEqual({ privacy: { pdb_fetch: null } });
+  });
+
+  it('leaves every control live when the server sends no list (an older server)', async () => {
+    await open('privacy', doc());
+    expect(isDisabled(within(row('msa_server')).getByRole('switch'))).toBe(false);
+    expect(isDisabled(within(row('model_downloads')).getByRole('switch'))).toBe(false);
+  });
+});
+
 describe('what only takes effect at the next start', () => {
   it('says so under the LAN switch and under the port, the two settings the server reads when it starts', async () => {
     await open('advanced', doc());

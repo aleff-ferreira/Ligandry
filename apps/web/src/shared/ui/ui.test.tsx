@@ -48,6 +48,21 @@ describe('Button disabled and loading reasons', () => {
     const reasonEl = document.getElementById(ids.find((id) => id !== 'extra-desc') ?? '');
     expect(reasonEl?.textContent?.trim().length).toBeGreaterThan(0);
   });
+
+  it('can leave the sentence to the field that owns it: disabled and described by that text, with no second copy beside the button', () => {
+    render(
+      <div>
+        <p id="field-why">This version does not use it yet.</p>
+        <Button disabledReason="This version does not use it yet." reasonElsewhere="field-why">
+          Step
+        </Button>
+      </div>,
+    );
+    const btn = screen.getByRole('button', { name: 'Step' }) as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+    expect(btn.getAttribute('aria-describedby')).toBe('field-why');
+    expect(screen.getAllByText('This version does not use it yet.')).toHaveLength(1);
+  });
 });
 
 describe('ChoiceCardGroup unique option ids', () => {

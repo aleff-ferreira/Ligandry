@@ -1532,5 +1532,13 @@
   "ui.chart.download_png": "PNG",
   "ui.chart.download_svg_label": "Download {title} as SVG",
   "ui.chart.download_png_label": "Download {title} as PNG",
-  "ui.campaigns_page.new_from_screen": "New campaign matrix"
+  "ui.campaigns_page.new_from_screen": "New campaign matrix",
+  "ui.settings.not_applied.computer_cpu_thread_limit": "This version does not use it yet: Ligandry chooses how many threads to use.",
+  "ui.settings.not_applied.network_mirrors_github": "This version does not use it yet: downloads come from the original hosts.",
+  "ui.settings.not_applied.network_mirrors_pypi": "This version does not use it yet: downloads come from the original hosts.",
+  "ui.settings.not_applied.network_mirrors_conda": "This version does not use it yet: downloads come from the original hosts.",
+  "ui.settings.not_applied.network_mirrors_python": "This version does not use it yet: downloads come from the original hosts.",
+  "ui.settings.not_applied.privacy_msa_server": "This version does not use it yet: each screen asks before it sends a protein sequence.",
+  "ui.settings.not_applied.privacy_model_downloads": "This version does not use it yet: a download does not wait for this switch.",
+  "ui.settings.not_applied.advanced_background_at_login": "This version does not use it yet: it installs no background service."
 }

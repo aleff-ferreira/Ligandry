@@ -17,6 +17,8 @@ export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement
   disabledReason?: string;
   /** A fix link shown after the reason (`[See why]`). */
   disabledFix?: { label: string; onClick?: () => void; href?: string };
+  /** The id of text elsewhere that already says why (a field that owns two buttons says it once): the button is disabled and described by that text, and draws none of its own. */
+  reasonElsewhere?: string;
   loading?: boolean;
   icon?: ReactNode;
   iconEnd?: ReactNode;
@@ -40,7 +42,7 @@ const SIZE: Record<ButtonSize, string> = {
 };
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  { variant = 'secondary', size = 'md', disabledReason, disabledFix, loading, icon, iconEnd, pressed, className, children, type = 'button', ...rest },
+  { variant = 'secondary', size = 'md', disabledReason, disabledFix, reasonElsewhere, loading, icon, iconEnd, pressed, className, children, type = 'button', ...rest },
   ref,
 ) {
   const reasonId = useId();
@@ -58,14 +60,14 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       aria-busy={loading || undefined}
       aria-pressed={pressed}
       {...rest}
-      aria-describedby={describedBy(callerDescribedBy, effectiveReason ? reasonId : undefined)}
+      aria-describedby={describedBy(callerDescribedBy, effectiveReason ? (reasonElsewhere ?? reasonId) : undefined)}
     >
       {icon ? <span className="inline-flex shrink-0" aria-hidden="true">{icon}</span> : null}
       {children}
       {iconEnd ? <span className="inline-flex shrink-0" aria-hidden="true">{iconEnd}</span> : null}
     </button>
   );
-  if (!effectiveReason) return button;
+  if (!effectiveReason || reasonElsewhere) return button;
   return (
     <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
       {button}

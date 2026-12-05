@@ -28809,6 +28809,13 @@
               "citations"
             ]
           },
+          "not_applied": {
+            "type": "object",
+            "description": "the settings that are stored and shown but that nothing in this version reads, by dotted path (`privacy.model_downloads`), each with one plain sentence saying so: the page keeps their controls disabled and prints the sentence beside them (UX_SPEC 0.6)",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
           "updated_at": {
             "type": "string",
             "format": "date-time",
@@ -28830,6 +28837,7 @@
           "privacy",
           "advanced",
           "about",
+          "not_applied",
           "updated_at",
           "etag"
         ]

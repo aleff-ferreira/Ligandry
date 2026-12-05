@@ -8315,6 +8315,10 @@ export type components = {
             /** @description returned once when lan_access was just enabled */
             lan_token?: string;
             network: components["schemas"]["NetworkSettings"];
+            /** @description the settings that are stored and shown but that nothing in this version reads, by dotted path (`privacy.model_downloads`), each with one plain sentence saying so: the page keeps their controls disabled and prints the sentence beside them (UX_SPEC 0.6) */
+            not_applied: {
+                [key: string]: string;
+            };
             privacy: {
                 model_downloads: boolean;
                 msa_server: boolean;
