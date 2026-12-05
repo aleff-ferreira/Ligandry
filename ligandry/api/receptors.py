@@ -29,6 +29,7 @@ import numpy as np
 from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from starlette.concurrency import run_in_threadpool
 
 from .. import p2rank, pocket, targets
 from ..paths import get_home
@@ -983,17 +984,29 @@ async def create_target(request: Request) -> Dict[str, Any]:
             raise api_error(422, "E_VALIDATION", "Send a structure file as `file`, or a JSON body with `pdb_id`.")
         data = await upload.read()
         name = form.get("name")
-        try:
-            doc = targets.create(upload.filename or "upload.pdb", data, {"kind": "upload", "filename": upload.filename},
-                                 name=name if isinstance(name, str) and name else None)
-        except targets.TargetError as exc:
-            _raise(exc)
-        return _public(doc)
+        # The analysis runs a subprocess (up to ten minutes) and the download waits on the network: neither may run on the event
+        # loop, which every other request, the event streams and the progress of the jobs share.
+        return await run_in_threadpool(_store_upload, upload.filename or "upload.pdb", data,
+                                       {"kind": "upload", "filename": upload.filename}, name if isinstance(name, str) and name else None)
     try:
         body = FetchIn.model_validate(await request.json())
     except (ValueError, ValidationError) as exc:
         raise api_error(422, "E_VALIDATION", "Send a structure file as `file`, or a JSON body with a 4-character `pdb_id` or AlphaFold/UniProt accession.",
                         raw=str(exc)[:300])
+    return await run_in_threadpool(_fetch_and_store, body)
+
+
+def _store_upload(filename: str, data: bytes, source: Dict[str, Any], name: Optional[str]) -> Dict[str, Any]:
+    """Store and analyse an uploaded structure: the document the upload answers with (a blocking step, run in a worker thread)."""
+    try:
+        doc = targets.create(filename, data, source, name=name)
+    except targets.TargetError as exc:
+        _raise(exc)
+    return _public(doc)
+
+
+def _fetch_and_store(body: FetchIn) -> Dict[str, Any]:
+    """Download the entry a `pdb_id` names (RCSB, or AlphaFold DB), store and analyse it (a blocking step, run in a worker thread)."""
     raw_id = body.pdb_id.strip()
     if len(raw_id) == 4 and raw_id[0].isdigit():
         pdb_id = raw_id.lower()
@@ -1301,8 +1314,13 @@ async def upload_reference(target_id: str, request: Request) -> Dict[str, Any]:
     data = await upload.read()
     if len(data) > 16 << 20:
         raise api_error(413, "E_TOO_LARGE", "A reference molecule file is at most 16 MB.")
+    return await run_in_threadpool(_store_reference, doc, upload.filename or "reference.sdf", data)
+
+
+def _store_reference(doc: Dict[str, Any], filename: str, data: bytes) -> Dict[str, Any]:
+    """Read and store a reference molecule file (a blocking step, run in a worker thread)."""
     try:
-        entry = targets.add_reference(doc, upload.filename or "reference.sdf", data)
+        entry = targets.add_reference(doc, filename, data)
     except targets.TargetError as exc:
         _raise(exc)
     return {**{k: v for k, v in entry.items() if k != "file"}, "reference_file_id": entry["id"]}
