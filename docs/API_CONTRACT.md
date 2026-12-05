@@ -693,9 +693,9 @@ interface StatusDoc {
   needs_you: number                               // open Decisions of the drafts' last Plans (no screen waits on a Decision in this version: 8.3)
   install: { id: Id; status: InstallStatus; component: string | null; fraction: number | null; indeterminate: boolean; needs_input: boolean } | null
   disk: { data_free_bytes: number; data_total_bytes: number; prefix_free_bytes: number; warning: string | null }   // warning below 10 GB or 10 % [UX_SPEC 2.2]
-  engines: { id: EngineId; state: EngineState; selftest_age_s: number | null }[]   // the same state as GET /api/engines and GET /api/home
+  engines: { id: EngineId; state: EngineState; selftest_age_s: number | null; has_selftest: boolean }[]   // the same state as GET /api/engines and GET /api/home; has_selftest is false for an engine that has no self-test at all (Vina-GPU today): its state stays `check_again` and there is nothing to run, so the top bar's amber dot and Home's stale-self-test items leave it out
   runs: { running: number; paused: number }
-  attention: number                               // how many Needs-attention items are not snoozed: the ones GET /api/home lists plus its attention_more (7.10); the notices bell shows them
+  attention: number                               // how many Needs-attention items are not snoozed: every item of GET /api/home/attention (7.10), including the one Home's card is about; the notices bell lists exactly these
   sampled_at: Timestamp
 }
 type EngineState = 'ready' | 'check_again' | 'needs_repair' | 'needs_rebuild' | 'not_installed' | 'not_available' | 'update_available' | 'installing'
@@ -759,6 +759,12 @@ interface ProfileDoc {
   cheapest_engine: { id: 'autodock-gpu' | null; variant: 'prebuilt_cuda' | 'source_build' | 'opencl' | 'none'; reason: string }   // the Starter's docking engine
 }
 ```
+
+The `cellgemma` card (title "Predict how cells respond to a molecule (CellGemma)") resolves to `core`, `rdkit-meeko` and `cellgemma`, adds `engine: 'cellgemma'` and has
+`verified: false` (the component's manifest says nothing was run here). The component's manifest declares `download_mb` 19,870 (the model, its decoders
+and the example cells at 15.6 GB, and about 4.3 GB of Python packages) and `disk_mb` 23,570, so the card says "about 20 GB" before anything is
+downloaded; it needs an NVIDIA GPU (a computer without one reads the component's caveat and is told to install it for orchestration and run it elsewhere).
+`full` includes the component; `hpc-worker` does not **[code: `components.PROFILES`, `ligandry/components/cellgemma.toml`]**.
 
 Files: `ligandry/components.py` (`PROFILES` gains `starter`; `resolve`, `rate`), `ligandry/system.py`, the preflight cache.
 
@@ -915,6 +921,11 @@ type InstallStatus = 'running' | 'paused' | 'needs_input' | 'cancelling' | 'fini
 
 `GET /api/install/current` returns `{ install: InstallState | null }`: the running install, else the last one when it is
 `interrupted` (journal without `install.finished`, S32), else `null`. `GET /api/install/{id}`: **404** unknown.
+
+`status` of an install that has not finished is read from the journal and the controls asked for, in this order: `cancelling` (a stop was asked),
+then `paused` (a pause is answered by Resume, whatever else the install waits for; `needs_input` still names the open system step), then `needs_input`;
+`interrupted` when the process is gone without `install.finished`. `stall` describes a step that is silent for no reason: a step that waits for
+the person (a full disk) is not reported as stalled while it waits, and its silence is counted again from the end of the wait **[code: `jobs.state_from_events`]**.
 Files: `ligandry/install_jobs.py` (state rebuilt from the journal; pid liveness check).
 
 ### 4.11 `GET /api/install/{id}/events`, `GET /api/install/{id}/log`
@@ -933,8 +944,8 @@ Secrets (tokens, proxy credentials) are redacted in both.
 
 | Method and path | Body | Response | Errors |
 |---|---|---|---|
-| `POST /api/install/{id}/pause` | `{}` | 202 `{ ok: true, at: 'step_boundary', waiting_for: {component, step} }` | 404; 409 `NOT_RUNNING` |
-| `POST /api/install/{id}/resume` | `{}` | 202 `{ ok: true }` (also resumes an `interrupted` install from its journal, skipping finished steps; S32) | 404; 409 `NOT_PAUSED` |
+| `POST /api/install/{id}/pause` | `{}` | 202 `{ ok: true, at: 'step_boundary', waiting_for: {component, step} }` (accepted while the install is `running` and while it is `needs_input`: it then reads `paused`, and the open system step stays in `needs_input`) | 404; 409 `NOT_RUNNING` (any other status) |
+| `POST /api/install/{id}/resume` | `{}` | 202 `{ ok: true }` (also resumes an `interrupted` install from its journal, skipping finished steps; S32) | 404; 409 `NOT_PAUSED` (not `paused`, `needs_input` or `interrupted`) |
 | `POST /api/install/{id}/cancel` | `{ mode: 'stop_and_clean' \| 'after_component' }` | 202 `{ ok: true, mode, will_keep: string[], will_remove: string[], downloads_kept: true }` | 404; 409 `NOT_RUNNING` |
 | `POST /api/install/{id}/retry-step` | `{ component: string; step?: number; delay_s?: number }` | 202 `{ ok: true }` (re-runs only that step with the cache intact; a download resumes from its `.part`) | 404; 409 `STEP_NOT_FAILED`; 422 |
 | `POST /api/install/{id}/skip` | `{ component: string }` | 202 `{ ok: true, not_attempted: string[] }` (S22 'Skip {component}') | 404; 409 |
