@@ -5,4 +5,3 @@ export * from './keyboard';
 export * from './url-state';
 export * from './storage';
 export * from './motion';
-export * from './controlKind';

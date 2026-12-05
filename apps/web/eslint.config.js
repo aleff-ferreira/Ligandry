@@ -50,6 +50,9 @@ export default tseslint.config(
     plugins: { ligandry, boundaries },
     languageOptions: { globals: { ...globals.browser, __GALLERY__: 'readonly', __APP_VERSION__: 'readonly' } },
     settings: {
+      // Every import under src is extensionless ('../run'). The plugin classifies an import only when it can resolve it to a file, so
+      // without a resolver `boundaries/element-types` stayed silent on the whole tree (F304); test/lint-rules.test.ts keeps it honest.
+      'import/resolver': { node: { extensions: ['.ts', '.tsx', '.js', '.mjs', '.json'] } },
       'boundaries/elements': elements,
       'boundaries/include': ['src/**/*', 'gallery/**/*', 'messages/**/*'],
       'boundaries/ignore': ['**/*.test.{ts,tsx}'],

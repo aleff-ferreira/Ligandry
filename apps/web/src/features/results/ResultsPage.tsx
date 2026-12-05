@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { asAppError, capNote, resultSummaryQuery, resultsQuery, type Figure as FigureDoc } from '../../shared/api';
 import { EnrichmentCurve, ScatterChart, ScoreLandscape, resultAggregatesQuery, seriesFromStarts, type EnrichmentData, type LandscapeSeries, type ScatterPoint } from '../../shared/charts';
 import { FlexBadge, type FlexSummary } from '../../shared/chem';
-import { additionalUnit, controlKindWord, decodeFilters, decodeSearch, encodeFilters, encodeSearch, formatCount, formatDecimal } from '../../shared/lib';
+import { additionalUnit, decodeFilters, decodeSearch, encodeFilters, encodeSearch, formatCount, formatDecimal } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { RunStateNotice, useWatchedRun } from '../../shared/run-state';
 import { useBreadcrumb, usePageShortcut, useRunBanner, useSearchFocus } from '../../shared/shell';
@@ -32,6 +32,7 @@ import {
   Tag,
   TextField,
   cn,
+  controlKindWord,
   engineKey,
   type FigureKind,
   type FigureProps,
