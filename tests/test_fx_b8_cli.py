@@ -88,6 +88,75 @@ def prepared_at(home: Path) -> "updater.PreparedUpdate":
                                   sha256="0" * 64, target_version="9.9.9", tmp_dir=work)
 
 
+# ---- F136: `ligandry install` is the installer's own terminal face --------------------------------------------------------------------
+@pytest.fixture
+def simulated(home, monkeypatch):
+    monkeypatch.setenv("LIGANDRY_SIMULATE_HOST", "HF01")
+    monkeypatch.setenv("LIGANDRY_SIM_TIME_SCALE", "0.002")
+    monkeypatch.delenv("LIGANDRY_FAULT", raising=False)
+    monkeypatch.setattr(cli, "detect", lambda *a, **k: pytest.fail("the real computer was probed: the plan must follow the simulated host"))
+    from ligandry._testing import simulate
+    simulate.reset()
+    yield home
+    simulate.reset()
+
+
+def test_install_prints_the_installers_plan_for_the_host_it_is_given(simulated, capsys):
+    """It used to build its own plan from detect(): the real computer's, with no preflight, no deferral, no plan hash and none of the checks."""
+    from ligandry.installer.cli import main as installer_main
+
+    prefix = simulated / "prefix"
+    assert cli.main(["install", "--profile", "starter", "--dry-run", "--prefix", str(prefix)]) == 0
+    mine = capsys.readouterr().out
+    assert installer_main(["--profile", "starter", "--dry-run", "--prefix", str(prefix)]) == 0
+    assert mine == capsys.readouterr().out                                    # the same words, the same numbers
+    assert "Plan for this computer (Ubuntu 24.04" in mine and "RTX 3080" in mine and "free" in mine and "Proceed?" not in mine
+
+
+def test_install_json_dry_run_prints_the_install_plan_event_with_ranges(simulated, capsys):
+    assert cli.main(["install", "--profile", "starter", "--dry-run", "--json", "--prefix", str(simulated / "prefix")]) == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    event = json.loads(lines[-1])
+    assert event["type"] == "install.plan" and event["plan"]["plan_hash"] and event["plan"]["equivalent_command"].startswith("ligandry install")
+    assert set(event["plan"]["totals"]["seconds"]) == {"low", "high"}
+
+
+def test_install_runs_the_job_the_browser_would_run(simulated, capsys):
+    prefix = Prefix(simulated / "prefix")
+    assert cli.main(["install", "--with", "seqkit", "-y", "--text", "--prefix", str(prefix.root)]) == 0
+    assert "seqkit" in prefix.read_state() and not prefix.lock_file.exists()
+    assert list(prefix.install_dir.glob("*.jsonl"))                            # a journal: the install can be followed and resumed
+
+
+def test_install_defers_a_part_for_later(simulated, capsys):
+    """`--defer` is the planner's: the part is listed as for later and left out of the totals."""
+    assert cli.main(["install", "--profile", "starter", "--defer", "autodock-gpu", "--dry-run", "--prefix", str(simulated / "prefix")]) == 0
+    assert re.search(r"autodock-gpu\s+.*\blater\b", capsys.readouterr().out)
+
+
+def test_install_refuses_an_unsupported_system_unless_told_to_try(simulated, monkeypatch, capsys):
+    from ligandry._testing.simulate import FIXTURE_DIR
+
+    fixture = json.loads((FIXTURE_DIR / "HF01.json").read_text())
+    fixture["system"].update(distro="fedora", distro_version="40", distro_like="")
+    path = simulated / "fedora.json"
+    path.write_text(json.dumps(fixture))
+    monkeypatch.setenv("LIGANDRY_SIMULATE_HOST", str(path))
+    assert cli.main(["install", "--profile", "starter", "--dry-run", "--prefix", str(simulated / "prefix")]) == 4
+    out = capsys.readouterr().out
+    assert "Nothing was installed." in out
+    assert cli.main(["install", "--profile", "starter", "--dry-run", "--allow-unsupported", "--prefix", str(simulated / "prefix")]) == 0
+
+
+def test_install_without_a_selection_asks_only_a_person(simulated, monkeypatch, capsys):
+    assert cli.main(["install", "--dry-run", "--prefix", str(simulated / "prefix")]) == 2
+    assert "Nothing selected" in capsys.readouterr().err
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli, "_interactive_select", lambda catalog, info: ["core", "seqkit"])
+    assert cli.main(["install", "--dry-run", "--prefix", str(simulated / "prefix")]) == 0
+    assert "seqkit" in capsys.readouterr().out
+
+
 # ---- F125: status and list tell installed from working ----------------------------------------------------------------------------
 BROKEN = {"name": "GNINA", "group": "engine", "health": {"state": "cannot_start", "code": "E_GLIBC_TOO_OLD", "kind": "check_command",
                                                           "message": "needs glibc 2.35; this system has 2.31"}}
