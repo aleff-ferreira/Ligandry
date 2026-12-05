@@ -3,7 +3,7 @@
   "info": {
     "title": "Ligandry API",
     "version": "1.0.0",
-    "description": "Hand-written from docs/API_CONTRACT.md (sections 2 to 11, Appendix A). The contract wins on field names and status codes. tests/test_contract_parity.py checks this document against the live application (`app.openapi()`, by structure, names ignored: scripts/contract_drift.py): the operations must be the same, and a difference in a schema, a parameter or a body must be on the list of known drift (tests/data/contract_drift_allow.json), which can only shrink. CI also diffs the paths against the live /openapi.json (apps/web/scripts/gen-api.mjs --live). Owner: W9.",
+    "description": "Hand-written from docs/API_CONTRACT.md (sections 2 to 11, Appendix A). The contract wins on field names and status codes. tests/test_contract_parity.py checks this document against the live application (`app.openapi()`, by structure, names ignored: scripts/contract_drift.py, CI runs it with the backend tests): the operations must be the same, and a difference in a schema, a parameter or a body must be on the list of known drift (tests/data/contract_drift_allow.json), which can only shrink. `gen-api.mjs --live` compares raw path strings with a running server, so it cannot tell `{id}` from `{run_id}`; use the test. Owner: W9.",
     "x-contract": "docs/API_CONTRACT.md",
     "x-contract-version": "2026-10-14"
   },
