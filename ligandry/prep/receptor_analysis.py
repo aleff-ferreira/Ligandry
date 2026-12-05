@@ -598,6 +598,13 @@ class IdMap:
             return None
         return self._chains_back.get(chain, chain), resseq, icode
 
+    def chain_to_cleaned(self, chain: str) -> str:
+        """The letter the cleaned structure gives a chain of the file (the chain itself when it fits)."""
+        return self.chains.get(chain, chain)
+
+    def chain_to_file(self, chain: str) -> str:
+        return self._chains_back.get(chain, chain)
+
     def id_to_cleaned(self, text: str) -> Optional[str]:
         """`AB:10001` -> `B:1` (the residue ids of the analysis and of the histidine choices); None when there is no such residue."""
         m = _ID_RE.match(text)
