@@ -73,7 +73,8 @@ _BREAKDOWN = {
 def estimate_ki(delta_g_kcal: Optional[float]) -> Optional[float]:
     """Ki in mol/L from a binding free energy: exp(dG / RT). None when dG is missing or not finite.
 
-    AutoDock scores carry roughly +/- 2 kcal/mol of error, i.e. a ~30-fold uncertainty on Ki.
+    AutoDock scores carry roughly +/- 2 kcal/mol of error: exp(2 / RT) = 29, so Ki is uncertain by about 30-fold either way
+    (exp(4 / RT) = 855, about 860-fold, from the low end of the range to the high end).
     """
     if delta_g_kcal is None or not math.isfinite(delta_g_kcal):
         return None
@@ -97,7 +98,7 @@ _KI_UNITS = ((1e-9, 1e12, "pM"), (1e-6, 1e9, "nM"), (1e-3, 1e6, "µM"), (1.0, 1e
 def format_ki(ki_molar: Optional[float]) -> str:
     """A Ki with two significant digits and the unit its rounded number needs (`700 nM`, `1 µM`).
 
-    A docking score is good to about 2 kcal/mol, a thirty-fold range on Ki (UX_SPEC 8.11): a third digit, or the
+    A docking score is good to about 2 kcal/mol, thirty-fold either way on Ki (UX_SPEC 8.11): a third digit, or the
     `696.22 nM` this printed before, claims a precision the number does not have. The rounded number picks the unit,
     so 999.6 nM reads `1 µM`, never `1000 nM`.
     """
