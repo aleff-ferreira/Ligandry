@@ -3,7 +3,7 @@
 // reach (a score declared not valid, a top pose held by a TZ pseudo-atom) changes one field of the real document and nothing else.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { posesQuery, resultQuery, resultsQuery, runQuery } from '../../shared/api';
@@ -131,6 +131,20 @@ describe('AutoDock-GPU result (F171, F172, F173, F170)', () => {
     expect(ki.textContent).toContain('19');
     expect(ki.textContent).toContain('µM');
     expect(container.querySelector('dl > div[data-score-card="autodock-gpu:ki_uM"]')).toBeTruthy();   // a card of the grid, not a loose figure
+  });
+
+  // N052: the real document's Ki carries no range (the popover's words do), so the card shows none; a document that carries one (`uncertainty`, in the Ki's unit) gets it.
+  it('N052 shows the range of the Ki when the document carries one, and leaves it out when it does not', async () => {
+    const without = await open();
+    expect(card(without.container, 'autodock-gpu:ki_uM').querySelector('[data-ki-range]')).toBeNull();
+    cleanup();
+    const doc = clone(adgMolecule) as unknown as { engines: Record<string, { extras: Record<string, Record<string, unknown>> }> };
+    doc.engines['autodock-gpu']!.extras.ki_uM!.uncertainty = { low: 0.21, high: 180, kind: 'usual docking error' };
+    const m = mount({ id: ADG_RUN, run: adgRun, molecule: doc, poses: adgPoses });
+    await m.router.load();
+    await screen.findByRole('heading', { name: LIGAND });
+    const range = card(m.container, 'autodock-gpu:ki_uM').querySelector('[data-ki-range]');
+    expect(range?.textContent).toBe('Range for the usual docking error: 210 nM to 180 µM');
   });
 
   it('F171 says how the search ended in the engine\'s own words, with the numbers the DLG gave', async () => {
