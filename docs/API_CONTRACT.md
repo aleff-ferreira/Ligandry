@@ -885,6 +885,11 @@ Files: `ligandry/install_jobs.py` (state rebuilt from the journal; pid liveness 
 
 ### 4.11 `GET /api/install/{id}/events`, `GET /api/install/{id}/log`
 
+The install runs as its own process and follows Settings, Network (4.22, 4.23) **[code]**: the server tells it which data folder holds the
+settings (`LIGANDRY_DATA`, which can differ from the prefix a person chose), its downloads and probes go through the proxy, the no-proxy list
+and the certificate file, the programs it starts (uv, micromamba, git, curl) receive them as the standard variables, and with Work offline on a step
+that needs a download fails with `E_OFFLINE` before any request is made (the component's `error`; the terminal face exits with its `network` code). A
+verified file that is already in the cache needs no download. Per-tool command-line flags are not used, and `install.sh` reads the proxy variables of its own environment, not the settings.
 The install stream (v2 framing, 1.6). Query: `after`, `epoch`. Events: section 11.1. Log lines are not in the event
 ring: `step.log` batches carry an `offset` into `<prefix>/logs/install-<id>.log`, which `GET /api/install/{id}/log`
 serves (`?offset=&limit=&component=&stream=`, response `{ lines: string[]; offset: number; next_offset: number; total: number }`).
@@ -1141,7 +1146,9 @@ Files: `ligandry/system.py`, each adapter (`device_index_base`).
 `GET` → `{ online: boolean | null; checked_at: Timestamp | null; work_offline: boolean; proxy: SystemDoc['proxy']; hosts: HostProbe[]; speed: PreflightDoc['network_speed'] }`
 with `HostProbe = { host: string; purpose: string; ok: boolean | null; ms: number | null; status: number | null; error: string | null; code: 'E_NET_HOST' | 'E_TLS' | 'E_LOCALHOST_PROXIED' | 'E_NET_UNREACHABLE' | null }`.
 The probe result is cached 60 s. `POST /api/network/test` body `{ hosts?: string[]; settings?: NetworkSettings }` (test
-proposed settings before saving) → **202** `JobRef` (`kind: 'network.test'`); result: the same document.
+proposed settings before saving) → **202** `JobRef` (`kind: 'network.test'`); result: the same document. The installer's own probes (the
+hosts, the 2 MB speed probe, the GitHub quota) go through the proxy and the certificate file of Settings, Network too; with none set they use the
+environment, as before **[code]**.
 Files: `ligandry/preflight.py` (P08), `ligandry/settings.py`.
 
 ### 4.23 `GET /api/settings`, `PUT /api/settings`
@@ -1170,11 +1177,21 @@ a blank `proxy_url` or `null` clears the proxy and its credentials). `proxy_url`
 proxy: a host, no path or query, a port from 1 to 65535 when one is given. Anything else is **422** `E_VALIDATION`, and its
 `fields` name the rule and never quote the text.
 
-Where a setting takes effect in this version **[code: `settings.APPLIED`, `settings.NOT_APPLIED`]**: the proxy, `no_proxy` and the
-CA file apply to the update check and to the PDB, AlphaFold, UniProt and PubChem fetches, not to installer downloads;
-`computer.gpus_allowed` sets the `allowed` flag of `GET /api/devices`. These are stored and returned but read by nothing yet:
-`computer.cpu_thread_limit`, `network.mirrors.*`, `privacy.msa_server` (the Decision of each screen decides whether a sequence is
-sent), `privacy.model_downloads` and `advanced.background_at_login`.
+`not_applied` is always present (an empty object when every setting has a reader). It has one entry for each setting that is stored and returned but
+read by nothing in this version, by its dotted path, with one plain sentence that says so (the message catalogue's
+`ui.settings.not_applied.<path, with the dots written as underscores>`): today `computer.cpu_thread_limit`, `network.mirrors.github`,
+`network.mirrors.pypi`, `network.mirrors.conda`, `network.mirrors.python`, `privacy.msa_server` (the Decision of each screen decides whether a sequence is
+sent), `privacy.model_downloads` and `advanced.background_at_login`. It is in the `GET` answer, in the `PUT` answer and in the settings document that a
+**412** carries as `current`. The Settings page keeps the controls of those settings disabled and prints the sentence beside each (UX_SPEC 0.6, 7.4); an entry
+leaves the list in the change that gives its setting a reader **[code: `settings.NOT_APPLIED`; `tests/test_fx_b9_settings.py` reads the source to keep it true]**.
+
+Where a setting takes effect in this version **[code: `settings.APPLIED`]**: `appearance.*` and `advanced.expert_controls` are read by the interface alone, and
+`privacy.update_checks` is the constant `'manual'`. The proxy (with its stored credentials, unless the host is on the `no_proxy` list), `no_proxy`, the CA file and
+`work_offline` apply to the update check, to the PDB, AlphaFold, UniProt and PubChem fetches and to the installer: its downloads and probes, and the programs it
+starts (4.9). Every route that opens a connection to another computer asks `ligandry/api/outbound.py` first, so the refusal is the server's and not only the page's:
+Work offline on, or the Privacy switch of the feature off (`pdb_fetch`, `compound_lookup`), is **409** `E_OFFLINE` before anything is sent.
+`computer.gpus_allowed` sets the `allowed` flag of `GET /api/devices`; `storage.upload_roots` are the roots of the sandboxed chooser (4.13); `advanced.lan_access`
+and `advanced.allow_server_paths` are read by the session guard and the path routes, and `advanced.port` and `advanced.log_level` by `ligandry serve`.
 
 ### 4.24 `GET /api/messages`
 
@@ -1200,6 +1217,7 @@ interface SettingDefault {
   unit: string | null                         // what a control prints beside the number: 'Å', '%', 'threads'
   minimum: number | null; exclusive_minimum: boolean; maximum: number | null   // the limits the server refuses outside of
   step: number | null                         // the step a control offers
+  not_applied: Record<string, string>                      // the settings that are stored and shown but that nothing in this version reads: dotted path -> one plain sentence
   recommended: { min: number; max: number } | null    // the band Ligandry recommends inside the limits (grid spacing 0.25 to 0.5 Å)
   options: string[] | null                    // the values of an enumeration, in the order a control lists them
   reason: string | null                       // one sentence of why this is the default
