@@ -11,13 +11,14 @@ from __future__ import annotations
 import math
 import shutil
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .tools import PrepError, find_tool, run_tool
 
 MIN_H_FRACTION = 0.2                 # proteins are about half hydrogen; a file below this was stripped
 METALS = {"ZN", "MG", "MN", "FE", "CU", "NI", "CO", "CA", "CD", "HG"}
 HIS_RESNAMES = {"HIS", "HID", "HIE", "HIP", "HSD", "HSE", "HSP"}
+HIS_STATES = ("HID", "HIE", "HIP")
 RING_HEAVY = ("CG", "ND1", "CD2", "CE1", "NE2")
 METAL_COORD_DIST = 2.8
 RING_FLIP_SHIFT = 0.3
@@ -129,6 +130,106 @@ def histidine_states(pdb: Path) -> Dict[str, str]:
         elif rn in ("HIP", "HSP"):
             states[hid] = "HIP"
     return states
+
+
+def apply_histidine_states(pdb: Path, states: Dict[str, str], unmatched: Optional[List[str]] = None) -> Dict[str, str]:
+    """Rewrite the ring hydrogens of chosen histidines in place (HID: HD1 only, HIE: HE2 only, HIP: both) and return the
+    forms that were applied, `{his_id: state}`.
+
+    A missing ring hydrogen is placed 1.01 Å from its nitrogen, in the ring plane, away from the two ring neighbours.
+    The residue is named HIS so Meeko reads the form from the hydrogens, as it does for files that bring their own.
+    An id that names no histidine of the file, or a histidine without the ring atoms a hydrogen needs, is not applied
+    and is appended to `unmatched` (when given), so a caller never records a form that was not set.
+    """
+    pdb = Path(pdb)
+    lines = pdb.read_text(errors="ignore").splitlines()
+    by_res: Dict[str, List[int]] = {}
+    for i, line in enumerate(lines):
+        if line.startswith(("ATOM", "HETATM")) and line[17:20].strip() in HIS_RESNAMES:
+            try:
+                by_res.setdefault(_his_id(line), []).append(i)
+            except ValueError:
+                continue
+    out: List[Optional[str]] = list(lines)
+    applied: Dict[str, str] = {}
+    for his_id, state in states.items():
+        idx = by_res.get(his_id)
+        if not idx or state not in HIS_STATES:
+            if unmatched is not None:
+                unmatched.append(his_id)
+            continue
+        atoms = {lines[i][12:16].strip(): i for i in idx}
+        want = {"HD1": state in ("HID", "HIP"), "HE2": state in ("HIE", "HIP")}
+        ring = {"HD1": ("ND1", ("CG", "CE1")), "HE2": ("NE2", ("CD2", "CE1"))}
+        if any(keep and hname not in atoms and not (ring[hname][0] in atoms and all(n in atoms for n in ring[hname][1]))
+               for hname, keep in want.items()):
+            if unmatched is not None:                                   # the hydrogen cannot be placed: say so, change nothing
+                unmatched.append(his_id)
+            continue
+        for i in idx:
+            out[i] = out[i][:17] + "HIS" + out[i][20:]                  # type: ignore[index]
+        for hname, keep in want.items():
+            if not keep and hname in atoms:
+                out[atoms[hname]] = None
+            elif keep and hname not in atoms:
+                n_name, nb = ring[hname]
+                n_line = lines[atoms[n_name]]
+                pos = _place_ring_h(_xyz(n_line), _xyz(lines[atoms[nb[0]]]), _xyz(lines[atoms[nb[1]]]))
+                new = (f"ATOM  {0:5d}  {hname:<3s} HIS {n_line[21]}{n_line[22:27]}   {pos[0]:8.3f}{pos[1]:8.3f}{pos[2]:8.3f}"
+                       f"  1.00  0.00           H")
+                out[atoms[n_name]] = out[atoms[n_name]] + "\n" + new    # type: ignore[operator]
+        applied[his_id] = state
+    pdb.write_text(_renumber("\n".join(l for l in out if l is not None) + "\n"))
+    return applied
+
+
+def _atom_xyz(pdb: Optional[Path], his_id: str, name: str) -> Optional[Tuple[float, float, float]]:
+    """Coordinates of one named atom of one histidine of a PDB file, or None."""
+    if pdb is None:
+        return None
+    for line in Path(pdb).read_text(errors="ignore").splitlines():
+        if line.startswith(("ATOM", "HETATM")) and line[12:16].strip() == name and line[17:20].strip() in HIS_RESNAMES:
+            try:
+                if _his_id(line) == his_id:
+                    return _xyz(line)
+            except ValueError:
+                continue
+    return None
+
+
+def metal_override_warnings(cleaned: Path, applied: Dict[str, str], prepared: Optional[Path] = None) -> List[Dict[str, str]]:
+    """The histidine forms the user chose that put a hydrogen on the ring nitrogen a kept metal binds.
+
+    `cleaned` is the heavy-atom structure before protonation (it names the metals and the ring nitrogens within reach of
+    them, `_find_metal_coordinating_histidines`); `applied` the forms that were set, `{his_id: state}`, in that file's
+    residue ids; `prepared` the file they were set in (it tells how far the hydrogen sits from the metal). The default
+    guard of `protonate_pdb` keeps that nitrogen free; a chosen form is applied afterwards and wins, so the choice is
+    reported (`T-HIS-METAL-OVERRIDE`) instead of undoing it. The form that keeps the nitrogen free is not a conflict.
+    """
+    if not applied:
+        return []
+    coord = _find_metal_coordinating_histidines(Path(cleaned))
+    out: List[Dict[str, str]] = []
+    for his_id, state in applied.items():
+        info = coord.get(his_id)
+        if info is None or state == info["enforced_state"]:
+            continue
+        n_atom = info["coord_atom"]
+        h_name = "HE2" if n_atom == "NE2" else "HD1"
+        h_xyz = _atom_xyz(prepared, his_id, h_name)
+        reach = f" {h_name} then sits {_dist(h_xyz, info['metal_xyz']):.1f} Å from it." if h_xyz is not None else ""
+        out.append({"code": "T-HIS-METAL-OVERRIDE", "his_id": his_id, "metal": info["metal_label"], "state": state,
+                    "text": (f"HIS {his_id} is {state} as you chose, but its {n_atom} binds {info['metal_label']}.{reach} "
+                             f"{info['enforced_state']} keeps that nitrogen free.")})
+    return out
+
+
+def replace_guard_warnings(metal_warnings: List[Dict[str, str]], overrides: Sequence[Dict[str, str]]) -> None:
+    """Put `overrides` (from `metal_override_warnings`) into `metal_warnings`, dropping the guard's own warning about the same
+    histidine: it says the nitrogen was kept free, which the chosen form has since undone."""
+    ids = {w["his_id"] for w in overrides}
+    metal_warnings[:] = [w for w in metal_warnings
+                         if not (w.get("his_id") in ids and w.get("code") in ("T-HIS-METAL-FLIP", "T-HIS-METAL-CLASH"))] + list(overrides)
 
 
 def _find_metal_coordinating_histidines(pdb: Path) -> Dict[str, Dict[str, Any]]:

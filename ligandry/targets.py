@@ -28,12 +28,13 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .paths import get_data, get_home
 from .pocket import AtomTable
 from .prep import receptor_analysis as ra
-from .prep.receptor import MIN_H_FRACTION, has_hydrogens, histidine_states, prepare_receptor, protonate_pdb
+from .prep.receptor import (MIN_H_FRACTION, apply_histidine_states, has_hydrogens, histidine_states, metal_override_warnings,
+                            prepare_receptor, protonate_pdb, replace_guard_warnings)
 from .prep.tools import PrepError, find_tool, run_tool
 
 WORKER = Path(ra.__file__)
@@ -372,12 +373,10 @@ def refresh(doc: Dict[str, Any]) -> None:
                                "Your file already has hydrogens, so pH is not used."))
     else:
         notices.append(_notice("T-HYDROGENS", "info", f"Hydrogens will be added at pH {ch['ph']:g} with PDB2PQR and PROPKA."))
-    kept_his_ids = {hs["id"] for hs in a.get("histidines", [])
-                    if not (hs.get("chain") and kept_chains and hs["chain"] not in kept_chains)}
-    active_his = {k: v for k, v in (ch.get("histidines") or {}).items() if k in kept_his_ids}
-    if active_his and not h["present"]:
-        notices.append(_notice("T-HIS-OVERRIDE", "info", f"{len(active_his)} histidine forms chosen by you; applied after "
-                               "hydrogens are added."))
+    active_his = active_histidines(doc)
+    if active_his and doc["format"] != "pdbqt":                        # applied whether or not the file brought its hydrogens
+        when = "applied after hydrogens are added." if not h["present"] else "applied to the hydrogens of your file."
+        notices.append(_notice("T-HIS-OVERRIDE", "info", f"{_plural(len(active_his), 'histidine form')} chosen by you; {when}"))
     if not ch["chains"] and protein:
         notices.append(_notice("T-CHAINS-NONE", "blocker", "Keep at least one protein chain."))
     nucleic = [c["id"] for c in a["chains"] if c["kind"] == "nucleic"]
@@ -583,15 +582,40 @@ def open_decisions(doc: Dict[str, Any]) -> List[str]:
     return [d["id"] for d in doc.get("decisions", []) if not d.get("answered_by")]
 
 
-def prepare(doc: Dict[str, Any], prefix: Optional[Path] = None, log: Optional[Any] = None) -> Dict[str, Any]:
-    """Prepare the receptor with the choices applied; the prepared card says exactly what changed."""
-    if open_decisions(doc):
-        raise TargetError(409, "DECISIONS_OPEN", f"{len(open_decisions(doc))} decision{'s' if len(open_decisions(doc)) != 1 else ''} "
-                          "to make first.", effect="The protein is not prepared until every non-protein group has a Keep or Remove answer.",
-                          cause="Open: " + ", ".join(open_decisions(doc)), current={"decisions": open_decisions(doc)})
+def active_histidines(doc: Dict[str, Any]) -> Dict[str, str]:
+    """The histidine forms the user chose for histidines of kept chains (a choice for a removed chain changes nothing)."""
+    a, ch = doc.get("analysis") or {}, doc.get("choices") or {}
+    kept_chains = set(ch.get("chains") or [])
+    kept = {hs["id"] for hs in a.get("histidines", []) if not (hs.get("chain") and kept_chains and hs["chain"] not in kept_chains)}
+    return {k: v for k, v in (ch.get("histidines") or {}).items() if v and k in kept}
+
+
+def _refuse_unanswered(doc: Dict[str, Any]) -> None:
+    """What stops a protein from being prepared: a Decision that has no answer, or a blocker the analysis found."""
+    open_ids = open_decisions(doc)
+    if open_ids:
+        raise TargetError(409, "DECISIONS_OPEN", f"{len(open_ids)} decision{'s' if len(open_ids) != 1 else ''} to make first.",
+                          effect="The protein is not prepared until every non-protein group has a Keep or Remove answer.",
+                          cause="Open: " + ", ".join(open_ids), current={"decisions": open_ids})
     blockers = [n for n in doc["notices"] if n["severity"] == "blocker"]
     if blockers:
         raise TargetError(409, blockers[0]["id"], blockers[0]["title"])
+
+
+def _require_tools(prefix: Path) -> None:
+    """The preparation tools must be installed (the same refusal `POST /prepare` gives, with the install fix)."""
+    try:
+        find_tool(prefix, "mk_prepare_receptor")
+    except PrepError as exc:
+        raise TargetError(503, "E_WORKER_UNAVAILABLE", "Preparing a protein needs the rdkit-meeko environment, which is not installed.",
+                          cause=str(exc), effect="Nothing was prepared.",
+                          fixes=[{"id": "install_rdkit", "label": "Install the RDKit environment", "kind": "install",
+                                  "component": "rdkit-meeko"}])
+
+
+def prepare(doc: Dict[str, Any], prefix: Optional[Path] = None, log: Optional[Any] = None) -> Dict[str, Any]:
+    """Prepare the receptor with the choices applied; the prepared card says exactly what changed."""
+    _refuse_unanswered(doc)
     prefix = prefix or get_home()
     options = options_hash(doc)
     d = root() / doc["id"]
@@ -601,6 +625,7 @@ def prepare(doc: Dict[str, Any], prefix: Optional[Path] = None, log: Optional[An
     doc["prepared"] = {"state": "running", "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "job_id": doc.get("prepare_job")}
     save(doc)
     pdb_source: Optional[str] = None
+    his_unmatched: List[str] = []
     try:
         if doc["format"] == "pdbqt":
             original = original_path(doc)
@@ -624,8 +649,10 @@ def prepare(doc: Dict[str, Any], prefix: Optional[Path] = None, log: Optional[An
                 source = protonate_pdb(source, outdir, prefix, ph=doc["choices"]["ph"], keep_waters=keep_waters,
                                        log=log, metal_warnings=metal_warnings)
                 his_propka = histidine_states(source)
-            if doc["choices"]["histidines"]:
-                his_applied = apply_histidine_states(source, doc["choices"]["histidines"])
+            chosen = active_histidines(doc)
+            if chosen:
+                his_applied = apply_histidine_states(source, chosen, unmatched=his_unmatched)
+                replace_guard_warnings(metal_warnings, metal_override_warnings(cleaned, his_applied, source))
             pdbqt = prepare_receptor(source, outdir, prefix, ph=doc["choices"]["ph"], keep_waters=keep_waters,
                                      log=log, metal_warnings=metal_warnings)
             pdb_source = source.name
@@ -638,7 +665,7 @@ def prepare(doc: Dict[str, Any], prefix: Optional[Path] = None, log: Optional[An
     lines = [l for l in data.decode(errors="ignore").splitlines() if l.startswith(("ATOM", "HETATM"))]
     atom_types = [pdbqt_atom_type(l) for l in lines]
     types = sorted(set(atom_types) - {""})
-    actions = changed_actions(doc, changes, hydrogens_added)
+    actions = changed_actions(doc, changes, hydrogens_added, his_applied, his_unmatched)
     for w in metal_warnings:
         if w.get("text") and w["text"] not in actions:
             actions.append(w["text"])
@@ -648,7 +675,7 @@ def prepare(doc: Dict[str, Any], prefix: Optional[Path] = None, log: Optional[An
         "hydrogens_added": hydrogens_added, "ph_used": doc["choices"]["ph"] if hydrogens_added else None,
         "histidines_applied": his_applied, "histidines_propka": his_propka, "metal_warnings": metal_warnings,
         "changes": changes, "seconds": round(time.time() - t0, 2),
-        "text": what_we_changed(doc, changes, hydrogens_added, hashlib.sha256(data).hexdigest()),
+        "text": what_we_changed(doc, changes, hydrogens_added, hashlib.sha256(data).hexdigest(), his_applied, his_unmatched),
         "actions": actions,
         "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "evidence": "measured_here", "options_hash": options,
         "tool_versions": tool_versions(prefix), "log_tail": [], "pdb_file": pdb_source,
@@ -688,15 +715,20 @@ def tool_versions(prefix: Path) -> Dict[str, Optional[str]]:
     return out
 
 
-def changed_actions(doc: Dict[str, Any], changes: Dict[str, Any], hydrogens_added: bool) -> List[str]:
+def changed_actions(doc: Dict[str, Any], changes: Dict[str, Any], hydrogens_added: bool,
+                    histidines: Optional[Dict[str, str]] = None, unmatched: Sequence[str] = ()) -> List[str]:
     """The parts of the "what we changed" sentence as a list (contract `PreparedReceptor.actions`)."""
-    sentence = what_we_changed(doc, changes, hydrogens_added, "0" * 64)
+    sentence = what_we_changed(doc, changes, hydrogens_added, "0" * 64, histidines, unmatched)
     body = sentence[len("What we changed: "):].rsplit(". Prepared protein sha256", 1)[0]
     return [p.strip() for p in body.split(";") if p.strip()]
 
 
-def what_we_changed(doc: Dict[str, Any], changes: Dict[str, Any], hydrogens_added: bool, sha: str) -> str:
-    """`What we changed: removed 312 waters and 4 additives; kept FAD x2, NDP x2; kept your hydrogens. Prepared protein sha256 c41a...`"""
+def what_we_changed(doc: Dict[str, Any], changes: Dict[str, Any], hydrogens_added: bool, sha: str,
+                    histidines: Optional[Dict[str, str]] = None, unmatched: Sequence[str] = ()) -> str:
+    """`What we changed: removed 312 waters and 4 additives; kept FAD x2, NDP x2; kept your hydrogens. Prepared protein sha256 c41a...`
+
+    `histidines` are the forms that were set (`{his_id: state}`) and `unmatched` the ids that could not be; without them the
+    sentence reports the forms the user chose, as it did before a preparation tells which of them took effect."""
     if changes.get("as_is"):
         return f"What we changed: nothing, the file was already prepared. Prepared protein sha256 {sha[:8]}..."
     a = doc["analysis"]
@@ -724,8 +756,11 @@ def what_we_changed(doc: Dict[str, Any], changes: Dict[str, Any], hydrogens_adde
     if changes.get("altloc_atoms_resolved"):
         parts.append(f"chose one position for {_plural(changes['altloc_atoms_resolved'], 'atom')} with alternates")
     parts.append(f"added hydrogens at pH {doc['choices']['ph']:g}" if hydrogens_added else "kept your hydrogens")
-    if doc["choices"]["histidines"]:
-        parts.append(f"set {_plural(len(doc['choices']['histidines']), 'histidine form')} as you chose")
+    chosen = histidines if histidines is not None else active_histidines(doc)
+    if chosen:
+        parts.append(f"set {_plural(len(chosen), 'histidine form')} as you chose")
+    if unmatched:
+        parts.append(f"could not set {', '.join(unmatched)} (not found in the prepared structure)")
     return "What we changed: " + "; ".join(parts) + f". Prepared protein sha256 {sha[:8]}..."
 
 
@@ -733,71 +768,6 @@ def _protonate(pdb: Path, outdir: Path, prefix: Path, ph: float, log: Optional[A
                keep_waters: bool = False) -> Path:
     """PDB2PQR/PROPKA as `prep/receptor.py` runs it, so a histidine override can be applied before Meeko."""
     return protonate_pdb(pdb, outdir, prefix, ph=ph, keep_waters=keep_waters, log=log)
-
-
-def apply_histidine_states(pdb: Path, states: Dict[str, str]) -> Dict[str, str]:
-    """Rewrite the ring hydrogens of chosen histidines in place (HID: HD1 only, HIE: HE2 only, HIP: both).
-
-    A missing ring hydrogen is placed 1.01 Å from its nitrogen, in the ring plane, away from the two ring neighbours.
-    The residue is named HIS so Meeko reads the form from the hydrogens, as it does for files that bring their own.
-    """
-    lines = pdb.read_text().splitlines()
-    applied: Dict[str, str] = {}
-    by_res: Dict[str, List[int]] = {}
-    for i, line in enumerate(lines):
-        if line.startswith(("ATOM", "HETATM")) and line[17:20] in ("HIS", "HID", "HIE", "HIP", "HSD", "HSE", "HSP"):
-            by_res.setdefault(f"{line[21].strip()}:{int(line[22:26])}{line[26].strip()}", []).append(i)
-    out = list(lines)
-    for his_id, state in states.items():
-        idx = by_res.get(his_id)
-        if not idx:
-            continue
-        atoms = {lines[i][12:16].strip(): i for i in idx}
-        want = {"HD1": state in ("HID", "HIP"), "HE2": state in ("HIE", "HIP")}
-        for i in idx:
-            out[i] = out[i][:17] + "HIS" + out[i][20:]
-        for hname, keep in want.items():
-            if not keep and hname in atoms:
-                out[atoms[hname]] = None                                   # type: ignore[call-overload]
-            elif keep and hname not in atoms:
-                n_name, nb = ("ND1", ("CG", "CE1")) if hname == "HD1" else ("NE2", ("CD2", "CE1"))
-                if n_name in atoms and all(n in atoms for n in nb):
-                    n_line = lines[atoms[n_name]]
-                    pos = _place_ring_h(n_line, lines[atoms[nb[0]]], lines[atoms[nb[1]]])
-                    new = (f"ATOM  {0:5d}  {hname:<3s} HIS {n_line[21]}{n_line[22:27]}   {pos[0]:8.3f}{pos[1]:8.3f}{pos[2]:8.3f}"
-                           f"  1.00  0.00           H")
-                    out[atoms[n_name]] = out[atoms[n_name]] + "\n" + new
-        applied[his_id] = state
-    text = "\n".join(l for l in out if l is not None) + "\n"
-    pdb.write_text(_renumber(text))
-    return applied
-
-
-def _xyz(line: str) -> Tuple[float, float, float]:
-    return float(line[30:38]), float(line[38:46]), float(line[46:54])
-
-
-def _place_ring_h(n_line: str, a_line: str, b_line: str, length: float = 1.01) -> Tuple[float, float, float]:
-    n, a, b = _xyz(n_line), _xyz(a_line), _xyz(b_line)
-    ua = [(n[i] - a[i]) for i in range(3)]
-    ub = [(n[i] - b[i]) for i in range(3)]
-    for u in (ua, ub):
-        norm = math.sqrt(sum(c * c for c in u)) or 1.0
-        for i in range(3):
-            u[i] /= norm
-    d = [ua[i] + ub[i] for i in range(3)]
-    norm = math.sqrt(sum(c * c for c in d)) or 1.0
-    return tuple(n[i] + length * d[i] / norm for i in range(3))       # type: ignore[return-value]
-
-
-def _renumber(text: str) -> str:
-    out, serial = [], 0
-    for line in text.splitlines():
-        if line.startswith(("ATOM", "HETATM")):
-            serial += 1
-            line = line[:6] + f"{serial % 100000:5d}" + line[11:]
-        out.append(line)
-    return "\n".join(out) + "\n"
 
 
 # ---- named pockets and reference files ------------------------------------------------------------------------
@@ -912,18 +882,30 @@ def materialize_variant(
     prefix: Optional[Path] = None,
     prepare_pdbqt: bool = True,
 ) -> Dict[str, Any]:
-    """Materialize and cache a deterministic receptor water-treatment variant under `targets/<id>/variants/<hash>/`."""
+    """Materialize and cache a deterministic receptor water-treatment variant under `targets/<id>/variants/<hash>/`.
+
+    The variant is keyed on everything its files depend on: the file, the cleaning choices with the water treatment, and for
+    a structure that is prepared (not a supplied PDBQT) the pH and the histidine forms. With `prepare_pdbqt` the protein
+    must be preparable the way `prepare` needs it (every Decision answered, no blocker, the tools installed), and a
+    preparation that fails is an error, never a variant without its PDBQT."""
     if waters not in ("remove", "keep", "selected"):
         raise TargetError(422, "T-WATER-CHOICE", "Waters can be 'remove', 'keep', or 'selected'.")
     doc = load(target_id)
     prefix = prefix or get_home()
+    ch = doc.get("choices") or {}
+    if prepare_pdbqt:
+        _refuse_unanswered(doc)
+        if doc["format"] != "pdbqt":
+            _require_tools(prefix)
     sel_clean = sorted({str(w).strip() for w in selected_waters if str(w).strip()})
     base_choices = clean_choices(doc)
     base_choices["waters"] = waters
     base_choices["selected_waters"] = sel_clean if waters == "selected" else []
-    variant_key = hashlib.sha256(
-        json.dumps({"sha256": doc["sha256"], "choices": base_choices}, sort_keys=True).encode("utf-8")
-    ).hexdigest()[:16]
+    key_body: Dict[str, Any] = {"sha256": doc["sha256"], "choices": base_choices}
+    if doc["format"] != "pdbqt":
+        key_body["ph"] = float(ch.get("ph", DEFAULT_PH))
+        key_body["histidines"] = active_histidines(doc)
+    variant_key = hashlib.sha256(json.dumps(key_body, sort_keys=True).encode("utf-8")).hexdigest()[:16]
     vdir = root() / target_id / "variants" / variant_key
     cleaned_out = vdir / "cleaned.pdb"
     pdbqt_out = vdir / "receptor.pdbqt"
@@ -969,22 +951,31 @@ def materialize_variant(
             shutil.copy2(cleaned_out, pdbqt_out)
         else:
             keep_w = waters in ("keep", "selected")
+            ph = float(ch.get("ph", DEFAULT_PH))
+            prep_dir = vdir / "prep"
+            shutil.rmtree(prep_dir, ignore_errors=True)                  # nothing of an earlier attempt is reused
+            metal_warnings: List[Dict[str, str]] = []
+            his_applied: Dict[str, str] = {}
+            his_unmatched: List[str] = []
             try:
-                prep_dir = vdir / "prep"
-                prep_dir.mkdir(parents=True, exist_ok=True)
-                ph = float((doc.get("choices") or {}).get("ph", DEFAULT_PH))
-                source = cleaned_out
-                if not has_hydrogens(cleaned_out):
-                    source = protonate_pdb(cleaned_out, prep_dir, prefix, ph=ph, keep_waters=keep_w)
-                his_choices = (doc.get("choices") or {}).get("histidines") or {}
-                if his_choices:
-                    from .prep.receptor import apply_histidine_states
-                    apply_histidine_states(source, his_choices)
-                built = prepare_receptor(source, prep_dir, prefix, ph=ph, keep_waters=keep_w)
-                if built.is_file():
-                    shutil.copy2(built, pdbqt_out)
-            except PrepError:
-                pass
+                prep_dir.mkdir(parents=True)
+                source = prep_dir / "receptor_in.pdb"
+                shutil.copy2(cleaned_out, source)                        # the cached cleaned file is never edited
+                if not has_hydrogens(source):
+                    source = protonate_pdb(source, prep_dir, prefix, ph=ph, keep_waters=keep_w, metal_warnings=metal_warnings)
+                chosen = active_histidines(doc)
+                if chosen:
+                    his_applied = apply_histidine_states(source, chosen, unmatched=his_unmatched)
+                    replace_guard_warnings(metal_warnings, metal_override_warnings(cleaned_out, his_applied, source))
+                built = prepare_receptor(source, prep_dir, prefix, ph=ph, keep_waters=keep_w, metal_warnings=metal_warnings)
+                shutil.copy2(built, pdbqt_out)
+            except (PrepError, OSError) as exc:
+                raise TargetError(500, "E_PREPARE_FAILED", "Preparing the receptor variant failed.",
+                                  cause=_without_paths(str(exc)[-400:], prefix),
+                                  effect="No prepared receptor was stored for this variant.") from exc
+            meta = {**meta, "ph": ph, "histidines_applied": his_applied, "histidines_unmatched": his_unmatched,
+                    "metal_warnings": metal_warnings}
+            meta_file.write_text(json.dumps(meta))
     return {
         **meta,
         "cleaned_pdb": str(cleaned_out),

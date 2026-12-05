@@ -13,7 +13,7 @@ from .. import targets
 from ..engines import REGISTRY
 from ..installer import get_home
 from . import runs as runs_api
-from .errors import LigandryError, Subject
+from .errors import Fix, LigandryError, Subject
 from .libraries import load_ligands
 from .runstate import prefix_dir, store
 
@@ -209,7 +209,8 @@ def create_campaign(body: CampaignIn) -> Dict[str, Any]:
                 prepare_pdbqt=True,
             )
         except targets.TargetError as exc:
-            raise LigandryError(exc.status, exc.code, exc.title, cause=exc.cause) from exc
+            raise LigandryError(exc.status, exc.code, exc.title, cause=exc.cause, effect=exc.effect,
+                                fixes=[Fix(**f) for f in exc.fixes], current=exc.current) from exc
 
     rstore = store()
     cstore = _cstore()
