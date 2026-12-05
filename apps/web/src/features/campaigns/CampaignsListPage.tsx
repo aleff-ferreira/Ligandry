@@ -5,10 +5,15 @@ import { formatCount } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { useBreadcrumb } from '../../shared/shell';
 import { Button, EmptyState, ErrorPanel, Skeleton, StatusPill, Tag } from '../../shared/ui';
+import { campaignPollInterval, campaignStatus } from './status';
 
 export function CampaignsListPage() {
   useBreadcrumb([{ label: copy('ui.campaigns_page.title') }]);
-  const campaigns = useQuery(campaignsQuery());
+  // The list follows a campaign that runs (5 s); a stopped or finished one is not asked for again (F207).
+  const campaigns = useQuery({
+    ...campaignsQuery(),
+    refetchInterval: (query) => campaignPollInterval(((query.state.data as { rows?: CampaignSummary[] } | undefined)?.rows ?? []).map((c) => c.status)),
+  });
   const rows: CampaignSummary[] = campaigns.data ?? [];
 
   return (
@@ -51,7 +56,7 @@ export function CampaignsListPage() {
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-base font-[600] text-ink">{c.name}</span>
-                  <StatusPill kind={c.status === 'done' ? 'done' : c.status === 'failed' ? 'failure' : 'running'} />
+                  <StatusPill kind={campaignStatus(c.status).kind} word={campaignStatus(c.status).word} />
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-xs text-ink-2">
                   <Tag>{`${formatCount(c.n_treatments)} treatments`}</Tag>

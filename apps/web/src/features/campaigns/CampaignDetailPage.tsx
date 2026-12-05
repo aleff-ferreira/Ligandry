@@ -5,6 +5,7 @@ import { formatCount, formatDecimal } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { useBreadcrumb } from '../../shared/shell';
 import { Banner, Button, ErrorPanel, Skeleton, StatusPill, Tag } from '../../shared/ui';
+import { campaignPollInterval, campaignStatus } from './status';
 
 interface MatrixEngineStats {
   median?: number | null;
@@ -50,7 +51,12 @@ interface CampaignCellDoc {
 
 export function CampaignDetailPage() {
   const { id = '' } = useParams({ strict: false }) as { id?: string };
-  const detail = useQuery({ ...campaignQuery(id), enabled: Boolean(id) });
+  // A running campaign is read every 5 s; a stopped or finished one is not (F207).
+  const detail = useQuery({
+    ...campaignQuery(id),
+    enabled: Boolean(id),
+    refetchInterval: (query) => campaignPollInterval([query.state.data?.status]),
+  });
 
   useBreadcrumb([
     { label: copy('ui.campaigns_page.title'), href: '/campaigns' },
@@ -76,7 +82,7 @@ export function CampaignDetailPage() {
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="page-title">{doc.name}</h1>
-                <StatusPill kind={doc.status === 'done' ? 'done' : doc.status === 'failed' ? 'failure' : 'running'} />
+                <StatusPill kind={campaignStatus(doc.status).kind} word={campaignStatus(doc.status).word} />
                 <Tag>{`${formatCount(doc.replicates)} seeds`}</Tag>
               </div>
               <p className="text-xs text-ink-3">{`${doc.id} · ${doc.created_at ?? ''}`}</p>
@@ -123,7 +129,7 @@ export function CampaignDetailPage() {
                                 </div>
                               </div>
                             ) : (
-                              <span className="text-ink-3">{cell.status}</span>
+                              <span className="text-ink-3">{campaignStatus(cell.status).word}</span>
                             )}
                           </td>
                         );
@@ -145,7 +151,7 @@ export function CampaignDetailPage() {
                   <div key={c.cell_id} className="rounded-2 border border-line bg-surface-2 p-3 text-xs space-y-2" data-campaign-cell={c.cell_id}>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-[600] text-ink">{`${c.treatment_label} · ${c.engine_id}`}</span>
-                      <Tag tone={c.active ? 'strong' : 'neutral'}>{c.status}</Tag>
+                      <Tag tone={c.active ? 'strong' : 'neutral'}>{campaignStatus(c.status).word}</Tag>
                     </div>
                     <p className="text-ink-2">{c.rationale}</p>
                     {c.active && c.run_ids.length > 0 ? (
