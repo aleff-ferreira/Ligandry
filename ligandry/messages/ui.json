@@ -1138,7 +1138,6 @@
   "ui.setup.install.cancel_after": "Cancel after this part",
   "ui.setup.install.cancelling": "Stopping after this part...",
   "ui.setup.install.pausing": "Pausing after {component}...",
-  "ui.setup.install.needs_input_pause": "Not available while a part waits for the system step below.",
   "ui.setup.install.background": "Run in the background",
   "ui.setup.install.show_details": "Show details (live log, command, copy, save)",
   "ui.setup.install.bar_label": "Installing",
