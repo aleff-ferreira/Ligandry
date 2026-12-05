@@ -5,7 +5,11 @@ import { useQueryClient } from '@tanstack/react-query';
 import { api, keys } from '../api';
 import { useUiStore, type Appearance } from './store';
 
-export function useAppearanceWriter(): (patch: Partial<Appearance>) => void {
+/**
+ * `onResult` hears how the write ended: the error of one that failed, `null` once one worked. The change is already applied here when the write fails, so a page that shows
+ * the setting (Settings, Appearance) has to say that it was not saved; without `onResult` a failure stays silent, as it is for the top bar's theme switch.
+ */
+export function useAppearanceWriter(onResult?: (error: unknown) => void): (patch: Partial<Appearance>) => void {
   const setAppearance = useUiStore((s) => s.setAppearance);
   const synced = useUiStore((s) => s.serverSynced);
   const queryClient = useQueryClient();
@@ -16,7 +20,8 @@ export function useAppearanceWriter(): (patch: Partial<Appearance>) => void {
       .PUT('/api/settings', { body: { appearance: patch } as never })
       .then((r) => {
         if (r.data) queryClient.setQueryData(keys.settings(), r.data);
+        onResult?.(null);
       })
-      .catch(() => undefined);
+      .catch((error: unknown) => onResult?.(error));
   };
 }

@@ -355,6 +355,48 @@ describe('a save the server refused', () => {
     await saidOnPage();
     expect(screen.queryByText('This token is shown once.')).toBeNull();
   });
+
+  // N080: the Appearance page applies a change here at once and then writes it. A Reset whose write failed said nothing (`.catch(() => undefined)`), so the page showed the default and
+  // the record kept the old value until the next start of the page; the writer of the switches beside it did the same.
+  it('says so when the Reset of an appearance setting is refused: the page already shows the default, the record does not keep it', async () => {
+    const put = vi.spyOn(api, 'PUT').mockRejectedValue(refused());
+    useUiStore.setState({ serverSynced: true, appearance: { ...DEFAULT_APPEARANCE, density: 'compact' } });
+    await open('appearance', doc());
+    await userEvent.click(within(document.querySelector('[data-setting="density"]') as HTMLElement).getByRole('button', { name: /^Reset/ }));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(useUiStore.getState().appearance.density).toBe('comfortable');
+    await saidOnPage();
+  });
+
+  it('says so when the Reset of the whole page is refused', async () => {
+    vi.spyOn(api, 'PUT').mockRejectedValue(refused());
+    useUiStore.setState({ serverSynced: true, appearance: { ...DEFAULT_APPEARANCE, density: 'compact', patterns: true } });
+    await open('appearance', doc());
+    await userEvent.click(screen.getByRole('button', { name: 'Reset appearance to the defaults' }));
+    await saidOnPage();
+  });
+
+  it('says so when a change of the Appearance page is refused, and the next write that works takes the message away', async () => {
+    const put = vi.spyOn(api, 'PUT').mockRejectedValueOnce(refused()).mockResolvedValueOnce(answer(doc()));
+    useUiStore.setState({ serverSynced: true });
+    await open('appearance', doc());
+    const row = document.querySelector('[data-setting="density"]') as HTMLElement;
+    await userEvent.click(within(row).getByRole('radio', { name: 'Compact' }));
+    await saidOnPage();
+    expect(useUiStore.getState().appearance.density).toBe('compact');
+    await userEvent.click(within(row).getByRole('radio', { name: 'Comfortable' }));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(errorPanel()).toBeNull());
+  });
+
+  it('says nothing when the write works, and nothing is written before the interface has read its record', async () => {
+    const put = vi.spyOn(api, 'PUT').mockResolvedValue(answer(doc()));
+    useUiStore.setState({ serverSynced: true, appearance: { ...DEFAULT_APPEARANCE, density: 'compact' } });
+    await open('appearance', doc());
+    await userEvent.click(within(document.querySelector('[data-setting="density"]') as HTMLElement).getByRole('button', { name: /^Reset/ }));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(errorPanel()).toBeNull();
+  });
 });
 
 describe('what only takes effect at the next start', () => {
