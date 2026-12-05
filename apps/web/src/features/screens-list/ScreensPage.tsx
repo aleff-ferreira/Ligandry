@@ -1,6 +1,7 @@
 // SCREENS (UX_SPEC 7.5): a table, drafts first and marked `Draft`, then by last activity. Search is focused by `/`
-// (2.7); the status filter and the search text live in the URL so a filtered view is a link (2.4). Every column is
-// a fact from `GET /api/runs` and `GET /api/drafts`; the page computes no status and no duration of its own.
+// (2.7). The status filter and the search text are the page's own state: 7.5 asks for them without an address, and the
+// URL conventions of 2.4 give a filtered view as a link to the results table only. Every column is a fact from
+// `GET /api/runs` and `GET /api/drafts`; the page computes no status and no duration of its own.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useCallback, useMemo, useRef, useState } from 'react';
@@ -40,7 +41,8 @@ function DraftRow({ row, onDiscard }: { row: Extract<Row, { kind: 'draft' }>; on
         <Tag>{copy('ui.screens.draft')}</Tag>
       </th>
       <td className="py-2 pr-3">
-        {row.needs_you > 0 ? <StatusPill kind="decision" word={copy('ui.topbar.needs_you', { count: row.needs_you })} /> : <StatusPill kind="queued" />}
+        {/* A draft is not queued: nothing waits for an engine. It says Draft, or how many Decisions wait for the person. */}
+        {row.needs_you > 0 ? <StatusPill kind="decision" word={copy('ui.topbar.needs_you', { count: row.needs_you })} /> : <StatusPill kind="info" word={copy('ui.screens.draft')} />}
       </td>
       <td className="py-2 pr-3 text-ink-3" colSpan={6}>
         {row.updated ? formatRelative(row.updated) : null}
