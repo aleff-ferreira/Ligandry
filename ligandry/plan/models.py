@@ -1046,9 +1046,19 @@ class ReceiptsPage(Page):
     summary: Dict[str, int]
 
 
+class RecordIntegrity(BaseModel):
+    """The Record's own check (API_CONTRACT 7.11): `stored` is the hash it was sealed with when its screen finished, `recomputed` the hash of the
+    Record as the stored results and the screen's meta make it now. They differ when something a hash covers changed after the seal. All
+    three are null while the screen is not over."""
+    stored: Optional[str] = None
+    recomputed: Optional[str] = None
+    matches: Optional[bool] = None
+
+
 class RecordVerifyOut(BaseModel):
     receptor: Dict[str, Any]
     library: Dict[str, Any]
+    record: RecordIntegrity = Field(default_factory=RecordIntegrity)
 
 
 class RecordNotesIn(BaseModel):
@@ -1062,6 +1072,7 @@ class RecordOut(BaseModel):
     plan_id: Optional[str] = None
     plan_hash: Optional[str] = None
     record_hash: Optional[str] = None
+    integrity: Optional[RecordIntegrity] = None
     sealed_at: str
     finished_at: Optional[str] = None
     sentence: List[SentenceToken] = Field(default_factory=list)

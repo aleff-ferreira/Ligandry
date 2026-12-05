@@ -453,8 +453,9 @@ def _citations(plan: Dict[str, Any], engine_versions: Optional[Dict[str, Any]] =
 
 
 def hash_of(record: Dict[str, Any]) -> str:
-    """The record hash: everything but the editable notes and the hash itself (canonical JSON)."""
-    body = {k: v for k, v in record.items() if k not in ("notes", "record_hash")}
+    """The record hash: everything but the editable notes, the hash itself and the verdict of comparing it (`integrity`, API_CONTRACT 7.11), in
+    canonical JSON."""
+    body = {k: v for k, v in record.items() if k not in ("notes", "record_hash", "integrity")}
     return content_hash(body)
 
 

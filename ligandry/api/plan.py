@@ -28,8 +28,8 @@ from ..plan import copy as plan_copy, gate
 from ..plan.audit import read_audit, start_audit
 from ..plan.limits import engine_limits
 from ..plan.models import (AuditOut, Draft, LedgerPage, LedgerRow, OkOut, Plan, PlanRequest, PoliciesOut, PolicyDoc,
-                           ReceiptDoc, ReceiptsPage, RecordNotesIn, RecordOut, RecordVerifyOut, RulePreviewOut, RulePreviewRequest,
-                           WhatIfOut, WhatIfRequest)
+                           ReceiptDoc, ReceiptsPage, RecordIntegrity, RecordNotesIn, RecordOut, RecordVerifyOut, RulePreviewOut,
+                           RulePreviewRequest, WhatIfOut, WhatIfRequest)
 from ..plan.plan import PlanContext, compute_plan
 from ..plan.policies import ANSWERS, FORBIDDEN_CLASSES, Policy, PolicyStore, slug
 from ..plan.store import DraftStore, NotFound, PlanStore, data_dir
@@ -683,7 +683,12 @@ def _results(run_id: str) -> List[Dict[str, Any]]:
 
 
 def _record(run: Dict[str, Any]) -> Dict[str, Any]:
-    """The run's Record, grown with what the run observed; sealed with its hash once the run is over."""
+    """The run's Record, grown with what the run observed.
+
+    Its hash is the one it was sealed with when the run finished (`runstore.finalize_record`); a read never replaces it. `integrity`
+    compares it with the hash of the Record as the results and the run's meta make it now (`stored`, `recomputed`, `matches`), so what
+    changed after the seal shows instead of becoming the new seal. A Record that was never hashed (a run from before records were
+    hashed) is sealed here, by the first read, once. While the run is not over there is no hash and no verdict."""
     from .runstate import store as run_store
     record = run.get("record")
     if not record or record.get("sealed_by") != "ligandry.record.seal":
@@ -691,9 +696,15 @@ def _record(run: Dict[str, Any]) -> Dict[str, Any]:
                                     run["id"], run.get("config") or {})
         if isinstance((run.get("record") or {}).get("notes"), dict):
             record["notes"] = run["record"]["notes"]
-    record = record_module.finish(record, run, _results(run["id"]))
-    if record.get("record_hash") and run.get("record_hash") != record["record_hash"]:
-        run_store().set_record(run["id"], record, record_hash=record["record_hash"])
+    stored = run.get("record_hash") or record.get("record_hash")
+    record = record_module.finish({k: v for k, v in record.items() if k != "integrity"}, run, _results(run["id"]))
+    recomputed = record.get("record_hash")
+    if recomputed and not stored:
+        run_store().set_record(run["id"], record, record_hash=recomputed)
+        stored = recomputed
+    if stored:
+        record["record_hash"] = stored
+    record["integrity"] = ({"stored": stored, "recomputed": recomputed, "matches": stored == recomputed} if stored and recomputed else None)
     return record
 
 
@@ -704,7 +715,8 @@ def get_record(run_id: str) -> Dict[str, Any]:
 
 @router.post("/runs/{run_id}/record/verify", response_model=RecordVerifyOut)
 def verify_record(run_id: str) -> RecordVerifyOut:
-    """'Verify: the protein file on disk still matches' (UX_SPEC 6.8)."""
+    """'Verify: the protein file on disk still matches' (UX_SPEC 6.8), and the Record itself: its sealed hash against the hash of the Record
+    as the stored results make it now (`record.matches` is null while the run is not over)."""
     run = _run(run_id)
     record = _record(run)
     import hashlib
@@ -720,7 +732,7 @@ def verify_record(run_id: str) -> RecordVerifyOut:
         except Exception:                                          # noqa: BLE001  the set is gone
             lib_matches = False
     return RecordVerifyOut(receptor={"matches": bool(sha_now and receptor.get("sha256") == sha_now), "sha256_now": sha_now},
-                           library={"matches": lib_matches})
+                           library={"matches": lib_matches}, record=RecordIntegrity(**(record.get("integrity") or {})))
 
 
 @router.patch("/runs/{run_id}/record", response_model=RecordOut)
@@ -736,7 +748,10 @@ def patch_record(run_id: str, body: RecordNotesIn) -> Dict[str, Any]:
     notes = body.notes or {}
     record["notes"] = {"text": str(notes.get("text", record["notes"].get("text", ""))), "tags": list(notes.get("tags", record["notes"].get("tags", []))),
                        "updated_at": record_module._iso()}
-    run_store().set_record(run_id, record, record_hash=record.get("record_hash"))
+    sealed = dict(run_store().get_run(run_id).get("record") or record)          # the notes are all that changes in what is stored: never the live reading
+    sealed["notes"] = record["notes"]
+    sealed.pop("integrity", None)
+    run_store().set_record(run_id, sealed, record_hash=record.get("record_hash"))
     return record
 
 
