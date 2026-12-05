@@ -189,8 +189,26 @@ def default_roots(data: Optional[Path] = None) -> List[dict]:
     return roots
 
 
+# What Ligandry keeps in its data folder for itself: settings.json holds the GitHub and LAN tokens, sessions.json the live session ids,
+# server.json the control key of the launcher, ligandry.db the screens' records; the folders are its logs and working space. The person's own
+# work (molecule sets, targets, screens, exports) is in the other folders, and files they put there themselves stay choosable.
+INTERNAL_DATA_FILES = ("settings.json", "sessions.json", "server.json", "ligandry.db", "ligandry.db-wal", "ligandry.db-shm", "ligandry.db-journal")
+INTERNAL_DATA_DIRS = ("logs", "doctor", "tmp", "web", "cache")
+
+
+def keeps_for_itself(target: Path) -> bool:
+    """Whether `target` is one of those, whichever root reached it and through whatever link: the chooser would read it or list it (F270)."""
+    try:
+        parts = target.resolve().relative_to(get_data().resolve()).parts
+    except (OSError, ValueError):
+        return False
+    if not parts:
+        return False                                                  # the data folder itself is a place to look in
+    return parts[0].startswith(".") or parts[0] in INTERNAL_DATA_DIRS or (len(parts) == 1 and parts[0] in INTERNAL_DATA_FILES)
+
+
 def resolve_inside(roots: List[dict], root_id: str, rel: str) -> Path:
-    """The real path of `rel` inside root `root_id`; raises ValueError for anything that leaves the root."""
+    """The real path of `rel` inside root `root_id`; raises ValueError for anything that leaves the root or that Ligandry keeps for itself."""
     root = next((r for r in roots if r["id"] == root_id), None)
     if root is None:
         raise ValueError(f"unknown root '{root_id}'")
@@ -200,6 +218,8 @@ def resolve_inside(roots: List[dict], root_id: str, rel: str) -> Path:
     target = (base / rel).resolve() if rel else base
     if target != base and base not in target.parents:
         raise ValueError("only paths inside the chosen folder can be browsed")
+    if keeps_for_itself(target):
+        raise ValueError("only your own files can be chosen: this one is something Ligandry keeps for itself")
     return target
 
 
@@ -208,7 +228,7 @@ def browse(roots: List[dict], root_id: str, rel: str = "") -> dict:
     entries = []
     if target.is_dir():
         for entry in sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
-            if entry.name.startswith("."):
+            if entry.name.startswith(".") or keeps_for_itself(entry):
                 continue
             try:
                 st = entry.stat()
