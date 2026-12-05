@@ -58,7 +58,7 @@ describe('ReceiptsPage: every receipt of the screen', () => {
   it('says how many of how many it holds when the screen has more receipts than the page reads', async () => {
     vi.spyOn(api, 'GET').mockImplementation((async () => ok({ id: 'r1', name: 'Test screen' })) as never);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchOnMount: false } } });
-    client.setQueryData(receiptsQuery('r1').queryKey, { rows: [receipt(1), receipt(2)], next_cursor: 'c2', total: 6_400, total_is_estimate: false, applied: { sort: 'claim', filter: '', q: '' }, summary: summary(6_400) });
+    client.setQueryData(receiptsQuery('r1').queryKey, { rows: [receipt(1), receipt(2)], next_cursor: 'c2', total: 6_400, total_is_estimate: false, applied: { sort: 'claim', filter: '', q: '' }, summary: summary(6_400) } as never);
     const { container } = await mount(client);
     await waitFor(() => expect(container.querySelectorAll('tr[data-receipt]')).toHaveLength(2));
     expect(container.querySelector('[data-list-capped]')?.textContent).toBe('Showing the first 2 of 6,400. Sorting, filters and counts on this page cover only these.');

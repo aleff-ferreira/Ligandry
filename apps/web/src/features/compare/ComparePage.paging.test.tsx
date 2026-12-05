@@ -71,7 +71,7 @@ describe('ComparePage: every row, and the counts of the whole comparison', () =>
     vi.spyOn(api, 'GET').mockImplementation((async (path: string) => (path === '/api/runs' ? ok([]) : ok({}))) as never);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchOnMount: false } } });
     // What the reading leaves at the cap: the first rows, the cursor that is left and the server's count and summary over all 250.
-    client.setQueryData(compareQuery('r1', 'r2').queryKey, compareDoc({ rows: rows250.slice(0, 40), next_cursor: 'c40', total: 250, total_is_estimate: false, applied }));
+    client.setQueryData(compareQuery('r1', 'r2').queryKey, compareDoc({ rows: rows250.slice(0, 40), next_cursor: 'c40', total: 250, total_is_estimate: false, applied }) as never);
     const { container } = await mount(client);
     await waitFor(() => expect(container.querySelectorAll('tr[data-compare-row]')).toHaveLength(40));
     // Only 40 rows are held, 40 of them selective for A in this slice; the server counted 50 over all 250.

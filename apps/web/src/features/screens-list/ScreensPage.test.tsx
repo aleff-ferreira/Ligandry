@@ -78,7 +78,7 @@ describe('ScreensPage: drafts and screens (UX_SPEC 7.5)', () => {
     expect(screen.getByText('Showing 3 of 3')).toBeTruthy();
     // It asked the server for the drafts that are not started.
     const draftCall = get.mock.calls.find((c) => c[0] === '/api/drafts');
-    expect((draftCall?.[1] as { params: { query: Record<string, unknown> } }).params.query).toMatchObject({ status: 'draft' });
+    expect((draftCall?.[1] as unknown as { params: { query: Record<string, unknown> } }).params.query).toMatchObject({ status: 'draft' });
   });
 
   it('the Drafts filter shows the one draft; counts follow what is listed', async () => {

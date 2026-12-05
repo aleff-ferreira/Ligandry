@@ -6,7 +6,7 @@ import { energyQuery } from './queries';
 
 afterEach(() => vi.unstubAllGlobals());
 
-const answer = (doc: unknown) => vi.fn(async () => new Response(JSON.stringify(doc), { status: 200 }));
+const answer = (doc: unknown) => vi.fn(async (_url: string) => new Response(JSON.stringify(doc), { status: 200 }));
 
 describe('energyQuery', () => {
   it('asks for the best pose when no pose is named, as before', async () => {
