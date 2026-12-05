@@ -45,6 +45,8 @@ export interface NormalizedSelection {
   seed: number | null;
   filter: string | null;
   q: string | null;
+  /** The molecules a `names` selection lists (a follow-up screen names the ones to dock again). */
+  names: string[] | null;
 }
 
 const text = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
@@ -62,7 +64,19 @@ export function readSelection(raw: unknown): NormalizedSelection | null {
         : text(s.filter)
           ? 'query'
           : 'all';
-  return { kind, count: whole(s.count), total: whole(s.total), n: whole(s.n), seed: whole(s.seed), filter: text(s.filter), q: text(s.q) };
+  const names = Array.isArray(s.names) ? s.names.filter((n): n is string => typeof n === 'string') : null;
+  return { kind, count: whole(s.count), total: whole(s.total), n: whole(s.n), seed: whole(s.seed), filter: text(s.filter), q: text(s.q), names };
+}
+
+/**
+ * How many molecules the draft's choice leaves of a set that offers `offered`: a sample is at most its size, a list at most its length; all and a
+ * filter are what the set holds (it holds the filter when it is in step with the draft). Counted from the set's live number, never from the number
+ * the selection carried when it was made.
+ */
+export function selectedOf(selection: NormalizedSelection | null, offered: number): number {
+  if (selection?.kind === 'random' && selection.n !== null) return Math.min(selection.n, offered);
+  if (selection?.kind === 'names' && selection.names) return Math.min(selection.names.length, offered);
+  return offered;
 }
 
 /** What the saved set itself has to hold for a draft that chose `selection` (`null` is all). */

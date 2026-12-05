@@ -675,7 +675,7 @@ describe('NEW.MOLECULES the selection belongs to the draft (F158, F155, F165)', 
     bindDraft(draftOn(SET_A));
     await mountMolecules((client) => w.seed(client));
 
-    expect((await screen.findAllByText('The molecules\' properties are not available: the chemistry environment (RDKit) is not installed.')).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText('The molecules\' properties were not calculated for this set (they need the RDKit chemistry environment), so a filter cannot be checked.')).length).toBeGreaterThan(0);
     expect((screen.getByRole('button', { name: /Turn filter on/ }) as HTMLButtonElement).disabled).toBe(true);
   });
 

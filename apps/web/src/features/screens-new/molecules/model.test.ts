@@ -9,6 +9,7 @@ import {
   readSelection,
   rolePatch,
   saltOf,
+  selectedOf,
   selectionTheSetMustHold,
   setHolds,
   setSelectionRequest,
@@ -62,6 +63,14 @@ describe('what a selection says', () => {
   it('records a random sample with its size and seed, never more molecules than the set offers', () => {
     expect(randomSelection(3, 5, { count: 8, total: 8 })).toEqual({ kind: 'random', count: 3, total: 8, names: null, filter: null, q: null, n: 3, seed: 5, recorded: true });
     expect(randomSelection(50, 5, { count: 8, total: 8 }).count).toBe(8);
+  });
+
+  it('counts what the draft leaves of what the set offers now: a sample is at most its size, a list at most its length, all and a filter what the set holds', () => {
+    expect(selectedOf(null, 8)).toBe(8);
+    expect(selectedOf(readSelection({ kind: 'random', n: 3, seed: 1 }), 8)).toBe(3);
+    expect(selectedOf(readSelection({ kind: 'random', n: 50, seed: 1 }), 8)).toBe(8);
+    expect(selectedOf(readSelection({ names: ['a', 'b'] }), 8)).toBe(2);
+    expect(selectedOf(readSelection({ kind: 'query', filter: 'mw<=500', count: 99 }), 5)).toBe(5);
   });
 });
 
