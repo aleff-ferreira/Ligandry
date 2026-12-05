@@ -44,6 +44,13 @@ RATES: Dict[str, Dict[str, Tuple[float, float, str]]] = {
 }
 BUCKET_LABELS = ["up to 8 free bonds", "9 to 15", "16 to 24", "25 or more"]
 BUCKET_WARNINGS = [None, None, "ADG-TORS-QUALITY", "ADG-TORS-UNRELIABLE"]
+# Seconds per AutoDock-GPU molecule (low, high) in the buckets from 16 free bonds up, by bucket index. From there the search is capped by its
+# budget (it gets under half, then under 7 percent, of the evaluations it asks for) and the time is set by the molecule, not by the preset:
+# one ligand at 20 runs on the thesis protein, wall-clock (engine-params.md 3.1.3), took 5.8 s at 16 free bonds and 21.7 s at 23 (60.1 s at
+# 100 runs), 22 to 102 s at 27 to 39. The upper bucket is the range `ADG-TORS-UNRELIABLE` quotes to the person (plan.json, copy.FLAGS), so the
+# estimate and the notice never disagree. Used only where the preset's own bucket is `unverified` in ADG_BUCKETS.
+ADG_SLOW_SECONDS: Dict[int, Tuple[float, float]] = {2: (5.0, 60.0), 3: (20.0, 100.0)}
+_EVIDENCE_ORDER = ("measured_here", "your_history", "engine_docs", "estimate", "unverified")       # strongest first (models.Evidence)
 
 
 def preset_id(value: Optional[str]) -> str:
@@ -100,3 +107,25 @@ def effective_params(engine_id: str, preset: str, params: Dict[str, Any], seed: 
 
 def rate(engine_id: str, preset: str) -> Optional[Tuple[float, float, str]]:
     return RATES.get(engine_id, {}).get(preset_id(preset))
+
+
+def seconds_per_molecule(engine_id: str, preset: str, free_bond_counts: Optional[List[int]] = None) -> Optional[Tuple[float, float, str]]:
+    """(low, high, evidence): the seconds per molecule of a preset on an engine for molecules with these free-bond counts.
+
+    `RATES` is what was measured, on drug-like molecules. For AutoDock-GPU the molecules in a bucket that the preset only infers (`unverified` in
+    ADG_BUCKETS) are timed by `ADG_SLOW_SECONDS` instead, never faster than the preset's own rate; the answer is the average over the molecules
+    and its evidence is the weakest of the buckets that hold one. Without counts (nothing audited yet) or for any other engine it is `rate`."""
+    measured = rate(engine_id, preset)
+    pid = preset_id(preset)
+    if measured is None or engine_id != "autodock-gpu" or pid not in ADG_BUCKETS or not free_bond_counts:
+        return measured
+    low = high = 0.0
+    weakest = measured[2]
+    for free in free_bond_counts:
+        bucket = bucket_index(free)
+        evidence = ADG_BUCKETS[pid][bucket][2]
+        slow = ADG_SLOW_SECONDS.get(bucket) if evidence == "unverified" else None
+        low += max(measured[0], slow[0]) if slow else measured[0]
+        high += max(measured[1], slow[1]) if slow else measured[1]
+        weakest = max(weakest, evidence, key=_EVIDENCE_ORDER.index)
+    return low / len(free_bond_counts), high / len(free_bond_counts), weakest
