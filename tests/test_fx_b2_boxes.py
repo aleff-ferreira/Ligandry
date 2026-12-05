@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import List
 
 import pytest
@@ -80,6 +81,27 @@ def test_a_stale_scan_is_not_served_even_if_the_file_survives(client):
     saved = cache.read_text()
     assert client.patch(f"/api/receptors/{tid}", json={"chains": ["A"]}).status_code == 200
     cache.write_text(saved)                                                                  # a scan made for the other chains comes back
+    assert client.get(f"/api/receptors/{tid}/pockets").json()["scanned"] is False
+
+
+def test_a_target_stored_by_the_earlier_code_is_made_again_for_its_choices_on_first_use(client):
+    """A folder from before these changes holds an atoms.json written at upload (every chain, whatever the choices became), a
+    cleaned.json with no hash of the choices and, if it was scanned, a pockets.json with none: nothing of it is served."""
+    tid = upload_text(client, two_chains(), "two.pdb").json()["id"]
+    folder = targets.root() / tid
+    assert blind(client, tid)["center"][0] == pytest.approx(98.11, abs=0.5)                  # made for both chains
+    every_chain = (folder / "atoms.json").read_text()
+    assert client.patch(f"/api/receptors/{tid}", json={"chains": ["A"]}).status_code == 200
+    assert blind(client, tid)["center"][0] == pytest.approx(68.11, abs=0.5)
+    assert client.post(f"/api/receptors/{tid}/pockets?wait=1").status_code == 200
+    assert client.get(f"/api/receptors/{tid}/pockets").json()["scanned"] is True
+    (folder / "atoms.json").write_text(every_chain)                                          # what the earlier code left behind
+    for name in ("cleaned.json", "pockets.json"):
+        record = json.loads((folder / name).read_text())
+        assert record.pop("cleaning_hash")
+        (folder / name).write_text(json.dumps(record))
+    assert blind(client, tid)["center"][0] == pytest.approx(68.11, abs=0.5)                  # chain A only: the stale table was not read
+    assert (folder / "atoms.json").read_text() != every_chain
     assert client.get(f"/api/receptors/{tid}/pockets").json()["scanned"] is False
 
 
