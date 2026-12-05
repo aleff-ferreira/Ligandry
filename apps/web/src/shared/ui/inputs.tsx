@@ -13,6 +13,7 @@ import { copy, hasCopy } from '../messages';
 import { Button, IconButton } from './Button';
 import { cn } from './cn';
 import { Term } from './misc';
+import { readNumber } from './numberText';
 
 // ---- Field frame ----------------------------------------------------------------------------------------------------------
 export interface FieldProps {
@@ -119,20 +120,13 @@ export interface NumberFieldProps extends FieldProps {
   boundsFromServer?: boolean;
 }
 
-/** Parses typed text with Intl-aware rules: grouping separators and the U+2212 minus are accepted; nothing else is guessed. */
-export function parseNumberText(text: string): number | null {
-  const cleaned = text.trim().replace(/−/g, '-').replace(/,/g, '').replace(/\s/g, '');
-  if (cleaned === '' || cleaned === '-' || cleaned === '.') return null;
-  if (!/^-?\d*(\.\d+)?$/.test(cleaned)) return Number.NaN;
-  return Number(cleaned);
-}
+export { parseNumberText } from './numberText';
 
 export function NumberField({ label, help, error, mark, required, className, labelHidden, term, value, onChange, unit, min, max, step = 1, decimals, id: explicitId, disabledReason, boundsFromServer = true }: NumberFieldProps) {
   const field = { label, help, error, mark, required, className, labelHidden, term };
   const f = useField(field, explicitId);
   const fmt = (v: number) => (decimals === undefined ? (Number.isInteger(v) ? formatInteger(v) : formatDecimal(v, 2)) : formatDecimal(v, decimals));
   const [text, setText] = useState(value === null ? '' : fmt(value));
-  const [bad, setBad] = useState(false);
   // The text follows the value when the value changes from outside (a Reset, an Undo, a fix, the other tab's draft). This is the documented pattern for state
   // derived from a prop: the previous value is *state*, and the update is made while rendering. It must not be a ref written during render: React renders a
   // component twice in a development build, and the second pass then saw the ref already updated and missed the change (the charts re-keyed their fields around it).
@@ -142,32 +136,36 @@ export function NumberField({ label, help, error, mark, required, className, lab
   const [sent, setSent] = useState<{ value: number | null } | null>(null);
   if (seen !== value) {
     setSeen(value);
-    if (sent === null || sent.value !== value) {
-      setText(value === null ? '' : fmt(value));
-      setBad(false);
-    }
+    if (sent === null || sent.value !== value) setText(value === null ? '' : fmt(value));
     setSent(null);
   }
+  // What the text says, read again on every render, so the message always follows the text and never a flag an earlier keystroke left behind. A comma is read by
+  // the rules of numberText.ts (a decimal comma is the decimal mark; 1,234 is refused because it could be 1.234 or 1234), and a number that needed one says how.
+  const reading = readNumber(text);
+  const problem =
+    reading.kind === 'bad'
+      ? copy('ui.number.not_a_number')
+      : reading.kind === 'ambiguous'
+        ? copy('ui.number.ambiguous', { text: text.trim(), decimal: String(reading.decimal), whole: String(reading.whole) })
+        : undefined;
+  const readAs = reading.kind === 'value' && reading.reformatted ? copy('ui.number.read_as', { value: String(reading.value) }) : undefined;
+  const readId = readAs ? `${f.id}-read` : undefined;
   const bounds: string[] = [];
   if (boundsFromServer && min !== undefined) bounds.push(copy('ui.number.min', { min: fmt(min) }));
   if (boundsFromServer && max !== undefined) bounds.push(copy('ui.number.max', { max: fmt(max) }));
   const boundsId = bounds.length ? `${f.id}-bounds` : undefined;
   const commit = (e: ChangeEvent<HTMLInputElement>) => {
-    setText(e.target.value);
-    const parsed = parseNumberText(e.target.value);
-    if (parsed === null) {
-      setBad(false);
+    const typed = e.target.value;
+    setText(typed);
+    const next = readNumber(typed);
+    if (next.kind === 'empty') {
       setSent({ value: null });
       onChange(null);
-      return;
+    } else if (next.kind === 'value') {
+      setSent({ value: next.value });
+      onChange(next.value);
     }
-    if (Number.isNaN(parsed)) {
-      setBad(true);
-      return;
-    }
-    setBad(false);
-    setSent({ value: parsed });
-    onChange(parsed);
+    // Text that is not a number, or that could be two: nothing is written; the message under the field says why.
   };
   const nudge = (dir: 1 | -1) => {
     const base = value ?? min ?? 0;
@@ -178,7 +176,8 @@ export function NumberField({ label, help, error, mark, required, className, lab
   };
   const disabled = Boolean(disabledReason);
   const whyId = disabledReason ? `${f.id}-why` : undefined;
-  const msg = error ?? (bad ? copy('ui.number.not_a_number') : undefined);
+  // The text on screen speaks first: a message from the parent is about the last number it was given.
+  const msg = problem ?? error;
   return (
     <Frame field={{ ...field, error: msg }} id={f.id} helpId={f.helpId} errorId={msg ? `${f.id}-error` : undefined}>
       <div className="flex items-stretch">
@@ -192,7 +191,7 @@ export function NumberField({ label, help, error, mark, required, className, lab
             onChange={commit}
             disabled={disabled}
             aria-invalid={msg ? 'true' : undefined}
-            aria-describedby={describedBy(f.helpId, msg ? `${f.id}-error` : undefined, boundsId, whyId)}
+            aria-describedby={describedBy(f.helpId, msg ? `${f.id}-error` : undefined, boundsId, readId, whyId)}
             aria-required={required || undefined}
           />
           {unit ? <span className="unit text-sm">{unit}</span> : null}
@@ -207,6 +206,11 @@ export function NumberField({ label, help, error, mark, required, className, lab
       {bounds.length ? (
         <p id={boundsId} className="text-xs text-ink-3">
           {bounds.join(' · ')}
+        </p>
+      ) : null}
+      {readAs ? (
+        <p id={readId} className="text-xs text-ink-3">
+          {readAs}
         </p>
       ) : null}
       {disabledReason ? (
