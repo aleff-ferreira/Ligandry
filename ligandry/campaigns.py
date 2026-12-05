@@ -41,6 +41,10 @@ ENGINE_WATER_SENSITIVITY: Dict[str, Dict[str, str]] = {
         "mode": "protein_only",
         "rationale": "DynamicBind builds inputs from polymer heavy atoms only and strips solvent/cofactors; duplicate water cells collapse to one run.",
     },
+    "cellgemma": {
+        "mode": "not_used",
+        "rationale": "CellGemma predicts a cell's response from the molecule's SMILES and never reads the protein or its waters; duplicate water cells collapse to one run.",
+    },
 }
 
 _SCHEMA = """
@@ -194,7 +198,7 @@ def applicability_matrix(
                     "rationale": "Coordinate-based docking engine; distinct water treatment runs separately.",
                 },
             )
-            insensitive = sens["mode"] in ("sequence_only", "protein_only")
+            insensitive = sens["mode"] in ("sequence_only", "protein_only", "not_used")
             if insensitive and eid in first_cell_for_engine:
                 cells.append({
                     "cell_id": cell_id,

@@ -52,7 +52,7 @@ _ADDED_META: Dict[str, Tuple[str, str, str]] = {
     "protonation_label": ("", "", "Selected protonation state / tautomer label."),
     "protonation_ph": ("pH", "", "Target pH used for protomer enumeration."),
     "protonation_probability": ("probability", "higher_better", "Estimated protomer population fraction at target pH."),
-    "receptor_mode": ("", "", "Receptor preparation mode used by the primary engine (holo, sequence_only, protein_only)."),
+    "receptor_mode": ("", "", "Receptor preparation mode used by the primary engine (holo, sequence_only, protein_only, not_used)."),
     "waters_excluded": ("", "", "Whether crystallographic waters were excluded from the primary engine input."),
     "validity_outcome": ("", "", "Cached PoseBusters physical validity outcome (passes, fails, incomplete)."),
     "non_donor_metal_clash": ("", "", "Cached non-donor metal contact clash status (< 2.8 A, e.g. C-Zn)."),

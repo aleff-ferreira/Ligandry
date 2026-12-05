@@ -15,6 +15,8 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from .results import ResultsTable, aggregates as results_aggregates, histogram, search_census, summary as results_summary
 
+NO_PROTEIN_ENGINES = ("cellgemma",)        # engines that predict a cell's response and never read the protein
+
 CSS = """
 :root { color-scheme: light dark; --ink: #1b1f24; --muted: #5c6670; --line: #d9dee3; --accent: #2b6cb0; --bg: #ffffff; }
 @media (prefers-color-scheme: dark) { :root { --ink: #e6e9ec; --muted: #9aa5b1; --line: #3a4350; --accent: #7fb3ff; --bg: #14181d; } }
@@ -218,15 +220,20 @@ def _methods(doc: Dict[str, Any], table: ResultsTable, run: Dict[str, Any]) -> s
     box_text = (f"The search box was centred at ({', '.join(f'{c:g}' for c in box['center'])}) Å with edges "
                 f"{' × '.join(f'{s:g}' for s in box['size'])} Å." if box else "No search box was recorded.")
     flex_engines = [e for e in table.engines if e in ("boltz2", "dynamicbind")]
-    rigid_engines = [e for e in table.engines if e not in ("boltz2", "dynamicbind")]
+    unused_engines = [e for e in table.engines if e in NO_PROTEIN_ENGINES]
+    rigid_engines = [e for e in table.engines if e not in ("boltz2", "dynamicbind") and e not in NO_PROTEIN_ENGINES]
     if flex_engines and rigid_engines:
         receptor_note = ("The protein was held rigid for classical/CNN engines, while co-folded/induced-fit complexes "
                          f"({', '.join(flex_engines)}) were Kabsch-superposed onto the reference receptor Cα frame.")
     elif flex_engines:
         receptor_note = (f"Receptor flexibility was modelled by {', '.join(flex_engines)} and complexes were "
                          "Kabsch-superposed onto the reference receptor Cα frame.")
-    else:
+    elif rigid_engines or not unused_engines:
         receptor_note = "The protein was held rigid."
+    else:
+        receptor_note = "The protein was not used."
+    if unused_engines and (rigid_engines or flex_engines):
+        receptor_note += f" {', '.join(unused_engines)} did not use the protein: it predicts how cells respond, not binding."
     return f"{doc.get('sentence_plain', '')} Engines: {engines}. {prep} {box_text} Random seeds: {seed_text}. {receptor_note}"
 
 
