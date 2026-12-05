@@ -21,3 +21,25 @@ describe('RankComparisonChart', () => {
     for (const dot of dots) expect(dot.getAttribute('stroke')).toBe('var(--bg-1)');
   });
 });
+
+// N108: the dots are the molecules of two runs, not an engine, and an engine colour (`--eng-ad`, the AutoDock-GPU blue) means that engine wherever it is drawn (8.1: colour is
+// reserved for engine identity, status, selection, data encodings that are labelled, and the brand). The funnel had the same fault and was fixed in F7: a neutral ink token here.
+describe('RankComparisonChart colour', () => {
+  const points = [
+    { ligand: 'L1', rankA: 1, rankB: 3 },
+    { ligand: 'L2', rankA: 2, rankB: 1 },
+    { ligand: 'L3', rankA: 3, rankB: 2 },
+  ];
+
+  it('fills its dots with a neutral ink token, not the colour of an engine', () => {
+    render(<RankComparisonChart nameA="Run A" nameB="Run B" points={points} />);
+    const dots = [...document.querySelectorAll('[data-rank-comparison-chart] svg circle')];
+    expect(dots).toHaveLength(3);
+    for (const dot of dots) expect(dot.getAttribute('fill')).toBe('var(--ink-2)');
+  });
+
+  it('draws no engine colour anywhere, in the chart, its hover state or the table behind it', () => {
+    const { container } = render(<RankComparisonChart nameA="Run A" nameB="Run B" points={points} />);
+    expect(container.innerHTML).not.toMatch(/--eng-|--color-(ad|gn|vg|b2|db)/);
+  });
+});

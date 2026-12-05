@@ -195,7 +195,10 @@ describe('answering a Decision of the receptor (F230)', () => {
     });
     expect(patch).not.toHaveBeenCalled();
     expect(w.patched).toHaveLength(1);
-    expect(w.patched[0]).toMatchObject({ target: { receptor_id: RID, hetero: { ZN: 'keep' } }, decisions: { 'hetero_group:ZN': { option: 'keep' } } });
+    // The change says what changed inside the target (N038: not the whole target again, which could not delete a key), and the draft that comes of it still points at its receptor.
+    expect(w.patched[0]).toMatchObject({ target: { hetero: { ZN: 'keep' } }, decisions: { 'hetero_group:ZN': { option: 'keep' } } });
+    expect(w.patched[0]).not.toHaveProperty('target.receptor_id');
+    expect(w.draft.target).toMatchObject({ receptor_id: RID, hetero: { ZN: 'keep' } });
   });
 
   it('a Decision with no patch of its own is recorded on the draft, as before', async () => {

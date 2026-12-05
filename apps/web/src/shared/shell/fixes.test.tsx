@@ -178,7 +178,85 @@ describe('a command fix', () => {
   });
 });
 
+// N104, N105, N106: a `link` fix is not a route. E_ORIGIN offers the address this server answers to (it opens in a new tab) and a skipped entry of a molecule
+// set offers the list of problems as a file (a download); the resolver read both as a route and the button did nothing. `engines` stays the Engines step
+// of the wizard, and the engines manager is the route `/engines`.
+describe('a link fix', () => {
+  const opened = vi.fn();
+  const clicks: Array<{ href: string | null; download: boolean }> = [];
+  beforeEach(() => {
+    opened.mockReset();
+    clicks.length = 0;
+    vi.spyOn(window, 'open').mockImplementation(opened);
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clicks.push({ href: this.getAttribute('href'), download: this.hasAttribute('download') });
+    });
+  });
+
+  it('opens an http or https address in a new tab that does not get this page, and leaves this page where it is', async () => {
+    const { fire, path } = await mount('/screens/new/review');
+    expect(await fire({ kind: 'link', to: 'http://127.0.0.1:8123/' })).toBe('opened');
+    expect(await fire({ kind: 'link', to: 'https://example.org/docs?a=1' })).toBe('opened');
+    expect(opened.mock.calls).toEqual([
+      ['http://127.0.0.1:8123/', '_blank', 'noopener,noreferrer'],
+      ['https://example.org/docs?a=1', '_blank', 'noopener,noreferrer'],
+    ]);
+    expect(path()).toBe('/screens/new/review');
+    expect(clicks).toEqual([]);
+  });
+
+  it.each([['javascript:void(0)'], ['data:text/html,<p>x</p>'], ['file:///etc/passwd'], ['ftp://example.org/x'], ['http://'], ['//example.org/x']])('does not follow %s', async (to) => {
+    const { fire, path } = await mount('/screens/new/review');
+    expect(await fire({ kind: 'link', to })).toBe('unhandled');
+    expect(opened).not.toHaveBeenCalled();
+    expect(clicks).toEqual([]);
+    expect(path()).toBe('/screens/new/review');
+  });
+
+  it('downloads a file of this server (a path under /api/) with the browser\'s own download, and does not navigate to it', async () => {
+    const { fire, path } = await mount('/screens/new/molecules');
+    expect(await fire({ kind: 'link', to: '/api/libraries/lib-ab12/problems?format=csv' })).toBe('downloaded');
+    expect(clicks).toEqual([{ href: '/api/libraries/lib-ab12/problems?format=csv', download: true }]);
+    expect(opened).not.toHaveBeenCalled();
+    expect(path()).toBe('/screens/new/molecules');
+    expect(document.querySelector('a[download]')).toBeNull();                     // the helper link is removed again
+  });
+
+  it('follows a route or a name as a navigate fix does', async () => {
+    const { fire, path } = await mount('/screens/new/review');
+    expect(await fire({ kind: 'link', to: '/engines' })).toBe('navigated');
+    expect(path()).toBe('/engines');
+    expect(await fire({ kind: 'link', to: 'doctor' })).toBe('navigated');
+    expect(path()).toBe('/doctor');
+  });
+
+  it('is not what a navigate fix may carry: an address or a file of the API is not an interface route', async () => {
+    const { fire, path } = await mount('/screens/new/review');
+    expect(await fire({ kind: 'navigate', to: 'http://127.0.0.1:8123/' })).toBe('unhandled');
+    expect(await fire({ kind: 'navigate', to: '/api/libraries/lib-ab12/problems?format=csv' })).toBe('unhandled');
+    expect(opened).not.toHaveBeenCalled();
+    expect(clicks).toEqual([]);
+    expect(path()).toBe('/screens/new/review');
+  });
+});
+
+describe('the engines manager and the Engines step', () => {
+  it('are two targets: the bare name is the wizard step, the rooted route is the manager', async () => {
+    const { fire, path } = await mount('/screens/new/review');
+    await fire({ kind: 'navigate', to: 'engines' });
+    expect(path()).toBe('/screens/new/engines');
+    await fire({ kind: 'navigate', to: '/engines' });
+    expect(path()).toBe('/engines');
+  });
+});
+
 describe('fixRoute', () => {
+  it('does not take a file of the API for a route of the interface', () => {
+    expect(fixRoute('/api/libraries/lib-ab12/problems?format=csv')).toBeNull();
+    expect(fixRoute('/api')).toBeNull();
+    expect(fixRoute('/apiary')).toBe('/apiary');
+  });
+
   it('maps a step id or a section to its route, keeps a rooted route, and refuses the rest', () => {
     expect(fixRoute('molecules')).toBe('/screens/new/molecules');
     expect(fixRoute('overview')).toBe('/screens/new');

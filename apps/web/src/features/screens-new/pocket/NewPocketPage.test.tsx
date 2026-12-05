@@ -6,7 +6,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, keys, type BoxCheckDoc, type Draft, type ReceptorDoc } from '../../../shared/api';
 import { planFixtures as f, unexplainedDisabledControls, wizard, type DraftTransport } from '../../../shared/plan';
-import { CapabilitiesProvider, type FeatureFlags } from '../../../shared/shell';
+import { CapabilitiesProvider, keyboardMap, type FeatureFlags } from '../../../shared/shell';
 import { ToastProvider, TooltipProvider } from '../../../shared/ui';
 import { NewPocketPage } from './NewPocketPage';
 
@@ -155,6 +155,43 @@ describe('NEW.POCKET page', () => {
     });
     expect(unexplainedDisabledControls(container)).toEqual([]);
   });
+
+  // N102: the page's Undo and Redo chords carried priorities (5 and 6) that put the redo before the undo, a workaround for the map matching `ctrl+z` for `ctrl+shift+z`, which F7 fixed.
+  // What they must keep is that the box's own history answers before the wizard's settings history; this is that, and each chord doing only its own work.
+  it('Ctrl+Z takes a box edit back and Ctrl+Shift+Z puts it again, the box history answering before the settings history, each chord only its own work', async () => {
+    const user = userEvent.setup();
+    const draft = f.draftDoc({
+      target: { receptor_id: RECEPTOR_DOC.id },
+      pocket: { box: null, spacing: 0.375, padding: 4, source: null, pocket_id: null, reference_file_id: null },
+    });
+    const getDoc = bindDraft(draft);
+    await mountPocket({ pocket_scan: false, redock_check: false }, (client) => {
+      client.setQueryDefaults(['box-check'], { queryFn: async () => null });
+    });
+    await user.click(await screen.findByRole('button', { name: /Use Thesis pocket/ }));
+    await waitFor(() => expect(getDoc().pocket.box?.center[0]).toBeCloseTo(59, 4));
+    const centreHandle = screen.getByRole('button', { name: 'Centre' });
+    centreHandle.focus();
+    fireEvent.keyDown(centreHandle, { key: 'ArrowRight' });
+    await waitFor(() => expect(getDoc().pocket.box?.center[0]).toBeCloseTo(59.5, 4));
+
+    const press = (init: KeyboardEventInit) => act(() => void keyboardMap.handle(new KeyboardEvent('keydown', { bubbles: true, ...init })));
+    press({ key: 'Z', ctrlKey: true, shiftKey: true });                      // nothing to redo yet: the chord does nothing, and is not taken for the undo
+    expect(getDoc().pocket.box?.center[0]).toBeCloseTo(59.5, 4);
+    press({ key: 'z', ctrlKey: true });
+    await waitFor(() => expect(getDoc().pocket.box?.center[0]).toBeCloseTo(59, 4));
+    press({ key: 'Z', ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(getDoc().pocket.box?.center[0]).toBeCloseTo(59.5, 4));
+
+    // A setting of the wizard is on the settings history too; the box edit is taken back first, the setting afterwards.
+    act(() => wizard.patch({ name: 'Renamed screen' }, { setting: 'name', label: 'Name: to Renamed screen' }));
+    await waitFor(() => expect(wizard.getState().effective?.name).toBe('Renamed screen'));
+    press({ key: 'z', ctrlKey: true });
+    await waitFor(() => expect(getDoc().pocket.box?.center[0]).toBeCloseTo(59, 4));
+    expect(wizard.getState().effective?.name).toBe('Renamed screen');
+    press({ key: 'z', ctrlKey: true });
+    await waitFor(() => expect(wizard.getState().effective?.name).not.toBe('Renamed screen'));
+  }, 20_000);
 
   it('AC-NEW.POCKET-02: displays ADG-BOX-MAX blocker from server box check before any map build', async () => {
     const oversizedDraft = f.draftDoc({

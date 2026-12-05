@@ -5,10 +5,36 @@ import * as RadixHoverCard from '@radix-ui/react-hover-card';
 import * as RadixPopover from '@radix-ui/react-popover';
 import * as RadixTooltip from '@radix-ui/react-tooltip';
 import { X } from 'lucide-react';
-import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { forwardRef, useRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { copy } from '../messages';
 import { Button } from './Button';
 import { cn } from './cn';
+
+/**
+ * Where the focus goes when a Dialog or a Sheet closes (WCAG 2.4.3). Radix gives it back to a `Dialog.Trigger` and to nothing else, and every overlay of the app is opened by state,
+ * so it fell to the top of the page: a keyboard user lost their place. The element that had the focus when the overlay opened gets it back. Left alone: a caller that placed the
+ * focus itself (its `onCloseAutoFocus` prevents the default, or the focus is somewhere by the time this runs, as the Ledger's row is), an opener that is no longer in the page, and
+ * an overlay opened with nothing focused.
+ */
+function useReturnFocus(onCloseAutoFocus?: (event: Event) => void) {
+  const opener = useRef<HTMLElement | null>(null);
+  return {
+    onOpenAutoFocus: () => {
+      const active = document.activeElement;
+      opener.current = active instanceof HTMLElement && active !== document.body ? active : null;
+    },
+    onCloseAutoFocus: (event: Event) => {
+      onCloseAutoFocus?.(event);
+      const target = opener.current;
+      opener.current = null;
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      const active = document.activeElement;
+      if (active && active !== document.body) return;
+      if (target?.isConnected) target.focus();
+    },
+  };
+}
 
 /**
  * The close control of an overlay. It is a labelled button, not an `IconButton`: an IconButton always carries a
@@ -45,11 +71,14 @@ export interface DialogProps {
 }
 
 export function Dialog({ open, onOpenChange, title, description, children, actions, dismissable = true, className }: DialogProps) {
+  const returnFocus = useReturnFocus();
   return (
     <RadixDialog.Root open={open} onOpenChange={dismissable ? onOpenChange : () => undefined}>
       <RadixDialog.Portal>
         <RadixDialog.Overlay className="fixed inset-0 z-[var(--z-dialog)] bg-scrim" />
         <RadixDialog.Content
+          onOpenAutoFocus={returnFocus.onOpenAutoFocus}
+          onCloseAutoFocus={returnFocus.onCloseAutoFocus}
           className={cn('glass fixed left-1/2 top-1/2 z-[var(--z-dialog)] w-[min(32rem,calc(100vw-2*var(--gutter)))] -translate-x-1/2 -translate-y-1/2 rounded-3 border border-line-2 p-6 shadow-modal', className)}
           onEscapeKeyDown={(e) => {
             if (!dismissable) e.preventDefault();
@@ -82,12 +111,14 @@ export interface SheetProps {
 
 /** A drawer from the right (the molecule drawer, the log drawer) or the bottom on narrow screens. */
 export function Sheet({ open, onOpenChange, title, children, side = 'right', className, onCloseAutoFocus }: SheetProps) {
+  const returnFocus = useReturnFocus(onCloseAutoFocus);
   return (
     <RadixDialog.Root open={open} onOpenChange={onOpenChange}>
       <RadixDialog.Portal>
         <RadixDialog.Overlay className="fixed inset-0 z-[var(--z-dialog)] bg-scrim" />
         <RadixDialog.Content
-          onCloseAutoFocus={onCloseAutoFocus}
+          onOpenAutoFocus={returnFocus.onOpenAutoFocus}
+          onCloseAutoFocus={returnFocus.onCloseAutoFocus}
           className={cn(
             'glass fixed z-[var(--z-dialog)] flex flex-col border-line-2 shadow-modal',
             side === 'right' ? 'inset-y-0 right-0 w-[min(40rem,100vw)] border-l' : 'inset-x-0 bottom-0 max-h-[85vh] rounded-t-3 border-t',

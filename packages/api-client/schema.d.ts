@@ -8505,6 +8505,7 @@ export type components = {
                 warning: string | null;
             };
             engines: {
+                has_selftest?: boolean;
                 id: components["schemas"]["EngineId"];
                 selftest_age_s: number | null;
                 state: components["schemas"]["EngineState"];

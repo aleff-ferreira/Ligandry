@@ -29,7 +29,7 @@ import {
   useSetupSelection,
   withId,
 } from '../../shared/system';
-import { Button, ErrorPanel, StatusPill, type StateKind } from '../../shared/ui';
+import { Button, ErrorPanel, StatusPill, copyToClipboard, useToast, type StateKind } from '../../shared/ui';
 import { FolderDialog } from './FolderDialog';
 import { SetupFrame } from './SetupFrame';
 import { StateDetails, s08Selection } from './StateDetails';
@@ -94,11 +94,13 @@ export function SetupCheckPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const runFix = useFixRunner();
+  const toast = useToast();
   const selection = useSetupSelection();
   const system = useQuery(systemQuery());
   const profiles = useQuery({ ...profilesQuery(), select: normalizeProfiles });
   const components = useQuery(componentsQuery());
   const [showDetails, setShowDetails] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [folderOpen, setFolderOpen] = useState(false);
   const [report, setReport] = useState<string | null>(null);
   const [stillMissing, setStillMissing] = useState<string[]>([]);
@@ -380,12 +382,29 @@ export function SetupCheckPage() {
               size="sm"
               variant="ghost"
               onClick={() => {
-                void navigator.clipboard.writeText(JSON.stringify(doc.checks, null, 2));
+                // Never throws, never rejects (N103): the person hears that it was copied, or, when the browser will not copy, is given the text to select.
+                void copyToClipboard(JSON.stringify(doc.checks, null, 2)).then((ok) => {
+                  setCopyFailed(!ok);
+                  if (ok) toast(copy('ui.toast.copied'));
+                });
               }}
             >
               {copy('ui.setup.check.copy_json')}
             </Button>
           </div>
+          {copyFailed ? (
+            <div className="space-y-1" role="status" data-copy-failed="">
+              <p className="text-sm text-ink-2">{copy('ui.error.copy_failed')}</p>
+              <textarea
+                readOnly
+                rows={6}
+                aria-label={copy('ui.error.details_label')}
+                className="control mono h-auto w-full resize-y py-2 text-xs"
+                value={JSON.stringify(doc.checks, null, 2)}
+                onFocus={(event) => event.currentTarget.select()}
+              />
+            </div>
+          ) : null}
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
             <h2 className="flex items-center gap-2 text-md font-[600] text-ink" aria-live="polite" data-verdict={doc.worst}>

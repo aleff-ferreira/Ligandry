@@ -1,7 +1,7 @@
 // Component tests for NEW.MOLECULES (UX_SPEC 4.3: AC-NEW.MOLECULES-01..06, AC-NEW-04).
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
-import { render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, keys, toAppError, type Draft, type LibrarySummary, type LigandRow } from '../../../shared/api';
@@ -744,5 +744,245 @@ describe('NEW.MOLECULES the selection belongs to the draft (F158, F155, F165)', 
 
     expect(await screen.findByText('No molecule set has this id.')).toBeTruthy();
     expect(draftSelection() ?? null).toBeNull();
+  });
+});
+
+// N016: Settings, Privacy has a switch for the compound lookup (privacy.compound_lookup) and the server refuses the lookup with 409 E_OFFLINE when it is off or
+// Work offline is on. The Target step already says so for the PDB; the molecules step kept offering a lookup that could not happen.
+describe('NEW.MOLECULES compound lookup and its Privacy switch (N016)', () => {
+  beforeEach(() => {
+    wizard.reset();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
+  afterEach(() => {
+    wizard.reset();
+    vi.restoreAllMocks();
+  });
+
+  const refusal = () =>
+    toAppError(409, {
+      error: {
+        code: 'E_OFFLINE',
+        severity: 'blocker',
+        title: 'Compound lookup is turned off in Privacy settings.',
+        cause: 'Settings, Privacy: Compound lookup is off, so Ligandry does not send the name to PubChem.',
+        effect: 'Nothing was looked up.',
+        fixes: [],
+        raw: null,
+        subject: null,
+        request_id: 'req-off',
+      },
+    });
+
+  /** The paste source of the step, with these settings; the lookup is what the test looks at. */
+  async function openPaste(settings: { network?: Record<string, unknown>; privacy?: Record<string, unknown> } = {}) {
+    const lib = makeSummary();
+    bindDraft(f.draftDoc({ molecules: { library_id: lib.id, selection: null, controls: [], shape: 'keep_file_3d', shape_seed: 1 } }));
+    const view = await mountMolecules((client) => {
+      seedLibrary(client, lib, makeRows(2));
+      client.setQueryData(keys.settings(), {
+        appearance: {},
+        network: { work_offline: false, ...settings.network },
+        privacy: { pdb_fetch: true, ...settings.privacy },
+        storage: { upload_roots: [] },
+      });
+    });
+    await userEvent.setup().click(screen.getByRole('radio', { name: /Paste SMILES/ }));
+    return view;
+  }
+  const lookupBox = () => screen.getByRole('textbox', { name: 'Look up by name, CAS, or PubChem CID' }) as HTMLInputElement;
+  const lookupButton = () => screen.getByRole('button', { name: 'Look up and add' }) as HTMLButtonElement;
+
+  it('with Compound lookup turned off in Privacy, says so in words, disables the box and the button, and sends nothing, not even on Enter', async () => {
+    const post = vi.spyOn(api, 'POST');
+    const { container } = await openPaste({ privacy: { compound_lookup: false } });
+    expect(lookupBox().disabled).toBe(true);
+    expect(lookupButton().disabled).toBe(true);
+    expect(screen.getAllByText('Compound lookup is turned off in Settings, Privacy.').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Working offline is turned on in Network settings.')).toBeNull();
+    fireEvent.keyDown(lookupBox(), { key: 'Enter' });
+    expect(post).not.toHaveBeenCalled();
+    expect(unexplainedDisabledControls(container)).toEqual([]);
+  });
+
+  it('with Work offline on, says that in its own words and disables the box as well as the button', async () => {
+    const post = vi.spyOn(api, 'POST');
+    const { container } = await openPaste({ network: { work_offline: true } });
+    expect(lookupBox().disabled).toBe(true);
+    expect(lookupButton().disabled).toBe(true);
+    expect(screen.getAllByText('Working offline is turned on in Network settings.').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Compound lookup is turned off in Settings, Privacy.')).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+    expect(unexplainedDisabledControls(container)).toEqual([]);
+  });
+
+  it('Work offline wins when both are on: it stops every connection, the switch only this one', async () => {
+    await openPaste({ network: { work_offline: true }, privacy: { compound_lookup: false } });
+    expect(screen.getAllByText('Working offline is turned on in Network settings.').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Compound lookup is turned off in Settings, Privacy.')).toBeNull();
+  });
+
+  it('keeps the lookup open while the switch is on, or while the server has not said (an older server sends no switch)', async () => {
+    await openPaste({ privacy: { compound_lookup: true } });
+    expect(lookupBox().disabled).toBe(false);
+    await userEvent.type(lookupBox(), 'quercetin');
+    expect(lookupButton().disabled).toBe(false);
+    cleanup();
+    await openPaste();
+    expect(lookupBox().disabled).toBe(false);
+  });
+
+  it('shows the server\'s own refusal (409 E_OFFLINE) when the switch was turned off elsewhere after this page read the settings', async () => {
+    const post = vi.spyOn(api, 'POST').mockImplementation((async () => {
+      throw refusal();
+    }) as never);
+    await openPaste({ privacy: { compound_lookup: true } });
+    await userEvent.type(lookupBox(), 'quercetin');
+    await userEvent.click(lookupButton());
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    const shown = await waitFor(() => {
+      const el = document.querySelector('[data-lookup-error]');
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    expect(shown.textContent).toContain('Compound lookup is turned off in Privacy settings.');
+    expect(shown.textContent).toContain('Settings, Privacy: Compound lookup is off, so Ligandry does not send the name to PubChem.');
+    expect(shown.textContent).toContain('Nothing was looked up.');
+  });
+});
+
+// N067: choosing another molecule set reset the draft's controls to [] whatever the new set held. A control is a molecule of the set that holds a control role (the server's row
+// says it: F154), and the run counts a name in `controls` that holds no role in the set as a binder, so the old names cannot simply be carried over. The draft now takes the
+// controls the new set itself holds, and says which of the earlier ones it took out.
+describe('NEW.MOLECULES a set chosen after another (N067)', () => {
+  beforeEach(() => {
+    wizard.reset();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
+  afterEach(() => {
+    wizard.reset();
+    vi.restoreAllMocks();
+  });
+
+  const SET_A = 'c1c2c3d4e5f6';
+  const SET_B = 'd1d2d3d4d5d6';
+  type Roles = Record<string, 'control_binder' | 'control_nonbinder'>;
+  const whole = { kind: 'all', count: 8, total: 8, names: null, filter: null, q: null, n: null, seed: null, recorded: true };
+
+  /** Two saved sets of eight molecules each (the same names, lig_1 to lig_8) holding the control roles given; a request for the molecules that hold a role is answered with those. */
+  function sets(roles: { a: Roles; b: Roles }, readFails = false) {
+    const defs = [
+      { id: SET_A, name: 'Kinase set', roles: roles.a },
+      { id: SET_B, name: 'Fragment set', roles: roles.b },
+    ];
+    const rowsOf = (s: (typeof defs)[number]) => makeRows(8).map((r) => ({ ...r, role: s.roles[r.name] ?? null })) as unknown as LigandRow[];
+    const summaryOf = (s: (typeof defs)[number]) =>
+      makeSummary({ id: s.id, name: s.name, total: 8, n_errors: 0, supplied_pdbqt: null, funnel: { read: 8, valid: 8, unique: 8, selected: 8, problems: 0, duplicates: 0, salts: 0 }, selection: whole });
+    const asked: Array<{ id: string; filter?: string }> = [];
+    vi.spyOn(api, 'GET').mockImplementation((async (path: string, init?: { params?: { path?: { id: string }; query?: { filter?: string } } }) => {
+      if (path === '/api/libraries') return ok(defs.map(summaryOf));
+      if (path === '/api/engines') return ok([]);
+      if (path !== '/api/libraries/{id}') return ok({});
+      const s = defs.find((d) => d.id === init!.params!.path!.id)!;
+      const filter = init?.params?.query?.filter;
+      asked.push({ id: s.id, filter });
+      if (filter && readFails) throw failure(500, 'E_INTERNAL', 'The set could not be read.');
+      const rows = rowsOf(s);
+      return ok({ ...summaryOf(s), offset: 0, limit: 200, ligands: filter?.startsWith('role') ? rows.filter((r) => r.role) : rows });
+    }) as never);
+    vi.spyOn(api, 'POST').mockImplementation((async () => ok(whole)) as never);
+    return {
+      asked,
+      seed: (client: QueryClient) => {
+        client.setQueryData(keys.libraries(), defs.map(summaryOf));
+        client.setQueryData(keys.settings(), { appearance: {}, network: { work_offline: false }, privacy: { pdb_fetch: true }, storage: { upload_roots: [] } });
+        for (const s of defs) client.setQueryData(keys.library(s.id, { limit: 200 }), { ...summaryOf(s), offset: 0, limit: 200, ligands: rowsOf(s) });
+      },
+    };
+  }
+  const draftWith = (library: string | null, controls: string[]) => f.draftDoc({ molecules: { library_id: library, selection: null, controls, shape: 'keep_file_3d', shape_seed: 1 } } as never);
+  const controlsOf = () => wizard.getState().effective?.molecules.controls;
+  const note = () => document.querySelector('[data-controls-note]') as HTMLElement | null;
+
+  it('takes the controls the new set holds and takes out the earlier ones that are not controls there, and says which', async () => {
+    const user = userEvent.setup();
+    const w = sets({ a: { lig_1: 'control_binder', lig_2: 'control_nonbinder' }, b: { lig_2: 'control_nonbinder', lig_5: 'control_binder' } });
+    bindDraft(draftWith(SET_A, ['lig_1', 'lig_2']));
+    const { container } = await mountMolecules((client) => w.seed(client));
+    expect(controlsOf()).toEqual(['lig_1', 'lig_2']);
+
+    await user.click(container.querySelector(`[data-library-choice="${SET_B}"]`) as HTMLElement);
+
+    await waitFor(() => expect(controlsOf()).toEqual(['lig_2', 'lig_5']));
+    expect(wizard.getState().effective?.molecules.library_id).toBe(SET_B);
+    expect(w.asked.filter((a) => a.filter)).toEqual([{ id: SET_B, filter: 'role in control_binder,control_nonbinder' }]);
+    expect(note()?.textContent).toContain('The controls of the earlier set that are not controls in this one were taken out: lig_1.');
+    expect(note()?.textContent).not.toContain('lig_2');
+  });
+
+  it('takes every earlier control out of a set that holds none, naming them, and leaves the draft with the new set and no controls', async () => {
+    const user = userEvent.setup();
+    const w = sets({ a: { lig_1: 'control_binder', lig_3: 'control_nonbinder' }, b: {} });
+    bindDraft(draftWith(SET_A, ['lig_1', 'lig_3']));
+    const { container } = await mountMolecules((client) => w.seed(client));
+
+    await user.click(container.querySelector(`[data-library-choice="${SET_B}"]`) as HTMLElement);
+
+    await waitFor(() => expect(wizard.getState().effective?.molecules.library_id).toBe(SET_B));
+    expect(controlsOf()).toEqual([]);
+    expect(note()?.textContent).toContain('taken out: lig_1, lig_3.');
+  });
+
+  it('says nothing when the draft had no controls, and takes the controls the new set holds', async () => {
+    const user = userEvent.setup();
+    const w = sets({ a: {}, b: { lig_4: 'control_binder' } });
+    bindDraft(draftWith(SET_A, []));
+    const { container } = await mountMolecules((client) => w.seed(client));
+
+    await user.click(container.querySelector(`[data-library-choice="${SET_B}"]`) as HTMLElement);
+
+    await waitFor(() => expect(controlsOf()).toEqual(['lig_4']));
+    expect(note()).toBeNull();
+  });
+
+  it('keeps the controls and asks nothing when the set that is chosen is the one the draft already has', async () => {
+    const user = userEvent.setup();
+    const w = sets({ a: { lig_1: 'control_binder' }, b: {} });
+    bindDraft(draftWith(SET_A, ['lig_1']));
+    const { container } = await mountMolecules((client) => w.seed(client));
+
+    await user.click(container.querySelector(`[data-library-choice="${SET_A}"]`) as HTMLElement);
+
+    await waitFor(() => expect(wizard.getState().effective?.molecules.library_id).toBe(SET_A));
+    expect(controlsOf()).toEqual(['lig_1']);
+    expect(w.asked.filter((a) => a.filter)).toEqual([]);
+    expect(note()).toBeNull();
+  });
+
+  it('does not guess when the controls of the new set cannot be read: the earlier ones are taken out, and the note says that they could not be checked', async () => {
+    const user = userEvent.setup();
+    const w = sets({ a: { lig_1: 'control_binder' }, b: { lig_1: 'control_binder' } }, true);
+    bindDraft(draftWith(SET_A, ['lig_1']));
+    const { container } = await mountMolecules((client) => w.seed(client));
+
+    await user.click(container.querySelector(`[data-library-choice="${SET_B}"]`) as HTMLElement);
+
+    await waitFor(() => expect(wizard.getState().effective?.molecules.library_id).toBe(SET_B));
+    expect(controlsOf()).toEqual([]);
+    expect(note()?.textContent).toContain('The controls of this set could not be read, so the controls of the earlier set were taken out: lig_1.');
+  });
+
+  it('lets the note be dismissed', async () => {
+    const user = userEvent.setup();
+    const w = sets({ a: { lig_1: 'control_binder' }, b: {} });
+    bindDraft(draftWith(SET_A, ['lig_1']));
+    const { container } = await mountMolecules((client) => w.seed(client));
+    await user.click(container.querySelector(`[data-library-choice="${SET_B}"]`) as HTMLElement);
+    await waitFor(() => expect(note()).not.toBeNull());
+
+    await user.click(screen.getByRole('button', { name: 'Dismiss this note' }));
+    expect(note()).toBeNull();
   });
 });
