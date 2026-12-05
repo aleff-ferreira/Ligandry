@@ -101,7 +101,7 @@ def test_few_runs_for_flexible_molecules_is_a_heads_up_in_the_engine_and_in_the_
     assert plan.can_start and plan.blockers == []                                      # a heads-up does not stop the start
     [rule] = plan.engines[0].rules
     assert rule.code == "ADG-RUNS-LOW" and rule.severity == "heads_up" and rule.group == "ADG-RUNS-LOW"
-    assert "1 molecules have 10 or more free bonds" in rule.cause and "at 5 runs" in rule.cause
+    assert "1 molecule has 10 or more free bonds" in rule.cause and "at 5 runs" in rule.cause       # one molecule is "1 molecule has", not "1 molecules have"
     assert rule.fixes[0].patch == [{"op": "add", "path": "/engines/0/params/nrun", "value": 50}]
     assert "ADG-RUNS-LOW" in codes(plan.notices)
     for params, molecules in (({"nrun": 50}, {"a": 12, "b": 3}), ({"nrun": 5}, {"b": 3})):
