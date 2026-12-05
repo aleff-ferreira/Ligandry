@@ -91,6 +91,22 @@ describe('ViewerShell without WebGL 2', () => {
     await user.keyboard('{ArrowUp}');
     await waitFor(() => expect(document.querySelector('[data-live-region="polite"]')?.textContent).toBe('Box now 20.0 by 20.0 by 20.0 angstrom, 41 points on the long axis'));
   });
+
+  it('keeps the text summary the spec promises: what the file holds, the box and the poses, in words, where the canvas would have been (F223)', () => {
+    render(<ViewerShell webgl2Available={false} structureText={SAMPLE_PDB} box={BOX} poses={[{ id: 'p1', label: 'pose 1', structureText: POSE, engine: 'gnina' }]} />);
+    const summary = document.querySelector('[data-viewer-summary]');
+    expect(summary, 'the summary is on the page').not.toBeNull();
+    expect(summary!.textContent).toBe('1 chain, 3 atoms. Box 20.0 × 20.0 × 20.0 Å. Docked ligand: pose 1.');
+    expect(screen.getByText(/3D view needs WebGL 2/)).toBeTruthy();
+  });
+
+  it('says what a molecule alone holds, and says nothing when there is nothing to say', () => {
+    const { rerender } = render(<ViewerShell webgl2Available={false} structureText={POSE} />);
+    expect(document.querySelector('[data-viewer-summary]')!.textContent).toBe('1 atom in the file.');
+    rerender(<ViewerShell webgl2Available={false} />);
+    expect(document.querySelector('[data-viewer-summary]')).toBeNull();
+    expect(screen.getByText(/3D view needs WebGL 2/)).toBeTruthy();
+  });
 });
 
 describe('the grid points the box announcement states (F221)', () => {
@@ -186,19 +202,53 @@ describe('ViewerShell with WebGL 2', () => {
     expect(screen.queryByRole('button', { name: '+X face' })).toBeNull();
   });
 
-  it('falls back to the honest message when the context cannot be made', async () => {
+  // The stage failing to start is not the browser lacking WebGL 2 (the chunk may not have loaded, the context may have failed once):
+  // the person is not told the browser "does not offer it", and is given a way to try again (F223). These two used to expect the
+  // no-WebGL 2 sentence, which is untrue of a failure.
+  it('says the view could not be started, not that WebGL 2 is missing, when the context cannot be made', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     mocks.failToCreate = true;
     render(<ViewerShell webgl2Available structureText={SAMPLE_PDB} />);
-    await waitFor(() => expect(screen.getByText(/3D view needs WebGL 2/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/The 3D view could not be started/)).toBeTruthy());
+    expect(logged, 'the cause is not swallowed').toHaveBeenCalled();
+    expect(screen.queryByText(/needs WebGL 2/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
     expect(document.querySelector('canvas')).toBeNull();
   });
 
-  it('falls back when the controller reports a failure', async () => {
-    render(<ViewerShell webgl2Available structureText={SAMPLE_PDB} />);
+  it('says the same when the controller reports a failure, and keeps the text summary under it', async () => {
+    render(<ViewerShell webgl2Available structureText={SAMPLE_PDB} box={BOX} />);
     const { options } = await controller();
     act(() => options.hooks.onLifecycle('failed'));
-    expect(screen.getByText(/3D view needs WebGL 2/)).toBeTruthy();
+    expect(screen.getByText(/The 3D view could not be started/)).toBeTruthy();
+    expect(screen.queryByText(/needs WebGL 2/)).toBeNull();
+    expect(document.querySelector('[data-viewer-summary]')!.textContent).toBe('1 chain, 3 atoms. Box 20.0 × 20.0 × 20.0 Å.');
     expect(document.querySelector('canvas')).toBeNull();
+  });
+
+  it('starts the stage again when the person asks, where the first start failed, and drops the sentence', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const user = userEvent.setup();
+    mocks.failToCreate = true;
+    render(<ViewerShell webgl2Available structureText={SAMPLE_PDB} />);
+    const retry = await screen.findByRole('button', { name: 'Try again' });
+    mocks.failToCreate = false; // whatever stopped it has passed
+    await user.click(retry);
+    await controller();
+    expect(screen.queryByText(/could not be started/)).toBeNull();
+    expect(document.querySelector('canvas')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    await waitFor(() => expect(lastInput().structureText).toBe(SAMPLE_PDB));
+  });
+
+  it('says it could not be started again, with the same way to try, when the second start fails too', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const user = userEvent.setup();
+    mocks.failToCreate = true;
+    render(<ViewerShell webgl2Available structureText={SAMPLE_PDB} />);
+    await user.click(await screen.findByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.getByText(/The 3D view could not be started/)).toBeTruthy());
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
   });
 
   it('covers a lost context with the same sentence and takes it away when the context is back', async () => {

@@ -2,12 +2,19 @@
 // stage and the controller the real controller; only the renderer (the GPU) is replaced, and the canvas is given a counted fake
 // context, so what is checked is the bookkeeping of the whole chain: mount, unmount, the probe that asks whether WebGL 2 exists.
 // A browser that evicts the oldest of sixteen live contexts is not reproducible here; the count is the cause of that, not the symptom.
-import { render, waitFor } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { demoReceptorPdb } from './fixtures';
 import { ViewerShell } from './index';
 
-const contexts = vi.hoisted(() => ({ created: 0, released: 0 }));
+const contexts = vi.hoisted(() => ({
+  created: 0,
+  released: 0,
+  /** How many times a canvas was asked for a context, answered or not. */
+  asked: 0,
+  /** The browser cannot make a context now (the GPU process is restarting, say). */
+  refuse: false,
+}));
 
 vi.mock('./gl/renderer', () => ({
   Renderer: class {
@@ -28,9 +35,13 @@ const PDB = demoReceptorPdb();
 beforeEach(() => {
   contexts.created = 0;
   contexts.released = 0;
+  contexts.asked = 0;
+  contexts.refuse = false;
   const made = new WeakMap<HTMLCanvasElement, object>();
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement, kind: string) {
     if (kind !== 'webgl2') return null;
+    contexts.asked += 1;
+    if (contexts.refuse) return null;
     let gl = made.get(this);
     if (!gl) {
       contexts.created += 1;
@@ -85,6 +96,38 @@ describe('detectWebGL2', () => {
     expect(contexts.released, 'the probe context is not left to the collector').toBe(1);
     expect(detectWebGL2()).toBe(true);
     expect(contexts.created, 'a yes is kept: no second probe').toBe(1);
+    vi.unstubAllGlobals();
+  });
+
+  it('does not keep a no: a context that could not be made once may be made later, so the question is asked again (F223)', async () => {
+    vi.stubGlobal('WebGL2RenderingContext', class {});
+    const detectWebGL2 = await fresh();
+    contexts.refuse = true;
+    expect(detectWebGL2()).toBe(false);
+    expect(detectWebGL2()).toBe(false);
+    expect(contexts.asked, 'each question is asked of the browser').toBe(2);
+    contexts.refuse = false;
+    expect(detectWebGL2(), 'the browser can make one now').toBe(true);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('a viewer that cannot ask a browser without WebGL 2 on every render (F223)', () => {
+  it('asks once for each mount, not at every render, and asks again at the next mount', async () => {
+    vi.stubGlobal('WebGL2RenderingContext', class {});
+    vi.resetModules();
+    const { ViewerShell: Fresh } = await import('./index');
+    contexts.refuse = true;
+    const { rerender, unmount } = render(<Fresh structureText={PDB} />);
+    expect(screen.getByText(/3D view needs WebGL 2/)).toBeTruthy();
+    rerender(<Fresh structureText={PDB} loading />);
+    rerender(<Fresh structureText={PDB} />);
+    expect(contexts.asked, 'three renders, one question').toBe(1);
+    unmount();
+    contexts.refuse = false;
+    render(<Fresh structureText={PDB} />);
+    await waitFor(() => expect(contexts.created).toBeGreaterThan(0));
+    expect(screen.queryByText(/3D view needs WebGL 2/)).toBeNull();
     vi.unstubAllGlobals();
   });
 });

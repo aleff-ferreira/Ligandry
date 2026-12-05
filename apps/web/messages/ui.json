@@ -1156,6 +1156,12 @@
   "ui.setup.test.output": "The last lines the test wrote",
   "ui.viewer.label": "3D structure view",
   "ui.viewer.no_webgl2": "3D view needs WebGL 2. This browser or graphics setup does not offer it.",
+  "ui.viewer.failed": "The 3D view could not be started. Try again, and if it fails again, reload the page.",
+  "ui.viewer.retry": "Try again",
+  "ui.viewer.atoms_only": {
+    "one": "{atoms} atom in the file.",
+    "other": "{atoms} atoms in the file."
+  },
   "ui.viewer.reset": "Reset",
   "ui.viewer.undo": "Undo",
   "ui.viewer.redo": "Redo",
