@@ -58,7 +58,7 @@ def legacy_unavailable_record(data: Path) -> None:
 
 
 def test_which_engines_have_a_self_test():
-    assert sorted(e for e in REGISTRY if has_selftest(e)) == ["autodock-gpu", "boltz2", "dynamicbind", "gnina"]
+    assert sorted(e for e in REGISTRY if has_selftest(e)) == ["autodock-gpu", "boltz2", "cellgemma", "dynamicbind", "gnina"]
     assert not has_selftest("vina-gpu")
 
 

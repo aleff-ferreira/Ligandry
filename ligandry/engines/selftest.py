@@ -45,7 +45,7 @@ GNINA_PARAMS = {"exhaustiveness": 1, "num_modes": 1, "cnn_scoring": "rescore", "
 VERIFIER_NAMES = {"autodock-gpu-dock": "autodock-gpu", "gnina-dock": "gnina"}     # manifest `selftest` -> engine
 _RE_GNINA_VERSION = re.compile(r"gnina (v?[\d.]+)")
 _RE_DEVICE_ID = re.compile(r"^(?:gpu-)?(\d+)(?:-[0-9a-f]+)?$")                     # 'gpu-0', 'gpu-0-ab12cd34' or '0'
-_TORCH_ENV = {"boltz2": "boltz2", "dynamicbind": "dynamicbind"}
+_TORCH_ENV = {"boltz2": "boltz2", "dynamicbind": "dynamicbind", "cellgemma": "cellgemma"}
 SELFTEST_ENGINES = ("autodock-gpu", "gnina", *_TORCH_ENV)                          # the engines `run_selftest` has a test for
 Log = Callable[[str], None]
 

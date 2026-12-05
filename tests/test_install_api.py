@@ -870,7 +870,7 @@ def test_profiles_are_resolved_for_the_host(host):
     c = host("HF08")
     doc = c.get("/api/profiles").json()
     ids = [p["id"] for p in doc["profiles"]]
-    assert ids[:5] == ["starter", "minimal", "docking", "full", "hpc-worker"] and {"example_only", "gnina", "boltz2", "dynamicbind"} <= set(ids)
+    assert ids[:5] == ["starter", "minimal", "docking", "full", "hpc-worker"] and {"example_only", "gnina", "boltz2", "dynamicbind", "cellgemma"} <= set(ids)
     starter = next(p for p in doc["profiles"] if p["id"] == "starter")
     assert starter["preselected"] is True and starter["available"] is True and starter["engine"] == "autodock-gpu"
     assert starter["download_bytes"] > 0 and starter["disk_bytes"] > 0 and starter["evidence"] in ("measured_here", "estimate", "unverified")

@@ -15,11 +15,11 @@ export interface ApplicabilityCell {
   engineId: string;
   active: boolean;
   deduplicatedTo: string | null;
-  sensitivityMode: 'water_sensitive' | 'sequence_only' | 'protein_only';
+  sensitivityMode: 'water_sensitive' | 'sequence_only' | 'protein_only' | 'not_used';
   rationale: string;
 }
 
-const SOLVENT_INSENSITIVE: Record<string, { mode: 'sequence_only' | 'protein_only'; rationale: string }> = {
+const SOLVENT_INSENSITIVE: Record<string, { mode: 'sequence_only' | 'protein_only' | 'not_used'; rationale: string }> = {
   boltz2: {
     mode: 'sequence_only',
     rationale: 'Boltz-2 reads polymer sequence only and ignores crystallographic waters; duplicate water treatments collapse.',
@@ -27,6 +27,10 @@ const SOLVENT_INSENSITIVE: Record<string, { mode: 'sequence_only' | 'protein_onl
   dynamicbind: {
     mode: 'protein_only',
     rationale: 'DynamicBind uses polymer heavy atoms only and strips solvent/cofactors; duplicate water treatments collapse.',
+  },
+  cellgemma: {
+    mode: 'not_used',
+    rationale: 'CellGemma predicts a cell\'s response from the molecule\'s SMILES and never reads the protein or its waters; duplicate water treatments collapse.',
   },
 };
 

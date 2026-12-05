@@ -32,7 +32,13 @@ describe('the order and the state of the cards (UX_SPEC 4.4)', () => {
   it('names the namespace of each engine in the catalogue', () => {
     expect(catalogueKey('autodock-gpu')).toBe('adg');
     expect(catalogueKey('dynamicbind')).toBe('db');
+    expect(catalogueKey('cellgemma')).toBe('cg');
     expect(catalogueKey('something-else')).toBe('something-else');
+  });
+
+  it('puts an engine with no accent colour, such as cellgemma, after the five and keeps the order the server gave among them', () => {
+    const shuffled = [{ ...f.engineDoc('gnina'), id: 'cellgemma' }, f.engineDoc('dynamicbind'), f.engineDoc('autodock-gpu'), { ...f.engineDoc('gnina'), id: 'zz-test' }];
+    expect(sortEngines(shuffled).map((e) => e.id)).toEqual(['autodock-gpu', 'dynamicbind', 'cellgemma', 'zz-test']);
   });
 
   it('reads the final copy of the card from the description, or from the catalogue when only its id was sent', () => {

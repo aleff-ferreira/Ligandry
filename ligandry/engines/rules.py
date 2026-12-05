@@ -32,6 +32,8 @@ GNINA_EXHAUSTIVENESS_BY_VOLUME = ((27_000.0, 8), (64_000.0, 16), (216_000.0, 32)
 # Boltz-2 affinity head: documented limits (engine-params 3.4 [U]).
 BOLTZ_AFFINITY_MAX_ATOMS = 128
 BOLTZ_AFFINITY_TRAINED_ATOMS = 56
+# CellGemma: the whole model in bf16 needs about 15.4 GiB of graphics memory (docs/design/notes/cellgemma.md); below this the worker quantises.
+CELLGEMMA_BF16_MIN_GB = 18
 RIGID_ENGINES = "AutoDock-GPU, Vina-GPU and GNINA"
 
 
@@ -49,6 +51,7 @@ class Context:
     workers: int = 1
     cpu_count: Optional[int] = None
     gpu_compute_capabilities: Sequence[str] = ()   # "12.0", ...
+    gpu_memory_gb: Optional[float] = None          # the largest graphics memory on the host, in GB (1024 MB each); None: not detected
     opencl_available: Optional[bool] = None        # None: not detected
     wsl: bool = False
     online: bool = True                            # False while Settings, Network: Work offline is on (the contexts that read a draft set it)
@@ -281,16 +284,47 @@ def db_score_dir(ctx: Context) -> Optional[Dict[str, Any]]:
     return notice("DB-SCORE-DIR", "info", subject=_subject("dynamicbind"), persistent=True)
 
 
+# ---- CellGemma ---------------------------------------------------------------------------------------------------------------
+def cg_not_docking(ctx: Context) -> Optional[Dict[str, Any]]:
+    """Always: CellGemma predicts how cells respond to a molecule; it does not dock, use the protein or make a pose."""
+    return notice("CG-NOT-DOCKING", "info", subject=_subject("cellgemma"), evidence=ENGINE_DOCS, persistent=True)
+
+
+def cg_research_only(ctx: Context) -> Optional[Dict[str, Any]]:
+    """Always: the model card forbids clinical use and asks for laboratory validation of every prediction."""
+    return notice("CG-RESEARCH-ONLY", "info", subject=_subject("cellgemma"), evidence=ENGINE_DOCS, persistent=True)
+
+
+def cg_small_gpu(ctx: Context) -> Optional[Dict[str, Any]]:
+    """A graphics card under 18 GB cannot hold the model in bf16: the worker quantises the layers to 4 bits (an estimate from the checkpoint's sizes)."""
+    if ctx.gpu_memory_gb is not None and ctx.gpu_memory_gb < CELLGEMMA_BF16_MIN_GB:
+        return notice("CG-SMALL-GPU", "heads_up", subject=_subject("cellgemma"), evidence=UNVERIFIED, persistent=True, gb=CELLGEMMA_BF16_MIN_GB,
+                      have=f"{ctx.gpu_memory_gb:.0f}")
+    return None
+
+
+def cg_no_signature(ctx: Context) -> Optional[Dict[str, Any]]:
+    """The signature readout scores the genes the person names; with none named there is nothing to score."""
+    from ..cellgemma import parse_gene_list
+
+    if ctx.params.get("readout") == "signature" and not (parse_gene_list(ctx.params.get("up_genes")) or parse_gene_list(ctx.params.get("down_genes"))):
+        patch = [{"op": "replace", "path": "/readout", "value": "response_strength"}]
+        return notice("CG-NO-SIGNATURE", "blocker", subject=_subject("cellgemma"), fixes={"use_response_strength": {"kind": "apply", "patch": patch}})
+    return None
+
+
 RULES: Dict[str, Sequence[Rule]] = {
     "autodock-gpu": (adg_ls_heur, adg_ls_not_docking, adg_runs_low, x_rec_rigid),
     "gnina": (gn_flex_pair, gn_cnn_invalid, gn_cnn_slow, gn_cpu_oversub, gn_exh_box, gn_rank, x_rec_rigid),
     "vina-gpu": (vg_no_opencl, vg_box, x_rec_rigid),
     "boltz2": (b2_chains, b2_lig_size, b2_msa_offline, b2_not_docking),
     "dynamicbind": (db_blind, db_no_relax, db_score_dir),
+    "cellgemma": (cg_no_signature, cg_not_docking, cg_research_only, cg_small_gpu),
 }
 ALWAYS: Dict[str, Sequence[str]] = {          # notices that hold regardless of settings (shown on the engine card)
     "autodock-gpu": ("X-REC-RIGID",), "gnina": ("GN-RANK", "X-REC-RIGID"), "vina-gpu": ("X-REC-RIGID",),
     "boltz2": ("B2-NOT-DOCKING",), "dynamicbind": ("DB-BLIND", "DB-NO-RELAX", "DB-SCORE-DIR"),
+    "cellgemma": ("CG-NOT-DOCKING", "CG-RESEARCH-ONLY", "CG-SMALL-GPU"),     # the last one only when the host card is small
 }
 # What each rule is, for the schema root (`x-ligandry.rules`): severity, the fields it reads, the sentence's values.
 RULE_META: Dict[str, Dict[str, Any]] = {
@@ -315,10 +349,14 @@ RULE_META: Dict[str, Dict[str, Any]] = {
     "B2-MSA-OFFLINE": {"engine": "boltz2", "severity": "blocker", "fields": ["msa"], "values": {}},
     "DB-NO-RELAX": {"engine": "dynamicbind", "severity": "info", "fields": ["no_relax", "num_workers"], "values": {}},
     "DB-SCORE-DIR": {"engine": "dynamicbind", "severity": "info", "fields": [], "values": {}},
+    "CG-NO-SIGNATURE": {"engine": "cellgemma", "severity": "blocker", "fields": ["readout", "up_genes", "down_genes"], "values": {}},
+    "CG-NOT-DOCKING": {"engine": "cellgemma", "severity": "info", "fields": [], "values": {}},
+    "CG-RESEARCH-ONLY": {"engine": "cellgemma", "severity": "info", "fields": [], "values": {}},
+    "CG-SMALL-GPU": {"engine": "cellgemma", "severity": "heads_up", "fields": ["precision"], "values": {"gb": CELLGEMMA_BF16_MIN_GB}},
 }
 CARD_NOTICE_CODES = ("ADG-LS-HEUR", "ADG-LS-NOT-DOCKING", "GN-FLEX-PAIR", "GN-CNN-SLOW", "GN-CNN-INVALID", "GN-CPU-OVERSUB",
                      "ADG-RUNS-LOW", "GN-EXH-BOX", "VG-NO-OPENCL", "VG-BOX", "B2-CHAINS", "B2-LIG-SIZE",
-                     "DB-NO-RELAX", "DB-SCORE-DIR", "GN-RANK")
+                     "DB-NO-RELAX", "DB-SCORE-DIR", "GN-RANK", "CG-NO-SIGNATURE", "CG-NOT-DOCKING", "CG-RESEARCH-ONLY", "CG-SMALL-GPU")
 
 
 def _applied(rule: Rule, ctx: Context) -> Optional[Dict[str, Any]]:

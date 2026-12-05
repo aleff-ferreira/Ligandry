@@ -1241,7 +1241,7 @@
  "schema Profile added_because[]{}: additionalProperties only in app": "known drift (audit F259)",
  "schema Profile engine: required only in file": "known drift (audit F259): the file calls it always present (API_CONTRACT 0.3) and the model gives it a default, which its schema calls optional; make the model require it where the code always sets it, or relax the file",
  "schema Profile excluded[]: untyped in app": "known drift (audit F259): the route's model is a dict (or Any) where the file describes a record; type the model in the code",
- "schema Profile id: enum only in file [\"boltz2\",\"docking\",\"dynamicbind\",\"example_only\",\"full\",\"gnina\",\"hpc-worker\",\"minimal\",\"starter\"]": "known drift (audit F259)",
+ "schema Profile id: enum only in file [\"boltz2\",\"cellgemma\",\"docking\",\"dynamicbind\",\"example_only\",\"full\",\"gnina\",\"hpc-worker\",\"minimal\",\"starter\"]": "known drift (audit F259)",
  "schema Profile reason: required only in file": "known drift (audit F259): the file calls it always present (API_CONTRACT 0.3) and the model gives it a default, which its schema calls optional; make the model require it where the code always sets it, or relax the file",
  "schema Profile seconds: required only in file": "known drift (audit F259): the file calls it always present (API_CONTRACT 0.3) and the model gives it a default, which its schema calls optional; make the model require it where the code always sets it, or relax the file",
  "schema Profile state_id: required only in file": "known drift (audit F259): the file calls it always present (API_CONTRACT 0.3) and the model gives it a default, which its schema calls optional; make the model require it where the code always sets it, or relax the file",

@@ -1620,5 +1620,8 @@
   "plan.pocket.redock.box_changed": "This check was run with another box than the one above. Run it again to check the box you have now.",
   "plan.pocket.redock.options": "Options for zinc maps",
   "plan.pocket.redock.retype": "Retype the reference's tertiary-amine and sulfonamide nitrogens from NA to N",
-  "plan.pocket.redock.retype_help": "For AutoDock4Zn maps only: it removes the NA-TZ capture and does not by itself make a pose right. The choice is written in the result."
+  "plan.pocket.redock.retype_help": "For AutoDock4Zn maps only: it removes the NA-TZ capture and does not by itself make a pose right. The choice is written in the result.",
+  "plan.E_ENGINE_PARAMS.title": "An engine cannot run with its current settings",
+  "plan.E_ENGINE_PARAMS.cause": "The engine's own check of its settings found a problem; the notice names it.",
+  "plan.E_ENGINE_PARAMS.effect": "This engine stays blocked until the settings are changed."
 }

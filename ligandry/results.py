@@ -36,7 +36,13 @@ SCORE_META: Dict[str, Dict[str, str]] = {
     "vina-gpu": {"label": "Vina-GPU score", "unit": "kcal/mol", "direction": "lower_better", "what": "Vina score of the best pose."},
     "boltz2": {"label": "Boltz-2 binder probability", "unit": "probability", "direction": "higher_better", "what": "Boltz-2 estimates the probability that the standardized ligand binds. Higher values indicate greater predicted likelihood of binding."},
     "dynamicbind": {"label": "DynamicBind predicted affinity", "unit": "pKd", "direction": "higher_better", "what": "DynamicBind predicted affinity (pKd, lDDT-weighted over poses)."},
+    "cellgemma": {"label": "CellGemma response strength", "unit": "log-fold change", "direction": "higher_better",
+                  "what": "How strongly CellGemma predicts the cell's gene expression to change under the molecule: the root-mean-square log-fold change over all genes. "
+                          "Higher is a stronger predicted response in either direction; it is not a binding score."},
 }
+CELLGEMMA_SIGNATURE_META = {"label": "CellGemma signature match", "unit": "log-fold change", "direction": "higher_better",
+                            "what": "How closely CellGemma's predicted change matches the signature you gave: the mean change of the genes that should go up minus the mean "
+                                    "change of the genes that should go down. Higher is a closer match; it is not a binding score."}
 EXTRA_META: Dict[str, Dict[str, Optional[str]]] = {
     "ki_uM": {"unit": "µM", "direction": "lower_better"}, "mean_energy": {"unit": "kcal/mol", "direction": "lower_better"},
     "n_poses": {"unit": "poses", "direction": None}, "n_clusters": {"unit": "clusters", "direction": None},
@@ -52,6 +58,9 @@ EXTRA_META: Dict[str, Dict[str, Optional[str]]] = {
     "affinity_best_pose": {"unit": "pKd", "direction": "higher_better"},
     "binder_probability": {"unit": "probability", "direction": "higher_better"}, "affinity_value": {"unit": "log10 IC50 (µM)", "direction": "lower_better"},
     "confidence_score": {"unit": "0 to 1", "direction": "higher_better"},
+    "response_strength": {"unit": "log-fold change", "direction": "higher_better"}, "signature_score": {"unit": "log-fold change", "direction": "higher_better"},
+    "n_up": {"unit": "genes", "direction": None}, "n_down": {"unit": "genes", "direction": None}, "n_samples": {"unit": "answers", "direction": None},
+    "seconds": {"unit": "s", "direction": None},
 }
 HIDDEN_EXTRAS = ("_details",)
 
@@ -140,11 +149,14 @@ def sha256_of(obj: Any) -> str:
 def score_metadata(engine: Optional[str], run: Optional[dict] = None, row: Optional[dict] = None) -> dict:
     """Resolve the primary quantity, including structure-only and older Boltz results."""
     default = SCORE_META.get(engine or "", {})
-    if engine != "boltz2":
+    if engine not in ("boltz2", "cellgemma"):
         return default
     configs = ((run or {}).get("config") or {}).get("engines", [])
     params = next((c.get("params") or {} for c in configs if isinstance(c, dict) and c.get("engine_id") == engine), {})
     result = row or {}
+    if engine == "cellgemma":                      # the readout the person chose names the score; a stored row remembers it too
+        readout = params.get("readout") or (result.get("meta") or {}).get("readout")
+        return dict(CELLGEMMA_SIGNATURE_META) if readout == "signature" else default
     extras = result.get("extras") or {}
     has_affinity = any(k in extras for k in ("binder_probability", "affinity_probability_binary", "affinity_pred_value", "affinity_value"))
     if params.get("predict_affinity") is False or (

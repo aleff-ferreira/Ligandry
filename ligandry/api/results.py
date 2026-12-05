@@ -928,7 +928,7 @@ def results_summary(run_id: str, hit_rule: Optional[str] = Query(None, descripti
             per_engine[e] = {"docked": 0, "best": shaped.missing("no score from this engine yet"), "median": shaped.missing("no score from this engine yet"),
                              "worst": shaped.missing("no score from this engine yet"),
                              **rec_prov}
-        if rec_prov["cofactors_excluded"] or rec_prov["waters_excluded"] or rec_prov["receptor_mode"] != "holo":
+        if rec_prov["cofactors_excluded"] or rec_prov["waters_excluded"] or rec_prov["receptor_mode"] not in ("holo", "not_used"):   # an engine that never reads the protein strips nothing from it
             cofactor_warnings.append({"engine": e, **rec_prov})
     n = out.get("hits", 0)
     hit_gated = bool(out.get("hit_gated", False))

@@ -95,10 +95,12 @@ ENGINE_SENTENCES = {                          # (protein line, molecule line), U
     "boltz2": ("The protein and the molecule are both predicted from sequence and structure.",
                "There is no box and no flexibility setting."),
     "dynamicbind": ("The protein is allowed to move.", "The molecule is placed anywhere on the protein (no box)."),
+    "cellgemma": ("The protein is not used.", "The molecule is read as a SMILES string: no structure, box or pose is made."),
 }
 GNINA_SDF_NOTE = ("GNINA reads the SDF and decides its own rotatable bonds, so its count here is an estimate. "
                   "Use the prepared PDBQT for GNINA makes its free bonds equal this audit.")
 PROTEIN_RIGID = "The protein is held rigid."
+PROTEIN_NOT_USED = "The protein is not used."
 SAMPLED_AUDIT = "We checked a stratified sample of {audited} of {of} molecules (seed {seed}). The rest are checked as they are prepared."
 REMAINDER_QUESTION = "Molecules that turn out to exceed {engines}'s limit of {limit} free bonds:"
 WORKER_FAILED = "Could not be prepared: {reason}"

@@ -1,6 +1,6 @@
 // Engine marks for charts (UX_SPEC 8.3, 8.10): an engine is always its own colour AND its own marker shape, so a
 // chart still reads in forced colours, in print and for colour-blind readers. Shapes come from the tokens.
-import { engineKey } from '../ui';
+import { engineDisplayName, engineKey } from '../ui';
 import { engines as engineTokens, type EngineId } from '../theme';
 
 export type MarkerShape = (typeof engineTokens)[EngineId]['marker'];
@@ -33,7 +33,7 @@ export interface EngineStyle {
 /** The look of an engine in a chart: colour variable, marker, monogram and name. Unknown ids get a neutral ink mark. */
 export function engineStyle(engine: string, label?: string): EngineStyle {
   const key = engineKey(engine);
-  if (!key) return { key: null, name: label ?? engine, monogram: engine.slice(0, 2).toUpperCase(), shape: 'circle', color: 'var(--ink-2)' };
+  if (!key) return { key: null, name: label ?? engineDisplayName(engine) ?? engine, monogram: engine.slice(0, 2).toUpperCase(), shape: 'circle', color: 'var(--ink-2)' };
   const t = engineTokens[key];
   return { key, name: label ?? t.name, monogram: t.monogram, shape: t.marker, color: `var(--eng-${key})` };
 }

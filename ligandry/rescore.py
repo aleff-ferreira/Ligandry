@@ -43,6 +43,7 @@ UNSUPPORTED_RESCORE_REASONS: Dict[str, str] = {
     "vina-gpu": "Vina-GPU does not implement a fixed-pose SDF --score_only CLI mode in Ligandry.",
     "boltz2": "Boltz-2 is a sequence-only co-folding model and cannot rescore fixed coordinates against an explicit water PDB.",
     "dynamicbind": "DynamicBind generates induced-fit protein-ligand conformations from sequence/apo structure and cannot score fixed coordinates.",
+    "cellgemma": "CellGemma predicts how a cell's gene expression responds to a molecule: it makes no pose and has no structure to rescore.",
 }
 
 
