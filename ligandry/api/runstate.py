@@ -104,8 +104,9 @@ def shutdown(wait: float = SHUTDOWN_WAIT_S) -> Dict[str, Any]:
     are still running ended. The engines used to outlive the server, still writing into the screen's folder, and Continue started
     a second one beside them (F289, F138). Safe to call again: a second call finds nothing left to do."""
     with _SHUTDOWN_LOCK:
-        PROCESSES.close()                                   # nothing new starts from here on
-        screens = list(_ACTIVE.items())
+        with LAUNCH_LOCK:                                   # a start that is registering its campaign finishes first (and is stopped below)
+            PROCESSES.close()                               # nothing new starts from here on: a later start is refused (`E_SHUTTING_DOWN`)
+            screens = list(_ACTIVE.items())
         for run_id, camp in screens:
             try:
                 camp.stop(keep_partial=True)
