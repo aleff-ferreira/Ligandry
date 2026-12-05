@@ -148,6 +148,10 @@ interface Fix {
 }
 ```
 
+The web client applies the `patch` of an `apply` fix to the draft and sends the part it touched as a merge patch (7.1), which deletes by `null` or by an empty
+answer and never by absence. So a fix that clears an answer `replace`s it with `[]` or `null` (`retype_clear`, 5.9a), and a fix that adds names to a list appends them one `add` at a time
+(`/molecules/exclude/-`, the `leave_out` fix of a `PREP_FAILED` group), which keeps what the list already holds **[code]**.
+
 `to` is an absolute interface route (`/screens/new`, `/settings/network`) or a bare name the interface resolves: a wizard
 step (`overview`, `target`, `pocket`, `molecules`, `engines`, `flexibility`, `review`) or a section (`doctor`, `setup`,
 `targets`). The interface follows nothing else, so a file to download or an external address is not a route. Two fixes
@@ -1486,9 +1490,11 @@ nitrogens `NA`. Three places carry the guard, none of which retypes anything the
 
 - **Planning.** When an AutoDock engine has supplied maps that carry TZ atoms (read from the maps' own parameter file: `receptor_types` with TZ and the `NA TZ` pair, then the receptor PDBQT the
   field names) and a prepared molecule has atoms typed NA, the Plan carries the notice `ADG-NA-TZ` (`heads_up`) and `plan.na_tz` (below). The notice offers `apply` fixes that patch
-  `molecules.retype_rule = "recommended"` or `molecules.retype.<name> = [serial, ...]`. `molecules.retype` (molecule name to PDBQT atom serials) and `molecules.retype_rule` are the draft's answer;
+  `molecules.retype_rule = "recommended"` (fix `retype_na`) or `molecules.retype.<name> = [serial, ...]` (fix `retype_na:<name>`). `molecules.retype` (molecule name to PDBQT atom serials) and `molecules.retype_rule` are the draft's answer;
   the Plan resolves them, lists them (`ADG-NA-TZ-RETYPED`, `info`), seals their SHA-256 in `reproducibility.hashes.na_tz_retype` and names them in the Methods text. A serial that is not an NA atom of the
-  prepared file is the blocker `E_NA_RETYPE_STALE`; maps with no map for type N make the retype the blocker `E_NA_RETYPE_NO_MAP`. The runner applies the retype to a copy of each molecule's PDBQT
+  prepared file is the blocker `E_NA_RETYPE_STALE`; maps with no map for type N make the retype the blocker `E_NA_RETYPE_NO_MAP`. `ADG-NA-TZ-RETYPED` and `E_NA_RETYPE_NO_MAP` offer the fix
+  `retype_clear` (each answered molecule's atoms set to `[]` and the rule to `null`), `E_NA_RETYPE_NO_MAP` also the `navigate` fix `maps` (to `/screens/new/engines`), and `E_NA_RETYPE_STALE` offers
+  `retype_stale:<name>` for each stale molecule (its atoms without the stale serials). The runner applies the retype to a copy of each molecule's PDBQT
   (`<run>/prep/retyped/`, with `retype.json`, and `meta.retype` in the run), and a serial that does not fit fails that molecule with `RETYPE_MISMATCH` instead of retyping another atom.
 - **Results.** A result of such a run keeps `na_tz` (`{ tz_atoms; pool; pool_near; pool_captured; na_atoms; top_run; top: NaTzPose | null; retyped: number[]; capture_A: 1.0; near_A: 2.6 }`). A top pose with an
   NA atom within 1.0 Å of a TZ gets the row flag and notice `ADG-NA-TZ-CAPTURE`; `GET /api/runs/{id}/results/summary` carries `na_tz: { measured; with_na; top_captured; captured: string[];
