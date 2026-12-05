@@ -260,18 +260,51 @@ export function Link({ className, children, ...rest }: AnchorHTMLAttributes<HTML
   );
 }
 
+/** The old route, for a page the Clipboard API is closed to (plain http on a LAN name, a refused permission): copy the selection of a field that is not shown. */
+function copySelection(text: string): boolean {
+  if (typeof document.execCommand !== 'function') return false;
+  const field = document.createElement('textarea');
+  field.value = text;
+  field.setAttribute('readonly', '');
+  field.setAttribute('aria-hidden', 'true');
+  field.style.position = 'fixed';
+  field.style.top = '0';
+  field.style.opacity = '0';
+  field.style.pointerEvents = 'none';
+  const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  document.body.appendChild(field);
+  try {
+    field.select();
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    field.remove();
+    focused?.focus();
+  }
+}
+
+/** Copies text to the clipboard and says whether it worked: it never throws and never leaves a rejection unhandled, whatever the page is allowed to do. */
+export async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // No Clipboard API (a TypeError) or a refusal: the old route may still work.
+    return copySelection(text);
+  }
+}
+
 /** Copies text to the clipboard; a transient `Copied` state (toasts are for success only, 2.9). */
 export function useCopy(): { copied: boolean; copyText: (text: string) => Promise<boolean> } {
   const [copied, setCopied] = useState(false);
   const copyText = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyToClipboard(text);
+    if (ok) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
-      return true;
-    } catch {
-      return false;
     }
+    return ok;
   };
   return { copied, copyText };
 }

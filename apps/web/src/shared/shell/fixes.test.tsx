@@ -2,8 +2,8 @@
 // step of the new-screen wizard (`molecules`, `engines`). A bare name must never reach the router as it is: TanStack Router reads it as a path
 // relative to the page the person is on, so "Choose a protein" on the Review went to /screens/new/review/target, a route nothing defines (F153, F327).
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
-import { act, render, waitFor } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { act, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Fix } from '../api';
 import { ToastProvider } from '../ui';
 import { fixRoute, useFixRunner, type FixResult } from './fixes';
@@ -121,6 +121,60 @@ describe('a navigate fix that cannot be followed', () => {
     const { fire, path } = await mount('/screens/new/review');
     expect(await fire({ kind: 'navigate' })).toBe('unhandled');
     expect(path()).toBe('/screens/new/review');
+  });
+});
+
+// F248: a `command` fix copies its command. A refusal was an unhandled rejection and no word, and a page without the Clipboard API threw in the click handler.
+describe('a command fix', () => {
+  const clipboard = (value: unknown) => Object.defineProperty(navigator, 'clipboard', { value, configurable: true });
+  const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  const originalExec = Object.getOwnPropertyDescriptor(document, 'execCommand');
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  const command = { kind: 'command' as const, command: { text: 'sudo apt install libgomp1' } } as Partial<Fix> & Pick<Fix, 'kind'>;
+  const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 30)));
+
+  beforeEach(() => {
+    unhandled.length = 0;
+    process.on('unhandledRejection', onUnhandled);
+  });
+  afterEach(() => {
+    process.off('unhandledRejection', onUnhandled);
+    if (original) Object.defineProperty(navigator, 'clipboard', original);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+    if (originalExec) Object.defineProperty(document, 'execCommand', originalExec);
+    else Reflect.deleteProperty(document, 'execCommand');
+  });
+
+  it('copies the command and says Copied', async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    clipboard({ writeText });
+    const { fire } = await mount('/screens/new/review');
+    expect(await fire(command)).toBe('copied');
+    await settle();
+    expect(writeText).toHaveBeenCalledWith('sudo apt install libgomp1');
+    expect(screen.getByText('Copied')).not.toBeNull();
+  });
+
+  it('does not leave a rejection unhandled when the browser refuses, and shows the command so it can be copied by hand', async () => {
+    clipboard({ writeText: () => Promise.reject(new Error('denied')) });
+    Object.defineProperty(document, 'execCommand', { value: () => false, configurable: true });
+    const { fire } = await mount('/screens/new/review');
+    await fire(command);
+    await settle();
+    expect(unhandled).toEqual([]);
+    expect(screen.queryByText('Copied')).toBeNull();
+    expect(screen.getByText('Could not copy it. Select it here and copy it yourself: sudo apt install libgomp1')).not.toBeNull();
+  });
+
+  it('does not throw where there is no Clipboard API, and says the same', async () => {
+    clipboard(undefined);
+    Object.defineProperty(document, 'execCommand', { value: undefined, configurable: true });
+    const { fire } = await mount('/screens/new/review');
+    expect(await fire(command)).toBe('copied');
+    await settle();
+    expect(unhandled).toEqual([]);
+    expect(screen.getByText(/Could not copy it/)).not.toBeNull();
   });
 });
 

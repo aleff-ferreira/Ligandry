@@ -5,7 +5,7 @@ import { useNavigate } from '@tanstack/react-router';
 import { NEW_WIZARD_STEPS } from '../../entities/plan';
 import type { Fix } from '../api';
 import { copy } from '../messages';
-import { useToast } from '../ui';
+import { copyToClipboard, useToast } from '../ui';
 
 export type FixResult = 'navigated' | 'copied' | 'applied' | 'unhandled';
 
@@ -45,7 +45,10 @@ export function useFixRunner(onApply?: (fix: Fix) => void): (fix: Fix) => FixRes
       }
       case 'command':
         if (fix.command) {
-          void navigator.clipboard.writeText(fix.command.text).then(() => toast(copy('ui.toast.copied')));
+          const text = fix.command.text;
+          // copyToClipboard never throws and never rejects. When the browser will not copy, the message carries the command itself, so it can be copied by hand:
+          // a toast is for success (2.9), but a button that says nothing is worse, and a fix has no panel of its own to show it in.
+          void copyToClipboard(text).then((ok) => toast(ok ? copy('ui.toast.copied') : copy('ui.toast.copy_failed', { text })));
           return 'copied';
         }
         return 'unhandled';
