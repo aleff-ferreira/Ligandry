@@ -54,6 +54,10 @@ CITATIONS = {
                     "Nat. Commun. 15, 1071 (2024).",
                     "bibtex": "@article{lu2024dynamicbind, title={DynamicBind: predicting ligand-specific protein-ligand complex structure with a deep equivariant generative model}, "
                               "author={Lu, Wei and Zhang, Jixian and Huang, Weifeng and others}, journal={Nat. Commun.}, volume={15}, pages={1071}, year={2024}}"},
+    "cellgemma": {"engine": "CellGemma", "text": "Google DeepMind. CellGemma (cellgemma-e4b): a Gemma 4 E4B model that predicts cellular responses to perturbations. "
+                  "Model card, Hugging Face (2026). https://huggingface.co/google/cellgemma-e4b (the card cites no paper).",
+                  "bibtex": "@misc{googledeepmind2026cellgemma, title={CellGemma (cellgemma-e4b): predicting cellular responses to perturbations}, "
+                            "author={{Google DeepMind}}, year={2026}, howpublished={https://huggingface.co/google/cellgemma-e4b}, note={Model card; no paper is cited on it}}"},
     "autogrid4": {"engine": "AutoGrid4", "text": "Morris G. M. et al. AutoDock4 and AutoDockTools4: automated docking with selective receptor flexibility. "
                   "J. Comput. Chem. 30, 2785-2791 (2009).",
                   "bibtex": "@article{morris2009autodock4, title={AutoDock4 and AutoDockTools4: Automated Docking with Selective Receptor Flexibility}, "

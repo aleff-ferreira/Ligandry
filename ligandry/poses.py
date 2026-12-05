@@ -37,7 +37,7 @@ _MODEL = re.compile(r"^MODEL\s+(\d+)", re.M)
 _POSE_ID = re.compile(r"^([0-9a-f]{16})-(\d+)$")
 POSE_FORMATS = ("sdf", "pdbqt", "pdb")
 MEDIA = {"sdf": "chemical/x-mdl-sdfile", "pdbqt": "chemical/x-pdbqt", "pdb": "chemical/x-pdb", "cif": "chemical/x-mmcif"}
-NATIVE_FORMAT = {"autodock-gpu": "pdbqt", "gnina": "sdf", "vina-gpu": "pdbqt", "boltz2": "pdb", "dynamicbind": "none"}
+NATIVE_FORMAT = {"autodock-gpu": "pdbqt", "gnina": "sdf", "vina-gpu": "pdbqt", "boltz2": "pdb", "dynamicbind": "none", "cellgemma": "none"}
 FRAME = {"boltz2": "prediction"}
 DEFAULT_CONTACT_CUTOFF_A = 4.5                   # UX_SPEC 6.5: pocket residues within 4.5 A by default, adjustable
 
@@ -844,9 +844,9 @@ def engine_receptor_provenance(
     result: Optional[Dict[str, Any]] = None,
     receptor_text: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Whether an engine sees the holo receptor or strips cofactors/waters (`sequence_only` / `protein_only`)."""
-    mode = "sequence_only" if engine == "boltz2" else ("protein_only" if engine == "dynamicbind" else "holo")
-    if mode == "holo":
+    """Whether an engine sees the holo receptor or strips cofactors/waters (`sequence_only` / `protein_only`), or never reads it (`not_used`)."""
+    mode = "sequence_only" if engine == "boltz2" else ("protein_only" if engine == "dynamicbind" else ("not_used" if engine == "cellgemma" else "holo"))
+    if mode in ("holo", "not_used"):
         return {"receptor_mode": mode, "cofactors_excluded": False, "excluded_cofactors": [], "waters_excluded": False}
     meta = (result or {}).get("meta") or {}
     if isinstance(meta.get("excluded_cofactors"), list):
@@ -1070,6 +1070,8 @@ def list_poses(result: Dict[str, Any], receptor_text: Optional[str] = None) -> D
         return boltz_poses(result, receptor_text=receptor_text)
     if engine == "dynamicbind":
         return dynamicbind_poses(result, receptor_text=receptor_text)
+    if engine == "cellgemma":
+        return {"available": False, "reason": "CellGemma predicts gene expression, not a position in the protein: there is no pose.", "code": "VAL-NO-POSES", "poses": []}
     return {"available": False, "reason": f"{engine} does not provide poses", "poses": []}
 
 
