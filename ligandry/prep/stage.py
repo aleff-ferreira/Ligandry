@@ -21,7 +21,7 @@ from ..engines.base import Box, Engine, Ligand
 from .grid import GridSpec, ensure_grid, pdbqt_atom_types
 from .ligands import PrepResult, adopt_prepared, expected_hash, is_2d_sdf, prepare_ligands, tool_versions, worker_python, worker_script
 from .meeko_worker import effective_flexibility, is_default_flexibility
-from .receptor import has_hydrogens, prepare_receptor, protonate_pdb
+from .receptor import apply_chosen_histidines, cleaned_id_map, has_hydrogens, prepare_receptor, protonate_pdb, warnings_to_file
 from .tools import PrepError, find_tool
 
 Log = Callable[[str], None]
@@ -189,13 +189,18 @@ def prepare_inputs(engines: Sequence[Tuple[Engine, Dict[str, Any]]], receptor: P
                 say(f"preparing receptor {rec_in.name}")
                 if rec_in.suffix.lower() == ".pdb" and histidines:
                     import shutil
-                    from ..targets import apply_histidine_states
                     rec_outdir.mkdir(parents=True, exist_ok=True)
                     staged_rec = rec_outdir / rec_in.name
                     shutil.copy2(rec_in, staged_rec)
                     if not has_hydrogens(staged_rec):
                         staged_rec = protonate_pdb(staged_rec, rec_outdir, prefix, ph=ph, keep_waters=keep_waters, log=log)
-                    apply_histidine_states(staged_rec, histidines)
+                    id_map = cleaned_id_map(rec_in)
+                    _, unmatched, overrides = apply_chosen_histidines(staged_rec, histidines, rec_in, id_map)
+                    for his_id in unmatched:
+                        say(f"histidine {his_id}: not found in the receptor, the form you chose was not applied")
+                    warnings_to_file(overrides, id_map)
+                    for warning in overrides:
+                        say(warning["text"])
                     receptor_pdbqt = prepare_receptor(staged_rec, rec_outdir, prefix, ph=ph, keep_waters=keep_waters, log=log)
                 else:
                     receptor_pdbqt = prepare_receptor(rec_in, rec_outdir, prefix, ph=ph, keep_waters=keep_waters, log=log)

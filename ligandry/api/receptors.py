@@ -10,9 +10,9 @@ prints is read from the installed engine (`ligandry.pocket.engine_box_limits`), 
 
 from __future__ import annotations
 
-import gzip
 import hashlib
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -26,10 +26,12 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 import numpy as np
 from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from starlette.concurrency import run_in_threadpool
 
 from .. import p2rank, pocket, targets
 from ..paths import get_home
+from ..prep import receptor_analysis as ra
 from ..prep.tools import PrepError, find_tool
 from . import answers, capabilities, jobs, outbound
 from .errors import Fix, LigandryError, Subject
@@ -79,9 +81,36 @@ class BoxDoc(BaseModel):
     snapped_notes: List[str] = Field(default_factory=list, description="one sentence per edge that was snapped")
 
 
+MAX_COORDINATE_A = 1.0e5        # a box centre further than this from the origin is no structure's frame (and overflows the grid arithmetic)
+
+
+def _finite(values: Optional[List[float]]) -> Optional[List[float]]:
+    if values is not None and not all(math.isfinite(v) for v in values):
+        raise ValueError("must be finite numbers")
+    return values
+
+
+def _centre(values: Optional[List[float]]) -> Optional[List[float]]:
+    _finite(values)
+    if values is not None and any(abs(v) > MAX_COORDINATE_A for v in values):
+        raise ValueError(f"must lie within {MAX_COORDINATE_A:g} Å of the origin")
+    return values
+
+
 class BoxIn(BaseModel):
+    """A box as sent: finite numbers, and a centre within reach of any structure. (The size has its own checks: `BOX-SIZE`.)"""
     center: List[float] = Field(min_length=3, max_length=3)
     size: List[float] = Field(min_length=3, max_length=3)
+
+    @field_validator("center")
+    @classmethod
+    def _centre_ok(cls, v: List[float]) -> List[float]:
+        return _centre(v)
+
+    @field_validator("size")
+    @classmethod
+    def _size_ok(cls, v: List[float]) -> List[float]:
+        return _finite(v)
 
 
 class CheckNotice(Notice):
@@ -217,6 +246,16 @@ class BoxCheckIn(BaseModel):
     spacing: float = Field(pocket.DEFAULT_SPACING, gt=0.05, le=2.0)
     engines: List[str] = Field(default_factory=lambda: ["autodock-gpu", "gnina"])
     library_id: Optional[str] = None
+
+    @field_validator("center")
+    @classmethod
+    def _centre_ok(cls, v: Optional[List[float]]) -> Optional[List[float]]:
+        return _centre(v)
+
+    @field_validator("size")
+    @classmethod
+    def _size_ok(cls, v: Optional[List[float]]) -> Optional[List[float]]:
+        return _finite(v)
     reference_file_id: Optional[str] = None
     reference: Optional[ReferenceIn] = None
     residues: Optional[Any] = None
@@ -707,8 +746,8 @@ def _hetero_docs(a: Dict[str, Any], ch: Dict[str, Any], decisions: List[Dict[str
     return out
 
 
-def _public(doc: Dict[str, Any]) -> Dict[str, Any]:
-    """The contract's `ReceptorDoc` from the stored document; never a path."""
+def _public(doc: Dict[str, Any], usage: Optional[targets.RunUsage] = None) -> Dict[str, Any]:
+    """The contract's `ReceptorDoc` from the stored document; never a path. A list passes the `usage` it read once for all its rows."""
     a = doc.get("analysis") or {}
     ch = doc.get("choices") or {}
     atoms = a.get("atoms") or {}
@@ -763,7 +802,7 @@ def _public(doc: Dict[str, Any]) -> Dict[str, Any]:
         state = "failed" if not prepared_doc else "done"
     source = dict(doc.get("source") or {})
     source["kind"] = {"pdb_id": "pdb_fetch"}.get(source.get("kind"), source.get("kind") or "upload")
-    used = [{"run_id": u["id"], "name": u["name"], "status": u.get("status")} for u in targets.referenced_by(doc["id"])]
+    used = [{"run_id": u["id"], "name": u["name"], "status": u.get("status")} for u in targets.referenced_by(doc["id"], usage)]
     rigid = next((n for n in doc.get("notices", []) if n.get("code", n.get("id")) == "X-REC-RIGID"), None)
     return {
         "id": doc["id"], "name": doc["name"], "filename": doc["filename"], "format": doc["format"], "sha256": doc["sha256"],
@@ -812,9 +851,13 @@ def _saved_pocket(b: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _table(doc: Dict[str, Any]) -> pocket.AtomTable:
+    """The atoms the box tools read: those of the structure the choices describe (`targets.atom_table`)."""
     if not doc.get("analysis"):
         raise api_error(409, "E_TARGET_NOT_ANALYSED", "This file could not be analysed, so no box can be made for it.")
-    return targets.atom_table(doc)
+    try:
+        return targets.atom_table(doc)
+    except targets.TargetError as exc:
+        _raise(exc)
 
 
 def _residue_text(residues: Any) -> Optional[str]:
@@ -899,14 +942,21 @@ def _pocket_scan(doc: Dict[str, Any], table: pocket.AtomTable, max_pockets: int 
                             "volume_A3": p["volume_angstrom3"], "residues": p["residues"], "score": p["buriedness"], "method": SCAN_METHOD,
                             "verified": False, "note": NOT_VERIFIED, "profile": p.get("profile")})
     out = {"pockets_full": [{**p, "id": q["id"]} for p, q in zip(found, pockets_out)], "pockets": pockets_out, "method": SCAN_METHOD,
-           "seconds": round(time.time() - t0, 2), "at": at, "scanned": True}
+           "seconds": round(time.time() - t0, 2), "at": at, "scanned": True, "cleaning_hash": targets.cleaning_hash(doc)}
     (targets.root() / doc["id"] / "pockets.json").write_text(json.dumps(out))
     return out
 
 
 def _pockets_cached(doc: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The last scan, when it was made for the structure the choices give now (a scan of other chains or another model is not served)."""
     cache = targets.root() / doc["id"] / "pockets.json"
-    return json.loads(cache.read_text()) if cache.is_file() else None
+    if not cache.is_file():
+        return None
+    try:
+        found = json.loads(cache.read_text())
+    except ValueError:
+        return None
+    return found if found.get("cleaning_hash") == targets.cleaning_hash(doc) else None
 
 
 # The flags of 11.5 this module backs. `receptor_keep_hetero` stays off: how preparation treats a kept cofactor is not
@@ -926,23 +976,61 @@ async def create_target(request: Request) -> Dict[str, Any]:
     cannot be a target is refused with its `T-*` code (415 unreadable, 422 empty, small molecule, no protein, backbone only)."""
     content_type = request.headers.get("content-type", "")
     if content_type.startswith("multipart/form-data"):
+        _refuse_oversized_body(request, targets.MAX_UPLOAD_BYTES, "T-TOO-BIG",
+                               f"This file is larger than the {targets.MAX_UPLOAD_BYTES >> 20} MB limit.")
         form = await request.form()
         upload = form.get("file")
         if upload is None or isinstance(upload, str):
             raise api_error(422, "E_VALIDATION", "Send a structure file as `file`, or a JSON body with `pdb_id`.")
-        data = await upload.read()
+        data = await _read_upload(upload, targets.MAX_UPLOAD_BYTES, "T-TOO-BIG",
+                                  f"This file is larger than the {targets.MAX_UPLOAD_BYTES >> 20} MB limit.")
         name = form.get("name")
-        try:
-            doc = targets.create(upload.filename or "upload.pdb", data, {"kind": "upload", "filename": upload.filename},
-                                 name=name if isinstance(name, str) and name else None)
-        except targets.TargetError as exc:
-            _raise(exc)
-        return _public(doc)
+        # The analysis runs a subprocess (up to ten minutes) and the download waits on the network: neither may run on the event
+        # loop, which every other request, the event streams and the progress of the jobs share.
+        return await run_in_threadpool(_store_upload, upload.filename or "upload.pdb", data,
+                                       {"kind": "upload", "filename": upload.filename}, name if isinstance(name, str) and name else None)
     try:
         body = FetchIn.model_validate(await request.json())
     except (ValueError, ValidationError) as exc:
         raise api_error(422, "E_VALIDATION", "Send a structure file as `file`, or a JSON body with a 4-character `pdb_id` or AlphaFold/UniProt accession.",
                         raw=str(exc)[:300])
+    return await run_in_threadpool(_fetch_and_store, body)
+
+
+REFERENCE_MAX_BYTES = 16 << 20
+MULTIPART_SLACK = 1 << 20          # the boundary lines and the other fields a multipart body holds beside its file
+
+
+def _refuse_oversized_body(request: Request, limit: int, code: str, title: str) -> None:
+    """413 for a body whose declared length cannot hold a file within `limit`, before any of it is parsed (a body that does not
+    declare its length is checked as it is read, by `_read_upload`)."""
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > limit + MULTIPART_SLACK:
+        raise api_error(413, code, title, effect="Nothing was stored.")
+
+
+async def _read_upload(upload: Any, limit: int, code: str, title: str) -> bytes:
+    """The bytes of an uploaded file, refused (413) when it exceeds `limit`: by the size the parser already counted, else by a
+    read that stops one byte past the limit: an oversized file is never read into memory whole."""
+    if getattr(upload, "size", None) is not None and upload.size > limit:
+        raise api_error(413, code, title, effect="Nothing was stored.")
+    data = await upload.read(limit + 1)
+    if len(data) > limit:
+        raise api_error(413, code, title, effect="Nothing was stored.")
+    return data
+
+
+def _store_upload(filename: str, data: bytes, source: Dict[str, Any], name: Optional[str]) -> Dict[str, Any]:
+    """Store and analyse an uploaded structure: the document the upload answers with (a blocking step, run in a worker thread)."""
+    try:
+        doc = targets.create(filename, data, source, name=name)
+    except targets.TargetError as exc:
+        _raise(exc)
+    return _public(doc)
+
+
+def _fetch_and_store(body: FetchIn) -> Dict[str, Any]:
+    """Download the entry a `pdb_id` names (RCSB, or AlphaFold DB), store and analyse it (a blocking step, run in a worker thread)."""
     raw_id = body.pdb_id.strip()
     if len(raw_id) == 4 and raw_id[0].isdigit():
         pdb_id = raw_id.lower()
@@ -980,7 +1068,7 @@ def _fetch_pdb(pdb_id: str) -> tuple:
     for ext in exts:
         try:
             with outbound.open_url(RCSB_URL.format(pdb_id=pdb_id, ext=ext), timeout=30) as resp:
-                return resp.read(), ext
+                return resp.read(targets.MAX_UPLOAD_BYTES + 1), ext                 # one byte past the limit: create() refuses a larger entry
         except urllib.error.HTTPError as exc:
             last = f"RCSB answered {exc.code} for {pdb_id.upper()}.{ext}"
             if exc.code != 404:
@@ -1000,7 +1088,7 @@ def _fetch_alphafold(af_id: str) -> tuple:
     for ext in exts:
         try:
             with outbound.open_url(ALPHAFOLD_URL.format(af_id=af_id, ext=ext), timeout=30) as resp:
-                return resp.read(), ext
+                return resp.read(targets.MAX_UPLOAD_BYTES + 1), ext
         except urllib.error.HTTPError as exc:
             last = f"AlphaFold DB answered {exc.code} for {af_id}.{ext}"
             if exc.code != 404:
@@ -1044,7 +1132,8 @@ def list_targets(cursor: Optional[str] = None, limit: int = Query(PAGE_DEFAULT, 
         docs = [d for d in docs if needle in d["name"].lower() or needle in d["id"] or needle in d.get("filename", "").lower()]
     offset = jobs.decode_cursor(cursor, "receptors") if cursor else 0
     page = docs[offset:offset + limit]
-    return {"rows": [_summary_of(_public(d)) for d in page],
+    usage = targets.run_usage()                                    # the screens that use each target: one read of the run store for the page
+    return {"rows": [_summary_of(_public(d, usage)) for d in page],
             "next_cursor": jobs.encode_cursor(offset + limit, "receptors") if offset + limit < len(docs) else None,
             "total": len(docs), "total_is_estimate": False, "applied": {"sort": sort, "filter": "", "q": q or ""}}
 
@@ -1056,38 +1145,44 @@ def get_target(target_id: str, response: Response) -> Dict[str, Any]:
     return doc
 
 
+def _refuse_if_prepared_files_in_use(doc: Dict[str, Any], target_id: str, effect: str) -> None:
+    """409 `REFERENCED` while a started screen uses this target's prepared protein: its files are what the screen recorded."""
+    users = targets.referenced_by(target_id)
+    started = [u for u in users if u.get("status") not in (None, "", "queued", "draft")]
+    if started and (doc.get("prepared") or {}).get("state") == "done":
+        names = ", ".join(u["name"] for u in started)
+        raise api_error(409, "REFERENCED", f"This target's prepared protein is used by {len(started)} screen{'s' if len(started) != 1 else ''}: {names}.",
+                        effect=effect, fixes=[Fix(id="duplicate", label="Duplicate target", kind="navigate", to="target")],
+                        subject=Subject(kind="target", id=target_id), current={"used_by": [{"run_id": u["id"], "name": u["name"]} for u in started]})
+
+
 @router.patch("/{target_id}", response_model=ReceptorDoc)
 def patch_target(target_id: str, body: ReceptorChoices, response: Response, if_match: Optional[str] = Header(None)) -> Dict[str, Any]:
     """Store choices: chains, model, alternate positions, waters, additives, hetero groups (Keep or Remove), non-standard
     residues, pH, histidine forms. Every Decision option's `patch` lands here. `If-Match` (the document's `etag`) is
     checked when sent: 412 with `current` when someone saved first. A patch that would change the prepared file of a
-    target a started screen uses is refused (409 `REFERENCED`)."""
-    doc = _load(target_id)
-    if not doc.get("analysis"):
-        raise api_error(409, "E_TARGET_NOT_ANALYSED", "This file could not be analysed, so there is nothing to choose.")
-    if if_match is not None and if_match.strip().removeprefix("W/").strip('"') != _etag(doc).strip('"'):
-        raise api_error(412, "E_PRECONDITION", "The target changed since this page loaded.",
-                        effect="Nothing was changed; the current document is attached.", current=_public(doc))
-    patch = body.model_dump(exclude_none=True, exclude={"name"})
-    if "hetero" in patch:
-        patch["hetero"] = {_hetero_parts(k, None, None)[0]: v for k, v in patch["hetero"].items()}
-    if patch:
-        users = targets.referenced_by(target_id)
-        started = [u for u in users if u.get("status") not in (None, "", "queued", "draft")]
-        if started and (doc.get("prepared") or {}).get("state") == "done":
-            names = ", ".join(u["name"] for u in started)
-            raise api_error(409, "REFERENCED", f"This target's prepared protein is used by {len(started)} screen{'s' if len(started) != 1 else ''}: {names}.",
-                            effect="Changing a choice would change the file those screens recorded.",
-                            fixes=[Fix(id="duplicate", label="Duplicate target", kind="navigate", to="target")],
-                            subject=Subject(kind="target", id=target_id), current={"used_by": [{"run_id": u["id"], "name": u["name"]} for u in started]})
-    if body.name:
-        doc["name"] = body.name[:120]
-    try:
+    target a started screen uses is refused (409 `REFERENCED`). It is stored on the document as it is when the patch lands
+    (under the document's lock), so a preparation that finishes meanwhile does not undo it."""
+    with targets.doc_lock(target_id):
+        doc = _load(target_id)
+        if not doc.get("analysis"):
+            raise api_error(409, "E_TARGET_NOT_ANALYSED", "This file could not be analysed, so there is nothing to choose.")
+        if if_match is not None and if_match.strip().removeprefix("W/").strip('"') != _etag(doc).strip('"'):
+            raise api_error(412, "E_PRECONDITION", "The target changed since this page loaded.",
+                            effect="Nothing was changed; the current document is attached.", current=_public(doc))
+        patch = body.model_dump(exclude_none=True, exclude={"name"})
+        if "hetero" in patch:
+            patch["hetero"] = {_hetero_parts(k, None, None)[0]: v for k, v in patch["hetero"].items()}
         if patch:
-            targets.apply_choices(doc, patch)
-    except targets.TargetError as exc:
-        _raise(exc)
-    targets.save(doc)
+            _refuse_if_prepared_files_in_use(doc, target_id, "Changing a choice would change the file those screens recorded.")
+        if body.name:
+            doc["name"] = body.name[:120]
+        try:
+            if patch:
+                targets.apply_choices(doc, patch)
+        except targets.TargetError as exc:
+            _raise(exc)
+        targets.save(doc)
     out = _public(doc)
     response.headers["ETag"] = out["etag"]
     return out
@@ -1134,7 +1229,10 @@ def structure(target_id: str, view: Optional[Literal["original", "cleaned", "pre
             raise api_error(422, "E_VALIDATION", "PDBQT is only the prepared view's format.")
         data = targets.original_path(doc).read_bytes()
         if doc["gzipped"]:
-            data = gzip.decompress(data)
+            try:
+                data = targets.gunzip(data)
+            except targets.TargetError as exc:
+                _raise(exc)
         if format == "cif" and doc["format"] != "cif":
             data, media, ext = _convert_cif(doc, targets.original_path(doc)), "chemical/x-mmcif", "cif"
         elif format == "pdb" and doc["format"] == "cif":
@@ -1188,7 +1286,8 @@ def _convert_cif(doc: Dict[str, Any], src: Path) -> bytes:
              responses={200: {"model": ReceptorDoc, "description": "The prepared file is already current for these choices (and `force` is false), "
                                                                     "or `wait=1` ran the preparation inside the request: the document."},
                         **answers.errors(404, 409, 503, s409="`DECISIONS_OPEN` (a group has no Keep or Remove answer yet; `error.subject` and `current.decisions` "
-                                                              "name them) or the blocker the analysis found",
+                                                              "name them), the blocker the analysis found, or `REFERENCED` (`force` while a started screen "
+                                                              "uses the prepared protein; `current.used_by` names the screens)",
                                          s503="`E_WORKER_UNAVAILABLE`: the rdkit-meeko environment is not installed (`fixes` installs it)")})
 def prepare_target(target_id: str, body: Optional[PrepareIn] = None,
                    wait: bool = Query(False, description="block until preparation finished and answer 200 with the document")) -> Any:
@@ -1209,6 +1308,8 @@ def prepare_target(target_id: str, body: Optional[PrepareIn] = None,
     prepared = doc.get("prepared") or {}
     if prepared.get("state") == "done" and not force and prepared.get("options_hash") == targets.options_hash(doc):
         return answers.answer(ReceptorDoc, _public(doc))
+    if force:                                                        # a forced preparation replaces the files a started screen reads
+        _refuse_if_prepared_files_in_use(doc, target_id, "Preparing again would replace the file those screens recorded.")
     if doc["format"] != "pdbqt":
         try:
             find_tool(prefix, "mk_prepare_receptor")
@@ -1226,16 +1327,17 @@ def prepare_target(target_id: str, body: Optional[PrepareIn] = None,
         ctx.progress("preparing", 0, 1, label=f"Preparing {doc['name']}")
         result = targets.prepare(targets.load(target_id), prefix)
         ctx.progress("preparing", 1, 1)
-        if (result.get("prepared") or {}).get("state") != "done":
+        if (result.get("prepared") or {}).get("state") not in ("done", "stale"):      # stale: made, but the choices changed meanwhile; the document says so
             raise LigandryError(500, "E_PREPARE_FAILED", f"Preparing {doc['name']} failed.",
                                 raw=(result.get("prepared") or {}).get("error"), subject=Subject(kind="target", id=target_id))
         return f"/api/receptors/{target_id}"
 
     job = jobs.start("receptor.prepare", work, title=f"Preparing {doc['name']}", cancellable=False)
-    doc["prepared"] = {"state": "running", "job_id": job.id, "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
-    doc["prepare_job"] = job.id
-    targets.save(doc)
-    started.set()
+    running = {"state": "running", "job_id": job.id, "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    try:
+        targets.update(target_id, lambda fresh: fresh.update(prepared=running, prepare_job=job.id))     # only what a start owns: the choices are not touched
+    finally:
+        started.set()
     return jobs.ref_of(job).model_dump()
 
 
@@ -1246,15 +1348,19 @@ async def upload_reference(target_id: str, request: Request) -> Dict[str, Any]:
     """Store a reference molecule file (SDF, PDB, MOL2) already placed in the protein frame: the box's `reference_file`
     way, GNINA's `autobox_ligand` and the redock reference."""
     doc = _load(target_id)
+    _refuse_oversized_body(request, REFERENCE_MAX_BYTES, "E_TOO_LARGE", "A reference molecule file is at most 16 MB.")
     form = await request.form()
     upload = form.get("file")
     if upload is None or isinstance(upload, str):
         raise api_error(422, "E_VALIDATION", "Send the reference molecule as `file`.")
-    data = await upload.read()
-    if len(data) > 16 << 20:
-        raise api_error(413, "E_TOO_LARGE", "A reference molecule file is at most 16 MB.")
+    data = await _read_upload(upload, REFERENCE_MAX_BYTES, "E_TOO_LARGE", "A reference molecule file is at most 16 MB.")
+    return await run_in_threadpool(_store_reference, doc, upload.filename or "reference.sdf", data)
+
+
+def _store_reference(doc: Dict[str, Any], filename: str, data: bytes) -> Dict[str, Any]:
+    """Read and store a reference molecule file (a blocking step, run in a worker thread)."""
     try:
-        entry = targets.add_reference(doc, upload.filename or "reference.sdf", data)
+        entry = targets.add_reference(doc, filename, data)
     except targets.TargetError as exc:
         _raise(exc)
     return {**{k: v for k, v in entry.items() if k != "file"}, "reference_file_id": entry["id"]}
@@ -1354,7 +1460,7 @@ def scan_pockets(target_id: str, body: Optional[PocketScanIn] = None,
     max_pockets = body.max_pockets if body else 5
     if wait:
         found = _pocket_scan(doc, table, max_pockets)
-        return answers.answer(PocketsDoc, {k: v for k, v in found.items() if k != "pockets_full"})
+        return answers.answer(PocketsDoc, {k: v for k, v in found.items() if k not in ("pockets_full", "cleaning_hash")})
 
     def work(ctx: jobs.JobContext) -> str:
         ctx.progress("scanning", None, None, label=f"Scanning {doc['name']} for pockets")
@@ -1372,7 +1478,7 @@ def pockets(target_id: str) -> Dict[str, Any]:
     found = _pockets_cached(doc)
     if found is None:
         return {"pockets": [], "method": SCAN_METHOD, "seconds": 0.0, "at": None, "scanned": False}
-    return {k: v for k, v in found.items() if k != "pockets_full"}
+    return {k: v for k, v in found.items() if k not in ("pockets_full", "cleaning_hash")}
 
 
 
@@ -1400,6 +1506,11 @@ def predict_p2rank_pockets(target_id: str) -> dict:
 def save_pocket(target_id: str, body: SavePocketIn) -> Dict[str, Any]:
     """Name a box for reuse (the Example's thesis box is one of these). 422 for a duplicate name."""
     doc = _load(target_id)
+    bad = [i for i, s in enumerate(body.box.size) if not (pocket.SIZE_MIN <= s <= pocket.SIZE_MAX)]
+    if bad:                                                                    # a saved box must be one a run can use: the control's own range
+        raise api_error(422, "BOX-SIZE", f"Each box size must be between {pocket.SIZE_MIN:g} and {pocket.SIZE_MAX:g} Å.",
+                        fields=[{"type": "value_error", "loc": ["body", "box", "size", i], "msg": "between the limits",
+                                 "input": body.box.size[i]} for i in bad])
     size, notes = pocket.snap_size(body.box.size, body.spacing)
     try:
         saved = targets.add_box(doc, body.name, [float(c) for c in body.box.center], size, body.spacing, body.source, body.note,
@@ -1413,12 +1524,15 @@ def save_pocket(target_id: str, body: SavePocketIn) -> Dict[str, Any]:
 
 @router.delete("/{target_id}/pockets/{pocket_id}", response_model=PocketDeleted)
 def delete_pocket(target_id: str, pocket_id: str) -> Dict[str, Any]:
-    doc = _load(target_id)
-    before = len(doc.get("saved_boxes", []))
-    doc["saved_boxes"] = [b for b in doc.get("saved_boxes", []) if b["id"] != pocket_id]
-    if len(doc["saved_boxes"]) == before:
-        raise api_error(404, "E_NOT_FOUND", f"No saved pocket '{pocket_id}' on this target.", subject=Subject(kind="box", id=pocket_id))
-    targets.save(doc)
+    _load(target_id)                                                  # 404 for a target that does not exist
+
+    def drop(doc: Dict[str, Any]) -> None:
+        before = len(doc.get("saved_boxes", []))
+        doc["saved_boxes"] = [b for b in doc.get("saved_boxes", []) if b["id"] != pocket_id]
+        if len(doc["saved_boxes"]) == before:
+            raise api_error(404, "E_NOT_FOUND", f"No saved pocket '{pocket_id}' on this target.", subject=Subject(kind="box", id=pocket_id))
+
+    targets.update(target_id, drop)
     return {"ok": True}
 
 
@@ -1471,6 +1585,18 @@ class RedockResult(BaseModel):
     cause: Optional[Literal["na_tz_capture", "no_metal_coordination", "scoring", "sampling"]] = None
     maps_sha256: Optional[str] = None
     retyped: bool = False
+
+
+def _across(idm: "ra.IdMap", chain: Optional[str], resseq: Optional[int], to: str) -> Tuple[Optional[str], Optional[int]]:
+    """A chain and residue number carried between the file's ids and those of a cleaned structure (`to` is `"cleaned"` or
+    `"file"`); unchanged when the map has nothing to say about them. Without a number only the chain is carried."""
+    if not idm or not chain:
+        return chain, resseq
+    if resseq is not None:
+        got = idm.to_cleaned(chain, resseq, "") if to == "cleaned" else idm.to_file(chain, resseq, "")
+        if got is not None:
+            return got[0], got[1]
+    return (idm.chain_to_cleaned(chain) if to == "cleaned" else idm.chain_to_file(chain)), resseq
 
 
 def _parse_reference_atoms(text: str, filename: str = "") -> List[Dict[str, Any]]:
@@ -1636,12 +1762,12 @@ def _resolve_redock_inputs(doc: Dict[str, Any], hetero_key: Optional[str], refer
     try:
         orig_path = targets.original_path(doc)
         raw_bytes = orig_path.read_bytes()
-        orig_text = gzip.decompress(raw_bytes).decode("utf-8", errors="replace") if doc.get("gzipped") else raw_bytes.decode("utf-8", errors="replace")
+        orig_text = ra.gunzip(raw_bytes).decode("utf-8", errors="replace") if doc.get("gzipped") else raw_bytes.decode("utf-8", errors="replace")
     except Exception:
         orig_path = None
         orig_text = ""
 
-    from ..prep import receptor_analysis as ra
+    emap = ra.IdMap()                          # how the structure cut for the reference names the chains and residues (a cif target's)
     if doc.get("format") == "cif" and orig_path is not None:
         extract_choices = {
             "model": choices.get("model", 1),
@@ -1691,6 +1817,7 @@ def _resolve_redock_inputs(doc: Dict[str, Any], hetero_key: Optional[str], refer
                     cause=_without_paths(reason[:300]),
                 )
             extracted_text = extracted_pdb.read_text(errors="replace")
+            emap = ra.IdMap((out.get("changes") or {}).get("id_map"))
         else:
             try:
                 atoms_all, _, _, _ = ra.read_structure(orig_path)
@@ -1701,9 +1828,12 @@ def _resolve_redock_inputs(doc: Dict[str, Any], hetero_key: Optional[str], refer
                     "This receptor structure could not be read for cognate redocking.",
                     cause=_without_paths(exc.reason),
                 ) from exc
-            cif_lines, _ = ra.clean_atoms(atoms_all, extract_choices)
+            cif_lines, extract_changes = ra.clean_atoms(atoms_all, extract_choices)
             extracted_text = "\n".join(cif_lines)
-        lig_pdb, _, ref_atoms = _extract_cognate_from_pdb(extracted_text, group, chain, resseq, allowed_chains=allowed_chains)
+            emap = ra.IdMap(extract_changes.get("id_map"))
+        q_chain, q_resseq = _across(emap, chain, resseq, "cleaned")                      # the file's ids -> the cut structure's
+        q_allowed = {emap.chain_to_cleaned(c) for c in allowed_chains} if allowed_chains and emap else allowed_chains
+        lig_pdb, _, ref_atoms = _extract_cognate_from_pdb(extracted_text, group, q_chain, q_resseq, allowed_chains=q_allowed)
     else:
         lig_pdb, _, ref_atoms = _extract_cognate_from_pdb(orig_text, group, chain, resseq, allowed_chains=allowed_chains)
 
@@ -1722,10 +1852,14 @@ def _resolve_redock_inputs(doc: Dict[str, Any], hetero_key: Optional[str], refer
         digits = "".join(ch for ch in str(ref_atoms[0]["resnum"]) if ch.isdigit() or ch == "-")
         if digits and digits != "-":
             rm_resseq = int(digits)
+    file_chain, file_resseq = _across(emap, rm_chain, rm_resseq, "file") if emap else (rm_chain, rm_resseq)    # the cut structure's -> the file's
     try:
-        cleaned_path, _ = targets.cleaned_pdb(doc, get_home())
+        cleaned_path, cleaned_changes = targets.cleaned_pdb(doc, get_home())
         cleaned_text = cleaned_path.read_text(errors="replace")
-        _, apo_pdb, _ = _extract_cognate_from_pdb(cleaned_text, group, rm_chain, rm_resseq, allowed_chains=allowed_chains)
+        tmap = ra.IdMap(cleaned_changes.get("id_map"))                                   # the file's -> the target's cleaned structure's
+        a_chain, a_resseq = _across(tmap, file_chain, file_resseq, "cleaned")
+        a_allowed = {tmap.chain_to_cleaned(c) for c in allowed_chains} if allowed_chains and tmap else allowed_chains
+        _, apo_pdb, _ = _extract_cognate_from_pdb(cleaned_text, group, a_chain, a_resseq, allowed_chains=a_allowed)
     except (targets.TargetError, ra.Unreadable) as exc:
         if doc.get("format") == "cif":
             if isinstance(exc, targets.TargetError):
@@ -1930,9 +2064,7 @@ def redock(target_id: str, body: RedockIn) -> Dict[str, Any]:
                 "maps_sha256": maps_sha,
                 "retyped": bool(body.retype_na),
             }
-            fresh = targets.load(target_id)
-            fresh["redock"] = result
-            targets.save(fresh)
+            targets.update(target_id, lambda fresh: fresh.update(redock=result))
             ctx.progress("redocking", 1, 1)
             return f"/api/receptors/{target_id}/redock"
         finally:
@@ -1942,9 +2074,16 @@ def redock(target_id: str, body: RedockIn) -> Dict[str, Any]:
     return jobs.ref_of(job).model_dump()
 
 
-@router.post("/{target_id}/variants", response_model=ReceptorVariantOut, responses=answers.errors(404, 422))
+@router.post("/{target_id}/variants", response_model=ReceptorVariantOut,
+             responses=answers.errors(404, 409, 422, 500, 503,
+                                      s409="`DECISIONS_OPEN` (`prepare_pdbqt` is true and a group has no Keep or Remove answer yet; `current.decisions` names them) "
+                                           "or the blocker the analysis found",
+                                      s500="`E_PREPARE_FAILED`: the preparation tools failed (their words are in `error.cause`); no variant without its PDBQT is made",
+                                      s503="`E_WORKER_UNAVAILABLE`: `prepare_pdbqt` is true and the rdkit-meeko environment is not installed (`fixes` installs it)"))
 def create_variant(target_id: str, body: ReceptorVariantIn) -> Dict[str, Any]:
-    """Materialize and cache a receptor water-treatment variant (`remove`, `keep`, or `selected`)."""
+    """Materialize and cache a receptor water-treatment variant (`remove`, `keep`, or `selected`). A variant is keyed on the file, the
+    cleaning choices with the water treatment and, for a protein that is prepared, the pH and the histidine forms: changing either
+    makes a new variant. With `prepare_pdbqt` the protein must be preparable the way `POST /prepare` needs it."""
     try:
         info = targets.materialize_variant(
             target_id,

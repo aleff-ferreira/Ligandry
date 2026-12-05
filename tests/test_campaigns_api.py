@@ -11,6 +11,7 @@ from ligandry.api.runstate import store
 from ligandry.api.session import make_client
 from ligandry.engines import REGISTRY, Result, register
 from test_api_runs import Fake, wait_done
+from test_receptors import standin_prefix
 
 SAMPLE_PDB = """\
 ATOM      1  N   ALA A   1      10.000  10.000  10.000  1.00 20.00           N
@@ -23,6 +24,7 @@ END
 def test_campaign_matrix_preflight_deduplication_and_crud(tmp_path, monkeypatch):
     monkeypatch.setenv("LIGANDRY_DATA", str(tmp_path / "data"))
     monkeypatch.setenv("LIGANDRY_HOME", str(tmp_path / "home"))
+    standin_prefix(tmp_path / "home")        # creating a water-treatment campaign prepares each variant: the tools must exist
     client = make_client(app)
 
     rec = client.post("/api/receptors", files={"file": ("rec.pdb", SAMPLE_PDB.encode("utf-8"), "chemical/x-pdb")}).json()
@@ -94,6 +96,7 @@ def campaign_inputs(tmp_path, monkeypatch):
     """A client, a target and a molecule set of two molecules, with a fake engine registered."""
     monkeypatch.setenv("LIGANDRY_DATA", str(tmp_path / "data"))
     monkeypatch.setenv("LIGANDRY_HOME", str(tmp_path / "home"))
+    standin_prefix(tmp_path / "home")        # creating a campaign prepares each variant (F027): the tools must exist
     register(Fake())
     client = make_client(app)
     rec = client.post("/api/receptors", files={"file": ("rec.pdb", SAMPLE_PDB.encode("utf-8"), "chemical/x-pdb")}).json()
