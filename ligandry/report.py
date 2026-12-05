@@ -11,7 +11,7 @@ from __future__ import annotations
 import html
 import json
 import time
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .results import ResultsTable, aggregates as results_aggregates, histogram, search_census, summary as results_summary
 
@@ -129,25 +129,69 @@ def size_scatter_svg(table: ResultsTable, width: int = 440, height: int = 240) -
             f'aria-label="Free bonds versus docking score">{"".join(parts)}</svg>')
 
 
+def roc_points(flags: Sequence[bool], scores: Optional[Sequence[Optional[float]]] = None, cap: int = 1500) -> List[Tuple[float, float]]:
+    """The ROC curve of a ranked list (best first) as (false-positive rate, true-positive rate) vertices. Molecules that share a score are
+    one diagonal step, the tie rule of `results.enrichment_metrics`, so the area under this line is that function's ROC-AUC. Steps in
+    one direction are merged, and a line that still has more than `cap` vertices is thinned, so a screen of 100,000 molecules draws a short line."""
+    total = len(flags)
+    n_act = sum(1 for f in flags if f)
+    n_inact = total - n_act
+    if n_act == 0 or n_inact == 0:
+        return []
+    ranked = scores is not None and len(scores) == total
+    points: List[Tuple[float, float]] = [(0.0, 0.0)]
+    hits = misses = 0
+    i = 0
+    while i < total:
+        j = i
+        while ranked and j + 1 < total and scores[j + 1] == scores[i]:     # type: ignore[index]
+            j += 1
+        group_hits = sum(1 for r in range(i, j + 1) if flags[r])
+        hits, misses = hits + group_hits, misses + (j - i + 1 - group_hits)
+        x, y = misses / n_inact, hits / n_act
+        if len(points) >= 2:                                                # a step on the same line as the two before it only lengthens it
+            (x0, y0), (x1, y1) = points[-2], points[-1]
+            if abs((x1 - x0) * (y - y1) - (y1 - y0) * (x - x1)) < 1e-12:
+                points.pop()
+        points.append((x, y))
+        i = j + 1
+    if len(points) > cap:
+        step = len(points) / cap
+        points = [points[int(k * step)] for k in range(cap)] + [points[-1]]
+    return points
+
+
+def _ranked_flags(table: ResultsTable) -> Tuple[List[bool], List[Optional[float]]]:
+    """The ranked list behind the ROC-AUC of `results.summary`: a binder control or a molecule tagged active is an active, a non-binder
+    control and every other molecule is not (the same rule as the summary's `enrichment`)."""
+    ranked = sorted((r for r in table.rows if r["rank"] is not None), key=lambda r: r["rank"])
+    flags = [False if r["control"] == "nonbinder"
+             else bool(r["control"] == "binder" or "active" in (r.get("tags") or []) or "binder" in (r.get("tags") or []))
+             for r in ranked]
+    return flags, [r["main_score"] for r in ranked]
+
+
 def enrichment_svg(table: ResultsTable, enrichment: Optional[Dict[str, Any]] = None, width: int = 440, height: int = 240) -> str:
-    """ROC / active enrichment curve as standalone SVG."""
+    """The ROC curve of the controls and actives as standalone SVG: false-positive rate against true-positive rate, with the ROC-AUC of
+    the summary in its title. (`enrichment_metrics`' own `curve` is another curve, the fraction of the actives found against the fraction of
+    the list screened, whose area is not the ROC-AUC; it is drawn by the web page under its own labels, never here.)"""
     enr = enrichment if isinstance(enrichment, dict) else (results_summary(table).get("enrichment") or {})
-    curve = enr.get("roc_curve") or enr.get("curve") or []
+    supplied = enr.get("roc_curve")
+    points = ([(float(pt.get("fpr", pt.get("x", 0.0))), float(pt.get("tpr", pt.get("y", 0.0)))) for pt in supplied] if supplied
+              else roc_points(*_ranked_flags(table)))
     pad_l, pad_r, pad_t, pad_b = 44, 18, 24, 34
     plot_w, plot_h = max(1, width - pad_l - pad_r), max(1, height - pad_t - pad_b)
     auc_fig = enr.get("roc_auc") if isinstance(enr, dict) else None
     auc_val = auc_fig.get("value") if isinstance(auc_fig, dict) else None
     auc_str = f"{auc_val:.3f}" if isinstance(auc_val, (int, float)) else "n/a"
     parts = [
-        f'<text x="{pad_l}" y="15">Control / active ROC enrichment (AUC = {_e(auc_str)})</text>',
+        f'<text x="{pad_l}" y="15">Control / active ROC curve (AUC = {_e(auc_str)})</text>',
         f'<line x1="{pad_l}" y1="{pad_t + plot_h}" x2="{pad_l + plot_w}" y2="{pad_t}" stroke="#9aa5b1" stroke-dasharray="4 3" stroke-width="1"/>',
         f'<rect x="{pad_l}" y="{pad_t}" width="{plot_w}" height="{plot_h}" fill="none" stroke="#9aa5b1" stroke-width="1"/>',
     ]
-    if curve:
+    if points:
         coords = []
-        for pt in curve:
-            fpr = float(pt.get("fpr", pt.get("x", 0.0)))
-            tpr = float(pt.get("tpr", pt.get("y", 0.0)))
+        for fpr, tpr in points:
             px = pad_l + max(0.0, min(1.0, fpr)) * plot_w
             py = pad_t + plot_h - max(0.0, min(1.0, tpr)) * plot_h
             coords.append(f"{px:.1f},{py:.1f}")
@@ -156,6 +200,8 @@ def enrichment_svg(table: ResultsTable, enrichment: Optional[Dict[str, Any]] = N
         parts.append(f'<text x="{pad_l + 12}" y="{height // 2}">No ROC curve points</text>')
     parts.append(f'<text x="{pad_l}" y="{height - 10}">FPR 0.0</text>')
     parts.append(f'<text x="{pad_l + plot_w - 42}" y="{height - 10}">FPR 1.0</text>')
+    parts.append(f'<text x="2" y="{pad_t + 9}">TPR 1.0</text>')
+    parts.append(f'<text x="2" y="{pad_t + plot_h}">TPR 0.0</text>')
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img" '
             f'aria-label="Enrichment ROC curve">{"".join(parts)}</svg>')
 

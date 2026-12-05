@@ -3,7 +3,8 @@
 Start seals the Plan into the Record (`seal`): the Plan exactly as approved, the environment, the inputs with their
 hashes, the planned commands and seeds, every Decision, acknowledgement and Policy with its time. The Record grows with
 observations (`finish` adds the timeline, the effective seeds and the engine-confirmed counts) and gets its
-`record_hash` when the run finishes: the sha256 of the canonical JSON of everything but the editable notes.
+`record_hash` when the run finishes: the sha256 of the canonical JSON of everything but the editable notes and the hash itself
+(`HASH_RECIPE` says it in words; `verify_shipped` checks the record.json of an export zip against it).
 
 Receipts answer "can I trust this run?": each is a claim the Plan made, the observation from the engine's own output and
 a verdict (`confirmed`, `differs`, `not_verifiable` with the reason, `not_applicable`, `pending`). The free-bond receipt
@@ -61,6 +62,11 @@ CITATIONS = {
     "pdb2pqr": {"engine": "PDB2PQR", "text": "Jurrus E. et al. Improvements to the APBS biomolecular solvation software suite. Protein Sci. 27, 112-128 (2018).",
                 "bibtex": "@article{jurrus2018pdb2pqr, title={Improvements to the APBS Biomolecular Solvation Software Suite}, "
                           "author={Jurrus, Elizabeth and Engel, Dave and Star, Keith and others}, journal={Protein Sci.}, volume={27}, pages={112--128}, year={2018}}"},
+    "propka": {"engine": "PROPKA", "text": "Olsson M. H. M., Søndergaard C. R., Rostkowski M., Jensen J. H. PROPKA3: consistent treatment of internal and surface "
+                                          "residues in empirical pKa predictions. J. Chem. Theory Comput. 7, 525-537 (2011). doi:10.1021/ct100578z",
+               "bibtex": "@article{olsson2011propka3, title={PROPKA3: Consistent Treatment of Internal and Surface Residues in Empirical pKa Predictions}, "
+                         "author={Olsson, Mats H. M. and S{\\o}ndergaard, Chresten R. and Rostkowski, Michal and Jensen, Jan H.}, "
+                         "journal={J. Chem. Theory Comput.}, volume={7}, number={2}, pages={525--537}, year={2011}, doi={10.1021/ct100578z}}"},
     "meeko": {"engine": "Meeko", "text": "Forli Lab. Meeko: preparation of small molecules for AutoDock. https://github.com/forlilab/Meeko",
               "bibtex": "@misc{meeko, title={Meeko}, author={{Forli Lab}}, howpublished={https://github.com/forlilab/Meeko}}"},
     "rdkit": {"engine": "RDKit", "text": "RDKit: Open-source cheminformatics. https://www.rdkit.org",
@@ -289,7 +295,27 @@ def _valid_engine_version(engine_or_comp: str, val: Any) -> Optional[str]:
     return kv
 
 
-def _environment(plan: Dict[str, Any]) -> Dict[str, Any]:
+def _target_preparation(plan: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """What the plan's receptor says about its own preparation: whether PDB2PQR and PROPKA added the hydrogens (the Methods say so),
+    at which pH, with which versions, and the warnings the preparation raised (a kept metal scored as a plain ion). None when the receptor
+    is not a saved target or has been prepared again since the plan, which hashed the preparation it used: the target's card is then not the plan's."""
+    receptor_id = ((plan.get("inputs") or {}).get("receptor") or {}).get("id") or (plan.get("target") or {}).get("receptor_id")
+    if not receptor_id:
+        return None
+    try:
+        from . import targets
+        prepared = targets.load(str(receptor_id)).get("prepared") or {}
+    except Exception:                                              # noqa: BLE001  the target was deleted, or its document cannot be read
+        return None
+    planned_sha = ((plan.get("target") or {}).get("prepared") or {}).get("sha256")
+    if prepared.get("state") != "done" or (planned_sha and prepared.get("sha256") != planned_sha):
+        return None
+    return {"hydrogens_added": bool(prepared.get("hydrogens_added")), "ph": prepared.get("ph_used"),
+            "tool_versions": {k: v for k, v in (prepared.get("tool_versions") or {}).items() if v},
+            "metal_warnings": [w["text"] for w in prepared.get("metal_warnings") or [] if isinstance(w, dict) and w.get("text")]}
+
+
+def _environment(plan: Dict[str, Any], preparation: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     try:
         from .runner import host_info
         host = host_info()
@@ -363,6 +389,11 @@ def _environment(plan: Dict[str, Any]) -> Dict[str, Any]:
         if versions.get(tool):
             components.append({"id": tool, "version": versions[tool], "sha256": None,
                                "source": "rdkit-meeko environment" if tool in ("meeko", "rdkit") else "installed"})
+    if preparation and preparation.get("hydrogens_added"):         # the protein's hydrogens came from these two tools, as the Methods say
+        for tool in ("pdb2pqr", "propka"):
+            if not any(c["id"] == tool for c in components):
+                components.append({"id": tool, "version": (preparation.get("tool_versions") or {}).get(tool), "sha256": None,
+                                   "source": "target preparation"})
     return {"host": {**{k: v for k, v in host.items() if k != "gpus_detail"}, "os": host.get("os", "linux"),
                      "distro_version": host.get("distro"), "wsl_kind": host.get("wsl_kind") or ("wsl2" if host.get("wsl") else None),
                      "glibc": host.get("glibc"), "arch": host.get("arch", "x86_64"), "gpus": host.get("gpus", []), "driver": host.get("driver"),
@@ -383,11 +414,12 @@ def seal(plan: Optional[Dict[str, Any]], run_id: str, config: Dict[str, Any], ru
         receptor_sha = hashlib.sha256(Path(receptor_path).read_bytes()).hexdigest()
     target = plan.get("target") or {}
     flex = dict(plan.get("flexibility") or {})
-    audit_hash = content_hash({"options": (flex.get("options") or {}), "audit": plan.get("audit") or {}})
+    audit_hash = content_hash({"options": (flex.get("options") or {}), "audit": stable_audit(plan.get("audit") or {})})
     sentence = plan.get("sentence") or []
     plan_doc = redact({k: v for k, v in plan.items()}) if plan else {"legacy": True, "config": redact({k: v for k, v in config.items() if k != "notes"})}
     plan_hash = plan.get("plan_hash") or config.get("plan_hash") or content_hash(plan_doc)
-    env_doc = _environment(plan)
+    preparation = _target_preparation(plan)
+    env_doc = _environment(plan, preparation)
     env_versions = {e["id"]: e.get("version") for e in env_doc.get("engines") or [] if isinstance(e, dict)}
     record = {
         "schema": SCHEMA, "run_id": run_id, "plan_id": plan.get("plan_id") or config.get("plan_id"), "plan_hash": plan_hash,
@@ -414,10 +446,12 @@ def seal(plan: Optional[Dict[str, Any]], run_id: str, config: Dict[str, Any], ru
         "failures": [], "failures_url": f"/api/runs/{run_id}/ledger",
         "flexibility": {**flex, "audit_hash": audit_hash, "engine_confirmed_summary": {}},
         "notes": {"text": "", "tags": [], "updated_at": None},
-        "methods": plan.get("methods", ""), "citations": _citations(plan, engine_versions=env_versions),
+        "methods": plan.get("methods", ""), "citations": _citations(plan, engine_versions=env_versions, preparation=preparation),
         "hashes": {"plan": plan_hash, "result": None, "audit": audit_hash},
         "legacy": legacy, "sealed_by": "ligandry.record.seal",
     }
+    if preparation is not None:
+        record["inputs"]["receptor"]["preparation"] = preparation
     protonation = protonation_receipt(get_data(), record["inputs"]["library"]["id"])
     if protonation is not None:
         record["inputs"]["library"]["protonation"] = protonation
@@ -429,7 +463,17 @@ def seal(plan: Optional[Dict[str, Any]], run_id: str, config: Dict[str, Any], ru
     return record
 
 
-def _citations(plan: Dict[str, Any], engine_versions: Optional[Dict[str, Any]] = None) -> List[Dict[str, str]]:
+AUDIT_HASHED = ("status", "audited", "of", "method", "seed", "remaining_policy", "pending", "failed")
+
+
+def stable_audit(audit: Dict[str, Any]) -> Dict[str, Any]:
+    """What an audit covered, without which job ran it, how long it took (a wall-clock difference) or the message it ended with: two
+    identical audits by different jobs have the same `audit_hash`, so screens can be compared by it."""
+    return {k: audit.get(k) for k in AUDIT_HASHED}
+
+
+def _citations(plan: Dict[str, Any], engine_versions: Optional[Dict[str, Any]] = None,
+               preparation: Optional[Dict[str, Any]] = None) -> List[Dict[str, str]]:
     out = []
     seen = set()
     versions = (plan.get("reproducibility") or {}).get("versions") or {}
@@ -449,6 +493,11 @@ def _citations(plan: Dict[str, Any], engine_versions: Optional[Dict[str, Any]] =
         if versions.get(tool) and tool not in seen:
             out.append(CITATIONS[tool])
             seen.add(tool)
+    if preparation and preparation.get("hydrogens_added"):         # the hydrogens were added by PDB2PQR with PROPKA's pKa values
+        for tool in ("pdb2pqr", "propka"):
+            if tool not in seen:
+                out.append(CITATIONS[tool])
+                seen.add(tool)
     return out
 
 
@@ -456,6 +505,61 @@ def hash_of(record: Dict[str, Any]) -> str:
     """The record hash: everything but the editable notes and the hash itself (canonical JSON)."""
     body = {k: v for k, v in record.items() if k not in ("notes", "record_hash")}
     return content_hash(body)
+
+
+EXPORT_KEYS = ("exported_at", "export")          # what an export adds to the record.json it ships: never part of a record's hash
+HASH_RECIPE = ("record_hash is the sha256 of the canonical JSON (keys sorted, separators ',' and ':', non-ASCII escaped, UTF-8) of the "
+               "record without 'notes' and 'record_hash'. A record.json taken from an export zip is first stripped of what the export added "
+               f"({', '.join(repr(k) for k in EXPORT_KEYS)}).")
+
+
+def _without_export(doc: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: v for k, v in doc.items() if k not in EXPORT_KEYS}
+
+
+def _changed_paths(before: Any, after: Any, path: str = "") -> List[str]:
+    """The JSON pointers of the values of `before` that `after` replaced (the two come from one redaction: same keys, same list lengths)."""
+    if isinstance(before, dict) and isinstance(after, dict):
+        return [p for k in before for p in _changed_paths(before[k], after.get(k), f"{path}/{str(k).replace('~', '~0').replace('/', '~1')}")]
+    if isinstance(before, list) and isinstance(after, list) and len(before) == len(after):
+        return [p for i, (x, y) in enumerate(zip(before, after)) for p in _changed_paths(x, y, f"{path}/{i}")]
+    return [path] if before != after else []
+
+
+def export_hashes(sealed: Dict[str, Any], shipped: Dict[str, Any]) -> Dict[str, Any]:
+    """What an export says about the hash of the record.json it ships (`export.hashes` in that file): the recipe, the sealed record's hash
+    (the one the Record page shows), the hash of the file as shipped by the same recipe, whether the two differ and, when they do, which
+    fields differ (at most 100 JSON pointers). They differ when the export replaced the server's folders (`<ligandry>`, `<home>`,
+    UX_SPEC 11.1), which the sealed record on the machine that made it still names."""
+    content = hash_of(_without_export(shipped))
+    changed = _changed_paths(_without_export(sealed), _without_export(shipped))
+    return {"recipe": HASH_RECIPE, "record_hash": sealed.get("record_hash"), "content_hash": content,
+            "redacted": content != hash_of(_without_export(sealed)), "redacted_fields": changed[:100]}
+
+
+def verify_shipped(doc: Dict[str, Any]) -> Dict[str, Any]:
+    """Check a record.json taken out of an export zip (`python -m ligandry.record record.json` prints this).
+
+    `matches_declared`: the file still is what the export wrote (its content re-hashes to `export.hashes.content_hash`).
+    `matches_record_hash`: it also re-hashes to `record_hash`, so it is the sealed record itself; it is false when the export replaced
+    folders of the server, and `export.hashes.redacted` says so."""
+    recomputed = hash_of(_without_export(doc))
+    export = doc.get("export") if isinstance(doc.get("export"), dict) else {}
+    declared = (export.get("hashes") or {}).get("content_hash")
+    return {"recipe": HASH_RECIPE, "record_hash": doc.get("record_hash"), "recomputed": recomputed, "declared": declared,
+            "matches_declared": declared is not None and recomputed == declared, "matches_record_hash": recomputed == doc.get("record_hash")}
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    import sys
+
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) != 1:
+        print("usage: python -m ligandry.record <record.json from an export zip>", file=sys.stderr)
+        return 2
+    verdict = verify_shipped(json.loads(Path(args[0]).read_text(encoding="utf-8")))
+    print(json.dumps(verdict, indent=2))
+    return 0 if verdict["matches_declared"] else 1
 
 
 def finish(record: Dict[str, Any], run: Dict[str, Any], results: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
@@ -655,11 +759,18 @@ def receipts_for(run: Dict[str, Any], results: Iterable[Dict[str, Any]], record:
         out.append(_receipt("frozen_bonds_held", None, eid, "declared frozen bonds stay within 1 degree", None, "not_verifiable",
                             "the Record holds no measurement of the poses: each molecule's poses are measured against its audit when its page is opened (I11)"))
         out.append(_receipt("pose_inside_box", None, eid, "poses inside the box", None, "not_verifiable", "pose centroids are not checked in this version"))
-        done_rows = [r for r in rows if r["engine"] == eid]
-        if done_rows:
-            truncated = [r["ligand"] for r in done_rows if r.get("code") == "ADG-DLG-TRUNCATED"]
-            out.append(_receipt("files", None, eid, {"expected": len(done_rows)}, {"complete": sum(1 for r in done_rows if r.get("status") == "done"), "truncated": len(truncated)},
-                                "differs" if truncated else "confirmed", f"{len(truncated)} output file(s) ended before the closing line" if truncated else None))
+        expected_rows = [r for r in rows if r["engine"] == eid and r.get("status") != "skipped"]       # a molecule skipped by choice has no output to expect
+        if expected_rows:
+            complete = sum(1 for r in expected_rows if r.get("status") == "done")
+            truncated = [r["ligand"] for r in expected_rows if r.get("code") == "ADG-DLG-TRUNCATED"]
+            missing = len(expected_rows) - complete
+            reason = None
+            if missing:                                              # every output that is not a finished result is said, not only the truncated ones
+                reason = f"{missing} of {len(expected_rows)} expected output file(s) are missing or incomplete"
+                if truncated:
+                    reason += f"; {len(truncated)} flagged as ending before the closing line (ADG-DLG-TRUNCATED)"
+            out.append(_receipt("files", None, eid, {"expected": len(expected_rows)}, {"complete": complete, "truncated": len(truncated)},
+                                "differs" if missing else "confirmed", reason))
     prepared_sha = ((record.get("inputs") or {}).get("receptor") or {}).get("prepared_sha256")
     folder = run_dir(run["id"]) / "prep" / "receptor"
     observed_sha = None
@@ -702,3 +813,7 @@ def flex_after_run(run: Dict[str, Any], ligand: str, results: Iterable[Dict[str,
     doc["results"] = [{"engine": r["engine"], "status": r.get("status"), "flags": list((r.get("flex") or {}).get("flags") or []),
                        "valid": (r.get("flex") or {}).get("valid")} for r in rows]
     return doc
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
