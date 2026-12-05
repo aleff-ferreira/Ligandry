@@ -54,10 +54,12 @@ const ENGINES = {
   'vina-gpu': { name: 'Vina-GPU', component: 'vina-gpu', version: null, verified: false, reads_file: 'pdbqt', needs_box: true, limits: { max_torsions: null, max_atoms: null, max_atom_types: null, max_grid_points: null, max_edge_A: { default: 100, legacy: 70 }, source: 'engine_docs', engine_version: null, checked_at: null, evidence: 'unverified' }, quality_bands: null, torsional_term: null, devices: [], timing: null, presets: [] },
   boltz2: { name: 'Boltz-2', component: 'boltz2', version: null, verified: false, reads_file: 'smiles', needs_box: false, limits: { max_torsions: null, max_atoms: null, max_atom_types: null, max_grid_points: null, max_edge_A: null, source: 'unknown', engine_version: null, checked_at: null, evidence: 'unverified' }, quality_bands: null, torsional_term: null, devices: [], timing: null, presets: [] },
   dynamicbind: { name: 'DynamicBind', component: 'dynamicbind', version: null, verified: false, reads_file: 'smiles', needs_box: false, limits: { max_torsions: null, max_atoms: null, max_atom_types: null, max_grid_points: null, max_edge_A: null, source: 'unknown', engine_version: null, checked_at: null, evidence: 'unverified' }, quality_bands: null, torsional_term: null, devices: [], timing: null, presets: [] },
+  // Never run on this host either: no limits, no time. It reads SMILES, needs no box and uses no protein; a scenario lists it only when a spec wants a sixth card.
+  cellgemma: { name: 'CellGemma', component: 'cellgemma', version: null, verified: false, reads_file: 'smiles', needs_box: false, limits: { max_torsions: null, max_atoms: null, max_atom_types: null, max_grid_points: null, max_edge_A: null, source: 'unknown', engine_version: null, checked_at: null, evidence: 'unverified' }, quality_bands: null, torsional_term: null, devices: [], timing: null, presets: [] },
 };
 
 /** The catalogue ids the engine cards read (`engines.<key>.card.*`); the server sends the id, the browser the text. */
-const CARD_KEY = { 'autodock-gpu': 'adg', gnina: 'gn', 'vina-gpu': 'vg', boltz2: 'b2', dynamicbind: 'db' };
+const CARD_KEY = { 'autodock-gpu': 'adg', gnina: 'gn', 'vina-gpu': 'vg', boltz2: 'b2', dynamicbind: 'db', cellgemma: 'cg' };
 
 function doc(sc, id) {
   const spec = ENGINES[id];

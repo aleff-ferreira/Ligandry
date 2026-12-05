@@ -1586,7 +1586,7 @@ export function MoleculePage() {
   const cofactorExcludedEngines = (() => {
     const map = new Map<string, { cofactors: string[]; excluded: boolean }>();
     for (const [eng, cell] of Object.entries(rawMol.engines ?? {})) {
-      if (cell?.cofactors_excluded || cell?.waters_excluded || (cell?.receptor_mode && cell.receptor_mode !== "holo")) {
+      if (cell?.cofactors_excluded || cell?.waters_excluded || (cell?.receptor_mode && cell.receptor_mode !== "holo" && cell.receptor_mode !== "not_used")) {
         map.set(eng, {
           cofactors: Array.isArray(cell.excluded_cofactors) ? cell.excluded_cofactors : [],
           excluded: Boolean(cell.cofactors_excluded || cell.waters_excluded),
@@ -1600,7 +1600,7 @@ export function MoleculePage() {
         waters_excluded?: boolean | null;
         receptor_mode?: string | null;
       };
-      if (ext?.cofactors_excluded || ext?.waters_excluded || (ext?.receptor_mode && ext.receptor_mode !== "holo")) {
+      if (ext?.cofactors_excluded || ext?.waters_excluded || (ext?.receptor_mode && ext.receptor_mode !== "holo" && ext.receptor_mode !== "not_used")) {
         const prev = map.get(eng);
         map.set(eng, {
           cofactors: Array.isArray(ext.excluded_cofactors) ? ext.excluded_cofactors : (prev?.cofactors ?? []),
