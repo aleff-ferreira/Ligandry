@@ -1697,7 +1697,7 @@ def component_remove(cid: str, force: int = Query(0), preview: int = Query(0), w
             try:
                 uninstall(catalog, target, prefix, log=lambda line: ctx.log(line), force=True)
             except InstallError as err:
-                raise _from_install_error(err, status=500)
+                raise _from_install_error(err, status=409 if err.code == "E_LOCKED" else 500)      # an installation started since the check above
         _size_cache.clear()
         return {"kind": "component", "id": cid, "url": "/api/components"}      # where its new state is read (there is no route for one component)
 

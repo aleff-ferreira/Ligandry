@@ -723,8 +723,9 @@ class Installer:
                  "host": host_fingerprint(self.system, self.prefix), "steps": result.steps, "health": health, "smoke_test": smoke,
                  "relocatable": comp.relocatable, "rebuild_on": comp.rebuild_on, "selftest": comp.selftest, "sha256": sha,
                  "cudart": verdict.get("cudart"), "variant": variant_of(comp, self.system.capabilities)}
-        state[comp.id] = entry
-        self.prefix.write_state(state)
+        merged = self.prefix.update_state(lambda current: current.__setitem__(comp.id, entry))       # only this part's entry: the rest is read now (F127)
+        state.clear()
+        state.update(merged)                                                                           # what later parts check against is what is on disk
         result.version = entry["version"]
         result.duration_s = round(duration, 1)
         if verdict["ok"]:
@@ -861,16 +862,22 @@ def removal_preview(catalog: Catalog, cid: str, prefix: Prefix) -> dict:
 
 
 def uninstall(catalog: Catalog, cid: str, prefix: Prefix, log: Log = print, force: bool = False) -> None:
-    state = prefix.read_state()
-    blockers = [d for d in catalog.dependents(cid) if d in state]
-    if blockers and not force:
-        raise InstallError(f"Cannot remove '{cid}': required by {', '.join(blockers)} (use --force)", "E_INVALID",
-                           data={"dependants": blockers, "reason": f"{', '.join(blockers)} need it"})
-    comp = catalog.get(cid)
-    for step in comp.uninstall:
-        from .steps import run_step
-        run_step(step, comp, prefix, log)
-    _discard(prefix, comp)                     # includes named envs such as dynamicbind-relax; never user data
-    state.pop(cid, None)
-    prefix.write_state(state)
-    log(f"[removed] {cid}")
+    """Remove a part: its steps, its files and its record. It takes the install lock like an install does, so it never runs beside one (an
+    install that is running would write the record back with the part in it, without its files) and none starts meanwhile (F127)."""
+    lock_id = unique_install_id()
+    prefix.acquire_lock(lock_id, "uninstall")          # E_LOCKED while an installation runs
+    try:
+        state = prefix.read_state()
+        blockers = [d for d in catalog.dependents(cid) if d in state]
+        if blockers and not force:
+            raise InstallError(f"Cannot remove '{cid}': required by {', '.join(blockers)} (use --force)", "E_INVALID",
+                               data={"dependants": blockers, "reason": f"{', '.join(blockers)} need it"})
+        comp = catalog.get(cid)
+        for step in comp.uninstall:
+            from .steps import run_step
+            run_step(step, comp, prefix, log)
+        _discard(prefix, comp)                     # includes named envs such as dynamicbind-relax; never user data
+        prefix.update_state(lambda current: current.pop(cid, None))
+        log(f"[removed] {cid}")
+    finally:
+        prefix.release_lock(lock_id)

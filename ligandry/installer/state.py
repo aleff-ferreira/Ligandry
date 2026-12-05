@@ -9,15 +9,17 @@ it is never touched by repair or removal (UX_SPEC 3.14).
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import secrets
 import shutil
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from ..system import SystemInfo, display_path
 from .errors import InstallError
@@ -199,6 +201,27 @@ class Prefix:
             os.close(fd)
         except OSError:
             pass
+
+    @contextmanager
+    def state_lock(self) -> Iterator[None]:
+        """Serialises changes to the record across processes (the install job, the API's remove job, the CLI): an flock on a sidecar file,
+        released by the kernel if its holder dies. Readers never take it: `write_state` replaces the file whole."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.root / "state.json.lock", os.O_CREAT | os.O_RDWR, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
+    def update_state(self, change: Callable[[Dict[str, dict]], None]) -> Dict[str, dict]:
+        """Read the record as it is now, apply `change` to it and write it back, all under `state_lock`: a change made by someone else in
+        between is kept, never overwritten by a copy read earlier (F127). Returns the record as written."""
+        with self.state_lock():
+            state = self.read_state()
+            change(state)
+            self.write_state(state)
+            return state
 
     def installed(self) -> List[str]:
         return sorted(self.read_state())
