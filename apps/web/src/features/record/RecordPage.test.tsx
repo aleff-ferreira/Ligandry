@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { recordQuery, runQuery } from '../../shared/api';
+import { api, recordQuery, runQuery } from '../../shared/api';
 import type * as ShellModule from '../../shared/shell';
 import { ToastProvider, TooltipProvider } from '../../shared/ui';
 import { RecordPage } from './RecordPage';
@@ -157,5 +157,85 @@ describe('RecordPage', () => {
     expect(container.textContent).not.toContain('torch 2.8.0+cu128');
     expect(container.textContent).toContain('v1.3.3');
     expect(container.textContent).toContain('0.8.0');
+  });
+});
+
+// ---- F260, F208: the shapes the real server sends -------------------------------------------------------------------------------
+/** A finished one-engine screen as `GET /api/runs/{id}/record` answers it (fake engine; the host is a Record sealed before F260 was fixed). */
+function realRecord(over: Record<string, unknown> = {}) {
+  return {
+    run_id: RUN_ID,
+    plan_hash: 'a'.repeat(64),
+    record_hash: 'b'.repeat(64),
+    sealed_at: '2026-11-26T17:00:00Z',
+    plan: { plan_id: '0123456789ab', plan_hash: 'a'.repeat(64) },
+    sentence: [],
+    sentence_plain: 'Docked 3 molecules.',
+    methods: 'Docking used a test engine.',
+    citations: [],
+    environment: {
+      host: {
+        os: 'linux',
+        distro: 'ubuntu',
+        arch: 'x86_64',
+        wsl: true,
+        gpus: [{ index: 0, name: 'NVIDIA GeForce RTX 5070 Laptop GPU', memory_mb: 8151, driver: '592.02', compute_cap: '12.0' }],
+        glibc: '2.39',
+        distro_version: 'ubuntu',
+        driver: null,
+        prefix: '<ligandry>',
+      },
+      components: [{ id: 'ligandry', version: '0.3.7', sha256: null, source: 'git checkout' }],
+    },
+    inputs: {
+      receptor: { id: null, filename: 'rec.pdb', sha256: 'c'.repeat(64) },
+      library: { id: null, name: null, sha256: null, total: null, selected: null },
+    },
+    commands: [],
+    seeds: {},
+    effective_seeds: { apifake: [] },
+    decisions: [],
+    acks: [],
+    policies: [],
+    ...over,
+  };
+}
+
+async function mountRecord(record: unknown, { verify }: { verify?: unknown } = {}) {
+  window.scrollTo = (() => undefined) as typeof window.scrollTo;
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchOnMount: false, refetchOnWindowFocus: false }, mutations: { retry: false } },
+  });
+  qc.setQueryData(runQuery(RUN_ID).queryKey, { id: RUN_ID, name: 'Record Test', status: 'done' } as never);
+  qc.setQueryData(recordQuery(RUN_ID).queryKey, record as never);
+  const postSpy = vi.spyOn(api, 'POST').mockResolvedValue({ data: verify ?? {}, error: undefined, response: new Response(null, { status: 200 }) } as never);
+  const root = createRootRoute({ component: () => <Outlet /> });
+  const page = createRoute({ getParentRoute: () => root, path: '/screens/$id/record', component: RecordPage });
+  const stub = createRoute({ getParentRoute: () => root, path: '$', component: () => <div>stub</div> });
+  const router = createRouter({
+    routeTree: root.addChildren([page, stub]),
+    history: createMemoryHistory({ initialEntries: [`/screens/${RUN_ID}/record`] }),
+  });
+  const rendered = render(
+    <QueryClientProvider client={qc}>
+      <TooltipProvider>
+        <ToastProvider>
+          <RouterProvider router={router} />
+        </ToastProvider>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+  await router.load();
+  await screen.findByText('Docked 3 molecules.');
+  return { ...rendered, postSpy };
+}
+
+describe('RecordPage against the real record document', () => {
+  it('F260: prints the GPU and driver of a Record whose host lists GPU objects, never [object Object]', async () => {
+    const { container } = await mountRecord(realRecord());
+    const hostText = container.querySelector('[data-record-host]')?.textContent ?? '';
+    expect(container.textContent).not.toContain('[object Object]');
+    expect(hostText).toContain('NVIDIA GeForce RTX 5070 Laptop GPU');
+    expect(hostText).toContain('driver 592.02');
   });
 });
