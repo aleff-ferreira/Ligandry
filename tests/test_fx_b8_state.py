@@ -107,6 +107,162 @@ def test_two_writers_of_the_record_do_not_lose_each_others_entries(prefix):
     assert {f"part{n}" for n in range(16)} <= set(prefix.read_state()) and {"core", "p2rank"} <= set(prefix.read_state())
 
 
+# ---- F135: the install lock and the bootstrap tools ---------------------------------------------------------------------------------
+def write_lock(prefix, **fields):
+    record = {"pid": os.getpid(), "install_id": "aaaaaaaaaaaa", "started_at": "2026-12-05T00:00:00Z", "face": "browser", **fields}
+    prefix.lock_file.write_text(json.dumps(record))
+
+
+def test_a_live_pid_that_is_not_the_process_that_took_the_lock_is_a_stale_lock(prefix):
+    """After a WSL restart or a crash the lock file stays and pids are handed out again: a bare pid made it live for ever (E_LOCKED)."""
+    from ligandry.installer.state import boot_id, process_start
+
+    mine = process_start(os.getpid())
+    assert mine is not None and boot_id()
+    write_lock(prefix, start=mine + 12345, boot=boot_id())
+    assert prefix.read_lock().stale is True                                  # same pid, not the same process
+    write_lock(prefix, start=mine, boot="another-boot")
+    assert prefix.read_lock().stale is True                                  # not even the same boot
+    write_lock(prefix, start=mine, boot=boot_id())
+    assert prefix.read_lock().stale is False                                 # this very process
+    write_lock(prefix)
+    assert prefix.read_lock().stale is False                                 # a lock an older version wrote: the pid is all there is
+    write_lock(prefix, start=mine + 1, boot=boot_id())
+    taken = prefix.acquire_lock("bbbbbbbbbbbb", "terminal")
+    assert taken is not None and taken.install_id == "aaaaaaaaaaaa" and prefix.read_lock().install_id == "bbbbbbbbbbbb"
+    assert prefix.read_lock().start == mine and prefix.read_lock().boot == boot_id()
+
+
+def test_two_starters_that_both_saw_the_same_stale_lock_do_not_both_take_it(prefix, monkeypatch):
+    """Take-over was unlink then O_EXCL: both could read the stale lock, one unlinks and creates, the other unlinks THAT one and creates its own.
+    The two are lined up after their reads, round after round: with the old take-over some round ends with two holders (or none refused)."""
+    original = Prefix.read_lock
+
+    for round_ in range(120):                                                 # the old take-over went wrong in about one round in twenty
+        write_lock(prefix, pid=2147483646)
+        barrier = threading.Barrier(2)
+
+        def meet_after_reading(self, barrier=barrier):
+            found = original(self)
+            try:
+                barrier.wait(timeout=0.02)                                     # both have seen the stale lock before either acts
+            except threading.BrokenBarrierError:
+                pass
+            return found
+
+        monkeypatch.setattr(Prefix, "read_lock", meet_after_reading)
+        outcomes = []
+
+        def start(name):
+            try:
+                prefix.acquire_lock(name * 12, "terminal")
+                outcomes.append(("took", name))
+            except InstallError as err:
+                outcomes.append((err.code, name))
+
+        threads = [threading.Thread(target=start, args=(n,)) for n in "ab"]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        monkeypatch.setattr(Prefix, "read_lock", original)
+        assert sorted(kind for kind, _ in outcomes) == ["E_LOCKED", "took"], (round_, outcomes)
+
+
+def test_an_install_that_cannot_open_its_journal_gives_the_lock_back(prefix, monkeypatch):
+    """acquire_lock and _open_files ran before the try whose finally releases the lock: a full disk there left the lock behind."""
+    from ligandry.installer.engine import Installer
+
+    def broken(self):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(Installer, "_open_files", broken)
+    with pytest.raises(OSError):
+        build_installer(job(prefix, ["seqkit"]), on_event=lambda event: None).run(["seqkit"])
+    assert not prefix.lock_file.exists()
+
+
+def make_tool_archive(tmp_path, body, name="uv"):
+    """What the downloader hands over: uv comes in a tar.gz, micromamba is the single file itself."""
+    import tarfile
+
+    tool = tmp_path / "src" / name
+    tool.parent.mkdir(parents=True, exist_ok=True)
+    tool.write_text(body)
+    tool.chmod(0o755)
+    if name == "micromamba":
+        return tool
+    archive = tmp_path / f"{name}.tar.gz"
+    with tarfile.open(archive, "w:gz") as tf:
+        tf.add(tool, arcname=f"{name}-x86_64-unknown-linux-gnu/{name}")
+    return archive
+
+
+class FakeDownloader:
+    def __init__(self, archive):
+        self.archive, self.fetched = archive, []
+
+    def fetch(self, url, dest, sha256=None, size=None):
+        self.fetched.append(url)
+        return self.archive
+
+
+@pytest.fixture
+def no_system_tools(monkeypatch):
+    import ligandry.installer.download as download
+
+    monkeypatch.setattr(download.shutil, "which", lambda name, *a, **k: None)
+    download._WORKS.clear()
+
+
+def linux_x86():
+    from ligandry.system import SystemInfo
+
+    return SystemInfo(os="linux", distro="ubuntu", arch="x86_64", wsl=False, python="3.12", cpu_count=4)
+
+
+@pytest.mark.parametrize("tool", ["uv", "micromamba"])
+def test_a_broken_bootstrap_binary_is_not_trusted_because_the_file_exists(prefix, tmp_path, no_system_tools, tool):
+    """A killed extraction leaves a zero-byte or truncated `bin/uv`; ensure_uv returned it for ever without downloading anything."""
+    from ligandry.installer import ensure_micromamba, ensure_uv
+    from ligandry.installer.download import micromamba_present, uv_present
+
+    local = prefix.root / "bin" / tool
+    local.parent.mkdir(parents=True)
+    local.write_bytes(b"")                                                   # zero bytes
+    local.chmod(0o755)
+    present, ensure = (uv_present, ensure_uv) if tool == "uv" else (micromamba_present, ensure_micromamba)
+    assert present(prefix) is None
+    downloader = FakeDownloader(make_tool_archive(tmp_path, f"#!/bin/sh\necho {tool} 9.9.9\n", tool))
+    assert ensure(prefix, lambda line: None, False, linux_x86(), downloader) == str(local)
+    assert downloader.fetched and subprocess_output(local) == f"{tool} 9.9.9"
+    assert present(prefix) == str(local)
+    assert sorted(p.name for p in local.parent.iterdir()) == [tool]          # no temporary file left beside it
+
+
+def subprocess_output(path):
+    import subprocess
+
+    return subprocess.run([str(path), "--version"], capture_output=True, text=True).stdout.strip()
+
+
+@pytest.mark.parametrize("tool", ["uv", "micromamba"])
+def test_a_downloaded_tool_that_does_not_run_never_reaches_its_final_path(prefix, tmp_path, no_system_tools, tool):
+    from ligandry.installer import ensure_micromamba, ensure_uv
+
+    ensure = ensure_uv if tool == "uv" else ensure_micromamba
+    downloader = FakeDownloader(make_tool_archive(tmp_path, "#!/bin/sh\nexit 1\n", tool))
+    with pytest.raises(InstallError, match="does not run"):
+        ensure(prefix, lambda line: None, False, linux_x86(), downloader)
+    assert not (prefix.root / "bin" / tool).exists() and not list((prefix.root / "bin").iterdir())      # nothing, not even a temporary file
+    good = prefix.root / "bin" / tool
+    good.write_text(f"#!/bin/sh\necho {tool} 1.0.0\n")
+    good.chmod(0o755)
+    downloader.fetched.clear()
+    assert ensure(prefix, lambda line: None, False, linux_x86(), downloader) == str(good)             # one that works is used as it is
+    assert downloader.fetched == [] and subprocess_output(good) == f"{tool} 1.0.0"
+
+
 # ---- F133: a step's remembered time is its work, not the wait for the user ----------------------------------------------------------
 KEY = "seqkit:0:github_release"
 

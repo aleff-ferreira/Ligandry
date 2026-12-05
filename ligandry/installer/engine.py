@@ -435,13 +435,14 @@ class Installer:
         self.started_at = time.monotonic()
         if not self.dry_run:
             stale = self.prefix.acquire_lock(self.install_id, self.face)
-            self._open_files()
         poller = None
-        if self.control_file is not None:
-            self._controls_seen = len(read_controls(self.control_file))      # commands for an earlier run of this id are history
-            poller = threading.Thread(target=self._control_loop, daemon=True, name=f"install-control-{self.install_id}")
-            poller.start()
-        try:
+        try:                                      # from here on the lock is given back whatever fails, a full disk opening the journal included (F135)
+            if not self.dry_run:
+                self._open_files()
+            if self.control_file is not None:
+                self._controls_seen = len(read_controls(self.control_file))      # commands for an earlier run of this id are history
+                poller = threading.Thread(target=self._control_loop, daemon=True, name=f"install-control-{self.install_id}")
+                poller.start()
             if self.plan_doc is not None:
                 self._emit("install.plan", plan=with_ranges(self.plan_doc))      # clients read time estimates as Ranges (F254); the job keeps the lists
             self._emit("install.started", selected=list(selected), components=[c.id for c in plan], dry_run=self.dry_run,
