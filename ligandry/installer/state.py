@@ -58,6 +58,23 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
+def boot_id() -> str:
+    """Identifies this boot of the machine (empty where the kernel does not say): a lock written in another boot belongs to nobody."""
+    try:
+        return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        return ""
+
+
+def process_start(pid: int) -> Optional[int]:
+    """When a process started, in clock ticks since boot (field 22 of /proc/<pid>/stat); None where /proc cannot say. A pid is handed out again
+    after a crash or a restart, its start time is not."""
+    try:
+        return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 @dataclass
 class LockInfo:
     pid: int
@@ -65,6 +82,8 @@ class LockInfo:
     started_at: str
     face: str = "browser"
     stale: bool = False
+    start: Optional[int] = None          # the holder's start time (process_start); with `boot` it tells the holder from a later owner of its pid
+    boot: str = ""
 
     def to_dict(self) -> dict:
         return {"pid": self.pid, "install_id": self.install_id, "started_at": self.started_at, "face": self.face, "stale": self.stale}
@@ -203,16 +222,19 @@ class Prefix:
             pass
 
     @contextmanager
-    def state_lock(self) -> Iterator[None]:
-        """Serialises changes to the record across processes (the install job, the API's remove job, the CLI): an flock on a sidecar file,
-        released by the kernel if its holder dies. Readers never take it: `write_state` replaces the file whole."""
+    def _flock(self, name: str) -> Iterator[None]:
         self.root.mkdir(parents=True, exist_ok=True)
-        fd = os.open(self.root / "state.json.lock", os.O_CREAT | os.O_RDWR, 0o644)
+        fd = os.open(self.root / name, os.O_CREAT | os.O_RDWR, 0o644)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
             yield
         finally:
             os.close(fd)
+
+    def state_lock(self):
+        """Serialises changes to the record across processes (the install job, the API's remove job, the CLI): an flock on a sidecar file,
+        released by the kernel if its holder dies. Readers never take it: `write_state` replaces the file whole."""
+        return self._flock("state.json.lock")
 
     def update_state(self, change: Callable[[Dict[str, dict]], None]) -> Dict[str, dict]:
         """Read the record as it is now, apply `change` to it and write it back, all under `state_lock`: a change made by someone else in
@@ -262,31 +284,40 @@ class Prefix:
     def read_lock(self) -> Optional[LockInfo]:
         try:
             data = json.loads(self.lock_file.read_text())
-            info = LockInfo(int(data["pid"]), str(data.get("install_id", "")), str(data.get("started_at", "")), str(data.get("face", "browser")))
+            start = data.get("start")
+            info = LockInfo(int(data["pid"]), str(data.get("install_id", "")), str(data.get("started_at", "")), str(data.get("face", "browser")),
+                            start=int(start) if start is not None else None, boot=str(data.get("boot") or ""))
         except (OSError, ValueError, KeyError, TypeError):
             return None
-        info.stale = not pid_alive(info.pid)
+        info.stale = not pid_alive(info.pid) or self._pid_was_reused(info)
         return info
 
+    @staticmethod
+    def _pid_was_reused(info: LockInfo) -> bool:
+        """The lock's pid lives, but is it the process that took the lock? A lock left by a crash or a WSL restart names a pid that something else
+        may hold now, and trusting the bare pid made it live for ever (F135). A lock an older version wrote has no start time: its pid is all there is."""
+        here = boot_id()
+        if info.boot and here and info.boot != here:
+            return True
+        if info.start is not None:
+            now = process_start(info.pid)
+            return now is not None and now != info.start
+        return False
+
     def acquire_lock(self, install_id: str, face: str) -> Optional[LockInfo]:
-        """Take the lock; returns the stale lock it replaced (if any); raises E_LOCKED when another install is alive."""
-        self.root.mkdir(parents=True, exist_ok=True)
-        existing = self.read_lock()
-        stale = None
-        if existing and not existing.stale:
-            raise InstallError("Another installation is running", "E_LOCKED",
-                               subject={"kind": "install", "id": existing.install_id}, data=existing.to_dict())
-        if existing:
-            stale = existing
-            self.lock_file.unlink(missing_ok=True)
-        payload = json.dumps({"pid": os.getpid(), "install_id": install_id, "started_at": now_iso(), "face": face})
-        try:
-            fd = os.open(self.lock_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-        except FileExistsError:
-            raise InstallError("Another installation is running", "E_LOCKED", subject={"kind": "install", "id": ""}) from None
-        with os.fdopen(fd, "w") as fh:
-            fh.write(payload)
-        return stale
+        """Take the lock; returns the stale lock it replaced (if any); raises E_LOCKED when another install is alive. Checking and taking over
+        happen under a guard, so two starters that both found the same stale lock cannot both take it (F135)."""
+        with self._flock(".install.lock.guard"):
+            existing = self.read_lock()
+            if existing and not existing.stale:
+                raise InstallError("Another installation is running", "E_LOCKED",
+                                   subject={"kind": "install", "id": existing.install_id}, data=existing.to_dict())
+            payload = json.dumps({"pid": os.getpid(), "install_id": install_id, "started_at": now_iso(), "face": face,
+                                  "start": process_start(os.getpid()), "boot": boot_id()})
+            pending = self.lock_file.with_name(".install.lock.new")
+            pending.write_text(payload)
+            os.replace(pending, self.lock_file)
+        return existing
 
     def release_lock(self, install_id: str) -> None:
         held = self.read_lock()
