@@ -37,7 +37,7 @@ from . import copy, decisions as D
 from .audit import (FULL_AUDIT_MAX, SAMPLE_METHOD, AuditJob, cached_audits, expected_for, job_for_key, ligand_dir, options_key,
                     set_hash, start_audit, stratified_sample)
 from .limits import MAX_SPACING, QUALITY_BANDS, Limits, engine_limits
-from .metals import na_tz_check, zinc_exposure
+from .metals import na_tz_check, zinc_exposure, zinc_in_supplied_maps
 from .models import (Ack, AuditDoc, Bucket, CommandDoc, Decision, DeviceDoc, Draft, EffectiveParam, EngineCell, EngineCounts,
                      EngineEstimate, EnginePlan, Estimates, Fix, FlexPlan, FlexSummary, FrozenSummary, GninaInput, Histogram,
                      InputRef, LedgerRow, LimitsModel, Notice, PerEngineEstimate, PerEngineFlex, Plan, PlanMolecules, PlanTarget,
@@ -777,12 +777,14 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                                    fixes=[Fix(id="install:rdkit-meeko", label="Install RDKit and Meeko", kind="install", component="rdkit-meeko")]))
         audit_message = str(exc)
 
-    # A kept zinc that a plain-ion engine would score without the AutoDock4Zn model is a Decision, never silent (plan/metals.py).
+    # A kept zinc that a plain-ion engine would score without the AutoDock4Zn model is a Decision, never silent (plan/metals.py): when Ligandry
+    # builds the maps, and when the person supplies maps that carry no TZ pseudo-atoms.
     zinc = None
+    scored_receptor = (receptor.prepared_path or (receptor.path if receptor.path.suffix.lower() == ".pdbqt" else None)) if receptor is not None else None
+    zinc_choices = {k.upper(): v for k, v in {**receptor.hetero_choices, **draft.target.hetero}.items()} if receptor is not None else {}
     if receptor is not None and box is not None and any(getattr(e, "metal_treatment", None) == "plain_ion" and not ed.params.get("maps_fld")
                                                          for e, ed, _, _ in engine_rows):
-        scored = receptor.prepared_path or (receptor.path if receptor.path.suffix.lower() == ".pdbqt" else None)
-        zinc = zinc_exposure(box, scored, receptor.ions, {k.upper(): v for k, v in {**receptor.hetero_choices, **draft.target.hetero}.items()})
+        zinc = zinc_exposure(box, scored_receptor, receptor.ions, zinc_choices)
 
     # Supplied maps are a scientific input and their contents can change in place.
     supplied_grids = {}
@@ -807,6 +809,12 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
             notices.append(_notice("E_SUPPLIED_MAPS", "blocker", "Check the supplied AutoGrid maps.",
                                    cause=str(exc), subject=Subject(kind="engine", id=engine.id),
                                    fixes=[Fix(id="maps", label="Open engine settings", kind="navigate", to="engines")]))
+        else:
+            if receptor is not None and getattr(engine, "metal_treatment", None) == "plain_ion":
+                exposed = zinc_in_supplied_maps(box, Path(str(path)), scored_receptor, receptor.ions, zinc_choices)
+                if exposed is not None:
+                    index = next(i for i, e in enumerate(draft.engines) if e.id == engine.id)
+                    decisions.append(D.metal_model(engine.id, engine.name, index, len(exposed.positions), maps=True))
 
     # ---- the plan's identity: its inputs ------------------------------------------------------------
     plan_hash = content_hash({"draft": dhash, "receptor": receptor.sha256 if receptor else None,
