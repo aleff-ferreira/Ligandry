@@ -301,6 +301,12 @@ def _is_polymer_residue(resname: str, atoms: Sequence[Atom]) -> bool:
     return {"N", "CA", "C"} <= names                                    # an unknown residue with a backbone is polymer
 
 
+def water_aliases(resname: str, chain: str, resseq: int, icode: str = "") -> set:
+    """The ways a water can be named in a choice of selected waters (`HOH:A:70`, `HOH:A:70`, `A:70`...): the cleaner keeps a water
+    when any of them is chosen, and a choice is checked against the same set."""
+    return {f"{resname}:{chain}:{resseq}{icode}", f"{resname}:{chain}:{resseq}", f"{chain}:{resseq}{icode}", f"{chain}:{resseq}"}
+
+
 def _centroid(atoms: Sequence[Atom]) -> List[float]:
     n = len(atoms) or 1
     return [round(sum(a.x for a in atoms) / n, 3), round(sum(a.y for a in atoms) / n, 3), round(sum(a.z for a in atoms) / n, 3)]
@@ -326,6 +332,7 @@ def analyse_atoms(atoms: List[Atom], seqres: Dict[str, List[str]], n_models: int
     chains: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
     hetero_instances: "OrderedDict[Tuple[str, str], List[Tuple[Tuple[str, str, int, str], List[Atom]]]]" = OrderedDict()
     waters: Dict[str, int] = {}
+    water_by_chain: Dict[str, int] = {}
     water_raw: List[Tuple[Tuple[str, str, int, str], List[Atom]]] = []
     nonstandard: Dict[str, int] = {}
     histidines: List[Dict[str, Any]] = []
@@ -334,7 +341,11 @@ def analyse_atoms(atoms: List[Atom], seqres: Dict[str, List[str]], n_models: int
         chain, resname, resseq, icode = key
         if resname in WATER:
             waters[resname] = waters.get(resname, 0) + 1
+            water_by_chain[chain] = water_by_chain.get(chain, 0) + 1
             water_raw.append((key, ratoms))
+            if chain:                                           # a chain of waters only is a chain too (kind "other"), kept by default
+                chains.setdefault(chain, {"id": chain, "residues": [], "kinds": {"protein": 0, "nucleic": 0, "other": 0},
+                                          "hetero_groups": 0, "atoms": 0})
             continue
         if _is_polymer_residue(resname, ratoms):
             entry = chains.setdefault(chain, {"id": chain, "residues": [], "kinds": {"protein": 0, "nucleic": 0, "other": 0},
@@ -489,6 +500,7 @@ def analyse_atoms(atoms: List[Atom], seqres: Dict[str, List[str]], n_models: int
                       "fraction": round(fraction, 3), "rule": f"at least {int(MIN_H_FRACTION * 100)} percent of the protein atoms"},
         "waters": {
             "count": sum(waters.values()),
+            "by_chain": water_by_chain,
             "resnames": sorted(waters),
             "instances": water_instances,
             "instances_total": len(water_candidates),
@@ -728,13 +740,7 @@ def clean_structure(atoms: List[Atom], choices: Dict[str, Any]) -> Tuple[List[st
                 changes["removed_waters"] += 1
                 continue
             if water_policy == "selected":
-                aliases = {
-                    f"{resname}:{chain}:{resseq}{icode}",
-                    f"{resname}:{chain}:{resseq}",
-                    f"{chain}:{resseq}{icode}",
-                    f"{chain}:{resseq}",
-                }
-                if not (aliases & selected_waters):
+                if not (water_aliases(resname, chain, resseq, icode) & selected_waters):
                     changes["removed_waters"] += 1
                     continue
             changes["kept_waters"] += 1
@@ -750,22 +756,22 @@ def clean_structure(atoms: List[Atom], choices: Dict[str, Any]) -> Tuple[List[st
                 target = decision if decision and decision != "keep" else None
                 if target:
                     changes["converted_residues"][resname] = changes["converted_residues"].get(resname, 0) + 1
+                    parent = PARENT_ATOMS.get(target)
                     for a in _resolve_altlocs(ratoms, altloc_policy, changes):
                         name, element = a.name, a.element
                         if resname == "MSE" and a.name == "SE":
                             name, element = "SD", "S"
-                        outs.append(_Out(a, target, name, element, polymer=True))
-                    continue
-                    parent = PARENT_ATOMS.get(target)
-            outs.extend(_Out(a, polymer=True) for a in _resolve_altlocs(ratoms, altloc_policy, changes))
-        else:
-            if kept_chains is not None and chain and chain not in kept_chains:
-                continue
                         if parent is not None and not a.is_hydrogen and name not in parent:
                             # an atom the standard residue does not have (the phosphate of SEP, the acetyl of ALY): the receptor
                             # preparation would drop it without a word, so it is dropped here and counted in the record
                             changes["trimmed_atoms"][resname] = changes["trimmed_atoms"].get(resname, 0) + 1
                             continue
+                        outs.append(_Out(a, target, name, element, polymer=True))
+                    continue
+            outs.extend(_Out(a, polymer=True) for a in _resolve_altlocs(ratoms, altloc_policy, changes))
+        else:
+            if kept_chains is not None and chain and chain not in kept_chains:
+                continue
             decision = hetero.get(resname)
             if decision == "remove":
                 changes["removed_groups"][resname] = changes["removed_groups"].get(resname, 0) + 1
