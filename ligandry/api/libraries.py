@@ -1160,7 +1160,11 @@ def _parse_mapping(raw: Optional[str]) -> Optional[Dict[str, Dict[str, Optional[
     return out
 
 
-@router.post("", status_code=201, response_model=LibrarySummary)
+@router.post("", status_code=201, response_model=LibrarySummary,
+             responses=answers.errors(400, 413, 422, s400="`E_UNSAFE_ARCHIVE`: an archive holds an absolute path, a `..` or a link; nothing was imported.",
+                                      s413="`E_UPLOAD_TOO_LARGE`: more than the 2 GB limit; refused before it is parsed when the body is over the limit, "
+                                           "declared or not (`fixes`: upload the set in parts).",
+                                      s422="Validation, or `E_NO_MOLECULES`: nothing in the files is a molecule; the reasons name each file and line."))
 async def upload_library(request: Request, files: List[UploadFile] = File(...), name: Optional[str] = Form(None),
                          mapping: Optional[str] = Form(None)) -> Dict[str, Any]:
     """Upload one or more files (SMILES, CSV, SDF, MOL2, FASTA, PDB, PDBQT, zip or tar; any of them gzipped).
@@ -1541,7 +1545,12 @@ def _refuse_if_referenced(library_id: str, what: str) -> None:
                             current={"used_by": users})
 
 
-@router.post("/{library_id}/files", response_model=LibrarySummary)
+@router.post("/{library_id}/files", response_model=LibrarySummary,
+             responses=answers.errors(400, 404, 409, 413, 422, s400="`E_UNSAFE_ARCHIVE`: an archive holds an absolute path, a `..` or a link; nothing was added.",
+                                      s409="`REFERENCED`: a screen used this set, so adding molecules would change what it recorded (`fixes`: make a copy).",
+                                      s413="`E_UPLOAD_TOO_LARGE`: more than the 2 GB limit in one request; refused before it is parsed when the body is "
+                                           "over the limit, declared or not.",
+                                      s422="Validation, or `E_NO_MOLECULES`: nothing in the files is a molecule."))
 async def append_files(library_id: str, files: List[UploadFile] = File(...), mapping: Optional[str] = Form(None)) -> Dict[str, Any]:
     """Add more files to an existing set (the second part of a large upload)."""
     return await run_in_threadpool(_append_request, library_id, files, mapping)        # it waits for the set's lock: not on the event loop
