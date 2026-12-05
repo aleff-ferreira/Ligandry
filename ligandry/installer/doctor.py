@@ -164,14 +164,16 @@ def run_doctor(system: SystemInfo, probes: HostProbes, prefix: Prefix, catalog: 
     if progress:
         progress("record", 3, len(phases))
     rows += _record_rows(prefix, system, catalog, installed, emit)
+    worst = max(rows, key=lambda r: STATUS_RANK.get(r["status"], 0))["status"] if rows else "ok"      # the verdict is the checks'
+    worst = worst if worst in ("note", "fix", "blocked") else "ok"
     if include_test_screen:
         if progress:
             progress("test_screen", 4, len(phases))
-        row = _row("test_screen", "test_screen", "pending", "The Example in miniature", "Not available yet in this version: the Example runs from the Examples page.")
+        # This version has no end-to-end test screen: the row says so as a `note` (never `pending`, which every client draws as still running; the
+        # stream and the report agree because both read this row) and, being a statement about the version and not a result, it leaves `worst` alone.
+        row = _row("test_screen", "test_screen", "note", "The Example in miniature", "Not available yet in this version: the Example runs from the Examples page.")
         rows.append(row)
-        emit({"type": "doctor.step", "id": row["id"], "group": row["group"], "status": "note", "title": row["title"], "detail": row["detail"], "fixes": []})
-    worst = max(rows, key=lambda r: STATUS_RANK.get(r["status"], 0))["status"] if rows else "ok"
-    worst = worst if worst in ("note", "fix", "blocked") else "ok"
+        emit({"type": "doctor.step", "id": row["id"], "group": row["group"], "status": row["status"], "title": row["title"], "detail": row["detail"], "fixes": row["fixes"]})
     seconds = round(__import__("time").monotonic() - t0, 2)
     report = {"job_id": job_id, "at": now_iso(), "seconds": seconds, "rows": rows, "worst": worst, "support_report": "",
               "raw": {"system": system.to_dict(), "preflight": doc, "state": {cid: {k: v for k, v in e.items() if k != "steps"} for cid, e in installed.items()},

@@ -1121,13 +1121,48 @@
   "plan.target.detail.delete": "Delete target",
   "plan.target.detail.deleting": "Deleting target...",
   "plan.target.detail.deleted": "Target deleted.",
-  "plan.target.detail.in_use_reason": "Used by {count} screens; delete those screens first.",
+  "plan.target.detail.in_use_reason": {
+    "one": "Used by {count} screen; delete that screen first.",
+    "other": "Used by {count} screens; delete those screens first."
+  },
+  "plan.target.detail.open_screens": "Open Screens",
+  "plan.target.detail.delete_title": "Delete {name}?",
+  "plan.target.detail.delete_body": "This permanently removes the protein file ({size}), its cleaned and prepared copies and everything saved with it. It cannot be undone.",
+  "plan.target.detail.delete_pockets": {
+    "one": "{count} saved pocket goes with it.",
+    "other": "{count} saved pockets go with it."
+  },
+  "plan.target.detail.delete_drafts": {
+    "one": "{count} draft uses this target and will need another one:",
+    "other": "{count} drafts use this target and will need another one:"
+  },
+  "plan.target.detail.delete_confirm": "Delete this target permanently",
+  "plan.target.detail.waters_selected": "Only the waters you selected are kept as part of the receptor. The others are removed.",
+  "plan.target.detail.hetero_kept": "kept",
+  "plan.target.detail.hetero_removed": "removed",
+  "plan.target.detail.hetero_open": "your choice is open",
   "plan.molecules.detail.formal_charge": "Formal charge {charge}",
   "plan.molecules.detail.start_screen": "Start screen with this set",
   "plan.molecules.detail.delete": "Delete set",
   "plan.molecules.detail.deleting": "Deleting molecule set...",
   "plan.molecules.detail.deleted": "Molecule set deleted.",
-  "plan.molecules.detail.in_use_reason": "Used by {count} screens; delete those screens first.",
+  "plan.molecules.detail.in_use_reason": {
+    "one": "Used by {count} screen; delete that screen first.",
+    "other": "Used by {count} screens; delete those screens first."
+  },
+  "plan.molecules.detail.open_screens": "Open Screens",
+  "plan.molecules.detail.delete_title": "Delete {name}?",
+  "plan.molecules.detail.delete_body": "This permanently removes the set, the files you uploaded and their pictures. It cannot be undone.",
+  "plan.molecules.detail.delete_count": {
+    "one": "{count} molecule goes with it.",
+    "other": "{count} molecules go with it."
+  },
+  "plan.molecules.detail.delete_drafts": {
+    "one": "{count} draft uses this set and will need another one:",
+    "other": "{count} drafts use this set and will need another one:"
+  },
+  "plan.molecules.detail.delete_confirm": "Delete this set permanently",
+  "plan.molecules.detail.no_matches": "No molecule in this set matches “{text}”.",
   "plan.pocket.guide_title": "Box sizing tip",
   "plan.pocket.guide_body": "A typical active-site box is 20 to 30 Å per side (about 4 to 6 Å wider than your ligand so torsions have room to turn). Boxes above 60 Å switch to slow whole-protein blind search.",
   "plan.settings.tray_button": {

@@ -27,7 +27,7 @@ import {
   cn,
 } from '../../shared/ui';
 
-import { CheckedNumberSetting, SavedTextField, SectionSummary, SettingMetaLine, useSettingRows } from './rows';
+import { CheckedNumberSetting, SaveError, SavedTextField, SectionSummary, SettingMetaLine, useSettingRows } from './rows';
 
 const SECTIONS = ['appearance', 'computer', 'storage', 'network', 'privacy', 'policies', 'advanced', 'about'] as const;
 type Section = (typeof SECTIONS)[number];
@@ -247,7 +247,12 @@ const LEAVES = {
 /** The top of a page: how many of its settings differ from the server's defaults and one button that resets them; the words say when the defaults are not here. */
 function Summary({ rows, leaves }: { rows: ReturnType<typeof useSettingRows>; leaves: readonly string[] }) {
   const sum = rows.summary(leaves);
-  return <SectionSummary count={sum.changed.length} onReset={sum.reset} unavailable={rows.defaults.status === 'ready' ? null : rows.defaults.whyNot('settings', leaves[0] ?? '')} />;
+  return (
+    <>
+      <SectionSummary count={sum.changed.length} onReset={sum.reset} unavailable={rows.defaults.status === 'ready' ? null : rows.defaults.whyNot('settings', leaves[0] ?? '')} />
+      <SaveError error={rows.write.error} />
+    </>
+  );
 }
 
 function Computer({ doc }: { doc: SettingsDoc }) {
@@ -520,6 +525,7 @@ function Advanced({ doc }: { doc: SettingsDoc }) {
         }}
         unavailable={rows.defaults.status === 'ready' ? null : rows.defaults.whyNot('settings', 'advanced.port')}
       />
+      <SaveError error={rows.write.error} />
       <Row>
         <SettingRow id="expert" {...expertMeta}>
           <Switch
@@ -546,6 +552,7 @@ function Advanced({ doc }: { doc: SettingsDoc }) {
               )
             }
           />
+          <p className="mt-1 text-xs text-ink-3">{copy('ui.settings.advanced.restart_note')}</p>
           {lanToken ? (
             <div className="mt-2 space-y-1">
               <p className="text-sm text-ink-2">{copy('ui.settings.advanced.token_once')}</p>
@@ -557,6 +564,7 @@ function Advanced({ doc }: { doc: SettingsDoc }) {
       <Row>
         <SettingRow id="port" {...rows.meta('advanced.port', copy('ui.settings.advanced.port'))}>
           <CheckedNumberSetting id="settings-port" label={copy('ui.settings.advanced.port')} value={a.port} min={port?.minimum ?? null} max={port?.maximum ?? null} step={port?.step} onSave={(v) => rows.write.mutate({ advanced: { port: v } })} />
+          <p className="mt-1 text-xs text-ink-3">{copy('ui.settings.advanced.restart_note')}</p>
         </SettingRow>
       </Row>
       <Row>

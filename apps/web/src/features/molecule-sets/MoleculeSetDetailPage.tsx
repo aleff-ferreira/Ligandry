@@ -3,13 +3,38 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useMemo, useRef, useState } from 'react';
-import { api, asAppError, keys, libraryProblemsQuery, libraryQuery, normalizeLigandPage, unwrap } from '../../shared/api';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { api, asAppError, draftsQuery, keys, libraryProblemsQuery, libraryQuery, normalizeLigandPage, unwrap, type LigandRow } from '../../shared/api';
 import { formatCount, formatDecimal } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { apiTransport } from '../../shared/plan';
 import { useBreadcrumb } from '../../shared/shell';
-import { Banner, Button, ErrorPanel, Skeleton, Tag, TextField, useToast } from '../../shared/ui';
+import { Banner, Button, Dialog, ErrorPanel, Skeleton, Tag, TextField, useToast } from '../../shared/ui';
+
+/** How many molecules a search shows (the page's own first look at a set shows the first hundred too). */
+const SEARCH_LIMIT = 100;
+
+/** The value once it has stopped changing for `ms`: a search is asked of the server when the typing pauses, not at every key. */
+function useSettled<T>(value: T, ms: number): T {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSettled(value), ms);
+    return () => window.clearTimeout(timer);
+  }, [value, ms]);
+  return settled;
+}
+
+/** A molecule as the list shows it, from a row of the server's page. */
+function itemOf(row: LigandRow) {
+  return {
+    name: row.name,
+    smiles: row.canonical_smiles ?? row.smiles ?? null,
+    charge: row.descriptors?.charge ?? null,
+    mw: row.descriptors?.mw ?? null,
+    heavy: row.descriptors?.heavy_atoms ?? null,
+    control: row.role ?? null,
+  };
+}
 
 export function MoleculeSetDetailPage() {
   const { id = 'lib-example' } = useParams({ strict: false }) as { id?: string };
@@ -18,10 +43,17 @@ export function MoleculeSetDetailPage() {
   const toast = useToast();
   const [search, setSearch] = useState('');
   const [showProblems, setShowProblems] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const parentRef = useRef<HTMLDivElement>(null);
 
   const { data, error, isPending, refetch } = useQuery(libraryQuery(id));
   const problems = useQuery({ ...libraryProblemsQuery(id), enabled: showProblems, retry: false });
+  // The drafts that use this set, for the confirmation: a delete leaves them pointing at nothing, and the dialog says so.
+  const drafts = useQuery(draftsQuery());
+  // The page's first look is the first hundred molecules of the set; a search is the server's, so it reaches the molecules that are not among them.
+  const wanted = search.trim();
+  const term = useSettled(wanted, 250);
+  const found = useQuery({ ...libraryQuery(id, { q: term, limit: SEARCH_LIMIT }), enabled: term !== '', retry: false });
 
   const lib = data && 'name' in data ? data : null;
   useBreadcrumb([{ label: copy('ui.molsets.title'), href: '/molecules' }, { label: lib?.name ?? id }]);
@@ -38,20 +70,13 @@ export function MoleculeSetDetailPage() {
       toast(copy('plan.molecules.detail.deleted'));
       void navigate({ to: '/molecules' });
     },
+    // A refusal (a screen started with this set meanwhile) is shown on the page, not behind the dialog.
+    onError: () => setConfirming(false),
   });
 
   const allItems = useMemo(() => {
     const { rows: rawRows } = normalizeLigandPage(data);
-    if (rawRows.length > 0) {
-      return rawRows.map((r) => ({
-        name: r.name,
-        smiles: r.canonical_smiles ?? r.smiles ?? null,
-        charge: r.descriptors?.charge ?? null,
-        mw: r.descriptors?.mw ?? null,
-        heavy: r.descriptors?.heavy_atoms ?? null,
-        control: r.role ?? null,
-      }));
-    }
+    if (rawRows.length > 0) return rawRows.map(itemOf);
     return (lib?.preview ?? []).map((item) => {
       if (typeof item === 'string') return { name: item, smiles: null, charge: null, mw: null, heavy: null, control: null };
       const obj = item as { name?: string; smiles?: string | null; descriptors?: { charge?: number | null }; mw?: number | null; heavy_atoms?: number | null; control?: string | null };
@@ -66,11 +91,14 @@ export function MoleculeSetDetailPage() {
     });
   }, [data, lib?.preview]);
 
-  const filteredItems = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return allItems;
-    return allItems.filter((item) => item.name.toLowerCase().includes(q) || (item.smiles ?? '').toLowerCase().includes(q));
-  }, [allItems, search]);
+  const foundPage = useMemo(() => normalizeLigandPage(found.data), [found.data]);
+  const foundItems = useMemo(() => foundPage.rows.map(itemOf), [foundPage]);
+  // While the box is empty the first molecules show at once; with text in it the list is the server's answer for exactly that text (never the first molecules passed off as one).
+  const searching = wanted !== '';
+  const settled = term === wanted; // the answer in hand is for the text in the box
+  const waiting = searching && (!settled || found.isPending);
+  const failed = searching && settled && Boolean(found.error);
+  const filteredItems = searching ? (waiting || failed ? [] : foundItems) : allItems;
 
   const rowVirtualizer = useVirtualizer({
     count: filteredItems.length,
@@ -106,10 +134,13 @@ export function MoleculeSetDetailPage() {
 
   const funnel = lib?.funnel;
   const usedCount = (lib as { used_by?: string[] } | null)?.used_by?.length ?? 0;
+  const draftsUsing = (drafts.data ?? []).filter((d) => d.status === 'draft' && d.molecules?.library_id === id);
   const rawSupplied = (lib as { supplied_pdbqt?: number | { count?: number; rigid?: number } } | null)?.supplied_pdbqt;
   const suppliedCount = typeof rawSupplied === 'number' ? rawSupplied : (rawSupplied?.count ?? 0);
   const suppliedRigid = typeof rawSupplied === 'number' ? rawSupplied : (rawSupplied?.rigid ?? 0);
   const problemCount = funnel?.problems ?? (lib as { n_errors?: number } | null)?.n_errors ?? 0;
+  // How many molecules the list is of: the set, or the matches of the search.
+  const listTotal = searching ? foundPage.totalRows : data.total;
   const vItems = rowVirtualizer.getVirtualItems();
   const renderedRows =
     vItems.length > 0
@@ -134,17 +165,48 @@ export function MoleculeSetDetailPage() {
           <Button
             variant="danger"
             size="sm"
-            onClick={() => remove.mutate()}
-            loading={remove.isPending}
+            onClick={() => setConfirming(true)}
             disabledReason={usedCount > 0 ? copy('plan.molecules.detail.in_use_reason', { count: formatCount(usedCount) }) : undefined}
+            disabledFix={usedCount > 0 ? { label: copy('plan.molecules.detail.open_screens'), onClick: () => void navigate({ to: '/screens' }) } : undefined}
           >
-            {remove.isPending ? copy('plan.molecules.detail.deleting') : copy('plan.molecules.detail.delete')}
+            {copy('plan.molecules.detail.delete')}
           </Button>
         </div>
       </div>
 
       {startScreen.error ? <ErrorPanel error={asAppError(startScreen.error)} /> : null}
       {remove.error ? <ErrorPanel error={asAppError(remove.error)} /> : null}
+
+      <Dialog
+        open={confirming}
+        onOpenChange={(open) => {
+          if (!remove.isPending) setConfirming(open);
+        }}
+        title={copy('plan.molecules.detail.delete_title', { name: lib?.name ?? id })}
+        description={copy('plan.molecules.detail.delete_body')}
+        actions={
+          <>
+            <Button onClick={() => setConfirming(false)}>{copy('ui.action.cancel')}</Button>
+            <Button variant="danger" onClick={() => remove.mutate()} loading={remove.isPending}>
+              {remove.isPending ? copy('plan.molecules.detail.deleting') : copy('plan.molecules.detail.delete_confirm')}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-2 text-sm text-ink-2">
+          <p>{copy('plan.molecules.detail.delete_count', { count: formatCount(data.total) })}</p>
+          {draftsUsing.length > 0 ? (
+            <div className="space-y-1">
+              <p>{copy('plan.molecules.detail.delete_drafts', { count: draftsUsing.length })}</p>
+              <ul className="max-h-32 list-inside list-disc overflow-auto">
+                {draftsUsing.map((d) => (
+                  <li key={d.id}>{d.name}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </div>
+      </Dialog>
 
       {suppliedCount > 0 ? (
         <Banner kind="heads_up" title={copy('plan.molecules.pdbqt_banner_title')}>
@@ -214,7 +276,20 @@ export function MoleculeSetDetailPage() {
           </div>
         </div>
         <div ref={parentRef} tabIndex={0} role="region" aria-label={copy('ui.molsets.preview')} className="max-h-72 overflow-auto">
-          {vItems.length > 0 ? (
+          {waiting ? (
+            <Skeleton lines={2} label={copy('ui.state.loading')} />
+          ) : failed ? (
+            <ErrorPanel
+              error={asAppError(found.error)}
+              actions={
+                <Button size="sm" onClick={() => void found.refetch()}>
+                  {copy('ui.action.try_again')}
+                </Button>
+              }
+            />
+          ) : searching && filteredItems.length === 0 ? (
+            <p className="text-sm text-ink-2">{copy('plan.molecules.detail.no_matches', { text: wanted })}</p>
+          ) : vItems.length > 0 ? (
             <div style={{ height: `${rowVirtualizer.getTotalSize()}px`, position: 'relative' }}>
               {renderedRows.map(({ item, start }) => (
                 <div
@@ -244,6 +319,9 @@ export function MoleculeSetDetailPage() {
             </ul>
           )}
         </div>
+        {!waiting && !failed && filteredItems.length > 0 && listTotal > filteredItems.length ? (
+          <p className="text-xs text-ink-3">{copy('ui.list.showing', { shown: formatCount(filteredItems.length), total: formatCount(listTotal) })}</p>
+        ) : null}
       </section>
 
       <section className="space-y-1 panel p-5">
