@@ -217,7 +217,9 @@ def msa_server(engine_id: str) -> Decision:
         question="Boltz-2 needs an evolutionary alignment of your protein. Use the free ColabFold server (your protein's "
                  "sequence is sent to api.colabfold.com), choose your own alignment file, or skip it (less accurate).",
         options=[_option(did, "colabfold", "Use the ColabFold server", "Your protein's sequence is sent to api.colabfold.com."),
-                 _option(did, "own_file", "Use my own alignment file", "Nothing leaves this computer."),
+                 # an answer has no room for the file: it is the engine's `msa` setting itself (a path), and with that set this question is not asked
+                 _option(did, "own_file", "Use my own alignment file", "Nothing leaves this computer.", available=False,
+                         why_not="Give the path of your .a3m or .csv file as the MSA setting of Boltz-2 on the Engines step; this question then goes away."),
                  _option(did, "skip", "Skip the alignment", "Less accurate predictions.")])
 
 

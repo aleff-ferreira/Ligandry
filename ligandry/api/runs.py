@@ -644,6 +644,7 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
     """The launchable configuration behind a stored Plan: the receptor file and molecule set it was computed from
     (private facts, never public), every engine's plain effective parameters, planned seeds, the per-engine skips of
     its ledger, the box, the flexibility options and the folder of audited prepared files."""
+    from ..plan.planner import params_of
     plan_id = plan["plan_id"]
     left_out = set(private.get("left_out") or [])
     skips: Dict[str, Dict[str, str]] = {}
@@ -660,7 +661,7 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
                                 cause=e.get("reason") or f"The plan lists it as {e['status']}.", effect="Nothing started.",
                                 fixes=[{"id": "repair", "label": "Repair the engine", "kind": "install", "component": e["id"]}],
                                 subject=Subject(kind="engine", id=e["id"]))
-        params = dict(e.get("params") or {})
+        params = params_of(plan, e["id"], dict(e.get("params") or {}))          # with what the Plan's answers stand for (Boltz-2's alignment)
         engine = REGISTRY.get(e["id"])
         device = (e.get("device") or {}).get("index_for_engine")
         if device is not None and engine is not None and engine.device_param:

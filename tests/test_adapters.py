@@ -232,8 +232,11 @@ def test_boltz_yaml_is_valid_and_quotes_smiles(tmp_path, receptor):
 def test_boltz_msa_modes_and_command(tmp_path, receptor):
     eng = REGISTRY["boltz2"]
     assert "msa: empty" in eng.render_yaml(boltz_job(tmp_path, receptor, msa="empty"))
-    cmd = eng.build_command(boltz_job(tmp_path, receptor, no_kernels=True, seed=7), Path("/x/boltz"))
+    # the server gets the protein's sequence, so it is asked for only by `msa: server` (the answer to the alignment question or a setting); this asserted
+    # the opposite for a job with no `msa` at all, which sent the sequence to api.colabfold.com whatever the person had answered
+    cmd = eng.build_command(boltz_job(tmp_path, receptor, msa="server", no_kernels=True, seed=7), Path("/x/boltz"))
     assert cmd[1] == "predict" and "--use_msa_server" in cmd and "--no_kernels" in cmd and "--sampling_steps_affinity" in cmd
+    assert "--use_msa_server" not in eng.build_command(boltz_job(tmp_path, receptor, no_kernels=True, seed=7), Path("/x/boltz"))
     local = eng.build_command(boltz_job(tmp_path, receptor, msa="empty"), Path("b"))
     assert "--use_msa_server" not in local
 
