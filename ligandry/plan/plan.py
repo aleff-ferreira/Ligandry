@@ -44,7 +44,7 @@ from .models import (Ack, AuditDoc, Bucket, CommandDoc, Decision, DeviceDoc, Dra
                      PrepCell, PresetDoc, QualityBands, Range, Readiness, Reproducibility, SentenceToken, Step, Subject,
                      TrustChecksDoc, RIGID_ACK_TEXT_VERSION)
 from .policies import PolicyStore, apply_policies
-from .presets import PRESET_NAMES, effective_params, preset_id, preset_values, rate
+from .presets import PRESET_NAMES, effective_params, preset_id, preset_values, rate, seconds_per_molecule
 from .sentence import fmt_duration, fmt_molecules, headline, join_names, methods, plain, sentence
 from .store import content_hash
 
@@ -1118,10 +1118,13 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         honours = dict(HONOURS.get(engine.id, {}).get(reads_file) or (HONOURS.get(engine.id, {}).get("pdbqt") if formats else INTERNAL) or INTERNAL)
         counts = EngineCounts()
         flex_counts = PerEngineFlex(estimated=reads_file not in ("pdbqt",) and bool(formats))
+        docked_free: List[int] = []                                 # the free bonds of the molecules this engine will dock: they set its time
         for row in rows:
             kind = row.cells.get(engine.id, ("pending", ""))[0]
             if kind in DOCKED_KINDS:
                 counts.will_dock += 1
+                if row.free is not None:
+                    docked_free.append(row.free)
             if kind in ("ok", "supplied", "rigid"):
                 flex_counts.ok += 1
             elif kind == "caution":
@@ -1153,13 +1156,16 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
             elif kind == "will_fail":
                 flex_counts.failed += 1
         per_engine_flex[engine.id] = flex_counts
-        r = rate(engine.id, pid)
+        r = seconds_per_molecule(engine.id, pid, docked_free)       # by free-bond bucket: a peptide is not a drug-like molecule
         protein, molecule_line = copy.ENGINE_SENTENCES.get(engine.id, (copy.PROTEIN_RIGID, ""))
         n_docked = counts.will_dock or len(active)
         if r:
+            basis = "measured on 31 drug-like molecules on the thesis protein (engine-params.md)"
+            if r[2] != rate(engine.id, pid)[2]:                     # type: ignore[index]  some molecules fall in a bucket the preset only infers
+                basis += ("; the molecules with 16 or more free bonds are timed from single peptides at 20 runs (engine-params.md 3.1.3), "
+                          "which this preset was not measured on, and are not verified")
             estimate = EngineEstimate(seconds=Range(low=r[0] * n_docked * ed.replicates, high=r[1] * n_docked * ed.replicates),
-                                      per_ligand_s=Range(low=r[0], high=r[1]), evidence=r[2],      # type: ignore[arg-type]
-                                      basis="measured on 31 drug-like molecules on the thesis protein (engine-params.md)")
+                                      per_ligand_s=Range(low=r[0], high=r[1]), evidence=r[2], basis=basis)      # type: ignore[arg-type]
         else:
             estimate = EngineEstimate(seconds=None, per_ligand_s=None, evidence="unverified", basis=copy.NO_ESTIMATE)
         per_engine_estimate[engine.id] = PerEngineEstimate(seconds=estimate.seconds, per_ligand_s=estimate.per_ligand_s,
@@ -1308,8 +1314,10 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         disk_mb += OUTPUT_MB_PER_RESULT * n_docked * ep.replicates
     steps.append(Step(id="rank", title="Rank and save", seconds=Range(low=2, high=30), evidence="estimate"))
     total_low, total_high = total_low + 2, total_high + 30
+    # the total is as sure as its least sure part: a dock step the preset only infers (peptides in a bucket it was not measured on) is not verified
+    total_evidence = "estimate" if total_known and not any(s.evidence == "unverified" for s in steps if s.seconds is not None) else "unverified"
     estimates = Estimates(seconds=Range(low=total_low, high=total_high) if total_known and engine_plans else None, disk_bytes=int(disk_mb * 1_000_000),
-                          disk_mb=round(disk_mb, 1), vram_bytes=None, vram_mb=None, evidence="estimate" if total_known else "unverified",
+                          disk_mb=round(disk_mb, 1), vram_bytes=None, vram_mb=None, evidence=total_evidence,       # type: ignore[arg-type]
                           per_engine=per_engine_estimate)
 
     # ---- the Sentence -----------------------------------------------------------------------------
@@ -1361,7 +1369,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
              "receptor": receptor.name if receptor else None, "box": (box.size, box.center) if box else None, "engines": facts_engines,
              "protein": protein_treatment, "removed": removed_phrases, "kept": kept, "seed": shared_seed,
              "seed_status": "chosen" if any(ed.seed is not None for ed in draft.engines) else "default",
-             "estimate": (total_high, "estimate") if total_known and engine_plans else None, "policies": policy_texts, "remainder": remainder,
+             "estimate": (total_high, total_evidence) if total_known and engine_plans else None, "policies": policy_texts, "remainder": remainder,
              "engines_status": "chosen" if any_chosen_engine else "default", "rigid_ack": ack_ok and rigid_requested,
              "hetero_status": "decision" if any(d.kind == "hetero_group" for d in open_) else ("chosen" if (draft.target.hetero or (receptor and receptor.hetero_choices)) else "default"),
              "tools": versions, "conformer": conformer_text, "flex_text": _flex_text(flex), "spacing": draft.pocket.spacing,
@@ -1392,7 +1400,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         else:
             label += f" · {len(engine_plans)} engine{'s' if len(engine_plans) != 1 else ''}"
             if estimates.seconds:
-                label += f" · about {fmt_duration(estimates.seconds.high)}"
+                label += f" · about {fmt_duration(estimates.seconds.high)}" + (" (not verified)" if estimates.evidence == "unverified" else "")
     elif audit_doc.status == "running":
         label = "Checking the plan..."
     else:
