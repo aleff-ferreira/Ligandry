@@ -102,6 +102,51 @@ describe('NEW.TARGET TargetReport', () => {
     expect(s218.value).toBe('HID');
     expect(screen.getByText('PROPKA: HID')).toBeTruthy();
   });
+
+  it('F160: shows the receptor notices the rows do not say (a histidine kept off a metal), once, and not the ones a row already carries', () => {
+    const notice = (code: string, severity: string, title: string) => ({
+      id: code, code, severity, title, cause: null, effect: null, raw: null, subject: null, fixes: [], evidence: null, persistent: false,
+    });
+    const doc = {
+      ...COFACTOR_DOC,
+      prepared: { sha256: 'deadbeef0000', actions: ['added hydrogens at pH 7.4'], kept_hetero_verified: false },
+      notices: [
+        notice('T-HIS-METAL-CLASH', 'heads_up', 'set HIS M:222 to HID near ZN M:301 so NE2 stays unprotonated for coordination'),
+        notice('T-HIS-METAL-OVERRIDE', 'heads_up', 'HIS M:218 is HIE as you chose, but its NE2 binds ZN M:301. HE2 then sits 1.0 Å from it. HID keeps that nitrogen free.'),
+        notice('T-GAPS', 'heads_up', 'Chain A: residues 211 to 218 are missing in the file.'),
+        notice('T-WATER', 'heads_up', '112 waters are kept as part of the protein.'),
+        notice('T-ALTLOC', 'info', '2 atoms have two possible positions. Using the more likely one (A).'),
+        { code: 'no-title' },
+      ],
+    } as unknown as ReceptorDoc;
+    const normalized = normalizeReceptor(doc);
+    expect(normalized.notices.map((n) => n.code)).toEqual(['T-HIS-METAL-CLASH', 'T-HIS-METAL-OVERRIDE', 'T-GAPS', 'T-WATER', 'T-ALTLOC']);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <TooltipProvider>
+          <TargetReport receptor={normalized} onPatchChoices={vi.fn()} onPrepare={vi.fn()} preparing={false} />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    const shown = Array.from(container.querySelectorAll('[data-target-notices] [data-notice]')).map((el) => el.getAttribute('data-notice'));
+    expect(shown).toEqual(['T-HIS-METAL-CLASH', 'T-HIS-METAL-OVERRIDE']);
+    expect(screen.getByText(/set HIS M:222 to HID near ZN M:301/)).toBeTruthy();
+    expect(screen.getByText(/HIS M:218 is HIE as you chose/)).toBeTruthy();
+  });
+
+  it('F160: a receptor with no notices shows no notes section', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <TooltipProvider>
+          <TargetReport receptor={normalizeReceptor(COFACTOR_DOC)} onPatchChoices={vi.fn()} onPrepare={vi.fn()} preparing={false} />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    expect(normalizeReceptor(COFACTOR_DOC).notices).toEqual([]);
+    expect(container.querySelector('[data-target-notices]')).toBeNull();
+  });
 });
 
 describe('NEW.TARGET page prepare job polling & error surface', () => {

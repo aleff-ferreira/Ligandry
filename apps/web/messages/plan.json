@@ -915,6 +915,7 @@
   "plan.target.report.prepared_title": "Prepared protein",
   "plan.target.report.prepared_summary": "What we changed: {actions}. Prepared protein sha256 {hash}.",
   "plan.target.report.prepared_ready": "Prepared protein ready (sha256 {hash}).",
+  "plan.target.report.notices": "Worth a look in this protein",
   "plan.target.report.look": "Look at it",
   "plan.target.decisions": "Decisions for this protein",
   "plan.target.missing_continue": "Choose or upload a protein before continuing to the pocket.",
