@@ -58,6 +58,9 @@ const frames = (milliseconds: number): void => {
   vi.advanceTimersByTime(milliseconds);
 };
 
+/** The contexts a canvas was given and the ones given back (`WEBGL_lose_context.loseContext`), counted across the stages of a test. */
+const contexts = { created: 0, released: 0 };
+
 function makeStage(): Stage {
   const host = document.createElement('div');
   Object.defineProperty(host, 'clientWidth', { value: 800 });
@@ -65,8 +68,28 @@ function makeStage(): Stage {
   host.tabIndex = 0;
   document.body.appendChild(host);
   const canvas = document.createElement('canvas');
-  const gl = { getExtension: () => null, getParameter: () => '', isContextLost: () => false };
-  (canvas as unknown as { getContext: () => unknown }).getContext = () => gl;
+  // A canvas keeps the one context it was first asked for, as a browser's does; losing it is what `loseContext` does, and it tells
+  // the canvas with an event, as the browser does.
+  let gl: object | null = null;
+  (canvas as unknown as { getContext: () => unknown }).getContext = () => {
+    if (!gl) {
+      contexts.created += 1;
+      gl = {
+        getExtension: (name: string) =>
+          name === 'WEBGL_lose_context'
+            ? {
+                loseContext: () => {
+                  contexts.released += 1;
+                  canvas.dispatchEvent(new Event('webglcontextlost'));
+                },
+              }
+            : null,
+        getParameter: () => '',
+        isContextLost: () => false,
+      };
+    }
+    return gl;
+  };
   host.appendChild(canvas);
   const span = () => document.createElement('span');
   const svg = (tag: 'line' | 'text') => document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -108,6 +131,8 @@ beforeEach(() => {
   gpu.parts.clear();
   gpu.log.length = 0;
   gpu.failImage = false;
+  contexts.created = 0;
+  contexts.released = 0;
   vi.useFakeTimers();
 });
 
@@ -289,6 +314,34 @@ describe('saving an image that the GPU cannot make (F220)', () => {
     const { viewer } = makeStage();
     viewer.dispose();
     await expect(viewer.snapshot('white')).resolves.toBeNull();
+  });
+});
+
+describe('giving the WebGL context back when the viewer goes (F222)', () => {
+  it('releases the context of a viewer whose canvas has left the page, once for each context it made', () => {
+    for (let i = 1; i <= 3; i += 1) {
+      const { viewer, host, hooks } = makeStage();
+      viewer.update(input([{ id: OPAQUE_ID, label: 'rank 1', structureText: LIGAND }]));
+      frames(100);
+      expect(contexts.created).toBe(i);
+      // The page takes the canvas away (React removes the DOM, then runs the cleanup that disposes the viewer).
+      host.remove();
+      viewer.dispose();
+      viewer.dispose(); // asking twice gives nothing back twice
+      expect(contexts.released, `after ${i} viewers`).toBe(i);
+      // Giving the context back must not read as the browser losing it: the viewer is gone and says nothing more.
+      expect(hooks.onLifecycle).not.toHaveBeenCalledWith('lost');
+    }
+    expect(contexts.created).toBe(contexts.released);
+  });
+
+  it('keeps the context of a canvas that is still in the page: it can be given to a new viewer, which a context lost on purpose could not serve', () => {
+    const { viewer, host } = makeStage();
+    viewer.update(input([]));
+    frames(100);
+    viewer.dispose();
+    expect(contexts.released).toBe(0);
+    expect(host.isConnected).toBe(true);
   });
 });
 
