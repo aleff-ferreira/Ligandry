@@ -150,3 +150,61 @@ it('the reason for one screen is in the singular', async () => {
   await open(firstHundred({ used_by: ['r1'] }));
   expect(screen.getByText('Used by 1 screen; delete that screen first.')).toBeTruthy();
 });
+
+// ---- F197: the search reaches the whole set -----------------------------------------------------------------------------------------------------
+
+/** The server's answer to a search: `GET /api/libraries/{id}?q=…&limit=100`; the page asks once the typing has paused. */
+function serverSearch(answer: (q: string) => unknown) {
+  return vi.spyOn(api, 'GET').mockImplementation((async (_path: string, init?: { params?: { query?: { q?: string } } }) => ok(answer(init?.params?.query?.q ?? ''))) as never);
+}
+
+const searchBox = () => screen.getByRole('searchbox', { name: 'Search molecules by name or SMILES' });
+
+it('searching asks the server, once the typing has paused, so a molecule beyond the first hundred is found', async () => {
+  const get = serverSearch((q) => matches(q === 'mol-150' ? ['mol-150'] : []));
+  await open(firstHundred());
+  expect(screen.getByText('mol-1')).toBeTruthy();
+  expect(screen.queryByText('mol-150')).toBeNull();
+
+  await userEvent.type(searchBox(), 'mol-150');
+  expect(await screen.findByText('mol-150')).toBeTruthy();
+  expect(screen.queryByText('mol-1')).toBeNull();
+  // One request for the whole word, not one per key (the page also asks for the drafts, for the delete dialog; that is another path).
+  const searches = get.mock.calls.filter((call) => call[0] === '/api/libraries/{id}');
+  expect(searches).toHaveLength(1);
+  expect(searches[0]?.[1]).toEqual({ params: { path: { id: SET }, query: { q: 'mol-150', limit: 100 } } });
+});
+
+it('searching with no match says so in a sentence, instead of an empty box', async () => {
+  serverSearch(() => matches([]));
+  await open(firstHundred());
+  await userEvent.type(searchBox(), 'zzz');
+  expect(await screen.findByText('No molecule in this set matches “zzz”.')).toBeTruthy();
+  expect(screen.queryByText('mol-1')).toBeNull();
+});
+
+it('says how many of the molecules are shown: of the set while it is not searched, of the matches while it is', async () => {
+  serverSearch(() => matches(Array.from({ length: 100 }, (_, i) => `hit-${i + 1}`), 137));
+  await open(firstHundred());
+  expect(screen.getByText('Showing 100 of 250')).toBeTruthy();
+  await userEvent.type(searchBox(), 'hit');
+  expect(await screen.findByText('Showing 100 of 137')).toBeTruthy();
+});
+
+it('clearing the search brings the first molecules back', async () => {
+  serverSearch(() => matches(['only-this']));
+  await open(firstHundred());
+  await userEvent.type(searchBox(), 'x');
+  expect(await screen.findByText('only-this')).toBeTruthy();
+  await userEvent.clear(searchBox());
+  expect(await screen.findByText('mol-1')).toBeTruthy();
+  expect(screen.queryByText('only-this')).toBeNull();
+});
+
+it('a search the server cannot answer is said, and the first molecules are not passed off as the answer', async () => {
+  vi.spyOn(api, 'GET').mockRejectedValue(new AppError({ code: 'SERVER', status: 500, title: 'The server could not search this set.' }));
+  await open(firstHundred());
+  await userEvent.type(searchBox(), 'abc');
+  expect(await screen.findByText('The server could not search this set.')).toBeTruthy();
+  expect(screen.queryByText('mol-1')).toBeNull();
+});

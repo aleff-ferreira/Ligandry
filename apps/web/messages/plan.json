@@ -1153,6 +1153,7 @@
     "other": "{count} drafts use this set and will need another one:"
   },
   "plan.molecules.detail.delete_confirm": "Delete this set permanently",
+  "plan.molecules.detail.no_matches": "No molecule in this set matches “{text}”.",
   "plan.pocket.guide_title": "Box sizing tip",
   "plan.pocket.guide_body": "A typical active-site box is 20 to 30 Å per side (about 4 to 6 Å wider than your ligand so torsions have room to turn). Boxes above 60 Å switch to slow whole-protein blind search.",
   "plan.settings.tray_button": {
