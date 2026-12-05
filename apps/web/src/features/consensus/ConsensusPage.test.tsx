@@ -1,7 +1,7 @@
 // Unit tests for CONSENSUS (UX_SPEC 6.6: AC-CONSENSUS-03, AC-NEW-04).
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { api, consensusPresetsQuery, rankingQuery, runQuery } from '../../shared/api';
 import { parseAggregates, resultAggregatesQuery } from '../../shared/charts';
@@ -19,10 +19,10 @@ vi.mock("../../shared/shell", async (importOriginal) => ({
 
 const RUN_ID = "run-test-consensus";
 
-async function mountConsensus(zeroInitialWeights = false, aggregates?: unknown, ranking: unknown[] = []) {
+async function mountConsensus(zeroInitialWeights = false, aggregates?: unknown, ranking: unknown[] = [], runOverride: Record<string, unknown> = {}, rankingDoc?: unknown) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  qc.setQueryData(runQuery(RUN_ID).queryKey, { id: RUN_ID, name: 'Consensus Screen', status: 'finished' } as never);
-  qc.setQueryData(rankingQuery(RUN_ID).queryKey, { method: 'rank', terms: [], ranking } as never);
+  qc.setQueryData(runQuery(RUN_ID).queryKey, { id: RUN_ID, name: 'Consensus Screen', status: 'finished', ...runOverride } as never);
+  qc.setQueryData(rankingQuery(RUN_ID).queryKey, (rankingDoc ?? { method: 'rank', terms: [], ranking }) as never);
   if (aggregates) qc.setQueryData(resultAggregatesQuery(RUN_ID).queryKey, parseAggregates(aggregates));
   qc.setQueryData(consensusPresetsQuery().queryKey, {
     presets: [
@@ -91,7 +91,7 @@ async function mountConsensus(zeroInitialWeights = false, aggregates?: unknown, 
   );
   await router.load();
   await screen.findByRole("heading", { name: copy("ui.consensus_page.title") });
-  return rendered;
+  return { ...rendered, router, qc };
 }
 
 describe("ConsensusPage", () => {
@@ -167,6 +167,84 @@ describe("ConsensusPage", () => {
     fireEvent.focus(listbox);
     fireEvent.keyDown(listbox, { key: 'Enter' });
     expect(container.querySelector('[data-ranking-row][data-selected="true"]')).toBeNull();
+  });
+
+  it('F203: says a screen that was interrupted holds only the molecules that were docked, and a finished screen says nothing', async () => {
+    const counts = { counts: { done: 3 }, expected: { ligands: 10, pairs: 10, per_engine: { gnina: 10 } } };
+    const interrupted = await mountConsensus(false, undefined, [], { status: 'interrupted', ...counts });
+    const notice = interrupted.container.querySelector('[data-run-state="interrupted"]')!;
+    expect(notice.textContent).toContain('This screen stopped when Ligandry stopped: 3 of 10 molecules docked.');
+    expect(notice.textContent).toContain('not the whole set');
+    cleanup();
+    const finished = await mountConsensus(false, undefined, [], { status: 'done', ...counts });
+    expect(finished.container.querySelector('[data-run-state]')).toBeNull();
+  });
+
+  it('F205: the recipe tried on one screen is not carried to the next', async () => {
+    const { container, router, qc } = await mountConsensus();
+    fireEvent.click(container.querySelector('[data-preset="legacy-blend"]')!);
+    expect(container.querySelector('[data-preset="legacy-blend"]')!.getAttribute('aria-pressed')).toBe('true');
+
+    // "Find screen" in the command palette: the same page component, another screen.
+    qc.setQueryData(runQuery('other-screen').queryKey, { id: 'other-screen', name: 'Other Screen', status: 'done' } as never);
+    qc.setQueryData(rankingQuery('other-screen').queryKey, { method: 'rank', terms: [], ranking: [] } as never);
+    void router.navigate({ to: '/screens/$id/consensus', params: { id: 'other-screen' } });
+    await waitFor(() => expect(container.querySelector('[data-consensus-page="other-screen"]')).toBeTruthy());
+    expect(container.querySelector('[data-preset="rank-mean"]')!.getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('[data-preset="legacy-blend"]')!.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  // ---- F211: what the preview is ------------------------------------------------------------------------------------------------
+  /** `GET /api/runs/{id}/ranking` of a ranking saved with the rank-mean preset's terms (autodock_dg only in the test's presets). */
+  const savedDoc = (over: Record<string, unknown> = {}) => ({
+    saved: { method: 'rank', terms: [{ source: 'autodock_dg', direction: 'lower_better', weight: 1 }], saved_at: '2026-12-01T10:00:00Z' },
+    terms_available: [],
+    normalised: { ligands: ['lig-a', 'lig-b'], columns: { autodock_dg: [1.0, 0.2] }, pareto: [], method: 'rank', incomplete: [] },
+    ranking: [
+      { rank: 1, ligand: 'lig-a', combined: 1.0, complete: true, pareto: false },
+      { rank: 2, ligand: 'lig-b', combined: 0.2, complete: true, pareto: false },
+    ],
+    fingerprints: { groups: 1, text: null },
+    ...over,
+  });
+  const previewOf = (container: HTMLElement) => container.querySelector('[data-consensus-preview]');
+
+  it('F211: re-weights the saved normalised columns live when the method and the terms are the saved ones', async () => {
+    const { container } = await mountConsensus(false, undefined, [], {}, savedDoc());
+    const preview = previewOf(container)!;
+    expect(preview.getAttribute('data-consensus-preview')).toBe('live');
+    expect(preview.textContent).toContain('Live consensus preview');
+  });
+
+  it('F211: when the method is changed the preview is the saved ranking, and says so, instead of a preview that did not change', async () => {
+    const { container } = await mountConsensus(false, undefined, [], {}, savedDoc());
+    fireEvent.click(screen.getByRole('radio', { name: copy('results.consensus.method_minmax') }));
+    const preview = previewOf(container)!;
+    expect(preview.getAttribute('data-consensus-preview')).toBe('saved');
+    expect(preview.textContent).toContain('Saved ranking');
+    expect(preview.textContent).not.toContain('Live consensus preview');
+    expect(preview.textContent).toContain('Apply ranking');
+  });
+
+  it('F211: a recipe whose terms are not the saved ones is not previewed under its own heading with the saved ranking', async () => {
+    const { container } = await mountConsensus(false, undefined, [], {}, savedDoc({ normalised: { ligands: ['lig-a', 'lig-b'], columns: { other_term: [1.0, 0.2] }, pareto: [], method: 'rank' } }));
+    expect(previewOf(container)!.getAttribute('data-consensus-preview')).toBe('saved');
+  });
+
+  it('F211: says no ranking is saved yet instead of leaving the preview out without a word', async () => {
+    const { container } = await mountConsensus(false, undefined, [], {}, savedDoc({ saved: null, normalised: { ligands: [], columns: {}, pareto: [] }, ranking: [] }));
+    expect(previewOf(container)).toBeNull();
+    expect(container.querySelector('[data-consensus-not-saved]')!.textContent).toContain('No ranking is saved for this screen yet');
+  });
+
+  it('F211: orders two molecules with the same combined score the way the server does, by name in code-point order', async () => {
+    const doc = savedDoc({
+      normalised: { ligands: ['a-lig', 'B-lig'], columns: { autodock_dg: [0.5, 0.5] }, pareto: [], method: 'rank' },
+      ranking: [],
+    });
+    const { container } = await mountConsensus(false, undefined, [], {}, doc);
+    const names = Array.from(container.querySelectorAll('[data-ranking-row]')).map((li) => li.getAttribute('data-ranking-row'));
+    expect(names).toEqual(['B-lig', 'a-lig']);
   });
 
   it('draws no agreement charts when the server sent none', async () => {

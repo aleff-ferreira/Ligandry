@@ -4,9 +4,10 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
-import { api, asAppError, exportJobQuery, fetchText, openStream, runQuery, unwrap, type ExportIn } from '../../shared/api';
+import { api, asAppError, exportJobQuery, fetchText, openStream, unwrap, type ExportIn } from '../../shared/api';
 import { formatBytes, formatCount } from '../../shared/lib';
 import { copy } from '../../shared/messages';
+import { RunStateNotice, useWatchedRun } from '../../shared/run-state';
 import { useBreadcrumb } from '../../shared/shell';
 import {
   Banner,
@@ -27,7 +28,8 @@ type ScriptFormatMode = 'bash' | 'slurm';
 
 export function ExportPage() {
   const { id = 'run-finished' } = useParams({ strict: false }) as { id?: string };
-  const run = useQuery(runQuery(id));
+  // The page reads the run while it runs, and says so: an export made now holds only what is finished (F203).
+  const { run } = useWatchedRun(id);
 
   const scriptReason = run.data?.script_unavailable_reason;
   const canExportScript = Boolean(run.data) && !scriptReason;
@@ -166,6 +168,8 @@ export function ExportPage() {
           <Button size="sm">{copy('ui.run.live.open_results')}</Button>
         </Link>
       </div>
+
+      <RunStateNotice id={id} run={run.data} about="export" />
 
       {isRigid ? <Banner kind="heads_up" title={copy('results.export.rigid_notice')} /> : null}
 

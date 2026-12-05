@@ -317,10 +317,11 @@ def _target_preparation(plan: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 def _environment(plan: Dict[str, Any], preparation: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     try:
-        from .runner import host_info
+        from .runner import host_fingerprint, host_info
         host = host_info()
+        fingerprint = host_fingerprint(host) or {}
     except Exception:                                              # noqa: BLE001  the host card is a convenience
-        host = {}
+        host, fingerprint = {}, {}
     prefix = get_home()
     data_dir = get_data()
     components_lock: Dict[str, Any] = {}
@@ -394,10 +395,12 @@ def _environment(plan: Dict[str, Any], preparation: Optional[Dict[str, Any]] = N
             if not any(c["id"] == tool for c in components):
                 components.append({"id": tool, "version": (preparation.get("tool_versions") or {}).get(tool), "sha256": None,
                                    "source": "target preparation"})
-    return {"host": {**{k: v for k, v in host.items() if k != "gpus_detail"}, "os": host.get("os", "linux"),
-                     "distro_version": host.get("distro"), "wsl_kind": host.get("wsl_kind") or ("wsl2" if host.get("wsl") else None),
-                     "glibc": host.get("glibc"), "arch": host.get("arch", "x86_64"), "gpus": host.get("gpus", []), "driver": host.get("driver"),
-                     "prefix": "<ligandry>"},
+    # The contract's HostFingerprint (API_CONTRACT 2.8): `gpus` are names, `driver` is the first GPU's, `distro_version` is the version.
+    # The detection document's own GPU objects (memory, compute capability) stay beside them as `gpus_detail`.
+    return {"host": {**{k: v for k, v in host.items() if k not in ("gpus", "gpus_detail")}, "os": host.get("os", "linux"),
+                     "distro_version": fingerprint.get("distro_version"), "wsl_kind": host.get("wsl_kind") or ("wsl2" if host.get("wsl") else None),
+                     "glibc": host.get("glibc"), "arch": host.get("arch", "x86_64"), "gpus": fingerprint.get("gpus", []),
+                     "gpus_detail": host.get("gpus", []), "driver": fingerprint.get("driver"), "prefix": "<ligandry>"},
             "components": components, "engines": engines, "components_lock": components_lock}
 
 
