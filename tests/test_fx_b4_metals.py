@@ -143,3 +143,16 @@ def test_keeping_every_bond_free_is_the_same_kind_of_answer(home, tmp_path):
     flexible = dict(document, flexibility={"mode": "flexible"})                                       # what the option's patch does: the Decision is gone
     plan = compute_plan(Draft(**flexible), PlanContext(prefix=home, data_dir=home, wait=True, engines={"fakepdbqt": FakePdbqt()}))[0]
     assert [d for d in plan.decisions if d.kind == "rigid_ack"] == [] and plan.can_start and plan.blockers == []
+
+
+# ---- F072: every blocker about a wrong answer is its own notice ---------------------------------------------------------------------
+def test_two_answers_that_do_not_match_give_two_notices_that_can_be_told_apart(home, tmp_path):
+    """Both carried the bare code as their id, so a keyed list drew one of them and the second message was easy to lose (API_CONTRACT 2.3: `id` is
+    the instance, `code` the stable id)."""
+    plan, _ = metals_plan_for(home, tmp_path, native(tmp_path, [zn_ion((1.0, 1.0, 1.0))]),
+                              decisions={"metal_model:fakeadg": {"option": "nope"}, "supplied_pdbqt": {"option": "nope2"}})
+    wrong = [b for b in plan.blockers if b.code == "E_DECISION_ANSWER"]
+    assert sorted(b.id for b in wrong) == ["E_DECISION_ANSWER:metal_model:fakeadg", "E_DECISION_ANSWER:supplied_pdbqt"]
+    assert {b.id: b.cause for b in wrong}["E_DECISION_ANSWER:supplied_pdbqt"].startswith("supplied_pdbqt: 'nope2'")
+    ids = [n.id for n in [*plan.blockers, *plan.notices]]
+    assert len(ids) == len(set(ids)), ids                                                              # the ids of a document are unique
