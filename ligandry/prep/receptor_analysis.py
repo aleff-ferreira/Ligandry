@@ -16,15 +16,16 @@ Decisions are the API's business (`ligandry/targets.py`); the worker never decid
 
 from __future__ import annotations
 
-import gzip
 import json
 import math
 import re
 import sys
+import zlib
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+MAX_UNCOMPRESSED_BYTES = 512 << 20   # a structure that unpacks to more is no receptor (the 64 MB upload limit allows 10:1 compression)
 MIN_H_FRACTION = 0.2          # same rule as ligandry/prep/receptor.py: below this the file counts as stripped
 PEPTIDE_MAX_RESIDUES = 30     # a polymer this short is reported as a peptide, not a protein chain
 CA_BREAK_ANGSTROM = 4.5       # consecutive CA atoms further apart than this are a chain break
@@ -114,6 +115,11 @@ class ChainLimit(Unreadable):
     code = "T-CHAINS-TOO-MANY"
 
 
+class TooBig(Unreadable):
+    """A compressed file that unpacks to more than a structure can be (`MAX_UNCOMPRESSED_BYTES`)."""
+    code = "T-TOO-BIG"
+
+
 # ---- atom records -------------------------------------------------------------------------------
 class Atom:
     __slots__ = ("record", "serial", "name", "altloc", "resname", "chain", "resseq", "icode", "x", "y", "z", "occ",
@@ -146,10 +152,41 @@ def _element_from_name(name: str, resname: str) -> str:
     return stripped[:1].upper() if stripped else "X"
 
 
+def gunzip(raw: bytes, limit: Optional[int] = None, keep: bool = True) -> bytes:
+    """The bytes of a gzip file (members concatenated, as `gzip.decompress` reads them), refusing to produce more than `limit`
+    (`MAX_UNCOMPRESSED_BYTES` when not given): the stream is unpacked in pieces and stops at the limit, so a file of a megabyte that
+    claims to hold gigabytes never gets them into memory. A damaged or cut-off file is `Unreadable`, a too large one `TooBig`.
+    With `keep=False` the pieces are only counted and checked (a reader that unpacks the file itself, gemmi, is let in after this)."""
+    limit = MAX_UNCOMPRESSED_BYTES if limit is None else limit
+    out: List[bytes] = []
+    total = 0
+    rest = raw
+    try:
+        while rest:
+            stream = zlib.decompressobj(31)                          # 31: gzip framing
+            data = rest
+            while data and not stream.eof:
+                piece = stream.decompress(data, limit - total + 1)
+                total += len(piece)
+                if total > limit:
+                    raise TooBig(f"this file is larger than {limit >> 20} MB once uncompressed")
+                if keep:
+                    out.append(piece)
+                data = stream.unconsumed_tail
+            if not stream.eof:
+                raise Unreadable("the gzip file is cut off: it ends before the end of its data")
+            rest = stream.unused_data
+            if rest[:2] != b"\x1f\x8b":                              # padding after the last member is not another file
+                break
+    except zlib.error as exc:
+        raise Unreadable(f"the gzip file is damaged ({str(exc)[:80]})") from None
+    return b"".join(out)
+
+
 def _open_text(path: Path):
     raw = Path(path).read_bytes()
     if raw[:2] == b"\x1f\x8b":
-        raw = gzip.decompress(raw)
+        raw = gunzip(raw)
     return raw.decode("utf-8", errors="replace")
 
 
@@ -223,6 +260,10 @@ def _gemmi_line(message: str) -> Optional[int]:
 
 def _read_gemmi(path: Path):
     import gemmi                                                      # only in the rdkit-meeko env
+    raw = Path(path).read_bytes()
+    if raw[:2] == b"\x1f\x8b":                                        # gemmi unpacks a gzip file whole: check what it holds first
+        gunzip(raw, keep=False)
+    del raw
     try:
         st = gemmi.read_structure(str(path))
     except Exception as exc:                                          # noqa: BLE001  gemmi raises plain RuntimeError

@@ -20,7 +20,6 @@ has them (the 20 percent rule of `prep/receptor.py`), else added at the chosen p
 
 from __future__ import annotations
 
-import gzip
 import hashlib
 import json
 import math
@@ -32,6 +31,7 @@ import subprocess
 import threading
 import time
 import uuid
+import zlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -141,7 +141,12 @@ def detect_format(filename: str, data: bytes) -> Tuple[str, bool]:
     for ext, fmt in ((".pdbqt", "pdbqt"), (".pdb", "pdb"), (".ent", "pdb"), (".cif", "cif"), (".mmcif", "cif")):
         if name.endswith(ext):
             return fmt, gz
-    head = (gzip.decompress(data[:4096 + 1024]) if gz and data[:2] == b"\x1f\x8b" else data[:4096])
+    head = data[:4096]
+    if gz and data[:2] == b"\x1f\x8b":                       # the first bytes of a stream only: a partial gzip is no error here
+        try:
+            head = zlib.decompressobj(31).decompress(data[:4096 + 1024], 4096)
+        except zlib.error:
+            head = b""                                       # a damaged stream is refused by the analysis, with its own words
     try:
         text = head.decode("utf-8", errors="replace")
     except Exception:            # noqa: BLE001
@@ -183,6 +188,10 @@ def create(filename: str, data: bytes, source: Dict[str, Any], prefix: Optional[
         doc["analysis"], doc["analysis_backend"] = analysis, backend
         doc["choices"] = default_choices(analysis, fmt)
         doc["status"] = "ready"
+    except ra.TooBig as exc:                                  # a gzip that unpacks to more than any structure: 413, like an upload that is too big
+        shutil.rmtree(d, ignore_errors=True)
+        raise TargetError(413, "T-TOO-BIG", f"This file is larger than the {ra.MAX_UNCOMPRESSED_BYTES >> 20} MB limit once uncompressed.",
+                          effect="Nothing was stored.") from exc
     except ra.Unreadable as exc:
         if not keep_blocked:
             shutil.rmtree(d, ignore_errors=True)
@@ -215,7 +224,7 @@ def analyse(original: Path, prefix: Optional[Path]) -> Tuple[Dict[str, Any], str
             raise ra.Unreadable("the analysis worker failed: " + " | ".join(proc.stderr.strip().splitlines()[-2:]))
         out = json.loads(proc.stdout.splitlines()[-1])
         if not out.get("ok"):
-            raise ra.Unreadable(out.get("reason", "unreadable"), out.get("line"))
+            raise (ra.TooBig if out.get("code") == ra.TooBig.code else ra.Unreadable)(out.get("reason", "unreadable"), out.get("line"))
         analysis, backend = out["analysis"], "worker"
     else:
         analysis, backend = ra.analyse_file(original), "in-process"
@@ -607,7 +616,7 @@ def supplied_pdbqt(doc: Dict[str, Any]) -> Path:
     if not doc.get("gzipped"):
         return source
     dst = source.with_name("supplied.pdbqt")
-    data = gzip.decompress(source.read_bytes())
+    data = gunzip(source.read_bytes())
     if not dst.exists() or dst.read_bytes() != data:
         from tempfile import NamedTemporaryFile
         with NamedTemporaryFile(dir=dst.parent, delete=False) as handle:
@@ -615,6 +624,15 @@ def supplied_pdbqt(doc: Dict[str, Any]) -> Path:
             staged = Path(handle.name)
         staged.replace(dst)
     return dst
+
+
+def gunzip(data: bytes) -> bytes:
+    """The bytes of a gzip file of a target, bounded (`ra.gunzip`); a stored file that cannot be unpacked is a `TargetError`."""
+    try:
+        return ra.gunzip(data)
+    except ra.Unreadable as exc:
+        raise TargetError(413 if exc.code == ra.TooBig.code else 422, exc.code or "T-UNREADABLE", f"This file cannot be unpacked: {exc.reason}.",
+                          effect="Nothing was changed.") from exc
 
 
 def _without_paths(text: str, prefix: Optional[Path] = None) -> str:
@@ -814,7 +832,7 @@ def prepare(doc: Dict[str, Any], prefix: Optional[Path] = None, log: Optional[An
             original = original_path(doc)
             src = outdir / f"{Path(doc['filename']).stem or 'receptor'}.pdbqt"
             outdir.mkdir(parents=True)
-            src.write_bytes(gzip.decompress(original.read_bytes()) if doc["gzipped"] else original.read_bytes())
+            src.write_bytes(gunzip(original.read_bytes()) if doc["gzipped"] else original.read_bytes())
             pdbqt = prepare_receptor(src, outdir, prefix, log=log)
             changes, hydrogens_added, his_applied, his_propka, metal_warnings = {"as_is": True}, False, {}, {}, []
         else:
