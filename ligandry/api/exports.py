@@ -59,6 +59,7 @@ def script(body: ScriptIn) -> str:
 def _run_like_from_plan(plan_id: str) -> Dict[str, Any]:
     """A run-shaped document (config + meta) built from a stored Plan, so one generator serves both doors."""
     try:
+        from ..plan.planner import conformer_seed_of
         from ..plan.store import NotFound, PlanStore
         from ..plan import gate as plan_gate
     except ImportError:
@@ -75,6 +76,7 @@ def _run_like_from_plan(plan_id: str) -> Dict[str, Any]:
     config = {"name": plan.get("name") or plan_id, "receptor": private.get("receptor_path") or "receptor.pdb", "engines": engines,
               "box": {"center": box.get("center"), "size": box.get("size")} if box else None, "grid_spacing": box.get("spacing", 0.375),
               "ph": (plan.get("target") or {}).get("ph") or 7.4, "flexibility": private.get("flexibility"),
-              "reads_file": private.get("reads_file") or {}}
+              "reads_file": private.get("reads_file") or {},
+              "conformer_seed": conformer_seed_of(private.get("seed"), (plan.get("molecules") or {}).get("shape_seed"))}      # as `planner.run_config`
     return {"id": plan_id, "name": plan.get("name") or plan_id, "config": config, "plan_hash": plan.get("plan_hash"),
             "meta": {"seeds": {e["engine_id"]: {"value": (e["seeds"] or [None])[0]} for e in engines}}, "record": None}
