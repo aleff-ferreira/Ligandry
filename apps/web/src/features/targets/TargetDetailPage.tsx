@@ -84,8 +84,10 @@ export function TargetDetailPage() {
   const usedCount = data.used_by?.length ?? 0;
   const draftsUsing = (drafts.data ?? []).filter((d) => d.status === 'draft' && d.target?.receptor_id === data.id);
   const heteroGroups = data.hetero ?? [];
-  const rawWaters = data.waters as typeof data.waters | number | undefined;
+  const rawWaters = data.waters as (Omit<typeof data.waters, 'choice'> & { choice?: 'remove' | 'keep' | 'selected' }) | number | undefined;
   const waterCount = typeof rawWaters === 'number' ? rawWaters : (rawWaters?.count ?? 0);
+  // What was done to the waters is the saved choice (the server also says `selected`, which the committed contract does not list yet); a document that gives only a count reads as removed, as it always did.
+  const waterChoice = typeof rawWaters === 'object' && rawWaters !== null ? (rawWaters.choice ?? 'remove') : 'remove';
   const preparedActions = data.prepared?.actions ?? [];
   const pockets = data.pockets ?? [];
   const activePocket = pockets[selectedPocketIdx] ?? pockets[0];
@@ -185,21 +187,37 @@ export function TargetDetailPage() {
         <section className="space-y-2 panel p-5 text-sm">
           <h2 className="text-base font-[600] text-ink">{copy('ui.targets.what_changed')}</h2>
           {waterCount > 0 ? (
-            <p className="text-ink-2">{copy('plan.target.report.waters_remove', { count: formatCount(waterCount) })}</p>
+            <p className="text-ink-2">
+              {waterChoice === 'keep'
+                ? copy('plan.target.report.waters_keep', { count: formatCount(waterCount) })
+                : waterChoice === 'selected'
+                  ? copy('plan.target.detail.waters_selected')
+                  : copy('plan.target.report.waters_remove', { count: formatCount(waterCount) })}
+            </p>
           ) : null}
           {heteroGroups.length > 0 ? (
-            <div className="flex flex-wrap gap-1.5 pt-1">
+            <ul className="flex flex-wrap gap-1.5 pt-1">
               {heteroGroups.map((g, idx) => {
                 const code = (g as { code?: string }).code;
                 const tagKey = g.key ?? code ?? String(idx);
                 const label = g.resname || code || g.key;
+                // What was decided for the group: kept as part of the protein, removed, or not decided yet (`null`); a server that sends no decision gets no verb rather than a wrong one.
+                const decision = g.choice === 'keep' ? copy('plan.target.detail.hetero_kept') : g.choice === 'remove' ? copy('plan.target.detail.hetero_removed') : g.choice === null ? copy('plan.target.detail.hetero_open') : null;
                 return (
-                  <Tag key={tagKey}>
-                    <span className="mono">{label}</span>
-                  </Tag>
+                  <li key={tagKey} data-hetero={tagKey}>
+                    <Tag>
+                      <span className="mono">{label}</span>
+                      {decision ? (
+                        <>
+                          {' '}
+                          <span className="ml-1">{decision}</span>
+                        </>
+                      ) : null}
+                    </Tag>
+                  </li>
                 );
               })}
-            </div>
+            </ul>
           ) : null}
           {preparedActions.length > 0 ? (
             <p className="text-xs text-ink-3">

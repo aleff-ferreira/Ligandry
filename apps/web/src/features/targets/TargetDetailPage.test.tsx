@@ -134,3 +134,48 @@ describe('Delete target', () => {
     expect(del).not.toHaveBeenCalled();
   });
 });
+
+describe('What we changed', () => {
+  const group = (resname: string, choice: 'keep' | 'remove' | null, over: Record<string, unknown> = {}) => ({ key: resname, resname, chain: 'A', count: 2, atoms: 6, category: 'ligand', choice, ...over });
+
+  it('says what was done to the waters, not what the default would be: kept waters are kept', async () => {
+    await open(receptor({ waters: { count: 3, choice: 'keep' } }));
+    expect(screen.getByText('3 waters are kept as part of the receptor.')).toBeTruthy();
+    expect(screen.queryByText(/are removed/)).toBeNull();
+  });
+
+  it('removed waters are said removed, and so are the waters of a target whose document still gives only a count', async () => {
+    await open(receptor({ waters: { count: 3, choice: 'remove' } }));
+    expect(screen.getByText(/^3 waters are removed\./)).toBeTruthy();
+    expect(screen.queryByText(/are kept/)).toBeNull();
+  });
+
+  it('a target document that gives the water count alone reads as removed, as it always did', async () => {
+    await open(receptor({ waters: 4 }));
+    expect(screen.getByText(/^4 waters are removed\./)).toBeTruthy();
+  });
+
+  it('selected waters: only the ones the person selected are kept', async () => {
+    await open(receptor({ waters: { count: 5, choice: 'selected' } }));
+    expect(screen.getByText('Only the waters you selected are kept as part of the receptor. The others are removed.')).toBeTruthy();
+    expect(screen.queryByText(/are removed\. Keep/)).toBeNull();
+  });
+
+  it('says nothing about waters when there are none', async () => {
+    await open(receptor({ waters: { count: 0, choice: 'keep' }, hetero: [group('ZN', 'keep')] }));
+    expect(screen.queryByText(/waters/)).toBeNull();
+  });
+
+  it('gives every hetero group its decision: kept, removed, or still open', async () => {
+    await open(receptor({ hetero: [group('ZN', 'keep'), group('GOL', 'remove', { category: 'additive', default: 'remove' }), group('HEM', null)] }));
+    const chip = (name: string) => document.querySelector(`[data-hetero="${name}"]`) as HTMLElement;
+    expect(chip('ZN').textContent).toBe('ZN kept');
+    expect(chip('GOL').textContent).toBe('GOL removed');
+    expect(chip('HEM').textContent).toBe('HEM your choice is open');
+  });
+
+  it('a hetero group from a server that sends no decision is listed without a verb rather than with a wrong one', async () => {
+    await open(receptor({ hetero: [{ key: 'NAG', resname: 'NAG', chain: 'B', count: 1, atoms: 14, category: 'ligand' }] }));
+    expect((document.querySelector('[data-hetero="NAG"]') as HTMLElement).textContent).toBe('NAG');
+  });
+});

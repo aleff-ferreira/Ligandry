@@ -1128,6 +1128,10 @@
     "other": "{count} drafts use this target and will need another one:"
   },
   "plan.target.detail.delete_confirm": "Delete this target permanently",
+  "plan.target.detail.waters_selected": "Only the waters you selected are kept as part of the receptor. The others are removed.",
+  "plan.target.detail.hetero_kept": "kept",
+  "plan.target.detail.hetero_removed": "removed",
+  "plan.target.detail.hetero_open": "your choice is open",
   "plan.molecules.detail.formal_charge": "Formal charge {charge}",
   "plan.molecules.detail.start_screen": "Start screen with this set",
   "plan.molecules.detail.delete": "Delete set",
