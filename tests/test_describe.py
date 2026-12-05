@@ -180,9 +180,11 @@ def test_documented_limits_of_the_unverified_engines(scratch):
 def test_presets_hold_the_exact_values_of_the_specification(scratch):
     adg = {p["id"]: p for p in presets.describe_presets("autodock-gpu")}
     assert [p["title"] for p in presets.describe_presets("autodock-gpu")] == ["Fast triage", "Balanced", "Max accuracy"]
-    assert adg["fast_triage"]["values"] == {"nrun": 10, "nev": 1_000_000, "lsit": 100}
+    # The card reads the planner's table (F077): Fast triage's evaluation limit is the `heurmax` the command carries, not a `nev` the form hides
+    # while the automatic budget is on, and Max accuracy's stopstd 0.05 is only the smallest band's (see by_free_bonds), not the headline's.
+    assert adg["fast_triage"]["values"] == {"nrun": 10, "heurmax": 1_000_000, "lsit": 100}
     assert adg["balanced"]["values"] == {"nrun": 50}
-    assert adg["max_accuracy"]["values"] == {"nrun": 200, "heurmax": 50_000_000, "stopstd": 0.05}
+    assert adg["max_accuracy"]["values"] == {"nrun": 200, "heurmax": 50_000_000}
     edges = [b["max_free_bonds"] for b in adg["balanced"]["by_free_bonds"]]
     assert edges == [8, 15, 24, None]
     assert [b["values"] for b in adg["balanced"]["by_free_bonds"]] == [
