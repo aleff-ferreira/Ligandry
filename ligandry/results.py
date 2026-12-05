@@ -833,6 +833,64 @@ def search_census(table: ResultsTable) -> Dict[str, Dict[str, int]]:
     return out
 
 
+def comparability(table: ResultsTable) -> Dict[str, Any]:
+    """What the finished results of a screen have in common, read from their own records and not asserted (UX_SPEC 6.3: the rank beside a
+    claim of comparability must be a measured claim): `{protein, box, flexibility, engine_versions, seeds}` as booleans (False only where the data
+    show a difference), `text` for what is the same and `not_comparable` for what is not.
+
+    The flexibility settings are compared the way the consensus page groups them (mode, options hash, rigid against moving), the engine versions
+    and the seeds engine by engine, and the receptor as each engine saw it (receptor mode, cofactors and waters kept or left out). The protein and
+    the box are the one the screen was started with; the box is claimed only when the screen recorded one."""
+    base = table.base or table
+    config = base.run.get("config") or {}
+    fingerprints: Dict[str, int] = {}
+    versions: Dict[str, set] = {}
+    seeds: Dict[str, set] = {}
+    receptors: Dict[str, Tuple[Any, ...]] = {}
+    for row in base.rows:
+        for engine, cell in row["engines"].items():
+            if cell.get("status") != "done":
+                continue
+            flex = cell.get("flex") or {}
+            key = f"{flex.get('mode', 'flexible')}:{(flex.get('options_hash') or '')[:8]}:{'rigid' if flex.get('free_bonds') == 0 else 'moving'}"
+            fingerprints[key] = fingerprints.get(key, 0) + 1
+            if cell.get("engine_version"):
+                versions.setdefault(engine, set()).add(str(cell["engine_version"]))
+            if cell.get("seeds") is not None:
+                seeds.setdefault(engine, set()).add(canonical_json(cell["seeds"]))
+            receptors.setdefault(engine, (cell.get("receptor_mode"), bool(cell.get("cofactors_excluded")), bool(cell.get("waters_excluded")),
+                                          tuple(cell.get("excluded_cofactors") or ())))
+    text: List[str] = []
+    different: List[str] = []
+    protein = len(set(receptors.values())) <= 1
+    if protein and config.get("receptor"):
+        text.append("same protein")
+    elif not protein:
+        different.append("the engines saw the protein differently: " + "; ".join(
+            f"{e} {r[0] or 'receptor mode not recorded'}{', cofactors left out' if r[1] else ''}{', waters left out' if r[2] else ''}" for e, r in sorted(receptors.items())))
+    if config.get("box"):
+        text.append("same box")
+    flexibility = len(fingerprints) <= 1
+    if fingerprints and flexibility:
+        text.append("same flexibility settings")
+    elif not flexibility:
+        different.append(f"{len(fingerprints)} flexibility settings in this screen ({', '.join(sorted(fingerprints))}): compare molecules within a setting")
+    versions_same = all(len(v) <= 1 for v in versions.values())
+    if versions and versions_same:
+        text.append("same engine versions")
+    elif not versions_same:
+        different.append("engine versions differ: " + "; ".join(f"{e} {', '.join(sorted(v))}" for e, v in sorted(versions.items()) if len(v) > 1))
+    seeds_same = all(len(s) <= 1 for s in seeds.values())
+    if seeds and seeds_same:
+        text.append("same seeds")
+    elif not seeds_same:
+        different.append("seeds differ: " + "; ".join(f"{e} {', '.join(sorted(s))}" for e, s in sorted(seeds.items()) if len(s) > 1))
+    if len(base.engines) > 1:
+        text.append("engines on different scoring models (ranks, not scores, compare across them)")
+    return {"protein": protein, "box": True, "flexibility": flexibility, "engine_versions": versions_same, "seeds": seeds_same,
+            "text": text, "not_comparable": different}
+
+
 HIT_NAMES_PREVIEW = 200      # the names a summary lists; `hits` is the count, `hit_names_truncated` says when the list is shorter, `ResultsTable.hit_set` has them all
 
 
@@ -949,10 +1007,21 @@ def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[s
     auc_threshold = 0.5
     low_auc = auc_val is not None and math.isfinite(auc_val) and auc_val <= auc_threshold
     gated = bool(failed_controls or low_auc)
+    # Why a control is out. A control whose AutoDock-GPU result file was read as unfinished (ADG-DLG-TRUNCATED) is not one that failed docking:
+    # the file can be complete on disk, because a screen sealed before the parser accepted the negative `Run time` the engine writes when its
+    # clock steps back kept that verdict (those rows are not migrated). Nothing here re-reads the file, so the reason says what is known and
+    # what to do.
+    failed_set = set(failed_controls)
+    failed_codes = {r["ligand"]: (r["engines"].get(engine or "") or {}).get("code") for r in table.rows if r["ligand"] in failed_set}
+    unfinished_only = bool(failed_controls) and all(code == "ADG-DLG-TRUNCATED" for code in failed_codes.values())
+    named = ", ".join(failed_controls)
+    unfinished_text = (f"designated positive control(s) were not scored ({named}): AutoDock-GPU's result file was read as unfinished (ADG-DLG-TRUNCATED), "
+                       "and a screen made by an earlier version of Ligandry could give that verdict to a complete file; retry the molecule to read it again")
     if failed_controls and low_auc:
         reason_code: Optional[str] = "HIT_GATED_CONTROL_FAILED"
         reason: Optional[str] = (
-            f"Hit calls withheld: control ROC-AUC is {auc_val:.2f} (<= {auc_threshold:.2f}) and designated positive control(s) failed ({', '.join(failed_controls)})."
+            f"Hit calls withheld: control ROC-AUC is {auc_val:.2f} (<= {auc_threshold:.2f}) and "
+            + (f"{unfinished_text}." if unfinished_only else f"designated positive control(s) failed ({named}).")
         )
     elif low_auc:
         reason_code = "HIT_GATED_LOW_AUC"
@@ -961,7 +1030,7 @@ def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[s
         )
     elif failed_controls:
         reason_code = "HIT_GATED_CONTROL_FAILED"
-        reason = f"Hit calls withheld: designated positive control(s) failed docking ({', '.join(failed_controls)})."
+        reason = f"Hit calls withheld: {unfinished_text}." if unfinished_only else f"Hit calls withheld: designated positive control(s) failed docking ({named})."
     else:
         reason_code = None
         reason = None
@@ -978,6 +1047,7 @@ def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[s
         "raw_hit_names": raw_hit_names,
         "raw_hit_names_truncated": len(raw_hit_names) < raw_hit_count,
         "failed_controls": failed_controls,
+        "failed_control_codes": {name: code for name, code in failed_codes.items() if code},         # why each one is out, as its engine said it
     }
     out["hit_gated"] = gated
     out["hit_gate"] = hit_gate

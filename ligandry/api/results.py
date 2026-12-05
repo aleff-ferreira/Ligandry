@@ -190,6 +190,8 @@ class PageOfLigandResultRow(BaseModel):
 
 
 class Comparable(BaseModel):
+    """What the finished results of the screen share (`text`) and where they differ (`not_comparable`), read from their own records; a flag is
+    false only where the data show a difference."""
     model_config = ConfigDict(extra="allow")
     protein: bool
     box: bool
@@ -197,6 +199,7 @@ class Comparable(BaseModel):
     engine_versions: bool
     seeds: bool
     text: List[str]
+    not_comparable: List[str] = Field(default_factory=list)
 
 
 class HitGateDoc(BaseModel):
@@ -210,6 +213,7 @@ class HitGateDoc(BaseModel):
     raw_hit_names: List[str] = Field(default_factory=list)
     raw_hit_names_truncated: bool = Field(False, description="`raw_hit_names` is a preview: `raw_hits` is the count")
     failed_controls: List[str] = Field(default_factory=list)
+    failed_control_codes: Dict[str, str] = Field(default_factory=dict, description="control -> the code its engine gave for the failure (for example `ADG-DLG-TRUNCATED`)")
 
 
 class SummaryFound(BaseModel):
@@ -280,6 +284,7 @@ class ResultsSummary(BaseModel):
     hits: Optional[int] = None
     hit_names: Optional[List[str]] = None
     hit_names_truncated: Optional[bool] = None
+    not_comparable: Optional[List[str]] = Field(None, description="where the results of the screen differ (the same list as `found.comparable.not_comparable`)")
     hit_gated: Optional[bool] = None
     hit_gate: Optional[HitGateDoc] = None
     engine: Optional[str] = None
@@ -937,9 +942,8 @@ def results_summary(run_id: str, hit_rule: Optional[str] = Query(None, descripti
     out["found"] = {"text": text, "hits": n, "rule": rule, "hit_names": out.get("hit_names", []),
                     "hit_names_truncated": bool(out.get("hit_names_truncated", False)),
                     "hit_gated": hit_gated, "hit_gate": hit_gate,
-                    "comparable": {"protein": True, "box": True, "flexibility": True, "engine_versions": True, "seeds": True,
-                                   "text": ["same protein", "same box", "same flexibility settings"] + (
-                                       ["engines on different scoring models (ranks, not scores, compare across them)"] if len(table.engines) > 1 else [])}}
+                    "comparable": shaped.comparability(table)}        # read from the results, never asserted
+    out["not_comparable"] = out["found"]["comparable"]["not_comparable"]
     out["per_engine"] = per_engine
     out["cofactor_warnings"] = cofactor_warnings
     out["unit"], out["direction"] = unit, direction
