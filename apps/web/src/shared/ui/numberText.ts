@@ -10,7 +10,7 @@
 //   after one to three digits that do not start with zero                1,234,567  1,234.5  1.234,5  1 234,5
 //   anything else with a comma or a space inside is not a number         1,2,3  1 5  12,34,56
 //
-// A point stays a decimal mark (the interface's own), so 1.234 is 1.234.
+// A point stays a decimal mark (the interface's own), so 1.234 is 1.234. An exponent is read after a plain mantissa: 1e-3, 2.5E4.
 
 export type NumberReading =
   /** Nothing to read yet: no text, or only a sign or a separator. */
@@ -37,6 +37,14 @@ export function readNumber(text: string): NumberReading {
   const sign = signed?.[1] === '-' ? -1 : 1;
   let body = signed?.[2] ?? '';
   if (body === '' || body === '.' || body === ',') return { kind: 'empty' };
+
+  // An exponent (1e-3, 2.5E4), the way a very small or very large setting is written: a plain mantissa (digits and one point) and a whole-number exponent.
+  // A comma or a space is read only in a number without one; `1e` and `1e-` are not finished and are not numbers yet.
+  const scientific = /^(\d+\.?\d*|\.\d+)[eE]([+-]?\d+)$/.exec(body);
+  if (scientific) {
+    const n = finite(sign * Number(`${scientific[1]}e${scientific[2]}`));
+    return n === null ? BAD : { kind: 'value', value: n, reformatted: false };
+  }
 
   let reformatted = false;
   if (/\s/.test(body)) {
