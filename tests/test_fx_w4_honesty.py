@@ -136,3 +136,61 @@ def test_the_reset_has_the_guards_of_the_snooze_route(client, scratch):
     assert anonymous.status_code == 401
     assert list(stored_snoozes()) == ["ENG-STALE:gnina"], "a refused reset must change nothing"
     assert client.delete("/api/home/attention/snoozes").json()["cleared"] == 1
+
+
+# ---- H3: the bell lists what the badge counts ------------------------------------------------------------------------------------
+FIX = {"id": "x", "label": "x", "kind": "navigate", "to": "/", "patch": None, "command": None, "check_ids": None, "component": None}
+
+
+def synthetic(count):
+    return [{"id": f"X-{n}:a", "code": f"X-{n}", "text": f"item {n}", "blocking": n == 0, "snoozed_until": None, "fix": FIX} for n in range(count)]
+
+
+def test_the_bell_lists_every_notice_that_is_not_snoozed_while_home_lists_three_and_counts_the_rest(client, monkeypatch):
+    items = synthetic(5)
+    monkeypatch.setattr(homedoc, "attention_items", lambda facts: items)
+    home = client.get("/api/home").json()
+    assert [i["id"] for i in home["attention"]] == ["X-0:a", "X-1:a", "X-2:a"] and home["attention_more"] == 2         # the strip: three and "N more"
+    r = client.get("/api/home/attention")
+    assert r.status_code == 200, r.text
+    documented(r, "get", "/api/home/attention")
+    assert [i["id"] for i in r.json()["items"]] == [i["id"] for i in items], "the bell lists all of them, most pressing first"
+    assert r.json()["items"][0]["blocking"] is True
+    assert client.get("/api/status").json()["attention"] == len(r.json()["items"]) == 5, "what the badge counts is what the bell lists"
+
+
+def test_an_item_of_the_bell_is_the_item_of_home_word_for_word(client, scratch):
+    a_stale_engine(scratch)
+    on_home = {i["id"]: i for i in client.get("/api/home").json()["attention"]}
+    in_bell = {i["id"]: i for i in notices(client)["items"]}
+    assert "ENG-STALE:gnina" in on_home and on_home.items() <= in_bell.items(), "the same shape, the same sentence, the same fix"
+
+
+def test_the_bell_leaves_out_what_is_snoozed_and_gets_it_back_with_the_reset(client, scratch):
+    a_stale_engine(scratch)
+    before = [i["id"] for i in notices(client)["items"]]
+    assert "ENG-STALE:gnina" in before
+    assert client.post("/api/home/attention/ENG-STALE:gnina/snooze", json={"days": 7}).status_code == 200
+    after = notices(client)["items"]
+    assert [i["id"] for i in after] == [i for i in before if i != "ENG-STALE:gnina"]
+    assert client.get("/api/status").json()["attention"] == len(after)
+    assert client.delete("/api/home/attention/snoozes").status_code == 200
+    assert [i["id"] for i in notices(client)["items"]] == before
+
+
+def test_the_notice_that_the_home_card_already_is_is_still_in_the_bell(client, scratch):
+    """The strip does not repeat the screen or draft its primary card is about (UX_SPEC 2.5); the badge counts it, so the bell must list it."""
+    from ligandry.api import runstate
+
+    db = runstate.store()
+    stopped = db.create_run("stopped one", {})
+    db.set_status(stopped, "running")                                               # no process in this server: it is reconciled to interrupted
+    home = client.get("/api/home").json()
+    assert home["rule_id"] == 4 and f"RUN-STOPPED:{stopped}" not in [i["id"] for i in home["attention"]]
+    listed = [i["id"] for i in notices(client)["items"]]
+    assert f"RUN-STOPPED:{stopped}" in listed
+    assert client.get("/api/status").json()["attention"] == len(listed)
+
+
+def test_the_list_of_the_bell_needs_a_session(client, scratch):
+    assert TestClient(app, base_url=BASE).get("/api/home/attention").status_code == 401
