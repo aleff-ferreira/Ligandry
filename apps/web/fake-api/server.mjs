@@ -1090,7 +1090,9 @@ async function api(req, res, url, sel) {
   }
   for (const action of ['stop', 'pause', 'resume', 'restart', 'duplicate', 'followup', 'retry']) {
     const m = is('POST', `/api/runs/{id}/${action}`);
-    if (m) return send(res, 200, { ok: true, id: m.id, action, status: action === 'pause' ? 'paused' : action === 'resume' ? 'running' : 'stopped' });
+    // The answer of a control carries the words the page prints (API_CONTRACT 8.6): what Stop discards, what Pause waits for.
+    const message = action === 'stop' ? 'The molecule in progress is discarded and will be redone if you continue. Finished molecules are kept.' : action === 'pause' ? 'Pausing: the molecule in progress is finished first.' : undefined;
+    if (m) return send(res, 200, { ok: true, id: m.id, action, status: action === 'pause' ? 'paused' : action === 'resume' ? 'running' : 'stopped', ...(message ? { message } : {}) });
   }
   {
     const m = is('GET', '/api/runs/{id}');

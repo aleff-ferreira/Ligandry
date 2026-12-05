@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { atomicNumber, elementFromAutoDockType, elementFromPdb } from './elements';
 import { isPolymerResidue, parseStructure } from './structure';
 
-import { pdbAtom } from './fixtures';
+import { demoLigandSdf, pdbAtom } from './fixtures';
 
 const pdb = (serial: number, name: string, res: string, chain: string, seq: number, x: number, y: number, z: number, element: string, record: 'ATOM  ' | 'HETATM' = 'ATOM  ', alt = ' '): string => {
   const line = pdbAtom(serial, name.trim(), res, chain, seq, [x, y, z], element, record);
@@ -172,6 +172,31 @@ describe('parseStructure', () => {
     expect(parseStructure('').count).toBe(0);
     expect(parseStructure('hello\nworld\nthis is not a structure\n').count).toBe(0);
     expect(parseStructure('a\nb\nc\n  3  2  0  0  0  0            999 V3000\n').count).toBe(0);
+  });
+
+  // N050: a PDB followed by an SDF (a receptor and a pose joined into one text) was read as a PDB that has no ligand: the block was skipped without a word.
+  it('N050: reads an SDF block that follows PDB records as one more group, the ligand, instead of skipping it', () => {
+    const receptor = [pdb(1, 'N', 'ALA', 'A', 1, 0, 0, 0, 'N'), pdb(2, 'CA', 'ALA', 'A', 1, 1.46, 0, 0, 'C'), pdb(3, 'C', 'ALA', 'A', 1, 2, 1.4, 0, 'C'), 'END'].join('\n');
+    const alone = parseStructure(demoLigandSdf());
+    const joined = parseStructure(`${receptor}\n${demoLigandSdf()}`);
+    expect(joined.format).toBe('pdb');
+    expect(joined.count).toBe(3 + alone.count);
+    expect(joined.stats.atoms).toBe(3 + alone.count);
+    expect(joined.stats.hydrogens).toBe(alone.stats.hydrogens);
+    expect(joined.stats.chains).toEqual(['A']);                          // the ligand is a hetero group, not a chain
+    const ligand = joined.residues[joined.residues.length - 1]!;
+    expect(ligand).toMatchObject({ name: 'LIG', hetero: true, start: 3, end: 3 + alone.count });
+    expect(Array.from(joined.residueOf.slice(3))).toEqual(Array(alone.count).fill(joined.residues.length - 1));
+    // the atoms are the SDF's (moved after the receptor's) and so are its stated bonds, renumbered
+    expect(Array.from(joined.xyz.slice(9, 12))).toEqual(Array.from(alone.xyz.slice(0, 3)));
+    expect(joined.statedBonds).not.toBeNull();
+    expect(Array.from(joined.statedBonds!)).toEqual(Array.from(alone.statedBonds!, (index) => index + 3));
+    expect(Array.from(joined.bondOrders!)).toEqual(Array.from(alone.bondOrders!));
+    expect(joined.bounds!.max[0]).toBeGreaterThanOrEqual(alone.bounds!.max[0]);
+    // a PDB alone, and an SDF alone, are as they were
+    expect(parseStructure(receptor).count).toBe(3);
+    expect(parseStructure(receptor).residues).toHaveLength(1);
+    expect(alone.format).toBe('sdf');
   });
 
   it('tells polymer residues from ligands', () => {

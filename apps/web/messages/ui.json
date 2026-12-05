@@ -398,8 +398,11 @@
   "ui.home.rule.3.body": "About {range} left (estimate).",
   "ui.home.rule.3.primary": "Open screen",
   "ui.home.rule.4.title": "This screen stopped when Ligandry stopped",
-  "ui.home.rule.4.body": "Resume skips the {done} molecules that are finished.",
-  "ui.home.rule.4.primary": "Resume",
+  "ui.home.rule.4.body": {
+    "one": "Continue skips the {done} molecule that is finished.",
+    "other": "Continue skips the {done} molecules that are finished."
+  },
+  "ui.home.rule.4.primary": "Continue",
   "ui.home.rule.4.secondary": "See what is done",
   "ui.home.rule.5.title": "“{name}” needs {n} decisions before it can start",
   "ui.home.rule.5.primary": "Continue the draft",
@@ -1505,7 +1508,8 @@
   "ui.rescore_page.subtitle": "Score a docked pose with GNINA --score_only across water treatments.",
   "ui.rescore_page.ligand_label": "Ligand",
   "ui.rescore_page.source_engine_label": "Source pose engine",
-  "ui.rescore_page.pose_rank_label": "Pose rank",
+  "ui.rescore_page.pose_rank_label": "Pose number",
+  "ui.rescore_page.pose_option": "Pose {n}",
   "ui.rescore_page.cnn_mode_label": "CNN mode",
   "ui.rescore_page.minimize_label": "Minimize (--minimize)",
   "ui.rescore_page.treatments_label": "Water treatments",

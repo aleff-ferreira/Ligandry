@@ -2,12 +2,12 @@
 // default on, AC-EXPORT-01), RigidStamp notice (AC-EXPORT-02), desktop structure sessions (PyMOL/ChimeraX), SLURM/Bash
 // pipeline scripts, pre-build archive manifest preview, bundle polling, and zero host paths.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { api, asAppError, exportJobQuery, fetchText, openStream, unwrap, type ExportIn } from '../../shared/api';
 import { formatBytes, formatCount } from '../../shared/lib';
 import { copy } from '../../shared/messages';
-import { RunStateNotice, useWatchedRun } from '../../shared/run-state';
+import { RunStateNotice, ScreenRoute, useWatchedRun } from '../../shared/run-state';
 import { useBreadcrumb } from '../../shared/shell';
 import {
   Banner,
@@ -21,13 +21,18 @@ import {
   StatusPill,
   TextField,
 } from '../../shared/ui';
+import { bundleState, type ExportDocLike } from './bundleState';
 
 type ExportWhatMode = 'all' | 'filter' | 'top';
 type ViewerScriptMode = 'none' | 'pymol' | 'chimerax';
 type ScriptFormatMode = 'bash' | 'slurm';
 
+/** The page is keyed by the screen: moving from one screen's export to another's must not carry the choices of the first over (N088). */
 export function ExportPage() {
-  const { id = 'run-finished' } = useParams({ strict: false }) as { id?: string };
+  return <ScreenRoute>{(id) => <Export key={id} id={id} />}</ScreenRoute>;
+}
+
+function Export({ id }: { id: string }) {
   // The page reads the run while it runs, and says so: an export made now holds only what is finished (F203).
   const { run } = useWatchedRun(id);
 
@@ -113,10 +118,8 @@ export function ExportPage() {
     ...exportJobQuery(exportId ?? ''),
     enabled: Boolean(exportId),
     refetchIntervalInBackground: true,
-    refetchInterval: (q) => {
-      const st = (q.state.data as { status?: string } | undefined)?.status;
-      return st === 'finished' || st === 'done' || st === 'ready' || st === 'failed' ? false : 1500;
-    },
+    // Asked again only while the bundle is being made: at any other state, a state of this page's own list or not, nothing more will change (N005).
+    refetchInterval: (q) => (q.state.error ? false : bundleState(q.state.data as ExportDocLike | undefined).pollMs),
   });
 
   const exportEvents = createExport.data?.job?.events_url;
@@ -143,16 +146,16 @@ export function ExportPage() {
   });
 
   const isRigid = run.data?.banner?.stamp === 'rigid_body' || run.data?.flexibility?.mode === 'rigid';
-  const polledDoc = polledExport.data as { status?: string; download_url?: string; error?: string | null } | undefined;
-  const bundleStatus = polledDoc?.status ?? (exportRes as { status?: string } | undefined)?.status ?? 'running';
-  const bundleReady = bundleStatus === 'finished' || bundleStatus === 'done' || bundleStatus === 'ready';
+  const polledDoc = polledExport.data as (ExportDocLike & { download_url?: string }) | undefined;
+  const bundle = bundleState(polledDoc ?? (exportRes as ExportDocLike | undefined));
+  const bundleReady = bundle.state === 'ready';
+  const bundleFailed = bundle.state === 'failed';
   const downloadHref =
     polledDoc?.download_url ??
     exportRes?.download_url ??
     (exportId ? `/api/exports/${encodeURIComponent(exportId)}/download` : null);
   const scriptText = scriptPreview.data ?? null;
   const manifestDoc = manifestPreview.data ?? exportRes?.preview ?? null;
-  const bundleFailed = bundleStatus === 'failed';
 
 
   return (
@@ -331,8 +334,18 @@ export function ExportPage() {
         {exportId ? (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2 border border-line p-3 text-sm text-ink-2">
             <div className="flex items-center gap-2">
-              <StatusPill kind={bundleFailed ? 'failure' : bundleReady ? 'done' : 'running'} />
-              <span role="status">{bundleFailed ? copy('results.export.failed') : bundleReady ? copy('results.export.ready') : exportId}</span>
+              {bundle.state === 'unknown' ? null : <StatusPill kind={bundle.cancelled ? 'stopped' : bundleFailed ? 'failure' : bundleReady ? 'done' : 'running'} />}
+              <span role="status">
+                {bundleFailed
+                  ? bundle.cancelled
+                    ? copy('results.export.cancelled')
+                    : copy('results.export.failed')
+                  : bundleReady
+                    ? copy('results.export.ready')
+                    : bundle.state === 'unknown'
+                      ? copy('results.export.status_unknown', { status: bundle.status })
+                      : exportId}
+              </span>
             </div>
             {bundleReady && downloadHref ? (
               <a href={downloadHref} download className="no-underline">
@@ -348,7 +361,7 @@ export function ExportPage() {
           </div>
         ) : null}
 
-        {bundleFailed && polledDoc?.error ? <Banner kind="failure" title={polledDoc.error} /> : null}
+        {bundleFailed && bundle.words ? <Banner kind={bundle.cancelled ? 'heads_up' : 'failure'} title={bundle.words} /> : null}
         {polledExport.error ? <ErrorPanel error={asAppError(polledExport.error)} /> : null}
         {createExport.error ? <ErrorPanel error={asAppError(createExport.error)} /> : null}
         {manifestPreview.error ? <ErrorPanel error={asAppError(manifestPreview.error)} /> : null}

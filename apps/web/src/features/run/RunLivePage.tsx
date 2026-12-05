@@ -1,7 +1,7 @@
 // RUN.LIVE (UX_SPEC 6.1, route /screens/$id): live and finished screen view with SSE stream sync (snapshot is truth),
 // Run Banner, molecule funnel, honest batch progress, capability-honest Stop/Pause notes, and virtualised log sheet.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -21,6 +21,7 @@ import { Funnel, RunPipelineStrip, Sparkline, engineStyle } from '../../shared/c
 import { formatCount, formatDecimal, formatDuration } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { NoticeRow, groupNotices } from '../../shared/notices';
+import { ScreenRoute } from '../../shared/run-state';
 import { useBreadcrumb, useFeature, usePageShortcut, useRunBanner } from '../../shared/shell';
 import { LIVE_TOP_K, addLiveHits, hitsFromResultRows, type LiveHitsByEngine, type LiveScoredHit } from './liveHits';
 import {
@@ -100,8 +101,7 @@ function liveScoreKind(unit?: string | null): FigureProps['kind'] {
  * route, and B must not show A's counts, rates and molecules (F205).
  */
 export function RunLivePage() {
-  const { id = 'run-finished' } = useParams({ strict: false }) as { id?: string };
-  return <RunLive key={id} id={id} />;
+  return <ScreenRoute>{(id) => <RunLive key={id} id={id} />}</ScreenRoute>;
 }
 
 function RunLive({ id }: { id: string }) {
@@ -157,6 +157,14 @@ function RunLive({ id }: { id: string }) {
   }, [data?.engines]);
 
   const isLiveStatus = data?.status === 'running' || data?.status === 'queued';
+
+  // The stream's handler reads the lane metadata as it is when an event arrives. The map is a new object whenever the run document is read again
+  // (a lane's progress is enough), so it is a ref and not a dependency of the effect below: that would close the stream and open it again on
+  // every read, and events arriving in between are missed or replayed (N083).
+  const engineMetaRef = useRef(engineMetaById);
+  useEffect(() => {
+    engineMetaRef.current = engineMetaById;
+  }, [engineMetaById]);
 
   useEffect(() => {
     if (!isLiveStatus) return;
@@ -240,7 +248,7 @@ function RunLive({ id }: { id: string }) {
               score_figure?: FigureLike & { label?: string | null };
             };
             if (r.status === 'done' && !r.invalid && typeof r.ligand === 'string' && typeof r.engine === 'string' && typeof r.score === 'number' && Number.isFinite(r.score)) {
-              const laneMeta = engineMetaById[r.engine];
+              const laneMeta = engineMetaRef.current[r.engine];
               incomingHits.push({
                 ligand: r.ligand,
                 engine: r.engine,
@@ -267,7 +275,7 @@ function RunLive({ id }: { id: string }) {
       handle.close();
       if (streamRef.current === handle) streamRef.current = null;
     };
-  }, [id, isLiveStatus, data?.urls?.events, data?.epoch, refetch, engineMetaById]);
+  }, [id, isLiveStatus, data?.urls?.events, data?.epoch, refetch]);
 
   // After a reload the stream replays only what comes next, so "leading molecules" would be the leading ones since this tab
   // connected. Once, when a screen that has scored molecules is opened, start from the server's best rows of each engine (F019).

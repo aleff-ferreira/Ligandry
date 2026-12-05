@@ -435,6 +435,19 @@ export const posesQuery = (id: string, ligand: string) =>
     staleTime: STALE.live,
   });
 
+/**
+ * The molecule's audit after the run (API_CONTRACT 7.13): the FlexAudit with `engine_confirmed` and the measured `frozen_verified` filled in. The molecule document
+ * carries only the address (`urls.flex`), never the audit, and the route measures the frozen bonds over the molecule's poses, so a page asks for it when it shows it.
+ * A molecule that came as a PDBQT was never audited: the route still answers, with empty `counts` and `bonds` and no drawing.
+ */
+export const resultFlexQuery = (id: string, ligand: string) =>
+  queryOptions({
+    queryKey: keys.resultFlex(id, ligand),
+    queryFn: async () => unwrap(await api.GET('/api/runs/{id}/results/{ligand}/flex', { params: { path: { id, ligand } } })),
+    staleTime: STALE.catalogue,
+    retry: false,
+  });
+
 /** The energy terms of the best pose (API_CONTRACT 9.4): `{ available: true, terms, torsional_breakdown, score_with_term, score_without_term }` or `{ available: false, reason }`. */
 export interface EnergyDoc {
   available: boolean;

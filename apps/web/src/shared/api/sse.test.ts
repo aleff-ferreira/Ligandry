@@ -86,6 +86,28 @@ describe('openStream reconnect and visibility (UX_SPEC 10.6)', () => {
     expect(onEvents).toHaveBeenCalledTimes(1);
   });
 
+  // N084: the sentence of the Run page says "Live stream is quiet; refreshing from snapshots" (UX_SPEC 6.1: 30 s of silence, snapshot polling every 5 s).
+  // The polling is the stream's own: it asks its owner for a snapshot (`onResync('quiet')`) every 5 s while it is quiet, and stops when an event arrives.
+  it('N084: after 30 s of silence it says quiet and asks for a snapshot every 5 s, and an event ends that', () => {
+    const states: string[] = [];
+    const resyncs: string[] = [];
+    const handle = openStream({ url: '/api/runs/x/events?v=2', scope: 'n084-quiet', onEvents: vi.fn(), onState: (s) => states.push(s), onResync: (reason) => resyncs.push(reason) });
+    const source = FakeEventSource.all[0]!;
+    source.onopen!();
+    vi.advanceTimersByTime(29_000);
+    expect(states).not.toContain('quiet');
+    vi.advanceTimersByTime(1_000);
+    expect(states.at(-1)).toBe('quiet');
+    expect(resyncs).toEqual([]);
+    vi.advanceTimersByTime(15_000);
+    expect(resyncs).toEqual(['quiet', 'quiet', 'quiet']);
+    source.emit(1);
+    expect(states.at(-1)).toBe('live');
+    vi.advanceTimersByTime(25_000);
+    expect(resyncs).toHaveLength(3);
+    handle.close();
+  });
+
   it('an error of a source that was replaced does not close the one that replaced it', () => {
     const handle = openStream({ url: '/api/runs/x/events?v=2', scope: 'f235-stale', onEvents: vi.fn() });
     const first = FakeEventSource.all[0]!;

@@ -1,11 +1,12 @@
 // RECORD (UX_SPEC 6.7, route /screens/$id/record): sealed scientific record with hashes, inputs, commands, decisions
 // and acknowledgements (AC-RECORD-02), policies, host fingerprint, editable notes, hash verification, and actions.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate, useParams } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { api, asAppError, keys, recordQuery, runQuery, unwrap } from '../../shared/api';
 import { formatHash, formatRelative } from '../../shared/lib';
 import { copy } from '../../shared/messages';
+import { ScreenRoute } from '../../shared/run-state';
 import { useBreadcrumb } from '../../shared/shell';
 import { Banner, Button, CodeBlock, CopyField, EngineChip, ErrorPanel, Skeleton, StatusPill, Tag, TextArea, useCopy, useToast, type StateKind } from '../../shared/ui';
 import { hostLine, type RecordHost } from './host';
@@ -26,8 +27,7 @@ const VERDICT_WORD: Record<Verdict, () => string> = {
  * route, and B must not show, or save, A's notes (F205).
  */
 export function RecordPage() {
-  const { id = 'run-finished' } = useParams({ strict: false }) as { id?: string };
-  return <RecordView key={id} id={id} />;
+  return <ScreenRoute>{(id) => <RecordView key={id} id={id} />}</ScreenRoute>;
 }
 
 function RecordView({ id }: { id: string }) {

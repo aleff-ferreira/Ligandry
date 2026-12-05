@@ -578,6 +578,31 @@ describe('ResultsPage', () => {
     expect(container.querySelectorAll('[data-hit-badge]').length).toBe(1);
   });
 
+  // N029: the summary lists at most 200 hit names (`hit_names_truncated` says when it is shorter than `hits`); whether a molecule is a hit is `is_hit` of its row.
+  it('N029: draws the hit badge on every row the server marks as a hit, even when the summary\'s capped list of names does not hold it', async () => {
+    const row = (ligand: string, rank: number, isHit: boolean) => ({
+      rank, ligand, status: 'done', is_hit: isHit,
+      scores: { autodock_dg: { state: 'value', value: -9 + rank / 10, unit: 'kcal/mol', basis: 'autodock-gpu' } },
+    });
+    const rows = [row('lig_first', 1, true), row('lig_second', 2, true), row('lig_third', 3, false), row('lig_beyond_the_list', 4, true)];
+    const { container } = await mountResults(rows, {
+      text: '3 of 4 molecules are hits.',
+      found: { hits: 3, hit_names: ['lig_first'], hit_names_truncated: true, total: 4, text: '3 of 4 molecules are hits.', hit_gated: false, rule: { kind: 'top_n', text: 'top 3' } },
+      hit_gated: false,
+    });
+    const badged = Array.from(container.querySelectorAll('[data-result-row]')).filter((tr) => tr.querySelector('[data-hit-badge]')).map((tr) => tr.getAttribute('data-result-row'));
+    expect(badged).toEqual(['lig_first', 'lig_second', 'lig_beyond_the_list']);
+  });
+
+  it('N029: a row that says it is not a hit has no badge, and a withheld hit call (hit gate) shows none at all', async () => {
+    const row = (ligand: string, isHit: boolean) => ({ rank: 1, ligand, status: 'done', is_hit: isHit, scores: { autodock_dg: { state: 'value', value: -9, unit: 'kcal/mol', basis: 'autodock-gpu' } } });
+    const open = await mountResults([row('lig_listed_but_not_a_hit', false)], { text: '0 hits.', found: { hits: 0, hit_names: ['lig_listed_but_not_a_hit'], total: 1, text: '0 hits.', hit_gated: false }, hit_gated: false });
+    expect(open.container.querySelector('[data-hit-badge]')).toBeNull();
+    cleanup();
+    const gated = await mountResults([row('lig_gated', true)], { text: '0 validated hits.', hit_gated: true, hit_gate: { gated: true, reason_code: 'HIT_GATED_LOW_AUC', reason: 'Control ROC-AUC 0.42 <= 0.50.', auc: 0.42, auc_threshold: 0.5, raw_hits: 1, raw_hit_names: ['lig_gated'] } });
+    expect(gated.container.querySelector('[data-hit-badge]')).toBeNull();
+  });
+
   it('surfaces cofactor-free receptor warning banner when extension engines excluded cofactors', async () => {
     const rows = [
       {
@@ -596,7 +621,9 @@ describe('ResultsPage', () => {
     });
     const banner = container.querySelector('[data-results-cofactor-warning]') as HTMLElement;
     expect(banner).toBeTruthy();
-    expect(banner.textContent).toContain('boltz2');
+    // N049: the engine is named as the interface names it (the chip's name), not by the id the server uses
+    expect(banner.textContent).toContain('Boltz-2');
+    expect(banner.textContent).not.toContain('boltz2');
     expect(banner.textContent).toContain('ZN, CA');
   });
 
@@ -618,7 +645,8 @@ describe('ResultsPage', () => {
     });
     const banner = container.querySelector('[data-results-cofactor-warning]') as HTMLElement;
     expect(banner).toBeTruthy();
-    expect(banner.textContent).toContain('boltz2');
+    expect(banner.textContent).toContain('Boltz-2');
+    expect(banner.textContent).not.toContain('boltz2');
     expect(banner.textContent).toContain('sequence-only prediction; no cofactors or waters in input');
     expect(banner.textContent).not.toContain('excluded');
   });
