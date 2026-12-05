@@ -83,6 +83,20 @@ const PAGE_BATCH = 200;
 /** How often the page asks again while the properties of a set are being calculated. */
 const PROPERTIES_POLL_MS = 1500;
 
+/** The controls of a saved set: its molecules that hold a control role, as the server's rows say (a control is not a name the draft remembers; a run counts a name that holds no role as a binder). */
+async function controlsOfSet(id: string): Promise<string[]> {
+  const names: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = normalizeLigandPage(
+      unwrap(await api.GET('/api/libraries/{id}', { params: { path: { id }, query: { filter: 'role in control_binder,control_nonbinder', limit: 1000, ...(cursor ? { cursor } : {}) } } })),
+    );
+    for (const row of page.rows) if (row.role) names.push(row.name);
+    cursor = page.nextCursor ?? undefined;
+  } while (cursor);
+  return names;
+}
+
 export function NewMoleculesPage() {
   const queryClient = useQueryClient();
   const { draft, patch, planApi } = useWizard();
@@ -238,22 +252,49 @@ export function NewMoleculesPage() {
     [problemRows],
   );
 
-  const selectLibrary = useCallback(
-    (id: string, doc?: LibrarySummary) => {
+  // Choosing another set: its controls are the molecules of that set that hold a control role (N067). The earlier controls are named for another set, so they are not
+  // carried over by name (a run would count a name that holds no role there as a binder); the ones that are not controls in the new set are taken out, and the page says which.
+  const [controlsNote, setControlsNote] = useState<{ names: string[]; unchecked: boolean } | null>(null);
+  // Read when a set is chosen, not when the page draws: the callback keeps its identity (the margin notes below are built from it).
+  const earlierControlsRef = useRef<string[]>([]);
+  earlierControlsRef.current = draft?.molecules?.controls ?? [];
+  const activeLibraryRef = useRef<string | null>(null);
+  activeLibraryRef.current = activeLibraryId;
+  const chooseLibrary = useCallback(
+    async (id: string, doc?: LibrarySummary) => {
       if (doc) {
         void queryClient.invalidateQueries({ queryKey: keys.libraries() });
       }
+      const earlierControls = earlierControlsRef.current;
+      let controls = earlierControls;
+      let unchecked = false;
+      if (id !== activeLibraryRef.current) {
+        try {
+          controls = await controlsOfSet(id);
+        } catch {
+          controls = [];
+          unchecked = true;
+        }
+      }
+      const dropped = earlierControls.filter((name) => !controls.includes(name));
+      setControlsNote(dropped.length > 0 ? { names: dropped, unchecked } : null);
       patch({
         molecules: {
           library_id: id,
           selection: null,
-          controls: [],
+          controls,
           shape: shapeChoice,
           shape_seed: shapeSeed,
         },
       });
     },
     [patch, queryClient, shapeChoice, shapeSeed],
+  );
+  const selectLibrary = useCallback(
+    (id: string, doc?: LibrarySummary) => {
+      void chooseLibrary(id, doc);
+    },
+    [chooseLibrary],
   );
 
   // Mutations:
@@ -633,6 +674,12 @@ export function NewMoleculesPage() {
     >
       <div className="space-y-6" data-new-molecules="">
         <span className="sr-only">NEW.MOLECULES</span>
+
+        {controlsNote ? (
+          <div data-controls-note="">
+            <Banner kind="info" live="status" title={controlsNote.unchecked ? copy('plan.molecules.controls.unchecked', { names: controlsNote.names.join(', ') }) : copy('plan.molecules.controls.dropped', { names: controlsNote.names.join(', ') })} onDismiss={() => setControlsNote(null)} dismissLabel={copy('plan.molecules.controls.dismiss')} />
+          </div>
+        ) : null}
 
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-2 border border-line px-4 py-3">
           <p className="text-sm text-ink-2">{copy('ui.protonation.hint')}</p>
