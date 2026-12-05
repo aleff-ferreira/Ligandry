@@ -65,6 +65,9 @@ export function detectWebGL2(): boolean {
   try {
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('webgl2');
+    // The question is answered: the context made to ask it goes back at once, not when the collector gets to it (a browser
+    // keeps about sixteen live contexts, and this one would count against the viewer's for as long as the page lives).
+    ctx?.getExtension('WEBGL_lose_context')?.loseContext();
     cachedWebGL2 = Boolean(ctx);
     return cachedWebGL2;
   } catch {
@@ -416,7 +419,14 @@ export function ViewerShell({
 
   const hasScene = parsed.atomCount > 0 || Boolean(box) || poses.length > 0;
   const failed = lifecycle === 'failed';
-  const showStage = webgl2 && !failed && hasScene;
+  // A stage that has been shown stays while the page fetches again what it shows (the old text is gone and the new one is not
+  // here yet, as when the target report switches between the original and the prepared file). Going and coming back would make
+  // a new canvas and a new WebGL context each time, and a browser keeps only about sixteen.
+  const stageWasShown = useRef(false);
+  const showStage = webgl2 && !failed && (hasScene || (loading && stageWasShown.current));
+  useEffect(() => {
+    stageWasShown.current = showStage;
+  }, [showStage]);
   const caption = describeScene(info, { chains: parsed.chainCount, atoms: parsed.atomCount });
   const focusable = Boolean(box) || poses.length > 0;
 

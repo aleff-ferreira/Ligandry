@@ -97,13 +97,13 @@ describe('the grid points the box announcement states (F221)', () => {
   // The run builds an even number of intervals (AutoGrid wants even counts) and a map holds one point more than that: 31.0 A at
   // 0.375 A is 84 intervals, 85 points. The announcement used to round the edge over the spacing and add one: 84.
   it.each([
-    ['31.0', 31, 85],
-    ['26.3', 26.3, 73],
-    ['20.0', 20, 55],
-    ['30.0', 30, 81],
-    ['22.5', 22.5, 61],
-    ['31.5', 31.5, 85],
-  ])('says %s A on the long axis is %i grid points at 0.375 A', async (shown, edge, points) => {
+    { shown: '31.0', edge: 31, points: 85 },
+    { shown: '26.3', edge: 26.3, points: 73 },
+    { shown: '20.0', edge: 20, points: 55 },
+    { shown: '30.0', edge: 30, points: 81 },
+    { shown: '22.5', edge: 22.5, points: 61 },
+    { shown: '31.5', edge: 31.5, points: 85 },
+  ])('says an edge of $shown A is $points grid points on the long axis at 0.375 A', async ({ shown, edge, points }) => {
     const user = userEvent.setup();
     render(<ViewerShell webgl2Available={false} box={{ center: [0, 0, 0], size: [edge, 12, 12] }} spacing={0.375} onBoxChange={vi.fn()} />);
     screen.getByRole('button', { name: 'Centre' }).focus();
@@ -356,6 +356,25 @@ describe('ViewerShell with WebGL 2', () => {
     expect(screen.getByText('Loading the structure...')).toBeTruthy();
     expect(document.querySelector('canvas')).not.toBeNull();
     rerender(<ViewerShell webgl2Available />);
+    expect(screen.getByText('Structure coordinates will appear here once loaded.')).toBeTruthy();
+  });
+
+  it('keeps its stage, and the context behind it, while a structure is fetched again in place of the old one (F222)', async () => {
+    const { rerender } = render(<ViewerShell webgl2Available structureText={SAMPLE_PDB} />);
+    const { viewer } = await controller();
+    // The page asked for another structure (the Original and As prepared switch of the target report): the old text is gone, the
+    // new one is not here yet. A stage that went and came back would make a new canvas and a new WebGL context each time.
+    rerender(<ViewerShell webgl2Available loading />);
+    expect(document.querySelector('canvas')).not.toBeNull();
+    expect(screen.getByText('Loading the structure...')).toBeTruthy();
+    rerender(<ViewerShell webgl2Available structureText={SAMPLE_PDB} />);
+    expect(mocks.created).toHaveLength(1);
+    expect(viewer.dispose).not.toHaveBeenCalled();
+    // Nothing came after all: the stage goes, with the words for a view that has nothing to show.
+    rerender(<ViewerShell webgl2Available loading />);
+    rerender(<ViewerShell webgl2Available />);
+    expect(document.querySelector('canvas')).toBeNull();
+    expect(viewer.dispose).toHaveBeenCalledTimes(1);
     expect(screen.getByText('Structure coordinates will appear here once loaded.')).toBeTruthy();
   });
 });

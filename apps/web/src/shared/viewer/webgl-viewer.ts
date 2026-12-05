@@ -4,7 +4,8 @@
 //
 // Rules it keeps (UX_SPEC 6.5, 8.8, 9.2): it draws only while something changes (no idle loop), only while the canvas is
 // visible, never animates under reduced motion (the camera and fades cut), re-reads the design tokens when the theme
-// changes, frees every GPU object on dispose, and survives a lost context by rebuilding from its CPU data.
+// changes, frees every GPU object on dispose (and gives the context back when its canvas has left the page), and survives a
+// lost context by rebuilding from its CPU data.
 import { formatCount, formatDecimal } from '../lib';
 import { copy } from '../messages';
 import { HANDLE_IDS, handlePosition, sameBox } from './box';
@@ -1276,10 +1277,15 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       reader.dispose();
       renderer?.dispose();
       renderer = null;
-      // The GPU objects are freed above. The context itself goes with the canvas; a canvas that stays mounted (React
-      // strict mode mounts twice) can be given a new viewer, which a context lost on purpose could not.
+      // The GPU objects are freed above. The context itself goes back to the browser when its canvas has left the page (React
+      // removes the canvas, then runs the cleanup that gets here): nobody can draw on it again, and a browser keeps only about
+      // sixteen live contexts and drops the oldest past that, which a context left to the collector counts against until it
+      // runs. A canvas that is still in the page (React strict mode mounts twice; a hot reload) can be given a new viewer, which
+      // a context lost on purpose could not serve, so that one keeps its context. The listeners are off already: giving a
+      // context back must not read as the browser losing it.
       canvas.width = 1;
       canvas.height = 1;
+      if (!canvas.isConnected) gl.getExtension('WEBGL_lose_context')?.loseContext();
     },
   };
   hooks.onRenderer?.(readRendererInfo(gl));
