@@ -94,6 +94,30 @@ def test_a_listed_difference_that_no_longer_exists_comes_off_the_list(result, al
     )
 
 
+def test_the_file_resolves_every_reference_and_names_each_operation_once(written):
+    """What the comparison and the generator of the types both stand on."""
+    references, operation_ids = set(), {}
+
+    def walk(node):
+        if isinstance(node, dict):
+            if isinstance(node.get("$ref"), str):
+                references.add(node["$ref"])
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(written)
+    for path, item in written["paths"].items():
+        for method, spec in item.items():
+            operation_ids.setdefault(spec["operationId"], []).append(f"{method.upper()} {path}")
+    schemas = written["components"]["schemas"]
+    unresolved = sorted(ref for ref in references if not ref.startswith("#/components/schemas/") or ref.rsplit("/", 1)[-1] not in schemas)
+    assert unresolved == [], f"openapi.json refers to schemas it does not define: {unresolved}"
+    assert {i: where for i, where in operation_ids.items() if len(where) > 1} == {}, "two operations of openapi.json share an operationId"
+
+
 def test_the_list_is_one_sorted_reason_per_difference(allow):
     assert list(allow) == sorted(allow), "the list is kept sorted (`--update` writes it so)"
     assert all(isinstance(reason, str) and reason.strip() for reason in allow.values()), "every entry says why it is there"
