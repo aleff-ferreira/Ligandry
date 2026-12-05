@@ -114,3 +114,80 @@ def test_at_the_display_limit_the_run_is_the_same(client, tmp_path):
         assert started.status_code == 201, started.text
         run = wait_done(client, started.json()["id"])
         assert run["counts"] == {"done": 2, "failed": 0, "skipped": n_over}
+
+
+# ---- N058, N041: a receptor Decision is the receptor's own, and a hetero group is answered by the draft's change -------------------------------------
+from ligandry.plan.models import Draft                                        # noqa: E402
+from ligandry.plan.plan import PlanContext, ReceptorInfo, compute_plan          # noqa: E402
+from test_plan import FakePdbqt                                                 # noqa: E402
+
+
+def receptor_decision(group="ZN", answer=None):
+    """The target's own Decision as `ligandry.targets` writes it: its option patches are rooted at the receptor's choices."""
+    return {"id": f"hetero_group:{group}", "kind": "hetero_group", "question": f"{group} x1 found. Keep it as part of the protein?", "required": True,
+            "options": [{"id": "keep", "label": "Keep as part of the protein", "consequence": "Part of the receptor.",
+                         "patch": [{"op": "add", "path": f"/hetero/{group}", "value": "keep"}]},
+                        {"id": "remove", "label": "Remove", "consequence": "Taken out.", "patch": [{"op": "add", "path": f"/hetero/{group}", "value": "remove"}]}],
+            "affects": {"ligands": 0, "engines": ["fakepdbqt"]}, "answered_by": {"option": answer, "at": "2026-12-05T10:00:00Z"} if answer else None}
+
+
+def plan_with(home, tmp_path, receptor, decisions=None, target=None):
+    document = draft_doc(tmp_path, supplied(tmp_path, {"a": 2}), decisions={"supplied_pdbqt": {"option": "dock_as_is"}, **(decisions or {})})
+    if target:
+        document["target"] = {**document["target"], **target}
+    ctx = PlanContext(prefix=home, data_dir=home, wait=True, engines={"fakepdbqt": FakePdbqt()}, resolve_receptor=lambda t: receptor)
+    return compute_plan(Draft(**document), ctx)[0], document
+
+
+def stored_target(tmp_path, answer=None, choice=None):
+    return ReceptorInfo(tmp_path / "rec.pdb", "rec.pdb", "0" * 64, id="r1", decisions=[receptor_decision("ZN", answer)],
+                        hetero_choices={"ZN": choice} if choice else {})
+
+
+def ignored(plan):
+    return [n for n in plan.notices if n.code == "E_DECISION_ANSWER_IGNORED"]
+
+
+def test_the_receptors_stored_choice_wins_over_an_answer_left_in_the_draft(home, tmp_path):
+    plan, _ = plan_with(home, tmp_path, stored_target(tmp_path, answer="keep", choice="keep"), {"hetero_group:ZN": {"option": "remove"}})
+    [d] = [d for d in plan.decisions if d.id == "hetero_group:ZN"]
+    assert d.answered_by.option == "keep" and plan.can_start                                  # what the protein is prepared with, not what a stale answer says
+    [notice] = ignored(plan)
+    assert notice.severity == "heads_up" and notice.id == "E_DECISION_ANSWER_IGNORED:hetero_group:ZN" and "hetero_group:ZN" in notice.title
+    assert "'keep'" in notice.cause and "Target step" in notice.cause
+    assert not [b for b in plan.blockers if b.code == "E_DECISION_ANSWER"]
+
+
+def test_an_answer_that_agrees_with_the_receptor_is_not_a_contradiction(home, tmp_path):
+    plan, _ = plan_with(home, tmp_path, stored_target(tmp_path, answer="keep", choice="keep"), {"hetero_group:ZN": {"option": "keep"}})
+    assert ignored(plan) == [] and [d.answered_by.option for d in plan.decisions if d.id == "hetero_group:ZN"] == ["keep"]
+
+
+def test_a_decision_the_receptor_has_not_answered_is_not_closed_by_the_draft(home, tmp_path):
+    plan, _ = plan_with(home, tmp_path, stored_target(tmp_path), {"hetero_group:ZN": {"option": "remove"}})
+    [d] = [d for d in plan.decisions if d.id == "hetero_group:ZN"]
+    assert d.answered_by is None and not plan.can_start and plan.start_label == "Start blocked: 1 decision to make"
+    [notice] = ignored(plan)
+    assert "Target step" in notice.cause and "not answered" in notice.cause
+    assert not [b for b in plan.blockers if b.code == "E_DECISION_ANSWER"]                    # a note, not a second blocker next to the open Decision
+
+
+def test_the_decisions_of_the_draft_itself_are_not_the_receptors(home, tmp_path):
+    """A path-based protein has no Decisions of its own: the plan asks about its groups, and the answer is the draft's change (`target.hetero`)."""
+    path_based = ReceptorInfo(tmp_path / "rec.pdb", "rec.pdb", "0" * 64, hetero_groups=[{"id": "ZN", "count": 1, "role": None}])
+    plan, document = plan_with(home, tmp_path, path_based)
+    [d] = [d for d in plan.decisions if d.id == "hetero_group:ZN"]
+    assert d.answered_by is None and d.options[0].patch == [{"op": "add", "path": "/target/hetero/ZN", "value": "keep"}]
+    answered, _ = plan_with(home, tmp_path, path_based, target={"hetero": {"ZN": "keep"}})               # the option's own patch: the Decision is gone and the choice applies
+    assert not [d for d in answered.decisions if d.id == "hetero_group:ZN"] and answered.can_start and ignored(answered) == []
+
+
+def test_recording_a_hetero_answer_does_not_close_the_decision_without_the_choice(home, tmp_path):
+    """N041: an answer written under `decisions` is not the change its patch names; the Decision stays open and says where the change goes."""
+    path_based = ReceptorInfo(tmp_path / "rec.pdb", "rec.pdb", "0" * 64, hetero_groups=[{"id": "ZN", "count": 1, "role": None}])
+    plan, _ = plan_with(home, tmp_path, path_based, {"hetero_group:ZN": {"option": "keep"}})
+    [d] = [d for d in plan.decisions if d.id == "hetero_group:ZN"]
+    assert d.answered_by is None and not plan.can_start
+    [blocker] = [b for b in plan.blockers if b.id == "E_DECISION_ANSWER:hetero_group:ZN"]
+    assert "'keep' is not recorded as an answer" in blocker.cause and "the draft names the group" in blocker.cause
+    assert "ZN" not in plan.target.hetero_actions.__repr__()                                        # and nothing in the Methods says it was kept

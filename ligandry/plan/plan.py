@@ -758,6 +758,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     """Returns (plan, ledger rows as documents, private facts the API keeps out of public responses: paths, ids, dirs)."""
     notices: List[Notice] = []
     decisions: List[Decision] = []
+    receptor_owned: set = set()
     dhash = draft_hash(draft)
     answers = draft.decisions
 
@@ -773,7 +774,9 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                                    fixes=[Fix(id="target", label="Choose a protein", kind="navigate", to="target")]))
     else:
         if receptor.decisions:
-            decisions.extend(_target_decisions(receptor))
+            owned = _target_decisions(receptor)
+            decisions.extend(owned)
+            receptor_owned = {d.id for d in owned}                 # the target keeps their answers with its choices: what it says is what they say
         else:
             for group in receptor.hetero_groups:
                 if group["id"] not in draft.target.hetero and group["id"] not in receptor.hetero_choices:
@@ -1170,7 +1173,16 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         decisions.append(D.over_limit_remainder(join_names([n for n, _ in named]), join_names([str(v) for _, v in named])))
 
     # ---- answers and Policies ---------------------------------------------------------------------
-    problems = D.apply_answers(decisions, answers, ack)
+    for d in decisions:                                            # an answer left in the draft for a Decision the protein answers itself: the protein's choice counts (N058)
+        left = answers.get(d.id) if d.id in receptor_owned else None
+        if left is not None and (d.answered_by is None or d.answered_by.option != left.option):
+            cat = _catalogue()
+            notices.append(_notice("E_DECISION_ANSWER_IGNORED", "heads_up", cat.text("plan.E_DECISION_ANSWER_IGNORED.title", decision=d.id),
+                                   cause=cat.text("plan.E_DECISION_ANSWER_IGNORED.cause_open" if d.answered_by is None else "plan.E_DECISION_ANSWER_IGNORED.cause_answered",
+                                                  choice=d.answered_by.option if d.answered_by else ""),
+                                   id=f"E_DECISION_ANSWER_IGNORED:{d.id}", subject=Subject(kind="target", id=receptor.id or receptor.name) if receptor else None,
+                                   fixes=[Fix(id="target", label="Open the Target step", kind="navigate", to="target")]))
+    problems = D.apply_answers(decisions, answers, ack, receptor_owned)
     for decision_id, problem in problems:                          # one notice per answer, told apart by the Decision (API_CONTRACT 2.3: the id is the instance)
         notices.append(_notice("E_DECISION_ANSWER", "blocker", "An answer does not match its Decision.", cause=problem,
                                id=f"E_DECISION_ANSWER:{decision_id}"))
