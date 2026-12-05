@@ -630,6 +630,28 @@ def test_doctor_runs_as_a_job_and_reports(host):
     assert c.get("/api/doctor/report?job_id=000000000000").status_code == 404
 
 
+def test_doctor_test_screen_row_reads_as_a_note_the_stream_and_the_report_agree_and_it_does_not_change_the_verdict(host):
+    """`include_test_screen` adds the row of the end-to-end test screen, which this version does not have: it says so as a note (what the stream said all
+    along), not as a `pending` row that every client draws as still running; and a placeholder is not a result, so it leaves the verdict alone (F193)."""
+    c = host("HF01")
+    install_starter(c)
+    plain = wait_job(c, c.post("/api/doctor", json={}).json()["job_id"])
+    base = c.get(f"/api/doctor/report?job_id={plain['job_id']}").json()
+    assert not any(row["id"] == "test_screen" for row in base["rows"])
+
+    asked = wait_job(c, c.post("/api/doctor", json={"include_test_screen": True}).json()["job_id"])
+    report = c.get(f"/api/doctor/report?job_id={asked['job_id']}").json()
+    row = next(r for r in report["rows"] if r["id"] == "test_screen")
+    assert row["group"] == "test_screen" and row["status"] == "note"
+    assert row["detail"].startswith("Not available yet in this version")
+    assert not any(r["status"] == "pending" for r in report["rows"])
+    events = [json.loads(l[6:]) for l in read_stream(c, f"/api/jobs/{asked['job_id']}/events").lines if l.startswith("data: ")]
+    step = next(e for e in events if e["type"] == "doctor.step" and e["id"] == "test_screen")
+    assert step["status"] == row["status"] and step["detail"] == row["detail"]
+    assert report["worst"] == base["worst"]
+    assert "test_screen" in report["support_report"] and "Not available yet" in report["support_report"]
+
+
 # ---- devices and network (4.21, 4.22) ----------------------------------------------------------------------------------------------
 def test_devices_carry_the_index_each_engine_uses(host):
     c = host("HF07")
