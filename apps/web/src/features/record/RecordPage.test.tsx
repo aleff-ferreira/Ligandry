@@ -228,7 +228,7 @@ async function mountRecord(record: unknown, { verify }: { verify?: unknown } = {
   );
   await router.load();
   await screen.findByText('Docked 3 molecules.');
-  return { ...rendered, postSpy };
+  return { ...rendered, postSpy, router, qc };
 }
 
 describe('RecordPage against the real record document', () => {
@@ -290,6 +290,20 @@ describe('RecordPage against the real record document', () => {
     const row = container.querySelector('[data-record-seed="apifake"]')!;
     expect(row.textContent).toContain('Planned: 11, 22, 33');
     expect(row.textContent).toContain('Reported by the engine: 22');
+  });
+
+  it('F205: the notes typed for one screen are not carried to the next screen, where they could be saved into its Record', async () => {
+    const { router, qc } = await mountRecord(realRecord({ notes: { text: 'alpha notes', tags: [] } }));
+    const notes = () => screen.getByRole('textbox', { name: 'Notes' }) as HTMLTextAreaElement;
+    await waitFor(() => expect(notes().value).toBe('alpha notes'));
+    fireEvent.change(notes(), { target: { value: 'alpha notes, edited' } });
+
+    // "Find screen" in the command palette: the same page component, another screen whose Record has no notes.
+    qc.setQueryData(runQuery('other-screen').queryKey, { id: 'other-screen', name: 'Other', status: 'done' } as never);
+    qc.setQueryData(recordQuery('other-screen').queryKey, realRecord({ run_id: 'other-screen', sentence_plain: 'Docked the other screen.', notes: undefined }) as never);
+    void router.navigate({ to: '/screens/$id/record', params: { id: 'other-screen' } });
+    await screen.findByText('Docked the other screen.');
+    expect(notes().value).toBe('');
   });
 
   it('F208: a seed of the legacy list shape still prints', async () => {

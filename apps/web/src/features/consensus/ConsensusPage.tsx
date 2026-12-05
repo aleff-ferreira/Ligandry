@@ -29,10 +29,19 @@ interface PreviewRow {
   rankDiff: number;
 }
 
+/**
+ * The route component. The page keeps the recipe, method and weights being tried and the molecule picked in the chart, so it is
+ * keyed by the screen: the command palette's "find screen" moves /screens/A/consensus to /screens/B/consensus without remounting
+ * the route, and B starts from its own view (F205).
+ */
 export function ConsensusPage() {
   const { id = "run-finished" } = useParams({ strict: false }) as {
     id?: string;
   };
+  return <Consensus key={id} id={id} />;
+}
+
+function Consensus({ id }: { id: string }) {
   const queryClient = useQueryClient();
   const toast = useToast();
   // A screen that is still running changes the ranking: the page follows it and says so (F203).

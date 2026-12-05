@@ -91,7 +91,7 @@ async function mountConsensus(zeroInitialWeights = false, aggregates?: unknown, 
   );
   await router.load();
   await screen.findByRole("heading", { name: copy("ui.consensus_page.title") });
-  return rendered;
+  return { ...rendered, router, qc };
 }
 
 describe("ConsensusPage", () => {
@@ -178,6 +178,20 @@ describe("ConsensusPage", () => {
     cleanup();
     const finished = await mountConsensus(false, undefined, [], { status: 'done', ...counts });
     expect(finished.container.querySelector('[data-run-state]')).toBeNull();
+  });
+
+  it('F205: the recipe tried on one screen is not carried to the next', async () => {
+    const { container, router, qc } = await mountConsensus();
+    fireEvent.click(container.querySelector('[data-preset="legacy-blend"]')!);
+    expect(container.querySelector('[data-preset="legacy-blend"]')!.getAttribute('aria-pressed')).toBe('true');
+
+    // "Find screen" in the command palette: the same page component, another screen.
+    qc.setQueryData(runQuery('other-screen').queryKey, { id: 'other-screen', name: 'Other Screen', status: 'done' } as never);
+    qc.setQueryData(rankingQuery('other-screen').queryKey, { method: 'rank', terms: [], ranking: [] } as never);
+    void router.navigate({ to: '/screens/$id/consensus', params: { id: 'other-screen' } });
+    await waitFor(() => expect(container.querySelector('[data-consensus-page="other-screen"]')).toBeTruthy());
+    expect(container.querySelector('[data-preset="rank-mean"]')!.getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('[data-preset="legacy-blend"]')!.getAttribute('aria-pressed')).toBe('false');
   });
 
   // ---- F211: what the preview is ------------------------------------------------------------------------------------------------
