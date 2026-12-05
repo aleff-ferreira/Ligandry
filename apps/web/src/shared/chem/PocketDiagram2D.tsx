@@ -34,8 +34,14 @@ type InteractionKind =
 interface ResidueNode {
   residue: string;
   shortLabel: string;
+  /** The closest contact of any kind: it places the node (closer residues sit nearer the ligand) and nothing else. */
   minDistance: number;
+  /** The interaction drawn: the strongest kind this residue has. */
   interaction: InteractionKind;
+  /** The distance of the closest contact OF THAT KIND: the number on the spoke and under the residue name. */
+  distance: number;
+  /** The closest steric clash of this residue, whether or not a stronger interaction is the one drawn; null when it has none. */
+  clash: number | null;
   atomPairs: number;
   conserved: boolean;
   angle: number;
@@ -131,69 +137,93 @@ function formatResidueShort(residue: string): string {
   return residue.slice(0, 14);
 }
 
-export function buildPocketNodes(
+export interface PocketLayout {
+  /** The residues drawn, at most MAX_DIAGRAM_RESIDUES. */
+  nodes: ResidueNode[];
+  /** How many residues the contacts name: more than `nodes.length` when the diagram had to cut. */
+  total: number;
+}
+
+/**
+ * One node per residue. The spoke is drawn in the style of the strongest interaction the residue has and labelled with the distance of the closest
+ * contact of that kind (not of any kind: a proximity contact at 2.4 A is not an H-bond at 2.4 A). A steric clash is kept apart, so a clash behind a
+ * stronger interaction is still drawn. When the pocket has more residues than the diagram holds, conserved residues stay, then the strongest
+ * interactions, then the closest; `total` says how many there were so the figure can state that it cut.
+ */
+export function buildPocket(
   contacts: ReadonlyArray<PocketContact>,
   conservedResidues?: ReadonlySet<string>,
-): ResidueNode[] {
-  const grouped = new Map<
-    string,
-    { minDistance: number; interaction: InteractionKind; atomPairs: number }
-  >();
+): PocketLayout {
+  const grouped = new Map<string, { minDistance: number; atomPairs: number; closest: Map<InteractionKind, number> }>();
   for (const c of contacts) {
     const res = c.residue.trim();
     if (!res) continue;
     const kind = normalizeInteraction(c.interaction);
-    const prev = grouped.get(res);
-    if (!prev) {
-      grouped.set(res, {
-        minDistance: c.distance_A,
-        interaction: kind,
-        atomPairs: 1,
-      });
-    } else {
-      const nextDist = Math.min(prev.minDistance, c.distance_A);
-      const nextKind =
-        INTERACTION_PRIORITY[kind] > INTERACTION_PRIORITY[prev.interaction]
-          ? kind
-          : prev.interaction;
-      grouped.set(res, {
-        minDistance: nextDist,
-        interaction: nextKind,
-        atomPairs: prev.atomPairs + 1,
-      });
-    }
+    const group = grouped.get(res) ?? { minDistance: c.distance_A, atomPairs: 0, closest: new Map<InteractionKind, number>() };
+    group.minDistance = Math.min(group.minDistance, c.distance_A);
+    group.atomPairs += 1;
+    group.closest.set(kind, Math.min(group.closest.get(kind) ?? Number.POSITIVE_INFINITY, c.distance_A));
+    grouped.set(res, group);
   }
 
-  const sorted = [...grouped.entries()]
-    .sort((a, b) => {
-      const consA = conservedResidues?.has(a[0]) ? 1 : 0;
-      const consB = conservedResidues?.has(b[0]) ? 1 : 0;
-      if (consA !== consB) return consB - consA;
-      if (a[1].minDistance !== b[1].minDistance) {
-        return a[1].minDistance - b[1].minDistance;
+  const residues = [...grouped.entries()].map(([residue, group]) => {
+    let interaction: InteractionKind = 'proximity';
+    let strongest = -1;
+    for (const kind of group.closest.keys()) {
+      if (INTERACTION_PRIORITY[kind] > strongest) {
+        strongest = INTERACTION_PRIORITY[kind];
+        interaction = kind;
       }
-      return a[0].localeCompare(b[0]);
+    }
+    return {
+      residue,
+      minDistance: group.minDistance,
+      atomPairs: group.atomPairs,
+      interaction,
+      distance: group.closest.get(interaction) ?? group.minDistance,
+      clash: group.closest.get('steric_clash') ?? null,
+    };
+  });
+
+  const sorted = residues
+    .sort((a, b) => {
+      const consA = conservedResidues?.has(a.residue) ? 1 : 0;
+      const consB = conservedResidues?.has(b.residue) ? 1 : 0;
+      if (consA !== consB) return consB - consA;
+      if (a.interaction !== b.interaction) return INTERACTION_PRIORITY[b.interaction] - INTERACTION_PRIORITY[a.interaction];
+      if (a.distance !== b.distance) return a.distance - b.distance;
+      return a.residue.localeCompare(b.residue);
     })
     .slice(0, MAX_DIAGRAM_RESIDUES);
 
-  const total = sorted.length;
-  return sorted.map(([residue, info], idx) => {
-    const angle = -Math.PI / 2 + (idx * 2 * Math.PI) / Math.max(1, total);
+  const shown = sorted.length;
+  const nodes = sorted.map((info, idx) => {
+    const angle = -Math.PI / 2 + (idx * 2 * Math.PI) / Math.max(1, shown);
     const distOffset = Math.min(28, Math.max(0, (info.minDistance - 2.5) * 14));
     const radiusX = 148 + distOffset;
     const radiusY = 118 + distOffset * 0.72;
     return {
-      residue,
-      shortLabel: formatResidueShort(residue),
+      residue: info.residue,
+      shortLabel: formatResidueShort(info.residue),
       minDistance: info.minDistance,
       interaction: info.interaction,
+      distance: info.distance,
+      clash: info.clash,
       atomPairs: info.atomPairs,
-      conserved: conservedResidues?.has(residue) ?? false,
+      conserved: conservedResidues?.has(info.residue) ?? false,
       angle,
       x: roundCoord(CENTER_X + Math.cos(angle) * radiusX),
       y: roundCoord(CENTER_Y + Math.sin(angle) * radiusY),
     };
   });
+  return { nodes, total: residues.length };
+}
+
+export function buildPocketNodes(
+  contacts: ReadonlyArray<PocketContact>,
+  conservedResidues?: ReadonlySet<string>,
+): ResidueNode[] {
+  return buildPocket(contacts, conservedResidues).nodes;
 }
 
 function MidpointGlyph({
@@ -334,8 +364,8 @@ export function PocketDiagram2D({
   onSelectResidue,
 }: PocketDiagram2DProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const nodes = useMemo(
-    () => buildPocketNodes(contacts, conservedResidues),
+  const { nodes, total } = useMemo(
+    () => buildPocket(contacts, conservedResidues),
     [contacts, conservedResidues],
   );
 
@@ -345,11 +375,15 @@ export function PocketDiagram2D({
     (n) => n.interaction !== 'hydrophobic' && n.interaction !== 'proximity',
   ).length;
   const hasConserved = nodes.some((n) => n.conserved);
-  const summary = copy('results.molecule.diagram_summary', {
+  // A figure that had to cut says so, in its accessible name and in words under it (the residue count must never understate the pocket).
+  const cut = total > nodes.length;
+  const summaryParams = {
     ligand: ligandName,
     count: formatCount(nodes.length),
+    total: formatCount(total),
     directional: formatCount(directionalCount),
-  });
+  };
+  const summary = cut ? copy('results.molecule.diagram_summary_partial', summaryParams) : copy('results.molecule.diagram_summary', summaryParams);
   const truncatedLigand =
     ligandName.length > 14 ? `${ligandName.slice(0, 13)}…` : ligandName;
 
@@ -361,7 +395,8 @@ export function PocketDiagram2D({
     downloadPngElement(svgRef.current, `${ligandName}-pocket-2d.png`);
   };
 
-  const presentKinds = Array.from(new Set(nodes.map((n) => n.interaction)));
+  // A steric clash behind a stronger interaction is drawn as its own marker, so the legend names the kind too.
+  const presentKinds = Array.from(new Set<InteractionKind>([...nodes.map((n) => n.interaction), ...nodes.filter((n) => n.clash !== null).map(() => 'steric_clash' as const)]));
 
   return (
     <section
@@ -451,7 +486,7 @@ export function PocketDiagram2D({
                     fontSize={10}
                     fill="var(--ink-2)"
                   >
-                    {`${formatDecimal(node.minDistance, 2)} Å`}
+                    {`${formatDecimal(node.distance, 2)} Å`}
                   </text>
                 ) : null}
               </g>
@@ -530,8 +565,28 @@ export function PocketDiagram2D({
                   fontSize={9.5}
                   fill="var(--ink-3)"
                 >
-                  {`${formatDecimal(node.minDistance, 2)} Å`}
+                  {`${formatDecimal(node.distance, 2)} Å`}
                 </text>
+                {node.clash !== null && node.interaction !== 'steric_clash' ? (
+                  // A clash behind a stronger interaction: the same cross as the clash spoke, on the node, with its own distance.
+                  <g data-diagram-clash={node.residue}>
+                    <title>{`${interactionLabel('steric_clash')}: ${formatDecimal(node.clash, 2)} Å`}</title>
+                    <circle
+                      cx={roundCoord(node.x + NODE_RX - 3)}
+                      cy={roundCoord(node.y - NODE_RY + 2)}
+                      r={6}
+                      fill="var(--bg-1)"
+                      stroke="var(--crit)"
+                      strokeWidth={1.4}
+                    />
+                    <path
+                      d={`M ${roundCoord(node.x + NODE_RX - 6)} ${roundCoord(node.y - NODE_RY - 1)} L ${roundCoord(node.x + NODE_RX)} ${roundCoord(node.y - NODE_RY + 5)} M ${roundCoord(node.x + NODE_RX - 6)} ${roundCoord(node.y - NODE_RY + 5)} L ${roundCoord(node.x + NODE_RX)} ${roundCoord(node.y - NODE_RY - 1)}`}
+                      stroke="var(--crit)"
+                      strokeWidth={1.6}
+                      strokeLinecap="round"
+                    />
+                  </g>
+                ) : null}
               </g>
             );
           })}
@@ -558,6 +613,11 @@ export function PocketDiagram2D({
           ) : null}
         </div>
       </div>
+      {cut ? (
+        <p className="text-xs text-ink-3" data-diagram-truncated="">
+          {copy('results.molecule.diagram_truncated', { count: formatCount(nodes.length), total: formatCount(total) })}
+        </p>
+      ) : null}
 
       {onSelectResidue ? (
         <div

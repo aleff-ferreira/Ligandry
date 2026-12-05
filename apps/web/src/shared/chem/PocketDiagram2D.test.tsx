@@ -49,3 +49,83 @@ describe('PocketDiagram2D', () => {
     expect(out).not.toContain('var(--');
   });
 });
+
+// F241: the spoke is drawn in the style of the interaction, so its label is the distance of THAT contact. A residue also keeps its closest contact of any
+// kind (for the layout) and its steric clash, which used to be hidden behind any stronger interaction of the same residue.
+const MIXED: PocketContact[] = [
+  { residue: 'ASP A 12', atoms: 'OD1 — N1', distance_A: 3.1, interaction: 'hbond' },
+  { residue: 'ASP A 12', atoms: 'CG — C2', distance_A: 2.4, interaction: 'proximity' },
+  { residue: 'GLU A 5', atoms: 'OE1 — O2', distance_A: 2.9, interaction: 'hbond' },
+  { residue: 'GLU A 5', atoms: 'CD — C3', distance_A: 1.9, interaction: 'steric_clash' },
+];
+const labelsOf = (container: HTMLElement, residue: string) => Array.from(container.querySelectorAll(`[data-diagram-spoke="${residue}"] text`)).map((t) => t.textContent);
+
+describe('PocketDiagram2D distances and clashes', () => {
+  it('keeps the distance of the contact that defines the interaction, and the closest contact of any kind apart', () => {
+    const nodes = buildPocketNodes(MIXED);
+    const asp = nodes.find((n) => n.residue === 'ASP A 12');
+    expect(asp).toMatchObject({ interaction: 'hbond', distance: 3.1, minDistance: 2.4, clash: null });
+    const glu = nodes.find((n) => n.residue === 'GLU A 5');
+    expect(glu).toMatchObject({ interaction: 'hbond', distance: 2.9, minDistance: 1.9, clash: 1.9 });
+  });
+
+  it('labels an H-bond spoke with the H-bond distance, never with a closer contact of another kind', () => {
+    const { container } = render(<PocketDiagram2D ligandName="L" contacts={MIXED} />);
+    expect(labelsOf(container, 'ASP A 12')).toEqual(['3.10 Å']);
+    expect(labelsOf(container, 'GLU A 5')).toEqual(['2.90 Å']);
+    // The number under the residue name is the same distance: one residue, one meaning.
+    const aspNode = Array.from(container.querySelectorAll('[data-diagram-residue="ASP A 12"] text')).map((t) => t.textContent);
+    expect(aspNode).toContain('3.10 Å');
+    expect(aspNode).not.toContain('2.40 Å');
+  });
+
+  it('draws a steric clash that sits behind a stronger interaction of the same residue, with its own distance, and lists the kind in the legend', () => {
+    const { container } = render(<PocketDiagram2D ligandName="L" contacts={MIXED} />);
+    const marker = container.querySelector('[data-diagram-clash="GLU A 5"]');
+    expect(marker).not.toBeNull();
+    expect(marker?.querySelector('title')?.textContent).toBe('Steric clash: 1.90 Å');
+    expect(container.querySelector('[data-diagram-clash="ASP A 12"]')).toBeNull();
+    expect(screen.getByText('Steric clash')).not.toBeNull();
+  });
+
+  it('draws no extra marker when the clash is itself the interaction shown, and labels it with the clash distance', () => {
+    const { container } = render(
+      <PocketDiagram2D
+        ligandName="L"
+        contacts={[
+          { residue: 'LYS A 9', atoms: 'NZ — O1', distance_A: 1.8, interaction: 'steric_clash' },
+          { residue: 'LYS A 9', atoms: 'CE — C1', distance_A: 3.5, interaction: 'hydrophobic' },
+        ]}
+      />,
+    );
+    expect(container.querySelector('[data-diagram-clash]')).toBeNull();
+    expect(labelsOf(container, 'LYS A 9')).toEqual(['1.80 Å']);
+  });
+
+  it('says how many residues it shows when the pocket has more than the diagram holds, in its accessible name and in words', () => {
+    const many: PocketContact[] = Array.from({ length: 20 }, (_unused, i) => ({ residue: `LEU A ${100 + i}`, atoms: 'CD1 — C1', distance_A: 3.5 + i * 0.01, interaction: 'hydrophobic' }));
+    const { container } = render(<PocketDiagram2D ligandName="L" contacts={many} />);
+    expect(container.querySelectorAll('[data-diagram-residue]')).toHaveLength(14);
+    expect(screen.getByRole('img', { name: 'L: showing 14 of 20 pocket residues within cutoff (0 directional contacts)' })).not.toBeNull();
+    expect(container.querySelector('[data-diagram-truncated]')?.textContent).toBe('Showing 14 of 20 pocket residues: strongest interactions first, then closest.');
+  });
+
+  it('says nothing about truncation when every residue is drawn', () => {
+    const { container } = render(<PocketDiagram2D ligandName="L" contacts={MIXED} />);
+    expect(container.querySelector('[data-diagram-truncated]')).toBeNull();
+    expect(screen.getByRole('img', { name: 'L: 2 pocket residues within cutoff (2 directional contacts)' })).not.toBeNull();
+  });
+
+  it('keeps the strongest interactions when it has to cut: a far salt bridge outranks near hydrophobic contacts, conserved residues stay first', () => {
+    const contacts: PocketContact[] = [
+      ...Array.from({ length: 15 }, (_unused, i) => ({ residue: `LEU A ${100 + i}`, atoms: 'CD1 — C1', distance_A: 3.4 + i * 0.01, interaction: 'hydrophobic' })),
+      { residue: 'ARG A 7', atoms: 'NH1 — O1', distance_A: 4.9, interaction: 'salt_bridge' },
+      { residue: 'GLY A 1', atoms: 'CA — C2', distance_A: 5, interaction: 'proximity' },
+    ];
+    const nodes = buildPocketNodes(contacts, new Set(['GLY A 1']));
+    expect(nodes).toHaveLength(14);
+    expect(nodes[0]?.residue).toBe('GLY A 1');
+    expect(nodes[1]?.residue).toBe('ARG A 7');
+    expect(nodes.map((n) => n.residue)).not.toContain('LEU A 114');
+  });
+});
