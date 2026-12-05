@@ -1,0 +1,197 @@
+// The controller against a recording renderer and a counted fake context (jsdom has no WebGL). What is checked is the logic
+// around the GPU, not the pixels: what the controller asks the renderer to hold and when, what it says in words, and what it
+// gives back to the page. What only a real context can show (an image target the GPU cannot make, a context the browser takes
+// away) is left to the browser specs in e2e/specs/viewer. Time is faked, so a fade runs in frames this file steps by hand.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { demoLigandPdb, demoReceptorPdb } from './fixtures';
+import { createGlViewer } from './webgl-viewer';
+import type { GlViewer, StageElements, StageInput, ViewerPoseOverlay } from './types';
+
+const gpu = vi.hoisted(() => ({
+  parts: new Map<string, unknown>(),
+  log: [] as string[],
+}));
+
+vi.mock('./gl/renderer', () => ({
+  Renderer: class {
+    maxTargetSize = 4096;
+    setPart(id: string, data: unknown): void {
+      gpu.log.push(`${id}:${data ? 'set' : 'null'}`);
+      if (data) gpu.parts.set(id, data);
+      else gpu.parts.delete(id);
+    }
+    setDots(): void {}
+    appendDots(): void {}
+    draw(): void {}
+    renderToPixels(): Uint8Array {
+      return new Uint8Array(0);
+    }
+    dispose(): void {
+      gpu.log.push('renderer:dispose');
+    }
+  },
+}));
+
+const RECEPTOR = demoReceptorPdb();
+const LIGAND = demoLigandPdb();
+const LIGAND_ELSEWHERE = demoLigandPdb([6.5, 6, 17]);
+
+/** A pose id as the server writes it: a hash of the run, engine and molecule, then the pose number (runstore.result_key). */
+const OPAQUE_ID = '4f2a9c01d3e7b8a2-1';
+const OTHER_OPAQUE_ID = '9be01d44a7c3f5e0-2';
+const OPAQUE_TOKEN = /[0-9a-f]{16}-\d+/;
+
+interface Stage {
+  viewer: GlViewer;
+  host: HTMLElement;
+  canvas: HTMLCanvasElement;
+  tooltip: HTMLElement;
+  hooks: { onBoxCommit: ReturnType<typeof vi.fn>; onLifecycle: ReturnType<typeof vi.fn>; onInfo: ReturnType<typeof vi.fn>; onSurface: ReturnType<typeof vi.fn>; onAnnounce: ReturnType<typeof vi.fn>; onHandleSelect: ReturnType<typeof vi.fn>; onRenderer: ReturnType<typeof vi.fn> };
+  /** The sentences the live region was given, in order. */
+  said: () => string[];
+}
+
+const frames = (milliseconds: number): void => {
+  vi.advanceTimersByTime(milliseconds);
+};
+
+function makeStage(): Stage {
+  const host = document.createElement('div');
+  Object.defineProperty(host, 'clientWidth', { value: 800 });
+  Object.defineProperty(host, 'clientHeight', { value: 600 });
+  host.tabIndex = 0;
+  document.body.appendChild(host);
+  const canvas = document.createElement('canvas');
+  const gl = { getExtension: () => null, getParameter: () => '', isContextLost: () => false };
+  (canvas as unknown as { getContext: () => unknown }).getContext = () => gl;
+  host.appendChild(canvas);
+  const span = () => document.createElement('span');
+  const svg = (tag: 'line' | 'text') => document.createElementNS('http://www.w3.org/2000/svg', tag);
+  const tooltip = span();
+  const elements = {
+    host,
+    swatchRoot: host,
+    canvas,
+    handles: Object.fromEntries(['centre', 'px', 'nx', 'py', 'ny', 'pz', 'nz'].map((id) => [id, span()])),
+    scaleBar: span(),
+    scaleLabel: span(),
+    triad: { x: { line: svg('line'), label: svg('text') }, y: { line: svg('line'), label: svg('text') }, z: { line: svg('line'), label: svg('text') } },
+    hud: span(),
+    tooltip,
+  } as unknown as StageElements;
+  const hooks = { onBoxCommit: vi.fn(), onLifecycle: vi.fn(), onInfo: vi.fn(), onSurface: vi.fn(), onAnnounce: vi.fn(), onHandleSelect: vi.fn(), onRenderer: vi.fn() };
+  const viewer = createGlViewer({ elements, hooks });
+  return { viewer, host, canvas, tooltip, hooks, said: () => hooks.onAnnounce.mock.calls.map((call) => String(call[0])) };
+}
+
+const input = (poses: ViewerPoseOverlay[], extra: Partial<StageInput> = {}): StageInput => ({
+  structureText: RECEPTOR,
+  poses,
+  box: null,
+  editable: false,
+  cube: false,
+  surface: false,
+  activeHandle: 'centre',
+  measure: 'distance',
+  showRoles: false,
+  ...extra,
+});
+
+const press = (host: HTMLElement, key: string): void => {
+  host.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+};
+
+beforeEach(() => {
+  gpu.parts.clear();
+  gpu.log.length = 0;
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  document.body.replaceChildren();
+});
+
+describe('how a docked atom is named in the tooltip and the live region (F217)', () => {
+  it('uses the label the page gave the pose, never the opaque id the server keys it by', () => {
+    const { viewer, host, tooltip, said } = makeStage();
+    viewer.update(input([{ id: OPAQUE_ID, label: 'rank 1', structureText: LIGAND }]));
+    frames(400);
+    // The keyboard walk starts on the pose's first atom: the live region and the tooltip beside the ring say where it is.
+    press(host, ']');
+    expect(said().at(-1)).toMatch(/^Atom 1 of \d+: rank 1 · C C1 · -?\d+\.\d\d, -?\d+\.\d\d, -?\d+\.\d\d Å$/);
+    expect(tooltip.textContent).toMatch(/^rank 1 · C C1 · /);
+    // Two atoms make a distance, three an angle: the sentences name each atom by element, atom and pose.
+    press(host, 'Enter');
+    press(host, ']');
+    press(host, 'Enter');
+    expect(said().at(-1)).toBe('Distance 1.39 Å between C C1 rank 1 and C C2 rank 1.');
+    for (const sentence of said()) expect(sentence).not.toMatch(OPAQUE_TOKEN);
+    expect(tooltip.textContent).not.toMatch(OPAQUE_TOKEN);
+    viewer.update(input([{ id: OPAQUE_ID, label: 'rank 1', structureText: LIGAND }], { measure: 'angle' }));
+    press(host, ']');
+    press(host, 'Enter');
+    press(host, ']');
+    press(host, 'Enter');
+    press(host, ']');
+    press(host, 'Enter');
+    expect(said().at(-1)).toMatch(/^Angle \d+\.\d degrees at C C\d rank 1, between C C\d rank 1 and C C\d rank 1\.$/);
+    expect(said().at(-1)).not.toMatch(OPAQUE_TOKEN);
+  });
+
+  it('follows a new label of the same pose, even when its coordinates did not change', () => {
+    const { viewer, host, tooltip, said } = makeStage();
+    viewer.update(input([{ id: OPAQUE_ID, label: 'rank 1', structureText: LIGAND }]));
+    frames(400);
+    viewer.update(input([{ id: OPAQUE_ID, label: 'rank 2', structureText: LIGAND }]));
+    press(host, ']');
+    expect(said().at(-1)).toMatch(/^Atom 1 of \d+: rank 2 · C C1 · /);
+    expect(said().at(-1)).not.toContain('rank 1');
+    // The tooltip that is showing is not left with the old name either.
+    viewer.update(input([{ id: OPAQUE_ID, label: 'rank 3', structureText: LIGAND }]));
+    expect(tooltip.textContent).toMatch(/^rank 3 · C C1 · /);
+  });
+
+  // The demo ligand draws eleven atoms (the four hydrogens on carbon are left out), and the keyboard walk takes the first pose's
+  // atoms before the second's.
+  const LIGAND_ATOMS = 11;
+
+  it('tells two poses of the same label apart by their engines: the main pose and the comparison pose are both rank 1', () => {
+    const { viewer, host, said } = makeStage();
+    viewer.update(
+      input([
+        { id: OPAQUE_ID, label: 'rank 1', structureText: LIGAND, engine: 'autodock-gpu' },
+        { id: OTHER_OPAQUE_ID, label: 'rank 1', structureText: LIGAND_ELSEWHERE, engine: 'gnina' },
+      ]),
+    );
+    frames(400);
+    press(host, ']');
+    expect(said().at(-1)).toContain('rank 1 (AutoDock-GPU) · C C1');
+    for (let i = 0; i < LIGAND_ATOMS; i += 1) press(host, ']');
+    expect(said().at(-1)).toContain('rank 1 (GNINA) · C C1');
+    // A pose of its own name is not given an engine it does not need.
+    viewer.update(
+      input([
+        { id: OPAQUE_ID, label: 'rank 1', structureText: LIGAND, engine: 'autodock-gpu' },
+        { id: OTHER_OPAQUE_ID, label: 'rank 2', structureText: LIGAND_ELSEWHERE, engine: 'gnina' },
+      ]),
+    );
+    press(host, ']');
+    expect(said().at(-1)).toMatch(/: rank \d · /);
+    expect(said().at(-1)).not.toContain('(');
+  });
+
+  it('numbers two poses that share a label and have no engine to tell them apart, in the order the page lists them', () => {
+    const { viewer, host, said } = makeStage();
+    viewer.update(
+      input([
+        { id: OPAQUE_ID, label: 'ref', structureText: LIGAND },
+        { id: OTHER_OPAQUE_ID, label: 'ref', structureText: LIGAND_ELSEWHERE },
+      ]),
+    );
+    frames(400);
+    press(host, ']');
+    expect(said().at(-1)).toMatch(/: ref \(1\) · C C1 · /);
+    for (let i = 0; i < LIGAND_ATOMS; i += 1) press(host, ']');
+    expect(said().at(-1)).toMatch(/: ref \(2\) · C C1 · /);
+  });
+});
