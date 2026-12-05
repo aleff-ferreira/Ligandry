@@ -29,7 +29,7 @@ The product is called **Ligandry**. No earlier working name is used anywhere in 
   Every router is implemented now; Appendix A names the module that serves each operation.
 - **Reconciliation, 2026-12-05.** The application's own OpenAPI document (`app.openapi()`; no server was started and no
   engine was run) and the route code were compared with this text: every operation of Appendix A is served, every served
-  operation is listed there (`GET /api/health` is in section 12), and status codes, error codes and the response fields the
+  operation (172) is listed there, and status codes, error codes and the response fields the
   response models declare were brought in line **[code]**. Fields that a model does not declare (the audit, the record and
   the engine document carry more than their models list) were not compared with live payloads.
 
@@ -2617,13 +2617,20 @@ interface PoseListDoc {
     available: boolean; reason: string | null               // 'This engine's poses are not saved yet.' (DB-POSES-LOST)
     native_format: 'pdbqt' | 'sdf' | 'pdb' | 'none'; frame: 'receptor' | 'prediction'
     best_pose_id: string | null; engine_top_pose_id: string | null
+    pose_choice?: { shown: 'best_vina'; pose: number; gnina_favourite: number; id: 'GN-RANK'; text: string }   // GNINA only: which pose the numbers are for, and which pose GNINA ranks first
+    note?: string | null                                       // GNINA: 'RMSD to the best-Vina pose: heavy atoms in file order, no symmetry correction'
+    clusters?: unknown; n_runs?: number | null; na_tz?: object; cross_engine_rmsd_A?: Record<EngineId, Figure>   // clusters of the DLG; na_tz (5.9a): the summary of the poses' NA-TZ readings
     poses: {
       pose_id: string; index: number; run: number | null       // AutoDock-GPU: LGA run number; GNINA: pose order in the SDF
       cluster: { rank: number; size: number; lowest_energy: number; mean_energy: number } | null
       scores: Record<string, Figure>                           // per pose: energy / minimizedAffinity, CNNscore, CNNaffinity, CNN_VS, variance, lddt, confidence
       rmsd_to_best_A: Figure; rmsd_to_reference_A: Figure | null; rmsd_to_control_A: Figure | null
+      rmsd_symmetry_to_best_A: Figure                          // the RMSD to the best pose after the molecule's symmetry is taken into account
       is_best: boolean; is_engine_top: boolean; in_box: boolean | null; centroid: Vec3 | null
       na_tz?: { min_distance_A: number | null; atom: number | null; n_na: number; captured: boolean; near: boolean }   // 5.9a: only for a pose with an NA atom, on a TZ run
+      atoms: number | null; checks_frame: string; checks: object | null   // the quick plausibility checks of the pose (never a filter: 9.6 is the diagnostic)
+      backbone_rmsd_A?: Figure; pocket_backbone_rmsd_A?: Figure; plddt_mean?: number   // Boltz-2 and DynamicBind: how far the predicted protein is from the receptor
+      protein_url?: string; complex_url?: string               // a prediction with its own protein: GET .../poses/{pose_id}?format=pdb&part=protein | complex
       url: string                                              // GET /api/runs/{id}/poses/{pose_id}
     }[]
   }>
@@ -2636,9 +2643,11 @@ per run; the cluster parser accepting `+` energies is a required fix **[N]**), `
 
 ### 9.2 `GET /api/runs/{id}/poses/{pose_id}`
 
-Query: `format=sdf|pdb|pdbqt|cif` (default `sdf`), `hydrogens=1|0` (default 1), `meta=1` (JSON metadata instead of the
-file), `download=1`. Response **200** `chemical/x-mdl-sdfile`, `chemical/x-pdb`, `chemical/x-pdbqt` or `chemical/x-mmcif`;
-headers `X-Ligandry-Frame: receptor|prediction`, `X-Ligandry-Pose-Id`, `X-Ligandry-Ligand`, `X-Ligandry-Engine`,
+Query: `format=sdf|pdb|pdbqt|cif` (default `sdf`; `cif` is accepted by the parameter but refused with **422**: mmCIF output is not available in this version),
+`part=ligand|protein|complex` (default `ligand`; `protein` and `complex` serve the protein a prediction made and the two together, as PDB, for the poses that carry `protein_url`, 9.1),
+`hydrogens=1|0` (default 1; `0` strips the hydrogens from an SDF or PDB), `meta=1` (JSON metadata instead of the
+file), `download=1`, `validity=1` (below). Response **200** `chemical/x-mdl-sdfile`, `chemical/x-pdb` or `chemical/x-pdbqt`;
+headers `X-Ligandry-Frame: receptor|prediction`, `X-Ligandry-Pose-Id`, `X-Ligandry-Ligand`, `X-Ligandry-Engine`, `X-Ligandry-Part`, `X-Ligandry-Sha256`,
 `ETag`. SDF properties carry the pose scores, `flex_free_bonds`, `flex_options_hash`, `seed`, `plan_hash`.
 `meta=1` → `{ pose_id; ligand; engine; index; format_native; frame; scores; atoms; sha256; source: { file: string; model: number | null };
 moved_bonds: MovedBond[] | null; bond_roles: BondRoles; frozen_check: FrozenCheck; centroid; in_box; url }`.
@@ -2703,16 +2712,16 @@ poses keep every frozen bond to 0.11 degrees or less while every free bond turns
 The measurement is made when a pose's metadata or a molecule's audit is asked for; it is not run for every molecule of a screen.
 
 Errors: **404** unknown run, pose id that decodes to nothing in this run, or a ligand not in the run: never another
-molecule's pose (AC-MOLECULE-01); 409 `NOT_COLLECTED` (DynamicBind); 503 `E_WORKER_UNAVAILABLE` for a conversion that
-needs the chem worker (PDBQT to SDF needs the template molecule from the prepared SDF or the SMILES).
+molecule's pose (AC-MOLECULE-01); 409 `NOT_COLLECTED` (the engine's poses are not saved: DynamicBind) or `NOT_PREPARED` (the receptor is not prepared yet); 503 `E_WORKER_UNAVAILABLE` for a conversion that
+needs the chem worker (PDBQT to SDF needs the template molecule from the prepared SDF or the SMILES; `format=pdbqt` stays available).
 Files: `ligandry/dlg.py` (`extract_pose`), `ligandry/engines/autodock_gpu.py` (`best_pose_pdbqt`), `ligandry/prep/chem_worker.py` (PDBQT to SDF with the template; superposition), `ligandry/poses.py`.
 
 The same URL always serves the same bytes. `validity=1` adds the stored physical-check result (9.6) to the SDF properties as `validity_outcome`, `validity_failed` and `validity_tool`, and only for a pose that was already checked; a download never runs the checks.
 
 ### 9.3 `GET /api/runs/{id}/receptor`
 
-Query: `format=pdb|pdbqt|cif` (default `pdb`), `view=prepared|cleaned` (default `prepared`: the receptor the engines
-read, in the docking frame; hydrogens as prepared). Headers as 9.2 plus `X-Ligandry-Sha256`. Errors: 404; 409 `NOT_PREPARED`.
+Query: `format=pdb|pdbqt|cif` (default `pdb`; `cif` is refused with **422** `E_VALIDATION`: mmCIF output is not available in this version), `view=prepared|cleaned` (default `prepared`: the receptor the engines
+read, in the docking frame; hydrogens as prepared). Headers as 9.2 plus `X-Ligandry-Sha256` and `X-Ligandry-Source`. Errors: 404; 409 `NOT_PREPARED`.
 Files: `ligandry/targets.py`, the run's `prep/receptor/` folder **[code: stage.py]**.
 
 ### 9.4 `GET /api/runs/{id}/results/{ligand}/energy`
@@ -2730,13 +2739,18 @@ The interface never synthesises a breakdown (the previous interface did **[N]**)
 
 ### 9.5 `GET /api/runs/{id}/results/{ligand}/contacts`
 
-Query: `pose_id=` (default the best pose), `cutoff_A=` (default 4.5), `engine=`.
+Query: `pose_id=` (default the best pose), `cutoff_A=` (default 4.5, above 0 and at most 12), `engine=`, `typed=1` (adds the typed candidates below).
 ```ts
 { method: 'distance_only' | 'typed'; cutoff_A: number; pose_id: string
   residues: { chain: string; resnum: number; icode: string | null; resname: string; min_distance_A: number; atoms_within: number; ligand_atoms: number[] }[]
-  typed: { kind: 'hbond' | 'salt_bridge' | 'hydrophobic' | 'pi'; donor: string | null; acceptor: string | null; distance_A: number; angle_deg: number | null; residue: string }[] | null   // null until features.typed_contacts
+  typed: { kind: 'hbond' | 'salt_bridge' | 'pi_stacking' | 'halogen_bond' | 'hydrophobic' | 'metal_coordination' | 'steric_clash'; chain: string; resnum: number; resname: string
+           receptor_atom: string; ligand_atom: string; ligand_atom_index: number; distance_A: number; angle_deg: number | null }[] | null   // null unless typed=1
+  checks?: object | null; pairs?: object[]                      // pairs: the atom pairs within the cut-off, nearest first, capped
   note: string }                                                // 'distance only: not a hydrogen-bond claim'
 ```
+The typed rows are **geometric candidates**, not measured interactions. A receptor metal ion is judged on its own: a donor within bonding distance is `metal_coordination`, an atom that is too close is a `steric_clash`, whatever the flat
+cut-off says for other atoms. A `salt_bridge` needs a ligand atom that is charged by its structure (an oppositely charged side chain within 2.4 to 4.0 Å), and `pi_stacking` a flat ring on the ligand and the ring of an aromatic
+side chain (3.3 to 4.2 Å); a contact that is neither falls through to the hydrogen bond.
 Errors: 404; 409 `NOT_COLLECTED`; 503. Files: `ligandry/prep/chem_worker.py`, `ligandry/poses.py`.
 
 ### 9.6 `GET /api/runs/{id}/results/{ligand}/validity`, `GET /api/runs/{id}/poses/{pose_id}/validity`, `GET /api/validity/reference`
@@ -2907,7 +2921,7 @@ Every event also carries `job_id: Id` and `kind: JobKind`.
 | `plan.audit.started` | `plan_id: Id; of: number; method: 'full' \| 'stratified_sample'; seed: number \| null` | plan.audit |
 | `plan.audit.ligand` | `plan_id: Id; name: string; ok: boolean; free_bonds: number \| null; flags: AuditFlagCode[]; prep_seconds: number; error: string \| null; decisions_opened: string[]` | plan.audit |
 | `plan.audit.finished` | `plan_id: Id; audited: number; of: number; flags_by_code: Record<AuditFlagCode, number>; decisions_opened: number; can_start: boolean; seconds: number` | plan.audit |
-| `library.ingest.progress` | `library_id: Id; read: number; valid: number; problems: number; duplicates: number; salts: number; file: string \| null` | library.ingest, library.validate |
+| `library.ingest.progress` | `library_id: Id; read: number; valid: number; problems: number; duplicates: number; salts: number; file: string \| null` (reserved: no job emits it today; a molecule set's check streams `job.progress`) | library.ingest, library.validate |
 | `doctor.step` | `id: string; group: DoctorReport['rows'][number]['group']; status: 'ok' \| 'note' \| 'fix' \| 'blocked'; title: string; detail: string; fixes: Fix[]` | doctor |
 | `export.file` | `path: string; bytes: number; count: number \| null` | export |
 | `selftest.result` | `engine: EngineId; smoke_test: SmokeTest; limits: Limits \| null` | engine.selftest, engine.probe_limits |
@@ -2924,7 +2938,7 @@ Every event also carries `job_id: Id` and `kind: JobKind`.
 
 | Operation | Keeps | Changes | Deliberate breaks (with the clause that requires them) |
 |---|---|---|---|
-| `GET /api/health` | `{status, version}` | adds `uptime_s`, `features_url` | none; stays public (no cookie) |
+| `GET /api/health` | `{status, version}` | adds `web` (`built`, `placeholder` or `missing`: the page this process serves, decided once when the application is built), `uptime_s` (seconds, on a monotonic clock) and `features_url` (`/api/system`) | none; stays public (no cookie, and no `Host` check) |
 | `GET /api/system` | every field | adds the fields of 4.3 | none. `capabilities` stays the token list; the UI flags are `features` (1.7) |
 | `GET /api/components` | every field | adds the fields of 4.7 | none |
 | `GET /api/engines` | every field | adds the fields of 4.16 | none |
@@ -2937,7 +2951,7 @@ Every event also carries `job_id: Id` and `kind: JobKind`.
 | `GET /api/libraries/{id}` | `offset`, `limit`, envelope | adds cursor mode and row fields | none |
 | `DELETE /api/libraries/{id}` | `{ok: true}` | | **409** `REFERENCED` when a run uses it: UX_SPEC 11.2 ("refuse while a screen references it") |
 | `POST /api/runs` | the legacy body, 201 `{id}`, its 404/422s | adds `{plan_id}`, `flexibility`, `receptor_id`, `seeds`; 409 `DECISIONS_OPEN` / `PLAN_STALE` / `RIGID_ACK_REQUIRED` | the gate can refuse a legacy body with open Decisions (409): FX-7, MD18, U7. Server paths refused (403) once `allow_server_paths` is false: SEC-8 |
-| `POST /api/runs/{id}/restart` | 202 `{id}`, 404, 409 active | restarts from the stored Plan; 409 `PLAN_STALE`, `OPTIONS_CHANGED`; epoch increments | a moved receptor now yields 409 `PLAN_STALE` instead of 422 "receptor file not found": UX_SPEC 6.1 ("resumes from the stored plan, the plan, not the receptor path") |
+| `POST /api/runs/{id}/restart` | 202 `{id}`, 404, 409 active | restarts from the stored Plan; answers like 8.1; 409 `PLAN_STALE`; epoch increments | a moved receptor now yields 409 `PLAN_STALE` instead of 422 "receptor file not found": UX_SPEC 6.1 ("resumes from the stored plan, the plan, not the receptor path") |
 | `GET /api/runs` | the list | adds row fields; cursor mode | none |
 | `GET /api/runs/{id}` | every field | adds the fields of 8.3; `counts.skipped` | none |
 | `POST /api/runs/{id}/stop`, `POST /api/runs/{id}/pause`, `POST /api/runs/{id}/resume` | 200 `{ok: true}`, 404, 409 | response gains state fields; `stop` takes an optional body | none |
@@ -2972,7 +2986,7 @@ case is the only existing test affected **[code]**; the ranked CSV in that test 
 | `flex_audit` | 7.2 to 7.5 with the audit worker | `NEW.FLEX`, ledger, drawer |
 | `streaming_audit` | 7.8 | sampled audits for large sets |
 | `bond_freeze` | the Meeko bond-typer hook verified on the pinned Meeko | per-bond 'Freeze this bond' (rules remain without it) |
-| `fixed_shape_mode` | `flex_audit` true **and** the acknowledgement path, stamps and record fields exist; **false until the audit worker ships (FX-2)** | the third mode card |
+| `fixed_shape_mode` | `flex_audit` true **and** the acknowledgement path, stamps and record fields exist (they do: the flag is true in this version) | the third mode card |
 | `limits_probe` | 4.19, 4.20 | 'Check limits again' |
 | `engine_progress_per_ligand` | AutoDock-GPU log parsing in the runner | per-molecule counts for batch engines |
 | `stop_keeps_partial` | the runner parses finished DLGs of a stopped batch | the Stop popover text |
@@ -2986,6 +3000,9 @@ case is the only existing test affected **[code]**; the ranked CSV in that test 
 | `offline_bundle` | `POST /api/components/bundle` | the bundle buttons |
 | `remote_backends` | never in v1 | the 'Use another computer' cards |
 | `plan_api` | 7.1 to 7.3, 8.1 with `plan_id` | `NEW.*`, Review, Start |
+
+In this version `receptor_keep_hetero`, `receptor_flex`, `box_drag`, `offline_bundle` and `remote_backends` are false; `pose_validity` follows the machine (the optional component);
+every other flag is true **[code: `ligandry/api/capabilities.py`, enabled by the module that implements the feature]**.
 
 ---
 
@@ -3037,16 +3054,20 @@ Open items the implementation must settle (each is a line in `docs/CONTRACTS_CHA
 
 ## Appendix A. Endpoint index (generated from the headings and tables of sections 4 to 10)
 
-140 operations in this contract: 118 new, 22 changed. `GET /api/health` is unchanged and not listed.
+172 operations in this contract: 149 new, 23 changed. `GET /api/health` is described in section 12. The last column is the module that serves the operation **[code]**.
 
 | Method | Path | Status | Section | Owner module |
 |---|---|---|---|---|
-| `POST` | `/api/session` | new | 4.1 | `ligandry/api/install.py` |
-| `DELETE` | `/api/session` | new | 4.2 | `ligandry/api/install.py` |
-| `GET` | `/api/system` | changed | 4.3 | `ligandry/api/install.py` |
-| `GET` | `/api/status` | new | 4.4 | `ligandry/api/install.py` |
-| `GET` | `/api/preflight` | new | 4.5 | `ligandry/api/install.py` |
-| `POST` | `/api/preflight/recheck` | new | 4.5 | `ligandry/api/install.py` |
+| `GET` | `/api/health` | changed | 12 | `ligandry/api/app.py` |
+| `POST` | `/api/session` | new | 4.1 | `ligandry/api/session.py` |
+| `GET` | `/api/session` | new | 4.1 | `ligandry/api/session.py` |
+| `DELETE` | `/api/session` | new | 4.2 | `ligandry/api/session.py` |
+| `POST` | `/api/session/links` | new | 4.2 | `ligandry/api/session.py` |
+| `GET` | `/api/system` | changed | 4.3 | `ligandry/api/machine.py` |
+| `POST` | `/api/system/update-check` | new | 4.3 | `ligandry/api/machine.py` |
+| `GET` | `/api/status` | new | 4.4 | `ligandry/api/machine.py` |
+| `GET` | `/api/preflight` | new | 4.5 | `ligandry/api/preflight.py` |
+| `POST` | `/api/preflight/recheck` | new | 4.5 | `ligandry/api/preflight.py` |
 | `GET` | `/api/profiles` | new | 4.6 | `ligandry/api/install.py` |
 | `GET` | `/api/components` | changed | 4.7 | `ligandry/api/install.py` |
 | `POST` | `/api/install/plan` | new | 4.8 | `ligandry/api/install.py` |
@@ -3072,22 +3093,22 @@ Open items the implementation must settle (each is a line in `docs/CONTRACTS_CHA
 | `POST` | `/api/storage/pick` | new | 4.13 | `ligandry/api/install.py` |
 | `POST` | `/api/doctor` | new | 4.14 | `ligandry/api/install.py` |
 | `GET` | `/api/doctor/report` | new | 4.14 | `ligandry/api/install.py` |
-| `GET` | `/api/jobs/{id}` | new | 4.15 | `ligandry/api/install.py` |
-| `GET` | `/api/jobs/{id}/events` | new | 4.15 | `ligandry/api/install.py` |
-| `POST` | `/api/jobs/{id}/cancel` | new | 4.15 | `ligandry/api/install.py` |
-| `GET` | `/api/jobs` | new | 4.15 | `ligandry/api/install.py` |
-| `GET` | `/api/engines` | changed | 4.16 | `ligandry/api/install.py` |
-| `GET` | `/api/engines/{id}` | new | 4.16 | `ligandry/api/install.py` |
-| `GET` | `/api/engines/{id}/schema` | changed | 4.17 | `ligandry/api/install.py` |
-| `GET` | `/api/engines/{id}/health` | changed | 4.18 | `ligandry/api/install.py` |
-| `POST` | `/api/engines/{id}/selftest` | new | 4.19 | `ligandry/api/install.py` |
-| `POST` | `/api/engines/{id}/probe-limits` | new | 4.20 | `ligandry/api/install.py` |
+| `GET` | `/api/jobs/{id}` | new | 4.15 | `ligandry/api/jobs.py` |
+| `GET` | `/api/jobs/{id}/events` | new | 4.15 | `ligandry/api/jobs.py` |
+| `POST` | `/api/jobs/{id}/cancel` | new | 4.15 | `ligandry/api/jobs.py` |
+| `GET` | `/api/jobs` | new | 4.15 | `ligandry/api/jobs.py` |
+| `GET` | `/api/engines` | changed | 4.16 | `ligandry/api/engines.py` |
+| `GET` | `/api/engines/{id}` | new | 4.16 | `ligandry/api/engines.py` |
+| `GET` | `/api/engines/{id}/schema` | changed | 4.17 | `ligandry/api/engines.py` |
+| `GET` | `/api/engines/{id}/health` | changed | 4.18 | `ligandry/api/engines.py` |
+| `POST` | `/api/engines/{id}/selftest` | new | 4.19 | `ligandry/api/engines.py` |
+| `POST` | `/api/engines/{id}/probe-limits` | new | 4.20 | `ligandry/api/engines.py` |
 | `GET` | `/api/devices` | new | 4.21 | `ligandry/api/install.py` |
 | `GET` | `/api/network` | new | 4.22 | `ligandry/api/install.py` |
 | `POST` | `/api/network/test` | new | 4.22 | `ligandry/api/install.py` |
-| `GET` | `/api/settings` | new | 4.23 | `ligandry/api/install.py` |
-| `PUT` | `/api/settings` | new | 4.23 | `ligandry/api/install.py` |
-| `GET` | `/api/messages` | new | 4.24 | `ligandry/api/install.py` |
+| `GET` | `/api/settings` | new | 4.23 | `ligandry/api/settings.py` |
+| `PUT` | `/api/settings` | new | 4.23 | `ligandry/api/settings.py` |
+| `GET` | `/api/messages` | new | 4.24 | `ligandry/api/messages.py` |
 | `GET` | `/api/defaults` | new | 4.25 | `ligandry/api/defaults.py` |
 | `POST` | `/api/receptors` | new | 5.1 | `ligandry/api/receptors.py` |
 | `GET` | `/api/receptors` | new | 5.2 | `ligandry/api/receptors.py` |
@@ -3100,10 +3121,14 @@ Open items the implementation must settle (each is a line in `docs/CONTRACTS_CHA
 | `POST` | `/api/receptors/{id}/box/check` | new | 5.7 | `ligandry/api/receptors.py` |
 | `POST` | `/api/receptors/{id}/pockets` | new | 5.8 | `ligandry/api/receptors.py` |
 | `GET` | `/api/receptors/{id}/pockets` | new | 5.8 | `ligandry/api/receptors.py` |
+| `GET` | `/api/receptors/{id}/pockets/p2rank` | new | 5.8a | `ligandry/api/receptors.py` |
+| `POST` | `/api/receptors/{id}/pockets/p2rank` | new | 5.8a | `ligandry/api/receptors.py` |
 | `POST` | `/api/receptors/{id}/redock` | new | 5.9 | `ligandry/api/receptors.py` |
+| `GET` | `/api/receptors/{id}/redock` | new | 5.9 | `ligandry/api/receptors.py` |
 | `DELETE` | `/api/receptors/{id}` | new | 5.10 | `ligandry/api/receptors.py` |
 | `POST` | `/api/receptors/{id}/pockets/save` | new | 5.11 | `ligandry/api/receptors.py` |
 | `DELETE` | `/api/receptors/{id}/pockets/{pocket_id}` | new | 5.11 | `ligandry/api/receptors.py` |
+| `POST` | `/api/receptors/{id}/variants` | new | 5.12 | `ligandry/api/receptors.py` |
 | `POST` | `/api/libraries` | changed | 6.1 | `ligandry/api/libraries.py (existing)` |
 | `GET` | `/api/libraries/{id}` | changed | 6.2 | `ligandry/api/libraries.py (existing)` |
 | `GET` | `/api/libraries` | changed | 6.3 | `ligandry/api/libraries.py (existing)` |
@@ -3118,14 +3143,26 @@ Open items the implementation must settle (each is a line in `docs/CONTRACTS_CHA
 | `POST` | `/api/libraries/{id}/filters/preview` | new | 6.3 | `ligandry/api/libraries.py (existing)` |
 | `POST` | `/api/libraries/kmers` | changed | 6.3 | `ligandry/api/libraries.py (existing)` |
 | `POST` | `/api/libraries/{id}/flex-sample` | new | 6.3 | `ligandry/api/libraries.py (existing)` |
+| `POST` | `/api/libraries/{id}/validate` | new | 6.3 | `ligandry/api/libraries.py (existing)` |
+| `POST` | `/api/libraries/lookup` | new | 6.3 | `ligandry/api/libraries.py (existing)` |
 | `DELETE` | `/api/libraries/{id}` | changed | 6.3 | `ligandry/api/libraries.py (existing)` |
 | `POST` | `/api/libraries/paths` | changed | 6.3 | `ligandry/api/libraries.py (existing)` |
-| `POST` | `/api/drafts` | new | 7.1 | `ligandry/api/plan.py` |
-| `GET` | `/api/drafts` | new | 7.1 | `ligandry/api/plan.py` |
-| `GET` | `/api/drafts/{id}` | new | 7.1 | `ligandry/api/plan.py` |
-| `PATCH` | `/api/drafts/{id}` | new | 7.1 | `ligandry/api/plan.py` |
-| `PUT` | `/api/drafts/{id}` | new | 7.1 | `ligandry/api/plan.py` |
-| `DELETE` | `/api/drafts/{id}` | new | 7.1 | `ligandry/api/plan.py` |
+| `GET` | `/api/protonation/status` | new | 6.4 | `ligandry/api/protonation.py` |
+| `GET` | `/api/protonation/analyses` | new | 6.4 | `ligandry/api/protonation.py` |
+| `POST` | `/api/protonation/analyses` | new | 6.4 | `ligandry/api/protonation.py` |
+| `GET` | `/api/protonation/analyses/{key}` | new | 6.4 | `ligandry/api/protonation.py` |
+| `GET` | `/api/protonation/analyses/{key}/populations.csv` | new | 6.4 | `ligandry/api/protonation.py` |
+| `POST` | `/api/protonation/analyses/{key}/sdf` | new | 6.4 | `ligandry/api/protonation.py` |
+| `GET` | `/api/protonation/analyses/{key}/sites.png` | new | 6.4 | `ligandry/api/protonation.py` |
+| `GET` | `/api/protonation/analyses/{key}/structures/{state}.png` | new | 6.4 | `ligandry/api/protonation.py` |
+| `GET` | `/api/protonation/analyses/{key}/structures/{state}.mol` | new | 6.4 | `ligandry/api/protonation.py` |
+| `POST` | `/api/protonation/analyses/{key}/libraries` | new | 6.4 | `ligandry/api/protonation.py` |
+| `POST` | `/api/drafts` | new | 7.1 | `ligandry/api/drafts.py` |
+| `GET` | `/api/drafts` | new | 7.1 | `ligandry/api/drafts.py` |
+| `GET` | `/api/drafts/{id}` | new | 7.1 | `ligandry/api/drafts.py` |
+| `PATCH` | `/api/drafts/{id}` | new | 7.1 | `ligandry/api/drafts.py` |
+| `PUT` | `/api/drafts/{id}` | new | 7.1 | `ligandry/api/drafts.py` |
+| `DELETE` | `/api/drafts/{id}` | new | 7.1 | `ligandry/api/drafts.py` |
 | `POST` | `/api/plan` | new | 7.2 | `ligandry/api/plan.py` |
 | `GET` | `/api/plan/{id}` | new | 7.3 | `ligandry/api/plan.py` |
 | `GET` | `/api/plan/{id}/ligands` | new | 7.4 | `ligandry/api/plan.py` |
@@ -3155,30 +3192,41 @@ Open items the implementation must settle (each is a line in `docs/CONTRACTS_CHA
 | `POST` | `/api/runs/{id}/pause` | changed | 8.6 | `ligandry/api/runs.py` |
 | `POST` | `/api/runs/{id}/resume` | changed | 8.6 | `ligandry/api/runs.py` |
 | `POST` | `/api/runs/{id}/restart` | changed | 8.6 | `ligandry/api/runs.py` |
-| `PATCH` | `/api/runs/{id}/decisions` | new | 8.6 | `ligandry/api/runs.py` |
 | `GET` | `/api/runs/{id}/ledger` | new | 8.7 | `ligandry/api/runs.py` |
 | `POST` | `/api/runs/{id}/retry` | new | 8.7 | `ligandry/api/runs.py` |
 | `GET` | `/api/runs/{id}/log` | new | 8.8 | `ligandry/api/runs.py` |
 | `GET` | `/api/runs/{id}/events` | changed | 8.9 | `ligandry/api/runs.py` |
-| `GET` | `/api/runs/{id}/results` | changed | 8.10 | `ligandry/api/runs.py` |
-| `GET` | `/api/runs/{id}/results.csv` | changed | 8.10 | `ligandry/api/runs.py` |
-| `GET` | `/api/runs/{id}/results/summary` | new | 8.10 | `ligandry/api/runs.py` |
-| `GET` | `/api/runs/{id}/results/aggregates` | new | 8.10 | `ligandry/api/runs.py` |
-| `GET` | `/api/runs/{id}/results/{ligand}` | new | 8.11 | `ligandry/api/runs.py` |
-| `GET` | `/api/runs/{id}/results/{ligand}/explain` | new | 8.12 | `ligandry/api/runs.py` |
-| `GET` | `/api/runs/{id}/ranking` | new | 8.13 | `ligandry/api/runs.py` |
-| `POST` | `/api/runs/{id}/ranking` | new | 8.13 | `ligandry/api/runs.py` |
-| `GET` | `/api/consensus/presets` | new | 8.13 | `ligandry/api/runs.py` |
+| `GET` | `/api/runs/{id}/results` | changed | 8.10 | `ligandry/api/results.py` |
+| `GET` | `/api/runs/{id}/results.csv` | changed | 8.10 | `ligandry/api/results.py` |
+| `GET` | `/api/runs/{id}/results.xlsx` | new | 8.10 | `ligandry/api/results.py` |
+| `GET` | `/api/runs/{id}/results/summary` | new | 8.10 | `ligandry/api/results.py` |
+| `GET` | `/api/runs/{id}/results/aggregates` | new | 8.10 | `ligandry/api/results.py` |
+| `GET` | `/api/runs/{id}/results/{ligand}` | new | 8.11 | `ligandry/api/results.py` |
+| `GET` | `/api/runs/{id}/results/{ligand}/explain` | new | 8.12 | `ligandry/api/results.py` |
+| `GET` | `/api/runs/{id}/ranking` | new | 8.13 | `ligandry/api/results.py` |
+| `POST` | `/api/runs/{id}/ranking` | new | 8.13 | `ligandry/api/results.py` |
+| `GET` | `/api/consensus/presets` | new | 8.13 | `ligandry/api/results.py` |
 | `GET` | `/api/compare` | new | 8.14 | `ligandry/api/runs.py` |
 | `POST` | `/api/runs/{id}/exports` | new | 8.15 | `ligandry/api/runs.py` |
+| `POST` | `/api/runs/{id}/exports/preview` | new | 8.15 | `ligandry/api/runs.py` |
 | `GET` | `/api/exports/{id}` | new | 8.15 | `ligandry/api/runs.py` |
 | `GET` | `/api/exports/{id}/download` | new | 8.15 | `ligandry/api/runs.py` |
 | `GET` | `/api/runs/{id}/report` | new | 8.15 | `ligandry/api/runs.py` |
-| `POST` | `/api/export/script` | changed | 8.15 | `ligandry/api/runs.py` |
+| `POST` | `/api/export/script` | changed | 8.15 | `ligandry/api/exports.py` |
+| `GET` | `/api/campaigns` | new | 8.16 | `ligandry/api/campaigns.py` |
+| `POST` | `/api/campaigns` | new | 8.16 | `ligandry/api/campaigns.py` |
+| `POST` | `/api/campaigns/preflight` | new | 8.16 | `ligandry/api/campaigns.py` |
+| `GET` | `/api/campaigns/{id}` | new | 8.16 | `ligandry/api/campaigns.py` |
+| `DELETE` | `/api/campaigns/{id}` | new | 8.16 | `ligandry/api/campaigns.py` |
+| `POST` | `/api/runs/{id}/rescore` | new | 8.17 | `ligandry/api/rescore.py` |
+| `GET` | `/api/runs/{id}/rescores` | new | 8.17 | `ligandry/api/rescore.py` |
 | `GET` | `/api/runs/{id}/results/{ligand}/poses` | new | 9.1 | `ligandry/api/poses.py` |
 | `GET` | `/api/runs/{id}/poses/{pose_id}` | new | 9.2 | `ligandry/api/poses.py` |
 | `GET` | `/api/runs/{id}/receptor` | new | 9.3 | `ligandry/api/poses.py` |
 | `GET` | `/api/runs/{id}/results/{ligand}/energy` | new | 9.4 | `ligandry/api/poses.py` |
 | `GET` | `/api/runs/{id}/results/{ligand}/contacts` | new | 9.5 | `ligandry/api/poses.py` |
+| `GET` | `/api/runs/{id}/results/{ligand}/validity` | new | 9.6 | `ligandry/api/validity.py` |
+| `GET` | `/api/runs/{id}/poses/{pose_id}/validity` | new | 9.6 | `ligandry/api/validity.py` |
+| `GET` | `/api/validity/reference` | new | 9.6 | `ligandry/api/validity.py` |
 | `GET` | `/api/samples` | new | 10.1 | `ligandry/api/samples.py` |
 | `POST` | `/api/samples/{id}/open` | new | 10.2 | `ligandry/api/samples.py` |
