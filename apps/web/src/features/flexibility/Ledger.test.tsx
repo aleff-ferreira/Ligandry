@@ -93,6 +93,25 @@ describe('Ledger', () => {
     expect(mus.querySelector('[data-engine-status="gnina:changed"]')?.textContent).toContain('estimated');
   });
 
+  it('F266 words every status the server can send for an engine, never the code itself', async () => {
+    // `supplied` is every molecule of a supplied-PDBQT plan, `rigid_body` a molecule docked as one piece by choice, `pending` one still being audited.
+    vi.mocked(api.fetchLedgerPage).mockResolvedValue(
+      page([
+        row('supplied-one', { engines: { 'autodock-gpu': cell('supplied'), gnina: cell('rigid_body') } }),
+        row('waiting-one', { engines: { 'autodock-gpu': cell('pending'), gnina: cell('ok_caution') } }),
+      ]) as never,
+    );
+    setup();
+    await screen.findByText('supplied-one');
+    const word = (name: string, engine: string, status: string) => document.querySelector(`[data-ledger-row="${name}"] [data-engine-status="${engine}:${status}"]`)?.textContent;
+    expect(word('supplied-one', 'autodock-gpu', 'supplied')).toContain('ok (prepared elsewhere)');
+    expect(word('supplied-one', 'gnina', 'rigid_body')).toContain('rigid body (your choice)');
+    expect(word('waiting-one', 'autodock-gpu', 'pending')).toContain('not checked yet');
+    for (const raw of ['supplied', 'rigid_body', 'pending']) {
+      expect([...document.querySelectorAll('[data-engine-status]')].some((el) => el.textContent?.trim() === raw), raw).toBe(false);
+    }
+  });
+
   it('gives the focus back to the row of the molecule whose drawer was just closed, and says it did (WCAG 2.4.3)', async () => {
     vi.mocked(api.fetchLedgerPage).mockResolvedValue(page([row('benznidazole'), row('muscone'), row('adamantane')]) as never);
     const onFocusRestored = vi.fn();
