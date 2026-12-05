@@ -316,9 +316,10 @@ interface Figure {
   reason: string | null         // missing, not_applicable, pending, failed: catalogue id or the engine's text
   raw: string | null            // nonfinite: what the engine wrote; failed: the engine's own line
   code: string | null           // failed: the notice or flag id
-  uncertainty: Range | null     // for example the seed-to-seed spread, the Ki range
+  uncertainty: (Range & { kind?: string }) | null   // a score: the spread of the run energies of one docking, kind 'run energies (same seed)'
   evidence: Evidence | null     // estimated figures
   basis: string                 // provenance, never empty: 'dlg:<file>#<line>', 'engine:gnina:tag=CNNscore', 'derived:ki', 'plan:estimate', 'probe:2026-10-13'
+  invalid?: true                // only on a score whose engine used another number of free bonds than Ligandry wrote: `reason` starts 'ENGINE_DISAGREES' (8.10)
 }
 ```
 
@@ -2802,9 +2803,10 @@ Errors: 404 (unknown molecule or pose, never another molecule's); 422 (`engine` 
 
 ## 10. `ligandry/api/samples.py`: the Example and the rehearsal set
 
-The `sample-data` component gains real install steps (today it installs nothing **[N]**): the Example protein, the
-corrected drug set with one control, the rehearsal molecules and the cofactor fixture, all as files under
-`<prefix>/components/sample-data/` with a `manifest.json` of sha256 values. Content needs the owner (OD7).
+The three samples ship inside the package, under `ligandry/samples/`, with a `manifest.json` of byte sizes and sha256
+values: the Example protein, the corrected drug set with one control, the rehearsal molecules and the cofactor fixture.
+A sample is `installed` when each of its files is present and matches the manifest. The `sample-data` component
+(`ligandry/components/sample-data.toml`) has no install steps: it only records that the Example is wanted **[code]**.
 
 ### 10.1 `GET /api/samples`
 
@@ -2813,26 +2815,35 @@ interface SampleDoc {
   id: 'example' | 'rehearsal' | 'cofactor_fixture'
   title: string; body: string
   installed: boolean; component: 'sample-data'; install_fix: Fix | null
-  target: { name: string; atoms: number; chains: string[]; hetero: string[]; pocket: { name: string; center: Vec3; size: Vec3; source: string } | null }
+  target: { name: string; atoms: number; chains: string[]; hetero: string[]; pocket: { name: string; center: Vec3 | []; size: Vec3 | []; source: 'sample' | 'ligand' } | null }
   molecules: { count: number; kinds: string[]; controls: number; triggers: { name: string; decision: DecisionKind | null; flag: AuditFlagCode | null; why: string }[] }
-  engines_required: EngineId[]; engines_optional: EngineId[]; runnable: boolean; reason: string | null
-  duration: { seconds: Range; machines: number; evidence: 'measured_here' } | null      // printed only once measured on two machines (promise policy)
-  provenance: { text: string; files: { name: string; sha256: string }[] }
-  last_run: { run_id: Id; finished_at: Timestamp; seconds: number } | null
+  engines_required: EngineId[]; engines_optional: EngineId[]; engines_ready: EngineId[]; runnable: boolean; reason: string | null
+  duration: { seconds: Range; machines: number; evidence: 'measured_here' } | null      // null in this version: printed only once measured on two machines (promise policy)
+  provenance: { text: string; files: { name: string; sha256: string | null }[] }
+  last_run: { run_id: Id; finished_at: string | null; seconds: number | null } | null     // finished_at is local time with its offset ('2026-12-05T17:00:00-0300'), not a Timestamp
 }
 ```
-Response `{ samples: SampleDoc[] }`. The list is never empty: the Example card always exists, with `installed: false`
-and `install_fix` when the component is absent.
+Response `{ samples: SampleDoc[] }`. The list always has the three samples, in the order of `id` above: a sample whose files are
+missing or differ from the manifest shows `installed: false` and `install_fix` (the `sample-data` component). `engines_ready` is the part of
+`engines_required` and `engines_optional` that is installed on this computer; `runnable` is true when the sample is installed and a
+required engine is ready, and `reason` says what is missing otherwise. The cofactor fixture's pocket is only named (`Around FAD`,
+`source: 'ligand'`): `center` is the group's centroid and `size` is `[]`, because the box is computed when the sample is opened.
+`last_run` is the newest `done` screen whose stored configuration has `sample_id` equal to this sample's id, with `seconds` never
+negative; no start path writes that key, so it is `null` after a screen started from an opened sample **[code]**.
 
 ### 10.2 `POST /api/samples/{id}/open`
 
-Body `{ name?: string; engines?: EngineId[] }` → **201** `{ target_id: Id; library_id: Id; draft_id: Id; plan_id: Id | null; plan_url: string | null; draft_url: string }`.
+Body `{ name?: string; engines?: EngineId[] }` (`name` is the draft's name, default the sample's title) → **201**
+`{ target_id: Id; library_id: Id; draft_id: Id; plan_id: Id | null; plan_url: string | null; draft_url: string; pocket_id: Id | null; engines: EngineId[]; plan_reason: string | null }`.
 Creates the target (through `ligandry/targets.py`, same analysis as an upload), the molecule set (through
-`libraries.py`'s `save_library`, same intake audit) and a draft with the named pocket and the recommended ready engines,
-then computes its Plan (`plan_id` null only when no engine is ready: the draft still exists). Everything is marked
-`is_example: true` and labelled `Example` in Sentence and Record (AC-EXAMPLES-01). Errors: 404 unknown sample; 409
-`NOT_INSTALLED` (`fixes` installs `sample-data`); 409 `NO_ENGINE` only when `engines` names an engine that is not ready.
-Files: `ligandry/components/sample-data.toml`, `ligandry/targets.py`, `ligandry/api/libraries.py` (`save_library`), `ligandry/plan/drafts.py`, `ligandry/plan/planner.py`.
+`libraries.py`'s `save_library`, same intake audit) and a draft with the named pocket and the ready engines (or the ones
+`engines` names), each at the `balanced` preset, then computes its Plan through `POST /api/plan` itself, so the Plan can be
+started like any other. `plan_id` is null when no engine is ready or when the planner refuses; `plan_reason` says which and the
+draft still exists. `pocket_id` is null when no box could be made. The Example's draft sets `flexibility.macrocycles: 'rigid'`, so
+its large rings stay as drawn and it raises no Decision (`triggers: []`). The target, the molecule set and the draft are
+marked `is_example: true`. Errors: 404 unknown sample; 409 `NOT_INSTALLED` (`fixes` installs `sample-data`); 409 `NO_ENGINE`
+only when `engines` names an engine that is not ready (`fixes` installs each one).
+Files: `ligandry/api/samples.py`, `ligandry/samples/`, `ligandry/targets.py`, `ligandry/api/libraries.py` (`save_library`), `ligandry/plan/store.py` (`DraftStore`), `ligandry/api/plan.py` (`post_plan`).
 
 ---
 
@@ -2973,7 +2984,7 @@ case is the only existing test affected **[code]**; the ranked CSV in that test 
 |---|---|---|
 | `session_token` | `POST /api/session` exists and the cookie is enforced | everything mutating |
 | `install_api` | 4.5 to 4.14 implemented | `SETUP.*`, `ENGINES`, Install pill |
-| `samples` | `sample-data` has install steps and 10.x exists | `EXAMPLES`, Home rule 7 |
+| `samples` | 10.x exists (the files ship with the package, 10) | `EXAMPLES`, Home rule 7 |
 | `receptor_upload` | 5.1 to 5.5 | `NEW.TARGET` |
 | `receptor_keep_hetero` | kept cofactors verified through receptor preparation (a real check, not a flag flip) | the 'Not verified' chip on kept groups |
 | `receptor_flex` | flexible residues work end to end (maps from the rigid part; GNINA `--out_flex` collected) | the only flexible-receptor control; false in v1 (U14) |
