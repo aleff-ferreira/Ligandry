@@ -255,6 +255,10 @@ class MoleculesDraft(BaseModel):
 
     @model_validator(mode="after")
     def _shape_and_conformer_agree(self) -> "MoleculesDraft":
+        # `shape_seed` (the contract's field) and `conformer.seed` are one setting. A seed given only as `conformer.seed` is the seed, whatever the method;
+        # a request that gives both and differs keeps the shape seed (api/drafts.py clears the stored twin of the one a patch writes).
+        if "seed" in self.conformer.model_fields_set and "shape_seed" not in self.model_fields_set:
+            self.shape_seed = self.conformer.seed
         if self.shape == "rebuild_all":
             self.conformer = ConformerDraft(method="rebuild", seed=self.shape_seed, optimize=self.conformer.optimize)
         elif self.conformer.method == "rebuild":

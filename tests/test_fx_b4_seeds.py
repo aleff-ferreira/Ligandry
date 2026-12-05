@@ -71,3 +71,43 @@ def test_a_random_selection_with_seed_zero_is_drawn_with_seed_zero(home, tmp_pat
 
     assert chosen(0) == expected(0) and chosen(0) != chosen(7)
     assert chosen(None) == expected(7)                                                                # no seed at all: the default
+
+
+# ---- F064: a conformer seed that a client set is not overwritten by the default shape seed ---------------------------------------------
+def test_the_conformer_and_the_shape_seed_are_one_setting_and_the_one_that_was_set_wins():
+    from ligandry.plan.models import MoleculesDraft
+
+    only_conformer = MoleculesDraft(conformer={"seed": 7})
+    assert (only_conformer.conformer.seed, only_conformer.shape_seed, only_conformer.conformer.method) == (7, 7, "file_or_build")   # it said 42
+    only_shape = MoleculesDraft(shape_seed=9)
+    assert (only_shape.conformer.seed, only_shape.shape_seed) == (9, 9)
+    rebuild = MoleculesDraft(conformer={"method": "rebuild", "seed": 7})
+    assert (rebuild.shape, rebuild.shape_seed, rebuild.conformer.seed) == ("rebuild_all", 7, 7)
+    both = MoleculesDraft(shape_seed=9, conformer={"seed": 7})                                          # a request that says two things: the shape seed, the contract's
+    assert (both.shape_seed, both.conformer.seed) == (9, 9)
+    assert MoleculesDraft().shape_seed == 42 and MoleculesDraft().conformer.seed == 42
+    assert (MoleculesDraft(conformer={"seed": 0}).shape_seed, MoleculesDraft(shape="rebuild_all", conformer={"seed": 5}).conformer.seed) == (0, 5)   # whatever the method
+
+
+def test_a_conformer_seed_written_by_a_patch_is_the_seed_of_the_plan(client, tmp_path):
+    created = client.post("/api/drafts", json={"molecules": {"conformer": {"seed": 7}}})
+    assert created.status_code == 201 and created.json()["molecules"]["conformer"]["seed"] == 7 and created.json()["molecules"]["shape_seed"] == 7
+    draft = created.json()
+
+    def patched(body):
+        r = client.patch(f"/api/drafts/{draft['id']}", json=body, headers={"If-Match": draft["etag"]})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    draft = patched({"molecules": {"conformer": {"seed": 11}}})                                        # the stored shape seed no longer stands in the way
+    assert (draft["molecules"]["conformer"]["seed"], draft["molecules"]["shape_seed"]) == (11, 11)
+    draft = patched({"molecules": {"shape_seed": 13}})                                                   # the contract's own field, as the web writes it
+    assert (draft["molecules"]["conformer"]["seed"], draft["molecules"]["shape_seed"]) == (13, 13)
+    draft = patched({"molecules": {"conformer": {"seed": 0}}})
+    assert (draft["molecules"]["conformer"]["seed"], draft["molecules"]["shape_seed"]) == (0, 0)
+    draft = patched({"name": "renamed"})                                                                  # an unrelated edit changes neither
+    assert (draft["molecules"]["conformer"]["seed"], draft["molecules"]["shape_seed"]) == (0, 0)
+    doc = draft_doc(tmp_path, supplied(tmp_path, {"a": 2}), decisions={"supplied_pdbqt": {"option": "dock_as_is"}})
+    draft = patched({**{k: doc[k] for k in ("target", "molecules", "engines", "decisions")}, "molecules": {**doc["molecules"], "conformer": {"seed": 21}}})
+    plan = plan_of(client, {**doc, "molecules": draft["molecules"]})
+    assert plan["molecules"]["shape_seed"] == 21 and "ETKDGv3 seed 21" in plan["flexibility"]["conformer"]
