@@ -41,6 +41,26 @@ def test_semver_comparison_handles_tags_and_prereleases():
     assert updater.is_newer("0.1.0", "0.1.0rc2") is True
 
 
+@pytest.mark.parametrize("candidate, current, newer", [
+    ("0.4.0", "0.4.0-rc.1", True), ("0.4.0-rc.2", "0.4.0-rc.1", True), ("0.4.0-rc.1", "0.4.0", False), ("0.4.0-rc.1", "0.3.7", True),
+    ("1.0.0-beta.2", "1.0.0-beta.1", True), ("1.0.0-beta.2", "1.0.0-alpha.9", True), ("1.0.0-rc.1", "1.0.0-beta.9", True),
+    ("0.4.0.post1", "0.4.0", True), ("0.4.0.post2", "0.4.0.post1", True), ("0.4.0", "0.4.0.post1", False),
+    ("0.3.10", "0.3.9", True), ("0.3.9", "0.3.10", False), ("v0.4.0", "0.3.7", True), ("0.4.0", "0.4.0+local.build", False),
+    ("0.4.0rc1", "0.4.0rc1", False), ("0.4.0.dev3", "0.4.0.dev2", True),
+    # a tag that is not a version is not an update, whatever numbers it happens to hold
+    ("nightly-2026-12-05", "0.3.7", False), ("latest", "0.3.7", False), ("", "0.3.7", False), ("2026-12-05", "0.3.7", False),
+])
+def test_is_newer_reads_prerelease_post_and_odd_tags_the_way_the_release_check_needs(candidate, current, newer):
+    """F134: '-rc.1', '-beta.2' and '.post1' fell through to 'the first three integers, a final release', and a date tag counted as 2026.12.5."""
+    assert updater.is_newer(candidate, current) is newer
+
+
+def test_parse_semver_ranks_a_prerelease_below_its_final_and_a_post_release_above():
+    pre, final, post = updater.parse_semver("0.4.0-rc.1"), updater.parse_semver("0.4.0"), updater.parse_semver("0.4.0.post1")
+    assert pre < final < post
+    assert updater.parse_semver("0.4.0rc1") == updater.parse_semver("0.4.0-rc.1") == updater.parse_semver("v0.4.0.rc1")
+
+
 def test_update_check_refuses_when_work_offline_is_enabled(monkeypatch, tmp_path):
     monkeypatch.setenv("LIGANDRY_HOME", str(tmp_path / "prefix"))
     settings.apply({"network": {"work_offline": True}})

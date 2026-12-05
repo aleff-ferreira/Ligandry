@@ -36,11 +36,13 @@ DEFAULT_RELEASE_API_URL = f"https://api.github.com/repos/{DEFAULT_REPO}/releases
 
 _SEMVER_RE = re.compile(
     r"^\s*v?(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)"
-    r"(?:[-.]?(?P<pre_kind>a|alpha|b|beta|rc|dev)(?P<pre_num>\d*))?\s*$",
+    r"(?:[-.]?(?P<pre_kind>a|alpha|b|beta|rc|dev)[-.]?(?P<pre_num>\d*)|[-.]?post[-.]?(?P<post_num>\d*))?"
+    r"(?:\+[0-9A-Za-z.-]+)?\s*$",
     re.IGNORECASE,
 )
 
 _PRE_ORDER = {"dev": 0, "a": 1, "alpha": 1, "b": 2, "beta": 2, "rc": 3}
+_FINAL_RANK, _POST_RANK = 4, 5
 
 
 class UpdateError(Exception):
@@ -66,28 +68,38 @@ def normalize_version(raw: str) -> str:
     return text
 
 
-def parse_semver(version: str) -> Tuple[int, int, int, int, int]:
-    """Parse ``X.Y.Z`` (with optional pre-release suffix) into a comparable 5-tuple."""
+def _match_semver(version: str) -> Optional[Tuple[int, int, int, int, int]]:
+    """The comparable 5-tuple of a version that is one, else None: ``X.Y.Z`` with an optional pre-release (``rc1``, ``-rc.1``, ``.dev2``;
+    below the final), post-release (``.post1``; above it) and ``+local`` part (ignored)."""
     m = _SEMVER_RE.match(version or "")
     if not m:
-        parts = [int(p) for p in re.findall(r"\d+", version or "")[:3]]
-        while len(parts) < 3:
-            parts.append(0)
-        return (parts[0], parts[1], parts[2], 4, 0)
-    major = int(m.group("major"))
-    minor = int(m.group("minor"))
-    patch = int(m.group("patch"))
+        return None
+    major, minor, patch = int(m.group("major")), int(m.group("minor")), int(m.group("patch"))
     pre_kind = (m.group("pre_kind") or "").lower()
-    if not pre_kind:
-        return (major, minor, patch, 4, 0)
-    pre_rank = _PRE_ORDER.get(pre_kind, 0)
-    pre_num = int(m.group("pre_num") or "0")
-    return (major, minor, patch, pre_rank, pre_num)
+    if pre_kind:
+        return (major, minor, patch, _PRE_ORDER.get(pre_kind, 0), int(m.group("pre_num") or "0"))
+    if m.group("post_num") is not None:
+        return (major, minor, patch, _POST_RANK, int(m.group("post_num") or "0"))
+    return (major, minor, patch, _FINAL_RANK, 0)
+
+
+def parse_semver(version: str) -> Tuple[int, int, int, int, int]:
+    """Parse ``X.Y.Z`` (with optional pre-release or post-release part) into a comparable 5-tuple; text that is not a version falls back to
+    its first three integers, as a final release."""
+    found = _match_semver(version)
+    if found is not None:
+        return found
+    parts = [int(p) for p in re.findall(r"\d+", version or "")[:3]]
+    while len(parts) < 3:
+        parts.append(0)
+    return (parts[0], parts[1], parts[2], _FINAL_RANK, 0)
 
 
 def is_newer(candidate: str, current: str = __version__) -> bool:
-    """Return True iff ``candidate`` is strictly newer than ``current``."""
-    return parse_semver(candidate) > parse_semver(current)
+    """Return True iff ``candidate`` is strictly newer than ``current``. A tag that is not a version (a date, ``nightly``, ``latest``) is
+    never newer, whatever numbers it holds (F134)."""
+    found = _match_semver(candidate)
+    return found is not None and found > parse_semver(current)
 
 
 def _ensure_online() -> None:
