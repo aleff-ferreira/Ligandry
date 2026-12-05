@@ -49,7 +49,7 @@ from .models import (Ack, AuditDoc, Bucket, CommandDoc, Decision, DeviceDoc, Dra
                      PrepCell, PresetDoc, QualityBands, Range, Readiness, Reproducibility, SentenceToken, Step, Subject,
                      TrustChecksDoc, RIGID_ACK_TEXT_VERSION)
 from .policies import PolicyStore, apply_policies
-from .presets import (PRESET_NAMES, bucket_overlay, bucket_settings, effective_params, last_band_values, preset_id, preset_values, rate,
+from .presets import (PRESET_NAMES, bucket_overlay, bucket_settings, effective_params, last_band_values, msa_of_answer, preset_id, preset_values, rate,
                       seconds_per_molecule)
 from .sentence import fmt_duration, fmt_molecules, headline, join_names, methods, plain, sentence
 from .store import content_hash
@@ -645,8 +645,8 @@ def _limits_model(limits: Optional[Limits]) -> Optional[LimitsModel]:
 def _command(engine: Engine, params: Dict[str, Any], box: Optional[Box]) -> List[str]:
     exe = Path(f"<{engine.id}>")
     try:
-        if isinstance(engine, BatchEngine):
-            return engine.build_batch_command(BatchSpec(Path("<receptor>"), [], Path("<workdir>"), box, dict(params)), exe)
+        if isinstance(engine, BatchEngine):                           # a batch is described by its first molecule too (Boltz-2 reads its command from it)
+            return engine.build_batch_command(BatchSpec(Path("<receptor>"), [Ligand("<molecule>", path=Path("<molecule file>"))], Path("<workdir>"), box, dict(params)), exe)
         return engine.build_command(JobSpec(Path("<receptor>"), Ligand("<molecule>", path=Path("<molecule file>")),
                                             Path("<workdir>"), box, dict(params)), exe)
     except Exception as exc:                                      # noqa: BLE001  the adapter may need files that do not exist yet
@@ -1361,6 +1361,12 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         device = _device_index(ed.device, engine)
         if device is not None and device_key:
             params[device_key] = device
+        msa_from_answer = False
+        if engine.id == "boltz2" and not params.get("msa"):          # the answer to the alignment question is what Boltz-2 is run with, not only a record of it
+            answer = next((d.answered_by.option for d in decisions if d.id == f"msa_server:{engine.id}" and d.answered_by is not None), None)
+            value = msa_of_answer(answer) or ("server" if ed.params.get("use_msa_server") else None)      # that setting is an explicit choice of the server
+            if value:
+                params["msa"], msa_from_answer = value, True
         seeds[engine.id] = _replicate_seeds(ed.seeds, seed_value, ed.replicates)
         own_blockers: List[Notice] = []                               # the plan's own checks of a seed and of the values a schema forbids
         out_of_range = [s for s in seeds[engine.id] if not 0 <= s <= SEED_MAX]
@@ -1469,6 +1475,8 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         chosen = ed.params
         if engine.id == "boltz2" and affinity_derived:
             chosen = {k: v for k, v in ed.params.items() if k != "predict_affinity"}
+        if msa_from_answer:
+            chosen = {**chosen, "msa": params["msa"]}                 # the person's answer, shown as chosen
         effective = _effective(engine, params, chosen, from_preset, seed_status, device_key)
         if engine.id == "boltz2" and affinity_derived:
             effective["predict_affinity"].provenance = "derived"

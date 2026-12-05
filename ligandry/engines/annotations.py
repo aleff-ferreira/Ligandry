@@ -289,7 +289,7 @@ ANNOTATIONS: Dict[str, Dict[str, Dict[str, Any]]] = {
         "protein_sequence": _p("advanced", "protein"),
         "predict_affinity": _p("basic", "prediction", True, cost=(_TIME, UNVERIFIED)),
         "primary_score": _p("basic", "prediction", "binder_probability", options=["binder_probability", "affinity_value"]),
-        "msa": _p("basic", "prediction", "server", decision="msa_server", cost=(_TIME, UNVERIFIED)),
+        "msa": _p("basic", "prediction", "empty", decision="msa_server", cost=(_TIME, UNVERIFIED)),
         "msa_cache": _p("managed", "protein", kind="file"),
         "pocket_residues": _p("advanced", "prediction", kind="residues"),
         "pocket_max_distance": _p("advanced", "prediction", 6, recommended=(6, 8), unit="Å"),

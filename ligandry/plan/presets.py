@@ -123,6 +123,18 @@ def effective_params(engine_id: str, preset: str, params: Dict[str, Any], seed: 
     return out, buckets
 
 
+# ---- what an answer stands for in an engine's parameters --------------------------------------------------------------------------------------
+# The answers to Boltz-2's alignment question (`msa_server:boltz2`, engines.boltz2.SERVER and NO_SERVER): the protein's sequence is sent to the ColabFold server
+# (api.colabfold.com) only for `colabfold`. `own_file` has no value here: the file is the `msa` setting itself (a path), and the question does not offer the
+# answer without it.
+MSA_OF_ANSWER = {"colabfold": "server", "skip": "empty"}
+
+
+def msa_of_answer(option: Optional[str]) -> Optional[str]:
+    """The `msa` parameter of Boltz-2 that an answer to its alignment question stands for; None for no answer (nothing is sent) and for an answer with no value."""
+    return MSA_OF_ANSWER.get(option or "")
+
+
 # ---- what runs in each free-bond band -------------------------------------------------------------------------------------------------------
 # The Plan shows the values of every band (`plan.engines[].buckets[].params`) and the run applies them: the batches of one band are launched with that
 # band's values, not with the dominant band's for the whole engine. Both read these two functions, so what is shown and what runs are one thing.
