@@ -2,6 +2,7 @@
 the list summarises only the sets on that page."""
 
 import os
+from collections import OrderedDict
 
 import pytest
 
@@ -16,6 +17,8 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("LIGANDRY_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("LIGANDRY_DATA", str(tmp_path / "data"))
     monkeypatch.setattr(libraries, "MAX_OPEN_STORES", 3)
+    monkeypatch.setattr(libraries, "_STORES", {})                       # a registry of this test's own: the session shares the real one
+    monkeypatch.setattr(libraries, "_OPEN", OrderedDict())
     return make_client(app)
 
 
@@ -24,25 +27,26 @@ def make_sets(client, n):
             for i in range(n)]
 
 
-def open_sqlite_handles():
+def open_sqlite_handles(under):
+    """The file handles this process holds on a set's database or its WAL files below `under`."""
     names = []
     for fd in os.listdir("/proc/self/fd"):
         try:
             target = os.readlink(f"/proc/self/fd/{fd}")
         except OSError:
             continue
-        if "set.sqlite" in target:
+        if str(under) in target and "set.sqlite" in target:
             names.append(target)
     return names
 
 
-def test_only_a_few_sets_hold_their_files_open(client):
+def test_only_a_few_sets_hold_their_files_open(client, tmp_path):
     ids = make_sets(client, 10)
     open_stores = [s for s in libraries._STORES.values() if s._conn is not None]
     assert len(open_stores) <= 3 and len(libraries._STORES) == 10                      # the objects stay, their handles do not
-    assert len(open_sqlite_handles()) <= 3 * 3 + 3                                       # db, -wal and -shm of each, with a little slack
+    assert len(open_sqlite_handles(tmp_path)) <= 3 * 3 + 3                               # db, -wal and -shm of each, with a little slack
     assert len(client.get("/api/libraries").json()) == 10                                # listing every set opens them one after the other
-    assert len(open_sqlite_handles()) <= 3 * 3 + 3
+    assert len(open_sqlite_handles(tmp_path)) <= 3 * 3 + 3
     assert client.get(f"/api/libraries/{ids[0]}").json()["total"] == 1                   # a set whose handles were released opens again
 
 
