@@ -506,7 +506,6 @@ function RunLive({ id }: { id: string }) {
   const stopping = Boolean(data.stopping);
   const pausing = data.status === 'running' && !data.paused ? (data.pausing ?? null) : null;
   const finishedResults = data.counts?.done ?? 0;
-  const openDecisionCount = (data.decisions_open ?? []).length;
   const droppedLogs = streamRef.current?.log.droppedCount ?? 0;
   const vLogs = logVirtualizer.getVirtualItems();
 
@@ -636,12 +635,6 @@ function RunLive({ id }: { id: string }) {
             </p>
           ) : null}
         </section>
-      ) : null}
-
-      {openDecisionCount > 0 ? (
-        <Banner kind="decision" title={copy('results.live.decisions_open')}>
-          {(data.decisions_open ?? []).map((d) => (d as { title?: string }).title ?? d.question).join(' · ')}
-        </Banner>
       ) : null}
 
       {activeControlsFirst?.enabled ? (
