@@ -34,7 +34,7 @@ const row = (name: string, over: Record<string, unknown> = {}) => ({
   audit_url: `/api/plan/p/ligands/${name}/audit`,
   ...over,
 });
-const page = (rows: unknown[], total = rows.length, next: string | null = null) => ({ rows, total, total_is_estimate: false, next_cursor: next, applied: { sort: '', filter: '', q: '' } });
+const page = (rows: unknown[], total = rows.length, next: string | null = null, applied = '') => ({ rows, total, total_is_estimate: false, next_cursor: next, applied: { sort: '', filter: applied, q: '' } });
 
 function setup(over: Partial<LedgerProps> = {}) {
   const props: LedgerProps = {
@@ -195,11 +195,45 @@ describe('Ledger', () => {
   });
 
   it('asks the server for the view it shows, with the status, the search and the sort in the request', async () => {
-    vi.mocked(api.fetchLedgerPage).mockResolvedValue(page([row('a')]) as never);
+    vi.mocked(api.fetchLedgerPage).mockResolvedValue(page([row('a')], 1, null, 'status=flags;free:0..4') as never);
     setup({ query: { status: 'flags', q: 'x', sort: '-free', filter: 'free:0..4' } });
     await screen.findByText('a');
     expect(api.fetchLedgerPage).toHaveBeenCalledWith('pln-1', { status: 'flags', q: 'x', sort: '-free', filter: 'free:0..4' }, undefined, expect.anything());
     expect(screen.getByRole('button', { name: 'Clear the filters' })).toBeTruthy();
+    expect(document.querySelector('[data-ledger-filter-ignored]')).toBeNull();            // the server applied it: nothing to warn about
+  });
+
+  it('F166 never lets a range brush stand over a list the server did not narrow: it says the filter was not applied', async () => {
+    // The server's answer names the view it served (`applied.filter`); a server that dropped the free-bond range answers `status=all` alone.
+    vi.mocked(api.fetchLedgerPage).mockResolvedValue(page([row('m01'), row('m03'), row('m07')], 3, null, 'status=all') as never);
+    setup({ query: { status: 'all', q: '', sort: '', filter: 'free:3..4' } });
+    await screen.findByText('m03');
+    const warning = await screen.findByRole('alert');
+    expect(warning.hasAttribute('data-ledger-filter-ignored')).toBe(true);
+    expect(warning.textContent).toContain('did not apply');
+  });
+
+  it('F166 shows the count of the narrowed list the server sent, and does not blame the previous list while the next range loads', async () => {
+    vi.mocked(api.fetchLedgerPage).mockResolvedValue(page([row('m03'), row('m04')], 2, null, 'status=all;free:3..4') as never);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const props: LedgerProps = {
+      planId: 'pln-1', engines, query: { status: 'all', q: '', sort: '', filter: 'free:3..4' }, onQuery: vi.fn(), auditing: false, onOpen: vi.fn(),
+      selection: new Set(), onSelection: vi.fn(), onExport: vi.fn(), exporting: null, onCancelExport: vi.fn(),
+    };
+    const view = render(<QueryClientProvider client={client}><Ledger {...props} /></QueryClientProvider>);
+    await screen.findByText('m03');
+    expect(document.querySelector('[data-ledger-count]')?.textContent).toContain('2 molecules');
+    expect(document.querySelector('[data-ledger-filter-ignored]')).toBeNull();
+    // the brush moves: the previous list stays on screen while the next one loads, and it is not blamed for the new range
+    let release: (value: unknown) => void = () => undefined;
+    vi.mocked(api.fetchLedgerPage).mockImplementation(() => new Promise((resolve) => { release = resolve; }) as never);
+    view.rerender(<QueryClientProvider client={client}><Ledger {...props} query={{ status: 'all', q: '', sort: '', filter: 'free:5..6' }} /></QueryClientProvider>);
+    await waitFor(() => expect(api.fetchLedgerPage).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText('m03')).not.toBeNull();                                    // still the previous list
+    expect(document.querySelector('[data-ledger-filter-ignored]')).toBeNull();
+    release(page([row('m05')], 1, null, 'status=all;free:5..6'));
+    await screen.findByText('m05');
+    expect(document.querySelector('[data-ledger-filter-ignored]')).toBeNull();
   });
 
   it('says it when the ledger cannot be read, offers Try again, and shows no number', async () => {

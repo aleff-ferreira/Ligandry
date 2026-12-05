@@ -94,7 +94,7 @@ describe('ValidityPanel', () => {
   });
 
   it("opens Ligandry's own metal-contact check when a carbon sits in bonding distance of zinc, while the published checks still pass", () => {
-    // The shape the real server answered for a dry 3SHI chain M pose of the MMP-1 audit: carbon 2.26 Å from zinc, published metal check "Pass".
+    // The shape the real server answered for a docked pose: carbon 2.26 Å from zinc, published metal check "Pass".
     const metal = {
       id: 'metal_contact', group: 'intermolecular', state: 'fail',
       detail: { closest_A: 2.261, limit_A: 2.574, relative: 0.878, ligand_atom: 15, ligand_element: 'C', metal_element: 'Zn', atoms_in_range: 3 },

@@ -222,6 +222,9 @@ export function Ledger({ planId, engines, query, onQuery, auditing, onOpen, sele
   };
 
   const filtered = query.status !== 'all' || query.q !== '' || query.filter !== '';
+  // The server says which view it served (`applied.filter`); a range it did not apply is never left standing over a list it did not narrow (F166).
+  // The previous view stays on screen while the next one loads, so only an answer to this very request is held against the filter.
+  const rangeIgnored = query.filter !== '' && first !== undefined && !result.isPlaceholderData && !(first.applied?.filter ?? '').includes(query.filter);
   return (
     <section className="@container space-y-3 panel p-5" data-ledger="" aria-busy={result.isFetching || undefined} {...planField('flexibility', 'ledger')}>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -295,6 +298,11 @@ export function Ledger({ planId, engines, query, onQuery, auditing, onOpen, sele
         ) : null}
       </div>
       <p className="text-xs text-ink-3">{copy('flex.ledger.keyboard')}</p>
+      {rangeIgnored ? (
+        <p className="rounded-2 border border-line-2 p-3 text-sm text-ink" role="alert" data-ledger-filter-ignored="">
+          {copy('flex.ledger.filter_ignored')}
+        </p>
+      ) : null}
 
       {result.error && rows.length === 0 ? (
         <p className="rounded-2 border border-line-2 p-3 text-sm text-ink" role="alert">

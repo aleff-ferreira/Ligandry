@@ -530,6 +530,7 @@
   "flex.ledger.outside_sample": "not checked yet: it is checked when it is prepared",
   "flex.ledger.empty": "No molecule matches these filters.",
   "flex.ledger.clear": "Clear the filters",
+  "flex.ledger.filter_ignored": "The server did not apply the range you chose, so this list is not narrowed to it. Clear the filters to continue.",
   "flex.ledger.open": "Open the audit of {name}",
   "flex.ledger.selected": {
     "one": "{count} selected",
