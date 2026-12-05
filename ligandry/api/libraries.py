@@ -1598,6 +1598,23 @@ def depictions(library_id: str, body: DepictionsIn) -> Dict[str, Any]:
     return {"depictions": {n: out.get(n) for n in body.names}, "worker": info}
 
 
+def _inherit_protonation_receipt(parent: Path, child: Path, parent_id: str, names: set) -> None:
+    """A set the protonation page saved keeps the record of how its states were chosen (`protonation.json`: the analysis, the pH, the
+    model, the populations). A subset holds some of those states, so it keeps the record, restricted to them, and says whose subset it
+    is; the Methods text and the sealed record of a screen on it then say how its states were chosen, as for the set it came from."""
+    path = parent / "protonation.json"
+    if not path.is_file():
+        return
+    try:
+        receipt = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    kept = [s for s in (receipt.get("selected") or []) if s.get("name") in names]
+    if receipt.get("kind") == "protonation" and kept:
+        (child / "protonation.json").write_text(
+            json.dumps(with_selection_coverage({**receipt, "selected": kept, "subset_of": parent_id}), indent=2), encoding="utf-8")
+
+
 @router.post("/{library_id}/subset", status_code=201, response_model=LibrarySummary)
 def subset(library_id: str, body: SubsetIn) -> Dict[str, Any]:
     """A new set from a random sample (seed shown and recorded), a list of names or a query; never 'the first N'.
@@ -1664,6 +1681,7 @@ def _make_subset(library_id: str, body: SubsetIn) -> Dict[str, Any]:
             rows.append(row)
         new_store.insert(rows)
         new_store.set_file(f"subset of {library_id}", format="subset", bytes=0, read=len(rows), problems=0)
+        _inherit_protonation_receipt(d, new, library_id, chosen_set)
         if parent_state == "done":
             _finish(new, new_store, parent_note.get("validator", "syntax"))
         else:                                                                 # its rows were not all checked in the parent: they are not here either
