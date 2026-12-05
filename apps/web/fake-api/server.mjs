@@ -449,12 +449,12 @@ async function api(req, res, url, sel) {
   if (is('GET', '/api/settings/policies')) return send(res, 200, policiesDoc(sc));
   if (is('GET', '/api/home')) {
     if (sc.faults.includes('home_down')) return fail(res, 500, 'E_INTERNAL', { title: 'Something unexpected happened', cause: 'The fake API was asked for the home_down fault.' });
-    return send(res, 200, homeDoc(sc));
+    return send(res, 200, homeDoc(sc, sel.client));
   }
   {
     const m = is('POST', '/api/home/attention/{id}/snooze');
     if (m) {
-      const item = homeDoc(sc).attention.find((a) => a.id === m.id);
+      const item = homeDoc(sc, sel.client).attention.find((a) => a.id === m.id);
       if (item?.blocking) return fail(res, 409, 'BLOCKING', { title: 'This one cannot be snoozed.', cause: 'It blocks what you asked for.' });
       return send(res, 200, { ok: true, snoozed_until: new Date(Date.now() + 7 * 86400_000).toISOString() });
     }
