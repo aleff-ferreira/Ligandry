@@ -3,7 +3,7 @@
 // selectivity/resistance classification, and largest rank movers.
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { asAppError, compareQuery, runsQuery } from '../../shared/api';
+import { asAppError, capNote, compareQuery, coverage, runsQuery } from '../../shared/api';
 import { RankComparisonChart } from '../../shared/charts';
 import { formatCount, formatDecimal } from '../../shared/lib';
 import { copy } from '../../shared/messages';
@@ -285,18 +285,21 @@ export function ComparePage() {
     ? doc.rows
     : (doc?.rows?.rows ?? []);
 
+  // The server counts the classes over every row of the comparison; the table holds the rows up to the cap (F202), so a count of the held rows is only the fallback.
   const selACount = useMemo(
-    () => rowList.filter((r) => r.selectivity_class === 'selective_a').length,
-    [rowList],
+    () => doc?.summary?.selective_a_count ?? rowList.filter((r) => r.selectivity_class === 'selective_a').length,
+    [doc?.summary?.selective_a_count, rowList],
   );
   const selBCount = useMemo(
-    () => rowList.filter((r) => r.selectivity_class === 'selective_b').length,
-    [rowList],
+    () => doc?.summary?.selective_b_count ?? rowList.filter((r) => r.selectivity_class === 'selective_b').length,
+    [doc?.summary?.selective_b_count, rowList],
   );
   const sharedTopCount = useMemo(
-    () => rowList.filter((r) => r.selectivity_class === 'shared_top').length,
-    [rowList],
+    () => doc?.summary?.shared_top_count ?? rowList.filter((r) => r.selectivity_class === 'shared_top').length,
+    [doc?.summary?.shared_top_count, rowList],
   );
+  const cappedRows = capNote(doc?.rows, 'controls');
+  const allRowsCount = coverage(doc?.rows)?.total ?? rowList.length;
   const hasSelectivityClasses = selACount + selBCount + sharedTopCount > 0;
   const showDeltaScore =
     scoresComparable && rowList.some((r) => r.delta !== null && r.delta !== undefined);
@@ -728,7 +731,7 @@ export function ComparePage() {
                 onClick={() => setSelectivityFilter('all')}
               >
                 {copy('results.compare.filter_all', {
-                  count: formatCount(rowList.length),
+                  count: formatCount(allRowsCount),
                 })}
               </Button>
               <Button
@@ -759,6 +762,12 @@ export function ComparePage() {
                 })}
               </Button>
             </div>
+          ) : null}
+
+          {cappedRows ? (
+            <p className="text-sm text-ink-3" data-list-capped="">
+              {cappedRows}
+            </p>
           ) : null}
 
           <div className="panel-scroll">

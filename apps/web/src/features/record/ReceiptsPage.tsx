@@ -3,7 +3,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
-import { asAppError, receiptsQuery, runQuery } from '../../shared/api';
+import { asAppError, capNote, receiptsQuery, runQuery } from '../../shared/api';
 import { formatCount } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { useBreadcrumb } from '../../shared/shell';
@@ -70,6 +70,8 @@ export function ReceiptsPage() {
     [rawDoc],
   );
   const summary = rawDoc?.summary;
+  // The summary counts every receipt; the table holds them up to the cap (F202), and says so when the screen has more.
+  const cappedRows = capNote(rawDoc, 'controls');
   const matched = summary?.matched ?? summary?.confirmed ?? 0;
   const claims = summary?.claims ?? matched + (summary?.differs ?? 0) + (summary?.not_verifiable ?? 0)
     + (summary?.pending ?? 0) + (summary?.not_applicable ?? 0);
@@ -139,6 +141,11 @@ export function ReceiptsPage() {
         />
       ) : (
         <div className="panel-scroll">
+          {cappedRows ? (
+            <p className="pb-2 text-sm text-ink-3" data-list-capped="">
+              {cappedRows}
+            </p>
+          ) : null}
           <table className="w-full border-collapse text-sm">
             <caption className="sr-only">{copy('ui.receipts_page.title')}</caption>
             <thead>

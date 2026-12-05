@@ -4,6 +4,7 @@ import { queryOptions } from '@tanstack/react-query';
 import type { components } from '../../../../../packages/api-client/schema';
 import { api, fetchText, unwrap } from './client';
 import { STALE, keys } from './keys';
+import { PAGE_SIZE, ROW_CAP, followCursor } from './paging';
 
 export type Schemas = components['schemas'];
 export type SystemDoc = Schemas['SystemDoc'];
@@ -213,12 +214,28 @@ export const runQuery = (id: string) =>
     staleTime: STALE.live,
   });
 
-export const draftsQuery = () =>
+/** The rows of a list answer: a page, or the bare list that some routes still send. */
+const rowsOf = <Row>(data: Row[] | { rows: Row[] }): Row[] => (Array.isArray(data) ? data : data.rows);
+
+/**
+ * The drafts that are not started yet, as the server pages them, followed to the cap. A started draft is kept beside its screen, read-only
+ * (`GET /api/drafts` answers both), and the screen is the row that stands for it, so only `status=draft` is asked for (F185, F262).
+ */
+export const draftsPageQuery = () =>
   queryOptions({
     queryKey: keys.drafts(),
-    queryFn: async () => unwrap(await api.GET('/api/drafts')),
+    queryFn: async () => {
+      const get = async (cursor?: string) => unwrap(await api.GET('/api/drafts', { params: { query: { status: 'draft', limit: PAGE_SIZE, ...(cursor ? { cursor } : {}) } } }));
+      return followCursor(await get(), get, ROW_CAP.lists);
+    },
     staleTime: STALE.live,
-    select: (data): Draft[] => data.rows,
+  });
+
+export const draftsQuery = () =>
+  queryOptions({
+    ...draftsPageQuery(),
+    // Whatever the cache holds, a page of every status or a list left by something else, only the drafts that can still be edited are rows.
+    select: (data): Draft[] => rowsOf(data).filter((d) => d.status === 'draft'),
   });
 
 export const samplesQuery = () =>
@@ -229,12 +246,21 @@ export const samplesQuery = () =>
     select: (data): SampleDoc[] => data.samples,
   });
 
-export const receptorsQuery = () =>
+/** The targets as the server pages them (200 by default), followed to the cap: a list of them is searched in the browser, so it holds them all (F188). */
+export const receptorsPageQuery = () =>
   queryOptions({
     queryKey: keys.receptors(),
-    queryFn: async () => unwrap(await api.GET('/api/receptors')),
+    queryFn: async () => {
+      const get = async (cursor?: string) => unwrap(await api.GET('/api/receptors', { params: { query: { limit: PAGE_SIZE, ...(cursor ? { cursor } : {}) } } }));
+      return followCursor(await get(), get, ROW_CAP.lists);
+    },
     staleTime: STALE.catalogue,
-    select: (data): ReceptorSummary[] => data.rows,
+  });
+
+export const receptorsQuery = () =>
+  queryOptions({
+    ...receptorsPageQuery(),
+    select: (data): ReceptorSummary[] => rowsOf(data),
   });
 
 export const receptorQuery = (id: string) =>
@@ -367,13 +393,24 @@ export const planLigandAuditQuery = (id: string, name: string) =>
     staleTime: STALE.live,
   });
 
+/**
+ * The results table of a screen. Without a limit the server returns the legacy flat result list, so a page is always asked for; and a caller that names
+ * no `limit` and no `cursor` wants the list: it is followed through `next_cursor` up to the cap (the best rows first), so a screen of thousands of molecules
+ * is not read as its first thousand (F202). A caller that names either one gets that page and nothing else.
+ */
 export const resultsQuery = (id: string, query: { cursor?: string; limit?: number; sort?: string; filter?: string; q?: string } = {}) =>
   queryOptions({
     queryKey: keys.results(id, query, query.sort),
-    // Without a limit the server returns the legacy flat result list.
-    queryFn: async () => unwrap(await api.GET('/api/runs/{id}/results', {
-      params: { path: { id }, query: { ...query, limit: query.limit ?? 1000 } },
-    })),
+    queryFn: async () => {
+      const get = async (cursor?: string) =>
+        unwrap(await api.GET('/api/runs/{id}/results', { params: { path: { id }, query: { ...query, limit: query.limit ?? PAGE_SIZE, ...(cursor ? { cursor } : {}) } } }));
+      const first = await get();
+      if (query.limit !== undefined || query.cursor !== undefined || !('rows' in first)) return first;
+      return followCursor(first, async (cursor) => {
+        const page = await get(cursor);
+        return 'rows' in page ? page : { ...first, rows: [], next_cursor: null };
+      }, ROW_CAP.results);
+    },
     staleTime: STALE.live,
   });
 
@@ -477,10 +514,15 @@ export const validityReferenceQuery = () =>
     staleTime: STALE.system,
   });
 
+/** The Problems ledger. Its rows are a page inside the document; the pages after the first are read the same way and put in it, up to the cap. */
 export const runLedgerQuery = (id: string) =>
   queryOptions({
     queryKey: keys.runLedger(id),
-    queryFn: async () => unwrap(await api.GET('/api/runs/{id}/ledger', { params: { path: { id } } })),
+    queryFn: async () => {
+      const get = async (cursor?: string) => unwrap(await api.GET('/api/runs/{id}/ledger', { params: { path: { id }, query: { limit: PAGE_SIZE, ...(cursor ? { cursor } : {}) } } }));
+      const doc = await get();
+      return { ...doc, rows: await followCursor(doc.rows, async (cursor) => (await get(cursor)).rows, ROW_CAP.tables) };
+    },
     staleTime: STALE.live,
   });
 
@@ -498,10 +540,14 @@ export const recordQuery = (id: string) =>
     staleTime: STALE.live,
   });
 
+/** The receipts of a screen, followed through `next_cursor` up to the cap; the summary is the server's count of all of them. */
 export const receiptsQuery = (id: string) =>
   queryOptions({
     queryKey: keys.receipts(id),
-    queryFn: async () => unwrap(await api.GET('/api/runs/{id}/receipts', { params: { path: { id } } })),
+    queryFn: async () => {
+      const get = async (cursor?: string) => unwrap(await api.GET('/api/runs/{id}/receipts', { params: { path: { id }, query: { limit: PAGE_SIZE, ...(cursor ? { cursor } : {}) } } }));
+      return followCursor(await get(), get, ROW_CAP.tables);
+    },
     staleTime: STALE.live,
   });
 
@@ -515,12 +561,13 @@ export const compareQuery = (
   const y = opts?.y || undefined;
   return queryOptions({
     queryKey: keys.compare(a, b, mode, x ?? '', y ?? ''),
-    queryFn: async () =>
-      unwrap(
-        await api.GET('/api/compare', {
-          params: { query: { a, b, mode, ...(x ? { x } : {}), ...(y ? { y } : {}) } },
-        }),
-      ),
+    queryFn: async () => {
+      const get = async (cursor?: string) =>
+        unwrap(await api.GET('/api/compare', { params: { query: { a, b, mode, ...(x ? { x } : {}), ...(y ? { y } : {}), limit: PAGE_SIZE, ...(cursor ? { cursor } : {}) } } }));
+      const doc = await get();
+      // The table is a page inside the document (the summary, the movers and the plan diff are the server's, over all rows): the pages after the first fill it.
+      return { ...doc, rows: await followCursor(doc.rows, async (cursor) => (await get(cursor)).rows, ROW_CAP.tables) };
+    },
     staleTime: STALE.live,
   });
 };

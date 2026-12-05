@@ -6,7 +6,7 @@ import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
-import { asAppError, resultSummaryQuery, resultsQuery, runQuery, type Figure as FigureDoc } from '../../shared/api';
+import { asAppError, capNote, resultSummaryQuery, resultsQuery, runQuery, type Figure as FigureDoc } from '../../shared/api';
 import { EnrichmentCurve, ScatterChart, ScoreLandscape, resultAggregatesQuery, seriesFromStarts, type EnrichmentData, type LandscapeSeries, type ScatterPoint } from '../../shared/charts';
 import { FlexBadge, type FlexSummary } from '../../shared/chem';
 import { additionalUnit, controlKindWord, decodeFilters, decodeSearch, encodeFilters, encodeSearch, formatCount, formatDecimal } from '../../shared/lib';
@@ -437,6 +437,7 @@ export function ResultsPage() {
   }, [q, statusFilter, diverseMode, sortBy, scoreRange.min, scoreRange.max]);
 
   const totalCount = rawData?.total ?? normalizedRows.length;
+  const cappedRows = capNote(results.data, "controls");
 
   const summaryDoc = summary.data as
     | {
@@ -1082,6 +1083,12 @@ export function ResultsPage() {
               total: formatCount(totalCount),
             })}
           </p>
+          {/* A screen of more molecules than the page holds: the best are held, and the sort, the filters and the counts here cover only them (F202). */}
+          {cappedRows ? (
+            <p className="text-sm text-ink-3" data-list-capped="">
+              {cappedRows}
+            </p>
+          ) : null}
           <div
             ref={scrollRef}
             tabIndex={0}
