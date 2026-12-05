@@ -149,8 +149,14 @@ class AuditJob:
     done: int = 0
     result: Optional[PrepResult] = None
     error: Optional[str] = None
-    started: float = field(default_factory=time.time)
+    started: float = field(default_factory=time.time)                         # wall-clock moments (when it began and ended), not for subtracting: the clock steps back
     finished: Optional[float] = None
+    began: float = field(default_factory=time.monotonic)
+    seconds: Optional[float] = None                                           # how long it took, from the monotonic clock; set with `finished`
+
+    def finish(self) -> None:
+        self.seconds = max(0.0, time.monotonic() - self.began)
+        self.finished = time.time()
 
     @property
     def id(self) -> str:
@@ -233,10 +239,10 @@ def start_audit(key: str, ligands: Sequence[Ligand], directory: Path, prefix: Pa
                                                timeout=timeout)
         except (PrepError, ValueError, OSError) as exc:
             audit_job.error = str(exc)
-            audit_job.finished = time.time()
+            audit_job.finish()
             raise LigandryError(503, "E_WORKER_UNAVAILABLE", "The molecules could not be audited.",
                                 cause=str(exc), effect="The plan cannot start until they are.") from exc
-        audit_job.finished = time.time()
+        audit_job.finish()
         refreshed = None
         if on_finished is not None:
             try:

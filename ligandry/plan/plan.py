@@ -1329,7 +1329,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     audit_doc = AuditDoc(status=audit_status, job_id=job.id if job else None, audited=len(audited_names), of=len(active),   # type: ignore[arg-type]
                          method="full" if audit_mode == "full" else SAMPLE_METHOD,                                       # type: ignore[arg-type]
                          seed=draft.audit.seed if audit_mode == "sample" else None, remaining_policy=remaining_policy,
-                         seconds=round((job.finished or 0) - job.started, 2) if job and job.finished else None, message=audit_message,
+                         seconds=round(max(0.0, job.seconds), 2) if job and job.seconds is not None else None, message=audit_message,
                          pending=len([r for r in rows if r.state == "pending"]), failed=len(failures))
     conformer_text = (f"your 3D file, or ETKDGv3 seed {seed} + {'MMFF94' if optimize else 'no minimisation'}" if conformer.method == "file_or_build"
                       else f"ETKDGv3 seed {seed} + {'MMFF94' if optimize else 'no minimisation'} for every molecule")
