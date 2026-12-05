@@ -205,7 +205,7 @@ describe('a link fix', () => {
     expect(clicks).toEqual([]);
   });
 
-  it.each([['javascript:alert(1)'], ['data:text/html,<p>x</p>'], ['file:///etc/passwd'], ['ftp://example.org/x'], ['http://'], ['//example.org/x']])('does not follow %s', async (to) => {
+  it.each([['javascript:void(0)'], ['data:text/html,<p>x</p>'], ['file:///etc/passwd'], ['ftp://example.org/x'], ['http://'], ['//example.org/x']])('does not follow %s', async (to) => {
     const { fire, path } = await mount('/screens/new/review');
     expect(await fire({ kind: 'link', to })).toBe('unhandled');
     expect(opened).not.toHaveBeenCalled();

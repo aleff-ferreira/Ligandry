@@ -111,7 +111,7 @@ def test_the_interface_downloads_a_link_to_the_api_and_does_not_navigate_to_it()
     assert followed_as("link", "http://127.0.0.1:8000/", names) == "external"
     assert followed_as("navigate", "/engines", names) == "route" and followed_as("link", "/engines", names) == "route"
     assert followed_as("navigate", "engines", names) == "name"
-    assert [followed_as(k, to, names) for k in ("navigate", "link") for to in ("log", "problems.csv", "//example.org/x", "javascript:alert(1)", "")] == [None] * 10
+    assert [followed_as(k, to, names) for k in ("navigate", "link") for to in ("log", "problems.csv", "//example.org/x", "javascript:void(0)", "")] == [None] * 10
 
 
 def test_the_scan_finds_the_targets_it_is_meant_to_check():
