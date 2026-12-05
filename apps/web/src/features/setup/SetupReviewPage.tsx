@@ -23,7 +23,7 @@ import {
   withId,
   writeRecord,
 } from '../../shared/system';
-import { Banner, Button, ErrorPanel, Skeleton, useToast } from '../../shared/ui';
+import { Banner, Button, ErrorPanel, Skeleton, copyToClipboard, useToast } from '../../shared/ui';
 import { FolderDialog } from './FolderDialog';
 import { ReviewPlan } from './ReviewPlan';
 import { SetupFrame } from './SetupFrame';
@@ -344,7 +344,9 @@ export function SetupReviewPage() {
             <Button onClick={goChoose}>{copy('ui.setup.review.back')}</Button>
             <Button
               onClick={() => {
-                void navigator.clipboard.writeText(data.equivalent_command).then(() => toast(copy('ui.toast.copied')));
+                // Never throws, never rejects; when the browser will not copy, the message carries the command so that it can be copied by hand (N103).
+                const command = data.equivalent_command;
+                void copyToClipboard(command).then((ok) => toast(ok ? copy('ui.toast.copied') : copy('ui.toast.copy_failed', { text: command })));
               }}
             >
               {copy('ui.setup.review.copy_command')}

@@ -427,3 +427,49 @@ it('forwards active measured_pkas, conditions, source, and site_order when apply
     fetcher.mockRestore();
   }
 });
+
+// N103: "Copy SMILES" asked navigator.clipboard.writeText directly, so a page the Clipboard API is closed to (plain http on a LAN name) told the person to select the SMILES
+// by hand although the old copy route worked. It goes through the shared copy helper, which tries both and says nothing false.
+it('copies the shown SMILES through the old route when the Clipboard API is closed to the page, and says Copied', async () => {
+  const doc: Analysis = {
+    id: 'copy-smiles',
+    name: 'Acetic acid',
+    parent_smiles: 'CC(=O)O',
+    supplied_id: 'parent',
+    ph: 7,
+    points: [3, 7],
+    range: { lower: 3, upper: 7, step: 1 },
+    states: [{ id: 'parent', charge: 0, populations: [1, 0.01], supplied: true, smiles: 'CC(=O)O', changes: [] }],
+    coverage: [1, 1],
+    returned: [1, 1],
+    rejected: 0,
+    state_cap: 128,
+    site_pkas: [],
+    macro: [],
+    method: { predictor: 'pKasso', version: 'test', model: 'MolGpKa', rdkit: 'test', torch: 'test' },
+  };
+  const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  const originalExec = Object.getOwnPropertyDescriptor(document, 'execCommand');
+  Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+  const exec = vi.fn(() => true);
+  Object.defineProperty(document, 'execCommand', { value: exec, configurable: true });
+  try {
+    const root = createRootRoute({ component: () => <Report doc={doc} onEdit={vi.fn()} /> });
+    const router = createRouter({ routeTree: root, history: createMemoryHistory() });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    await router.load();
+    await userEvent.click(await screen.findByRole('button', { name: 'Copy SMILES' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Copied' })).toBeTruthy());
+    expect(exec).toHaveBeenCalledWith('copy');
+    expect(screen.queryByText('Select and copy the displayed SMILES.')).toBeNull();
+  } finally {
+    if (original) Object.defineProperty(navigator, 'clipboard', original);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+    if (originalExec) Object.defineProperty(document, 'execCommand', originalExec);
+    else Reflect.deleteProperty(document, 'execCommand');
+  }
+});

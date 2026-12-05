@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, enginesQuery, installCurrentQuery, runsQuery, receptorsQuery, librariesQuery } from '../../shared/api';
 import { copy, glossary } from '../../shared/messages';
 import { useFeature, useUiStore } from '../../shared/shell';
-import { Kbd, useToast } from '../../shared/ui';
+import { Kbd, copyToClipboard, useToast } from '../../shared/ui';
 import { useAppearanceWriter } from '../providers';
 
 interface Entry {
@@ -84,7 +84,11 @@ export function CommandPalette({ open, onOpenChange, scope }: { open: boolean; o
         group: 'show',
         label: copy('ui.palette.show.copy_link'),
         hint: copy('ui.palette.show.copy_link_hint'),
-        run: () => void navigator.clipboard.writeText(window.location.href).then(() => toast(copy('ui.toast.copied'))),
+        // copyToClipboard never throws and never rejects; when the browser will not copy, the message carries the link so that it can be copied by hand (N103).
+        run: () => {
+          const link = window.location.href;
+          void copyToClipboard(link).then((ok) => toast(ok ? copy('ui.toast.copied') : copy('ui.toast.copy_failed', { text: link })));
+        },
       },
       { id: 'why-start', group: 'why', label: copy('ui.palette.why.start_blocked'), hint: copy('ui.palette.why.start_blocked_hint'), run: () => void showWhyStartIsBlocked(navigate) },
     ];
