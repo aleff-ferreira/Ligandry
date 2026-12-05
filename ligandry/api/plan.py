@@ -36,6 +36,7 @@ from ..plan.store import DraftStore, NotFound, PlanStore, data_dir
 from ..prep.ligands import prepare_ligands
 from ..prep.meeko_worker import DEFAULT_FLEXIBILITY, RULE_SETTING, effective_flexibility, safe_name
 from ..prep.tools import PrepError
+from ..timestamps import iso_z
 from . import answers, capabilities, jobs, serverpaths
 from .errors import LigandryError, Subject, validation_error
 from .jobs import (EndEvent, JobEvent, JobFinishedEvent, JobLogEvent, JobProgressEvent, JobRef, JobStartedEvent, ResetEvent, decode_cursor,
@@ -628,9 +629,9 @@ def home() -> HomeOut:
     for summary in drafts().list():
         doc, _ = drafts().get(summary["id"])
         if doc.get("status", "draft") == "draft":
-            draft_rows.append({"id": doc["id"], "name": doc.get("name", ""), "needs_you": int(doc.get("needs_you") or 0), "updated_at": doc.get("updated")})
-    recent = [{"id": r["id"], "name": r["name"], "status": r["status"], "finished_at": None if not r.get("finished") else
-               time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(r["finished"])), "flags": 0} for r in runs[:3]]
+            draft_rows.append({"id": doc["id"], "name": doc.get("name", ""), "needs_you": int(doc.get("needs_you") or 0), "updated_at": iso_z(doc.get("updated"))})
+    recent = [{"id": r["id"], "name": r["name"], "status": r["status"], "finished_at": iso_z(r["finished"]) if r.get("finished") else None, "flags": 0}
+              for r in runs[:3]]
     running = next((r for r in runs if r["status"] in ("running", "queued")), None)
     interrupted = next((r for r in runs if r["status"] == "interrupted"), None)
     needy = next((d for d in draft_rows if d["needs_you"]), None)
