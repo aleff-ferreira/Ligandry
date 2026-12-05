@@ -7,13 +7,13 @@ import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRou
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { enginesQuery, installCurrentQuery, librariesQuery, receptorsQuery, runsQuery } from '../../shared/api';
 import { wizard } from '../../shared/plan';
 import { ToastProvider, TooltipProvider } from '../../shared/ui';
 import { CommandPalette } from './CommandPalette';
 
-function Page({ withDecision }: { withDecision: boolean }) {
+function Page({ withDecision, scope = 'why' }: { withDecision: boolean; scope?: 'all' | 'why' }) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -30,12 +30,12 @@ function Page({ withDecision }: { withDecision: boolean }) {
       <button type="button" onClick={() => setOpen(true)}>
         Open the palette
       </button>
-      <CommandPalette open={open} onOpenChange={setOpen} scope="why" />
+      <CommandPalette open={open} onOpenChange={setOpen} scope={scope} />
     </>
   );
 }
 
-async function renderPalette(withDecision: boolean) {
+async function renderPalette(withDecision: boolean, scope: 'all' | 'why' = 'why') {
   window.scrollTo = (() => undefined) as typeof window.scrollTo;
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchOnMount: false, refetchOnWindowFocus: false } } });
   qc.setQueryData(enginesQuery().queryKey, []);
@@ -44,7 +44,7 @@ async function renderPalette(withDecision: boolean) {
   qc.setQueryData(receptorsQuery().queryKey, [] as never);
   qc.setQueryData(librariesQuery().queryKey, [] as never);
   const root = createRootRoute({ component: () => <Outlet /> });
-  const index = createRoute({ getParentRoute: () => root, path: '/', component: () => <Page withDecision={withDecision} /> });
+  const index = createRoute({ getParentRoute: () => root, path: '/', component: () => <Page withDecision={withDecision} scope={scope} /> });
   const stub = createRoute({ getParentRoute: () => root, path: '$', component: () => <div data-testid="stub">stub</div> });
   const router = createRouter({ routeTree: root.addChildren([index, stub]), history: createMemoryHistory({ initialEntries: ['/'] }) });
   render(
@@ -95,5 +95,60 @@ describe('Why is Start blocked?', () => {
     await choose();
     await waitFor(() => expect(router.state.location.pathname).toBe('/screens/new/review'));
     expect(String((router.state.location.search as { draft?: unknown }).draft)).toBe(draftId);
+  });
+});
+
+// N103: "Copy link to this view" called navigator.clipboard.writeText bare: a page the Clipboard API is closed to (plain http on a LAN name, a refused permission) threw in the
+// handler and a refusal was an unhandled rejection with no word. The shared copy helper never throws; the toast says Copied, or carries the link so that it can be copied by hand.
+describe('Copy link to this view', () => {
+  const clipboard = (value: unknown) => Object.defineProperty(navigator, 'clipboard', { value, configurable: true });
+  const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  const originalExec = Object.getOwnPropertyDescriptor(document, 'execCommand');
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  const copyLink = async () => {
+    await userEvent.click(screen.getByRole('button', { name: 'Open the palette' }));
+    await userEvent.click(await screen.findByText('Copy link to this view'));
+    await later(40);
+  };
+
+  beforeEach(() => {
+    unhandled.length = 0;
+    process.on('unhandledRejection', onUnhandled);
+  });
+  afterEach(() => {
+    process.off('unhandledRejection', onUnhandled);
+    if (original) Object.defineProperty(navigator, 'clipboard', original);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+    if (originalExec) Object.defineProperty(document, 'execCommand', originalExec);
+    else Reflect.deleteProperty(document, 'execCommand');
+  });
+
+  it('copies the address of the view and says Copied', async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    clipboard({ writeText });
+    await renderPalette(false, 'all');
+    await copyLink();
+    expect(writeText).toHaveBeenCalledWith(window.location.href);
+    expect(screen.getByText('Copied')).not.toBeNull();
+  });
+
+  it('does not leave a rejection unhandled when the browser refuses, and puts the address in the message so that it can be copied by hand', async () => {
+    clipboard({ writeText: () => Promise.reject(new Error('denied')) });
+    Object.defineProperty(document, 'execCommand', { value: () => false, configurable: true });
+    await renderPalette(false, 'all');
+    await copyLink();
+    expect(unhandled).toEqual([]);
+    expect(screen.queryByText('Copied')).toBeNull();
+    expect(screen.getByText(`Could not copy it. Select it here and copy it yourself: ${window.location.href}`)).not.toBeNull();
+  });
+
+  it('does not throw where there is no Clipboard API, and says the same', async () => {
+    clipboard(undefined);
+    Object.defineProperty(document, 'execCommand', { value: undefined, configurable: true });
+    await renderPalette(false, 'all');
+    await copyLink();
+    expect(unhandled).toEqual([]);
+    expect(screen.getByText(/^Could not copy it\. Select it here/)).not.toBeNull();
   });
 });

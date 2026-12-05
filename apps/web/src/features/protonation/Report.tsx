@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { API_ORIGIN, api, keys, toAppError, unwrap } from '../../shared/api';
 import { apiTransport } from '../../shared/plan';
-import { Banner, Button } from '../../shared/ui';
+import { Banner, Button, copyToClipboard } from '../../shared/ui';
 import { formatDecimal } from '../../shared/lib';
 import { Distribution } from './Distribution';
 import { PopulationSelection } from './PopulationSelection';
@@ -747,12 +747,9 @@ export function Report({
               className="underline"
               type="button"
               onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(shown.smiles);
-                  setCopied(true);
-                } catch {
-                  setError(label('copy_hint'));
-                }
+                // The shared copy helper tries the Clipboard API and then the old route, so a page the API is closed to (plain http on a LAN name) can still copy (N103).
+                if (await copyToClipboard(shown.smiles)) setCopied(true);
+                else setError(label('copy_hint'));
               }}
             >
               {label(copied ? 'copied' : 'copy_smiles')}
