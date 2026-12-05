@@ -111,6 +111,23 @@ describe('ScreensPage: drafts and screens (UX_SPEC 7.5)', () => {
     expect(container.querySelector('[data-list-capped]')).toBeNull();
   });
 
+  // N079: a draft is not queued: nothing is waiting for an engine. Its row drew the pill of a screen that is waiting its turn.
+  it('says Draft in the status column of a draft and never Queued, and keeps the open Decisions it has', async () => {
+    serve([{ ...draft('d1', 'Unfinished idea', 'draft'), needs_you: 0 } as Draft, { ...draft('d4', 'Waiting on you', 'draft'), needs_you: 2 } as Draft], [run('r9', 'In the queue', 'queued')]);
+    const { container } = await mount();
+    await waitFor(() => expect(container.querySelectorAll('tr[data-draft]')).toHaveLength(2));
+    const plain = container.querySelector('tr[data-draft="d1"]') as HTMLElement;
+    const status = plain.querySelector('td [data-status]') as HTMLElement;
+    expect(status.textContent?.trim()).toBe('Draft');
+    expect(status.getAttribute('data-status')).not.toBe('queued');
+    expect(plain.textContent).not.toMatch(/Queued/);
+    const waiting = container.querySelector('tr[data-draft="d4"]') as HTMLElement;
+    expect(waiting.querySelector('td [data-status="decision"]')?.textContent).toContain('2');
+    expect(waiting.textContent).not.toMatch(/Queued/);
+    // A screen that is waiting its turn is still Queued.
+    expect(container.querySelector('tr[data-run="r9"] [data-status="queued"]')?.textContent?.trim()).toBe('Queued');
+  });
+
   it('says it holds part of the drafts when the server has more than the page holds', async () => {
     serve([], []);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchOnMount: false } } });
