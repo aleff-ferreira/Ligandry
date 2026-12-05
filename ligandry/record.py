@@ -310,8 +310,9 @@ def _target_preparation(plan: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     planned_sha = ((plan.get("target") or {}).get("prepared") or {}).get("sha256")
     if prepared.get("state") != "done" or (planned_sha and prepared.get("sha256") != planned_sha):
         return None
+    planned_tools = {k: v for k, v in (((plan.get("target") or {}).get("prepared") or {}).get("tool_versions") or {}).items() if v}   # what the plan saw of the card (N045)
     return {"hydrogens_added": bool(prepared.get("hydrogens_added")), "ph": prepared.get("ph_used"),
-            "tool_versions": {k: v for k, v in (prepared.get("tool_versions") or {}).items() if v},
+            "tool_versions": {**{k: v for k, v in (prepared.get("tool_versions") or {}).items() if v}, **planned_tools},
             "metal_warnings": [w["text"] for w in prepared.get("metal_warnings") or [] if isinstance(w, dict) and w.get("text")]}
 
 

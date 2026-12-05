@@ -175,7 +175,9 @@ def methods(facts: Dict[str, Any]) -> str:
             parts.append(f"The input protein was {facts['receptor']}{chains_note}.")
             parts.append(treatment.replace(" is ", " was "))
         if facts.get("prep_ph") is not None:
-            parts.append(f"Hydrogens were added at pH {facts['prep_ph']:g} with PDB2PQR and PROPKA.")
+            prep = facts.get("prep_tools") or {}                  # the versions the preparation card names, for the ones it knows
+            named = " and ".join(f"{label}{' ' + prep[key] if prep.get(key) else ''}" for key, label in (("pdb2pqr", "PDB2PQR"), ("propka", "PROPKA")))
+            parts.append(f"Hydrogens were added at pH {facts['prep_ph']:g} with {named}.")
         if facts.get("kept"):
             waters = ", ".join(facts.get("selected_waters") or [])
             kept = [f"selected waters ({waters})" if waters and k == "selected waters" else k for k in facts["kept"]]      # which ones, so that a reader can find them

@@ -112,6 +112,7 @@ class ReceptorInfo:
     redock: Optional[Dict[str, Any]] = None
     selected_waters: List[str] = field(default_factory=list)     # the waters kept when `water_choice` is `selected`: the Methods paragraph names them
     metal_warnings: List[dict] = field(default_factory=list)     # what the preparation said about histidines that bind a metal (`prepared.metal_warnings`)
+    tool_versions: Dict[str, str] = field(default_factory=dict)  # the versions of PDB2PQR and PROPKA the preparation card names (`prepared.tool_versions`), the ones it knows
 
 
 def file_sha(path: Path) -> str:
@@ -202,7 +203,9 @@ def default_receptor_resolver(target) -> Optional[ReceptorInfo]:
                             has_reference=has_reference, redock=doc.get("redock"),
                             selected_waters=[] if as_supplied or choices.get("waters") != "selected" else list(choices.get("selected_waters") or []),
                             metal_warnings=[] if as_supplied or prepared.get("state") != "done"            # a preparation that is stale is not the protein the plan uses
-                            else [dict(w) for w in prepared.get("metal_warnings") or [] if isinstance(w, dict)])
+                            else [dict(w) for w in prepared.get("metal_warnings") or [] if isinstance(w, dict)],
+                            tool_versions={} if as_supplied or prepared.get("state") != "done"
+                            else {k: str(v) for k, v in (prepared.get("tool_versions") or {}).items() if k in PROTEIN_TOOLS and v})
     if target.path and Path(target.path).is_file():
         return ReceptorInfo(Path(target.path), Path(target.path).name, file_sha(Path(target.path)))
     return None
@@ -737,11 +740,13 @@ def _target_doc(receptor: ReceptorInfo, draft: Draft) -> PlanTarget:
             actions.append({"key": name, "action": "keep" if receptor.as_supplied else draft.target.additives, "by": "default"})
     hydrogens = receptor.hydrogens if receptor.hydrogens != "auto" else ({"keep": "kept", "add": "added"}.get(draft.target.hydrogens, "auto"))
     return PlanTarget(receptor_id=receptor.id, name=receptor.name, sha256=receptor.sha256,
-                      prepared={"sha256": receptor.prepared_sha, "state": "done"} if receptor.prepared_sha else None,
+                      prepared={"sha256": receptor.prepared_sha, "state": "done", **({"tool_versions": dict(receptor.tool_versions)} if receptor.tool_versions else {})}
+                      if receptor.prepared_sha else None,
                       chains=list(receptor.chains), hetero_actions=actions, hydrogens=hydrogens,     # type: ignore[arg-type]
                       ph=receptor.ph if receptor.ph is not None else draft.target.ph, sentence=copy.PROTEIN_RIGID)
 
 
+PROTEIN_TOOLS = ("pdb2pqr", "propka")                           # what adds a protein's hydrogens: their versions are named by the preparation card (N045)
 METAL_WARNING_FIELDS = {"T-HIS-METAL-FLIP": ("his", "metal", "state"), "T-HIS-METAL-CLASH": ("his", "metal", "state"),
                         "T-HIS-METAL-OVERRIDE": ("his", "metal", "state", "enforced")}
 
@@ -1620,7 +1625,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
              "hetero_status": "decision" if any(d.kind == "hetero_group" for d in open_) else ("chosen" if (draft.target.hetero or (receptor and receptor.hetero_choices)) else "default"),
              "tools": versions, "conformer": conformer_text, "flex_text": _flex_text(flex), "spacing": draft.pocket.spacing,
              "protein_prep": "prepared PDBQT used as supplied" if receptor and receptor.as_supplied else None,
-             "prep_ph": prep_ph, "histidine_overrides": dict(receptor.histidines) if receptor else {},
+             "prep_ph": prep_ph, "prep_tools": dict(receptor.tool_versions) if receptor else {}, "histidine_overrides": dict(receptor.histidines) if receptor else {},
              "supplied_ligands": len(supplied_all) if supplied_answer and supplied_answer.option == "dock_as_is" else 0,
              "supplied_grids": supplied_grids, "engine_methods": engine_methods, "metal_treatments": metal_treatments,
              "na_tz_retype": na_tz.facts if na_tz is not None else None}
