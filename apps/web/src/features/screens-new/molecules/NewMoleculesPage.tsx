@@ -7,7 +7,6 @@ import { Link as RouterLink } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   API_ORIGIN,
-  AppError,
   UPLOAD_HEADERS,
   api,
   asAppError,
@@ -24,6 +23,7 @@ import {
   type LibrarySummary,
   type LigandRow,
   type LookupOut,
+  type SelectionIn,
 } from '../../../shared/api';
 import { formatCount } from '../../../shared/lib';
 import { copy } from '../../../shared/messages';
@@ -62,15 +62,25 @@ import {
 } from '../../../shared/ui';
 import { MoleculeTable } from './MoleculeTable';
 import {
+  descriptorsPending,
+  filterBlock,
+  keyOfSetSelection,
   normalizeLibrarySummary,
   normalizeLigandPage,
+  randomSelection,
+  readSelection,
   rolePatch,
   saltOf,
+  selectionTheSetMustHold,
+  setHolds,
+  setSelectionRequest,
   type MoleculeSourceKind,
   type SaltChoice,
 } from './model';
 
 const PAGE_BATCH = 200;
+/** How often the page asks again while the properties of a set are being calculated. */
+const PROPERTIES_POLL_MS = 1500;
 
 export function NewMoleculesPage() {
   const queryClient = useQueryClient();
@@ -112,28 +122,35 @@ export function NewMoleculesPage() {
   // Intake problems drawer/panel toggle:
   const [showProblems, setShowProblems] = useState<boolean>(false);
 
-  // Subset & optional filter state (AC-NEW.MOLECULES-03, AC-NEW.MOLECULES-04):
-  const currentSelection = draft?.molecules?.selection ?? null;
+  // Subset & optional filter state (AC-NEW.MOLECULES-03, AC-NEW.MOLECULES-04). The selection is the draft's (F158): this screen's choice of what to use
+  // from the set, which the saved set is made to agree with below.
+  const currentSelection = readSelection(draft?.molecules?.selection);
   const [subsetMode, setSubsetMode] = useState<'all' | 'random'>(currentSelection?.kind === 'random' ? 'random' : 'all');
   const [sampleN, setSampleN] = useState<number | null>(currentSelection?.n ?? 50);
   const [sampleSeed, setSampleSeed] = useState<number>(currentSelection?.seed ?? 20260401);
   const [sampleSeedTyped, setSampleSeedTyped] = useState<boolean>(false);
 
   const [filterExpr, setFilterExpr] = useState<string>(currentSelection?.filter ?? '');
-  const [filterPreview, setFilterPreview] = useState<(FilterPreviewOut & { forExpr: string }) | null>(null);
+  // What a preview was made for: this set, this expression and this many molecules selected. Anything else on screen is not what it counted (F155).
+  const [filterPreview, setFilterPreview] = useState<(FilterPreviewOut & { forKey: string }) | null>(null);
 
   useEffect(() => {
+    setSubsetMode(currentSelection?.kind === 'random' ? 'random' : 'all');
     if (currentSelection?.kind === 'random') {
-      setSubsetMode('random');
       if (currentSelection.n != null) setSampleN(currentSelection.n);
       if (currentSelection.seed != null) setSampleSeed(currentSelection.seed);
-    } else if (currentSelection?.kind === 'all') {
-      setSubsetMode('all');
     }
     if (currentSelection?.filter) {
       setFilterExpr(currentSelection.filter);
     }
   }, [currentSelection?.kind, currentSelection?.n, currentSelection?.seed, currentSelection?.filter]);
+
+  // Another set is another count: the expression and the preview of the last one are not carried over.
+  useEffect(() => {
+    setFilterPreview(null);
+    setFilterExpr(readSelection(draft?.molecules?.selection)?.filter ?? '');
+    // Only the set matters here; the draft's own filter is read again when it changes (above).
+  }, [activeLibraryId]);
 
   // Shape seed state:
   const shapeChoice = draft?.molecules?.shape ?? 'keep_file_3d';
@@ -188,6 +205,15 @@ export function NewMoleculesPage() {
     () => normalizeLibrarySummary((activeLibQuery.data as Record<string, unknown> | undefined)?.id ? (activeLibQuery.data as LibrarySummary) : listMatch),
     [activeLibQuery.data, listMatch],
   );
+
+  // What the saved set has to hold for this draft, and whether it does (F158); and whether a filter can be judged now (F155).
+  const needFromSet = selectionTheSetMustHold(currentSelection);
+  const needKey = keyOfSetSelection(activeLibraryId, needFromSet);
+  const synced = !summary || setHolds(summary.selection, needFromSet);
+  const block = summary ? filterBlock(summary, currentSelection, synced) : null;
+  // Counted from what the set holds now, so that the mode on the screen and the count beside it can never come from two places.
+  const selectedCount =
+    summary && synced && currentSelection?.kind === 'random' && currentSelection.n !== null ? Math.min(currentSelection.n, summary.selected) : (summary?.selected ?? 0);
 
   const firstPage = useMemo(() => normalizeLigandPage(activeLibQuery.data), [activeLibQuery.data]);
   const combinedRows = useMemo(() => [...firstPage.rows, ...extraRows], [firstPage.rows, extraRows]);
@@ -347,6 +373,14 @@ export function NewMoleculesPage() {
     onSuccess: (doc) => selectLibrary(doc.id, doc),
   });
 
+  // A change of the set (its selection, a salt choice) changes what the Plan loads: the sets, the table and the Plan are read again.
+  const afterSetChange = () => {
+    void queryClient.invalidateQueries({ queryKey: keys.libraries() });
+    planApi.refresh();
+  };
+
+  // What a preview counted: the set it was made for, the expression and how many molecules the set had selected (F155).
+  const previewKey = (expr: string) => `${activeLibraryId ?? ''}|${expr}|${summary?.selected ?? ''}`;
   const filterPreviewMutation = useMutation({
     mutationFn: async (expr: string) => {
       if (!activeLibraryId) throw new Error('No library');
@@ -356,53 +390,52 @@ export function NewMoleculesPage() {
           body: { filter: expr },
         }),
       );
-      return { ...out, forExpr: expr };
+      return { ...out, forKey: previewKey(expr) };
     },
     onSuccess: (out) => setFilterPreview(out),
   });
 
+  // The saved set is shared by every screen that uses it and the Plan reads the molecules it has selected, so it has to hold what this draft chose (F158):
+  // everything, unless the draft has a filter (the Plan cannot evaluate one). A random sample is the draft's own and is never written to the set.
+  const writeSelection = async (id: string, body: SelectionIn) => unwrap(await api.POST('/api/libraries/{id}/selection', { params: { path: { id } }, body }));
+  const asked = useRef('');
   const selectionMutation = useMutation({
-    mutationFn: async (body: { kind: 'all' | 'random' | 'query'; n?: number; seed?: number; filter?: string }) => {
+    mutationFn: async (choice: { kind: 'all' } | { kind: 'query'; filter: string } | { kind: 'random'; n: number; seed: number }) => {
       if (!activeLibraryId) throw new Error('No library');
-      try {
-        return await unwrap(
-          await api.POST('/api/libraries/{id}/selection', {
-            params: { path: { id: activeLibraryId } },
-            body,
-          }),
-        );
-      } catch (err) {
-        if (err instanceof AppError && err.status === 404) {
-          const poolCount = summary?.unique ?? 0;
-          const chosenCount = body.kind === 'random' && body.n ? Math.min(body.n, poolCount) : poolCount;
-          return {
-            kind: body.kind,
-            count: chosenCount,
-            total: poolCount,
-            names: null,
-            filter: body.filter ?? null,
-            q: null,
-            n: body.n ?? null,
-            seed: body.seed ?? null,
-            recorded: true as const,
-          };
-        }
-        throw err;
-      }
+      if (choice.kind !== 'random') return writeSelection(activeLibraryId, choice);
+      return randomSelection(choice.n, choice.seed, await writeSelection(activeLibraryId, { kind: 'all' }));
     },
     onSuccess: (selDoc) => {
-      patch({
-        molecules: {
-          library_id: activeLibraryId,
-          selection: selDoc,
-          controls: draft?.molecules?.controls ?? [],
-          shape: shapeChoice,
-          shape_seed: shapeSeed,
-        },
-      });
-      if (activeLibraryId) void queryClient.invalidateQueries({ queryKey: keys.library(activeLibraryId, pageQueryParams) });
+      patch({ molecules: { selection: selDoc } });
+      asked.current = keyOfSetSelection(activeLibraryId, selectionTheSetMustHold(readSelection(selDoc)));
+      afterSetChange();
     },
   });
+  // The set is made to hold what the draft needs whenever it does not: another screen may have left it with a subset or a filter of its own.
+  const matchSetMutation = useMutation({
+    mutationFn: async (request: SelectionIn) => {
+      if (!activeLibraryId) throw new Error('No library');
+      return writeSelection(activeLibraryId, request);
+    },
+    onSuccess: afterSetChange,
+  });
+  useEffect(() => {
+    if (synced) {
+      asked.current = '';
+      return;
+    }
+    if (!activeLibraryId || !draft || selectionMutation.isPending || matchSetMutation.isPending || asked.current === needKey) return;
+    asked.current = needKey; // once for each difference: the next answer of the set says whether it holds now
+    matchSetMutation.mutate(setSelectionRequest(needFromSet));
+  }, [synced, activeLibraryId, draft?.id, needKey, selectionMutation.isPending, matchSetMutation.isPending]);
+
+  // While the properties of a large set are being calculated the summary changes under the page: it is read again until they are there.
+  const awaitingProperties = Boolean(activeLibraryId && summary && descriptorsPending(summary));
+  useEffect(() => {
+    if (!awaitingProperties) return;
+    const timer = window.setInterval(() => void queryClient.invalidateQueries({ queryKey: keys.libraries() }), PROPERTIES_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [awaitingProperties, queryClient]);
 
   const loadMoreMutation = useMutation({
     mutationFn: async (cursor: string) => {
@@ -444,11 +477,7 @@ export function NewMoleculesPage() {
   });
 
   // A salt or a mixture raises a visible choice, `[Keep the largest] [Reject]`, never a silent cut (UX_SPEC 4.3). The choice changes what the Plan
-  // loads (the set's SMILES and its selection), so the sets, the table and the Plan are read again.
-  const afterSaltChange = () => {
-    void queryClient.invalidateQueries({ queryKey: keys.libraries() });
-    planApi.refresh();
-  };
+  // loads (the set's SMILES and its selection).
   const saltMutation = useMutation({
     mutationFn: async ({ name, choice }: { name: string; choice: SaltChoice }) => {
       if (!activeLibraryId) throw new Error('No library');
@@ -459,7 +488,7 @@ export function NewMoleculesPage() {
         }),
       );
     },
-    onSuccess: afterSaltChange,
+    onSuccess: afterSetChange,
   });
 
   // The same answer for every entry that has none yet: the multi-piece entries of the whole set, page by page, then one request each.
@@ -492,7 +521,7 @@ export function NewMoleculesPage() {
       }
       return undecided.length;
     },
-    onSettled: afterSaltChange,
+    onSettled: afterSetChange,
   });
 
   const exampleLib = useMemo(
@@ -569,13 +598,25 @@ export function NewMoleculesPage() {
     pickMutation.error ??
     filterPreviewMutation.error ??
     selectionMutation.error ??
+    matchSetMutation.error ??
     roleMutation.error ??
     saltMutation.error ??
     saltAllMutation.error;
   const appErr = actionError ? asAppError(actionError) : null;
 
   const trimmedFilter = filterExpr.trim();
-  const previewMatchesCurrent = Boolean(filterPreview && filterPreview.forExpr === trimmedFilter && trimmedFilter.length > 0);
+  const previewMatchesCurrent = Boolean(filterPreview && filterPreview.forKey === previewKey(trimmedFilter) && trimmedFilter.length > 0);
+  // Why a filter cannot be checked or turned on now (F155): said once, beside each control that waits.
+  const blockedText =
+    block === 'pending'
+      ? copy('plan.molecules.filters.pending')
+      : block === 'unavailable'
+        ? copy('plan.molecules.filters.unavailable')
+        : block === 'syncing'
+          ? copy('plan.molecules.filters.syncing')
+          : block === 'on'
+            ? copy('plan.molecules.filters.is_on')
+            : undefined;
   const offline = Boolean(settings.data?.network?.work_offline);
   const lookupErr = lookupMutation.error ? asAppError(lookupMutation.error) : null;
 
@@ -1009,7 +1050,7 @@ export function NewMoleculesPage() {
               </div>
               <div className="rounded-2 border border-line bg-surface-2 px-3 py-2">
                 <dt className="text-xs text-ink-3">{copy('plan.molecules.funnel.selected')}</dt>
-                <dd className="num text-lg font-[600] text-ink">{formatCount(currentSelection?.count ?? summary.selected)}</dd>
+                <dd className="num text-lg font-[600] text-ink">{formatCount(selectedCount)}</dd>
               </div>
             </dl>
 
@@ -1076,7 +1117,7 @@ export function NewMoleculesPage() {
             <div className="space-y-3">
               <ChoiceCardGroup
                 legend={copy('plan.molecules.selection.use')}
-                value={subsetMode}
+                value={currentSelection?.kind === 'query' ? null : subsetMode}
                 onChange={(v) => {
                   const next = v as 'all' | 'random';
                   setSubsetMode(next);
@@ -1097,6 +1138,18 @@ export function NewMoleculesPage() {
                   },
                 ]}
               />
+
+              {/* A filter is neither of the two: say what is on. And while the set is being made to agree with this draft, say so. */}
+              {currentSelection?.kind === 'query' && currentSelection.filter ? (
+                <p className="num text-sm text-ink" data-filter-on="">
+                  {copy('plan.molecules.selection.filtered', { filter: currentSelection.filter, count: formatCount(summary.selected) })}
+                </p>
+              ) : null}
+              {!synced ? (
+                <p role="status" className="num text-sm text-ink-2" data-selection-syncing="">
+                  {copy('plan.molecules.selection.syncing', { count: formatCount(summary.selected) })}
+                </p>
+              ) : null}
 
               {subsetMode === 'random' ? (
                 <div className="space-y-3 rounded-2 border border-line bg-surface-2 p-4" data-random-subset="">
@@ -1151,26 +1204,29 @@ export function NewMoleculesPage() {
             <div className="space-y-3 border-t border-line pt-4" data-optional-filters="">
               <h3 className="text-sm font-[600] text-ink">{copy('plan.molecules.filters.heading')}</h3>
               <p className="text-xs text-ink-2">{copy('plan.molecules.filters.help')}</p>
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-[500] text-ink-3">{copy('plan.molecules.filters.presets_label')}:</span>
-                {[
-                  { label: copy('plan.molecules.filters.preset_druglike'), expr: 'mw<=500;rotatable_bonds<=10;hbd<=5;hba<=10' },
-                  { label: copy('plan.molecules.filters.preset_fragment'), expr: 'mw<=300;heavy_atoms<=22;rotatable_bonds<=3' },
-                  { label: copy('plan.molecules.filters.preset_leadlike'), expr: 'mw 250..350;logp<=3.5;rotatable_bonds<=7' },
-                ].map((preset) => (
-                  <Button
-                    key={preset.expr}
-                    size="sm"
-                    disabledReason={filterPreviewMutation.isPending ? copy('plan.molecules.filters.previewing') : undefined}
-                    onClick={() => {
-                      setFilterExpr(preset.expr);
-                      filterPreviewMutation.mutate(preset.expr);
-                    }}
-                  >
-                    {preset.label}
-                  </Button>
-                ))}
-              </div>
+              {/* The presets only check; while checking is blocked they would be buttons that cannot work, so they wait too */}
+              {block === null ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-[500] text-ink-3">{copy('plan.molecules.filters.presets_label')}:</span>
+                  {[
+                    { label: copy('plan.molecules.filters.preset_druglike'), expr: 'mw<=500;rotatable_bonds<=10;hbd<=5;hba<=10' },
+                    { label: copy('plan.molecules.filters.preset_fragment'), expr: 'mw<=300;heavy_atoms<=22;rotatable_bonds<=3' },
+                    { label: copy('plan.molecules.filters.preset_leadlike'), expr: 'mw 250..350;logp<=3.5;rotatable_bonds<=7' },
+                  ].map((preset) => (
+                    <Button
+                      key={preset.expr}
+                      size="sm"
+                      disabledReason={filterPreviewMutation.isPending ? copy('plan.molecules.filters.previewing') : undefined}
+                      onClick={() => {
+                        setFilterExpr(preset.expr);
+                        filterPreviewMutation.mutate(preset.expr);
+                      }}
+                    >
+                      {preset.label}
+                    </Button>
+                  ))}
+                </div>
+              ) : null}
               <TextField
                 label={copy('plan.molecules.filters.expr')}
                 value={filterExpr}
@@ -1181,11 +1237,12 @@ export function NewMoleculesPage() {
                 <Button
                   loading={filterPreviewMutation.isPending}
                   disabledReason={
-                    filterPreviewMutation.isPending
+                    blockedText ??
+                    (filterPreviewMutation.isPending
                       ? copy('plan.molecules.filters.previewing')
                       : !trimmedFilter
                         ? copy('plan.molecules.filters.expr')
-                        : undefined
+                        : undefined)
                   }
                   onClick={() => filterPreviewMutation.mutate(trimmedFilter)}
                 >
@@ -1195,11 +1252,14 @@ export function NewMoleculesPage() {
                   variant="primary"
                   loading={selectionMutation.isPending}
                   disabledReason={
-                    selectionMutation.isPending
+                    blockedText ??
+                    (selectionMutation.isPending
                       ? copy('plan.molecules.selection.applying')
                       : !previewMatchesCurrent
                         ? copy('plan.molecules.filters.help')
-                        : undefined
+                        : filterPreview && filterPreview.would_keep === 0
+                          ? copy('plan.molecules.filters.keeps_none')
+                          : undefined)
                   }
                   onClick={() => {
                     if (previewMatchesCurrent) {
@@ -1225,6 +1285,7 @@ export function NewMoleculesPage() {
                   })}
                 </p>
               ) : null}
+              {currentSelection?.kind === 'random' ? <p className="text-xs text-ink-2">{copy('plan.molecules.filters.replaces_sample')}</p> : null}
             </div>
 
             {/* Starting 3D shape */}
