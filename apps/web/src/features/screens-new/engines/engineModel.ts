@@ -2,11 +2,11 @@
 // an engine limit, a parameter label, a preset or a default: those arrive in `GET /api/engines`, in the engine's schema and in
 // the Plan (L2, AC-NEW.ENGINES-02). What lives here is how those documents combine on one card.
 import { queryOptions } from '@tanstack/react-query';
-import type { EngineDoc, Plan } from '../../../shared/api';
+import type { Draft, EngineDoc, Plan } from '../../../shared/api';
 import { api, keys, STALE, unwrap } from '../../../shared/api';
 import type { FormPreset } from '../../../shared/form';
 import { copyCode } from '../../../shared/messages';
-import { deepEqual, isUsed, readEffectiveParams, textOrCopy, type DraftEngine, type Plain } from '../../../shared/plan';
+import { deepEqual, editEngine, isUsed, readEffectiveParams, textOrCopy, type DraftEngine, type Plain } from '../../../shared/plan';
 import { ENGINE_KEY } from '../../../shared/ui';
 
 export type { DraftEngine };
@@ -81,6 +81,19 @@ export function presetState(draftEngine: DraftEngine | undefined, presets: reado
     .filter(([key, value]) => !deepEqual(base.values[key], value))
     .map(([key, value]) => ({ key, preset: base.values[key], value }));
   return { chip: diff.length > 0 ? 'custom' : chosen, base: chosen, diff };
+}
+
+/**
+ * `Use this` of the margin note: the engines in use become exactly the ready ones. An entry the draft has is switched; a ready engine it does not list
+ * yet (a new draft lists none) is added the way switching its card on adds it, with the preset the other engines use, else the first of the engine's own
+ * list. The array is sent whole: a merge patch cannot address one element.
+ */
+export function readyEnginesChange(draft: Draft, readyIds: readonly string[], presetsOf: (id: string) => readonly FormPreset[] = () => []): Plain {
+  let next: Draft = { ...draft, engines: (draft.engines ?? []).map((e) => ({ ...e, use: readyIds.includes(e.id) })) };
+  for (const id of readyIds) {
+    if (!next.engines.some((e) => e.id === id)) next = { ...next, engines: editEngine(next, id, (e) => e, presetsOf(id)).engines as Draft['engines'] };
+  }
+  return { engines: next.engines };
 }
 
 // ---- values on screen -------------------------------------------------------------------------------------------------------------------
