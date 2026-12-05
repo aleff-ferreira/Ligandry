@@ -87,6 +87,23 @@ describe('NEW.ENGINES margin note Use this (F161)', () => {
     await waitFor(() => expect(useShellSlots.getState().marginNotes?.unsure ?? null).toBeNull());
   });
 
+  it('adds each ready engine with the preset it recommends, the same entry that switching its card on makes', async () => {
+    await mountEngines(f.draftDoc({ engines: [] }));
+    await screen.findByText('How should we dock?');
+    await useThis();
+    await waitFor(() => expect(entries()).toEqual([['autodock-gpu', true], ['gnina', true]]));
+    expect((wizard.getState().effective?.engines ?? []).map((e) => e.preset)).toEqual(['balanced', 'balanced']);
+  });
+
+  it('switching an engine card on in a draft that lists none adds it with the preset it recommends too', async () => {
+    await mountEngines(f.draftDoc({ engines: [] }));
+    const boxes = await screen.findAllByRole('checkbox', { name: /Use this engine/ });
+
+    act(() => boxes[0]!.click());
+
+    await waitFor(() => expect((wizard.getState().effective?.engines ?? []).map((e) => [e.id, e.use, e.preset])).toEqual([['autodock-gpu', true, 'balanced']]));
+  });
+
   it('on a draft that lists the engines but turned one off, Use this switches it on and adds nothing twice', async () => {
     await mountEngines(f.draftDoc({ engines: [f.draftEngine('autodock-gpu', { use: false }), f.draftEngine('gnina')] }));
     await screen.findByText('How should we dock?');

@@ -6,7 +6,7 @@ import type { Draft, EngineDoc, Plan } from '../../../shared/api';
 import { api, keys, STALE, unwrap } from '../../../shared/api';
 import type { FormPreset } from '../../../shared/form';
 import { copyCode } from '../../../shared/messages';
-import { deepEqual, editEngine, isUsed, readEffectiveParams, textOrCopy, type DraftEngine, type Plain } from '../../../shared/plan';
+import { deepEqual, defaultPresetOf, editEngine, isUsed, readEffectiveParams, textOrCopy, type DraftEngine, type Plain } from '../../../shared/plan';
 import { ENGINE_KEY } from '../../../shared/ui';
 
 export type { DraftEngine };
@@ -84,14 +84,23 @@ export function presetState(draftEngine: DraftEngine | undefined, presets: reado
 }
 
 /**
+ * An engine's presets with the one it recommends first (the one its description marks, else Balanced): an entry the draft does not list yet starts with
+ * the first preset it is given, and the first of an engine's own list is Fast triage, which is not what a fresh draft starts with.
+ */
+export function recommendedFirst(presets: readonly FormPreset[]): FormPreset[] {
+  const recommended = defaultPresetOf(presets);
+  return recommended ? [recommended, ...presets.filter((p) => p !== recommended)] : [...presets];
+}
+
+/**
  * `Use this` of the margin note: the engines in use become exactly the ready ones. An entry the draft has is switched; a ready engine it does not list
- * yet (a new draft lists none) is added the way switching its card on adds it, with the preset the other engines use, else the first of the engine's own
- * list. The array is sent whole: a merge patch cannot address one element.
+ * yet (a new draft lists none) is added the way switching its card on adds it, with the preset the other engines use, else the one the engine
+ * recommends. The array is sent whole: a merge patch cannot address one element.
  */
 export function readyEnginesChange(draft: Draft, readyIds: readonly string[], presetsOf: (id: string) => readonly FormPreset[] = () => []): Plain {
   let next: Draft = { ...draft, engines: (draft.engines ?? []).map((e) => ({ ...e, use: readyIds.includes(e.id) })) };
   for (const id of readyIds) {
-    if (!next.engines.some((e) => e.id === id)) next = { ...next, engines: editEngine(next, id, (e) => e, presetsOf(id)).engines as Draft['engines'] };
+    if (!next.engines.some((e) => e.id === id)) next = { ...next, engines: editEngine(next, id, (e) => e, recommendedFirst(presetsOf(id))).engines as Draft['engines'] };
   }
   return { engines: next.engines };
 }
