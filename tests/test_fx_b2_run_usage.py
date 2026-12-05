@@ -167,6 +167,20 @@ def test_a_missing_run_database_is_no_runs_and_is_not_created(client):
     assert not (Path(targets.get_data()) / "ligandry.db").exists()
 
 
+def test_a_run_database_that_has_no_runs_table_yet_is_no_runs(client):
+    """Something else made `ligandry.db` (a table of names, say) before the run store created `runs`: the listing reads no runs. The
+    reader took the failure of the missing table for "this SQLite has no JSON functions", retried the same query and raised."""
+    db = Path(targets.get_data()) / "ligandry.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE unrelated (x TEXT)")
+    con.commit()
+    con.close()
+    assert targets.run_configs() == [] and targets.referenced_by("0123456789ab") == []
+    assert targets.run_usage().of_library("anything") == []
+    assert client.get("/api/libraries").status_code == 200 and client.get("/api/receptors").status_code == 200
+
+
 # ---- F152 ----------------------------------------------------------------------------------------------------------------
 def test_an_id_with_a_nul_byte_is_a_404_not_a_500(client):
     for bad in ("a%00b", "%00", "0123456789a%00"):
