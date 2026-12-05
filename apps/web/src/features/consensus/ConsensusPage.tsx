@@ -6,6 +6,7 @@ import { Link } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, asAppError, consensusPresetsQuery, keys, rankingQuery, unwrap, type RankingIn } from '../../shared/api';
 import { EngineAgreement, hasEngineAgreement, resultAggregatesQuery } from '../../shared/charts';
+import { engineName } from '../../shared/chem';
 import { formatCount, formatDecimal } from '../../shared/lib';
 import { copy, copyCode } from '../../shared/messages';
 import { RunStateNotice, ScreenRoute, useWatchedRun } from '../../shared/run-state';
@@ -48,6 +49,9 @@ function Consensus({ id }: { id: string }) {
   // Whether the engines agree is the question under every consensus: the server's correlation, scatter and overlap.
   const aggregates = useQuery({ ...resultAggregatesQuery(id), refetchInterval: pollMs });
   const [picked, setPicked] = useState<string | null>(null);
+  // A screen docked with one engine has nothing to combine (UX_SPEC 6.6, "one engine only"): the page says so and offers no ranking to apply (N030).
+  const screenEngines = Array.isArray(run.data?.engines) ? run.data.engines.map((engine) => engine.id) : null;
+  const oneEngine = screenEngines !== null && screenEngines.length === 1;
 
   const [selectedId, setSelectedId] = useState("rank-mean");
   const [method, setMethod] = useState<NormMethod>("rank");
@@ -123,8 +127,8 @@ function Consensus({ id }: { id: string }) {
     0,
   );
   const onSave = useCallback(() => {
-    if (totalWeight > 0 && !saveRanking.isPending) saveRanking.mutate();
-  }, [totalWeight, saveRanking]);
+    if (totalWeight > 0 && !oneEngine && !saveRanking.isPending) saveRanking.mutate();
+  }, [totalWeight, oneEngine, saveRanking]);
 
   // The preview re-weights the server's normalised columns. Those exist for the terms and the method of the SAVED ranking only
   // (consensus.normalised_columns: a different method normalises differently, a different set of terms leaves a different set of
@@ -215,15 +219,18 @@ function Consensus({ id }: { id: string }) {
   const previewRows = preview.rows;
 
   const saveShortcut = useMemo(
-    () => ({
-      id: "consensus.save",
-      keys: "ctrl+enter",
-      description: "ui.keys.consensus_save",
-      scope: "ui.keys.scope.everywhere",
-      allowInTextField: true,
-      handler: () => onSave(),
-    }),
-    [onSave],
+    () =>
+      oneEngine
+        ? null
+        : {
+            id: "consensus.save",
+            keys: "ctrl+enter",
+            description: "ui.keys.consensus_save",
+            scope: "ui.keys.scope.everywhere",
+            allowInTextField: true,
+            handler: () => onSave(),
+          },
+    [onSave, oneEngine],
   );
   usePageShortcut(saveShortcut);
 
@@ -263,7 +270,20 @@ function Consensus({ id }: { id: string }) {
 
       <RunStateNotice id={id} run={run.data} />
 
-      {presets.isPending ? (
+      {oneEngine ? (
+        <section className="space-y-3 panel p-5" data-consensus-one-engine="">
+          <h2 className="text-base font-[600] text-ink">{copy("results.consensus.one_engine_title")}</h2>
+          <p className="text-sm text-ink-2">{copy("results.consensus.one_engine_body", { engine: engineName(screenEngines?.[0] ?? "") })}</p>
+          {ranking.data?.saved ? (
+            <p className="text-sm text-ink-2" data-consensus-one-engine-saved="">
+              {copy("results.consensus.one_engine_saved")}
+            </p>
+          ) : null}
+          <Link to="/screens/$id/record" params={{ id }} className="no-underline">
+            <Button size="sm">{copy("results.consensus.one_engine_record")}</Button>
+          </Link>
+        </section>
+      ) : presets.isPending ? (
         <Skeleton lines={4} label={copy("ui.state.loading")} />
       ) : presets.error || !presets.data ? (
         <ErrorPanel

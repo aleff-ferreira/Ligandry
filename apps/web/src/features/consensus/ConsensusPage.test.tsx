@@ -11,10 +11,14 @@ import type * as ShellModule from '../../shared/shell';
 import { ToastProvider, TooltipProvider } from '../../shared/ui';
 import { ConsensusPage } from './ConsensusPage';
 
+/** What the page last registered for its keyboard shortcut (Ctrl+Enter saves the ranking), null when it registered none. */
+const registered = vi.hoisted(() => ({ shortcut: null as { id: string; handler: () => void } | null }));
 vi.mock("../../shared/shell", async (importOriginal) => ({
   ...(await importOriginal<typeof ShellModule>()),
   useBreadcrumb: () => undefined,
-  usePageShortcut: () => undefined,
+  usePageShortcut: (shortcut: { id: string; handler: () => void } | null) => {
+    registered.shortcut = shortcut;
+  },
 }));
 
 const RUN_ID = "run-test-consensus";
@@ -192,6 +196,38 @@ describe("ConsensusPage", () => {
     await waitFor(() => expect(container.querySelector('[data-consensus-page="other-screen"]')).toBeTruthy());
     expect(container.querySelector('[data-preset="rank-mean"]')!.getAttribute('aria-pressed')).toBe('true');
     expect(container.querySelector('[data-preset="legacy-blend"]')!.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  // ---- N030: one engine only (UX_SPEC 6.6) --------------------------------------------------------------------------------------
+  const ONE_ENGINE = { engines: [{ id: 'autodock-gpu', status: 'done', done: 3, total: 3 }] };
+  const TWO_ENGINES = { engines: [{ id: 'autodock-gpu', status: 'done', done: 3, total: 3 }, { id: 'gnina', status: 'done', done: 3, total: 3 }] };
+
+  it('N030: a screen docked with one engine says Consensus needs two or more engines, with no recipe, no weights, no Apply and no Ctrl+Enter', async () => {
+    const { container } = await mountConsensus(false, undefined, [], ONE_ENGINE);
+    const state = container.querySelector('[data-consensus-one-engine]')!;
+    expect(state.textContent).toContain('Consensus needs two or more engines');
+    expect(state.textContent).toContain('one engine (AutoDock-GPU)');
+    expect(screen.getByRole('link', { name: 'Open the Record' }).getAttribute('href')).toBe(`/screens/${RUN_ID}/record`);
+    expect(screen.queryByRole('button', { name: copy('results.consensus.save') })).toBeNull();
+    expect(container.querySelector('[data-preset]')).toBeNull();
+    expect(container.querySelector('[role="slider"], input[type="range"]')).toBeNull();
+    expect(registered.shortcut).toBeNull();
+  });
+
+  it('N030: a screen docked with two engines keeps the recipes and Apply, and says nothing about one engine', async () => {
+    const { container } = await mountConsensus(false, undefined, [], TWO_ENGINES);
+    expect(container.querySelector('[data-consensus-one-engine]')).toBeNull();
+    expect(screen.getByRole('button', { name: copy('results.consensus.save') })).toBeTruthy();
+    expect(registered.shortcut?.id).toBe('consensus.save');
+  });
+
+  it('N030: a ranking saved earlier on a one-engine screen is said to still order the results table (there is no way to take it back here)', async () => {
+    const saved = { saved: { method: 'rank', terms: [{ source: 'autodock_dg', direction: 'lower_better', weight: 1 }], saved_at: '2026-12-01T10:00:00Z' }, terms_available: [], normalised: { ligands: [], columns: {} }, ranking: [], fingerprints: { groups: 1, text: null } };
+    const { container } = await mountConsensus(false, undefined, [], ONE_ENGINE, saved);
+    expect(container.querySelector('[data-consensus-one-engine-saved]')!.textContent).toContain('A ranking saved earlier still orders the results table of this screen');
+    cleanup();
+    const none = await mountConsensus(false, undefined, [], ONE_ENGINE, { ...saved, saved: null });
+    expect(none.container.querySelector('[data-consensus-one-engine-saved]')).toBeNull();
   });
 
   // ---- F211: what the preview is ------------------------------------------------------------------------------------------------
