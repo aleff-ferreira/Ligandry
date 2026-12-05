@@ -4,10 +4,10 @@
 // will not copy, the message carries the command so it can be copied by hand.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../shared/api';
+import { api, toAppError } from '../../shared/api';
 import { resetSelection } from '../../shared/system';
 import { ToastProvider, TooltipProvider } from '../../shared/ui';
 import { SetupReviewPage } from './SetupReviewPage';
@@ -113,5 +113,49 @@ describe('Copy as command', () => {
     expect(unhandled).toEqual([]);
     expect(exec).toHaveBeenCalledWith('copy');
     expect(screen.getByText('Copied')).not.toBeNull();
+  });
+});
+
+// N078: while another installation runs, Install is refused (409 E_LOCKED) and the page says how long ago that one started. It subtracted a timestamp the server wrote from this
+// browser's clock: the two clocks disagree after a sleep and on WSL2 (the server is in Linux, the browser in Windows), so the figure was wrong, by years in the worst case.
+// The server has said it already, in the cause of the error, from one clock: "It started 3 min ago from the browser."
+describe('the lock of another installation (N078)', () => {
+  const locked = (current: Record<string, unknown>) =>
+    toAppError(409, {
+      error: {
+        code: 'E_LOCKED',
+        severity: 'blocker',
+        title: 'Another installation is running',
+        cause: 'It started 3 min ago from the browser.',
+        effect: 'A second installation cannot start until it finishes.',
+        fixes: [],
+        raw: null,
+        subject: { kind: 'install', id: 'inst-0' },
+        request_id: 'abcd1234',
+      },
+      current,
+    });
+  const install = async () => {
+    await userEvent.click(screen.getByRole('button', { name: 'Install 1 part' }));
+    return (await screen.findByRole('heading', { name: 'Another installation is running' })).closest('section') as HTMLElement;
+  };
+
+  it('uses the server\'s own words for how long ago the other installation started, whatever this browser\'s clock says', async () => {
+    // The timestamp is years behind this browser's clock: the old arithmetic printed a count of hours in the tens of thousands.
+    await open(() => {
+      throw locked({ id: 'inst-0', started_at: '2020-01-01T00:00:00.000Z', source: 'browser', pid: 4242, status: 'running' });
+    });
+    const card = await install();
+    expect(card.textContent).toContain('It started 3 min ago from the browser.');
+    expect(card.textContent).not.toMatch(/\d{2,}\s*h\b/);
+    expect(within(card).getByRole('button', { name: 'Watch it' })).not.toBeNull();
+  });
+
+  it('does not make up a time when the server wrote none: the card says only what is known', async () => {
+    await open(() => {
+      throw toAppError(409, { error: { code: 'E_LOCKED', severity: 'blocker', title: 'Another installation is running', cause: null, effect: null, fixes: [], raw: null, subject: { kind: 'install', id: 'inst-0' }, request_id: 'x' }, current: { id: 'inst-0', source: 'terminal', pid: 1, status: 'running' } });
+    });
+    const card = await install();
+    expect(card.textContent).not.toMatch(/started/);
   });
 });
