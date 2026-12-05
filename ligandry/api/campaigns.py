@@ -243,6 +243,7 @@ def create_campaign(body: CampaignIn) -> Dict[str, Any]:
                         "engines": [{"engine_id": cell["engine_id"], "params": {"seed": seed}, "seeds": [seed]}],
                         "box": box,
                         "ph": float((rec_doc.get("choices") or {}).get("ph", targets.DEFAULT_PH)),
+                        "histidines": targets.active_histidines(rec_doc),           # the forms the user chose: the run prepares the variant with them
                         "keep_waters": cell["waters"] in ("keep", "selected"),
                         "selected_waters": cell["selected_waters"],
                         "controls": list(body.control_group),

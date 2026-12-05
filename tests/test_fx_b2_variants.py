@@ -53,6 +53,9 @@ def test_water_treatment_campaign_of_a_target_with_a_histidine_override_is_creat
         "name": "his campaign", "base_receptor_id": tid, "library_id": lib.json()["id"], "launch": False, "replicates": 1,
         "treatments": [{"id": "dry", "label": "Dry", "waters": "remove", "selected_waters": []}], "engines": ["autodock-gpu"]})
     assert r.status_code == 201, r.text
+    from ligandry.api import runstate
+    run_ids = [rid for cell in r.json()["cells"] for rid in cell["run_ids"]]
+    assert run_ids and all(runstate.store().get_run(rid)["config"]["histidines"] == {"A:11": "HIE"} for rid in run_ids)   # the runs prepare with the chosen form
 
 
 # ---- F027: what a variant is keyed on -------------------------------------------------------------------------------
