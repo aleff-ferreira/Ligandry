@@ -3,11 +3,11 @@
 // A reset can be put back (`Restore {previous}`). While the defaults are not here a row says so and offers no Reset: it never guesses one (L2).
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { api, keys, type SettingsDoc } from '../../shared/api';
+import { api, asAppError, keys, type SettingsDoc } from '../../shared/api';
 import { rangeField, useCheckedNumber } from '../../shared/form';
 import { copy } from '../../shared/messages';
 import { composePatches, defaultText, isDefaultValue, recordReceptorEdit, restoreLabel, useDefaults, useReceptorEdits, type Plain } from '../../shared/plan';
-import { Button, FieldFixes, NumberField, SettingMeta, TextField, type SettingMetaProps } from '../../shared/ui';
+import { Button, ErrorPanel, FieldFixes, NumberField, SettingMeta, TextField, type SettingMetaProps } from '../../shared/ui';
 
 /** The settings document answers a PUT with itself; a LAN token comes back once, with the answer that turned LAN access on. */
 export function useSettingsWriter() {
@@ -21,6 +21,14 @@ export function useSettingsWriter() {
       if (data) queryClient.setQueryData(keys.settings(), data);
     },
   });
+}
+
+/**
+ * A write the server refused or could not carry out. The controls always show what is stored, so a switch that was refused snaps back and, with no
+ * message, looks like a click that did nothing. This says what happened, with the four parts of any error; the next write that works takes it away.
+ */
+export function SaveError({ error }: { error: unknown }) {
+  return error ? <ErrorPanel className="mt-3" error={asAppError(error)} alert /> : null;
 }
 
 /** `network.mirrors.github` read from the document. */
