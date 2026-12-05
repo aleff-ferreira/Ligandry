@@ -622,12 +622,8 @@ def home() -> HomeOut:
         runs = run_store().list_runs()
     except Exception:                                              # noqa: BLE001  no database yet
         runs = []
-    draft_rows = []
-    for summary in drafts().list():
-        doc, _ = drafts().get(summary["id"])
-        if doc.get("status", "draft") == "draft":
-            draft_rows.append({"id": doc["id"], "name": doc.get("name", ""), "needs_you": int(doc.get("needs_you") or 0), "updated_at": iso_z(doc.get("updated"))})
-    recent = [{"id": r["id"], "name": r["name"], "status": r["status"], "finished_at": iso_z(r["finished"]) if r.get("finished") else None, "flags": 0}
+    draft_rows = [{"id": d["id"], "name": d["name"], "needs_you": d["needs_you"], "updated_at": iso_z(d["updated"])} for d in machine.open_drafts()]
+    recent =[{"id": r["id"], "name": r["name"], "status": r["status"], "finished_at": iso_z(r["finished"]) if r.get("finished") else None, "flags": 0}
               for r in runs[:3]]
     running = next((r for r in runs if r["status"] in ("running", "queued")), None)
     interrupted = next((r for r in runs if r["status"] == "interrupted"), None)

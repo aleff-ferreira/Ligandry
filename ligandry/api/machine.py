@@ -683,25 +683,40 @@ def engine_states(info: Optional[SystemInfo]) -> List[EngineStatus]:
     return [EngineStatus(id=engine.id, state=ready.state, selftest_age_s=ready.selftest_age_s) for engine, ready in engine_readiness(info)]
 
 
-def open_decisions() -> int:
-    """Open, required Decisions across drafts (B3's draft store; read-only, defensive about the shape)."""
+def open_drafts() -> List[Dict[str, Any]]:
+    """The drafts still being made (a started draft became a screen), newest first: `{id, name, needs_you, updated}`.
+    `needs_you` is the open required Decisions of the Plan last computed for the draft (`plan.store.open_decision_count`);
+    a draft stores only its answers, never the Decisions. Home's draft rows, the Needs-you pill and Home's rule 5 all read
+    this one list. A damaged draft file is the drafts API's problem and is left out here."""
     try:
-        from ..plan.store import DraftStore
+        from ..plan.store import DraftStore, open_decision_count
     except Exception:                                   # noqa: BLE001  the plan package may be mid-rewrite
-        return 0
-    count = 0
-    try:
-        drafts = DraftStore(get_data())
-        for summary in drafts.list():
-            doc, _ = drafts.get(summary["id"])
-            decisions = doc.get("decisions")
-            items = decisions.values() if isinstance(decisions, dict) else decisions if isinstance(decisions, list) else []
-            for item in items:
-                if isinstance(item, dict) and item.get("required", True) and not item.get("answered_by") and "question" in item:
-                    count += 1
-    except Exception:                                   # noqa: BLE001  a damaged draft is the plan API's problem, not the strip's
-        return count
-    return count
+        return []
+    data = get_data()
+    store = DraftStore(data)
+    if not store.root.is_dir():
+        return []
+    files = []
+    for path in store.root.glob("*.json"):
+        try:
+            files.append((path.stat().st_mtime, path))
+        except OSError:                                 # deleted while we looked
+            continue
+    rows = []
+    for _, path in sorted(files, key=lambda f: f[0], reverse=True):
+        try:
+            doc, _etag = store.get(path.stem)
+        except Exception:                               # noqa: BLE001  damaged or gone
+            continue
+        if doc.get("status", "draft") == "draft":
+            rows.append({"id": doc.get("id") or path.stem, "name": doc.get("name", ""), "needs_you": open_decision_count(doc, data),
+                         "updated": doc.get("updated")})
+    return rows
+
+
+def open_decisions() -> int:
+    """Open, required Decisions across the drafts being made (the Needs-you pill)."""
+    return sum(row["needs_you"] for row in open_drafts())
 
 
 def _runs() -> List[Dict[str, Any]]:
