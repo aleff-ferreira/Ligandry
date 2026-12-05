@@ -108,7 +108,15 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   const context = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, stencil: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
   if (!context) throw new Error('viewer: WebGL 2 is not available');
   const gl: WebGL2RenderingContext = context;
-  let renderer: Renderer | null = new Renderer(gl);
+  let renderer: Renderer | null;
+  try {
+    renderer = new Renderer(gl);
+  } catch (error) {
+    // No viewer is made, so nothing will dispose this context. The stage that failed is taken out of the page and Try again makes a new canvas, so the
+    // context has no use left: it goes back to the browser (which keeps about sixteen) instead of waiting for the collector (N010).
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    throw error;
+  }
   let lost = false;
   let disposed = false;
 
