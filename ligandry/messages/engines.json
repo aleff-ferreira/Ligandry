@@ -879,7 +879,7 @@
   "engines.manage.limits_line": "Limits: {torsions} and {atoms}, checked {date}",
   "engines.manage.limits_line_no_bonds": "Limits: {atoms}; no free-bond limit is known, checked {date}",
   "engines.manage.limits_line_no_atoms": "Limits: {torsions}; no atom limit is known, checked {date}",
-  "engines.manage.limits_undated": "date not recorded",
+  "engines.manage.limits_undated": "(date not recorded)",
   "engines.manage.unit_free_bonds": "free bonds",
   "engines.manage.unit_atoms": "atoms",
   "engines.manage.unit_points": "points",

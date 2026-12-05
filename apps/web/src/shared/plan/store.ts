@@ -10,9 +10,8 @@
 //    with the other tab's document and three ways out. Nothing here ever drops a change silently.
 //  - The Plan is recomputed 250 ms after the saved draft's hash changes, the request that is no longer current is
 //    aborted, and a response whose `draft_hash` is not the draft's latest is dropped (L11: the server is the authority).
-import { z } from 'zod';
 import { api, asAppError, openStream, unwrap, type AppError, type Draft, type Plan, type StreamHandle } from '../api';
-import { announce, formatClock, storageGet, storageRemove, storageSet } from '../lib';
+import { announce, formatClock, storageGet, storageRemove, storageSet, z } from '../lib';
 import { copy } from '../messages';
 import { EMPTY_HISTORY, inversePatch, isNoop, record, takeRedo, takeUndo, type HistoryEntry, type HistoryState, type PatchMeta } from './history';
 import { applyMergePatch, composePatches, diffLeaves, isEmptyPatch, type LeafChange, type Plain } from './patch';
