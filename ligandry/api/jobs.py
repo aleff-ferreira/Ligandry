@@ -193,14 +193,20 @@ class Job:
     cancel: threading.Event = field(default_factory=threading.Event)
     closed: threading.Event = field(default_factory=threading.Event)   # set once `job.finished` is in the buffer
     lock: threading.Lock = field(default_factory=threading.Lock)
+    # The same moments on the monotonic clock: the stamps above are what the page shows as times, these are what a duration is
+    # made of (a wall clock that steps back, as a WSL2 host's does, would give a negative or a wrong one).
+    _t_created: float = field(default_factory=time.monotonic, repr=False)
+    _t_started: Optional[float] = field(default=None, repr=False)
+    _t_finished: Optional[float] = field(default=None, repr=False)
 
     @property
     def finished(self) -> bool:
         return self.status in FINISHED
 
     def elapsed(self) -> float:
-        start = self.started_at or self.created_at
-        return round(max(0.0, (self.finished_at or time.time()) - start), 3)
+        start = self._t_started if self._t_started is not None else self._t_created
+        end = self._t_finished if self._t_finished is not None else time.monotonic()
+        return round(max(0.0, end - start), 3)
 
     def synthetic(self, type: str, seq: int, **payload: Any) -> Dict[str, Any]:
         """An event that is sent but not kept (`reset`, `end`), stamped like the buffer stamps the kept ones."""
@@ -299,7 +305,7 @@ def _result(ref: Any, job: Job) -> Tuple[Optional[Subject], Optional[str]]:
 
 def _run(job: Job, fn: Callable[[JobContext], Any]) -> None:
     with job.lock:
-        job.status, job.started_at = "running", time.time()
+        job.status, job.started_at, job._t_started = "running", time.time(), time.monotonic()
     job.emit("job.started", started_at=_iso(job.started_at), cancellable=job.cancellable)
     subject, url, error = None, None, None
     try:
@@ -316,6 +322,7 @@ def _run(job: Job, fn: Callable[[JobContext], Any]) -> None:
                          cause=str(exc) or None, effect="Nothing was changed.", subject=Subject(kind="job", id=job.id))
     with job.lock:
         job.status, job.result_ref, job.result_url, job.error, job.finished_at = status, subject, url, error, time.time()
+        job._t_finished = time.monotonic()
         job.progress = Progress(phase=job.progress.phase, done=job.progress.done, total=job.progress.total,
                                 indeterminate=job.progress.indeterminate, elapsed_s=job.elapsed())
     try:
