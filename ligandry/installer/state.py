@@ -226,7 +226,10 @@ class Prefix:
         self.root.mkdir(parents=True, exist_ok=True)
         fd = os.open(self.root / name, os.O_CREAT | os.O_RDWR, 0o644)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            except OSError:
+                pass                       # a folder that cannot lock (some network mounts): the change is as unprotected as it was before, but it happens
             yield
         finally:
             os.close(fd)
