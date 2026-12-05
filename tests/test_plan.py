@@ -153,7 +153,7 @@ def test_supplied_files_open_a_decision_that_blocks_start_until_answered(client,
     assert run["status"] == "done" and run["plan_id"] == plan["plan_id"]
     receipts = client.get(f"/api/runs/{run['id']}/receipts", params={"claim": "free_bonds"}).json()
     assert {(x["subject"]["ligand"], x["verdict"]) for x in receipts["rows"]} == {("a", "confirmed"), ("b", "confirmed")}
-    assert receipts["rows"][0]["planned"]["value"] in (5, 3) and receipts["rows"][0]["observed"]["basis"].startswith("engine:") or True
+    assert receipts["rows"][0]["planned"]["value"] in (5, 3) and receipts["rows"][0]["observed"]["basis"].startswith("engine:")
 
 
 def test_a_rigid_supplied_file_with_a_structure_is_a_rigid_body_decision(client, tmp_path):
