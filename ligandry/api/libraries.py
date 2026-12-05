@@ -1689,6 +1689,14 @@ def set_selection(library_id: str, body: SelectionIn) -> Dict[str, Any]:
         return doc
 
 
+def _rename_in_selection(store: LibStore, old: str, new: str) -> None:
+    """A recorded selection names its molecules (`names`, and the sample a random selection drew): follow a rename, or the next check,
+    which applies the record again, would leave the renamed molecule out."""
+    selection = store.get_meta("selection")
+    if selection and old in (selection.get("names") or []):
+        store.set_meta("selection", {**selection, "names": [new if n == old else n for n in selection["names"]]})
+
+
 STRUCTURE_FORMATS = ("sdf", "mol2", "pdb")             # the structure files the preparation builds from (`prep.ligands.BUILDABLE`)
 DESCRIBED_FLAGS = ("SALT", "ELEMENT", "ATOMTYPE_NO_MAP", "IONISABLE_DRAWN_NEUTRAL")      # the flags the worker derives from the structure
 
@@ -1750,6 +1758,10 @@ def patch_ligand(library_id: str, name: str, body: LigandPatch) -> Dict[str, Any
             raise api_error(404, "E_NOT_FOUND", f"No molecule named '{name}' in this set.", subject=Subject(kind="ligand", id=name))
         if body.rename or body.salt_choice:
             _refuse_if_referenced(library_id, "Renaming or changing a molecule")
+        new_name = body.rename if body.rename and body.rename != name else None
+        if new_name and store.exists(new_name):                           # refused before anything is written
+            raise api_error(422, "E_VALIDATION", f"A molecule named '{new_name}' already exists in this set.",
+                            fields=[{"type": "value_error", "loc": ["body", "rename"], "msg": "duplicate name", "input": new_name}])
         fields: Dict[str, Any] = {}
         if body.clear_role:
             fields["role"] = None
@@ -1764,16 +1776,15 @@ def patch_ligand(library_id: str, name: str, body: LigandPatch) -> Dict[str, Any
                 fields.update(_largest_fields(d, row))
             fields["salt_choice"] = body.salt_choice
             fields["selected"] = 0 if body.salt_choice == "reject" else (0 if row.get("duplicate_of") else 1)
-        if fields:
-            store.update(name, **fields)
-        if body.rename and body.rename != name:
-            if store.exists(body.rename):
-                raise api_error(422, "E_VALIDATION", f"A molecule named '{body.rename}' already exists in this set.",
-                                fields=[{"type": "value_error", "loc": ["body", "rename"], "msg": "duplicate name", "input": body.rename}])
-            store.rename(name, body.rename)
-            name = body.rename
-            store.set_meta("name_collisions", _name_collisions(store))
-        if body.rename or body.salt_choice is not None:                   # a role or a tag is in neither the set's identity nor its export
+        with store.transaction():                                         # the fields, the new name and the records that name it: all or none
+            if fields:
+                store.update(name, **fields)
+            if new_name:
+                store.rename(name, new_name)
+                _rename_in_selection(store, name, new_name)
+                name = new_name
+                store.set_meta("name_collisions", _name_collisions(store))
+        if new_name or body.salt_choice is not None:                      # a role or a tag is in neither the set's identity nor its export
             _seal(d, store)
         return _row_out(store.get(name), set(store.depictions([name])))
 

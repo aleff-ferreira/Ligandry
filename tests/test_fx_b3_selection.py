@@ -41,6 +41,44 @@ def reject(client, library_id, name="salt1"):
     return r
 
 
+def funnel(client, library_id):
+    return client.get(f"/api/libraries/{library_id}/funnel").json()
+
+
+# ---- F053: a rename follows the recorded selection, and a refused rename changes nothing -------------------------------------------
+def test_a_renamed_molecule_stays_in_a_names_selection_after_the_next_append(client):
+    lib = make_set(client)
+    assert client.post(f"/api/libraries/{lib}/selection", json={"kind": "names", "names": ["plain1", "plain2"]}).json()["count"] == 2
+    assert client.patch(f"/api/libraries/{lib}/ligands/plain1", json={"rename": "renamed1"}).status_code == 200
+    assert funnel(client, lib)["selection"]["names"] == ["renamed1", "plain2"]                       # the record follows the rename
+    more = client.post(f"/api/libraries/{lib}/files", files=[("files", ("more.smi", b"CCCCC more1\n"))])      # the next check re-applies the selection
+    assert more.status_code == 200
+    assert state(client, lib) == {"salt1": False, "renamed1": True, "plain2": True, "plain3": False, "more1": False}
+    assert funnel(client, lib)["selection"]["count"] == 2
+
+
+def test_a_renamed_molecule_of_a_random_selection_keeps_its_place_and_the_recorded_names(client):
+    lib = make_set(client)
+    sel = client.post(f"/api/libraries/{lib}/selection", json={"kind": "random", "n": 2, "seed": 5}).json()
+    chosen = sel["names"]
+    assert len(chosen) == 2
+    assert client.patch(f"/api/libraries/{lib}/ligands/{chosen[0]}", json={"rename": "picked"}).status_code == 200
+    assert funnel(client, lib)["selection"]["names"] == ["picked" if n == chosen[0] else n for n in chosen]
+    store = libraries._store(libraries._dir(lib))
+    libraries._apply_selection(store, store.get_meta("selection"))                      # what the next check does: the same seed, the same pool
+    assert sorted(n for n, picked in state(client, lib).items() if picked) == sorted(funnel(client, lib)["selection"]["names"])
+
+
+def test_a_refused_rename_leaves_every_other_field_as_it_was(client):
+    lib = make_set(client)
+    r = client.patch(f"/api/libraries/{lib}/ligands/plain1", json={"rename": "plain2", "tags": ["x"], "role": "control_binder"})
+    assert r.status_code == 422 and "already exists" in r.json()["detail"]
+    row = client.get(f"/api/libraries/{lib}", params={"filter": "name=plain1"}).json()["rows"][0]
+    assert row["tags"] == [] and row["role"] is None                                    # nothing was written before the refusal
+    same = client.patch(f"/api/libraries/{lib}/ligands/plain1", json={"rename": "plain1", "tags": ["y"]})
+    assert same.status_code == 200 and same.json()["name"] == "plain1" and same.json()["tags"] == ["y"]
+
+
 # ---- F041: a rejected salt never comes back -----------------------------------------------------------------------------------
 def test_a_rejected_salt_stays_out_of_a_names_selection(client):
     lib = make_set(client)
