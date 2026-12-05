@@ -648,6 +648,11 @@ class SnoozeOut(BaseModel):
     snoozed_until: str
 
 
+class SnoozesClearedOut(BaseModel):
+    ok: bool
+    cleared: int = Field(description="how many notices were snoozed and are listed again (a snooze that had run out hid nothing and is not counted)")
+
+
 @router.get("/home", response_model=HomeOut)
 def home() -> HomeOut:
     """The next best action and everything around it, computed in `ligandry.api.home` so the page renders `rule_id` and the
@@ -671,6 +676,13 @@ def snooze_attention(id: str, body: SnoozeIn) -> SnoozeOut:                # noq
         raise LigandryError(409, "BLOCKING", cat.text("errors.BLOCKING.title"), cause=cat.text("errors.BLOCKING.cause", detail=found["text"]),
                             effect=cat.text("errors.BLOCKING.effect"), fixes=[Fix(**found["fix"])], subject=Subject(kind="notice", id=id))
     return SnoozeOut(ok=True, snoozed_until=until)
+
+
+@router.delete("/home/attention/snoozes", response_model=SnoozesClearedOut)
+def clear_attention_snoozes() -> SnoozesClearedOut:
+    """Settings, Advanced, `Reset snoozed notices`: forget every snooze, so the strip, the notices bell and the status count list each
+    notice again. Nothing else changes; a notice that resolved meanwhile is simply not there. `cleared` is how many were hidden."""
+    return SnoozesClearedOut(ok=True, cleared=homedoc.clear_snoozes())
 
 
 # ---- the Record and the Receipts (API_CONTRACT 7.11, 7.12, 7.13) -------------------------------------------------------------

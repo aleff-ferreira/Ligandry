@@ -6,7 +6,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
 import licences from '../../generated/licenses.json';
-import { api, asAppError, keys, settingsQuery, systemQuery, type SettingsDoc } from '../../shared/api';
+import { api, asAppError, keys, settingsQuery, systemQuery, unwrap, type SettingsDoc } from '../../shared/api';
 import { formatBytes, formatInteger } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { PoliciesEditor, useDefaults } from '../../shared/plan';
@@ -26,6 +26,7 @@ import {
   TermHelp,
   TextField,
   cn,
+  useToast,
 } from '../../shared/ui';
 
 import { CheckedNumberSetting, SaveError, SavedTextField, SectionSummary, SettingMetaLine, useSettingRows } from './rows';
@@ -534,6 +535,17 @@ function Advanced({ doc }: { doc: SettingsDoc }) {
       await api.DELETE('/api/session');
     },
   });
+  // Brings back every notice the person snoozed: the strip and the bell ask for their lists again, and the count of the status poll follows.
+  const toast = useToast();
+  const queryClient = useQueryClient();
+  const resetNotices = useMutation({
+    mutationFn: async () => unwrap(await api.DELETE('/api/home/attention/snoozes')),
+    onSuccess: (r) => {
+      toast(r.cleared > 0 ? copy('ui.settings.advanced.reset_notices_done', { count: r.cleared }) : copy('ui.settings.advanced.reset_notices_none'));
+      void queryClient.invalidateQueries({ queryKey: keys.home() });
+      void queryClient.invalidateQueries({ queryKey: keys.status() });
+    },
+  });
   // The interface keeps its own copy of the expert switch: a Reset (here, or `Reset these settings`) sets it too.
   const expertDefault = rows.defaults.setting('advanced.expert_controls');
   const expertMeta = rows.meta('advanced.expert_controls', copy('ui.settings.advanced.expert'), { afterReset: (def) => ui.setExpertControls(def === true) });
@@ -615,9 +627,12 @@ function Advanced({ doc }: { doc: SettingsDoc }) {
         </SettingRow>
       </Row>
       <Row>
-        {/* There are no hints or tips to reset (1.5); the snoozed notices are reset through the notices centre, which
-            needs a server endpoint this version does not have, so the control states that instead of pretending. */}
-        <Button disabledReason={copy('ui.state.gated')}>{copy('ui.settings.advanced.reset_hints')}</Button>
+        {/* There are no hints or tips to reset (1.5): what comes back is the notices the person snoozed for 7 days (UX_SPEC 7.3, `DELETE /api/home/attention/snoozes`). */}
+        <p className="mb-2 text-sm text-ink-2">{copy('ui.settings.advanced.reset_notices_help')}</p>
+        <Button onClick={() => resetNotices.mutate()} loading={resetNotices.isPending}>
+          {copy('ui.settings.advanced.reset_notices')}
+        </Button>
+        {resetNotices.error ? <ErrorPanel className="mt-3" error={asAppError(resetNotices.error)} alert /> : null}
       </Row>
       <Row>
         <Button variant="danger" onClick={() => setQuitOpen(true)}>

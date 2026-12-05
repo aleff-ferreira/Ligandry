@@ -673,7 +673,13 @@
   "ui.settings.advanced.log_detail": "Log detail",
   "ui.settings.advanced.log_normal": "Normal",
   "ui.settings.advanced.log_verbose": "Verbose",
-  "ui.settings.advanced.reset_hints": "Reset hints",
+  "ui.settings.advanced.reset_notices": "Reset snoozed notices",
+  "ui.settings.advanced.reset_notices_help": "Notices you snoozed for 7 days are listed again.",
+  "ui.settings.advanced.reset_notices_done": {
+    "one": "{count} snoozed notice is back.",
+    "other": "{count} snoozed notices are back."
+  },
+  "ui.settings.advanced.reset_notices_none": "No notice was snoozed.",
   "ui.settings.advanced.quit": "Quit and sign out",
   "ui.settings.advanced.quit_question": "Quit Ligandry?",
   "ui.settings.advanced.quit_body": "This window signs out and the server stops. Screens that are running are stopped and can be resumed later.",

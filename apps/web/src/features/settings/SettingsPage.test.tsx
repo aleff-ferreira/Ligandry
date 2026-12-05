@@ -249,10 +249,64 @@ describe('Advanced', () => {
     await waitFor(() => expect(screen.queryByText('0f3a9c71b24d4ef8a0c5d6e7f8a9b0c1')).toBeNull());
   });
 
-  it('keeps the control for the hints disabled with its reason in words, never hidden', async () => {
-    await open('advanced', doc());
-    const button = screen.getByRole('button', { name: /hints/i }) as HTMLButtonElement;
-    expect(button.disabled || button.getAttribute('aria-disabled') === 'true').toBe(true);
+  // H2: the button read `Reset hints` and was disabled "until the server can clear the snoozes"; the server can (DELETE /api/home/attention/snoozes), and there are no hints to reset (1.5).
+  describe('Reset snoozed notices', () => {
+    const button = () => screen.getByRole('button', { name: 'Reset snoozed notices' }) as HTMLButtonElement;
+
+    it('is a live button named for what it does, with a line saying what it brings back', async () => {
+      await open('advanced', doc());
+      expect(button().disabled).toBe(false);
+      expect(screen.queryByRole('button', { name: /hints/i })).toBeNull();
+      expect(screen.getByText('Notices you snoozed for 7 days are listed again.')).not.toBeNull();
+    });
+
+    it('asks the server to forget every snooze, says how many came back, and asks again for the notices and the count', async () => {
+      const del = vi.spyOn(api, 'DELETE').mockResolvedValue(answer({ ok: true, cleared: 2 }));
+      const { client } = await open('advanced', doc());
+      const invalidate = vi.spyOn(client, 'invalidateQueries');
+      await userEvent.click(button());
+      await waitFor(() => expect(del).toHaveBeenCalledWith('/api/home/attention/snoozes'));
+      expect(await screen.findByText('2 snoozed notices are back.')).not.toBeNull();
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: keys.home() });
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: keys.status() });
+    });
+
+    it('says so in the singular, and says when nothing was snoozed', async () => {
+      const del = vi.spyOn(api, 'DELETE').mockResolvedValueOnce(answer({ ok: true, cleared: 1 })).mockResolvedValueOnce(answer({ ok: true, cleared: 0 }));
+      await open('advanced', doc());
+      await userEvent.click(button());
+      expect(await screen.findByText('1 snoozed notice is back.')).not.toBeNull();
+      await userEvent.click(button());
+      await waitFor(() => expect(del).toHaveBeenCalledTimes(2));
+      expect(await screen.findByText('No notice was snoozed.')).not.toBeNull();
+    });
+
+    it('writes no setting: it is not a `PUT /api/settings`', async () => {
+      const put = vi.spyOn(api, 'PUT').mockResolvedValue(answer(doc()));
+      vi.spyOn(api, 'DELETE').mockResolvedValue(answer({ ok: true, cleared: 0 }));
+      await open('advanced', doc());
+      await userEvent.click(button());
+      await screen.findByText('No notice was snoozed.');
+      expect(put).not.toHaveBeenCalled();
+    });
+
+    it('says why in an error panel when the server refuses, with no toast of success, and the next try that works takes the message away', async () => {
+      const refused = new AppError({ code: 'E_ORIGIN', status: 403, title: 'Another web page tried to change something in Ligandry.', cause: 'The request did not come from Ligandry.' });
+      const del = vi.spyOn(api, 'DELETE').mockRejectedValueOnce(refused).mockResolvedValueOnce(answer({ ok: true, cleared: 3 }));
+      await open('advanced', doc());
+      await userEvent.click(button());
+      const panel = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>('[data-error-code="E_ORIGIN"]');
+        expect(found).not.toBeNull();
+        return found as HTMLElement;
+      });
+      expect(within(panel).getByText('Another web page tried to change something in Ligandry.')).not.toBeNull();
+      expect(screen.queryByText(/snoozed notices? (is|are) back/)).toBeNull();
+      await userEvent.click(button());
+      await waitFor(() => expect(del).toHaveBeenCalledTimes(2));
+      expect(await screen.findByText('3 snoozed notices are back.')).not.toBeNull();
+      expect(document.querySelector('[data-error-code="E_ORIGIN"]')).toBeNull();
+    });
   });
 });
 
