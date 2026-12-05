@@ -14,7 +14,6 @@ import json
 import statistics
 import threading
 from collections import OrderedDict
-from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
 from fastapi import APIRouter, Query
@@ -26,6 +25,7 @@ from .. import results as shaped
 from ..chem import medchem_profile, sar_neighbors
 from ..consensus import Term
 from ..poses import pose_id as make_pose_id
+from ..timestamps import iso_z
 from .errors import ErrorBody, LigandryError, Subject
 from .runstate import get_run, redact, store
 
@@ -513,7 +513,7 @@ CACHE_MAX_ROWS = 80_000           # ... and in all (a table is 3 to 5 kB a row),
 
 # ---- shared helpers ----------------------------------------------------------------------------
 def _iso(ts: Optional[float]) -> Optional[str]:
-    return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="milliseconds") if ts else None
+    return iso_z(ts) if ts else None                                  # the contract's Timestamp: UTC, milliseconds, Z
 
 
 def _invalid(code: str, title: str, cause: Optional[str] = None) -> LigandryError:
@@ -690,7 +690,8 @@ def _ranking_in_force(run: Dict[str, Any], table: shaped.ResultsTable, preset: O
                       weights: Optional[str]) -> Optional[Tuple[List[Term], str, str]]:
     """(terms, method, source) of the ranking a request is made under, or None for the engines' own ranking.
 
-    What the request names wins, `weights` before `preset` (the method is `minmax` unless it names one). A request that names neither is
+    What the request names wins, `weights` before `preset`. The method is the one the request names; else, for a preset, the one its recipe
+    declares (`GET /consensus/presets`: `rrf` for `cofold_induced_fit` and `tri_paradigm`); else `minmax`. A request that names neither is
     ranked by the recipe saved for the screen (`POST /ranking`, API_CONTRACT 8.13), with the method it was saved with: saving is what
     makes a recipe the ranking of its screen, so the table, the CSV, the export and the report all follow it (UX_SPEC 6.6: the server
     recomputes, so exports match exactly)."""
@@ -699,7 +700,7 @@ def _ranking_in_force(run: Dict[str, Any], table: shaped.ResultsTable, preset: O
     if weights:
         return _parse_weights(weights, table), method or "minmax", "weights"
     if preset:
-        return _preset_terms(preset), method or "minmax", "preset"
+        return _preset_terms(preset), method or consensus.recipe_method(preset), "preset"
     saved = store().get_ranking(run["id"])
     if saved and saved.get("terms"):
         return _terms_of(saved), method or saved.get("method") or "minmax", "saved"

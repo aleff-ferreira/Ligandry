@@ -61,17 +61,33 @@ def preset_id(name: str) -> Optional[str]:
     return canonical if canonical in PRESETS else None
 
 
-def recipe_terms(name: str) -> Optional[List[Term]]:
-    """The terms of a recipe by id, from the engines' catalogue when it is installed, else from the table above."""
+def _catalogue_recipe(name: str):
+    """The recipe of the engines' catalogue (`ligandry.engines.presets`) for an id in either spelling, or None."""
     canonical = preset_id(name)
     try:
         from .engines.presets import RECIPES
         for recipe in RECIPES:
             if recipe.id == canonical or recipe.legacy_id == name:
-                return list(recipe.terms)
+                return recipe
     except ImportError:                                             # the catalogue has not landed
         pass
+    return None
+
+
+def recipe_terms(name: str) -> Optional[List[Term]]:
+    """The terms of a recipe by id, from the engines' catalogue when it is installed, else from the table above."""
+    recipe = _catalogue_recipe(name)
+    if recipe is not None:
+        return list(recipe.terms)
+    canonical = preset_id(name)
     return list(PRESETS[canonical]) if canonical else None
+
+
+def recipe_method(name: str) -> str:
+    """How a recipe normalises its terms before it weighs them (`minmax`, `rank` or `rrf`): the method its entry in the engines' catalogue
+    declares (`cofold_induced_fit` and `tri_paradigm` mix scores without a common scale and say `rrf`), else `minmax`."""
+    recipe = _catalogue_recipe(name)
+    return recipe.method if recipe is not None else "minmax"
 
 
 def describe_presets() -> List[Dict[str, object]]:

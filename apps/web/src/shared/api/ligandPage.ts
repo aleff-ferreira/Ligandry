@@ -21,7 +21,7 @@ export function normalizeLigandPage(rawDoc: unknown): NormalizedLigandPage {
   if (Array.isArray(obj.ligands)) {
     return {
       rows: obj.ligands as LigandRow[],
-      nextCursor: null,
+      nextCursor: typeof obj.next_cursor === 'string' ? obj.next_cursor : null, // the legacy envelope says where to continue (`?limit=` alone)
       totalRows: typeof obj.total === 'number' ? obj.total : obj.ligands.length,
     };
   }

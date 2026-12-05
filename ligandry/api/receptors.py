@@ -33,6 +33,7 @@ from .. import p2rank, pocket, targets
 from ..paths import get_home
 from ..prep import receptor_analysis as ra
 from ..prep.tools import PrepError, find_tool
+from ..timestamps import iso_z
 from . import answers, capabilities, jobs, outbound
 from .errors import Fix, LigandryError, Subject
 from .problem import Decision, Notice, api_error
@@ -782,7 +783,7 @@ def _public(doc: Dict[str, Any], usage: Optional[targets.RunUsage] = None) -> Di
     ]
     prepared_doc = None
     if prepared.get("state") == "done":
-        prepared_doc = {"at": prepared.get("finished_at") or doc.get("updated_at") or doc["created_at"], "sha256": prepared["sha256"],
+        prepared_doc = {"at": iso_z(prepared.get("finished_at") or doc.get("updated_at") or doc["created_at"]), "sha256": prepared["sha256"],
                         "options_hash": prepared.get("options_hash") or "", "actions": prepared.get("actions") or [],
                         "hydrogens": "added" if prepared.get("hydrogens_added") else "kept", "ph": prepared.get("ph_used"),
                         "tool_versions": prepared.get("tool_versions") or {}, "atoms": prepared.get("atoms", 0),
@@ -806,7 +807,7 @@ def _public(doc: Dict[str, Any], usage: Optional[targets.RunUsage] = None) -> Di
     rigid = next((n for n in doc.get("notices", []) if n.get("code", n.get("id")) == "X-REC-RIGID"), None)
     return {
         "id": doc["id"], "name": doc["name"], "filename": doc["filename"], "format": doc["format"], "sha256": doc["sha256"],
-        "size_bytes": doc["bytes"], "created_at": doc["created_at"], "updated_at": doc.get("updated_at") or doc["created_at"],
+        "size_bytes": doc["bytes"], "created_at": iso_z(doc["created_at"]), "updated_at": iso_z(doc.get("updated_at") or doc["created_at"]),
         "etag": _etag(doc), "source": source, "is_example": bool(doc.get("is_example")),
         "atoms": atoms.get("total", 0), "heavy_atoms": atoms.get("heavy", 0), "hydrogens": atoms.get("hydrogens", 0),
         "hydrogens_state": "present" if h.get("present") else ("absent" if not h.get("count") else "partial"),
@@ -824,7 +825,8 @@ def _public(doc: Dict[str, Any], usage: Optional[targets.RunUsage] = None) -> Di
         "notices": doc.get("notices", []), "decisions": decisions, "prepared": prepared_doc,
         "prepared_state": {"state": state, "text": prepared.get("text"), "error": prepared.get("error"), "job_id": prepared.get("job_id") or doc.get("prepare_job")},
         "pockets": [_saved_pocket(b) for b in doc.get("saved_boxes", [])],
-        "references": [{k: v for k, v in r.items() if k != "file"} | {"reference_file_id": r["id"]} for r in doc.get("references", [])],
+        "references": [{k: v for k, v in r.items() if k != "file"} | {"reference_file_id": r["id"], "created_at": iso_z(r.get("created_at"))}
+                       for r in doc.get("references", [])],
         "redock": doc.get("redock"),
         "used_by": used, "prepare_job": prepare_job, "status": doc["status"], "open_decisions": len(open_ids),
         "residues": a.get("residues", 0), "analysis": doc.get("analysis"), "choices": doc.get("choices"),
@@ -847,7 +849,7 @@ def _saved_pocket(b: Dict[str, Any]) -> Dict[str, Any]:
     box = _box_doc(b["center"], b.get("size_as_given") or b["size"], b["size"], b.get("spacing", pocket.DEFAULT_SPACING), grid, [],
                    b.get("source") if b.get("source") in WAYS else "coordinates",
                    b.get("note"), b.get("padding"))
-    return {"id": b["id"], "name": b["name"], "box": box, "created_at": b["created_at"]}
+    return {"id": b["id"], "name": b["name"], "box": box, "created_at": iso_z(b["created_at"])}
 
 
 def _table(doc: Dict[str, Any]) -> pocket.AtomTable:

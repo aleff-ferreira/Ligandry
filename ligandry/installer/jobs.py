@@ -296,10 +296,10 @@ def state_from_events(events: List[dict], *, install_id: str, prefix: Prefix, al
             stop_requested = any(c.get("cmd") in ("stop",) for c in (controls or []))
             if stop_requested:
                 doc["status"] = "cancelling"
+            elif paused:
+                doc["status"] = "paused"                       # a pause is answered by Resume, whatever else the install waits for (`needs_input` still says what)
             elif needs_input_component is not None and doc["needs_input"]:
                 doc["status"] = "needs_input"
-            elif paused:
-                doc["status"] = "paused"
     doc["components"] = [comps[c] for c in order]
     return doc
 

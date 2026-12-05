@@ -50,6 +50,7 @@ from ..engines import REGISTRY
 from ..engines.base import Ligand
 from ..installer import get_home
 from ..paths import get_data
+from ..timestamps import iso_z
 from ..libstore import SELECTABLE, LibStore, StoreError
 from ..library import Library, LibraryError, NeedsMapping, UnsafeArchive, csv_columns, ingest, read_csv, smiles_syntax_problem, with_selection_coverage
 from ..peptides import generate_kmers
@@ -283,6 +284,9 @@ class LegacyLibraryPage(LibrarySummary):
     offset: int
     limit: int
     ligands: List[LigandRow]
+    next_cursor: Optional[str] = Field(description="continues after this window: `?cursor=<next_cursor>&limit=…` answers the next page "
+                                                   "(`Page<LigandRow>`, by `seq`); null when the window reaches the end of the set")
+    applied: Applied = Field(description="the view `next_cursor` belongs to: the plain one, by `seq`, with no filter or search")
 
 
 class LibraryPage(BaseModel):
@@ -668,7 +672,7 @@ def _summary(d: Path, store: LibStore, preview: int = PREVIEW, usage: Any = None
         supplied = {"count": len(audits), "zero_free_bonds": sum(1 for r in audits if (r["pdbqt_audit"] or {}).get("branches", 0) == 0),
                     "with_remark_smiles": sum(1 for r in audits if (r["pdbqt_audit"] or {}).get("smiles"))}
     return {"id": d.name, "name": store.get_meta("name") or d.name, "created": store.get_meta("created") or 0.0,
-            "created_at": store.get_meta("created_at") or _iso(store.get_meta("created") or 0.0), "total": funnel["valid"],
+            "created_at": iso_z(store.get_meta("created_at") or store.get_meta("created") or 0.0), "total": funnel["valid"],   # the stored form is read, the contract's is sent
             "molecule_class": store.get_meta("molecule_class") or "small_molecule", "formats": store.get_meta("formats") or [],
             "errors": [_problem_sentence(p) for p in problems], "n_errors": funnel["problems"],
             "preview": [_row_out(r, thumbs) for r in rows], "sha256": store.get_meta("sha256") or "",
@@ -1177,6 +1181,10 @@ async def upload_library(request: Request, files: List[UploadFile] = File(...), 
     if sum(up.size or 0 for up in files) > MAX_UPLOAD_BYTES:                 # a body that did not declare its length: the size the parser counted
         raise api_error(413, "E_UPLOAD_TOO_LARGE", f"This upload is larger than the {MAX_UPLOAD_BYTES >> 30} GB limit.",
                         effect="Nothing was uploaded.", fixes=[Fix(id="split", label="Upload the set in parts", kind="navigate", to="molecules")])
+    return await run_in_threadpool(_upload_request, files, name, mapping)           # saving, reading and checking the molecules: not on the event loop
+
+
+def _upload_request(files: List[UploadFile], name: Optional[str], mapping: Optional[str]) -> Dict[str, Any]:
     d = _new_dir()
     try:
         saved, renamed = _save_parts(d / "uploads", files)
@@ -1399,7 +1407,8 @@ def get_library(library_id: str, offset: int = 0, limit: Optional[int] = None, c
                 sort: Optional[str] = None, filter: Optional[str] = None, q: Optional[str] = None, fields: Optional[str] = None,
                 selection: Optional[str] = None) -> Any:
     """The set with a page of its molecules. `offset`/`limit` keep the first API's envelope; `cursor`, `sort`, `filter`
-    (UX_SPEC 2.4 DSL), `q`, `fields` or `selection` answer a `Page<LigandRow>` (cursor paging, contract 1.4)."""
+    (UX_SPEC 2.4 DSL), `q`, `fields` or `selection` answer a `Page<LigandRow>` (cursor paging, contract 1.4). The envelope also
+    says where to continue (`next_cursor`, with the `applied` view it belongs to), so `limit` alone pages a set of any size."""
     d = _dir(library_id)
     store = _store(d)
     paged = any(v is not None for v in (cursor, sort, filter, q, fields, selection))
@@ -1414,8 +1423,10 @@ def get_library(library_id: str, offset: int = 0, limit: Optional[int] = None, c
                 "total": page["total"], "total_is_estimate": False, "applied": page["applied"]}
     rows = store.rows(limit=size, offset=max(0, offset))
     thumbs = set(store.depictions([r["name"] for r in rows]))
-    return {**{k: v for k, v in _summary(d, store, preview=0).items() if k != "preview"}, "offset": offset, "limit": size,
-            "ligands": [_row_out(r, thumbs) for r in rows]}
+    summary = {k: v for k, v in _summary(d, store, preview=0).items() if k != "preview"}
+    more = bool(rows) and max(0, offset) + len(rows) < summary["total"]          # `total` counts every row of the set
+    return {**summary, "offset": offset, "limit": size, "ligands": [_row_out(r, thumbs) for r in rows],
+            "next_cursor": store.cursor_after(rows[-1]["seq"]) if more else None, "applied": {"sort": "seq", "filter": "", "q": ""}}
 
 
 @router.get("/{library_id}/funnel", response_model=FunnelDoc)

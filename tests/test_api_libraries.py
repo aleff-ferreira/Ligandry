@@ -1,4 +1,5 @@
 import io
+import os
 import zipfile
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from ligandry.api.app import app
 from ligandry.api.jobs import JobRef
 from ligandry.api.session import make_client
 from ligandry.messages import load as catalogue
+from ligandry.paths import get_data
 
 DATA = Path(__file__).parent / "data" / "library"
 
@@ -107,9 +109,18 @@ def test_server_paths_are_refused_with_the_documented_error_when_the_setting_is_
 
 
 # ---- the documented answers of the list, the page and the reserved sample check (UX_SPEC 11.1 rule 1) --------------------------------
+def listed_at(library_id, when):
+    """Put a set at `when` in the list, which is ordered by the time its export (`library.json`) was written: two uploads one after the other
+    can carry equal times, or reversed ones when the wall clock steps back between them (this WSL2 host re-syncs its own by seconds)."""
+    path = get_data() / "libraries" / library_id / "library.json"
+    os.utime(path, (when, when))
+
+
 def test_list_and_get_document_every_shape_they_answer_with(client):
     first = upload(client, "trypanocidal_drugs.sdf").json()
     second = upload(client, "trypanocidal_drugs.smi").json()
+    listed_at(first["id"], 1_000_000.0)
+    listed_at(second["id"], 2_000_000.0)                                                   # the second is the newer, whatever the clock did between the uploads
     assert documented(client.get("/api/libraries"), "GET", "/api/libraries")[0].id == second["id"]                 # the bare list, newest first
     page = documented(client.get("/api/libraries?limit=1"), "GET", "/api/libraries")
     assert [x.id for x in page.rows] == [second["id"]] and page.next_cursor and page.total == 2 and page.applied.sort == "-created_at"

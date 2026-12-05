@@ -81,9 +81,15 @@ def test_f279_an_atom_that_cannot_coordinate_a_metal_still_clashes_below_the_non
 
 def test_f279_other_receptor_atoms_keep_the_flat_clash_cut():
     lig = [atom("O", 2.0, name="O1"), atom("C", 3.4, 1.0, name="C1")]
-    for rec_atom in (rec("O", "OG", "SER"), rec("Mg", "MG", "MG", resnum="400")):      # a hydroxyl and a magnesium are not zinc
-        assert kinds(poses.typed_interactions([rec_atom], lig)) == ["steric_clash"]
-        assert poses.pose_plausibility_checks(lig, [rec_atom], True)["intermolecular_clash_free"] is False
+    hydroxyl = rec("O", "OG", "SER")                                                    # a hydroxyl is not a metal
+    assert kinds(poses.typed_interactions([hydroxyl], lig)) == ["steric_clash"]
+    assert poses.pose_plausibility_checks(lig, [hydroxyl], True)["intermolecular_clash_free"] is False
+    # Beside a magnesium an oxygen at 2.0 A is coordination, not a clash (N035, tests/test_fx_w3_interactions.py: Mg-O is 2.0 to 2.1 A). What
+    # this test says of the other atoms stays: a magnesium is not zinc, so a carbon is not judged by the 2.8 A rule but by the flat cut-off.
+    magnesium, carbon = rec("Mg", "MG", "MG", resnum="400"), [atom("C", 2.0, name="C1"), atom("C", 3.4, 1.0, name="C2")]
+    assert kinds(poses.typed_interactions([magnesium], carbon)) == ["steric_clash"]
+    assert poses.pose_plausibility_checks(carbon, [magnesium], True)["intermolecular_clash_free"] is False
+    assert kinds(poses.typed_interactions([magnesium], lig)) == ["metal_coordination"]
 
 
 # ---- F279: a salt bridge needs a charged ligand group -------------------------------------------------------------------------

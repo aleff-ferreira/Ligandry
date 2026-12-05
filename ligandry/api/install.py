@@ -1146,9 +1146,12 @@ def _component_state(comp: Component, entry: Optional[dict], compat, installing:
             return card
     at = (health.get("selftest") or {}).get("at") or health.get("checked_at")
     if comp.selftest and at:
+        from ..engines.describe import STALE_DAYS
         try:
             age = (time.time() - datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp()) / 86400
-            if age > STALE_SELFTEST_DAYS:
+            # An engine's self-test goes stale after `describe.STALE_DAYS` (7, UX_SPEC 2.5: the same age `describe.readiness` uses for Home, the
+            # strip and the Engines page); only the other parts that carry a smoke test keep the 30 days of `STALE_SELFTEST_DAYS`.
+            if age > (STALE_DAYS if comp.id in EngineIds else STALE_SELFTEST_DAYS):
                 return "check_stale"
         except ValueError:
             pass

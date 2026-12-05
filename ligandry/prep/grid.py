@@ -60,6 +60,7 @@ class GridMaps:
     ligand_types: Tuple[str, ...]
     grid: GridSpec
     provenance: Dict[str, object] = field(default_factory=dict)    # AutoGrid version and vdW/H-bond cutoff
+    built: bool = False                              # `ensure_grid` ran AutoGrid for these maps (False: they were found in the cache)
 
     @property
     def directory(self) -> Path:
@@ -235,4 +236,4 @@ def ensure_grid(receptor_pdbqt: Path, grid: GridSpec, cache_dir: Path, autogrid4
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
-    return GridMaps(dest / built.fld.name, types, grid, built.provenance)
+    return GridMaps(dest / built.fld.name, types, grid, built.provenance, built=True)
