@@ -165,6 +165,17 @@ async function answerOnReceptor(queryClient: QueryClient, receptorId: string, de
   if (wizard.getState().effective?.decisions?.[decision.id]) wizard.patch({ decisions: { [decision.id]: null } });
 }
 
+const FIX_STEPS: readonly string[] = ['target', 'pocket', 'molecules', 'engines', 'flexibility'];
+
+/**
+ * What Undo says it undoes for an applied fix: the fix's own words (`Retype 2 tertiary-amine and sulfonamide nitrogens ... to N`). An applied fix is a settings edit
+ * like any other, so Ctrl+Z takes it back (4.4); its id is its setting, so the same fix pressed twice in a moment is one step.
+ */
+export function fixMeta(fix: Pick<Fix, 'id' | 'label' | 'patch'>): PatchMeta {
+  const top = ((fix.patch ?? [])[0]?.path ?? '').split('/')[1] ?? '';
+  return { label: fix.label, setting: `fix:${fix.id}`, ...(FIX_STEPS.includes(top) ? { step: top } : {}) };
+}
+
 export interface DecisionActions {
   /** Records the answer. For a Decision of the receptor it is a request, so it returns the promise of it (the card shows it busy, and shows its failure). */
   answer: (decision: Decision, option: Decision['options'][number]) => void | Promise<void>;
@@ -183,7 +194,7 @@ export function useDecisionActions(): DecisionActions {
     },
     [patch, queryClient],
   );
-  const applyFix = useCallback((fix: Fix) => patch((draft) => fixChange(draft, fix)), [patch]);
+  const applyFix = useCallback((fix: Fix) => patch((draft) => fixChange(draft, fix), fixMeta(fix)), [patch]);
   return { answer, applyFix };
 }
 
