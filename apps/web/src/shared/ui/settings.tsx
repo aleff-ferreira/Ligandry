@@ -212,7 +212,11 @@ const errors = new Map<string, FieldError>();
 const listeners = new Set<() => void>();
 let snapshot: readonly FieldError[] = [];
 const emit = () => {
-  snapshot = [...errors.values()];
+  // One line per field. A field can hold two problems at once: a number that was typed and is out of range (the page's check), then text that is not a number
+  // (the field's own); the later one is the one on the screen, and the first describes a text that is gone.
+  const byField = new Map<string, FieldError>();
+  for (const error of errors.values()) byField.set(error.fieldId, error);
+  snapshot = [...byField.values()];
   for (const listener of listeners) listener();
 };
 const subscribe = (listener: () => void) => {

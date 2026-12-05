@@ -236,6 +236,36 @@ describe('field errors and the error summary', () => {
     const after = render(<Summary />);
     expect(after.container.querySelector('[data-error-summary]')).toBeNull();
   });
+
+  it('lists one line per field when two problems are registered for it, the later one, and the earlier again once the later is gone (F251)', () => {
+    function TwoProblems({ text }: { text: boolean }) {
+      useReportFieldError({ id: 'pad', label: 'Padding', message: 'must be at most 20 Å.', fieldId: 'pad' });
+      useReportFieldError(text ? { id: 'pad:text', label: 'Padding', message: 'Enter a number', fieldId: 'pad' } : null);
+      return <input id="pad" aria-label="pad" />;
+    }
+    const { rerender } = render(
+      <>
+        <Summary />
+        <TwoProblems text={false} />
+      </>,
+    );
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Padding: must be at most 20 Å.']);
+    rerender(
+      <>
+        <Summary />
+        <TwoProblems text />
+      </>,
+    );
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Padding: Enter a number']);
+    expect(within(screen.getByRole('status')).getByText('1 setting needs a fix')).not.toBeNull();
+    rerender(
+      <>
+        <Summary />
+        <TwoProblems text={false} />
+      </>,
+    );
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Padding: must be at most 20 Å.']);
+  });
 });
 
 describe('PreviewStrip', () => {
