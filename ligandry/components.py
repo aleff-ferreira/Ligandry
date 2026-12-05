@@ -32,7 +32,7 @@ PROFILES: Dict[str, List[str]] = {
     "minimal": ["core"],
     "docking": ["core", "rdkit-meeko", "openbabel", "autodock-gpu", "autogrid4", "vina-gpu", "gnina"],
     "full": ["core", "rdkit-meeko", "openbabel", "s4pred", "seqkit", "pose-validity", "autodock-gpu",
-             "autogrid4", "vina-gpu", "gnina", "boltz2", "dynamicbind", "backend-ssh",
+             "autogrid4", "vina-gpu", "gnina", "boltz2", "dynamicbind", "cellgemma", "backend-ssh",
              "backend-slurm", "backend-container", "sample-data"],
     "hpc-worker": ["core", "rdkit-meeko", "openbabel", "autodock-gpu", "autogrid4", "vina-gpu",
                    "gnina", "boltz2", "dynamicbind"],
@@ -41,9 +41,11 @@ PROFILES: Dict[str, List[str]] = {
     "gnina": ["core", "rdkit-meeko", "autogrid4", "gnina", "sample-data"],
     "boltz2": ["core", "rdkit-meeko", "boltz2", "sample-data"],
     "dynamicbind": ["core", "rdkit-meeko", "dynamicbind", "sample-data"],
+    "cellgemma": ["core", "rdkit-meeko", "cellgemma"],
 }
 PROFILE_ENGINE: Dict[str, Optional[str]] = {"starter": "autodock-gpu", "minimal": None, "docking": None, "full": None, "hpc-worker": None,
-                                            "example_only": None, "gnina": "gnina", "boltz2": "boltz2", "dynamicbind": "dynamicbind"}
+                                            "example_only": None, "gnina": "gnina", "boltz2": "boltz2", "dynamicbind": "dynamicbind",
+                                            "cellgemma": "cellgemma"}
 PROFILE_TITLES: Dict[str, Tuple[str, str]] = {
     "starter": ("Start docking on this computer",
                 "The launcher, molecule preparation, scoring maps, the cheapest working docking engine for this GPU and the Example data."),
@@ -55,6 +57,8 @@ PROFILE_TITLES: Dict[str, Tuple[str, str]] = {
     "gnina": ("Add AI re-scoring (GNINA)", "GNINA plus the GPU libraries it needs, added automatically."),
     "boltz2": ("Predict how molecules bind with AI (Boltz-2)", "Boltz-2 and its model download step."),
     "dynamicbind": ("Flexible-protein docking (DynamicBind)", "DynamicBind, which lets the protein move."),
+    "cellgemma": ("Predict how cells respond to a molecule (CellGemma)",
+                  "CellGemma, its model and decoders (about 20 GB), and molecule preparation. It does not dock and does not use a protein."),
 }
 
 

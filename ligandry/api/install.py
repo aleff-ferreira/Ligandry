@@ -64,7 +64,7 @@ Severity = Literal["info", "heads_up", "decision", "blocker", "failure", "invali
 InstallStatus = Literal["running", "paused", "needs_input", "cancelling", "finished", "interrupted"]
 ComponentState = Literal["not_installed", "installing", "installed", "needs_repair", "needs_rebuild", "not_available", "update_available",
                          "installed_not_working", "check_stale"]
-EngineIds = ("autodock-gpu", "gnina", "vina-gpu", "boltz2", "dynamicbind")
+EngineIds = ("autodock-gpu", "gnina", "vina-gpu", "boltz2", "dynamicbind", "cellgemma")
 
 
 # ---- shared state: the host, the probes, the caches -----------------------------------------------------------------------------------

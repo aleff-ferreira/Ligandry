@@ -22,7 +22,8 @@ from .state import Prefix, host_fingerprint, now_iso, read_journal
 
 STATUS_RANK = {"ok": 0, "pending": 0, "note": 1, "fix": 2, "blocked": 3}
 PREFLIGHT_GROUP = {"computer": "computer", "gpu": "gpu", "disk": "computer", "network": "computer", "tools": "computer", "permissions": "computer"}
-ENGINE_COMPONENTS = {"autodock-gpu": "autodock-gpu", "gnina": "gnina", "vina-gpu": "vina-gpu", "boltz2": "boltz2", "dynamicbind": "dynamicbind"}
+ENGINE_COMPONENTS = {"autodock-gpu": "autodock-gpu", "gnina": "gnina", "vina-gpu": "vina-gpu", "boltz2": "boltz2", "dynamicbind": "dynamicbind",
+                     "cellgemma": "cellgemma"}
 PREP_COMPONENTS = ("rdkit-meeko", "autogrid4", "openbabel", "pose-validity")
 
 
