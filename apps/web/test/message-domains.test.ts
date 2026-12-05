@@ -100,8 +100,8 @@ describe('the sections a small part declares instead of a whole domain', () => {
       .map((path) => ({ path: path.slice(root.length + 1), code: readFileSync(path, 'utf8') }))
       .filter((m) => Object.keys(declaredSectionsOf(m.code)).length > 0 && !m.path.startsWith('src/shared/messages/'));
 
-    it('there are some (the flexibility headline and the pocket diagram)', () => {
-      expect(declaring.map((m) => m.path).sort()).toEqual(['src/shared/chem/FlexHeadline.tsx', 'src/shared/chem/PocketDiagram2D.tsx']);
+    it('there are some (the notice row, the flexibility headline and the pocket diagram)', () => {
+      expect(declaring.map((m) => m.path).sort()).toEqual(['src/shared/chem/FlexHeadline.tsx', 'src/shared/chem/PocketDiagram2D.tsx', 'src/shared/notices/NoticeRow.tsx']);
     });
 
     for (const { path, code } of declaring) {

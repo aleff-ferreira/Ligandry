@@ -20,7 +20,7 @@ import {
 import { Funnel, RunPipelineStrip, Sparkline, engineStyle } from '../../shared/charts';
 import { formatCount, formatDecimal, formatDuration } from '../../shared/lib';
 import { copy } from '../../shared/messages';
-import { NoticeRow, groupNotices } from '../../shared/plan';
+import { NoticeRow, groupNotices } from '../../shared/notices';
 import { useBreadcrumb, useFeature, usePageShortcut, useRunBanner } from '../../shared/shell';
 import { LIVE_TOP_K, addLiveHits, hitsFromResultRows, type LiveHitsByEngine, type LiveScoredHit } from './liveHits';
 import {

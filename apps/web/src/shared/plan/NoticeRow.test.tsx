@@ -3,7 +3,7 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { fixMeta } from './hooks';
-import { NoticeRow } from './NoticeRow';
+import { NoticeRow } from '../notices';
 import { planFixtures as f } from './index';
 
 const row = (extra: Record<string, unknown>) => render(<ul><NoticeRow notice={f.notice('X-HIGH-TORSIONS', 'heads_up', '41 molecules have 16+ free bonds', extra as never)} /></ul>);

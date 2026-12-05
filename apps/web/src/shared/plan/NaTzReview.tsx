@@ -10,7 +10,7 @@ import { Button, StatusPill, Tag, cn } from '../ui';
 import { Disclosure } from './Disclosure';
 import { planField } from './model';
 import { retypeState, retypeText } from './natz';
-import { NoticeRow } from './NoticeRow';
+import { NoticeRow } from '../notices';
 
 type NaTzDoc = NonNullable<Plan['na_tz']>;
 type NaTzAtom = NonNullable<NaTzDoc['molecules']>[number]['atoms'][number];

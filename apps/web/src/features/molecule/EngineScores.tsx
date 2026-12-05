@@ -4,7 +4,7 @@
 import type { Notice } from "../../shared/api";
 import { formatCount, formatDecimal, formatKiBounds, kiToNanomolar } from "../../shared/lib";
 import { copy } from "../../shared/messages";
-import { NoticeRow } from "../../shared/plan";
+import { NoticeRow } from "../../shared/notices";
 import { EngineChip, Figure, Tag } from "../../shared/ui";
 import {
   engineNotices,

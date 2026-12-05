@@ -87,23 +87,8 @@ export function needsYouCount(plan: Plan | null | undefined, draft: Pick<Draft, 
   return draft?.needs_you ?? 0;
 }
 
-export interface NoticeGroup {
-  key: string;
-  title: string;
-  notices: Notice[];
-}
-
-/** Heads-ups grouped by cause (4.6): the server's `group`, else the notice's own code. Order of first appearance. */
-export function groupNotices(notices: readonly Notice[]): NoticeGroup[] {
-  const groups = new Map<string, NoticeGroup>();
-  for (const notice of notices) {
-    const key = notice.group ?? notice.code;
-    const group = groups.get(key);
-    if (group) group.notices.push(notice);
-    else groups.set(key, { key, title: notice.title, notices: [notice] });
-  }
-  return [...groups.values()];
-}
+// The grouping lives in shared/notices, which the run and molecule pages import without the wizard; the Plan module keeps exporting it.
+export { groupNotices, type NoticeGroup } from '../notices';
 
 // ---- steps -------------------------------------------------------------------------------------------------------------------------
 
