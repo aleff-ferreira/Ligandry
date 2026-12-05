@@ -55,6 +55,56 @@ def test_an_older_plan_without_the_private_answer_reads_the_targets_choice_the_s
     assert R._config_from_plan(plan, private, [], R.RunIn(plan_id="p1"))["keep_waters"] is kept
 
 
+# ---- F323: the roles of the controls a screen starts with are read, recorded in its sealed record, and never guessed -------------
+class _FlagsStore:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def iter_columns(self, columns, where=None):
+        assert tuple(columns) == ("name", "role") and where == "role IS NOT NULL"
+        return iter(self.rows)
+
+
+def _library_flags(monkeypatch, rows=None, error=None):
+    from ligandry.api import libraries
+
+    def store_of(directory):
+        if error is not None:
+            raise error
+        return _FlagsStore(rows)
+
+    monkeypatch.setattr(libraries, "_dir", lambda library_id: library_id)
+    monkeypatch.setattr(libraries, "_store", store_of)
+
+
+def test_the_roles_of_the_listed_controls_are_read_from_the_set(monkeypatch):
+    _library_flags(monkeypatch, [("c1", "control_binder"), ("c2", "control_nonbinder"), ("other", "control_binder"), ("c3", "weird")])
+    assert R._control_roles("lib", ["c1", "c2", "c3"]) == {"c1": "control_binder", "c2": "control_nonbinder"}
+    assert R._control_roles("lib", []) == {}                                          # no controls: nothing to read
+
+
+def test_a_set_whose_flags_cannot_be_read_refuses_the_start_instead_of_making_every_control_a_binder(monkeypatch):
+    _library_flags(monkeypatch, error=OSError("library.json is damaged"))
+    with pytest.raises(LigandryError) as refused:
+        R._control_roles("lib", ["c1"], "plan-1")
+    assert refused.value.status == 409 and refused.value.error.code == "PLAN_STALE"
+    assert "control flags" in refused.value.error.title and refused.value.error.subject.id == "plan-1"
+    assert "library.json" not in (refused.value.error.cause or "")                    # no path or exception text in a public answer
+
+
+def test_the_sealed_record_carries_the_controls_and_their_roles_and_so_its_hash():
+    from ligandry import record as record_module
+
+    sealed = {"schema": 1, "run_id": "r", "plan_hash": "p", "notes": {}}
+    config = {"controls": ["c2", "c1", "c3"], "control_roles": {"c1": "control_binder", "c2": "control_nonbinder", "stale": "control_binder"}}
+    record = R._record_controls(dict(sealed), config)
+    assert record["controls"] == {"names": ["c1", "c2", "c3"], "roles": {"c1": "control_binder", "c2": "control_nonbinder"},
+                                  "no_role_counted_as_binder": ["c3"], "read_from": "the molecule set when the screen started"}
+    other = R._record_controls(dict(sealed), {**config, "control_roles": {"c1": "control_binder", "c2": "control_binder"}})
+    assert record_module.hash_of(record) != record_module.hash_of(other)               # a different role is a different record
+    assert record_module.hash_of(R._record_controls(dict(sealed), {"controls": []})) == record_module.hash_of(sealed)   # no controls, no change
+
+
 # ---- shared fixtures ------------------------------------------------------------------------------------------------------------
 @pytest.fixture
 def data(tmp_path, monkeypatch):

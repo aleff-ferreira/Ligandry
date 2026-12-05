@@ -591,21 +591,39 @@ def _plan_store():
     return plan_gate, PlanStore(data_dir()), NotFound
 
 
-def _control_roles(library_id: str, names: List[str]) -> Dict[str, str]:
+def _control_roles(library_id: str, names: List[str], plan_id: Optional[str] = None,
+                   plan: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
     """name -> `control_binder` or `control_nonbinder` for the plan's controls, as the molecule set has them when the run starts.
 
     The plan lists control names only. A molecule set can be edited later, so the run keeps the roles it was started with:
-    a screen never changes what its controls were because someone re-flagged a molecule afterwards.
-    """
+    a screen never changes what its controls were because someone re-flagged a molecule afterwards. A set whose flags cannot
+    be read is not "no roles": it used to answer {} and every control then counted as a binder in the hit gate and the ROC AUC,
+    so the start is refused instead."""
     wanted = set(names)
     if not wanted:
         return {}
     try:
         from . import libraries
-        rows = libraries._store(libraries._dir(library_id)).iter_columns(("name", "role"), where="role IS NOT NULL")
-    except Exception:
-        return {}
+        rows = list(libraries._store(libraries._dir(library_id)).iter_columns(("name", "role"), where="role IS NOT NULL"))
+    except Exception as exc:                                        # noqa: BLE001  whatever the store raises, the flags were not read
+        raise _refused("PLAN_STALE", "The control flags of the molecule set cannot be read.",
+                       "The molecule set's file could not be opened, so which controls are binders and which are not is unknown.",
+                       current={"plan": plan, "diff": _diff_doc(["control flags"])} if plan else {"diff": _diff_doc(["control flags"])},
+                       plan_id=plan_id) from exc
     return {name: role for name, role in rows if name in wanted and role in ("control_binder", "control_nonbinder")}
+
+
+def _record_controls(record: Dict[str, Any], config: Dict[str, Any]) -> Dict[str, Any]:
+    """The controls and the roles the screen starts with join its sealed record, so they are in its hash: the hit gate and the
+    ROC AUC rest on them, and until now the roles lived only in the run's configuration. A control with no role counts as a
+    binder (a list that held binders alone, before roles were kept); the record says which ones that is. A record sealed before
+    has no such block and keeps the hash it had; a screen without controls gets none."""
+    names = sorted(set(config.get("controls") or []))
+    if names:
+        roles = {n: r for n, r in sorted((config.get("control_roles") or {}).items()) if n in names}
+        record["controls"] = {"names": names, "roles": roles, "no_role_counted_as_binder": [n for n in names if n not in roles],
+                              "read_from": "the molecule set when the screen started"}
+    return record
 
 
 def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: List[Dict[str, Any]], body: RunIn) -> Dict[str, Any]:
@@ -685,7 +703,7 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
     if private.get("library_id"):
         config["library_id"] = private["library_id"]
         config["planned_ligand_names"] = [ligand["name"] for ligand in private.get("ligands", [])]
-        config["control_roles"] = _control_roles(private["library_id"], config["controls"])
+        config["control_roles"] = _control_roles(private["library_id"], config["controls"], plan_id, plan)
     else:                                                           # inline molecules live in private.json or the draft the plan came from
         inline = [{k: l.get(k) for k in ("name", "smiles", "sequence", "path")} for l in (private.get("ligands") or []) if l.get("name")]
         config["ligands"] = inline or _draft_ligands(plan.get("draft_id"), plan_id)
@@ -1212,7 +1230,7 @@ def start_run(body: RunIn) -> RunCreated:
                                           "target_name": _target_name(config, plan)})
         if body.notes:
             store().patch_run(run_id, notes=body.notes)
-        record = _seal(plan, run_id, {**config, "decisions": body.decisions, "gate": passed["gate"]})
+        record = _record_controls(_seal(plan, run_id, {**config, "decisions": body.decisions, "gate": passed["gate"]}), config)
         store().set_record(run_id, record, plan_id=config.get("plan_id"), plan_hash=record.get("plan_hash"))
         if plan is not None:
             _mark_draft_started(plan.get("draft_id"), run_id)
