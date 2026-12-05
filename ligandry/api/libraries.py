@@ -493,15 +493,10 @@ def _relative(path: Path, d: Path) -> str:
         return Path(path).name
 
 
-def referenced_by(library_id: str) -> List[Dict[str, str]]:
-    """Runs whose stored configuration names this set."""
-    from ..targets import run_configs                                     # one reader of the run store for both stores
-    out = []
-    for run in run_configs():
-        cfg = run.get("config") or {}
-        if cfg.get("library_id") == library_id:
-            out.append({"run_id": run["id"], "name": run.get("name") or run["id"]})
-    return out
+def referenced_by(library_id: str, usage: Any = None) -> List[Dict[str, str]]:
+    """Runs whose stored configuration names this set. Pass the `usage` (`targets.run_usage()`) of a request that summarises several sets."""
+    from ..targets import run_usage                                       # one reader of the run store for both stores
+    return [{"run_id": run["id"], "name": run["name"]} for run in (usage or run_usage()).of_library(library_id)]
 
 
 # ---- rows and summaries -------------------------------------------------------------------------------
@@ -603,7 +598,7 @@ def _selection_doc(store: LibStore) -> Dict[str, Any]:
     return {**doc, "count": store.count("selected=1"), "total": total, "recorded": True}
 
 
-def _summary(d: Path, store: LibStore, preview: int = PREVIEW) -> Dict[str, Any]:
+def _summary(d: Path, store: LibStore, preview: int = PREVIEW, usage: Any = None) -> Dict[str, Any]:
     funnel = store.funnel()
     validation = store.get_meta("validation") or {"state": "pending", "validator": "pending", "job_id": None}
     pending = validation.get("state") in ("running", "pending")
@@ -634,7 +629,7 @@ def _summary(d: Path, store: LibStore, preview: int = PREVIEW) -> Dict[str, Any]
             "validator": "pending" if pending else ("rdkit" if validation.get("validator") == "rdkit" else "syntax"),
             "needs_mapping": store.get_meta("needs_mapping") or [], "name_collisions": store.get_meta("name_collisions") or [],
             "supplied_pdbqt": supplied, "descriptors_ready": (not pending) and funnel["pending"] == 0 and validation.get("validator") == "rdkit",
-            "used_by": referenced_by(d.name), "is_example": bool(store.get_meta("is_example")),
+            "used_by": referenced_by(d.name, usage), "is_example": bool(store.get_meta("is_example")),
             "derived_from": store.get_meta("derived_from"), "selection": _selection_doc(store),
             "source": with_selection_coverage(store.get_meta("source") or {})}
 
@@ -1170,8 +1165,10 @@ def _all_summaries() -> List[Dict[str, Any]]:
     if not root.is_dir():
         return out
     dirs = [p for p in root.iterdir() if p.is_dir() and ((p / "set.sqlite").is_file() or (p / "library.json").is_file())]
+    from ..targets import run_usage
+    usage = run_usage()                                                   # the screens that use each set: one read of the run store for the list
     for d in sorted(dirs, key=lambda p: max((p / f).stat().st_mtime for f in ("set.sqlite", "library.json") if (p / f).exists()), reverse=True):
-        out.append({k: v for k, v in _summary(d, _store(d), preview=0).items() if k != "preview"})
+        out.append({k: v for k, v in _summary(d, _store(d), preview=0, usage=usage).items() if k != "preview"})
     return out
 
 
