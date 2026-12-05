@@ -167,7 +167,8 @@ export function DecisionCard({ decision, onAnswer, onAcknowledge, engineName = (
         {decision.question}
       </legend>
       <p id={hint} className="clear-both text-sm text-ink-2">
-        {copy('plan.decision.affects', { count: decision.affects.ligands, n: formatCount(decision.affects.ligands) })}
+        {/* A Decision about the protein, an engine or the screen as a whole (a cofactor, an alignment, a box) names no molecules: the server says 0, and "Affects 0 molecules" read as "does not matter" */}
+        {decision.affects.ligands > 0 ? copy('plan.decision.affects', { count: decision.affects.ligands, n: formatCount(decision.affects.ligands) }) : copy('plan.decision.affects_screen')}
         {affectsEngines ? ` · ${affectsEngines}` : ''}
         {names && names.length > 0 ? ` · ${names.join(', ')}` : ''}
       </p>
