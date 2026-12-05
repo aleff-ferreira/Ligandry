@@ -2,8 +2,9 @@
 // ProvenancePopover (five parts, keyboard reachable), Tabs, Breadcrumb, Stepper, Gated (a flag that is false) and the
 // labelled ScreenPlaceholder every feature folder renders until its screen lands (10.3 rule 3).
 import * as RadixTabs from '@radix-ui/react-tabs';
+import { useRouter } from '@tanstack/react-router';
 import { Check, Copy } from 'lucide-react';
-import { useId, type ReactNode } from 'react';
+import { useId, type AnchorHTMLAttributes, type MouseEvent, type ReactNode } from 'react';
 import type { ProvenanceParts } from '../../entities/figure';
 import { copy, copyCode, hasCopy } from '../messages';
 import { Button, useCopy } from './Button';
@@ -163,6 +164,27 @@ export interface Crumb {
   state?: string;
 }
 
+/**
+ * A link of the application. With a router it opens its page inside the application: a full page load would lose the query cache, the scroll position and
+ * anything not saved yet. It is still an ordinary anchor: it has a real href, a modified or middle click is left to the browser (a new tab), and without a router
+ * (the gallery, a component test) the click is an ordinary page load. Only routes of this application are followed: an external address is left alone.
+ */
+function AppLink({ href, onClick, target, children, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) {
+  const router = useRouter({ warn: false });
+  const handle = (event: MouseEvent<HTMLAnchorElement>) => {
+    onClick?.(event);
+    if (!router || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if ((target && target !== '_self') || !href.startsWith('/') || href.startsWith('//')) return;
+    event.preventDefault();
+    void router.navigate({ to: href as never });
+  };
+  return (
+    <a href={href} target={target} onClick={handle} {...rest}>
+      {children}
+    </a>
+  );
+}
+
 export function Breadcrumb({ crumbs, className }: { crumbs: Crumb[]; className?: string }) {
   return (
     <nav aria-label={copy('ui.topbar.breadcrumb')} className={cn('min-w-0 overflow-hidden', className)}>
@@ -177,9 +199,9 @@ export function Breadcrumb({ crumbs, className }: { crumbs: Crumb[]; className?:
                 </span>
               ) : null}
               {c.href && !last ? (
-                <a href={c.href} className="inline-flex min-h-6 min-w-6 items-center truncate text-ink-2 no-underline hover:underline">
+                <AppLink href={c.href} className="inline-flex min-h-6 min-w-6 items-center truncate text-ink-2 no-underline hover:underline">
                   {c.label}
-                </a>
+                </AppLink>
               ) : (
                 <span className={cn('truncate', last ? 'font-[500] text-ink' : 'text-ink-2')} aria-current={last ? 'page' : undefined}>
                   {c.label}
@@ -202,21 +224,24 @@ export interface StepperProps {
   className?: string;
 }
 
-/** Steps are links; the current one carries aria-current="step" (8.13). */
+/** Steps are links; the current one carries aria-current="step" (8.13), and every other one says its status in words that only assistive technology reads. */
 export function Stepper({ label, steps, current, className }: StepperProps) {
   return (
     <nav aria-label={label} className={className}>
       <ol className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
         {steps.map((s, i) => {
           const isCurrent = s.id === current;
+          // The numbered marks are hidden from assistive technology and the status is otherwise a border colour and an opacity: the word carries it.
+          const status = isCurrent ? null : s.status === 'done' ? copy('ui.stepper.status.done') : s.status === 'needs_you' ? copy('ui.stepper.status.needs_you') : s.status === 'todo' ? copy('ui.stepper.status.todo') : null;
           return (
             <li key={s.id} className="flex items-center gap-2">
               <span className={cn('num inline-flex h-5 w-5 items-center justify-center rounded-pill border text-xs', isCurrent ? 'border-ink bg-ink text-canvas' : s.status === 'done' ? 'border-ink text-ink' : 'border-line-2 text-ink-3')} aria-hidden="true">
                 {i + 1}
               </span>
-              <a href={s.href} aria-current={isCurrent ? 'step' : undefined} className={cn('inline-flex min-h-6 min-w-6 items-center no-underline hover:underline', isCurrent ? 'font-[500] text-ink' : 'text-ink-2')}>
+              <AppLink href={s.href} aria-current={isCurrent ? 'step' : undefined} className={cn('inline-flex min-h-6 min-w-6 items-center no-underline hover:underline', isCurrent ? 'font-[500] text-ink' : 'text-ink-2')}>
                 {s.label}
-              </a>
+                {status ? <span className="sr-only">, {status}</span> : null}
+              </AppLink>
             </li>
           );
         })}
