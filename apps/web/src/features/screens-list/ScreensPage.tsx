@@ -4,7 +4,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { asAppError, draftsQuery, runsQuery, type Draft, type RunRow } from '../../shared/api';
+import { asAppError, capNote, draftsPageQuery, draftsQuery, runsQuery, type Draft, type RunRow } from '../../shared/api';
 import { formatCount, formatDuration, formatHash, formatRelative, formatAbsolute } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { useBreadcrumb, useSearchFocus } from '../../shared/shell';
@@ -84,7 +84,10 @@ export function ScreensPage() {
   useSearchFocus(useCallback(() => searchRef.current?.focus(), []));
 
   const runs = useQuery(runsQuery());
+  // Only the drafts that are not started: a started draft is kept read-only beside its screen, and the screen is its row (F185, F262).
   const drafts = useQuery(draftsQuery());
+  const draftPage = useQuery(draftsPageQuery());
+  const cappedDrafts = capNote(draftPage.data);
 
   const rows = useMemo<Row[]>(() => {
     const draftRows: Row[] = (drafts.data ?? []).map((d: Draft) => ({
@@ -176,6 +179,7 @@ export function ScreensPage() {
       ) : (
         <>
           <p className="text-sm text-ink-3">{copy('ui.list.showing', { shown: formatCount(rows.length), total: formatCount(total) })}</p>
+          {cappedDrafts ? <p className="text-sm text-ink-3" data-list-capped="">{cappedDrafts}</p> : null}
           <div className="panel-scroll">
             <table className="w-full border-collapse text-sm">
               <caption className="sr-only">{copy('ui.screens.title')}</caption>
