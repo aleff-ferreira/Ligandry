@@ -316,6 +316,50 @@ def _dist(a: Atom, b: Atom) -> float:
     return math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2)
 
 
+def nearest_distances(points: Sequence[Tuple[float, float, float]], atoms: Sequence[Atom], cell: float = 4.0) -> List[Optional[float]]:
+    """The distance from each point to the nearest of `atoms` (None when there are no atoms), exact.
+
+    The atoms are binned in cells of `cell` angstrom; a point looks at its own cell and then at the shells of cells around it, and
+    stops when no cell it has not seen can hold a nearer atom (those are at least `r * cell` away after `r` shells). A water
+    beside the protein meets a few dozen atoms instead of all of them: 1,800 waters against 37,000 atoms was a minute of pure Python
+    as a scan of everything against everything."""
+    if not atoms:
+        return [None] * len(points)
+    grid: Dict[Tuple[int, int, int], List[Tuple[float, float, float]]] = {}
+    for a in atoms:
+        grid.setdefault((math.floor(a.x / cell), math.floor(a.y / cell), math.floor(a.z / cell)), []).append((a.x, a.y, a.z))
+    lo = [min(k[i] for k in grid) for i in range(3)]
+    hi = [max(k[i] for k in grid) for i in range(3)]
+    cap = int(math.sqrt(len(grid) / 6.0)) + 1          # beyond this many shells they hold more cells than there are atoms' cells
+    out: List[Optional[float]] = []
+    for px, py, pz in points:
+        cx, cy, cz = math.floor(px / cell), math.floor(py / cell), math.floor(pz / cell)
+        last = max(max(abs(c - lo[i]), abs(hi[i] - c)) for i, c in enumerate((cx, cy, cz)))      # the farthest occupied cell, in shells
+        best = math.inf
+        r = 0
+        while r <= last:
+            if r > cap:                                 # a point far from everything: look at every atom once instead of empty shells
+                for members in grid.values():
+                    for ax, ay, az in members:
+                        d2 = (ax - px) ** 2 + (ay - py) ** 2 + (az - pz) ** 2
+                        if d2 < best:
+                            best = d2
+                break
+            for dx in range(-r, r + 1):
+                for dy in range(-r, r + 1):
+                    face = abs(dx) == r or abs(dy) == r
+                    for dz in ((-r, r) if not face and r else range(-r, r + 1)):                 # only the cells at distance r: the shell
+                        for ax, ay, az in grid.get((cx + dx, cy + dy, cz + dz), ()):
+                            d2 = (ax - px) ** 2 + (ay - py) ** 2 + (az - pz) ** 2
+                            if d2 < best:
+                                best = d2
+            if best < math.inf and math.sqrt(best) <= r * cell:
+                break
+            r += 1
+        out.append(math.sqrt(best))
+    return out
+
+
 def _histidine_state(atoms: Sequence[Atom]) -> Optional[str]:
     names = {a.name for a in atoms}
     has_d, has_e = "HD1" in names, "HE2" in names
@@ -465,13 +509,10 @@ def analyse_atoms(atoms: List[Atom], seqres: Dict[str, List[str]], n_models: int
         bbox = None
     poly_heavy = [a for a in polymer_atoms if not a.is_hydrogen]
     water_candidates: List[Tuple[float, Dict[str, Any]]] = []
-    for (chain, resname, resseq, icode), ratoms in water_raw:
-        centroid = _centroid(ratoms)
-        min_d: Optional[float] = None
-        if poly_heavy and centroid:
-            cx, cy, cz = centroid
-            best_sq = min((a.x - cx) ** 2 + (a.y - cy) ** 2 + (a.z - cz) ** 2 for a in poly_heavy)
-            min_d = round(math.sqrt(best_sq), 2)
+    water_centroids = [_centroid(ratoms) for _, ratoms in water_raw]
+    water_distances = nearest_distances([tuple(c) for c in water_centroids], poly_heavy)           # type: ignore[arg-type]
+    for ((chain, resname, resseq, icode), ratoms), centroid, nearest in zip(water_raw, water_centroids, water_distances):
+        min_d: Optional[float] = round(nearest, 2) if nearest is not None else None
         wid = f"{resname}:{chain}:{resseq}{icode}"
         water_candidates.append((
             min_d if min_d is not None else 9999.0,
