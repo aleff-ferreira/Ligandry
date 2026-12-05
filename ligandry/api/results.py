@@ -14,7 +14,6 @@ import json
 import statistics
 import threading
 from collections import OrderedDict
-from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
 from fastapi import APIRouter, Query
@@ -26,6 +25,7 @@ from .. import results as shaped
 from ..chem import medchem_profile, sar_neighbors
 from ..consensus import Term
 from ..poses import pose_id as make_pose_id
+from ..timestamps import iso_z
 from .errors import ErrorBody, LigandryError, Subject
 from .runstate import get_run, redact, store
 
@@ -513,7 +513,7 @@ CACHE_MAX_ROWS = 80_000           # ... and in all (a table is 3 to 5 kB a row),
 
 # ---- shared helpers ----------------------------------------------------------------------------
 def _iso(ts: Optional[float]) -> Optional[str]:
-    return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="milliseconds") if ts else None
+    return iso_z(ts) if ts else None                                  # the contract's Timestamp: UTC, milliseconds, Z
 
 
 def _invalid(code: str, title: str, cause: Optional[str] = None) -> LigandryError:

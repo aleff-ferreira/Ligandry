@@ -49,6 +49,7 @@ from ..engines import REGISTRY
 from ..engines.base import Ligand
 from ..installer import get_home
 from ..paths import get_data
+from ..timestamps import iso_z
 from ..libstore import SELECTABLE, LibStore, StoreError
 from ..library import Library, LibraryError, NeedsMapping, UnsafeArchive, csv_columns, ingest, read_csv, smiles_syntax_problem, with_selection_coverage
 from ..peptides import generate_kmers
@@ -670,7 +671,7 @@ def _summary(d: Path, store: LibStore, preview: int = PREVIEW, usage: Any = None
         supplied = {"count": len(audits), "zero_free_bonds": sum(1 for r in audits if (r["pdbqt_audit"] or {}).get("branches", 0) == 0),
                     "with_remark_smiles": sum(1 for r in audits if (r["pdbqt_audit"] or {}).get("smiles"))}
     return {"id": d.name, "name": store.get_meta("name") or d.name, "created": store.get_meta("created") or 0.0,
-            "created_at": store.get_meta("created_at") or _iso(store.get_meta("created") or 0.0), "total": funnel["valid"],
+            "created_at": iso_z(store.get_meta("created_at") or store.get_meta("created") or 0.0), "total": funnel["valid"],   # the stored form is read, the contract's is sent
             "molecule_class": store.get_meta("molecule_class") or "small_molecule", "formats": store.get_meta("formats") or [],
             "errors": [_problem_sentence(p) for p in problems], "n_errors": funnel["problems"],
             "preview": [_row_out(r, thumbs) for r in rows], "sha256": store.get_meta("sha256") or "",
