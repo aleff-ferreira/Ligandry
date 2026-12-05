@@ -25,6 +25,7 @@
   "results.SKIPPED_BY_CHOICE.title": "Skipped by your choice",
   "results.SKIPPED_BY_CHOICE.cause": "{reason}",
   "results.SKIPPED_BY_CHOICE.effect": "This molecule has no result from {engine}; it was never sent.",
+  "results.SKIPPED_BY_CHOICE.over_limit": "{free} free bonds; {engine} accepts at most {limit}. Skipped, as you chose for molecules found over a limit.",
   "results.E_LIGAND_NOT_FOUND.title": "That molecule is not in this screen",
   "results.E_LIGAND_NOT_FOUND.cause": "No molecule has the name '{ligand}'.",
   "results.E_LIGAND_NOT_FOUND.effect": "The page shows what it still has.",

@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Collection, Deque, Dict, List, Optional, Sequence, Tuple
 
 from . import natz
 from .backends import Backend, CancelledError, LocalBackend
@@ -34,6 +34,8 @@ from .dlg import NOT_CONVERGED_REASONS, ended_at_limit
 from .engines import REGISTRY, BatchEngine, BatchSpec, Box, JobSpec, Ligand, Result
 from .engines.autodock_gpu import count_branches
 from .messages import text as message_text
+from .paths import get_data
+from .plan import limits as plan_limits
 from .prep.stage import EngineInputs, prepare_inputs
 from .prep.tools import PrepError, find_tool
 from .runstore import RunStore, worked_seconds
@@ -106,6 +108,10 @@ class EngineRun:
     buckets: Sequence[int] = DEFAULT_FREE_BOND_BUCKETS
     skip: Dict[str, str] = field(default_factory=dict)   # original ligand name -> reason chosen by the user
     seeds: List[int] = field(default_factory=list)       # the plan's seeds (the first one runs; the rest are recorded)
+    # The answer to "the molecules a sampled audit did not check turn out to exceed this engine's limit" (the plan's `audit.remaining_policy`):
+    # `skip_and_list` skips them for this engine when the run finds them over (`Campaign._found_over_the_limit`); `fail_visibly` and None send them
+    # to the engine, whose own refusal fills their rows.
+    remainder_policy: Optional[str] = None
 
 
 class ProgressMeter:
@@ -243,7 +249,8 @@ class Campaign:
                  reads_file: Optional[Dict[str, str]] = None, ligand_dir: Optional[Path] = None,
                  controls: Optional[Sequence[str]] = None, controls_first: bool = False,
                  control_roles: Optional[Dict[str, str]] = None, epoch_reason: str = "start",
-                 plan: Optional[Dict[str, Any]] = None, conformer_seed: int = 42):
+                 plan: Optional[Dict[str, Any]] = None, conformer_seed: int = 42,
+                 audited_by_plan: Optional[Collection[str]] = None):
         self.store, self.run_id, self.receptor = store, run_id, Path(receptor)
         self.ligands, self.back = sanitize_ligand_names(ligands)
         self.engines, self.prefix, self.workdir, self.box = engines, Path(prefix), Path(workdir), box
@@ -254,6 +261,11 @@ class Campaign:
         self.epoch_reason = epoch_reason
         self.conformer_seed = int(conformer_seed)
         self.audits: Dict[str, Dict[str, Any]] = dict(audits or {})      # original name -> flexibility audit (plan)
+        # The molecules the plan itself checked. Every other molecule is what a sampled audit left to the run, and the answer to "what if they turn
+        # out to exceed a limit" is about those alone: the Decisions the plan showed already answered it for the molecules it checked. A screen that
+        # is continued has no audits in hand (they are read again from the files, run-prepared ones with them), so the plan's list travels with the
+        # stored configuration; without one, the audits the plan handed over say the same.
+        self.audited_by_plan = set(audited_by_plan) if audited_by_plan is not None else set(self.audits)
         self.flexibility, self.overrides = flexibility, dict(overrides or {})
         self.reads_file, self.ligand_dir = dict(reads_file or {}), (Path(ligand_dir) if ligand_dir else None)
         self.controls = set(controls or [])
@@ -1033,6 +1045,46 @@ class Campaign:
         else:
             self.seeds[er.engine_id] = {"value": er.params["seed"], "source": "given", "planned": list(er.seeds) or [er.params["seed"]]}
 
+    def _free_bond_limit(self, engine: Any) -> Optional[int]:
+        """The most free bonds `engine` takes, from what the program already knows about it and never by probing the binary: the engine's own
+        account of its limits (`Engine.limits`), else what is stored or tabulated for it (`plan.limits.engine_limits`, where the plan read the limit
+        it printed). None when neither says: nothing is skipped for a limit nobody knows."""
+        asks = (lambda: (engine.limits(self.prefix, get_data()) or {}).get("max_torsions"),
+                lambda: getattr(plan_limits.engine_limits(self.prefix, get_data(), engine.id), "max_torsions", None))
+        for ask in asks:
+            try:
+                limit = ask()
+            except Exception:                                        # noqa: BLE001  a limit that cannot be read is a limit nobody knows
+                continue
+            if isinstance(limit, int) and limit > 0:
+                return limit
+        return None
+
+    def _found_over_the_limit(self, engine: Any, er: EngineRun) -> Dict[str, str]:
+        """The molecules to skip for `engine` because the run found them over its free-bond limit and the person chose `skip_and_list` for them
+        (F257): original name -> the reason, which names the numbers.
+
+        Only what a sampled audit left to the run can be "found" over a limit now: the molecules the plan checked had their Decisions, and what
+        those answered stands (a molecule the person let fail visibly goes to the engine, whatever the rest of the screen does). Only an engine
+        that reads the prepared PDBQT (its free bonds are the BRANCH records written), and only against a limit the program already knows
+        (`_free_bond_limit`). When no limit is known nothing is skipped: the engine refuses what it refuses, in its own words.
+        """
+        if er.remainder_policy != "skip_and_list":
+            return {}
+        inputs = self.engine_inputs.get(er.engine_id)
+        if inputs is None or inputs.reads_file != "pdbqt":
+            return {}
+        limit = self._free_bond_limit(engine)
+        if limit is None:
+            return {}
+        over: Dict[str, str] = {}
+        for lig in self.ligands:
+            original, free = self.back[lig.name], self.free_bonds.get(lig.name)
+            if free is None or free <= limit or original in self.audited_by_plan or original in er.skip or lig.name in self.ligand_errors:
+                continue
+            over[original] = message_text("results.SKIPPED_BY_CHOICE.over_limit", free=free, engine=engine.name, limit=limit)
+        return over
+
     def _run_engine(self, er: EngineRun) -> None:
         engine = REGISTRY.get(er.engine_id)
         if engine is None:
@@ -1044,14 +1096,21 @@ class Campaign:
         self._set_stage("engine", er.engine_id)
         self._seed(engine, er)
         settled = self.store.settled_pairs(self.run_id)
+        over_the_limit = self._found_over_the_limit(engine, er)
         for lig in self.ligands:
             original = self.back[lig.name]
             if original in er.skip and (original, er.engine_id) not in settled:
                 self.store.mark_skipped(self.run_id, original, er.engine_id, er.skip[original], code="SKIPPED_BY_CHOICE")
                 self._counts[er.engine_id]["skipped"] += 1
                 settled.add((original, er.engine_id))
+            elif original in over_the_limit and (original, er.engine_id) not in settled:      # one skipped in an earlier session is settled: not written again
+                self.store.mark_skipped(self.run_id, original, er.engine_id, over_the_limit[original], code="SKIPPED_BY_CHOICE")
+                self._counts[er.engine_id]["skipped"] += 1
+                settled.add((original, er.engine_id))
         pending = [l for l in self.ligands if (self.back[l.name], er.engine_id) not in settled]
-        total = len(self.ligands) - len(er.skip)
+        total = len(self.ligands) - len(er.skip) - len(over_the_limit)
+        if over_the_limit:                                           # the run document and the page count what the engine is given, as for the planned skips
+            self.store.update_meta(self.run_id, expected={er.engine_id: total})
         meter = ProgressMeter(total, done=total - len(pending))
         self.store.update_meta(self.run_id, seeds=self.seeds)
         self._engine_state(er.engine_id, "running", expected=total, pending=len(pending), seeds=self.seeds[er.engine_id].get("planned", []))

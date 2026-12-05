@@ -216,7 +216,7 @@ def _verdict(plan: Dict[str, Any], private: Dict[str, Any], draft: Optional[Dict
     if unhealthy:
         return Verdict(ok=False, code="ENGINE_UNHEALTHY", title=f"{unhealthy['name']} cannot start.", cause=unhealthy["message"] or None,
                        plan=plan, legacy=legacy)
-    config = run_config(plan, private, draft, name=name)
+    config = run_config(plan, private, draft, name=name, ledger=ledger)
     return Verdict(ok=True, title=plan.get("start_label", ""), message=plan.get("start_label", ""), run_config=config, plan=plan,
                    audits=_audits_for(plan, private, ledger), legacy=legacy)
 
@@ -262,9 +262,13 @@ def check_startable(plan: Union[Plan, Dict[str, Any], None] = None, prefix: Opti
             merged = dict(config)
             planned = verdict.run_config or {}
             skips = {e["engine_id"]: e.get("skip") or {} for e in planned.get("engines", [])}
-            merged["engines"] = [{**e, "skip": {**(e.get("skip") or {}), **skips.get(e.get("engine_id"), {})}} for e in config.get("engines", [])]
+            remainders = {e["engine_id"]: e.get("remainder_policy") for e in planned.get("engines", [])}
+            merged["engines"] = [{**e, "skip": {**(e.get("skip") or {}), **skips.get(e.get("engine_id"), {})},
+                                  "remainder_policy": remainders.get(e.get("engine_id"))} for e in config.get("engines", [])]
             for key in ("flexibility", "overrides", "reads_file", "ligand_dir", "plan_id", "plan_hash", "seeds"):
                 merged[key] = planned.get(key)
+            if planned.get("audited_by_plan") is not None:
+                merged["audited_by_plan"] = planned["audited_by_plan"]
             if not merged.get("flexibility"):
                 merged["flexibility"] = private_doc.get("flexibility")
             verdict.run_config = merged
