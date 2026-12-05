@@ -610,7 +610,7 @@ class Installer:
         started = time.monotonic()
         attempt = 0
         paused_s = 0.0                            # how long the user kept this step waiting (the disk was full): not its work (F133)
-        bytes_seen = {"n": 0, "activity": time.monotonic(), "attempt": 1, "stalled": False, "stop": False}
+        bytes_seen = {"n": 0, "activity": time.monotonic(), "attempt": 1, "stalled": False, "stop": False, "waiting": False}
         batcher = _LogBatcher(lambda stream, offset, lines: self._emit("step.log", component=comp.id, step=index, stream=stream, lines=lines, offset=offset))
 
         def on_progress(payload: dict) -> None:
@@ -646,6 +646,8 @@ class Installer:
         def watchdog() -> None:
             while not bytes_seen["stop"]:
                 time.sleep(0.2)
+                if bytes_seen["waiting"]:                 # the step waits for the person (a full disk): that is not the step's silence (N095)
+                    continue
                 quiet = time.monotonic() - bytes_seen["activity"]
                 if quiet >= self.stall_seconds and not bytes_seen["stalled"]:
                     bytes_seen["stalled"] = True
@@ -671,8 +673,12 @@ class Installer:
                                                                    fixes=[fix("continue", "Continue", "apply"), fix("stop", "Stop", "apply")], **err.data))
                         self.control.pause()
                         waiting_since = time.monotonic()
-                        resumed = self.control.wait(lambda: self._emit("install.paused", reason=err.code, component=comp.id, step=index, at={"component": comp.id, "step": index}),
-                                                    lambda: self._emit("install.resumed", component=comp.id, step=index))
+                        bytes_seen["waiting"] = True
+                        try:
+                            resumed = self.control.wait(lambda: self._emit("install.paused", reason=err.code, component=comp.id, step=index, at={"component": comp.id, "step": index}),
+                                                        lambda: self._emit("install.resumed", component=comp.id, step=index))
+                        finally:
+                            bytes_seen["activity"], bytes_seen["waiting"] = time.monotonic(), False     # the silence is counted from the moment the step goes on
                         paused_s += time.monotonic() - waiting_since
                         if not resumed:
                             raise InstallError("cancelled", "E_CANCELLED")
