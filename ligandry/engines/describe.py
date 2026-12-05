@@ -31,12 +31,12 @@ if TYPE_CHECKING:                                     # pragma: no cover
     from ..system import SystemInfo
     from .base import Engine, EngineStatus
 
-ORDER = ("autodock-gpu", "gnina", "vina-gpu", "boltz2", "dynamicbind")
+ORDER = ("autodock-gpu", "gnina", "vina-gpu", "boltz2", "dynamicbind", "cellgemma")
 STALE_DAYS = 7
 STATES = ("ready", "check_again", "needs_repair", "needs_rebuild", "not_installed", "not_available", "update_available",
           "installing")
 SMOKE_IDS = {"autodock-gpu": "autodock-gpu-dock", "gnina": "gnina-dock", "boltz2": "boltz2-kernels",
-             "dynamicbind": "dynamicbind-kernels"}
+             "dynamicbind": "dynamicbind-kernels", "cellgemma": "cellgemma-kernels"}
 HEALTH_CACHE_S = 300.0
 RECORD_MARGIN_S = 5.0                                 # a record is outdated only when the program changed this long after it
 _health_cache: Dict[str, tuple] = {}
@@ -50,7 +50,9 @@ def context_for(system: Optional["SystemInfo"], own_opencl: bool = False) -> _ru
     start set it where those are known."""
     if system is None:
         return _rules.Context()
+    memory = [g.memory_mb for g in system.gpus if getattr(g, "memory_mb", 0)]
     return _rules.Context(gpu_compute_capabilities=[g.compute_cap for g in system.gpus if g.compute_cap],
+                          gpu_memory_gb=max(memory) / 1024 if memory else None,
                           opencl_available=bool(system.opencl_available) or own_opencl, wsl=system.wsl, cpu_count=system.cpu_count)
 
 

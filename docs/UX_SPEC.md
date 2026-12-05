@@ -1462,7 +1462,7 @@ Acceptance:
 
 Header: `/screens/new/engines`, `features/screens-new/engines`, M3. Engine facts, limits, presets and forms come from `GET /api/engines` and `GET /api/engines/{id}/schema` (`x-ligandry` annotations, 10.7), not from the page (L2). No per-engine form code exists in the page.
 
-**Engine cards**, one per engine, in the fixed order **AutoDock-GPU (AD), GNINA (GN), Vina-GPU (VG), Boltz-2 (B2), DynamicBind (DB)**, each with its accent mark, monogram chip and glyph (8.3). An engine that is not installed shows **Install this engine** (size, time, requirements) and opens the same install sheet as Setup without leaving the step.
+**Engine cards**, one per engine, in the fixed order **AutoDock-GPU (AD), GNINA (GN), Vina-GPU (VG), Boltz-2 (B2), DynamicBind (DB), CellGemma (CG)**, each with its accent mark, monogram chip and glyph (8.3); CellGemma, which predicts a cell's response and does not dock, has no accent colour yet (a sixth hue must pass the colour-blind separation check of every pair), so its chip prints `CG` and its name in the neutral ink, and its card says that it does not dock, does not use the protein and returns no pose (`CG-NOT-DOCKING`), and that it is for research only (`CG-RESEARCH-ONLY`). An engine that is not installed shows **Install this engine** (size, time, requirements) and opens the same install sheet as Setup without leaving the step.
 
 ```
  +-- [AD] AutoDock-GPU ------------------------------------------------ Ready - tested 2 min ago - GPU 1 --+
@@ -1550,7 +1550,7 @@ Keyboard: each card is a group whose first stop is the `Use this engine` checkbo
 Acceptance:
 - **AC-NEW.ENGINES-01** A preset shows its values; editing one turns the chip to Custom with a diff. [C]
 - **AC-NEW.ENGINES-02** No page code contains an engine limit or parameter label: all come from the description. [U, lint]
-- **AC-NEW.ENGINES-03** Vina-GPU, Boltz-2 and DynamicBind cards show `Not verified` and no time estimate. [C]
+- **AC-NEW.ENGINES-03** Vina-GPU, Boltz-2, DynamicBind and CellGemma cards show `Not verified` and no time estimate. [C]
 - **AC-NEW.ENGINES-04** Selecting `lsmet` `sd` with the automatic budget on is blocked with the one-click fix. [E2E]
 - **AC-NEW.ENGINES-05** The seed is concrete before Review. [E2E]
 - **AC-NEW.ENGINES-06** Boltz-2 selected with no alignment choice leaves `msa_server` open and blocks Start with 409. [E2E]

@@ -527,7 +527,7 @@ function Results({ id }: { id: string }) {
     const seen = new Set<string>();
     for (const w of summaryDoc?.cofactor_warnings ?? []) {
       if (!w?.engine || seen.has(w.engine)) continue;
-      if (w.cofactors_excluded || w.waters_excluded || (w.receptor_mode && w.receptor_mode !== "holo")) {
+      if (w.cofactors_excluded || w.waters_excluded || (w.receptor_mode && w.receptor_mode !== "holo" && w.receptor_mode !== "not_used")) {
         seen.add(w.engine);
         out.push({
           engine: w.engine,
@@ -540,7 +540,7 @@ function Results({ id }: { id: string }) {
     }
     for (const [eng, cell] of Object.entries(summaryDoc?.per_engine ?? {})) {
       if (seen.has(eng)) continue;
-      if (cell?.cofactors_excluded || cell?.waters_excluded || (cell?.receptor_mode && cell.receptor_mode !== "holo")) {
+      if (cell?.cofactors_excluded || cell?.waters_excluded || (cell?.receptor_mode && cell.receptor_mode !== "holo" && cell.receptor_mode !== "not_used")) {
         seen.add(eng);
         out.push({
           engine: eng,

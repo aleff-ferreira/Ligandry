@@ -15,7 +15,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from ..messages import load as _catalogue
 from ..runtime import Health, probe
@@ -113,7 +113,7 @@ def limits_from_plan(doc: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any
 class Engine(ABC):
     id: str = ""
     name: str = ""
-    short: str = ""                       # two-letter id used in catalogue ids and notice codes (adg, gn, vg, b2, db)
+    short: str = ""                       # two-letter id used in catalogue ids and notice codes (adg, gn, vg, b2, db, cg)
     component: str = ""                   # installer component that provides this engine
     capabilities: frozenset = frozenset() # needs_box, needs_pdbqt, returns_pose, co_folds, ...
     ligand_formats: Tuple[str, ...] = ()  # structure files the engine reads, best first; () = SMILES only
@@ -126,9 +126,9 @@ class Engine(ABC):
     # ---- card facts (API_CONTRACT 4.16); each adapter states its own ---------------------------------------------
     runtime_model: str = "per_ligand"     # per_ligand | batch
     needs_box: str = "required"           # required | box_or_reference | optional_hint | none
-    protein_treatment: str = "rigid"      # rigid | rigid_unless_flexres | predicted | moves
+    protein_treatment: str = "rigid"      # rigid | rigid_unless_flexres | predicted | moves | not_used (the engine never reads the protein)
     metal_treatment: Optional[str] = None # "plain_ion": the scoring function has no term for a metal's coordination (AutoDock4); None: not assessed
-    molecule_treatment: str = "free_bonds_from_file"   # free_bonds_from_file | own_perception_or_file | generated
+    molecule_treatment: str = "free_bonds_from_file"   # free_bonds_from_file | own_perception_or_file | generated | smiles_text (no structure at all)
     pose_format: str = "none"             # pdbqt | sdf | pdb | none
     pose_collected: bool = False
     pose_frame: str = "receptor"          # receptor | prediction
@@ -147,6 +147,15 @@ class Engine(ABC):
 
     @abstractmethod
     def parse(self, job: JobSpec, stdout: str) -> Result: ...
+
+    def check_params(self, params: Mapping[str, Any]) -> List[str]:
+        """Optional: sentences saying why a screen with these settings cannot run (the planner turns each into a blocker); [] when it can."""
+        return []
+
+    def rule_covers(self, problem: str, rule_codes: Set[str]) -> bool:
+        """Optional: whether a rule of this engine that is raising a blocker (`rule_codes`) already says the problem `check_params` found, and
+        says it with a fix of its own: the planner then keeps the rule's blocker and not the same thing twice."""
+        return False
 
     def prepare(self, job: JobSpec) -> None:
         """Optional: write input files (YAML, CSV, grids) into job.workdir before the command runs."""

@@ -301,7 +301,7 @@ start). Jobs (4.15) are kept in memory only. A server that is asked to stop ends
 type Evidence  = 'measured_here' | 'your_history' | 'engine_docs' | 'estimate' | 'unverified'
 type Severity  = 'info' | 'heads_up' | 'decision' | 'blocker' | 'failure' | 'invalid'
 type Direction = 'lower_better' | 'higher_better'
-type EngineId  = 'autodock-gpu' | 'gnina' | 'vina-gpu' | 'boltz2' | 'dynamicbind' | string   // string: engines registered by tests
+type EngineId  = 'autodock-gpu' | 'gnina' | 'vina-gpu' | 'boltz2' | 'dynamicbind' | 'cellgemma' | string   // string: engines registered by tests
 type ReadsFile = 'pdbqt' | 'sdf' | 'smiles' | 'pdb'
 type Honour    = 'honoured' | 'changed' | 'n/a'
 type Vec3      = [number, number, number]
@@ -710,7 +710,7 @@ Goal cards, resolved for this host.
 ```ts
 interface ProfileDoc {
   profiles: {
-    id: 'starter' | 'minimal' | 'docking' | 'full' | 'hpc-worker' | 'example_only' | 'gnina' | 'boltz2' | 'dynamicbind'
+    id: 'starter' | 'minimal' | 'docking' | 'full' | 'hpc-worker' | 'example_only' | 'gnina' | 'boltz2' | 'dynamicbind' | 'cellgemma'
     title: string; body: string                   // final copy of the card
     preselected: boolean                          // the Starter on first visit
     available: boolean; reason: string | null; state_id: string | null       // blocked cards (S05 GNINA on 20.04, DynamicBind on Blackwell OD5)
@@ -1003,7 +1003,10 @@ Cancellation is cooperative: the job stops at its next safe point and ends `canc
 Every existing field stays: `id`, `name`, `component`, `capabilities[]`, `installed`, `message` **[code]**. The
 specification's `describe()` adds the fields below. `GET /api/engines/{id}` returns one `EngineDoc` (**404** unknown
 engine) and is the detail page's source; `GET /api/engines` returns the list in the fixed order AutoDock-GPU, GNINA,
-Vina-GPU, Boltz-2, DynamicBind (today's registry order **[code]**).
+Vina-GPU, Boltz-2, DynamicBind, CellGemma (today's registry order **[code]**). CellGemma does not dock: it predicts how a cell's gene
+expression responds to a molecule (docs/design/notes/cellgemma.md), so `needs_box` is `none`, `protein.treatment` is `not_used`,
+`molecule.treatment` is `smiles_text` (the SMILES is written into a text prompt; no structure is built), `reads_file` is `smiles`,
+`pose.format` is `none` with `collected: false`, and its results carry `receptor_mode: 'not_used'` and no pose.
 
 ```ts
 interface EngineDoc {
@@ -1013,14 +1016,14 @@ interface EngineDoc {
   version: string | null; state: EngineState                 // version: DynamicBind's is the commit its source folder is at (12 characters)
   health: EngineHealth                                       // 4.18
   selftest: SmokeTest | null; selftest_stale: boolean       // older than 7 days or environment changed
-  verified: boolean                                          // false for vina-gpu, boltz2, dynamicbind until measured here (every claim carries 'Not verified')
+  verified: boolean                                          // false for vina-gpu, boltz2, dynamicbind, cellgemma until measured here (every claim carries 'Not verified')
   blocked: { code: string; reason: string } | null           // DB-BLACKWELL (OD5), VG-NO-OPENCL
   runtime_model: 'per_ligand' | 'batch'
   ligand_formats: string[]; receptor_format: string | null   // from the class [code]
   reads_file: ReadsFile; reads_file_rule: string            // 'auto: PDBQT when settings differ from defaults' for GNINA
   needs_box: 'required' | 'box_or_reference' | 'optional_hint' | 'none'
-  protein: { treatment: 'rigid' | 'rigid_unless_flexres' | 'predicted' | 'moves'; sentence: string }
-  molecule: { treatment: 'free_bonds_from_file' | 'own_perception_or_file' | 'generated'; sentence: string }
+  protein: { treatment: 'rigid' | 'rigid_unless_flexres' | 'predicted' | 'moves' | 'not_used'; sentence: string }   // not_used: the engine never reads the protein
+  molecule: { treatment: 'free_bonds_from_file' | 'own_perception_or_file' | 'generated' | 'smiles_text'; sentence: string }   // smiles_text: no structure at all
   card: { what: string; protein: string; molecule: string; score: string; reads: string }   // the final copy of the engine card
   score: { primary: ScoreDef; extras: ScoreDef[] }
   limits: Limits; quality_bands: QualityBands | null

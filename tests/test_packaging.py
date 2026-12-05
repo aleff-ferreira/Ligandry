@@ -135,6 +135,8 @@ def test_the_wheel_carries_the_interface_the_manifests_and_no_test_hooks(wheels)
     assert patches == {f"ligandry/components/patches/{p.name}" for p in (ROOT / "ligandry" / "components" / "patches").glob("*.patch")}
     assert "ligandry/components/patches/dynamicbind-save-poses.patch" in patches
     assert "ligandry/engines/dynamicbind_worker.py" in names
+    assert {"ligandry/engines/cellgemma_worker.py", "ligandry/cellgemma.py", "ligandry/reference/cellgemma_files.json",
+            "ligandry/components/cellgemma.toml"} <= set(names)                                   # the worker runs from the wheel's own file, the table checks the model
     assert "ligandry/shortcut.ico" in names
     assert not [n for n in names if "_testing" in n]                                       # SEC-9
     assert "Provides-Extra: server" in meta

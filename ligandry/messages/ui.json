@@ -1488,7 +1488,7 @@
   "ui.campaign_new.treatments": "Water treatments",
   "ui.campaign_new.engines": "Engines",
   "ui.campaign_new.applicability_title": "Engine applicability matrix",
-  "ui.campaign_new.applicability_note": "Solvent-insensitive models (Boltz-2 sequence-only, DynamicBind protein-only) collapse duplicate water-only treatments instead of wasting compute.",
+  "ui.campaign_new.applicability_note": "Solvent-insensitive models (Boltz-2 sequence-only, DynamicBind protein-only, CellGemma without the protein) collapse duplicate water-only treatments instead of wasting compute.",
   "ui.campaign_new.launch": "Launch campaign matrix",
   "ui.campaign_detail.title": "Campaign matrix",
   "ui.campaign_detail.cells_title": "Cells & seed drill-down",
