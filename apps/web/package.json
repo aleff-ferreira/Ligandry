@@ -37,6 +37,7 @@
     "test:e2e:all": "playwright test --project=mock --project=mock-reduced-motion --project=mock-forced-colors --project=mock-light --project=gallery",
     "test:e2e:gallery": "playwright test --project=gallery",
     "test:e2e:honesty": "playwright test --project=mock --project=mock-reduced-motion e2e/specs/honesty",
+    "test:e2e:install": "playwright test -c e2e/install/playwright.config.ts --project=mock",
     "test:e2e:smoke": "playwright test --project=mock e2e/specs/smoke",
     "test:e2e:visual": "playwright test --project=visual",
     "test:watch": "vitest",
