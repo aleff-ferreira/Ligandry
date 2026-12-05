@@ -77,7 +77,8 @@ export function PreflightRow({ check, showDetails = false, onFix, busy = false, 
             <span className="font-[500] text-ink">{check.title}</span>
             {check.evidence ? <EvidenceChip evidence={check.evidence} /> : null}
           </div>
-          {pending ? <Skeleton lines={1} delayMs={0} label={copy('ui.setup.check.running')} /> : <p className="text-sm text-ink-2">{check.detail}</p>}
+          {/* A row still being checked says what it has to say; the skeleton is for one that has nothing to say yet. */}
+          {pending && !check.detail ? <Skeleton lines={1} delayMs={0} label={copy('ui.setup.check.running')} /> : <p className="text-sm text-ink-2">{check.detail}</p>}
         </div>
         {why ? (
           <Popover label={copy('ui.setup.check.why_popover')} trigger={<Button size="sm" variant="ghost">{copy('ui.action.why')}</Button>}>
