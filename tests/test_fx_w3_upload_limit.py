@@ -7,6 +7,7 @@ guard in front of the four routes that take an upload. These tests give each of 
 
 import asyncio
 import json
+import re
 
 import pytest
 from starlette.requests import Request
@@ -142,3 +143,16 @@ def test_what_is_not_an_upload_is_not_the_guards(client):
     kmers = {"fasta": ">p\n" + "ACDEFGHIK" * 200, "min_len": 3, "max_len": 3}                  # 1.8 kB of JSON, over this test's limit of 1 kB
     assert client.post("/api/libraries/kmers", json=kmers).status_code == 201
     assert client.get("/api/libraries").status_code == 200
+
+
+def test_every_route_that_takes_a_multipart_body_is_in_front_of_the_guard():
+    """The guard names its routes: a new upload route that is not listed would be spooled to disk whole again. The OpenAPI document says which
+    routes take a multipart body."""
+    document = app.openapi()["paths"]
+    taking = [(path, method) for path, methods in document.items() for method, op in methods.items()
+              if "multipart/form-data" in ((op.get("requestBody") or {}).get("content") or {})]
+    assert len(taking) >= 4, taking
+    for path, method in taking:
+        sample = re.sub(r"\{[^}]+\}", "0123456789ab", path)
+        scope = {"type": "http", "method": method.upper(), "path": sample, "headers": [(b"content-type", b"multipart/form-data; boundary=x")]}
+        assert uploadlimit.upload_of(scope) is not None, f"{method.upper()} {path} takes a file and is not in uploadlimit.UPLOADS"
