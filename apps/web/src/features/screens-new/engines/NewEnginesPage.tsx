@@ -8,7 +8,7 @@ import { asAppError, consensusPresetsQuery, engineSchemaQuery, enginesQuery, typ
 import { normalizePresets, normalizeSchema } from '../../../shared/form';
 import { formatList } from '../../../shared/lib';
 import { copy } from '../../../shared/messages';
-import { DecisionInbox, SoftLink, StepFrame, focusPlanField, openDecisions, useDecisionActions, useWizard, type PatchMeta } from '../../../shared/plan';
+import { DecisionInbox, NaTzPanel, SoftLink, StepFrame, focusPlanField, openDecisions, useDecisionActions, useWizard, type PatchMeta } from '../../../shared/plan';
 import { useFeature, useFixRunner, type MarginNotes } from '../../../shared/shell';
 import { Button, EmptyState, ErrorPanel, Skeleton } from '../../../shared/ui';
 import { EngineCard } from './EngineCard';
@@ -97,6 +97,9 @@ export function NewEnginesPage() {
             <DecisionInbox decisions={stepDecisions} onAnswer={answer} engineName={nameOf} policiesHref="/settings/policies" showAnswered={false} />
           </section>
         ) : null}
+
+        {/* The AutoDock4Zn NA-TZ retype: drawn only when supplied maps with TZ atoms meet molecules with atoms typed NA (API_CONTRACT 5.9a) */}
+        <NaTzPanel />
 
         {engines.isPending ? (
           <Skeleton lines={6} label={copy('ui.state.loading')} />

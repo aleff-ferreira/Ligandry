@@ -24,7 +24,7 @@ const COFACTOR_DOC = {
   models: 1,
   model_chosen: 1,
   chains: [{ id: 'A', residues: 212, keep: true, kind: 'protein', gaps: [{ after: 210, before: 219, missing: 8 }] }],
-  altlocs: [],
+  altlocs: { atoms: 0, policy: 'highest_occupancy', near_pocket: null, labels: [] },
   waters: { count: 112, choice: 'remove' },
   hetero: [
     { key: 'GOL', resname: 'GOL', count: 3, atoms: 18, category: 'additive', role_label: 'glycerol', default: 'remove', choice: 'remove', per_engine: [] },

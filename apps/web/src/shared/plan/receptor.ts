@@ -37,8 +37,12 @@ export interface NormalizedReceptor {
   models: number;
   modelChosen: number;
   chains: NormalizedChain[];
+  /** How many atoms have alternate positions (`altlocs.atoms`). */
   altlocCount: number;
-  altlocChoice: 'highest_occupancy' | 'A' | 'B';
+  /** The server's policy for them: `highest_occupancy`, or the label of one position (`A`, `B`, ...; any label that is in the file). */
+  altlocChoice: string;
+  /** The labels of the alternate positions in the file, as the server lists them; empty when it names none. */
+  altlocLabels: string[];
   waterCount: number;
   waterChoice: 'remove' | 'keep' | 'selected';
   additives: NormalizedHetero[];
@@ -84,16 +88,13 @@ export function normalizeReceptor(raw: ReceptorDoc): NormalizedReceptor {
     waterChoice = w.choice === 'keep' ? 'keep' : w.choice === 'selected' ? 'selected' : 'remove';
   }
 
-  // Altlocs: array in fake-api, {count, choice} or array in contract
-  let altlocCount = 0;
-  let altlocChoice: 'highest_occupancy' | 'A' | 'B' = 'highest_occupancy';
-  if (Array.isArray(rec.altlocs)) {
-    altlocCount = rec.altlocs.length;
-  } else if (rec.altlocs && typeof rec.altlocs === 'object') {
-    const a = rec.altlocs as Record<string, unknown>;
-    altlocCount = typeof a.count === 'number' ? a.count : 0;
-    if (a.choice === 'A' || a.choice === 'B') altlocChoice = a.choice;
-  }
+  // Alternate positions: the contract (5.2) and the server send `{atoms, policy, near_pocket, labels}`; the fake API sent a list of the atoms, or `{count, choice}`.
+  // The policy is `highest_occupancy` or the label of one position; the server accepts any label that is in the file, so it is not narrowed to A and B.
+  const choicesRaw = rec.choices && typeof rec.choices === 'object' ? (rec.choices as Record<string, unknown>) : null;
+  const altRaw = rec.altlocs && typeof rec.altlocs === 'object' && !Array.isArray(rec.altlocs) ? (rec.altlocs as Record<string, unknown>) : null;
+  const altlocCount = Array.isArray(rec.altlocs) ? rec.altlocs.length : typeof altRaw?.atoms === 'number' ? altRaw.atoms : typeof altRaw?.count === 'number' ? altRaw.count : 0;
+  const altlocChoice = [altRaw?.policy, altRaw?.choice, choicesRaw?.altloc].find((v): v is string => typeof v === 'string' && v !== '') ?? 'highest_occupancy';
+  const altlocLabels = Array.isArray(altRaw?.labels) ? altRaw.labels.filter((l): l is string => typeof l === 'string' && l !== '') : [];
 
   // Hetero groups
   const heteroRaw = Array.isArray(rec.hetero) ? (rec.hetero as Record<string, unknown>[]) : [];
@@ -205,6 +206,7 @@ export function normalizeReceptor(raw: ReceptorDoc): NormalizedReceptor {
     chains,
     altlocCount,
     altlocChoice,
+    altlocLabels,
     waterCount,
     waterChoice,
     additives,

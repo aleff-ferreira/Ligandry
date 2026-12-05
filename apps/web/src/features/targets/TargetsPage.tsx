@@ -3,7 +3,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { asAppError, receptorsQuery } from '../../shared/api';
+import { asAppError, capNote, receptorsPageQuery, receptorsQuery } from '../../shared/api';
 import { formatCount, formatHash } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { useBreadcrumb, useSearchFocus } from '../../shared/shell';
@@ -16,6 +16,8 @@ export function TargetsPage() {
   useSearchFocus(useCallback(() => searchRef.current?.focus(), []));
 
   const { data, error, isPending, refetch } = useQuery(receptorsQuery());
+  // The list reads every page of targets up to the cap (F188), and says so when the server has more than that.
+  const cappedTargets = capNote(useQuery(receptorsPageQuery()).data);
 
   const rows = useMemo(() => {
     const all = data ?? [];
@@ -84,6 +86,11 @@ export function TargetsPage() {
         />
       ) : (
         <div className="panel-scroll">
+          {cappedTargets ? (
+            <p className="pb-2 text-sm text-ink-3" data-list-capped="">
+              {cappedTargets}
+            </p>
+          ) : null}
           <table className="w-full border-collapse text-sm">
             <caption className="sr-only">{copy('ui.targets.title')}</caption>
             <thead>
