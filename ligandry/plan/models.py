@@ -33,6 +33,12 @@ class Range(BaseModel):
     high: float
 
 
+def pointer_token(name: str) -> str:
+    """One segment of a JSON Pointer (RFC 6901) for a name: `~` is written `~0` and `/` is written `~1`, so that a molecule called
+    `(+/-)-warfarin` is one segment of the path of a patch and not three."""
+    return name.replace("~", "~0").replace("/", "~1")
+
+
 class Fix(BaseModel):
     id: str
     label: str
