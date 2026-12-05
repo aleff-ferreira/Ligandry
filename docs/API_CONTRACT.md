@@ -885,6 +885,11 @@ Starts the install described by a plan.
 Request: `{ plan_hash: string; dry_run?: boolean; source?: 'browser' | 'terminal' }`.
 Response **202**: `{ install_id: Id; events_url: '/api/install/{id}/events'; state_url: '/api/install/{id}'; notices?: Notice[] }`
 (`notices` names a stale lock that was cleared, S33).
+The install runs as its own process and follows Settings, Network (4.22, 4.23) **[code]**: the server tells it which data folder holds the
+settings (`LIGANDRY_DATA`, which can differ from the prefix a person chose), its downloads and probes go through the proxy, the no-proxy list
+and the certificate file, the programs it starts (uv, micromamba, git, curl) receive them as the standard variables, and with Work offline on a step
+that needs a download fails with `E_OFFLINE` before any request is made (the component's `error`; the terminal face exits with its `network` code). A
+verified file that is already in the cache needs no download. Per-tool command-line flags are not used, and `install.sh` reads the proxy variables of its own environment, not the settings.
 Errors: **409** `E_LOCKED` `{ error.subject: {kind:'install', id}, current: InstallState }` (another install runs; a stale
 lock with a dead pid is cleared automatically and reported as a notice), **409** `PLAN_STALE` (the host, prefix or
 manifests changed since the plan: `error.fixes` has `recheck`; body `current: InstallPlan` holds the fresh plan),
@@ -930,11 +935,6 @@ Files: `ligandry/install_jobs.py` (state rebuilt from the journal; pid liveness 
 
 ### 4.11 `GET /api/install/{id}/events`, `GET /api/install/{id}/log`
 
-The install runs as its own process and follows Settings, Network (4.22, 4.23) **[code]**: the server tells it which data folder holds the
-settings (`LIGANDRY_DATA`, which can differ from the prefix a person chose), its downloads and probes go through the proxy, the no-proxy list
-and the certificate file, the programs it starts (uv, micromamba, git, curl) receive them as the standard variables, and with Work offline on a step
-that needs a download fails with `E_OFFLINE` before any request is made (the component's `error`; the terminal face exits with its `network` code). A
-verified file that is already in the cache needs no download. Per-tool command-line flags are not used, and `install.sh` reads the proxy variables of its own environment, not the settings.
 The install stream (v2 framing, 1.6). Query: `after`, `epoch`. Events: section 11.1. Log lines are not in the event
 ring: `step.log` batches carry an `offset` into `<prefix>/logs/install-<id>.log`, which `GET /api/install/{id}/log`
 serves (`?offset=&limit=&component=&stream=`, response `{ lines: string[]; offset: number; next_offset: number; total: number }`).
@@ -1207,6 +1207,7 @@ interface SettingsDoc {
   privacy: { pdb_fetch: boolean; msa_server: boolean; update_checks: 'manual'; model_downloads: boolean; compound_lookup: boolean; sends: { feature: string; what: string }[] }   // compound_lookup (default true): a compound name, CAS number or CID may be sent to PubChem when a molecule is looked up (6.3); sends: one entry per feature that contacts a host
   advanced: { expert_controls: boolean; lan_access: boolean; port: number; background_at_login: boolean; log_level: 'info' | 'debug'; allow_server_paths: boolean }
   about: { version: string; licences_url: string; citations: object[] }
+  not_applied: Record<string, string>                      // the settings that are stored and shown but that nothing in this version reads: dotted path -> one plain sentence
   updated_at: Timestamp; etag: string
 }
 interface NetworkSettings { proxy_url: string | null; no_proxy: string | null; ca_file: string | null; mirrors: { github: string | null; pypi: string | null; conda: string | null; python: string | null }; github_token_set: boolean; proxy_auth_set: boolean; work_offline: boolean }
@@ -1262,7 +1263,6 @@ interface SettingDefault {
   unit: string | null                         // what a control prints beside the number: 'Å', '%', 'threads'
   minimum: number | null; exclusive_minimum: boolean; maximum: number | null   // the limits the server refuses outside of
   step: number | null                         // the step a control offers
-  not_applied: Record<string, string>                      // the settings that are stored and shown but that nothing in this version reads: dotted path -> one plain sentence
   recommended: { min: number; max: number } | null    // the band Ligandry recommends inside the limits (grid spacing 0.25 to 0.5 Å)
   options: string[] | null                    // the values of an enumeration, in the order a control lists them
   reason: string | null                       // one sentence of why this is the default
@@ -2114,6 +2114,10 @@ leaves out of its own three. It is the list the notices bell shows: its length i
 `POST /api/home/attention/{id}/snooze` body `{ days: 7 }` (7 is the only value) → **200** `{ ok: true, snoozed_until: string }`: the item is hidden for 7 days and comes back sooner only if it resolved and
 happened again. Errors: **404** `E_NOT_FOUND` (no item has that id now: it may have resolved), **409** `BLOCKING` (the item blocks what the person came to do and cannot be snoozed; `fixes` names
 what to do), 422. Snoozes are kept in `<data>/notices.json` (`{ snoozed: { <id>: { until, at } } }`).
+
+`DELETE /api/home/attention/snoozes` (`clearAttentionSnoozes`; Settings, Advanced, "Reset snoozed notices") → **200** `{ ok: true, cleared: number }`: forgets every snooze (the file goes with them: nothing else
+is in it), so each notice is listed again on Home, in the bell and in the status count. `cleared` is how many notices were still snoozed and are listed again; a snooze that had run out hid nothing and is not
+counted, a damaged file is cleared too and counts none. A notice that resolved meanwhile is simply not there. The route has the guards of every mutating route (the session, `Host` and `Origin`, 1.1).
 Files: `ligandry/api/home.py`, `ligandry/plan/store.py` (`open_decisions_of`), `ligandry/runstore.py`, `ligandry/system.py`.
 
 ### 7.11 `GET /api/runs/{id}/record`, `POST /api/runs/{id}/record/verify`, `PATCH /api/runs/{id}/record`
@@ -2170,10 +2174,6 @@ interface Receipt {
   claim: 'free_bonds' | 'box' | 'seed' | 'engine_version' | 'runs_and_stop_reason' | 'search_budget' | 'protein_used' | 'command' | 'frozen_bonds_held' | 'pose_inside_box' | 'files' | 'device'
   subject: { ligand: string | null; engine: EngineId | null; batch: string | null }
   planned: Figure | string | object; observed: Figure | string | object | null
-
-`DELETE /api/home/attention/snoozes` (`clearAttentionSnoozes`; Settings, Advanced, "Reset snoozed notices") → **200** `{ ok: true, cleared: number }`: forgets every snooze (the file goes with them: nothing else
-is in it), so each notice is listed again on Home, in the bell and in the status count. `cleared` is how many notices were still snoozed and are listed again; a snooze that had run out hid nothing and is not
-counted, a damaged file is cleared too and counts none. A notice that resolved meanwhile is simply not there. The route has the guards of every mutating route (the session, `Host` and `Origin`, 1.1).
   verdict: 'confirmed' | 'differs' | 'not_verifiable' | 'not_applicable' | 'pending'
   reason: string | null                                   // 'GNINA does not report this'
   source: { file: string | null; line: number | null; field: string | null }
@@ -3293,7 +3293,9 @@ Open items the implementation must settle (each is a line in `docs/CONTRACTS_CHA
 | `PUT` | `/api/settings/policies/{id}` | new | 7.9 | `ligandry/api/plan.py` |
 | `DELETE` | `/api/settings/policies/{id}` | new | 7.9 | `ligandry/api/plan.py` |
 | `GET` | `/api/home` | new | 7.10 | `ligandry/api/plan.py` |
+| `GET` | `/api/home/attention` | new | 7.10 | `ligandry/api/plan.py` |
 | `POST` | `/api/home/attention/{id}/snooze` | new | 7.10 | `ligandry/api/plan.py` |
+| `DELETE` | `/api/home/attention/snoozes` | new | 7.10 | `ligandry/api/plan.py` |
 | `GET` | `/api/runs/{id}/record` | new | 7.11 | `ligandry/api/plan.py` |
 | `POST` | `/api/runs/{id}/record/verify` | new | 7.11 | `ligandry/api/plan.py` |
 | `PATCH` | `/api/runs/{id}/record` | new | 7.11 | `ligandry/api/plan.py` |
@@ -3348,5 +3350,3 @@ Open items the implementation must settle (each is a line in `docs/CONTRACTS_CHA
 | `GET` | `/api/validity/reference` | new | 9.6 | `ligandry/api/validity.py` |
 | `GET` | `/api/samples` | new | 10.1 | `ligandry/api/samples.py` |
 | `POST` | `/api/samples/{id}/open` | new | 10.2 | `ligandry/api/samples.py` |
-| `GET` | `/api/home/attention` | new | 7.10 | `ligandry/api/plan.py` |
-| `DELETE` | `/api/home/attention/snoozes` | new | 7.10 | `ligandry/api/plan.py` |
