@@ -164,8 +164,9 @@ def restyle(document):
             return [walk(item) for item in node]
         if not isinstance(node, dict):
             return node
-        if set(node) == {"$ref"}:
-            return {"allOf": [{"$ref": "#/components/schemas/" + names[node["$ref"].rsplit("/", 1)[-1]]}]}
+        if isinstance(node.get("$ref"), str):                # a `$ref`, alone or with siblings (`default`, `description`: Pydantic writes both)
+            siblings = {key: (value if key in verbatim else walk(value)) for key, value in node.items() if key != "$ref"}
+            return {"allOf": [{"$ref": "#/components/schemas/" + names[node["$ref"].rsplit("/", 1)[-1]]}], **siblings}
         branches = node.get("anyOf")
         if isinstance(branches, list) and len(branches) == 2 and {"type": "null"} in branches:
             other = next(b for b in branches if b != {"type": "null"})
