@@ -836,6 +836,7 @@
   "ui.run.live.resume": "Resume",
   "ui.run.live.stop": "Stop",
   "ui.run.live.restart": "Restart",
+  "ui.run.live.continue": "Continue",
   "ui.run.live.open_results": "Results",
   "ui.run.live.open_problems": "Problems ({count})",
   "ui.run.live.open_consensus": "Consensus",

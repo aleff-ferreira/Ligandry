@@ -199,6 +199,18 @@
   "results.live.log_title": "Engine log",
   "results.live.log_empty": "No log lines recorded yet.",
   "results.live.log_dropped": "{count} earlier lines trimmed from the live buffer.",
+  "results.live.pausing_reason": "Pausing: waiting for {waiting_for} to finish.",
+  "results.live.pausing_reason_eta": "Pausing: waiting for {waiting_for} to finish, about {eta} left.",
+  "results.live.stopping_reason_pause": "The screen is stopping, so it cannot be paused.",
+  "results.live.stopping_reason_resume": "The screen is stopping, so it cannot be resumed.",
+  "results.live.stopping_reason_stop": "The screen is stopping.",
+  "results.live.stopping_banner": "The screen is stopping. What is finished is kept.",
+  "results.live.continue_help": {
+    "one": "Continue where it stopped: {done} finished result is kept and not redone.",
+    "other": "Continue where it stopped: {done} finished results are kept and not redone."
+  },
+  "results.live.continue_help_none": "Continue where it stopped: nothing is finished yet, so the screen starts from the first molecule.",
+  "results.live.interrupted": "This screen stopped when Ligandry stopped. What was finished is kept.",
   "results.problems.filter_label": "Show",
   "results.problems.filter_all": "All ledger rows",
   "results.problems.filter_problems": "Problems only",
