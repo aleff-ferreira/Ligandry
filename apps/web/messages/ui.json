@@ -481,6 +481,8 @@
   "ui.list.clear_filters": "Clear filters",
   "ui.list.search": "Search",
   "ui.list.showing": "Showing {shown} of {total}",
+  "ui.list.capped": "Showing the first {shown} of {total}. The rest is not loaded here, and a search looks only at these.",
+  "ui.list.capped_controls": "Showing the first {shown} of {total}. Sorting, filters and counts on this page cover only these.",
   "ui.list.rows": "rows",
   "ui.placeholder.title": "{screen} is not built yet",
   "ui.placeholder.body": "This screen arrives with milestone {milestone} (stream {owner}). The route, the shell and the fake API are ready for it.",

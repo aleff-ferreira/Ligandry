@@ -5,16 +5,20 @@
 // dismisses a Decision: it is stored, it blocks Start, and an answered one stays visible and can be changed until Start.
 import { useId, useState } from 'react';
 import type { Decision, DecisionOption } from './decisionTypes';
+import { asAppError, type AppError } from '../api';
 import { formatClock, formatCount, formatList } from '../lib';
 import { copy } from '../messages';
-import { Button, StatusPill, Tag, cn } from '../ui';
+import { Button, ErrorPanel, StatusPill, Tag, cn } from '../ui';
 import { SoftLink } from './SoftLink';
 import { WhyNot } from './WhyNot';
 
 export interface DecisionCardProps {
   decision: Decision;
-  /** Records the answer. Never called for an option that needs a written acknowledgement (see `onAcknowledge`). */
-  onAnswer: (decision: Decision, option: DecisionOption) => void;
+  /**
+   * Records the answer. Never called for an option that needs a written acknowledgement (see `onAcknowledge`). An answer that is a request (a choice of the
+   * receptor) returns its promise: the card is busy until it is settled, and shows why when it is refused, with the option still chosen to try again.
+   */
+  onAnswer: (decision: Decision, option: DecisionOption) => void | Promise<unknown>;
   /** An option that needs an acknowledgement is answered where the acknowledgement lives (the Flexibility step), not here. */
   onAcknowledge?: (decision: Decision, option: DecisionOption) => void;
   /** Display names of engines by id (`autodock-gpu` to `AutoDock-GPU`). */
@@ -36,6 +40,9 @@ export function DecisionCard({ decision, onAnswer, onAcknowledge, engineName = (
   const [editing, setEditing] = useState(false);
   // Nothing is preselected when the Decision is open (L5); when changing an answer the current one is the starting point.
   const [chosen, setChosen] = useState<string | null>(null);
+  // An answer that is a request is on its way (`pending`), or was refused (`failure`).
+  const [pending, setPending] = useState(false);
+  const [failure, setFailure] = useState<AppError | null>(null);
   const option = decision.options.find((o) => o.id === chosen) ?? null;
   const current = answered ? decision.options.find((o) => o.id === answered.option) : null;
   const affectsEngines = formatList((decision.affects.engines ?? []).map(engineName));
@@ -86,8 +93,23 @@ export function DecisionCard({ decision, onAnswer, onAcknowledge, engineName = (
   const needsAck = Boolean(option?.needs_ack);
   const hint = `${uid}-hint`;
   const apply = () => {
-    if (!option || needsAck) return;
-    onAnswer(decision, option);
+    if (!option || needsAck || pending) return;
+    setFailure(null);
+    const result = onAnswer(decision, option);
+    if (result && typeof (result as Promise<unknown>).then === 'function') {
+      setPending(true);
+      (result as Promise<unknown>).then(
+        () => {
+          setPending(false);
+          setEditing(false);
+        },
+        (error: unknown) => {
+          setPending(false);
+          setFailure(asAppError(error));
+        },
+      );
+      return;
+    }
     setEditing(false);
   };
 
@@ -137,7 +159,7 @@ export function DecisionCard({ decision, onAnswer, onAcknowledge, engineName = (
             <WhyNot id={`${uid}-ack`} reason={copy('plan.decision.ack_why')} />
           </>
         ) : (
-          <Button variant="primary" onClick={apply} loading={busy} disabledReason={busy ? copy('plan.decision.applying') : option ? undefined : copy('plan.decision.choose_first')}>
+          <Button variant="primary" onClick={apply} loading={busy || pending} disabledReason={busy || pending ? copy('plan.decision.applying') : option ? undefined : copy('plan.decision.choose_first')}>
             {option ? copy('plan.decision.apply_named', { label: option.label }) : copy('plan.decision.apply')}
           </Button>
         )}
@@ -152,6 +174,11 @@ export function DecisionCard({ decision, onAnswer, onAcknowledge, engineName = (
           </SoftLink>
         ) : null}
       </div>
+      {failure ? (
+        <div className="clear-both" data-decision-failed="">
+          <ErrorPanel error={failure} alert />
+        </div>
+      ) : null}
     </fieldset>
   );
 }

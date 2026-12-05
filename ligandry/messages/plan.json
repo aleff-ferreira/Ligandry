@@ -1464,5 +1464,40 @@
   "plan.pocket.redock_pass": "Pass (within standard)",
   "plan.pocket.redock_fail": "Fail (above standard)",
   "plan.pocket.redock_inconclusive": "Inconclusive",
-  "plan.pocket.redock_threshold": "Standard: < {value} Å ({source})"
+  "plan.pocket.redock_threshold": "Standard: < {value} Å ({source})",
+  "plan.na_tz.title": "Nitrogen atoms the zinc grid pulls onto its TZ atom",
+  "plan.na_tz.setting": "Nitrogen atoms retyped from NA to N",
+  "plan.na_tz.state_none": "Nothing is retyped",
+  "plan.na_tz.state_retyped": {
+    "one": "{n} atom is retyped to N",
+    "other": "{n} atoms are retyped to N"
+  },
+  "plan.na_tz.state_waiting": "Your answer is saved, not applied yet",
+  "plan.na_tz.answer_rule": "Your answer is the recommended rule: the tertiary-amine and sulfonamide nitrogens of every molecule. Aromatic ring nitrogens and other atoms that can bind zinc are left as they are.",
+  "plan.na_tz.answer_chosen": {
+    "one": "Your answer names atoms of {n} molecule.",
+    "other": "Your answer names atoms of {n} molecules."
+  },
+  "plan.na_tz.answer_waiting": "The plan does not apply your answer yet. If a problem above names an atom the file does not have, take the answer back and choose again.",
+  "plan.na_tz.sealed": "The list of retyped atoms is sealed with the plan (SHA-256 beginning {hash}) and named in the Methods text.",
+  "plan.na_tz.atoms_summary": "Atoms typed NA: {atoms} in {molecules}",
+  "plan.na_tz.molecule_atoms": "Atoms typed NA in {ligand}",
+  "plan.na_tz.atom": "{label}, atom {serial}",
+  "plan.na_tz.atom_bonds": "bonded to {neighbours}",
+  "plan.na_tz.atom_rule": "Rarely binds zinc: the recommended rule retypes it",
+  "plan.na_tz.atom_left": "May bind zinc: only a choice of yours retypes it",
+  "plan.na_tz.atom_retyped": "Retyped to N",
+  "plan.na_tz.atom_typed": "Typed NA",
+  "plan.na_tz.truncated": "The list shows the first {shown} of {total} molecules that have atoms typed NA.",
+  "plan.na_tz.undo": "Put the NA types back",
+  "plan.na_tz.undo_what": "Take the retype back: no atom is retyped and the maps see the atom types Meeko wrote",
+  "plan.notice.molecules": "Molecules: {names}",
+  "plan.notice.molecules_more": "Molecules: {names} and {more} more",
+  "plan.draft.started.title": "The draft of this link already started a screen",
+  "plan.draft.started.body": "Its setup is sealed with that screen, so it cannot be changed here. What you set on this page goes into a new draft.",
+  "plan.draft.started.open": "Open the screen",
+  "plan.draft.missing.title": "The draft of this link is not here",
+  "plan.draft.missing.body": "It was deleted, or the link is not right. What you set on this page goes into a new draft.",
+  "plan.draft.missing.list": "Open the Screens list",
+  "plan.target.report.altloc_other": "Conformer {label}"
 }

@@ -319,9 +319,11 @@ export function NewTargetPage() {
     return base;
   }, [pdbDisabledReason, uploadRoots.length]);
 
+  // The Keep and Remove buttons change the receptor's own choices, and the receptor holds the answer to its Decisions (F230): the draft keeps none. An answer that an
+  // earlier version of this page left on the draft is taken back here, so that it cannot be laid over the choice.
   const onHeteroDecision = (
     heteroKey: string,
-    choice: "keep" | "remove",
+    _choice: "keep" | "remove",
     decisionId: string | null,
   ) => {
     const match = stepDecisions.find(
@@ -330,10 +332,8 @@ export function NewTargetPage() {
         d.id.includes(heteroKey) ||
         d.question.includes(heteroKey),
     );
-    if (!match) return;
-    const opt = match.options.find((o) => o.id.toLowerCase().includes(choice));
-    if (opt && !opt.needs_ack) {
-      answer(match, opt);
+    if (match && draft?.decisions?.[match.id]) {
+      patch({ decisions: { [match.id]: null } });
     }
   };
 

@@ -51,7 +51,9 @@ export const keys = {
   poseMeta: (id: string, poseId: string) => [...keys.all, 'runs', id, 'poses', poseId, 'meta'] as const,
   poseContacts: (id: string, ligand: string, poseId: string, cutoff: number) =>
     [...keys.all, 'runs', id, 'results', ligand, 'contacts', poseId, cutoff] as const,
-  energy: (id: string, ligand: string) => [...keys.all, 'runs', id, 'results', ligand, 'energy'] as const,
+  /** Without a pose, the engine's best pose; with one, that pose's own breakdown (a key of its own, under the molecule's). */
+  energy: (id: string, ligand: string, poseId?: string, engine?: string) =>
+    [...keys.all, 'runs', id, 'results', ligand, 'energy', ...(poseId || engine ? [poseId ?? '', engine ?? ''] : [])] as const,
   validity: (id: string, ligand: string, scope: string) => [...keys.all, 'runs', id, 'results', ligand, 'validity', scope] as const,
   validityReference: () => [...keys.all, 'validity', 'reference'] as const,
   record: (id: string) => [...keys.all, 'runs', id, 'record'] as const,

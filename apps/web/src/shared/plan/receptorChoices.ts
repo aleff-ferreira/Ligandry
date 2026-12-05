@@ -105,7 +105,8 @@ export function inverseChoices(receptor: NormalizedReceptor, choices: ReceptorCh
   if (choices.ph !== undefined && receptor.ph !== null) out.ph = receptor.ph;
   if (choices.waters !== undefined) out.waters = receptor.waterChoice;
   if (choices.model !== undefined) out.model = receptor.modelChosen;
-  if (choices.altloc !== undefined) out.altloc = receptor.altlocChoice;
+  // The server takes any label that is in the file; the generated type names only the first two.
+  if (choices.altloc !== undefined) out.altloc = receptor.altlocChoice as ReceptorChoices['altloc'];
   if (choices.chains !== undefined) out.chains = receptor.chains.filter((c) => c.keep).map((c) => c.id);
   if (choices.hetero) {
     const previous: Record<string, 'keep' | 'remove'> = {};
