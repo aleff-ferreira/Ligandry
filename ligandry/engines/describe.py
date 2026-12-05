@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from ..messages import load
+from ..timestamps import iso_z
 from . import presets as _presets
 from . import rules as _rules
 from .base import limits_from_plan, unknown_limits
@@ -114,6 +115,21 @@ def recorded_health(engine: "Engine", prefix: Path, data_dir: Optional[Path], st
     if record and _outdated(engine, prefix, status or engine.detect(prefix), record.get("checked_at")):
         return None
     return record
+
+
+def _installer_health(engine: "Engine", prefix: Path) -> Optional[EngineHealth]:
+    """What the installer's own check of the engine's part said when it installed it, if it said the program cannot start (the part's record in
+    `state.json`, `health.state == "cannot_start"`, with its code and message); None when it said anything else or there is no record. A stored
+    fact like any record: `readiness` reads it when the engine has recorded nothing itself. Read-only."""
+    try:
+        entry = json.loads((Path(prefix) / "state.json").read_text()).get(engine.component)
+    except (OSError, ValueError, AttributeError):
+        return None
+    recorded = entry.get("health") if isinstance(entry, dict) else None
+    if not isinstance(recorded, dict) or recorded.get("state") != "cannot_start":
+        return None
+    when = {"checked_at": recorded["checked_at"]} if recorded.get("checked_at") else {}
+    return EngineHealth(ok=False, message=str(recorded.get("message") or ""), code=recorded.get("code") or None, **when)
 
 
 def health_of(engine: "Engine", prefix: Path, data_dir: Optional[Path], refresh: bool, probe: bool = True) -> EngineHealth:
@@ -225,11 +241,18 @@ def readiness(engine: "Engine", prefix: Path, system: Optional["SystemInfo"] = N
     component card all call this, so they cannot say Ready, Check again and Needs repair of one engine at once.
     `probe=True` is the card's rule: the recorded health check, else a live start-up probe cached in this process.
     `probe=False` reads stored records only (nothing is started), which is what a poll must do; the two differ only for
-    an installed engine that has no health record yet and whose program does not start."""
+    an installed engine that has no record at all and whose program does not start.
+    An engine that recorded nothing itself (no health check, no self-test) but whose install record says its program cannot
+    start is taken at the installer's word, by both rules: that is the only thing recorded about it, and `refresh` (the person
+    asking again) starts the program instead."""
     prefix = Path(prefix)
     status = engine.detect(prefix)
     selftest = recorded_selftest(engine, prefix, data_dir, status)
-    health = health_of(engine, prefix, data_dir, refresh, probe=probe)
+    health = None
+    if status.installed and selftest is None and not refresh and recorded_health(engine, prefix, data_dir, status) is None:
+        health = _installer_health(engine, prefix)
+    if health is None:
+        health = health_of(engine, prefix, data_dir, refresh, probe=probe)
     avail = availability(engine, system, prefix)
     gpu_names = [g.name for g in system.gpus] if system is not None else []
     return Readiness(status, health, selftest, avail, gpu_names, _state(status.installed, avail, health, selftest, gpu_names))
@@ -242,7 +265,7 @@ def smoke_test(engine: "Engine", rec: Optional[dict]) -> Optional[Dict[str, Any]
     cat = load()
     error = rec.get("error") or {}
     if error.get("code") == "E_SELFTEST_UNAVAILABLE" and not has_selftest(engine.id):
-        return {**not_run_smoke_test(engine), "detail": rec.get("sentence") or error.get("title") or "", "at": rec.get("finished_at")}
+        return {**not_run_smoke_test(engine), "detail": rec.get("sentence") or error.get("title") or "", "at": iso_z(rec.get("finished_at"))}
     decoded = None
     if error.get("code") in _rules_codes():
         health = rec.get("health") or {}
@@ -254,7 +277,7 @@ def smoke_test(engine: "Engine", rec: Optional[dict]) -> Optional[Dict[str, Any]
             "seconds": ((rec.get("docking") or {}).get("seconds") if rec.get("docking") else rec.get("seconds")),
             "detail": rec.get("sentence") or error.get("title") or "",
             "limits": limits_from_plan(rec.get("limits")) if rec.get("limits") else None,
-            "decoded": decoded, "log_tail": list(rec.get("log_tail") or []), "at": rec.get("finished_at"),
+            "decoded": decoded, "log_tail": list(rec.get("log_tail") or []), "at": iso_z(rec.get("finished_at")),      # the record keeps its own form
             "gpu": _gpu_name(rec)}
 
 

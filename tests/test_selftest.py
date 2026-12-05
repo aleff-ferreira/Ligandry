@@ -111,8 +111,10 @@ def test_health_of_a_healthy_stub_and_the_endpoint_records_it(scratch):
     body = c.get("/api/engines/gnina/health").json()
     EngineHealthOut.model_validate(body)
     assert body["ok"] is True and body["code"] is None and body["version"] == "gnina v9.9 master:abc" and body["fixes"] == []
-    assert body["seconds"] >= 0 and body["checked_at"].endswith("+00:00") and body["raw"] is None
-    assert (Path(os.environ["LIGANDRY_DATA"]) / "engines" / "gnina" / "health.json").is_file()
+    # what the API sends is the contract's Timestamp (UTC, milliseconds, Z: N109); the record on disk keeps the form it was written in
+    assert body["seconds"] >= 0 and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", body["checked_at"]) and body["raw"] is None
+    stored = Path(os.environ["LIGANDRY_DATA"]) / "engines" / "gnina" / "health.json"
+    assert stored.is_file() and json.loads(stored.read_text())["checked_at"].endswith("+00:00")
     missing = c.get("/api/engines/autodock-gpu/health").json()
     assert missing["ok"] is False and missing["code"] == "E_NOT_INSTALLED" and missing["message"] == "component not installed"
     assert missing["fixes"][0] == {"id": "install_engine", "label": "Install AutoDock-GPU", "kind": "install", "component": "autodock-gpu"}

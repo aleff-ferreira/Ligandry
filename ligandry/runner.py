@@ -689,10 +689,7 @@ class Campaign:
         self._emit("prep.started", ligands=len(self.ligands), receptor=needs_receptor,
                    maps="build" if needs_maps else "none")
         t0 = time.monotonic()
-        started_at = time.time()
-        marks = {"ligands_done": started_at}      # wall clock of the last molecule reported: the receptor and the maps follow it
         grid_root = self.prefix / "cache" / "grids"
-        grids_before = {p.name: p.stat().st_mtime for p in grid_root.iterdir()} if grid_root.is_dir() else {}
         seen_live: set = set()
 
         by_name = {lig.name: lig for lig in self.ligands}
@@ -701,7 +698,6 @@ class Campaign:
             name = event.get("name")
             original = self.back.get(name, name)
             seen_live.add(name)
-            marks["ligands_done"] = time.time()
             self._emit("prep.ligand", name=original, safe_name=name, ok=event.get("ok", False), free_bonds=event.get("free_bonds"),
                        flags=list(event.get("flags") or []), seconds=event.get("seconds") or 0.0, error=event.get("error"),
                        source=event.get("source") or self._source_kind(by_name.get(name)), chunk=event.get("chunk", 0))
@@ -729,7 +725,7 @@ class Campaign:
             self._emit("prep.ligand", name=original, safe_name=lig.name, free_bonds=self.free_bonds[lig.name],
                        flags=list(audit.get("flags", [])), seconds=prep_seconds.get(lig.name) or 0.0, ok=error is None, error=error,
                        source=(audit.get("source") or {}).get("kind") or self._source_kind(lig), chunk=0)
-        self._emit_receptor_and_maps(needs_receptor, needs_maps, grid_root, grids_before, started_at, marks["ligands_done"])
+        self._emit_receptor_and_maps(needs_receptor, needs_maps, grid_root, prepared)
         by_reason: Dict[str, int] = {}
         for name, reason in self.ligand_errors.items():
             code = self.ligand_error_codes.get(name) or reason
@@ -761,26 +757,20 @@ class Campaign:
             return "sequence"
         return "structure_3d"
 
-    def _emit_receptor_and_maps(self, needs_receptor: bool, needs_maps: bool, grid_root: Path, before: Dict[str, float],
-                                started_at: float, ligands_done: float) -> None:
-        """`prep.receptor` and `prep.maps` with the seconds each took (API_CONTRACT 11.2: a number). The preparation layer
-        reports no per-step timing, so the seconds are read from the files themselves: the prepared receptor was written
-        `mtime - ligands_done` seconds after the molecules were done, and the maps `newest file - receptor` after that.
-        Work that an earlier attempt or the cache already did took 0 seconds in this run."""
-        receptor_done = ligands_done
+    def _emit_receptor_and_maps(self, needs_receptor: bool, needs_maps: bool, grid_root: Path, prepared: Any) -> None:
+        """`prep.receptor` and `prep.maps` with the seconds each took (API_CONTRACT 11.2: a number). The seconds are what `prepare_inputs`
+        measured with a monotonic clock around the work itself (`Prepared.receptor_seconds`, `maps_seconds`), also the time until a tool gave
+        up: never a difference of file times and wall-clock marks, which a clock that steps back (a WSL2 host re-syncing its own) or a file
+        system on another clock turns into nonsense. Work that an earlier attempt or the cache already did took (next to) no time in this
+        run, and `prepared.maps_built` says whether AutoGrid ran, so a cache hit is `cached` whatever its folder's mtime says."""
         if needs_receptor:
             prepared_dir = self.workdir / "prep" / "receptor"
             pdbqt = next(iter(sorted(prepared_dir.glob("*.pdbqt"))), None) if prepared_dir.is_dir() else None
             failed = next((e for e in self.engine_errors.values() if "receptor" in e), None)
-            sha, seconds = None, 0.0
+            sha = None
             if pdbqt is not None:
                 import hashlib
                 sha = hashlib.sha256(pdbqt.read_bytes()).hexdigest()
-                written = pdbqt.stat().st_mtime
-                if written >= started_at:                            # written by this run, not adopted from an earlier one
-                    seconds, receptor_done = max(0.0, written - ligands_done), max(ligands_done, written)
-            elif failed:
-                seconds = max(0.0, time.time() - ligands_done)       # the time spent until it gave up
             hydrogens = "kept"
             try:
                 from .prep.receptor import has_hydrogens
@@ -788,23 +778,17 @@ class Campaign:
             except Exception:                                        # noqa: BLE001  a PDBQT receptor needs no reading
                 pass
             self._emit("prep.receptor", status="failed" if failed and pdbqt is None else "done", hydrogens=hydrogens,
-                       seconds=round(seconds, 2), sha256=sha, error=failed if pdbqt is None else None)
+                       seconds=round(getattr(prepared, "receptor_seconds", 0.0), 2), sha256=sha, error=failed if pdbqt is None else None)
         if needs_maps:
             failed = next((e for e in self.engine_errors.values() if "grid" in e or "box" in e), None)
-            after = {p.name: p.stat().st_mtime for p in grid_root.iterdir()} if grid_root.is_dir() else {}
             used = [i.params.get("maps_fld") for i in self.engine_inputs.values() if i.params.get("maps_fld")]
             key = Path(used[0]).parent.name if used else None
-            built = key is not None and (key not in before or after.get(key, 0) > before.get(key, 0))
-            size, seconds = None, 0.0
+            size = None
             if key and (grid_root / key).is_dir():
-                files = [p for p in (grid_root / key).iterdir() if p.is_file()]
-                size = sum(p.stat().st_size for p in files)
-                if built and files:
-                    seconds = max(0.0, max(p.stat().st_mtime for p in files) - receptor_done)
-            elif failed:
-                seconds = max(0.0, time.time() - receptor_done)
+                size = sum(p.stat().st_size for p in (grid_root / key).iterdir() if p.is_file())
+            built = key is not None and bool(getattr(prepared, "maps_built", False))
             self._emit("prep.maps", status="failed" if failed else ("built" if built else "cached"), key=key,
-                       seconds=round(seconds, 2), bytes=size, error=failed)
+                       seconds=round(getattr(prepared, "maps_seconds", 0.0), 2), bytes=size, error=failed)
 
     def _collect_audits(self, prepared: Any) -> None:
         """Flexibility audits: from the plan, from the preparation layer when it returns them, or from `<name>.flex.json`."""

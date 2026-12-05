@@ -627,11 +627,13 @@ def machine_changed(system: SystemInfo, prefix: Prefix, catalog: Catalog) -> Opt
         if "gpu" in fired:
             old = ", ".join(stored.get("gpu_names") or stored.get("gpu_ccs") or ["another GPU"])
             new = ", ".join(now.get("gpu_names") or now.get("gpu_ccs") or ["no GPU"])
-            texts.append(f"{title} was built for {old} but this computer now has {new}.")
+            sentence = f"{title} was built for {old} but this computer now has {new}."
         elif "prefix_moved" in fired:
-            texts.append("This install was made somewhere else. Parts may not work.")
+            sentence = "This install was made somewhere else. Parts may not work."
         else:
-            texts.append(f"{title}: the system changed since it was built ({', '.join(fired)}).")
+            sentence = f"{title}: the system changed since it was built ({', '.join(fired)})."
+        if sentence not in texts:                                    # one sentence per cause, not one per part it hit (a moved prefix hits them all)
+            texts.append(sentence)
     if not changed:
         return None
     return {"changed": changed, "text": " ".join(texts)}
