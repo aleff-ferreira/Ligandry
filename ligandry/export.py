@@ -7,7 +7,8 @@ Two standalone pipeline flavours:
               cluster only needs the tools themselves (RDKit/Meeko, AutoGrid4, AutoDock-GPU, GNINA, PDB2PQR for receptors
               without hydrogens). An engine with no stage here is named in the script's header with its parameters.
   "thesis"    the seven-stage peptide pipeline of the thesis (seqkit, S4PRED, MODPEP, Open Babel GAFF, MGLTools,
-              AutoGrid4, AutoDock-GPU), for sites that have those tools.
+              AutoGrid4, AutoDock-GPU), for sites that have those tools. A receptor that is already a PDBQT (the prepared one the
+              zip of a Ligandry screen carries) is used as it is; a PDB is prepared with MGLTools.
 
 Every value is validated or shell-quoted; tool locations default to names on PATH and can be overridden from the
 environment (`AUTODOCK_GPU=/opt/ad/autodock_gpu ./pipeline_run.sh`) instead of being baked in.
@@ -488,8 +489,15 @@ if [ -n "$CONTROL" ] && [ -f "$CONTROL" ]; then cp "$CONTROL" "$LIGANDS/"; fi
 echo -e "\n[Stage 6/7] Preparing receptor and affinity grid maps..." | tee -a "$SUMMARY"
 cd "$RECEPTOR_DIR"
 cp "$RECEPTOR" .
-RECEPTOR_NAME=$(basename "$RECEPTOR" .pdb)
-"$PYSH" "$PREC" -r "$RECEPTOR" -A bonds_hydrogens -U nphs_lps
+case "$RECEPTOR" in
+  *.pdbqt)       # a receptor that is already a PDBQT (the prepared one an export of a Ligandry screen carries) is used as it is
+    RECEPTOR_NAME=$(basename "$RECEPTOR" .pdbqt)
+    ;;
+  *)             # a PDB is prepared with MGLTools, as in the thesis
+    RECEPTOR_NAME=$(basename "$RECEPTOR" .pdb)
+    "$PYSH" "$PREC" -r "$RECEPTOR" -A bonds_hydrogens -U nphs_lps
+    ;;
+esac
 GPF_LIGAND="${CONTROL:-$(find "$LIGANDS" -name '*.pdbqt' | head -n 1)}"
 "$PYSH" "$PGPF" -l "$GPF_LIGAND" -r "$RECEPTOR_NAME.pdbqt" \
     -p ligand_types="$LIGAND_TYPES" -p npts="$GRID_NPTS" -p gridcenter="$GRID_CENTER" -p spacing="$GRID_SPACING" \
