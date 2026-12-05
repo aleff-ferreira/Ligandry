@@ -96,7 +96,7 @@ class SystemInfo:
         if self.gpus:
             caps.add("gpu:nvidia")
         for gpu in self.gpus:
-            if gpu.compute_cap:
+            if gpu.cc_tuple:                       # a capability nvidia-smi could not report is unknown, never a token (F131)
                 caps.add(f"gpu:cc{gpu.compute_cap}")
             if (gpu.cc_major or 0) >= 10:       # releases built with CUDA <= 12.6 have no kernels for these
                 caps.add("gpu:blackwell")
@@ -120,7 +120,7 @@ class SystemInfo:
     @property
     def cuda_targets(self) -> str:
         """Space-separated compute targets of the installed GPUs ("86 120"), for source builds."""
-        return " ".join(sorted({g.compute_cap.replace(".", "") for g in self.gpus if g.compute_cap}, key=int))
+        return " ".join(sorted({f"{g.cc_tuple[0]}{g.cc_tuple[1]}" for g in self.gpus if g.cc_tuple}, key=int))
 
     @property
     def opencl_available(self) -> bool:
@@ -206,6 +206,14 @@ def _detect_os() -> Dict[str, Any]:
 
 
 _SMI_QUERY = "index,name,memory.total,memory.free,driver_version"
+_COMPUTE_CAP = re.compile(r"^\d+\.\d+$")
+
+
+def clean_compute_cap(text: Optional[str]) -> Optional[str]:
+    """`12.0`, or None: where nvidia-smi cannot tell (a vGPU, a MIG slice, some drivers) it answers `[N/A]` or `[Not Supported]`, and that
+    text must not be stored as if it were a capability (F131)."""
+    text = (text or "").strip()
+    return text if _COMPUTE_CAP.match(text) else None
 
 
 def _detect_nvidia() -> Tuple[List[GPU], Dict[str, Any]]:
@@ -223,7 +231,7 @@ def _detect_nvidia() -> Tuple[List[GPU], Dict[str, Any]]:
         parts = [p.strip() for p in line.split(",")]
         if len(parts) in (5, 6):
             try:
-                gpus.append(GPU(parts[1], int(float(parts[2])), parts[4], parts[5] if with_cc and len(parts) == 6 else None,
+                gpus.append(GPU(parts[1], int(float(parts[2])), parts[4], clean_compute_cap(parts[5]) if with_cc and len(parts) == 6 else None,
                                 index=int(parts[0]), memory_free_mb=int(float(parts[3]))))
             except ValueError:
                 continue

@@ -501,7 +501,7 @@ class InstallJobs:
         if job_file.exists():
             job = json.loads(job_file.read_text())
             return self.start(job["plan"], source=job.get("source", "browser"), selected=job.get("selected"), skip=job.get("skip"),
-                              resume_id=install_id, epoch=epoch)
+                              resume_id=install_id, epoch=epoch, repair=job.get("repair"))     # a repair stays a repair: its record is still there (F124)
         started = next((e for e in (tail.all_events if tail else []) if e.get("type") == "install.started"), None)
         selected = [c for c in (started or {}).get("selected") or [] if c]
         if replan is None or not selected:

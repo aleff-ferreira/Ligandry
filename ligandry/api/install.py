@@ -27,8 +27,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .. import __version__
 from ..components import PROFILE_ENGINE, PROFILE_TITLES, PROFILES, Catalog, Component, conditions_met, rate, resolve_profile
-from ..installer import (Prefix, build_plan, contract_fingerprint, get_home, host_fingerprint, lock_document, lock_toml, normalise_selection,
-                         removal_preview, uninstall, variant_of)
+from ..installer import (Prefix, as_range, build_plan, contract_fingerprint, get_home, host_fingerprint, lock_document, lock_toml, normalise_selection,
+                         removal_preview, uninstall, variant_of, with_ranges)
 from ..installer.doctor import read_report, run_doctor
 from ..installer.engine import smoke_test_for
 from ..installer.errors import InstallError
@@ -325,7 +325,7 @@ class ProfileOut(BaseModel):
     download_bytes: int
     disk_bytes: int
     peak_bytes: int
-    seconds: Optional[List[float]] = Field(None, description="[low, high] seconds; null until a speed probe ran and every size is known")
+    seconds: Optional[RangeOut] = Field(None, description="{low, high} seconds; null until a speed probe ran and every size is known")
     evidence: Evidence
     verified: bool
     engine: Optional[str] = None
@@ -402,7 +402,7 @@ class SizesOut(BaseModel):
 
 
 class TimeOut(BaseModel):
-    seconds: Optional[List[float]] = None
+    seconds: Optional[RangeOut] = None
     evidence: Evidence
 
 
@@ -512,7 +512,7 @@ class InstallPlanStepOut(BaseModel):
     skipped_reason: Optional[str] = None
     download_bytes: Optional[int] = None
     disk_bytes: Optional[int] = None
-    seconds: Optional[List[float]] = None
+    seconds: Optional[RangeOut] = None
     evidence: Evidence
     indeterminate: bool
     phases: List[str]
@@ -543,7 +543,7 @@ class InstallPlanComponentOut(BaseModel):
     download_bytes: int
     disk_bytes: int
     peak_bytes: int
-    seconds: Optional[List[float]] = None
+    seconds: Optional[RangeOut] = None
     evidence: Evidence
     hardware_bound: Optional[HardwareBoundPlan] = None
     steps: List[InstallPlanStepOut]
@@ -554,7 +554,7 @@ class TotalsOut(BaseModel):
     download_bytes: int
     disk_bytes: int
     peak_bytes: int
-    seconds: Optional[List[float]] = None
+    seconds: Optional[RangeOut] = None
     evidence: Evidence
     parts: int
 
@@ -790,10 +790,16 @@ class RepairIn(BaseModel):
     preview: bool = False
 
 
+class RunningScreenOut(BaseModel):
+    id: str
+    name: str
+
+
 class RepairPreviewOut(BaseModel):
     steps: List[InstallPlanStepOut]
     needs_root: Optional[SystemStepOut] = None
     environment_cause: Optional[str] = None
+    running_screens: List[RunningScreenOut] = Field(default_factory=list, description="screens running now that use this part: it cannot be repaired or rebuilt under them (409 `E_RUN_ACTIVE`)")
 
 
 class RemovePath(BaseModel):
@@ -818,6 +824,7 @@ class RemovePreviewOut(BaseModel):
     frees_bytes: int
     data_untouched: Literal[True] = True
     also_remove_offer: Optional[AlsoRemove] = None
+    running_screens: List[RunningScreenOut] = Field(default_factory=list, description="screens running now that use this part: it cannot be removed under them (409 `E_RUN_ACTIVE`)")
 
 
 class InstallEvent(BaseModel):
@@ -1049,7 +1056,7 @@ def profiles_doc() -> dict:
                     "reason": unavailable["reason"] if unavailable else None, "state_id": (unavailable or {}).get("state_id"),
                     "components": comps, "excluded": excluded, "added_because": added,
                     "download_bytes": plan["totals"]["download_bytes"], "disk_bytes": plan["totals"]["disk_bytes"], "peak_bytes": plan["totals"]["peak_bytes"],
-                    "seconds": plan["totals"]["seconds"], "evidence": plan["totals"]["evidence"], "verified": verified, "engine": engine})
+                    "seconds": as_range(plan["totals"]["seconds"]), "evidence": plan["totals"]["evidence"], "verified": verified, "engine": engine})
     return {"profiles": out, "cheapest_engine": _cheapest_engine(catalog, system)}
 
 
@@ -1197,7 +1204,7 @@ def component_doc(comp: Component, *, catalog: Catalog, system: SystemInfo, pref
                              "needs_libs": [{"lib": lib, "apt": comp.apt.get(lib) or DEFAULT_APT.get(lib, lib)} for lib in comp.libs_needed(caps)],
                              "needs_caps": list(comp.needs), "os": list(comp.os), "arch": list(comp.arch)},
             "requirements_status": _requirements_status(comp, system, caps, compat),
-            "sizes": sizes, "time": {"seconds": seconds, "evidence": evidence}, "hosts": list(comp.hosts), "relocatable": comp.relocatable,
+            "sizes": sizes, "time": {"seconds": as_range(seconds), "evidence": evidence}, "hosts": list(comp.hosts), "relocatable": comp.relocatable,
             "rebuild_on": list(comp.rebuild_on), "hardware_bound": bound,
             "version": {"installed": installed_version, "pinned": pinned_version, "sha256": (entry or {}).get("sha256"),
                         "source": next((s.get("url") or (f"github:{s['repo']}@{s['tag']}" if s.get("repo") else None) for s in (entry or {}).get("steps") or [] if s.get("url") or s.get("repo")), None),
@@ -1259,7 +1266,8 @@ def _plan_for(body: InstallPlanIn) -> dict:
 
 
 def _public_plan(plan: dict) -> dict:
-    return {k: v for k, v in plan.items() if k != "prefix_path"}
+    """What a client reads of a plan: no server path, and the time estimates as Ranges (the plan keeps them as `[low, high]` inside)."""
+    return {k: v for k, v in with_ranges(plan).items() if k != "prefix_path"}
 
 
 @router.post("/install/plan", response_model=InstallPlanOut)
@@ -1517,7 +1525,8 @@ def install_retry_step(install_id: str, body: RetryStepIn) -> Dict[str, Any]:
     tail = jobs.tail(install_id)
     try:
         jobs.start(job["plan"], source=job.get("source", "browser"), selected=job.get("selected"), skip=[s for s in job.get("skip") or [] if s != body.component],
-                   resume_id=install_id, only=[body.component], epoch=(tail.epoch or 1) + 1 if tail else 2)
+                   resume_id=install_id, only=[body.component], epoch=(tail.epoch or 1) + 1 if tail else 2,
+                   repair=job.get("repair"))                     # retrying a repair is repairing again: its record was never removed (F124)
     except InstallError as err:
         raise _from_install_error(err)
     return {"ok": True}
@@ -1613,7 +1622,7 @@ def _repair_steps(comp: Component, prefix: Prefix, system: SystemInfo, mode: str
 
 @router.post("/components/{cid}/repair", response_model=jobapi.JobRef, status_code=202,
              responses={200: {"model": RepairPreviewOut, "description": "`preview: true`: the steps a repair or rebuild would run; nothing was started."},
-                        **answers.errors(404, 409, s409="`NOT_INSTALLED` (nothing to repair) or `E_LOCKED` (another installation is running)")})
+                        **answers.errors(404, 409, s409="`NOT_INSTALLED` (nothing to repair), `E_LOCKED` (another installation is running) or `E_RUN_ACTIVE` (a running screen uses it)")})
 def component_repair(cid: str, body: RepairIn) -> Any:
     """Repair re-runs the failing steps from the journal; rebuild is the hardware-bound rebuild (S42). `preview` lists the steps."""
     comp = _component_or_404(cid)
@@ -1627,7 +1636,9 @@ def component_repair(cid: str, body: RepairIn) -> Any:
     if plan["prerequisites"]["system_step"]:
         needs = plan["prerequisites"]["system_step"]
     if body.preview:
-        return answers.answer(RepairPreviewOut, {"steps": steps, "needs_root": needs, "environment_cause": _environment_cause(state.get(cid))})
+        return answers.answer(RepairPreviewOut, {"steps": [{**s, "seconds": as_range(s.get("seconds"))} for s in steps], "needs_root": needs,
+                                                 "environment_cause": _environment_cause(state.get(cid)), "running_screens": _screens_using(comp)})
+    _refuse_while_screens_use(comp, "rebuilt" if body.mode == "rebuild" else "repaired")
     jobs = _jobs()
     running = jobs.running_id()
     if running:
@@ -1661,7 +1672,7 @@ def component_repair(cid: str, body: RepairIn) -> Any:
 @router.delete("/components/{cid}", response_model=jobapi.JobRef, status_code=202,
                responses={200: {"model": RemovePreviewOut, "description": "`preview=1`: what goes, what stays and who needs it; nothing was removed."},
                           **answers.errors(404, 409, s404="No component has that id, or it is not installed.",
-                                           s409="`REFERENCED` (installed components need it and `force` is 0) or `E_LOCKED` (an installation is running)")})
+                                           s409="`REFERENCED` (installed components need it and `force` is 0), `E_LOCKED` (an installation is running) or `E_RUN_ACTIVE` (a running screen uses it)")})
 def component_remove(cid: str, force: int = Query(0), preview: int = Query(0), with_dependants: int = Query(0)) -> Any:
     """Remove a component (never the data folder, I-9). Preview says what goes, what stays and who needs it (3.14)."""
     comp = _component_or_404(cid)
@@ -1678,7 +1689,7 @@ def component_remove(cid: str, force: int = Query(0), preview: int = Query(0), w
             break
     if preview:
         return answers.answer(RemovePreviewOut, {"removes": info["removes"], "keeps": info["keeps"], "dependants": dependants, "frees_bytes": info["bytes"],
-                                                 "also_remove_offer": offer})
+                                                 "also_remove_offer": offer, "running_screens": _screens_using(comp)})
     installed_dependants = [d["id"] for d in dependants if d["installed"]]
     if installed_dependants and not force and not with_dependants:
         raise _error(409, "REFERENCED", f"{comp.display_title} is still needed.", cause=f"{', '.join(installed_dependants)} need it.", effect="Nothing was removed.",
@@ -1687,6 +1698,8 @@ def component_remove(cid: str, force: int = Query(0), preview: int = Query(0), w
     if running:
         raise _error(409, "E_LOCKED", "Another installation is running.", cause=f"Installation {running} is still running.", subject={"kind": "install", "id": running})
     targets = (installed_dependants if with_dependants else []) + [cid]
+    for target in targets:
+        _refuse_while_screens_use(catalog.get(target), "removed")
 
     def run(ctx: jobapi.JobContext):
         for n, target in enumerate(targets):
@@ -1694,7 +1707,7 @@ def component_remove(cid: str, force: int = Query(0), preview: int = Query(0), w
             try:
                 uninstall(catalog, target, prefix, log=lambda line: ctx.log(line), force=True)
             except InstallError as err:
-                raise _from_install_error(err, status=500)
+                raise _from_install_error(err, status=409 if err.code == "E_LOCKED" else 500)      # an installation started since the check above
         _size_cache.clear()
         return {"kind": "component", "id": cid, "url": "/api/components"}      # where its new state is read (there is no route for one component)
 
@@ -1712,6 +1725,49 @@ def components_bundle(body: BundleIn) -> Any:
 
 
 # ---- storage (4.13) -------------------------------------------------------------------------------------------------------------------
+def _active_screens() -> List[dict]:
+    """The screens this server is running now (id and name): what a map clean, a removal or a rebuild has to wait for."""
+    from . import runstate                              # imported here: runstate pulls in the runner, which this module does not otherwise need
+
+    found = []
+    for run_id in list(runstate.active()):
+        try:
+            run = runstate.store().get_run(run_id)
+        except Exception:        # noqa: BLE001  a name is a courtesy; the screen counts either way
+            run = None
+        found.append({"id": run_id, "name": (run or {}).get("name") or run_id})
+    return found
+
+
+PREP_PARTS = ("rdkit-meeko", "autogrid4")      # every screen starts by preparing its molecules and maps with these
+
+
+def _screens_using(comp: Component) -> List[dict]:
+    """The screens running now that use `comp`: the engines of each active campaign, what those engines need, and the preparation tools every
+    screen starts with. Removing, repairing or rebuilding such a part would take its executable or environment away from a run (F137)."""
+    from . import runstate
+
+    catalog, caps = _catalog(), _system().capabilities
+    users = []
+    for run_id, campaign in list(runstate.active().items()):
+        wanted = set(PREP_PARTS)
+        for engine in getattr(campaign, "engines", None) or []:
+            engine_id = getattr(engine, "engine_id", None)
+            if engine_id in catalog.components:
+                wanted |= {c.id for c in catalog.resolve([engine_id], caps)}
+        if comp.id in wanted:
+            users.append(next((s for s in _active_screens() if s["id"] == run_id), {"id": run_id, "name": run_id}))
+    return users
+
+
+def _refuse_while_screens_use(comp: Component, what: str) -> None:
+    users = _screens_using(comp)
+    if users:
+        names = ", ".join(s["name"] for s in users)
+        raise _error(409, "E_RUN_ACTIVE", f"{comp.display_title} is in use", cause=f"{names} {'is' if len(users) == 1 else 'are'} running with it.",
+                     effect=f"{comp.display_title} was not {what}.", subject={"kind": "component", "id": comp.id})
+
+
 def _roots() -> List[dict]:
     roots = default_roots(get_data())
     try:
@@ -1727,7 +1783,7 @@ def _roots() -> List[dict]:
 @router.get("/storage", response_model=StorageOut)
 def storage() -> Dict[str, Any]:
     """What takes the space, by category, with the clean actions Ligandry may perform (never another program's cache, I-11)."""
-    return storage_doc(_prefix(), get_data(), _jobs().running_id())
+    return storage_doc(_prefix(), get_data(), _jobs().running_id(), bool(_active_screens()))
 
 
 @router.post("/storage/clean", response_model=jobapi.JobRef, status_code=202,
@@ -1736,9 +1792,9 @@ def storage() -> Dict[str, Any]:
 def storage_clean(body: CleanIn) -> Any:
     """Clean only what Ligandry created (caches, unused maps, the screens the person listed), never another program's cache (I-11).
     `preview: true` (the default) answers 200 with what would go; `preview: false` starts the job (202 `JobRef`, kind `storage.clean`)."""
-    prefix, data, running = _prefix(), get_data(), _jobs().running_id()
+    prefix, data, running, screens = _prefix(), get_data(), _jobs().running_id(), bool(_active_screens())
     try:
-        preview = clean_preview(prefix, body.actions, data, running)
+        preview = clean_preview(prefix, body.actions, data, running, screens)
     except KeyError as exc:
         raise LigandryError(422, "E_VALIDATION", "Unknown storage action.", cause=str(exc).strip("'\""), effect="Nothing was changed.",
                             fields=[{"type": "value_error", "loc": ["body", "actions"], "msg": str(exc).strip("'\""), "input": body.actions}])
@@ -1747,7 +1803,8 @@ def storage_clean(body: CleanIn) -> Any:
     actions = list(body.actions)
 
     def run(ctx: jobapi.JobContext):
-        clean_apply(prefix, actions, data, running, progress=lambda done, total: ctx.progress("removing", done, total, label="Cleaning"))
+        clean_apply(prefix, actions, data, _jobs().running_id(), progress=lambda done, total: ctx.progress("removing", done, total, label="Cleaning"),
+                    running_screens=bool(_active_screens()))                      # asked again now: an install or a screen may have started since the preview
         _size_cache.clear()
         return "/api/storage"
 

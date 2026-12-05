@@ -28,7 +28,7 @@ from .errors import InstallError
 from .messages import error_object, fix
 from pathlib import Path
 
-from .plan import variant_of
+from .plan import as_range, variant_of, with_ranges
 from .state import Prefix, host_fingerprint, now_iso, read_controls, unique_install_id
 from .steps import StepContext, component_paths, execute_step, step_applies, step_signature, subst
 
@@ -229,8 +229,13 @@ class Installer:
                  executor: Optional[Any] = None, delay_scale: float = 1.0, resume: Optional[dict] = None,
                  plan_hash: Optional[str] = None, selection: Optional[dict] = None, plan_doc: Optional[dict] = None,
                  epoch: int = 1, stall_seconds: float = STALL_SECONDS, skip: Optional[Set[str]] = None,
-                 control_file: Optional[Path] = None, control_poll_s: float = 0.2):
+                 control_file: Optional[Path] = None, control_poll_s: float = 0.2, repair: Optional[dict] = None):
         self.catalog, self.prefix = catalog, prefix
+        # An installed part that this job runs again (`{"component": id, "mode": "repair" | "rebuild"}`, F124). Its record stays in
+        # state.json until a check replaces it; here it only counts as not satisfied, so its steps run.
+        repair = repair or {}
+        self.repair_id: Optional[str] = (repair.get("component") or None) if not dry_run else None
+        self.repair_mode: str = repair.get("mode") or "repair"
         self.system = system or detect(prefix.root)
         self.install_id = install_id or unique_install_id()
         self.face, self.dry_run, self.delay_scale = face, dry_run, delay_scale
@@ -308,13 +313,32 @@ class Installer:
         self._log_lines += 1
         return offset
 
+    def _satisfied(self, cid: str, state: Dict[str, dict]) -> bool:
+        """Installed according to the record, except the part this job repairs or rebuilds: that one runs again."""
+        return cid != self.repair_id and self.catalog.satisfied(cid, state)
+
+    def _keeps_files(self, comp: Component) -> bool:
+        """A repair runs over an install that worked, so rollback must never delete it, whatever the repair does or fails to do.
+        A rebuild starts from nothing, and what it made is rolled back like any other part's."""
+        return comp.id == self.repair_id and self.repair_mode != "rebuild"
+
+    def _begin_rebuild(self) -> None:
+        """A rebuild starts the part again from nothing (S42): its files and its remembered build times go. This is done inside the
+        install lock, and only by the job that began the rebuild, never by one that resumes it (what its journal says finished is kept)."""
+        comp = self.catalog.components.get(self.repair_id or "")
+        if comp is None or self.repair_mode != "rebuild" or self.resume_from is not None:
+            return
+        for path in component_paths(self.prefix, comp):
+            shutil.rmtree(path, ignore_errors=True)
+        self.prefix.forget_durations(comp.id)
+
     # ---- weighted progress (SETUP.INSTALL: transfer steps by bytes, builds by remembered duration) ----------------------
     def _weigh(self, plan: List[Component], state: Dict[str, dict]) -> None:
         caps = self.system.capabilities
         remembered = self.prefix.remembered_durations() if not self.dry_run else {}
         planned = {c["id"]: c for c in (self.plan_doc or {}).get("components", [])}
         for comp in plan:
-            if self.catalog.satisfied(comp.id, state):
+            if self._satisfied(comp.id, state):
                 continue
             for i, step in enumerate(comp.install):
                 if not step_applies(step, caps):
@@ -411,15 +435,16 @@ class Installer:
         self.started_at = time.monotonic()
         if not self.dry_run:
             stale = self.prefix.acquire_lock(self.install_id, self.face)
-            self._open_files()
         poller = None
-        if self.control_file is not None:
-            self._controls_seen = len(read_controls(self.control_file))      # commands for an earlier run of this id are history
-            poller = threading.Thread(target=self._control_loop, daemon=True, name=f"install-control-{self.install_id}")
-            poller.start()
-        try:
+        try:                                      # from here on the lock is given back whatever fails, a full disk opening the journal included (F135)
+            if not self.dry_run:
+                self._open_files()
+            if self.control_file is not None:
+                self._controls_seen = len(read_controls(self.control_file))      # commands for an earlier run of this id are history
+                poller = threading.Thread(target=self._control_loop, daemon=True, name=f"install-control-{self.install_id}")
+                poller.start()
             if self.plan_doc is not None:
-                self._emit("install.plan", plan=self.plan_doc)
+                self._emit("install.plan", plan=with_ranges(self.plan_doc))      # clients read time estimates as Ranges (F254); the job keeps the lists
             self._emit("install.started", selected=list(selected), components=[c.id for c in plan], dry_run=self.dry_run,
                        prefix=self.prefix.display, face=self.face, source=self.face, pid=os.getpid(), plan_hash=self.plan_hash,
                        cleared_stale_lock=stale.to_dict() if stale else None, resumed_from=self.resume_from.get("install_id") if self.resume_from else None)
@@ -427,6 +452,7 @@ class Installer:
             if self.prefix.recovery:
                 self._emit_error(None, None, error_object("E_STATE_CORRUPT", rebuilt=" and rebuilt it from what is on disk" if self.prefix.recovery["from"] == "scan" else "",
                                                           raw=self.prefix.recovery.get("raw", ""), subject={"kind": "install", "id": self.install_id}))
+            self._begin_rebuild()
             self._weigh(plan, state)
             self._emit_progress("Starting", force=True)
             for index, comp in enumerate(plan):
@@ -440,7 +466,7 @@ class Installer:
                     self._emit("component.finished", component=comp.id, status="not_attempted", reason="skipped", waiting_for=None,
                                version=None, sha256=None, smoke_test=None, error=None, duration_s=0.0)
                     continue
-                if not self.dry_run and self.catalog.satisfied(comp.id, state):
+                if not self.dry_run and self._satisfied(comp.id, state):
                     self.results[comp.id] = ComponentResult(comp.id, "skipped", message="already installed")
                     self._emit("component.finished", component=comp.id, status="skipped", reason="already installed", waiting_for=None,
                                version=(state.get(comp.id) or {}).get("version"), sha256=None, smoke_test=None, error=None, duration_s=0.0)
@@ -578,11 +604,12 @@ class Installer:
         command = [redact(part) for part in shown.get("cmd", [])] if shown.get("cmd") else None
         self._emit("step.started", component=comp.id, step=index, n=n, of=of, count=of, step_type=step["type"], title=title,
                    why=step.get("why", ""), command=command, indeterminate=bool(step.get("indeterminate")), signature=step_signature(step),
-                   hosts=comp.hosts, phases=PHASES.get(step["type"], []), est_seconds=est, evidence=evidence,
+                   hosts=comp.hosts, phases=PHASES.get(step["type"], []), est_seconds=as_range(est), evidence=evidence,
                    resumable=step["type"] in RESUMABLE_TYPES)
         self._current_step, self._current_fraction = (comp.id, index), None
         started = time.monotonic()
         attempt = 0
+        paused_s = 0.0                            # how long the user kept this step waiting (the disk was full): not its work (F133)
         bytes_seen = {"n": 0, "activity": time.monotonic(), "attempt": 1, "stalled": False, "stop": False}
         batcher = _LogBatcher(lambda stream, offset, lines: self._emit("step.log", component=comp.id, step=index, stream=stream, lines=lines, offset=offset))
 
@@ -643,8 +670,11 @@ class Installer:
                         self._emit_error(comp, index, error_object(err.code, component=comp.display_title, raw=err.raw_tail, subject={"kind": "component", "id": comp.id},
                                                                    fixes=[fix("continue", "Continue", "apply"), fix("stop", "Stop", "apply")], **err.data))
                         self.control.pause()
-                        if not self.control.wait(lambda: self._emit("install.paused", reason=err.code, component=comp.id, step=index, at={"component": comp.id, "step": index}),
-                                                 lambda: self._emit("install.resumed", component=comp.id, step=index)):
+                        waiting_since = time.monotonic()
+                        resumed = self.control.wait(lambda: self._emit("install.paused", reason=err.code, component=comp.id, step=index, at={"component": comp.id, "step": index}),
+                                                    lambda: self._emit("install.resumed", component=comp.id, step=index))
+                        paused_s += time.monotonic() - waiting_since
+                        if not resumed:
                             raise InstallError("cancelled", "E_CANCELLED")
                         continue
                     if err.retryable and attempt < 3 and not self.control.cancel.is_set():
@@ -652,7 +682,7 @@ class Installer:
                         on_retry({"attempt": attempt + 1, "of": 3, "delay_s": delay, "code": err.code, "error": str(err)})
                         time.sleep(delay)
                         continue
-                    duration = time.monotonic() - started
+                    duration = time.monotonic() - started - paused_s
                     batcher.flush()
                     status = "cancelled" if err.code in ("E_CANCELLED", "E_SKIPPED") else "failed"
                     self._emit("step.finished", component=comp.id, step=index, status=status, duration_s=round(duration, 1), bytes=bytes_seen["n"],
@@ -662,12 +692,12 @@ class Installer:
         finally:
             bytes_seen["stop"] = True
         batcher.flush()
-        duration = time.monotonic() - started
+        duration = time.monotonic() - started - paused_s
         self._emit("step.finished", component=comp.id, step=index, status="ok", duration_s=round(duration, 1), bytes=bytes_seen["n"],
                    bytes_transferred=bytes_seen["n"] or None, sha256=step.get("sha256"), signature=step_signature(step))
         self._done_weight += self._weights.pop((comp.id, index), 0.0)
         self._current_step, self._current_fraction = None, None
-        if not self.dry_run:
+        if not self.dry_run and attempt == 1:     # a step that was paused or tried again is not a measurement of how long this machine takes (F133)
             self.prefix.remember_duration(f"{comp.id}:{index}:{step['type']}", duration, {"title": title, "targets": self.system.cuda_targets})
         return {"index": index, "type": step["type"], "title": title, "duration_s": round(duration, 1), "sha256": step.get("sha256"),
                 "url": step.get("url"), "commit": step.get("commit"), "tag": step.get("tag"), "asset": step.get("asset"),
@@ -698,8 +728,9 @@ class Installer:
                  "host": host_fingerprint(self.system, self.prefix), "steps": result.steps, "health": health, "smoke_test": smoke,
                  "relocatable": comp.relocatable, "rebuild_on": comp.rebuild_on, "selftest": comp.selftest, "sha256": sha,
                  "cudart": verdict.get("cudart"), "variant": variant_of(comp, self.system.capabilities)}
-        state[comp.id] = entry
-        self.prefix.write_state(state)
+        merged = self.prefix.update_state(lambda current: current.__setitem__(comp.id, entry))       # only this part's entry: the rest is read now (F127)
+        state.clear()
+        state.update(merged)                                                                           # what later parts check against is what is on disk
         result.version = entry["version"]
         result.duration_s = round(duration, 1)
         if verdict["ok"]:
@@ -745,7 +776,8 @@ class Installer:
     def _fail(self, comp: Component, result: ComponentResult, err: InstallError, started: float) -> None:
         duration = time.monotonic() - started
         cancelled = err.code in ("E_CANCELLED", "E_SKIPPED")
-        if cancelled or err.rollback:
+        rolled_back = (cancelled or err.rollback) and not self._keeps_files(comp)
+        if rolled_back:
             self._rollback(comp, reason="cancelled" if err.code == "E_CANCELLED" else ("skipped" if cancelled else err.code))
         result.status = "cancelled" if err.code == "E_CANCELLED" else ("not_attempted" if err.code == "E_SKIPPED" else "failed")
         result.code, result.message, result.duration_s = err.code, str(err), round(duration, 1)
@@ -759,7 +791,7 @@ class Installer:
                            system_step=self._system_step(comp, err))
             self._emit_error(comp, None, result.error)
         self._emit("component.finished", component=comp.id, status=result.status, code=result.code, duration_s=result.duration_s,
-                   message=result.message, rolled_back=cancelled or err.rollback, error=result.error, smoke_test=None, version=None, sha256=None,
+                   message=result.message, rolled_back=rolled_back, error=result.error, smoke_test=None, version=None, sha256=None,
                    waiting_for=None, reason="skipped" if err.code == "E_SKIPPED" else None)
 
     def _rollback(self, comp: Component, reason: str) -> None:
@@ -835,16 +867,22 @@ def removal_preview(catalog: Catalog, cid: str, prefix: Prefix) -> dict:
 
 
 def uninstall(catalog: Catalog, cid: str, prefix: Prefix, log: Log = print, force: bool = False) -> None:
-    state = prefix.read_state()
-    blockers = [d for d in catalog.dependents(cid) if d in state]
-    if blockers and not force:
-        raise InstallError(f"Cannot remove '{cid}': required by {', '.join(blockers)} (use --force)", "E_INVALID",
-                           data={"dependants": blockers, "reason": f"{', '.join(blockers)} need it"})
-    comp = catalog.get(cid)
-    for step in comp.uninstall:
-        from .steps import run_step
-        run_step(step, comp, prefix, log)
-    _discard(prefix, comp)                     # includes named envs such as dynamicbind-relax; never user data
-    state.pop(cid, None)
-    prefix.write_state(state)
-    log(f"[removed] {cid}")
+    """Remove a part: its steps, its files and its record. It takes the install lock like an install does, so it never runs beside one (an
+    install that is running would write the record back with the part in it, without its files) and none starts meanwhile (F127)."""
+    lock_id = unique_install_id()
+    prefix.acquire_lock(lock_id, "uninstall")          # E_LOCKED while an installation runs
+    try:
+        state = prefix.read_state()
+        blockers = [d for d in catalog.dependents(cid) if d in state]
+        if blockers and not force:
+            raise InstallError(f"Cannot remove '{cid}': required by {', '.join(blockers)} (use --force)", "E_INVALID",
+                               data={"dependants": blockers, "reason": f"{', '.join(blockers)} need it"})
+        comp = catalog.get(cid)
+        for step in comp.uninstall:
+            from .steps import run_step
+            run_step(step, comp, prefix, log)
+        _discard(prefix, comp)                     # includes named envs such as dynamicbind-relax; never user data
+        prefix.update_state(lambda current: current.pop(cid, None))
+        log(f"[removed] {cid}")
+    finally:
+        prefix.release_lock(lock_id)

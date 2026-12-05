@@ -111,6 +111,61 @@ def test_the_plan_is_pure_hashed_and_host_resolved(host, tmp_path):
     assert doc["network_speed"]["bytes_per_s"] == 8.4e6 and doc["network_speed"]["evidence"] == "measured_here"
 
 
+def ranges(doc, path="$"):
+    """Every `seconds` / `est_seconds` in a document that is neither null nor a plain number, with where it was found."""
+    found = []
+    if isinstance(doc, dict):
+        for key, value in doc.items():
+            if key in ("seconds", "est_seconds") and value is not None and not isinstance(value, (int, float)):
+                found.append((f"{path}.{key}", value))
+            else:
+                found += ranges(value, f"{path}.{key}")
+    elif isinstance(doc, list):
+        for index, value in enumerate(doc):
+            found += ranges(value, f"{path}[{index}]")
+    return found
+
+
+def assert_ranges(doc, minimum=1):
+    """API_CONTRACT 2.1: a time estimate is a `Range`, `{low, high}`, never the `[low, high]` list the plan keeps inside (F254)."""
+    found = ranges(doc)
+    assert len(found) >= minimum, f"only {len(found)} time estimates to check, expected at least {minimum}"
+    for where, value in found:
+        assert isinstance(value, dict) and set(value) == {"low", "high"}, f"{where}: {value!r} is not a Range"
+        assert 0 <= value["low"] <= value["high"], f"{where}: {value!r}"
+
+
+def test_every_time_estimate_the_installer_sends_is_a_range_object(host):
+    contract = json.loads((Path(__file__).resolve().parent.parent / "packages" / "api-client" / "openapi.json").read_text())["components"]["schemas"]
+    assert contract["Range"]["required"] == ["low", "high"]
+    for name in ("Profile", "InstallPlanStep", "InstallPlanComponent"):
+        assert contract[name]["properties"]["seconds"]["oneOf"][0] == {"$ref": "#/components/schemas/Range"}
+    c = host("HF01")
+    doc = plan(c)
+    assert_ranges(doc, minimum=10)                                                      # components, their steps, the totals
+    assert doc["totals"]["seconds"]["low"] > 0
+    assert_ranges(c.get("/api/profiles").json(), minimum=2)
+    assert_ranges(c.get("/api/components").json(), minimum=2)
+    assert_ranges(plan(c, {**STARTER, "profile": None, "with": ["gnina"]}))
+    assert_ranges(c.post("/api/components/lock", json={"version": 1, "created_at": "2026-12-05T00:00:00Z", "ligandry": "0",
+                                                       "host": doc["host"], "components": [{"id": "core"}, {"id": "rdkit-meeko"}]}).json())
+
+
+def test_the_install_stream_and_a_repair_preview_send_ranges_too(host):
+    c = host("HF01")
+    ref, doc = start(c)
+    data, _, _ = stream(c, ref["install_id"])
+    assert_ranges(data[0]["plan"], minimum=10)                                          # the plan the job was started with
+    started = [e for e in data if e["type"] == "step.started"]
+    assert started and any(e["est_seconds"] for e in started)
+    for event in started:
+        assert event["est_seconds"] is None or set(event["est_seconds"]) == {"low", "high"}, event
+    wait_status(c, ref["install_id"], {"finished"})
+    preview = c.post("/api/components/autodock-gpu/repair", json={"mode": "repair", "preview": True})
+    assert preview.status_code == 200
+    assert_ranges(preview.json())
+
+
 def test_the_plan_refuses_unknown_profiles_and_components(host):
     c = host("HF01")
     r = c.post("/api/install/plan", json={**STARTER, "profile": "nope"})
@@ -541,6 +596,29 @@ def test_repair_previews_then_runs_as_an_install_job(host, tmp_path):
     assert Prefix(tmp_path / "prefix").read_state()["autodock-gpu"]["installed_at"]
 
 
+def test_a_repair_that_fails_leaves_the_part_installed_and_its_retry_is_still_a_repair(host, tmp_path, monkeypatch):
+    """F124: the record is not removed before the job runs, so a failed repair is a part that is still installed (and the card
+    says so), and `retry-step` on it must repair again instead of finding the part 'already installed' and doing nothing."""
+    c = host("HF01")
+    install_starter(c)
+    prefix = Prefix(tmp_path / "prefix")
+    before = prefix.read_state()["autodock-gpu"]
+    monkeypatch.setenv("LIGANDRY_FAULT", "net_down")                                       # the repair's job process inherits it
+    r = c.post("/api/components/autodock-gpu/repair", json={"mode": "repair"})
+    assert r.status_code == 202
+    assert wait_job(c, r.json()["job_id"])["status"] == "failed"
+    assert prefix.read_state()["autodock-gpu"] == before
+    assert next(x for x in c.get("/api/components").json() if x["id"] == "autodock-gpu")["installed"] is True
+    repair_id = next(p.name[:-len(".job.json")] for p in prefix.install_dir.glob("*.job.json") if json.loads(p.read_text()).get("repair"))
+    monkeypatch.delenv("LIGANDRY_FAULT")
+    r = c.post(f"/api/install/{repair_id}/retry-step", json={"component": "autodock-gpu"})
+    assert r.status_code == 202, r.text
+    assert json.loads(prefix.job_file(repair_id).read_text())["repair"] == {"component": "autodock-gpu", "mode": "repair"}
+    state = wait_status(c, repair_id, {"finished"})
+    assert state["result"] == "success"
+    assert prefix.read_state()["autodock-gpu"]["install_id"] == repair_id and prefix.read_state()["autodock-gpu"]["installed_at"] != before["installed_at"]
+
+
 def test_remove_previews_refuses_referenced_and_runs_as_a_job(host, tmp_path):
     c = host("HF01")
     install_starter(c)
@@ -605,6 +683,70 @@ def test_storage_lists_categories_cleans_only_ligandry_caches_and_sandboxes_the_
     assert c.get("/api/storage/browse", params={"root": "nope", "path": ""}).status_code == 422
     r = c.post("/api/storage/pick", json={"root": "data", "path": "nope.pdb", "as": "receptor"})
     assert r.status_code == 404
+
+
+def test_a_part_a_running_screen_uses_is_not_removed_repaired_or_rebuilt_under_it(host, tmp_path, monkeypatch):
+    """F137: remove, repair and rebuild only looked for a running INSTALL: one confirmed click could take the executable (or its environment)
+    away from a screen that was running with it. The previews say who is using the part; the action itself is a 409."""
+    import types
+
+    from ligandry.api import runstate
+
+    c = host("HF01")
+    install_starter(c)
+    prefix = Prefix(tmp_path / "prefix")
+    assert c.delete("/api/components/autodock-gpu?preview=1").json()["running_screens"] == []            # nobody is using it yet
+    screen = types.SimpleNamespace(engines=[types.SimpleNamespace(engine_id="autodock-gpu")])
+    monkeypatch.setitem(runstate._ACTIVE, "aaaaaaaaaaaa", screen)
+    using = [{"id": "aaaaaaaaaaaa", "name": "aaaaaaaaaaaa"}]
+
+    for cid in ("autodock-gpu", "cuda-core", "autogrid4"):                                                # the engine, what it needs, the maps tool
+        preview = c.delete(f"/api/components/{cid}?preview=1")
+        assert preview.status_code == 200 and preview.json()["running_screens"] == using, cid
+        r = c.delete(f"/api/components/{cid}?force=1")
+        assert r.status_code == 409 and r.json()["error"]["code"] == "E_RUN_ACTIVE", (cid, r.text)
+        assert "aaaaaaaaaaaa" in r.json()["error"]["cause"] and cid in prefix.read_state()                 # named, and nothing was removed
+    for mode in ("repair", "rebuild"):
+        assert c.post("/api/components/autodock-gpu/repair", json={"mode": mode, "preview": True}).json()["running_screens"] == using
+        r = c.post("/api/components/autodock-gpu/repair", json={"mode": mode})
+        assert r.status_code == 409 and r.json()["error"]["code"] == "E_RUN_ACTIVE", r.text
+    assert next(f for f in prefix.component_dir("autodock-gpu").iterdir())                                # its files are still there
+    r = c.delete("/api/components/sample-data")                                                           # a part no screen needs goes as before
+    assert r.status_code == 202 and wait_job(c, r.json()["job_id"])["status"] == "finished"
+    monkeypatch.delitem(runstate._ACTIVE, "aaaaaaaaaaaa")
+    assert c.delete("/api/components/autodock-gpu?preview=1").json()["running_screens"] == []
+    r = c.post("/api/components/autodock-gpu/repair", json={"mode": "repair"})
+    assert r.status_code == 202 and wait_job(c, r.json()["job_id"])["status"] == "finished"
+
+
+def test_storage_does_not_offer_what_a_running_install_or_screen_is_using(host, tmp_path, monkeypatch):
+    """F126 through the API: the list of actions follows what runs now, and a request for a busy one is a 422 that says why."""
+    from ligandry.api import runstate
+
+    c = host("HF01", time_scale="0.05")
+    prefix = Prefix(tmp_path / "prefix")
+    prefix.downloads_dir.mkdir(parents=True, exist_ok=True)
+    (prefix.downloads_dir / "gnina.tar.gz.part").write_bytes(b"partial")
+    old = tmp_path / "data" / "cache" / "grids" / "oldmap"
+    old.mkdir(parents=True)
+    (old / "meta.json").write_text("{}")
+    os.utime(old, (time.time() - 40 * 86400, time.time() - 40 * 86400))
+
+    def offered():
+        return {a["id"] for cat in c.get("/api/storage").json()["categories"] for a in cat["actions"]}
+
+    assert {"caches.downloads", "maps.unused"} <= offered()
+    ref, _ = start(c)                                                                      # an installation runs
+    assert "caches.downloads" not in offered() and "maps.unused" in offered()
+    r = c.post("/api/storage/clean", json={"actions": ["caches.downloads"], "preview": True})
+    assert r.status_code == 422 and "while an installation runs" in r.json()["error"]["cause"]
+    c.post(f"/api/install/{ref['install_id']}/cancel", json={"mode": "stop_and_clean"})
+    wait_status(c, ref["install_id"], {"finished"})
+    assert "caches.downloads" in offered()
+    monkeypatch.setitem(runstate._ACTIVE, "aaaaaaaaaaaa", object())                         # a screen runs
+    assert "maps.unused" not in offered() and "caches.downloads" in offered()
+    r = c.post("/api/storage/clean", json={"actions": ["maps.unused"], "preview": True})
+    assert r.status_code == 422 and "while a screen runs" in r.json()["error"]["cause"]
 
 
 # ---- doctor (4.14) -----------------------------------------------------------------------------------------------------------------

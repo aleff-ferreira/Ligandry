@@ -13,6 +13,7 @@ import os
 import shutil
 import socket
 import stat
+import subprocess
 import tarfile
 import threading
 import time
@@ -222,16 +223,49 @@ def micromamba_platform(system: SystemInfo) -> str:
     return plat
 
 
+_WORKS: Dict[Tuple[str, int, int], bool] = {}
+
+
+def _runs(path: Path, timeout: float = 15.0) -> bool:
+    """`path --version` exits 0."""
+    try:
+        return subprocess.run([str(path), "--version"], capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def tool_works(path: Path) -> bool:
+    """A tool that is in the prefix counts only if it is a file that runs. A zero-byte or truncated binary (a killed extraction, a full disk)
+    used to count for ever because it existed (F135). Judged once per state of the file: the plan asks often."""
+    try:
+        st = path.stat()
+    except OSError:
+        return False
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    if key not in _WORKS:
+        _WORKS[key] = st.st_size > 0 and os.access(path, os.X_OK) and _runs(path)
+    return _WORKS[key]
+
+
 def uv_present(prefix) -> Optional[str]:
     local = prefix.root / "bin" / "uv"
-    if local.exists():
+    if tool_works(local):
         return str(local)
     return shutil.which("uv")
 
 
 def micromamba_present(prefix) -> Optional[str]:
     local = prefix.root / "bin" / "micromamba"
-    return str(local) if local.exists() else None
+    return str(local) if tool_works(local) else None
+
+
+def _put_in_place(fresh: Path, local: Path, name: str) -> None:
+    """Make `fresh` (written beside `local`) executable, check that it runs, and only then replace `local` by it: a half-written or broken tool
+    never has its final name."""
+    fresh.chmod(fresh.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    if not _runs(fresh):
+        raise InstallError(f"the downloaded {name} does not run on this computer", "E_INTERNAL", data={"reason": f"{name} --version failed"})
+    os.replace(fresh, local)
 
 
 def ensure_uv(prefix, log: Callable[[str], None], dry_run: bool = False, system: Optional[SystemInfo] = None,
@@ -250,11 +284,16 @@ def ensure_uv(prefix, log: Callable[[str], None], dry_run: bool = False, system:
         return str(local)
     archive = (downloader or Downloader()).fetch(url, prefix.downloads_dir / f"uv-{UV_VERSION}-{triple}.tar.gz", sha256=sha, size=size)
     local.parent.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(archive) as tf:
-        member = next(m for m in tf.getmembers() if m.name.endswith("/uv") or m.name == "uv")
-        member.name = "uv"
-        tf.extract(member, local.parent)
-    local.chmod(local.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    fresh = local.with_name(f".uv.{os.getpid()}.new")
+    try:
+        with tarfile.open(archive) as tf:
+            member = next(m for m in tf.getmembers() if m.name.endswith("/uv") or m.name == "uv")
+            member.name = fresh.name
+            tf.extract(member, local.parent)
+        _put_in_place(fresh, local, "uv")
+    finally:
+        fresh.unlink(missing_ok=True)
+    _WORKS.pop((str(local), 0, 0), None)
     return str(local)
 
 
@@ -274,8 +313,12 @@ def ensure_micromamba(prefix, log: Callable[[str], None], dry_run: bool = False,
         return str(local)
     fetched = (downloader or Downloader()).fetch(url, prefix.downloads_dir / f"micromamba-{MICROMAMBA_VERSION}-{plat}", sha256=sha, size=size)
     local.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(fetched, local)
-    local.chmod(local.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    fresh = local.with_name(f".micromamba.{os.getpid()}.new")
+    try:
+        shutil.copy2(fetched, fresh)
+        _put_in_place(fresh, local, "micromamba")
+    finally:
+        fresh.unlink(missing_ok=True)
     return str(local)
 
 

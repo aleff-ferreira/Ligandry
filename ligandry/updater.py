@@ -19,11 +19,13 @@ import ssl
 import subprocess
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from . import __version__
 from . import settings as _settings
@@ -34,11 +36,13 @@ DEFAULT_RELEASE_API_URL = f"https://api.github.com/repos/{DEFAULT_REPO}/releases
 
 _SEMVER_RE = re.compile(
     r"^\s*v?(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)"
-    r"(?:[-.]?(?P<pre_kind>a|alpha|b|beta|rc|dev)(?P<pre_num>\d*))?\s*$",
+    r"(?:[-.]?(?P<pre_kind>a|alpha|b|beta|rc|dev)[-.]?(?P<pre_num>\d*)|[-.]?post[-.]?(?P<post_num>\d*))?"
+    r"(?:\+[0-9A-Za-z.-]+)?\s*$",
     re.IGNORECASE,
 )
 
 _PRE_ORDER = {"dev": 0, "a": 1, "alpha": 1, "b": 2, "beta": 2, "rc": 3}
+_FINAL_RANK, _POST_RANK = 4, 5
 
 
 class UpdateError(Exception):
@@ -64,28 +68,38 @@ def normalize_version(raw: str) -> str:
     return text
 
 
-def parse_semver(version: str) -> Tuple[int, int, int, int, int]:
-    """Parse ``X.Y.Z`` (with optional pre-release suffix) into a comparable 5-tuple."""
+def _match_semver(version: str) -> Optional[Tuple[int, int, int, int, int]]:
+    """The comparable 5-tuple of a version that is one, else None: ``X.Y.Z`` with an optional pre-release (``rc1``, ``-rc.1``, ``.dev2``;
+    below the final), post-release (``.post1``; above it) and ``+local`` part (ignored)."""
     m = _SEMVER_RE.match(version or "")
     if not m:
-        parts = [int(p) for p in re.findall(r"\d+", version or "")[:3]]
-        while len(parts) < 3:
-            parts.append(0)
-        return (parts[0], parts[1], parts[2], 4, 0)
-    major = int(m.group("major"))
-    minor = int(m.group("minor"))
-    patch = int(m.group("patch"))
+        return None
+    major, minor, patch = int(m.group("major")), int(m.group("minor")), int(m.group("patch"))
     pre_kind = (m.group("pre_kind") or "").lower()
-    if not pre_kind:
-        return (major, minor, patch, 4, 0)
-    pre_rank = _PRE_ORDER.get(pre_kind, 0)
-    pre_num = int(m.group("pre_num") or "0")
-    return (major, minor, patch, pre_rank, pre_num)
+    if pre_kind:
+        return (major, minor, patch, _PRE_ORDER.get(pre_kind, 0), int(m.group("pre_num") or "0"))
+    if m.group("post_num") is not None:
+        return (major, minor, patch, _POST_RANK, int(m.group("post_num") or "0"))
+    return (major, minor, patch, _FINAL_RANK, 0)
+
+
+def parse_semver(version: str) -> Tuple[int, int, int, int, int]:
+    """Parse ``X.Y.Z`` (with optional pre-release or post-release part) into a comparable 5-tuple; text that is not a version falls back to
+    its first three integers, as a final release."""
+    found = _match_semver(version)
+    if found is not None:
+        return found
+    parts = [int(p) for p in re.findall(r"\d+", version or "")[:3]]
+    while len(parts) < 3:
+        parts.append(0)
+    return (parts[0], parts[1], parts[2], _FINAL_RANK, 0)
 
 
 def is_newer(candidate: str, current: str = __version__) -> bool:
-    """Return True iff ``candidate`` is strictly newer than ``current``."""
-    return parse_semver(candidate) > parse_semver(current)
+    """Return True iff ``candidate`` is strictly newer than ``current``. A tag that is not a version (a date, ``nightly``, ``latest``) is
+    never newer, whatever numbers it holds (F134)."""
+    found = _match_semver(candidate)
+    return found is not None and found > parse_semver(current)
 
 
 def _ensure_online() -> None:
@@ -97,9 +111,24 @@ def _ensure_online() -> None:
         )
 
 
+class _StripAuthRedirect(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect without the credential when it leaves the host that was asked, or drops from https to http.
+
+    A release asset always redirects (to a CDN with a signed URL of its own, which refuses a second credential), and the stock
+    handler sends the original Authorization header there too: the GitHub token went to a host it was never meant for (F121)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None:
+            old, target = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
+            if old.netloc.lower() != target.netloc.lower() or (old.scheme == "https" and target.scheme != "https"):
+                new.remove_header("Authorization")
+        return new
+
+
 def _opener() -> Tuple[urllib.request.OpenerDirector, Optional[ssl.SSLContext]]:
     net = _settings.effective().get("network") or {}
-    handlers = []
+    handlers: list = [_StripAuthRedirect()]
     proxy_url = _settings.proxy_url(with_credentials=True)         # the password is a secret: it is not part of the stored address
     if proxy_url:
         handlers.append(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
@@ -294,15 +323,32 @@ def verify_wheel_archive(wheel_path: Path, expected_sha256: str) -> str:
     return digest
 
 
-def perform_self_update(
+@dataclass
+class PreparedUpdate:
+    """A release that is downloaded and verified and waits to go into the launcher. Nothing has been changed yet: whoever holds it
+    decides when the running Ligandry stops, and calls `cleanup()` when it is installed or given up (F123)."""
+
+    launcher_py: Path
+    uv_cmd: str
+    wheel_path: Path
+    sha256: str
+    target_version: str
+    tmp_dir: Path
+
+    def cleanup(self) -> None:
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+
+def prepare_self_update(
     prefix_root: Path,
     *,
     wheel_url: str,
     sha256_url: str,
     target_version: str,
     timeout: float = 60.0,
-) -> Dict[str, Any]:
-    """Download, verify, and install a release wheel into ``$PREFIX/envs/launcher``."""
+) -> PreparedUpdate:
+    """Everything that can fail before the running Ligandry has to stop: online, a managed launcher, uv, the download, the checksum
+    and the wheel's interface. Raises `UpdateError`; the launcher is not touched."""
     _ensure_online()
     launcher_py = prefix_root / "envs" / "launcher" / "bin" / "python"
     if not launcher_py.is_file():
@@ -342,38 +388,64 @@ def perform_self_update(
         wheel_path.write_bytes(wheel_bytes)
         expected_sha = parse_sha256_text(sha_bytes.decode("utf-8", errors="replace"))
         verified_sha = verify_wheel_archive(wheel_path, expected_sha)
-
-        proc = subprocess.run(
-            [uv_cmd, "pip", "install", "--quiet", "--python", str(launcher_py), f"ligandry[server] @ file://{wheel_path}"],
-            capture_output=True,
-            text=True,
-        )
-        if proc.returncode != 0:
-            raise UpdateError(
-                "E_INSTALL_FAILED",
-                "uv pip install could not upgrade the launcher environment.",
-                cause=(proc.stderr or proc.stdout or "").strip() or f"exit {proc.returncode}",
-                status=500,
-            )
-
-        verify_proc = subprocess.run(
-            [str(launcher_py), "-c", "import ligandry; print(ligandry.__version__)"],
-            capture_output=True,
-            text=True,
-        )
-        if verify_proc.returncode != 0:
-            raise UpdateError(
-                "E_INSTALL_FAILED",
-                "Upgraded launcher environment failed import verification.",
-                cause=(verify_proc.stderr or verify_proc.stdout or "").strip(),
-                status=500,
-            )
-        installed_version = verify_proc.stdout.strip() or normalize_version(target_version)
-        return {
-            "previous_version": __version__,
-            "installed_version": installed_version,
-            "sha256": verified_sha,
-            "launcher_python": str(launcher_py),
-        }
-    finally:
+        return PreparedUpdate(launcher_py, uv_cmd, wheel_path, verified_sha, target_version, tmp_dir)
+    except BaseException:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+
+
+def install_prepared(prepared: PreparedUpdate) -> Dict[str, Any]:
+    """Put a prepared release into ``$PREFIX/envs/launcher`` and check that the upgraded environment imports it. This is the step that
+    changes the launcher, so a running Ligandry has to be stopped before it."""
+    proc = subprocess.run(
+        [prepared.uv_cmd, "pip", "install", "--quiet", "--python", str(prepared.launcher_py), f"ligandry[server] @ file://{prepared.wheel_path}"],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        raise UpdateError(
+            "E_INSTALL_FAILED",
+            "uv pip install could not upgrade the launcher environment.",
+            cause=(proc.stderr or proc.stdout or "").strip() or f"exit {proc.returncode}",
+            status=500,
+        )
+
+    verify_proc = subprocess.run(
+        [str(prepared.launcher_py), "-c", "import ligandry; print(ligandry.__version__)"],
+        capture_output=True,
+        text=True,
+    )
+    if verify_proc.returncode != 0:
+        raise UpdateError(
+            "E_INSTALL_FAILED",
+            "Upgraded launcher environment failed import verification.",
+            cause=(verify_proc.stderr or verify_proc.stdout or "").strip(),
+            status=500,
+        )
+    installed_version = verify_proc.stdout.strip() or normalize_version(prepared.target_version)
+    return {
+        "previous_version": __version__,
+        "installed_version": installed_version,
+        "sha256": prepared.sha256,
+        "launcher_python": str(prepared.launcher_py),
+    }
+
+
+def perform_self_update(
+    prefix_root: Path,
+    *,
+    wheel_url: str,
+    sha256_url: str,
+    target_version: str,
+    timeout: float = 60.0,
+    before_install: Optional[Callable[[], None]] = None,
+) -> Dict[str, Any]:
+    """Download, verify, and install a release wheel into ``$PREFIX/envs/launcher``. `before_install` runs once the release is verified
+    and just before the launcher is changed (the place to stop a running Ligandry)."""
+    prepared = prepare_self_update(prefix_root, wheel_url=wheel_url, sha256_url=sha256_url, target_version=target_version, timeout=timeout)
+    try:
+        if before_install is not None:
+            before_install()
+        return install_prepared(prepared)
+    finally:
+        prepared.cleanup()
