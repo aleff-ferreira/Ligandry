@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
@@ -25,7 +26,7 @@ from .records import age_days, read_record
 
 if TYPE_CHECKING:                                     # pragma: no cover
     from ..system import SystemInfo
-    from .base import Engine
+    from .base import Engine, EngineStatus
 
 ORDER = ("autodock-gpu", "gnina", "vina-gpu", "boltz2", "dynamicbind")
 STALE_DAYS = 7
@@ -76,13 +77,17 @@ def _live_health(engine: "Engine", prefix: Path, refresh: bool) -> EngineHealth:
     return health
 
 
-def health_of(engine: "Engine", prefix: Path, data_dir: Optional[Path], refresh: bool) -> EngineHealth:
-    """The recorded health check when one exists (the health endpoint and self-tests write it), else a live probe."""
+def health_of(engine: "Engine", prefix: Path, data_dir: Optional[Path], refresh: bool, probe: bool = True) -> EngineHealth:
+    """The recorded health check when one exists (the health endpoint and self-tests write it), else a live probe.
+    `probe=False` is for the polled surfaces, which never start a program: with no record the engine is taken to start,
+    because nothing recorded says otherwise, and the first time its own page asks, the probe finds out."""
     if not engine.detect(prefix).installed:
         return diagnose(engine, prefix)
     record = None if refresh else read_record(engine.id, "health", data_dir)
     if record and "ok" in record:
         return from_record(record)
+    if not probe:
+        return EngineHealth(ok=True)
     return _live_health(engine, prefix, refresh)
 
 
@@ -124,6 +129,52 @@ def _state(installed: bool, avail: Dict[str, Any], health: EngineHealth, selftes
     if selftest_stale(selftest, gpu_names):
         return "check_again"
     return "ready"
+
+
+@dataclass(frozen=True)
+class Readiness:
+    """Everything that decides one engine's state, gathered once: what is installed, what its start-up check and its last
+    self-test recorded, and what this host allows. `state` is the contract's `EngineState`."""
+    status: "EngineStatus"
+    health: EngineHealth
+    selftest: Optional[Dict[str, Any]]
+    avail: Dict[str, Any]
+    gpu_names: List[str]
+    state: str
+
+    @property
+    def installed(self) -> bool:
+        return bool(self.status.installed)
+
+    @property
+    def selftest_stale(self) -> bool:
+        return selftest_stale(self.selftest, self.gpu_names)
+
+    @property
+    def selftest_age_s(self) -> Optional[float]:
+        age = age_days((self.selftest or {}).get("finished_at"))
+        return round(age * 86400, 1) if age is not None else None
+
+    @property
+    def usable(self) -> bool:
+        """Installed and its program starts: ready, or only waiting for a fresh self-test. A screen can use it."""
+        return self.state in ("ready", "check_again", "update_available")
+
+
+def readiness(engine: "Engine", prefix: Path, system: Optional["SystemInfo"] = None, data_dir: Optional[Path] = None,
+              probe: bool = True, refresh: bool = False) -> Readiness:
+    """The one place an engine's state is decided (R10): the Engines page (`build_doc`), the top-bar status, Home and the
+    component card all call this, so they cannot say Ready, Check again and Needs repair of one engine at once.
+    `probe=True` is the card's rule: the recorded health check, else a live start-up probe cached in this process.
+    `probe=False` reads stored records only (nothing is started), which is what a poll must do; the two differ only for
+    an installed engine that has no health record yet and whose program does not start."""
+    prefix = Path(prefix)
+    status = engine.detect(prefix)
+    selftest = read_record(engine.id, "selftest", data_dir)
+    health = health_of(engine, prefix, data_dir, refresh, probe=probe)
+    avail = availability(engine, system, prefix)
+    gpu_names = [g.name for g in system.gpus] if system is not None else []
+    return Readiness(status, health, selftest, avail, gpu_names, _state(status.installed, avail, health, selftest, gpu_names))
 
 
 def smoke_test(engine: "Engine", rec: Optional[dict]) -> Optional[Dict[str, Any]]:
@@ -218,11 +269,8 @@ def build_doc(engine: "Engine", prefix: Path, system: Optional["SystemInfo"] = N
               data_dir: Optional[Path] = None, refresh: bool = False) -> Dict[str, Any]:
     cat = load()
     prefix = Path(prefix)
-    status = engine.detect(prefix)
-    selftest_rec = read_record(engine.id, "selftest", data_dir)
-    health = health_of(engine, prefix, data_dir, refresh)
-    avail = availability(engine, system, prefix)
-    gpu_names = [g.name for g in system.gpus] if system is not None else []
+    ready = readiness(engine, prefix, system, data_dir, probe=True, refresh=refresh)
+    status, selftest_rec, health, avail = ready.status, ready.selftest, ready.health, ready.avail
     limits = engine.limits(prefix, data_dir) if status.installed else unknown_limits()
     reads = engine.input_file_for(None, {})
     unverified = is_unverified(engine.id)
@@ -231,9 +279,9 @@ def build_doc(engine: "Engine", prefix: Path, system: Optional["SystemInfo"] = N
         "id": engine.id, "name": engine.name, "component": engine.component, "capabilities": sorted(engine.capabilities),
         "installed": status.installed, "message": status.message,
         "version": _version(engine, health, selftest_rec, limits),
-        "state": _state(status.installed, avail, health, selftest_rec, gpu_names),
+        "state": ready.state,
         "health": health.public(),
-        "selftest": smoke_test(engine, selftest_rec), "selftest_stale": selftest_stale(selftest_rec, gpu_names),
+        "selftest": smoke_test(engine, selftest_rec), "selftest_stale": ready.selftest_stale,
         "verified": not unverified,
         "blocked": {"code": blocked["code"], "reason": blocked["title"]} if blocked else None,
         "runtime_model": engine.runtime_model,
