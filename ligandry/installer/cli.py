@@ -24,7 +24,7 @@ from .engine import Installer, RealExecutor
 from .errors import InstallError
 from .plan import build_plan, normalise_selection, plan_hash, with_ranges
 from .render import EXIT_CODES, TerminalRenderer, exit_code, plan_text
-from .state import Prefix, get_home, read_journal, summarize_journal
+from .state import Prefix, absolute_path, get_home, read_journal, summarize_journal
 
 EXIT_BY_CODE = {"E_SUDO_NEEDED": "needs_package", "E_UNSUPPORTED_OS": "unsupported", "E_NET_UNREACHABLE": "network", "E_NET_HOST": "network",
                 "E_TLS": "network", "E_DISK_FULL": "disk", "E_CANCELLED": "cancelled", "E_LOCKED": "failed", "E_NO_FETCHER": "needs_package"}
@@ -137,7 +137,7 @@ def main(argv: Optional[List[str]] = None, stream=None) -> int:
     if args.job:
         return run_job(Path(args.job), json_mode=args.json or not out.isatty(), stream=out)
     if args.prefix:
-        os.environ["LIGANDRY_HOME"] = str(Path(args.prefix).expanduser())
+        os.environ["LIGANDRY_HOME"] = str(absolute_path(args.prefix))
     prefix = Prefix(get_home())
     system = current_system(prefix.root)
     catalog = Catalog.load()

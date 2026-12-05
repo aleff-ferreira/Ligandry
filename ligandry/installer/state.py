@@ -31,6 +31,12 @@ def get_home() -> Path:
     return Path(os.environ.get("LIGANDRY_HOME", Path.home() / ".ligandry"))
 
 
+def absolute_path(text: str) -> Path:
+    """A folder the user typed (`--prefix`, LIGANDRY_HOME) as an absolute path: `~` expanded and a relative path taken from where the
+    user is. The detached server starts in the data folder, so a relative prefix handed to it names another folder (F120)."""
+    return Path(os.path.abspath(os.path.expanduser(str(text))))
+
+
 def get_data_home() -> Path:
     """Where screens, molecule sets, targets and the map cache belong (LIGANDRY_DATA; UX_SPEC 3.14, OD6)."""
     return Path(os.environ.get("LIGANDRY_DATA", Path.home() / ".local" / "share" / "ligandry"))

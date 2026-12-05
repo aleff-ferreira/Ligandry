@@ -31,7 +31,7 @@ from typing import List, Optional, TextIO, Tuple
 from . import __version__
 from . import settings as _settings
 from .components import PROFILES, Catalog, rate
-from .installer import DEFAULT_PREFIX, InstallError, Prefix, TerminalRenderer, exit_code, install, uninstall
+from .installer import DEFAULT_PREFIX, InstallError, Prefix, TerminalRenderer, absolute_path, exit_code, install, uninstall
 from .paths import get_data
 from .system import detect
 
@@ -40,7 +40,7 @@ ICON = {"ok": "[ok]", "caveats": "[!!]", "unavailable": "[--]"}
 
 
 def _prefix(args) -> Prefix:
-    return Prefix(Path(args.prefix).expanduser() if args.prefix else DEFAULT_PREFIX)
+    return Prefix(absolute_path(args.prefix if args.prefix else str(DEFAULT_PREFIX)))
 
 
 def cmd_detect(args) -> int:
@@ -555,7 +555,7 @@ def _bring_up(args, *, setup: bool) -> int:
         return 2
     bootstrap = os.environ.get("LIGANDRY_BOOTSTRAP") == "1"
     if args.prefix:
-        os.environ["LIGANDRY_HOME"] = str(Path(args.prefix).expanduser())      # the server inherits it
+        os.environ["LIGANDRY_HOME"] = str(absolute_path(args.prefix))          # the server inherits it
     if setup and not bootstrap:
         print(f"\nLigandry setup  -  everything goes into {pretty(_prefix(args).root)}, no sudo needed\n")
     state = web_state(web_dir())
@@ -659,7 +659,7 @@ def cmd_serve(args) -> int:
     if _as_root(args):
         return 2
     if args.prefix:                                  # the API finds engines, runs and libraries through LIGANDRY_HOME
-        os.environ["LIGANDRY_HOME"] = str(Path(args.prefix).expanduser())
+        os.environ["LIGANDRY_HOME"] = str(absolute_path(args.prefix))
     lan = _settings.lan_access_enabled()             # Settings, Advanced: other computers may connect (SEC-1)
     host = args.host or ("0.0.0.0" if lan else "127.0.0.1")
     if host not in LOOPBACK and not lan:            # SEC-1: this computer only, unless the setting says otherwise
@@ -762,7 +762,7 @@ def cmd_update(args) -> int:
     if _as_root(args):
         return 2
     if args.prefix:
-        os.environ["LIGANDRY_HOME"] = str(Path(args.prefix).expanduser())
+        os.environ["LIGANDRY_HOME"] = str(absolute_path(args.prefix))
     try:
         report = updater.check_latest_release()
     except updater.UpdateError as exc:
@@ -855,6 +855,9 @@ def cmd_update(args) -> int:
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
+    home = os.environ.get("LIGANDRY_HOME")
+    if home and (not os.path.isabs(home) or home.startswith("~")):   # the server starts in the data folder: a relative prefix names another one there (F120)
+        os.environ["LIGANDRY_HOME"] = str(absolute_path(home))
     if args.cmd is None:                                 # `ligandry` with no subcommand opens the workbench
         args.cmd = "open"
         args.fn = cmd_open
@@ -864,7 +867,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         args.allow_root = False
     if getattr(args, "port", None) is None and args.cmd in ("serve", "setup", "open"):
         if args.prefix:                                  # the settings file lives in the data folder of this prefix
-            os.environ["LIGANDRY_HOME"] = str(Path(args.prefix).expanduser())
+            os.environ["LIGANDRY_HOME"] = str(absolute_path(args.prefix))
         try:
             args.port = _settings.port()
         except Exception:                                # noqa: BLE001  a damaged settings file never blocks a start

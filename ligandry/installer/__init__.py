@@ -18,13 +18,13 @@ from .errors import InstallError
 from .plan import (as_range, build_plan, equivalent_command, lock_document, lock_toml, normalise_selection, plan_hash, selection_ids, variant_of,
                    with_ranges)
 from .render import TerminalRenderer, exit_code, ndjson, plain_line, plan_text
-from .state import (DEFAULT_PREFIX, Prefix, contract_fingerprint, fingerprint_changes, follow_journal, get_data_home, get_home,
+from .state import (DEFAULT_PREFIX, Prefix, absolute_path, contract_fingerprint, fingerprint_changes, follow_journal, get_data_home, get_home,
                     host_fingerprint, read_controls, read_journal, rebuild_reason, summarize_journal, unique_install_id, write_control)
 from .steps import STEP_TYPES, component_paths, run_step, step_applies, step_signature, subprocess_env
 
 __all__ = [
     "DEFAULT_PREFIX", "Downloader", "InstallError", "Installer", "Prefix", "STEP_TYPES", "TerminalRenderer", "VERIFIERS",
-    "as_range", "build_plan", "component_paths", "contract_fingerprint", "ensure_micromamba", "ensure_uv", "equivalent_command", "exit_code",
+    "absolute_path", "as_range", "build_plan", "component_paths", "contract_fingerprint", "ensure_micromamba", "ensure_uv", "equivalent_command", "exit_code",
     "fingerprint_changes", "follow_journal", "get_data_home", "get_home", "host_fingerprint", "install", "lock_document", "lock_toml",
     "ndjson", "normalise_selection", "plain_line", "plan_hash", "plan_text", "read_controls", "read_journal", "rebuild_reason", "redact",
     "removal_preview", "run_step", "selection_ids", "step_applies", "step_signature", "subprocess_env", "summarize_journal",

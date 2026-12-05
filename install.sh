@@ -57,6 +57,16 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+# One absolute folder from here on: the link in ~/.local/bin, the shortcuts and the server (which starts in the data folder) all name it
+# from other places, where a relative path, or a ~ the shell did not expand, leads somewhere else or nowhere (F120).
+case "$PREFIX" in
+  "~") PREFIX="$HOME" ;;
+  "~/"*) PREFIX="$HOME/${PREFIX#"~/"}" ;;
+  /*) ;;
+  *) PREFIX="$(pwd)/$PREFIX" ;;
+esac
+while [ "${#PREFIX}" -gt 1 ] && [ "${PREFIX%/}" != "$PREFIX" ]; do PREFIX="${PREFIX%/}"; done
+
 # ---- the terminal face (3.4): ASCII marks, NO_COLOR, plain when not a terminal --------------------------------------------
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
   GREEN="$(printf '\033[32m')"; RED="$(printf '\033[31m')"; PLAIN="$(printf '\033[0m')"
