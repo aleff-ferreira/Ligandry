@@ -100,6 +100,63 @@ def test_a_failed_append_rolls_every_row_back_and_forgets_the_file(client, tmp_p
     assert again.status_code == 200 and names_of(client, first["id"]) == ["x", "y", "new1", "new2"]
 
 
+# ---- F291: two parts with one name are two files ------------------------------------------------------------------------------
+def test_two_uploaded_files_with_the_same_name_are_both_read_once(client, tmp_path):
+    r = client.post("/api/libraries", files=[("files", ("a.smi", b"CCO one\n")), ("files", ("a.smi", b"CCN two\nCCC three\nCCCC four\n"))])
+    assert r.status_code == 201, r.text
+    lib = r.json()
+    assert lib["total"] == 4 and names_of(client, lib["id"]) == ["one", "two", "three", "four"]        # no phantom 'two__2'
+    assert [(f["name"], f["read"]) for f in lib["files"]] == [("a.smi", 1), ("a__2.smi", 3)]
+    assert lib["source"]["files"] == ["a.smi", "a__2.smi"] and lib["source"]["renamed"] == {"a__2.smi": "a.smi"}
+    uploads = tmp_path / "data" / "libraries" / lib["id"] / "uploads"
+    assert sorted(p.name for p in uploads.iterdir()) == ["a.smi", "a__2.smi"]
+    assert (uploads / "a.smi").read_text() == "CCO one\n" and (uploads / "a__2.smi").read_text().startswith("CCN two")
+
+
+def test_appending_a_file_named_like_an_earlier_upload_keeps_both(client, tmp_path):
+    first = upload(client, "a.smi", "CCO one\n").json()
+    r = client.post(f"/api/libraries/{first['id']}/files", files=[("files", ("a.smi", b"CCN two\n")), ("files", ("a.smi", b"CCC three\n"))])
+    assert r.status_code == 200, r.text
+    assert names_of(client, first["id"]) == ["one", "two", "three"]
+    assert [(f["name"], f["read"]) for f in r.json()["files"]] == [("a.smi", 1), ("a__2.smi", 1), ("a__3.smi", 1)]
+    uploads = tmp_path / "data" / "libraries" / first["id"] / "uploads"
+    assert (uploads / "a.smi").read_text() == "CCO one\n"                            # the first upload was not overwritten
+
+
+def test_a_compressed_name_keeps_its_extensions_when_numbered():
+    from ligandry.api.libraries import _numbered
+
+    assert _numbered("a.smi", 2) == "a__2.smi" and _numbered("a.smi.gz", 3) == "a__3.smi.gz" and _numbered("noext", 2) == "noext__2"
+
+
+# ---- F274: a hostile or odd file name is stored under a safe one --------------------------------------------------------------
+@pytest.mark.parametrize("filename", ["..", ".", "../..", "..\\.."])
+def test_a_file_named_dot_dot_is_stored_as_a_plain_upload(client, tmp_path, filename):
+    r = upload(client, filename, "c1ccccc1 benzene\n")
+    assert r.status_code == 201, r.text
+    lib = r.json()
+    assert lib["total"] == 1 and lib["files"][0]["name"] == "upload"
+    assert [p.name for p in (tmp_path / "data" / "libraries" / lib["id"] / "uploads").iterdir()] == ["upload"]
+    again = client.post(f"/api/libraries/{lib['id']}/files", files=[("files", (filename, b"c1ccncc1 pyridine\n"))])
+    assert again.status_code == 200 and sorted(f["name"] for f in again.json()["files"]) == ["upload", "upload__2"]
+
+
+def test_a_path_in_the_file_name_never_leaves_the_uploads_folder(client, tmp_path):
+    r = upload(client, "a/../../evil.smi", "CCO x\n")
+    assert r.status_code == 201
+    lib_dir = tmp_path / "data" / "libraries" / r.json()["id"]
+    assert (lib_dir / "uploads" / "evil.smi").is_file() and not (tmp_path / "evil.smi").exists() and not (lib_dir.parent / "evil.smi").exists()
+
+
+def test_upload_names_lose_control_characters_and_over_long_stems():
+    from ligandry.api.libraries import _upload_name
+
+    assert _upload_name("a\x00b\nc.smi") == "a_b_c.smi" and _upload_name(None) == "upload" and _upload_name("  ") == "upload"
+    assert _upload_name("C:\\fakepath\\my set.smi") == "my set.smi"
+    long = _upload_name("x" * 400 + ".smi")
+    assert long.endswith(".smi") and len(long.encode()) <= 200
+
+
 def test_the_store_rolls_back_a_failed_insert_even_without_a_transaction(tmp_path):
     store = LibStore(tmp_path / "set.sqlite")
     store.insert([{"name": "a"}])

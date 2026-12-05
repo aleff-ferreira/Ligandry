@@ -32,7 +32,7 @@ import urllib.parse
 import urllib.request
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Dict, Iterator, List, Literal, Optional, Sequence, Tuple, Union
 
 from fastapi import APIRouter, File, Form, Query, Request, UploadFile
@@ -1042,6 +1042,74 @@ def _ingest_into(d: Path, files: List[Path], name: str, mapping: Optional[Dict[s
     return _summary(d, _store(d))
 
 
+UPLOAD_NAME_MAX = 200                                  # bytes: a file system takes 255, and `__N` and an extension may follow
+
+
+def _upload_name(filename: Optional[str]) -> str:
+    """The name an uploaded part is stored under: the last component of what the client sent (either kind of separator), without
+    control characters, with an over-long stem cut, and never '', '.' or '..' (the last two name a folder, not a file)."""
+    name = "".join("_" if ord(c) < 32 or c == "\x7f" else c for c in PureWindowsPath(filename or "").name).strip()
+    if name in ("", ".", ".."):
+        return "upload"
+    if len(name.encode("utf-8")) > UPLOAD_NAME_MAX:
+        stem, ext = _split_extensions(name)
+        ext = ext[-20:]
+        stem = stem.encode("utf-8")[:UPLOAD_NAME_MAX - len(ext.encode("utf-8"))].decode("utf-8", errors="ignore")
+        name = stem + ext
+    return name
+
+
+def _split_extensions(name: str) -> Tuple[str, str]:
+    """('a', '.smi.gz') for `a.smi.gz`, ('a', '.smi') for `a.smi`, ('noext', '') for `noext`."""
+    if name.lower().endswith(".gz") and len(name) > 3:
+        stem, ext = os.path.splitext(name[:-3])
+        return stem, ext + name[-3:]
+    return os.path.splitext(name)
+
+
+def _numbered(name: str, n: int) -> str:
+    """`a.smi` -> `a__2.smi`: the same scheme as the names of repeated molecules."""
+    stem, ext = _split_extensions(name)
+    return f"{stem}__{n}{ext}"
+
+
+def _save_parts(directory: Path, parts: Sequence[UploadFile]) -> Tuple[List[Path], Dict[str, str]]:
+    """Store the uploaded parts in `directory`, each under its own name. A name that is taken, by an earlier part of the request or by a
+    file the set already holds, becomes `a__2.smi`, `a__3.smi`: no part replaces another and none is read twice. Returns the paths
+    and, for each part that had to be renamed, `{stored name: name the client sent}`. Nothing stays behind when one part fails."""
+    directory.mkdir(parents=True, exist_ok=True)
+    saved: List[Path] = []
+    renamed: Dict[str, str] = {}
+    try:
+        for part in parts:
+            wanted = _upload_name(part.filename)
+            target, n = directory / wanted, 1
+            while target.exists():
+                n += 1
+                target = directory / _numbered(wanted, n)
+            with target.open("wb") as out:
+                shutil.copyfileobj(part.file, out)
+            saved.append(target)
+            if target.name != wanted:
+                renamed[target.name] = wanted
+    except BaseException:
+        for path in saved:
+            path.unlink(missing_ok=True)
+        raise
+    return saved, renamed
+
+
+def _mapping_for_renamed(parsed: Optional[Dict[str, Dict[str, Optional[str]]]], renamed: Dict[str, str]) -> Optional[Dict[str, Dict[str, Optional[str]]]]:
+    """The column mapping the client gave for `a.smi` also applies to `a__2.smi`, the second file it sent under that name."""
+    if not parsed or not renamed:
+        return parsed
+    out = dict(parsed)
+    for stored, given in renamed.items():
+        if given in parsed and stored not in out:
+            out[stored] = parsed[given]
+    return out
+
+
 def _parse_mapping(raw: Optional[str]) -> Optional[Dict[str, Dict[str, Optional[str]]]]:
     if not raw:
         return None
@@ -1071,19 +1139,13 @@ async def upload_library(request: Request, files: List[UploadFile] = File(...), 
                         effect="Nothing was uploaded.", fixes=[Fix(id="split", label="Upload the set in parts", kind="navigate", to="molecules")])
     d = _new_dir()
     try:
-        saved: List[Path] = []
-        for up in files:
-            target = d / "uploads" / (Path(up.filename or "upload").name or "upload")
-            target.parent.mkdir(exist_ok=True)
-            with target.open("wb") as out:
-                shutil.copyfileobj(up.file, out)
-            saved.append(target)
-        parsed = _parse_mapping(mapping)
+        saved, renamed = _save_parts(d / "uploads", files)
+        parsed = _mapping_for_renamed(_parse_mapping(mapping), renamed)
     except BaseException:
         _discard(d)
         raise
     return _ingest_into(d, saved, (name or ", ".join(p.name for p in saved))[:120], parsed,
-                        source={"kind": "upload", "files": [p.name for p in saved]})
+                        source={"kind": "upload", "files": [p.name for p in saved], **({"renamed": renamed} if renamed else {})})
 
 
 @router.post("/paths", status_code=201, response_model=LibrarySummary, deprecated=True,
@@ -1439,15 +1501,9 @@ async def append_files(library_id: str, files: List[UploadFile] = File(...), map
     d = _dir(library_id)
     _refuse_if_referenced(library_id, "Adding molecules")
     store = _store(d)
-    saved: List[Path] = []
+    saved, renamed = _save_parts(d / "uploads", files)
     try:
-        for up in files:
-            target = d / "uploads" / (Path(up.filename or "upload").name or "upload")
-            target.parent.mkdir(exist_ok=True)
-            with target.open("wb") as out:
-                shutil.copyfileobj(up.file, out)
-            saved.append(target)
-        parsed = _parse_mapping(mapping)
+        parsed = _mapping_for_renamed(_parse_mapping(mapping), renamed)
     except BaseException:
         for path in saved:
             path.unlink(missing_ok=True)
