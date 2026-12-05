@@ -1087,7 +1087,7 @@
   "plan.molecules.filters.apply": "Turn filter on (removes {remove})",
   "plan.molecules.filters.clear": "Turn filter off (use all)",
   "plan.molecules.filters.pending": "The molecules' properties are still being calculated, so a filter cannot be checked yet.",
-  "plan.molecules.filters.unavailable": "The molecules' properties are not available: the chemistry environment (RDKit) is not installed.",
+  "plan.molecules.filters.unavailable": "The molecules' properties were not calculated for this set (they need the RDKit chemistry environment), so a filter cannot be checked.",
   "plan.molecules.filters.syncing": "Matching the set to your selection first.",
   "plan.molecules.filters.is_on": "A filter is on. It chooses from the whole set: turn it off to check another expression.",
   "plan.molecules.filters.keeps_none": "No molecule passes this filter, so there would be nothing to dock.",

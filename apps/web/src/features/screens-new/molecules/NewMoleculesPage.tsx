@@ -71,6 +71,7 @@ import {
   readSelection,
   rolePatch,
   saltOf,
+  selectedOf,
   selectionTheSetMustHold,
   setHolds,
   setSelectionRequest,
@@ -212,8 +213,7 @@ export function NewMoleculesPage() {
   const synced = !summary || setHolds(summary.selection, needFromSet);
   const block = summary ? filterBlock(summary, currentSelection, synced) : null;
   // Counted from what the set holds now, so that the mode on the screen and the count beside it can never come from two places.
-  const selectedCount =
-    summary && synced && currentSelection?.kind === 'random' && currentSelection.n !== null ? Math.min(currentSelection.n, summary.selected) : (summary?.selected ?? 0);
+  const selectedCount = summary ? (synced ? selectedOf(currentSelection, summary.selected) : summary.selected) : 0;
 
   const firstPage = useMemo(() => normalizeLigandPage(activeLibQuery.data), [activeLibQuery.data]);
   const combinedRows = useMemo(() => [...firstPage.rows, ...extraRows], [firstPage.rows, extraRows]);
