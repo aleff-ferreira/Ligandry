@@ -11,8 +11,8 @@ import type { SessionState } from './session';
 
 /**
  * The animation features of `LazyMotion`, fetched after the first paint: a `m` component renders without them and gains
- * them when they arrive, and nothing needs them to paint. Imported statically they were 22 KB of the 260 KB shell budget
- * (UX_SPEC 9.2).
+ * them when they arrive, and nothing needs them to paint. Imported statically they cost 16 KB of the 260 KB shell budget
+ * (UX_SPEC 9.2); no component renders `m` yet, so nothing waits for them.
  */
 const loadMotionFeatures = () => import('./motionFeatures').then((module) => module.default);
 
