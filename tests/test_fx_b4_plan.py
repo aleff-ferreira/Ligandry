@@ -142,3 +142,82 @@ def test_the_rate_of_a_preset_is_averaged_over_the_free_bonds_of_the_molecules_t
     low, high, evidence = rate("autodock-gpu", "max_accuracy", [5, 30])
     assert (low, high, evidence) == (pytest.approx((1.8 + 20.0) / 2), pytest.approx((3.0 + 100.0) / 2), "unverified")
     assert rate("autodock-gpu", "custom", [30]) == plan_presets.RATES["autodock-gpu"]["custom"]        # no buckets: the person's own values
+
+
+# ---- F068, F069: the fixes and the answers of a Plan are patches of the draft, and a patch of the draft must say what it means -------------
+def apply_ops(document, ops):
+    """What the browser does with a Plan's `apply` fix (apps/web/src/shared/plan/patch.ts): RFC 6902 `add`, `replace` and `remove` on the draft, with `-`
+    for the end of a list and `~0`, `~1` unescaped in every segment; then the whole top-level parts the operations touched as a merge patch."""
+    import copy
+
+    from ligandry.plan.store import merge_patch
+
+    patched = copy.deepcopy(document)
+    for op in ops:
+        parts = [part.replace("~1", "/").replace("~0", "~") for part in op["path"].lstrip("/").split("/")]
+        parent = patched
+        for part in parts[:-1]:
+            parent = parent[int(part)] if isinstance(parent, list) else parent[part]          # a path through something that is not there would raise: no skipping
+        last = parts[-1]
+        if isinstance(parent, list):
+            index = len(parent) if last == "-" else int(last)
+            if op["op"] == "add":
+                parent.insert(index, copy.deepcopy(op["value"]))
+            elif op["op"] == "replace":
+                parent[index] = copy.deepcopy(op["value"])
+            else:
+                del parent[index]
+        elif op["op"] == "remove":
+            del parent[last]
+        else:
+            parent[last] = copy.deepcopy(op["value"])
+    return merge_patch(document, {top: patched[top] for top in {op["path"].lstrip("/").split("/")[0] for op in ops}})
+
+
+def failing_preparation(monkeypatch, failures):
+    """The audit of molecules that are given as SMILES, with `failures` (name -> (why, code)) the molecules the worker could not prepare."""
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from ligandry.plan import plan as plan_module
+
+    class Job:
+        id, state, error = "audit1", "done", None
+        started, finished = 1.0, 2.0
+        job = SimpleNamespace(error=None)
+
+        def __init__(self, ligands):
+            sent = {l.name for l in ligands}                                                           # only the molecules it was given can fail
+            self.done = self.total = len(ligands)
+            self.result = SimpleNamespace(errors={n: why for n, (why, _) in failures.items() if n in sent},
+                                          codes={n: code for n, (_, code) in failures.items() if n in sent})
+
+        def wait(self, timeout=None):
+            pass
+
+    monkeypatch.setattr(plan_module, "worker_python", lambda prefix: Path("worker"))
+    monkeypatch.setattr(plan_module, "worker_script", lambda: Path("worker.py"))
+    monkeypatch.setattr(plan_module, "tool_versions", lambda python, script: {"meeko": "0.8.0", "rdkit": "2026.09.1"})
+    monkeypatch.setattr(plan_module, "start_audit", lambda key, ligands, *args, **kwargs: Job(ligands))
+
+
+def test_leaving_out_failed_molecules_keeps_the_exclusions_the_person_already_made(home, tmp_path, monkeypatch):
+    failures = {"bad1": ("RDKit could not embed this molecule", "EMBED_FAILED"), "bad2": ("RDKit could not embed this molecule", "EMBED_FAILED"),
+                "bad3": ("the SMILES did not parse", "PARSE_FAILED")}
+    failing_preparation(monkeypatch, failures)
+    ligands = [{"name": n, "smiles": "CCO"} for n in ("good", "kept_out_by_hand", *failures)]
+    doc = draft_doc(tmp_path, ligands, ("fakepdbqt",))
+    doc["molecules"]["exclude"] = ["kept_out_by_hand"]
+    ctx = PlanContext(prefix=home, data_dir=home, wait=True, engines={"fakepdbqt": FakePdbqt()})
+    plan = compute_plan(Draft(**doc), ctx)[0]
+    groups = {n.id: n for n in plan.notices if n.code == "PREP_FAILED"}
+    assert set(groups) == {"PREP_FAILED:EMBED_FAILED", "PREP_FAILED:PARSE_FAILED"} and groups["PREP_FAILED:EMBED_FAILED"].count == 2
+    [embed], [parse] = groups["PREP_FAILED:EMBED_FAILED"].fixes, groups["PREP_FAILED:PARSE_FAILED"].fixes
+    assert embed.id == "leave_out" and embed.kind == "apply"
+    assert all(op["op"] == "add" and op["path"] == "/molecules/exclude/-" for op in embed.patch + parse.patch)    # appended to what is there: nothing replaced
+    after_one = apply_ops(doc, embed.patch)
+    assert sorted(after_one["molecules"]["exclude"]) == ["bad1", "bad2", "kept_out_by_hand"]                    # the person's own exclusion is still there
+    both = apply_ops(after_one, parse.patch)                                                                     # the second group, from the same Plan, does not drop the first
+    assert sorted(both["molecules"]["exclude"]) == ["bad1", "bad2", "bad3", "kept_out_by_hand"]
+    final = compute_plan(Draft(**both), ctx)[0]
+    assert not any(n.code == "PREP_FAILED" for n in final.notices) and final.molecules.selected == 1
