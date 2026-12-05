@@ -78,6 +78,23 @@ function bindDraft(initial: Draft) {
   return () => doc;
 }
 
+/** The answer of a typed client call: what openapi-fetch resolves with when the request succeeded. */
+function ok<T>(data: T, status = 200) {
+  return { data, error: undefined, response: new Response(null, { status }) } as never;
+}
+
+/** An error the way the client's middleware throws it for a failed request (404 `E_NOT_FOUND`, 409 `REFERENCED`, ...). */
+function failure(status: number, code: string, title: string, extra: Record<string, unknown> = {}) {
+  return toAppError(status, { error: { code, severity: 'failure', title, cause: null, effect: null, fixes: [], raw: null, subject: null, request_id: 'req-test', ...extra } });
+}
+
+/** The seed of a page test: the settings, the sets and the first page of one set. */
+function seedLibrary(client: QueryClient, lib: LibrarySummary, rows: LigandRow[], extra: Record<string, unknown> = {}) {
+  client.setQueryData(keys.libraries(), [lib]);
+  client.setQueryData(keys.settings(), { appearance: {}, network: { work_offline: false }, privacy: { pdb_fetch: true }, storage: { upload_roots: [] } });
+  client.setQueryData(keys.library(lib.id, { limit: 200 }), { ...lib, offset: 0, limit: 200, ligands: rows, ...extra });
+}
+
 async function mountMolecules(seedClient: (client: QueryClient) => void) {
   window.scrollTo = (() => undefined) as typeof window.scrollTo;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } });
@@ -292,5 +309,77 @@ describe('NEW.MOLECULES page', () => {
     expect(postSpy).toHaveBeenCalledTimes(2);
 
     expect(unexplainedDisabledControls(container)).toEqual([]);
+  });
+});
+
+describe('NEW.MOLECULES controls (F154, F165)', () => {
+  beforeEach(() => {
+    wizard.reset();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
+  afterEach(() => {
+    wizard.reset();
+    vi.restoreAllMocks();
+  });
+
+  const controlDraft = (controls: string[]) =>
+    f.draftDoc({ molecules: { library_id: 'c1c2c3d4e5f6', selection: null, controls, shape: 'keep_file_3d', shape_seed: 1 } });
+  const controlsOf = () => wizard.getState().effective?.molecules.controls;
+
+  it('F154: None takes the control mark off with clear_role (the server reads role:null as "not given") and the draft follows the row the server returns', async () => {
+    const user = userEvent.setup();
+    const lib = makeSummary();
+    const rows = makeRows(3);
+    (rows[0] as { role: string | null }).role = 'control_binder';
+    bindDraft(controlDraft(['lig_1']));
+    const patchSpy = vi.spyOn(api, 'PATCH').mockImplementation((async () => ok({ ...rows[0], role: null })) as never);
+
+    await mountMolecules((client) => seedLibrary(client, lib, rows));
+    const select = (await screen.findByLabelText('Control: lig_1')) as HTMLSelectElement;
+    expect(select.value).toBe('control_binder');
+    expect(controlsOf()).toEqual(['lig_1']);
+
+    await user.selectOptions(select, 'none');
+
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
+    const [path, init] = patchSpy.mock.calls[0] as unknown as [string, { params: { path: { id: string; name: string } }; body: Record<string, unknown> }];
+    expect(path).toBe('/api/libraries/{id}/ligands/{name}');
+    expect(init.params.path).toEqual({ id: lib.id, name: 'lig_1' });
+    expect(init.body).toEqual({ clear_role: true });
+    await waitFor(() => expect(controlsOf()).toEqual([]));
+  });
+
+  it('F154: the draft lists a control only when the server says the molecule holds a role', async () => {
+    const user = userEvent.setup();
+    const lib = makeSummary();
+    const rows = makeRows(3);
+    bindDraft(controlDraft([]));
+    // The server keeps whatever the request could not change: its row still carries the role.
+    const patchSpy = vi.spyOn(api, 'PATCH').mockImplementation((async () => ok({ ...rows[1], role: 'control_nonbinder' })) as never);
+
+    await mountMolecules((client) => seedLibrary(client, lib, rows));
+    await user.selectOptions(await screen.findByLabelText('Control: lig_2'), 'control_nonbinder');
+
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
+    expect((patchSpy.mock.calls[0] as unknown as [string, { body: unknown }])[1].body).toEqual({ role: 'control_nonbinder' });
+    await waitFor(() => expect(controlsOf()).toEqual(['lig_2']));
+  });
+
+  it('F165: a molecule that is gone (404) is not made a control: the draft stays as it was and the server error is shown', async () => {
+    const user = userEvent.setup();
+    const lib = makeSummary();
+    const rows = makeRows(2);
+    bindDraft(controlDraft([]));
+    const patchSpy = vi.spyOn(api, 'PATCH').mockImplementation((async () => {
+      throw failure(404, 'E_NOT_FOUND', "No molecule named 'lig_1' in this set.");
+    }) as never);
+
+    await mountMolecules((client) => seedLibrary(client, lib, rows));
+    await user.selectOptions(await screen.findByLabelText('Control: lig_1'), 'control_binder');
+
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("No molecule named 'lig_1' in this set.")).toBeTruthy();
+    expect(controlsOf()).toEqual([]);
   });
 });

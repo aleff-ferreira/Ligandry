@@ -1,8 +1,19 @@
 // Tolerant readers for NEW.MOLECULES (UX_SPEC 4.3, owner W5).
 // Normalises both the full FastAPI LibrarySummary / LibraryEnvelope / Page<LigandRow> and simplified fake-api shapes.
-import type { LibrarySummary } from '../../../shared/api';
+import type { LibrarySummary, LigandPatchIn } from '../../../shared/api';
 
 export type MoleculeSourceKind = 'upload' | 'paste' | 'kmers' | 'example' | 'saved' | 'picker';
+
+/**
+ * The body of `PATCH /api/libraries/{id}/ligands/{name}`. The server reads `role: null` as "not given": a control mark comes off with
+ * `clear_role: true`, which the generated schema does not list yet (F154).
+ */
+export type LigandPatch = LigandPatchIn & { clear_role?: boolean };
+
+/** The request that sets a molecule's control mark to `role`, or takes it off (`null`). */
+export function rolePatch(role: 'control_binder' | 'control_nonbinder' | null): LigandPatch {
+  return role === null ? { clear_role: true } : { role };
+}
 
 export interface NormalizedMappingNeed {
   file: string;
