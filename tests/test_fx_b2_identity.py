@@ -219,6 +219,46 @@ def test_the_cognate_ligand_of_a_renamed_and_renumbered_chain_is_found_and_taken
     assert " ALA A" in apo and " ALA B" in apo
 
 
+def test_real_pdb2pqr_and_meeko_prepare_a_negatively_numbered_chain_and_apply_the_histidine_override(tmp_path, monkeypatch):
+    """The real tools of ~/.ligandry (read-only, CPU only): residue numbers below zero used to be written as 9999-n, so the override on
+    HIS A:-3 never matched. They now go through PDB2PQR and Meeko as they are, and the chosen tautomer is in the prepared structure."""
+    from fx_b2_data import REAL_HOME
+    from ligandry.api import session
+    from ligandry.api.app import app
+    from ligandry.prep.tools import PrepError, find_tool
+    try:
+        for tool in ("meeko-python", "mk_prepare_receptor", "pdb2pqr"):
+            find_tool(REAL_HOME, tool)
+    except PrepError as exc:
+        pytest.skip(str(exc))
+    home = tmp_path / "home"
+    home.mkdir()
+    for name in ("components", "envs", "bin"):
+        if (REAL_HOME / name).exists():
+            (home / name).symlink_to(REAL_HOME / name)
+    monkeypatch.setenv("LIGANDRY_HOME", str(home))
+    monkeypatch.setenv("LIGANDRY_DATA", str(tmp_path / "data"))
+    c = session.make_client(app)
+    tr = Path(__file__).resolve().parents[1] / "ligandry" / "samples" / "tr.pdb"             # the thesis receptor: real geometry, HIS A:461
+    piece = [l[:22] + f"{int(l[22:26]) - 464:4d}" + l[26:] for l in tr.read_text().splitlines()
+             if l.startswith("ATOM") and l[21] == "A" and 459 <= int(l[22:26]) <= 463 and l[76:78].strip() != "H"]       # residues -5 .. -1
+    r = c.post("/api/receptors", files={"file": ("neg.pdb", "\n".join(piece + ["TER", "END"]).encode())})
+    assert r.status_code == 201, r.text
+    tid = r.json()["id"]
+    assert [h["id"] for h in r.json()["histidines"]] == ["A:-3"] and r.json()["chains"][0]["first_resnum"] == -5
+    assert c.patch(f"/api/receptors/{tid}", json={"histidines": {"A:-3": "HIE"}}).status_code == 200
+    prepared = c.post(f"/api/receptors/{tid}/prepare?wait=1")
+    assert prepared.status_code == 200, prepared.text
+    card = prepared.json()["prepared"]
+    assert card is not None, prepared.json()["prepared_state"]["error"]
+    assert card["histidines_applied"] == {"A:-3": "HIE"}, prepared.text[:600]
+    assert "set 1 histidine form as you chose" in card["text"]
+    prepared_pdb = (targets.root() / tid / "prepared" / next(p.name for p in (targets.root() / tid / "prepared").iterdir() if p.name.endswith("_h.pdb"))).read_text()
+    names = {l[12:16].strip() for l in prepared_pdb.splitlines() if l.startswith(("ATOM", "HETATM")) and l[22:26].strip() == "-3"}
+    assert "HE2" in names and "HD1" not in names                                           # HIE: epsilon-protonated, as chosen
+    assert not any(l[22:26].strip() == "9997" for l in prepared_pdb.splitlines() if l.startswith("ATOM"))      # nothing wrapped to 10000 + n
+
+
 def test_the_residues_p2rank_names_are_given_back_in_the_files_ids(tmp_path):
     from ligandry import p2rank
     csv = tmp_path / "result.csv"
