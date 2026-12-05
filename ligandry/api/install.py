@@ -790,10 +790,16 @@ class RepairIn(BaseModel):
     preview: bool = False
 
 
+class RunningScreenOut(BaseModel):
+    id: str
+    name: str
+
+
 class RepairPreviewOut(BaseModel):
     steps: List[InstallPlanStepOut]
     needs_root: Optional[SystemStepOut] = None
     environment_cause: Optional[str] = None
+    running_screens: List[RunningScreenOut] = Field(default_factory=list, description="screens running now that use this part: it cannot be repaired or rebuilt under them (409 `E_RUN_ACTIVE`)")
 
 
 class RemovePath(BaseModel):
@@ -818,6 +824,7 @@ class RemovePreviewOut(BaseModel):
     frees_bytes: int
     data_untouched: Literal[True] = True
     also_remove_offer: Optional[AlsoRemove] = None
+    running_screens: List[RunningScreenOut] = Field(default_factory=list, description="screens running now that use this part: it cannot be removed under them (409 `E_RUN_ACTIVE`)")
 
 
 class InstallEvent(BaseModel):
@@ -1630,7 +1637,8 @@ def component_repair(cid: str, body: RepairIn) -> Any:
         needs = plan["prerequisites"]["system_step"]
     if body.preview:
         return answers.answer(RepairPreviewOut, {"steps": [{**s, "seconds": as_range(s.get("seconds"))} for s in steps], "needs_root": needs,
-                                                 "environment_cause": _environment_cause(state.get(cid))})
+                                                 "environment_cause": _environment_cause(state.get(cid)), "running_screens": _screens_using(comp)})
+    _refuse_while_screens_use(comp, "rebuilt" if body.mode == "rebuild" else "repaired")
     jobs = _jobs()
     running = jobs.running_id()
     if running:
@@ -1681,7 +1689,7 @@ def component_remove(cid: str, force: int = Query(0), preview: int = Query(0), w
             break
     if preview:
         return answers.answer(RemovePreviewOut, {"removes": info["removes"], "keeps": info["keeps"], "dependants": dependants, "frees_bytes": info["bytes"],
-                                                 "also_remove_offer": offer})
+                                                 "also_remove_offer": offer, "running_screens": _screens_using(comp)})
     installed_dependants = [d["id"] for d in dependants if d["installed"]]
     if installed_dependants and not force and not with_dependants:
         raise _error(409, "REFERENCED", f"{comp.display_title} is still needed.", cause=f"{', '.join(installed_dependants)} need it.", effect="Nothing was removed.",
@@ -1690,6 +1698,8 @@ def component_remove(cid: str, force: int = Query(0), preview: int = Query(0), w
     if running:
         raise _error(409, "E_LOCKED", "Another installation is running.", cause=f"Installation {running} is still running.", subject={"kind": "install", "id": running})
     targets = (installed_dependants if with_dependants else []) + [cid]
+    for target in targets:
+        _refuse_while_screens_use(catalog.get(target), "removed")
 
     def run(ctx: jobapi.JobContext):
         for n, target in enumerate(targets):
@@ -1727,6 +1737,35 @@ def _active_screens() -> List[dict]:
             run = None
         found.append({"id": run_id, "name": (run or {}).get("name") or run_id})
     return found
+
+
+PREP_PARTS = ("rdkit-meeko", "autogrid4")      # every screen starts by preparing its molecules and maps with these
+
+
+def _screens_using(comp: Component) -> List[dict]:
+    """The screens running now that use `comp`: the engines of each active campaign, what those engines need, and the preparation tools every
+    screen starts with. Removing, repairing or rebuilding such a part would take its executable or environment away from a run (F137)."""
+    from . import runstate
+
+    catalog, caps = _catalog(), _system().capabilities
+    users = []
+    for run_id, campaign in list(runstate.active().items()):
+        wanted = set(PREP_PARTS)
+        for engine in getattr(campaign, "engines", None) or []:
+            engine_id = getattr(engine, "engine_id", None)
+            if engine_id in catalog.components:
+                wanted |= {c.id for c in catalog.resolve([engine_id], caps)}
+        if comp.id in wanted:
+            users.append(next((s for s in _active_screens() if s["id"] == run_id), {"id": run_id, "name": run_id}))
+    return users
+
+
+def _refuse_while_screens_use(comp: Component, what: str) -> None:
+    users = _screens_using(comp)
+    if users:
+        names = ", ".join(s["name"] for s in users)
+        raise _error(409, "E_RUN_ACTIVE", f"{comp.display_title} is in use", cause=f"{names} {'is' if len(users) == 1 else 'are'} running with it.",
+                     effect=f"{comp.display_title} was not {what}.", subject={"kind": "component", "id": comp.id})
 
 
 def _roots() -> List[dict]:

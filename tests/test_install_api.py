@@ -685,6 +685,40 @@ def test_storage_lists_categories_cleans_only_ligandry_caches_and_sandboxes_the_
     assert r.status_code == 404
 
 
+def test_a_part_a_running_screen_uses_is_not_removed_repaired_or_rebuilt_under_it(host, tmp_path, monkeypatch):
+    """F137: remove, repair and rebuild only looked for a running INSTALL: one confirmed click could take the executable (or its environment)
+    away from a screen that was running with it. The previews say who is using the part; the action itself is a 409."""
+    import types
+
+    from ligandry.api import runstate
+
+    c = host("HF01")
+    install_starter(c)
+    prefix = Prefix(tmp_path / "prefix")
+    assert c.delete("/api/components/autodock-gpu?preview=1").json()["running_screens"] == []            # nobody is using it yet
+    screen = types.SimpleNamespace(engines=[types.SimpleNamespace(engine_id="autodock-gpu")])
+    monkeypatch.setitem(runstate._ACTIVE, "aaaaaaaaaaaa", screen)
+    using = [{"id": "aaaaaaaaaaaa", "name": "aaaaaaaaaaaa"}]
+
+    for cid in ("autodock-gpu", "cuda-core", "autogrid4"):                                                # the engine, what it needs, the maps tool
+        preview = c.delete(f"/api/components/{cid}?preview=1")
+        assert preview.status_code == 200 and preview.json()["running_screens"] == using, cid
+        r = c.delete(f"/api/components/{cid}?force=1")
+        assert r.status_code == 409 and r.json()["error"]["code"] == "E_RUN_ACTIVE", (cid, r.text)
+        assert "aaaaaaaaaaaa" in r.json()["error"]["cause"] and cid in prefix.read_state()                 # named, and nothing was removed
+    for mode in ("repair", "rebuild"):
+        assert c.post("/api/components/autodock-gpu/repair", json={"mode": mode, "preview": True}).json()["running_screens"] == using
+        r = c.post("/api/components/autodock-gpu/repair", json={"mode": mode})
+        assert r.status_code == 409 and r.json()["error"]["code"] == "E_RUN_ACTIVE", r.text
+    assert next(f for f in prefix.component_dir("autodock-gpu").iterdir())                                # its files are still there
+    r = c.delete("/api/components/sample-data")                                                           # a part no screen needs goes as before
+    assert r.status_code == 202 and wait_job(c, r.json()["job_id"])["status"] == "finished"
+    monkeypatch.delitem(runstate._ACTIVE, "aaaaaaaaaaaa")
+    assert c.delete("/api/components/autodock-gpu?preview=1").json()["running_screens"] == []
+    r = c.post("/api/components/autodock-gpu/repair", json={"mode": "repair"})
+    assert r.status_code == 202 and wait_job(c, r.json()["job_id"])["status"] == "finished"
+
+
 def test_storage_does_not_offer_what_a_running_install_or_screen_is_using(host, tmp_path, monkeypatch):
     """F126 through the API: the list of actions follows what runs now, and a request for a busy one is a 422 that says why."""
     from ligandry.api import runstate
