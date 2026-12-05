@@ -146,6 +146,14 @@ describe('the other sections render what the Plan holds', () => {
     expect(fixed.textContent).toContain('are free to bend: median 7 free bonds, longest 31.');
   });
 
+  // N008: a Plan whose box carries no `points` is said in the grid AutoGrid builds (31 A at 0.375 A: 84 intervals, 85 points), not rounded over the spacing (84 points).
+  it('What stays fixed: says the grid AutoGrid builds for a box the Plan gave no points for', () => {
+    const noPoints = f.planDoc({ box: { ...plan.box!, size: [31, 31, 31], points: undefined as never } });
+    wrap(<WhatStaysFixed plan={noPoints} />);
+    const text = (document.querySelector('[data-what-stays-fixed]') as HTMLElement).textContent!.replace(/\s/g, ' ');
+    expect(text).toContain('84 × 84 × 84 intervals = 85 × 85 × 85 points at 0.375 Å');
+  });
+
   it('shows the RIGID BODY (your choice) stamp when the Plan carries it, and never otherwise', () => {
     const rigid = f.planDoc({ flexibility: { ...plan.flexibility, stamp: 'rigid_body' } });
     wrap(<WhatStaysFixed plan={rigid} />);
