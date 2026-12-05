@@ -22,6 +22,7 @@ from ligandry.api.jobs import JobRef
 from ligandry.api.libraries import LibrarySummary
 from ligandry.api.receptors import ReceptorDoc
 from ligandry.api.session import make_client
+from ligandry.engines.records import now as record_now, write_record
 from ligandry.installer import Prefix
 from ligandry.installer.state import read_journal
 
@@ -310,7 +311,14 @@ def test_an_install_runs_detached_streams_and_finishes(host, tmp_path):
     assert log["total"] >= 0 and log["offset"] == 0 and log["next_offset"] >= 0
     prefix = Prefix(tmp_path / "prefix")
     assert set(prefix.read_state()) >= {"core", "autodock-gpu"} and not prefix.lock_file.exists()
-    assert c.get("/api/components").json() and next(x for x in c.get("/api/components").json() if x["id"] == "autodock-gpu")["state"] == "installed"
+    # An engine's card says what the engine says of itself (R10: `describe.readiness`, the same answer as Home, the top bar and the engine's
+    # page). The real verifier runs and records the engine's self-test at install time; the simulated one does not, so until a passing
+    # self-test is on record the card is `check_stale`, exactly as `/api/engines` says `check_again`.
+    adg_card = lambda: next(x for x in c.get("/api/components").json() if x["id"] == "autodock-gpu")["state"]  # noqa: E731
+    assert adg_card() == "check_stale"
+    write_record("autodock-gpu", "selftest", {"engine": "autodock-gpu", "ok": True, "finished_at": record_now(), "seconds": 1.0, "sentence": "Docked."},
+                 tmp_path / "data")
+    assert adg_card() == "installed"
 
 
 def test_the_stream_resumes_from_last_event_id_and_ends_for_a_late_reader(host):

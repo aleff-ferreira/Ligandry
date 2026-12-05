@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -29,8 +29,7 @@ from .. import __version__
 from .. import settings as _settings
 from ..engines import REGISTRY
 from ..engines.describe import ORDER as ENGINE_ORDER
-from ..engines.describe import availability, recorded_health, recorded_selftest, state_of
-from ..engines.records import age_days
+from ..engines.describe import Readiness, readiness
 from ..installer import Prefix, fingerprint_changes, host_fingerprint, read_journal, summarize_journal
 from ..messages import load as _catalogue
 from ..paths import get_cache, get_data, get_home, prefix_holds_data
@@ -610,8 +609,9 @@ class StatusDoc(BaseModel):
     disk: DiskStatus
     engines: List[EngineStatus]
     runs: RunsStatus
-    attention: int = Field(description="items the Needs-attention strip lists that this server can see now: engines "
-                                       "whose self-test failed or is stale, a low data disk, interrupted screens")
+    attention: int = Field(description="how many Needs-attention items are not snoozed: the list `GET /api/home` sends and the notices "
+                                       "bell shows (engines that cannot start or whose self-test is stale, a build for another machine, "
+                                       "a low data disk, drafts that wait for a Decision, screens that stopped)")
     sampled_at: str
 
 
@@ -666,50 +666,69 @@ def _pid_alive(pid: int) -> bool:
 
 
 def engine_state(engine: Any, info: Optional[SystemInfo], prefix: Path, data: Path) -> Dict[str, Any]:
-    """The strip's state from the engine's stored records only (no probe, no self-test): the one rule the engine card
-    uses (`describe.state_of`), plus the age of the last self-test."""
-    status = engine.detect(prefix)
-    selftest = recorded_selftest(engine, prefix, data, status)
-    age = age_days((selftest or {}).get("finished_at"))
-    age_s = round(age * 86400, 1) if age is not None else None
-    health = recorded_health(engine, prefix, data, status) or {}
-    names = [g.name for g in info.gpus] if info is not None else []
-    state = state_of(status.installed, availability(engine, info, prefix)["status"] == "blocked",
-                     bool(health.get("ok", not health.get("error"))), health.get("code"), selftest, names)
-    return {"id": engine.id, "state": state, "selftest_age_s": age_s}
+    """The strip's state of one engine: `describe.readiness`, the one function that decides it (R10: the Engines page,
+    Home, this strip and the component card all ask it), from the stored records only (a poll starts nothing), plus the
+    age of the last self-test."""
+    ready = readiness(engine, prefix, info, data, probe=False)
+    return {"id": engine.id, "state": ready.state, "selftest_age_s": ready.selftest_age_s}
+
+
+def engine_readiness(info: Optional[SystemInfo]) -> List[Tuple[Any, Readiness]]:
+    """Every engine with what decides its state, in the fixed card order (API_CONTRACT 4.4)."""
+    prefix, data = get_home(), get_data()
+    order = [e for e in ENGINE_ORDER if e in REGISTRY] + [e for e in REGISTRY if e not in ENGINE_ORDER]
+    return [(REGISTRY[engine_id], readiness(REGISTRY[engine_id], prefix, info, data, probe=False)) for engine_id in order]
 
 
 def engine_states(info: Optional[SystemInfo]) -> List[EngineStatus]:
-    prefix, data = get_home(), get_data()
-    order = [e for e in ENGINE_ORDER if e in REGISTRY] + [e for e in REGISTRY if e not in ENGINE_ORDER]
-    return [EngineStatus(**engine_state(REGISTRY[engine_id], info, prefix, data)) for engine_id in order]
+    return [EngineStatus(id=engine.id, state=ready.state, selftest_age_s=ready.selftest_age_s) for engine, ready in engine_readiness(info)]
+
+
+def open_drafts() -> List[Dict[str, Any]]:
+    """The drafts still being made (a started draft became a screen), newest first: `{id, name, needs_you, updated}`.
+    `needs_you` is the open required Decisions of the Plan last computed for the draft (`plan.store.open_decision_count`);
+    a draft stores only its answers, never the Decisions. Home's draft rows, the Needs-you pill and Home's rule 5 all read
+    this one list. A damaged draft file is the drafts API's problem and is left out here."""
+    try:
+        from ..plan.store import DraftStore, open_decision_count
+    except Exception:                                   # noqa: BLE001  the plan package may be mid-rewrite
+        return []
+    data = get_data()
+    store = DraftStore(data)
+    if not store.root.is_dir():
+        return []
+    files = []
+    for path in store.root.glob("*.json"):
+        try:
+            files.append((path.stat().st_mtime, path))
+        except OSError:                                 # deleted while we looked
+            continue
+    rows = []
+    for _, path in sorted(files, key=lambda f: f[0], reverse=True):
+        try:
+            doc, _etag = store.get(path.stem)
+        except Exception:                               # noqa: BLE001  damaged or gone
+            continue
+        if doc.get("status", "draft") == "draft":
+            rows.append({"id": doc.get("id") or path.stem, "name": doc.get("name", ""), "needs_you": open_decision_count(doc, data),
+                         "updated": doc.get("updated")})
+    return rows
 
 
 def open_decisions() -> int:
-    """Open, required Decisions across drafts (B3's draft store; read-only, defensive about the shape)."""
-    try:
-        from ..plan.store import DraftStore
-    except Exception:                                   # noqa: BLE001  the plan package may be mid-rewrite
-        return 0
-    count = 0
-    try:
-        drafts = DraftStore(get_data())
-        for summary in drafts.list():
-            doc, _ = drafts.get(summary["id"])
-            decisions = doc.get("decisions")
-            items = decisions.values() if isinstance(decisions, dict) else decisions if isinstance(decisions, list) else []
-            for item in items:
-                if isinstance(item, dict) and item.get("required", True) and not item.get("answered_by") and "question" in item:
-                    count += 1
-    except Exception:                                   # noqa: BLE001  a damaged draft is the plan API's problem, not the strip's
-        return count
-    return count
+    """Open, required Decisions across the drafts being made (the Needs-you pill)."""
+    return sum(row["needs_you"] for row in open_drafts())
 
 
 def _runs() -> List[Dict[str, Any]]:
     """Every run row, after the rows that claim to run without a process in this server were reconciled (B5's rule)."""
     from . import runstate
     return runstate.reconcile_running().list_runs()
+
+
+def run_rows() -> List[Dict[str, Any]]:
+    """Every screen row, newest first, reconciled (what Home and the strip both read)."""
+    return _runs()
 
 
 def run_counts(runs: List[Dict[str, Any]]) -> RunsStatus:
@@ -722,16 +741,18 @@ def status_document() -> Dict[str, Any]:
     now = time.time()
     info = cached_system(max_age=float("inf")).info     # whatever /api/system cached; detected once per process at most
     sample = sample_gpus()
-    engines = engine_states(info)
+    readiness_rows = engine_readiness(info)
+    engines = [EngineStatus(id=engine.id, state=ready.state, selftest_age_s=ready.selftest_age_s) for engine, ready in readiness_rows]
     disk = disk_status()
     runs = _runs()
-    interrupted = sum(1 for r in runs if r["interrupted"] or r["status"] == "interrupted")
-    attention = sum(1 for e in engines if e.state in ("needs_repair", "needs_rebuild", "check_again")) + (1 if disk.warning else 0) + interrupted
+    drafts = open_drafts()
+    from . import home as _home                         # late: Home's module reads this one
+    attention = _home.attention_count(info, readiness_rows, disk, runs, drafts)       # the same list Home and the bell show, minus the snoozed
     return {
         "api": {"version": __version__, "uptime_s": round(max(0.0, time.monotonic() - STARTED_MONOTONIC), 1), "pid": os.getpid()},
         "gpus": [g.model_dump() for g in sample.gpus],
         "gpus_unavailable_reason": sample.error,
-        "needs_you": open_decisions(),
+        "needs_you": sum(d["needs_you"] for d in drafts),
         "install": install_pill(),
         "disk": disk,
         "engines": engines,

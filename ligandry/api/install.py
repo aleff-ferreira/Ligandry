@@ -1112,6 +1112,22 @@ def _requirements_status(comp: Component, system: SystemInfo, caps: set, compat)
     return {"met": not missing, "missing": missing}
 
 
+_CARD_OF_ENGINE_STATE = {"ready": "installed", "check_again": "check_stale", "needs_repair": "needs_repair", "needs_rebuild": "needs_rebuild",
+                         "not_available": "not_available", "not_installed": "needs_repair"}      # the installer has it, the engine does not find it
+
+
+def _engine_card_state(engine_id: str, system: SystemInfo, prefix: Prefix) -> Optional[str]:
+    """An engine's card says what the engine says of itself: `describe.readiness` is the one function that decides it, and
+    Home, the top-bar status and the Engines page ask the same one (R10). None for a component that is not an engine."""
+    from ..engines import REGISTRY
+    from ..engines.describe import readiness
+
+    engine = REGISTRY.get(engine_id)
+    if engine is None:
+        return None
+    return _CARD_OF_ENGINE_STATE.get(readiness(engine, prefix.root, system, get_data(), probe=False).state)
+
+
 def _component_state(comp: Component, entry: Optional[dict], compat, installing: Optional[str], system: SystemInfo, prefix: Prefix,
                      health: dict, changed: Optional[str]) -> str:
     if installing == comp.id:
@@ -1124,6 +1140,10 @@ def _component_state(comp: Component, entry: Optional[dict], compat, installing:
         return "installed_not_working"
     if comp.install and not any(p.exists() for p in component_paths(prefix, comp)):
         return "needs_repair"
+    if comp.id in EngineIds:
+        card = _engine_card_state(comp.id, system, prefix)
+        if card:
+            return card
     at = (health.get("selftest") or {}).get("at") or health.get("checked_at")
     if comp.selftest and at:
         try:

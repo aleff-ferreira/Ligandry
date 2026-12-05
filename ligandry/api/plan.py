@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from .. import poses as pose_layer
 from .. import record as record_module
-from ..engines import REGISTRY, Ligand
+from ..engines import Ligand
 from ..paths import get_home
 from ..plan import copy as plan_copy, gate
 from ..plan.audit import read_audit, start_audit
@@ -36,10 +36,12 @@ from ..plan.policies import ANSWERS, FORBIDDEN_CLASSES, Policy, PolicyStore, slu
 from ..plan.store import DraftStore, NotFound, PlanStore, data_dir
 from ..prep.ligands import prepare_ligands
 from ..prep.meeko_worker import DEFAULT_FLEXIBILITY, RULE_SETTING, effective_flexibility, safe_name
+from ..messages import load as load_messages
 from ..prep.tools import PrepError
 from . import answers, capabilities, jobs, serverpaths
+from . import home as homedoc
 from .drafts import reject_non_finite
-from .errors import LigandryError, Subject, validation_error
+from .errors import Fix, LigandryError, Subject, validation_error
 from .jobs import (EndEvent, JobEvent, JobFinishedEvent, JobLogEvent, JobProgressEvent, JobRef, JobStartedEvent, ResetEvent, decode_cursor,
                    encode_cursor)
 
@@ -613,11 +615,21 @@ def delete_policy(policy_id: str) -> OkOut:
 
 
 # ---- Home (API_CONTRACT 7.10; UX_SPEC 2.5) ----------------------------------------------------------------------------------
+class AttentionItem(BaseModel):
+    """One Needs-attention item (contract 7.10): an unresolved notice with a stable id (`<code>:<subject>`), its sentence and one fix."""
+    id: str
+    code: str
+    text: str
+    blocking: bool
+    snoozed_until: Optional[str] = None
+    fix: Fix
+
+
 class HomeOut(BaseModel):
     model_config = {"extra": "allow"}
     rule_id: int
     card: Dict[str, Any]
-    attention: List[Dict[str, Any]] = Field(default_factory=list)
+    attention: List[AttentionItem] = Field(default_factory=list)
     attention_more: int = 0
     computer: Dict[str, Any] = Field(default_factory=dict)
     recent: List[Dict[str, Any]] = Field(default_factory=list)
@@ -626,61 +638,39 @@ class HomeOut(BaseModel):
     bridge: Optional[Dict[str, Any]] = None
 
 
-def _fix(id_: str, label: str, to: str) -> Dict[str, Any]:
-    return {"id": id_, "label": label, "kind": "navigate", "to": to}
+class SnoozeIn(BaseModel):
+    model_config = {"extra": "forbid"}
+    days: Literal[7]                                               # 7.10: a notice is snoozed for 7 days (UX_SPEC 2.5, 7.3)
+
+
+class SnoozeOut(BaseModel):
+    ok: bool = True
+    snoozed_until: str
 
 
 @router.get("/home", response_model=HomeOut)
 def home() -> HomeOut:
-    """The next best action, computed here so the page renders `rule_id` and never a rule of its own (AC-HOME-03).
-    Rules 1 and 2 (an interrupted or running install) need the installer journal of the install module; until it is
-    read here they cannot fire, which the response says in `attention` when it matters."""
-    prefix = get_home()
-    engines = []
-    for engine in REGISTRY.values():
-        status = engine.detect(prefix)
-        engines.append({"id": engine.id, "name": engine.name, "state": "ready" if status.installed else "not_installed"})
-    runs: List[Dict[str, Any]] = []
-    try:
-        from .runstate import store as run_store
-        runs = run_store().list_runs()
-    except Exception:                                              # noqa: BLE001  no database yet
-        runs = []
-    draft_rows = []
-    for summary in drafts().list():
-        doc, _ = drafts().get(summary["id"])
-        if doc.get("status", "draft") == "draft":
-            draft_rows.append({"id": doc["id"], "name": doc.get("name", ""), "needs_you": int(doc.get("needs_you") or 0), "updated_at": doc.get("updated")})
-    recent = [{"id": r["id"], "name": r["name"], "status": r["status"], "finished_at": None if not r.get("finished") else
-               time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(r["finished"])), "flags": 0} for r in runs[:3]]
-    running = next((r for r in runs if r["status"] in ("running", "queued")), None)
-    interrupted = next((r for r in runs if r["status"] == "interrupted"), None)
-    needy = next((d for d in draft_rows if d["needs_you"]), None)
-    ready = [e for e in engines if e["state"] == "ready"]
-    if running is not None:
-        meta = running.get("meta") or {}
-        done = sum(v.get("done", 0) for v in (meta.get("engines") or {}).values())
-        total = meta.get("total") or 0
-        rule, card = 3, {"title": f"{(meta.get('current_engine') or 'An engine')} is docking: {done} of {total}", "body": "Estimates are shown on the screen.",
-                         "primary": _fix("open", "Open screen", f"/screens/{running['id']}"), "secondary": None, "values": {"done": done, "total": total}}
-    elif interrupted is not None:
-        done = sum(v.get("done", 0) for v in ((interrupted.get("meta") or {}).get("engines") or {}).values())
-        rule, card = 4, {"title": "This screen stopped when Ligandry stopped", "body": f"Resume skips the {done} molecules that are finished.",
-                         "primary": _fix("resume", "Resume", f"/screens/{interrupted['id']}"), "secondary": _fix("see", "See what is done", f"/screens/{interrupted['id']}/results"),
-                         "values": {"done": done}}
-    elif needy is not None:
-        rule, card = 5, {"title": f"\"{needy['name']}\" needs {needy['needs_you']} decision{'s' if needy['needs_you'] != 1 else ''} before it can start", "body": "",
-                         "primary": _fix("continue", "Continue the draft", f"/screens/new?draft={needy['id']}"), "secondary": None, "values": {"n": needy["needs_you"]}}
-    elif not ready:
-        rule, card = 6, {"title": "Set up Ligandry", "body": "Ligandry finds out what this computer can do and installs only what you choose.",
-                         "primary": _fix("setup", "Set up Ligandry", "/setup"), "secondary": None, "values": {}}
-    elif not runs:
-        rule, card = 7, {"title": "Run the Example screen", "body": "A real screen on real engines against a real protein.",
-                         "primary": _fix("example", "Run the Example screen", "/examples"), "secondary": _fix("own", "Start my own screen", "/screens/new"), "values": {}}
-    else:
-        rule, card = 8, {"title": "Start a new screen", "body": "", "primary": _fix("new", "New screen", "/screens/new"), "secondary": None, "values": {}}
-    return HomeOut(rule_id=rule, card=card, attention=[], attention_more=0, computer={"line": "", "details_url": "/api/system"}, recent=recent,
-                   drafts=draft_rows[:5], engines=[{"id": e["id"], "state": e["state"]} for e in engines], bridge=None)
+    """The next best action and everything around it, computed in `ligandry.api.home` so the page renders `rule_id` and the
+    card and never a rule of its own (AC-HOME-03): the Needs-attention items (snoozed ones left out), the `This computer`
+    line, the recent screens with their flags, the drafts, the engines (the state every other page shows, R10) and, when
+    Settings ask for the Bridge, its panels."""
+    return HomeOut(**homedoc.build())
+
+
+@router.post("/home/attention/{id}/snooze", response_model=SnoozeOut,
+             responses=answers.errors(404, 409, 422, s404="No Needs-attention item has that id now (it may have resolved).",
+                                      s409="`BLOCKING`: the item blocks what the person came to do and cannot be snoozed; `fixes` names what to do."))
+def snooze_attention(id: str, body: SnoozeIn) -> SnoozeOut:                # noqa: A002  `{id}` is the contract's path parameter
+    """Hide a non-blocking Needs-attention item for 7 days (the strip, the notices bell and the status count leave it out until
+    then; it comes back sooner only if it resolved and happens again)."""
+    found, until = homedoc.snooze(id)
+    if found is None:
+        raise _not_found("notice", id, "notice")
+    if until is None:
+        cat = load_messages()
+        raise LigandryError(409, "BLOCKING", cat.text("errors.BLOCKING.title"), cause=cat.text("errors.BLOCKING.cause", detail=found["text"]),
+                            effect=cat.text("errors.BLOCKING.effect"), fixes=[Fix(**found["fix"])], subject=Subject(kind="notice", id=id))
+    return SnoozeOut(ok=True, snoozed_until=until)
 
 
 # ---- the Record and the Receipts (API_CONTRACT 7.11, 7.12, 7.13) -------------------------------------------------------------
