@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from pydantic import TypeAdapter
 
+import real_env
 from documented import documented, file_answer, operation, read_stream
 from ligandry.api import jobs as jobs_module, plan as plan_module
 from ligandry.api.app import app
@@ -493,7 +494,9 @@ def test_the_audit_stream_is_documented_validates_and_ends_alone_once_the_job_is
 
 
 def test_a_real_audit_streams_only_events_the_stream_documents(home, client, tmp_path):
-    """The audit job runs the real Meeko worker; every event it streams is one of `PlanStreamEvent`, in contract order."""
+    """The audit job runs the real Meeko worker; every event it streams is one of `PlanStreamEvent`, in contract order.
+    Needs the owner's installation: only with `LIGANDRY_TEST_REAL=1` (tests/real_env.py)."""
+    real_env.require()
     real = Path.home() / ".ligandry" / "envs"
     if not (real / "rdkit-meeko").is_dir():
         pytest.skip("the rdkit-meeko environment is not installed")

@@ -1,4 +1,4 @@
-# Backend & packaging CI: version parity across manifests + Python unit/API/contract test suite.
+# Backend & packaging CI: version parity across manifests + Python unit/API/contract test suite on every Python the package declares.
 name: python
 
 # `push` means `main`: a push to a branch with a pull request used to run everything twice (the `push` run and the `pull_request` run).
@@ -30,17 +30,24 @@ concurrency:
 
 jobs:
   pytest:
-    name: pytest & version parity (Python 3.12)
+    name: pytest & version parity (Python ${{ matrix.python }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false                       # a failure on one version must not hide what the others say
+      matrix:
+        # pyproject.toml says requires-python >=3.10 and lists 3.10 to 3.12. This job installs only the pure-Python part (.[server,dev]):
+        # the tests that need the RDKit/Meeko/PDB2PQR/AutoGrid4/PoseBusters environments or an engine skip here by design, and the skip
+        # budget below keeps that set from growing unseen.
+        python: ['3.10', '3.11', '3.12']
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v4
         with:
           enable-cache: true
           cache-dependency-glob: "pyproject.toml"
-      - name: Set up Python 3.12 and install dependencies
+      - name: Set up Python ${{ matrix.python }} and install dependencies
         run: |
-          uv venv --python 3.12 .venv
+          uv venv --python ${{ matrix.python }} .venv
           uv pip install --python .venv/bin/python -e ".[server,dev]"
       - name: Verify single-source version parity
         run: .venv/bin/python scripts/check_version.py
@@ -48,5 +55,8 @@ jobs:
         run: |
           test -f ligandry/web/index.html
           grep -q 'name="ligandry-placeholder"' ligandry/web/index.html
+      # -rs prints every skipped test with its reason; the junit file is what the budget reads.
       - name: Run backend test suite
-        run: .venv/bin/python -m pytest -q
+        run: .venv/bin/python -m pytest -q -rs --junitxml=junit.xml
+      - name: Skip budget (a test that stopped running is a regression)
+        run: .venv/bin/python scripts/check_skip_budget.py junit.xml
