@@ -426,6 +426,32 @@ def finished(installed):
     return SimpleNamespace(client=c, rid=rid, doc=wait_done(c, rid), tmp=installed.tmp)
 
 
+def test_a_screen_started_from_a_plan_keeps_the_plans_words_through_the_run_and_its_record(installed):
+    c = make_client(app)
+    (installed.tmp / "rec.pdb").write_text("ATOM      1  N   ALA A   1       0.000   0.000   0.000  1.00  0.00           N\nEND\n")
+    draft = {"name": "cells", "target": {"path": str(installed.tmp / "rec.pdb")}, "engines": [{"id": "cellgemma", "params": {"n_samples": 2}}],
+             "molecules": {"ligands": [{"name": "aspirin", "smiles": ASPIRIN}, {"name": "caffeine", "smiles": CAFFEINE}]}}
+    answer = c.post("/api/plan", json={"draft": draft, "wait": True})
+    assert answer.status_code == 200, answer.text
+    plan = answer.json()
+    assert plan["can_start"] is True, plan["start_label"]
+    assert plan["sentence_plain"].startswith("Predicting how cells respond to 2 molecules with CellGemma") and plan["engines"][0]["protein"] == "The protein is not used."
+    started = c.post("/api/runs", json={"plan_id": plan["plan_id"]})
+    assert started.status_code == 201, started.text
+    rid = started.json()["id"]
+    doc = wait_done(c, rid)
+    assert doc["status"] == "done" and doc["counts"] == {"done": 2, "failed": 0, "skipped": 0}
+    # a run started from a plan keeps the sentence the person approved (future tense), exactly as a docking run does
+    assert doc["sentence_plain"] == plan["sentence_plain"] and doc["banner"]["protein"] == "Protein not used"
+    rows = {r["ligand"]: r for r in c.get(f"/api/runs/{rid}/results?limit=10").json()["rows"]}
+    assert all(r["engines"]["cellgemma"]["extras"]["n_samples"]["value"] == 2.0 for r in rows.values())
+    record = c.get(f"/api/runs/{rid}/record").json()
+    assert record["sentence_plain"].startswith("Predicted how cells responded to 2 molecules with CellGemma") and record["sentence_as_approved_plain"] == plan["sentence_plain"]
+    methods = (record.get("plan") or {}).get("methods") or ""
+    assert "predicted how a cell's gene expression responds to each molecule" in methods and "Docking used" not in methods and "held rigid" not in methods
+    assert [e["id"] for e in record["plan"]["engines"]] == ["cellgemma"] and record["plan"]["engines"][0]["evidence"] == "unverified"
+
+
 def test_the_run_document_describes_a_screen_that_predicted_cells_and_docked_nothing(finished):
     doc, c, rid = finished.doc, finished.client, finished.rid
     assert doc["status"] == "done" and doc["counts"] == {"done": 2, "failed": 1, "skipped": 0}
@@ -471,6 +497,12 @@ def test_the_molecule_page_the_pose_list_and_the_validity_report_say_there_is_no
     assert validity.json()["engines"]["cellgemma"]["code"] == "VAL-NO-POSES"
     explain = c.get(f"/api/runs/{rid}/results/aspirin/explain?field=cellgemma.score")
     assert explain.status_code == 200 and explain.json()["figure"]["value"] == one["score"]["value"]
+    for pose_only in ("energy", "contacts"):                                        # pose questions get an answer in words, never a server error
+        reply = c.get(f"/api/runs/{rid}/results/aspirin/{pose_only}")
+        assert reply.status_code in (200, 404, 409, 422), (pose_only, reply.status_code, reply.text[:200])
+    assert c.get(f"/api/runs/{rid}/poses/{one.get('best_pose_id') or 'nothing-1'}").status_code in (404, 409, 422)
+    listing = next(r for r in c.get("/api/runs").json() if r["id"] == rid)
+    assert listing["engines"] == ["cellgemma"] and listing["molecules"] == 3 and c.get(f"/api/runs/{rid}/log").status_code == 200
 
 
 def test_summary_aggregates_ranking_and_tables_cope_with_an_engine_that_has_no_poses(finished):
