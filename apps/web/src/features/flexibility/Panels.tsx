@@ -8,11 +8,11 @@ import { ChoiceCardGroup, cn } from '../../shared/ui';
 import { formatCount } from '../../shared/lib';
 import type { SelectedEngine } from './model';
 
-type Policy = 'skip_and_list' | 'fail_visibly' | 'pause_and_ask';
-const POLICIES: readonly { value: Policy; title: string; id: 'skip' | 'fail' | 'pause' }[] = [
+// The two answers the run carries out. A third, "pause the screen and ask me", was taken away: no run waits for a Decision (F257).
+type Policy = 'skip_and_list' | 'fail_visibly';
+const POLICIES: readonly { value: Policy; title: string; id: 'skip' | 'fail' }[] = [
   { value: 'skip_and_list', title: 'skip', id: 'skip' },
   { value: 'fail_visibly', title: 'fail', id: 'fail' },
-  { value: 'pause_and_ask', title: 'pause', id: 'pause' },
 ];
 
 export interface SampledAuditProps {

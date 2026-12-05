@@ -59,12 +59,15 @@ describe('PoliciesEditor', () => {
     expect(unexplainedDisabledControls(document.body)).toEqual([]);
     await userEvent.type(within(form).getByRole('textbox', { name: 'Name' }), 'Quick look');
     await userEvent.selectOptions(classSelect, 'over_limit');
-    await userEvent.selectOptions(within(form).getByRole('combobox', { name: 'Answer' }), 'pause_and_ask');
+    // the two answers a screen carries out; a third, "pause the screen and ask me", was taken away because no screen waits for a Decision (F257)
+    const answer = within(form).getByRole('combobox', { name: 'Answer' });
+    expect(within(answer).getAllByRole('option').map((o) => o.textContent)).toEqual(['Choose the answer', 'Skip them and list them', 'Fail them visibly']);
+    await userEvent.selectOptions(answer, 'fail_visibly');
     const named = within(form).getByRole('button', { name: 'Save the policy Quick look' }) as HTMLButtonElement;
     expect(named.disabled).toBe(false);
     await userEvent.click(named);
     await waitFor(() => expect(calls.POST).toHaveBeenCalledTimes(1));
-    expect(calls.POST.mock.calls[0]?.[1].body).toEqual({ name: 'Quick look', class: 'over_limit', answer: 'pause_and_ask' });
+    expect(calls.POST.mock.calls[0]?.[1].body).toEqual({ name: 'Quick look', class: 'over_limit', answer: 'fail_visibly' });
     expect(await screen.findByRole('heading', { name: 'Quick look' })).not.toBeNull();
   });
 

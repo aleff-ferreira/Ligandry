@@ -199,7 +199,7 @@ export async function installDouble(page: Page, options: DoubleOptions = {}): Pr
       ]),
       { text: '. The protein is held rigid. ', status: null, ref: null },
       ...(options.overLimit && skipOption ? [{ text: `Over-limit molecules: ${skipOption === 'skip_all' ? 'skipped everywhere' : 'skipped for AutoDock-GPU'} (your choice). `, status: 'chosen' as const, ref: { step: 'flexibility' as const, field: 'over_limit' } }] : []),
-      ...(remainder ? [{ text: `Molecules over the limit found later: ${remainder === 'skip_and_list' ? 'skipped and listed' : remainder === 'fail_visibly' ? 'failed visibly' : 'the screen pauses and asks'} (your choice). `, status: 'chosen' as const, ref: { step: 'flexibility' as const, field: 'remainder' } }] : []),
+      ...(remainder ? [{ text: `Molecules over the limit found later: ${remainder === 'skip_and_list' ? 'skipped and listed' : 'failed visibly'} (your choice). `, status: 'chosen' as const, ref: { step: 'flexibility' as const, field: 'remainder' } }] : []),
       { text: 'Seed ', status: null, ref: null },
       { text: String(adSeed), status: draft.engines?.some((e) => e.seeds?.length) ? 'chosen' : 'default', ref: { step: 'engines', field: 'seed' } },
       { text: '.', status: null, ref: null },

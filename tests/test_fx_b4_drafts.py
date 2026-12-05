@@ -30,8 +30,8 @@ def test_the_remainder_radio_can_be_changed_again_and_cleared(client):
     assert draft["over_limit_remainder"] == "skip_and_list" and draft["decisions"]["over_limit_remainder"]["option"] == "skip_and_list"
     draft = patched(client, draft, {"over_limit_remainder": "fail_visibly"})                   # the second choice used to lose to the first
     assert draft["over_limit_remainder"] == "fail_visibly" and draft["decisions"]["over_limit_remainder"]["option"] == "fail_visibly"
-    draft = patched(client, draft, {"over_limit_remainder": "pause_and_ask"})
-    assert draft["over_limit_remainder"] == "pause_and_ask" and draft["decisions"]["over_limit_remainder"]["option"] == "pause_and_ask"
+    draft = patched(client, draft, {"over_limit_remainder": "skip_and_list"})                  # and a third time, back to the first
+    assert draft["over_limit_remainder"] == "skip_and_list" and draft["decisions"]["over_limit_remainder"]["option"] == "skip_and_list"
     draft = patched(client, draft, {"over_limit_remainder": None})                              # null used to bring the old answer back
     assert draft["over_limit_remainder"] is None and "over_limit_remainder" not in draft["decisions"]
     stored, _ = DraftStore(data_dir()).get(draft["id"])

@@ -55,6 +55,7 @@ RESUMABLE = ("interrupted", "stopped", "failed")
 TRANSIENT_CODES = {"ENGINE_EXIT", "ENGINE_EXCEPTION", "ENGINE_UNHEALTHY", "ENGINE_NOT_INSTALLED", "ENGINE_FAILED",
                    "ADG-DLG-TRUNCATED", "PREP_FAILED_TRANSIENT", "NOT_ATTEMPTED"}
 FUNNEL_KEYS = ("input", "prepared", "prep_failed", "docked", "failed", "skipped", "not_attempted")
+PRIVATE_CONFIG_KEYS = ("overrides", "ligand_dir", "audited_by_plan")     # what the stored configuration keeps for the run and the run document does not show
 ENGINE_STATUSES = ("waiting", "running", "done", "stopped", "failed", "skipped", "not_installed", "prep_failed", "unhealthy")
 GROUP_TITLES = {
     "PREP_FAILED": "Could not build the molecule", "ADG-REFUSED": "Refused by the engine",
@@ -679,8 +680,11 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
     if not receptor or not Path(receptor).is_file():
         raise _refused("PLAN_STALE", "The protein file this plan was computed from is gone.",
                        "Changed since you looked: protein file.", current={"plan": plan, "diff": _diff_doc(["protein file"])}, plan_id=plan_id)
-    from ..plan.planner import conformer_seed_of
+    from ..plan.planner import checked_by_plan, conformer_seed_of, remainder_policy_of
     conformer_seed = conformer_seed_of(private.get("seed"), (plan.get("molecules") or {}).get("shape_seed"))     # 0 is a seed, not "unset"
+    remainder = remainder_policy_of(plan)                           # what the run does with the molecules the sampled audit did not check (F257)
+    for entry in engines_cfg:
+        entry["remainder_policy"] = remainder
     keep_waters = bool(private.get("keep_waters", False))
     histidines: Dict[str, str] = dict(private.get("histidines") or {})
     if target_id:
@@ -707,6 +711,8 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
                               "retype": {str(name): [int(s) for s in serials] for name, serials in (private.get("retype") or {}).items()},
                               "retype_rule": private.get("retype_rule"),
                               "conformer_seed": conformer_seed, "tags": body.tags}
+    if remainder == "skip_and_list":                                # the molecules the plan checked keep the answers of its own Decisions
+        config["audited_by_plan"] = checked_by_plan(ledger)
     box = plan.get("box")
     if box and box.get("center") and box.get("size"):
         config["box"] = {"center": list(box["center"]), "size": list(box["size"])}
@@ -948,7 +954,7 @@ def _engine_runs(config: Dict[str, Any]) -> List[EngineRun]:
     for e in config["engines"]:
         out.append(EngineRun(e["engine_id"], dict(e.get("params") or {}), e.get("workers") or 1, e.get("batch_size"), None,
                              e.get("timeout"), seconds_per_ligand=e.get("seconds_per_ligand"), skip=dict(e.get("skip") or {}),
-                             seeds=[int(s) for s in (e.get("seeds") or [])]))
+                             seeds=[int(s) for s in (e.get("seeds") or [])], remainder_policy=e.get("remainder_policy")))
     return out
 
 
@@ -1016,7 +1022,7 @@ def _launch(run_id: str, config: Dict[str, Any], audits: Optional[Dict[str, Any]
                         flexibility=config.get("flexibility"), overrides=config.get("overrides"), reads_file=config.get("reads_file"),
                         ligand_dir=ligand_dir, controls=config.get("controls"),
                         controls_first=bool(config.get("controls_first", False)),
-                        control_roles=config.get("control_roles"),
+                        control_roles=config.get("control_roles"), audited_by_plan=config.get("audited_by_plan"),
                         epoch_reason=epoch_reason, plan=plan)
         camp.ph, camp.grid_spacing = config.get("ph", 7.4), config.get("grid_spacing", 0.375)
         camp.keep_waters = bool(config.get("keep_waters", False))
@@ -1203,7 +1209,7 @@ def run_document(run: Dict[str, Any]) -> Dict[str, Any]:
             "is_trust_check": bool(run.get("is_trust_check")), "controls_first": meta.get("controls_first"),
             "replicate_group": run.get("replicate_group"),
             "starred": bool(run.get("starred")), "tags": run.get("tags") or [], "notes": run.get("notes"),
-            "config": redact({k: v for k, v in config.items() if k not in ("overrides", "ligand_dir")}), "counts": counts,
+            "config": redact({k: v for k, v in config.items() if k not in PRIVATE_CONFIG_KEYS}), "counts": counts,
             "problems": counts.get("failed", 0) + counts.get("skipped", 0) + invalid + never_reached, "total": total or None,
             "expected": {"ligands": total, "pairs": sum(expected_per.values()), "per_engine": expected_per},
             "engines": lanes, "engines_by_id": {lane["id"]: lane for lane in lanes}, "funnel": funnel,

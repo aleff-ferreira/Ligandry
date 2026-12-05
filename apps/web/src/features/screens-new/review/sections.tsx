@@ -389,14 +389,14 @@ export function TrustChecks({ plan, draft, patch }: { plan: Plan; draft: Draft; 
 
 // ---- The unchecked remainder of a sampled audit ----------------------------------------------------------------------------------------------
 
-const REMAINDER: { value: 'skip_and_list' | 'fail_visibly' | 'pause_and_ask'; label: () => string }[] = [
+// The two answers the run carries out. A third, "pause the screen and ask me", was taken away: no run waits for a Decision (F257).
+const REMAINDER: { value: 'skip_and_list' | 'fail_visibly'; label: () => string }[] = [
   { value: 'skip_and_list', label: () => copy('plan.over_limit_policy.skip') },
   { value: 'fail_visibly', label: () => copy('plan.over_limit_policy.fail') },
-  { value: 'pause_and_ask', label: () => copy('plan.over_limit_policy.pause') },
 ];
 
 /** `We checked a stratified sample of 500 of 16,212 molecules.` and a radio group with no preselection: Start waits for one (4.6). */
-export function RemainderRadio({ plan, value, onChange }: { plan: Plan; value: string | null; onChange: (value: 'skip_and_list' | 'fail_visibly' | 'pause_and_ask') => void }) {
+export function RemainderRadio({ plan, value, onChange }: { plan: Plan; value: string | null; onChange: (value: 'skip_and_list' | 'fail_visibly') => void }) {
   const uid = useId();
   const audit = plan.flexibility?.audit;
   if (!audit || audit.status !== 'sampled') return null;
