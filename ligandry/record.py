@@ -433,6 +433,8 @@ def seal(plan: Optional[Dict[str, Any]], run_id: str, config: Dict[str, Any], ru
     sentence = plan.get("sentence") or []
     plan_doc = redact({k: v for k, v in plan.items()}) if plan else {"legacy": True, "config": redact({k: v for k, v in config.items() if k != "notes"})}
     plan_hash = plan.get("plan_hash") or config.get("plan_hash") or content_hash(plan_doc)
+    from .plan.planner import conformer_seed_of
+    conformer_seed = conformer_seed_of(config.get("conformer_seed"), (plan.get("molecules") or {}).get("shape_seed"))    # the seed the molecules were prepared with
     preparation = _target_preparation(plan)
     env_doc = _environment(plan, preparation)
     env_versions = {e["id"]: e.get("version") for e in env_doc.get("engines") or [] if isinstance(e, dict)}
@@ -453,7 +455,7 @@ def seal(plan: Optional[Dict[str, Any]], run_id: str, config: Dict[str, Any], ru
                    "selection": (plan.get("molecules") or {}).get("selection")},
         "commands": [{"engine": c.get("engine"), "batch": None, "argv": redact(c.get("argv") or []), "cwd": "<run>", "env_keys": list(c.get("env") or [])}
                      for c in plan.get("commands") or []],
-        "seeds": plan.get("seeds") or {}, "effective_seeds": {}, "timeline": [],
+        "seeds": plan.get("seeds") or {}, "effective_seeds": {}, "conformer_seed": conformer_seed, "timeline": [],
         "receipts_summary": {"confirmed": 0, "differs": 0, "not_verifiable": 0, "not_applicable": 0, "pending": 0},
         "decisions": plan.get("decisions") or [], "acks": [flex["ack"]] if flex.get("ack") else [],
         "policies": [{"decision_id": p.get("decision_id"), "policy": {"id": p.get("policy_id"), "name": p.get("policy_name"), "option": p.get("option")}}

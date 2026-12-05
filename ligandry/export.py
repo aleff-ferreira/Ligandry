@@ -14,7 +14,8 @@ environment (`AUTODOCK_GPU=/opt/ad/autodock_gpu ./pipeline_run.sh`) instead of b
 
 The command lines of the engines are built by the adapters that run them in Ligandry (`AutoDockGPU.build_batch_command`,
 `Gnina.build_command`), so a script passes the flags the screen passed. Only the file names and, for AutoDock-GPU, the three
-values a person edits (`$NRUN`, `$DEVICE`, `$SEED`) are the script's own.
+values a person edits (`$NRUN`, `$DEVICE`, `$SEED`) are the script's own. The molecules are prepared with `$CONFORMER_SEED`, the seed the
+screen prepared them with (the plan's conformer seed, `plan.planner.conformer_seed_of`), which is not any engine's seed.
 
 File names that are not absolute (`inputs/library.smi`) are read from the folder that holds the script, or for SLURM (which
 runs a copy of the script from its spool folder) the folder `sbatch` was run from; the script resolves them before it
@@ -105,9 +106,10 @@ GRID_NPTS="@@NPTS@@"               # AutoGrid intervals (even); the box is NPTS 
 SPACING=@@SPACING@@
 NRUN=@@NRUN@@
 DEVICE=@@DEVICE@@                  # AutoDock-GPU --devnum: 1, 2, ... or all
+SEED=@@SEED@@                      # AutoDock-GPU --seed
 """
 
-LIGANDRY_SETTINGS = r"""SEED=@@SEED@@
+LIGANDRY_SETTINGS = r"""CONFORMER_SEED=@@CONFORMER_SEED@@   # RDKit ETKDG seed of the 3D conformers (the seed the screen prepared its molecules with)
 PH=@@PH@@
 
 PYTHON="${PYTHON:-python3}"
@@ -164,7 +166,7 @@ echo "[2/5] Ligands" | tee -a summary.txt
 cat > prep/meeko_worker.py <<'LIGANDRY_MEEKO_WORKER'
 @@WORKER@@
 LIGANDRY_MEEKO_WORKER
-"$PYTHON" - "$LIBRARY" "$WORKDIR/ligands" "$SEED" > prep/job.json <<'PY'
+"$PYTHON" - "$LIBRARY" "$WORKDIR/ligands" "$CONFORMER_SEED" > prep/job.json <<'PY'
 import json, re, sys
 from pathlib import Path
 library, outdir, seed = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
@@ -347,7 +349,8 @@ def _ligandry_script(config: Dict[str, Any], slurm: bool = False) -> str:
     formats = ["pdbqt"] + (["sdf"] if config.get("want_sdf") else [])
     values: Dict[str, str] = {
         "HERE": _here(slurm), "WORKDIR": _sh(config["workdir"]), "RECEPTOR": _sh(config["receptor"]), "LIBRARY": _sh(config["library"]),
-        "SEED": str(int(config.get("seed", 42))), "PH": f"{float(config.get('ph', 7.4)):g}",
+        "SEED": str(int(config.get("seed", 42))), "CONFORMER_SEED": str(int(config.get("conformer_seed", config.get("seed", 42)))),
+        "PH": f"{float(config.get('ph', 7.4)):g}",
         "FLEX_JSON": repr(json.dumps(flex, sort_keys=True)), "FORMATS": json.dumps(formats),
         "WORKER": _embed(_HERE / "prep" / "meeko_worker.py", "LIGANDRY_MEEKO_WORKER"),
         "EXTRA_STAGES": str(config.get("extra_stages") or "")}
@@ -649,9 +652,13 @@ def run_script_config(run: Dict[str, Any], library: str, workdir: str, receptor:
     seed = _first(params.get("seed"), (seeds.get("autodock-gpu") or {}).get("value"), ((adg or {}).get("seeds") or [None])[0]) if adg else None
     if seed is None:
         seed = (planned + recorded + [42])[0]
+    from .plan.planner import conformer_seed_of
+    record = run.get("record") if isinstance(run.get("record"), dict) else {}
+    shape_seed = ((record.get("plan") or {}).get("molecules") or {}).get("shape_seed")
     out: Dict[str, Any] = {"workdir": workdir, "receptor": receptor or _receptor_name(config.get("receptor")), "library": library,
                            "grid_center": list(box["center"]), "grid_size": list(box["size"]),
                            "grid_spacing": config.get("grid_spacing", 0.375), "ph": config.get("ph", 7.4), "seed": int(seed),
+                           "conformer_seed": conformer_seed_of(config.get("conformer_seed"), shape_seed),              # as the runner starts a screen (api/runs.py)
                            "flexibility": config.get("flexibility"), "want_sdf": "gnina" in engines,
                            "autodock_gpu": adg is not None, "gnina": "gnina" in engines}
     if adg is not None:                                                  # only an AutoDock-GPU screen has its stages and its parameters
