@@ -375,6 +375,17 @@ def smiles_syntax_problem(smiles: str) -> Optional[str]:
     return None
 
 
+def _free_path(directory: Path, stem: str, suffix: str) -> Path:
+    """`directory/stem+suffix`, or `stem__2+suffix`, `stem__3+suffix`... when a file of that name is already there. A molecule that was
+    renamed keeps its first file name, so a molecule added later under the old name must not be staged over it."""
+    path = directory / f"{stem}{suffix}"
+    n = 1
+    while path.exists():
+        n += 1
+        path = directory / f"{stem}__{n}{suffix}"
+    return path
+
+
 def _pdbqt_models(path: Path) -> int:
     """How many MODEL records a PDBQT holds (a Vina output has `MODEL 1` even for one pose; a prepared ligand has none)."""
     return len(re.findall(r"(?m)^MODEL\b", _text_of(path)))
@@ -546,7 +557,7 @@ def ingest(files: Sequence[Path], staging: Path, _names: Optional[_Names] = None
             records = split_sdf_lines(file) if fmt == "sdf" else [(t, x, None) for t, x in split_mol2(file)]
             for i, (title, text, line) in enumerate(records, 1):
                 nm = names.unique(_clean_name(title, f"{stem}_{i}"))
-                path = staging / f"{nm}.{fmt}"
+                path = _free_path(staging, nm, f".{fmt}")
                 path.write_text(text)
                 is_3d = _sdf_is_3d(text) if fmt == "sdf" else None
                 add(fmt, Ligand(nm, path=path), is_3d, source_file=shown, line=line, record=i, name_as_given=title or None)
@@ -560,7 +571,7 @@ def ingest(files: Sequence[Path], staging: Path, _names: Optional[_Names] = None
             else:
                 nm = names.unique(stem)
                 suffix = Path(file.name[:-3] if file.name.lower().endswith(".gz") else file.name).suffix.lower()
-                dest = staging / f"{nm}{suffix}"
+                dest = _free_path(staging, nm, suffix)
                 if file.read_bytes()[:2] == b"\x1f\x8b":
                     dest.write_bytes(gzip.decompress(file.read_bytes()))
                 else:

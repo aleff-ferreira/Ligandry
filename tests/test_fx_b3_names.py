@@ -100,6 +100,29 @@ def test_a_failed_append_rolls_every_row_back_and_forgets_the_file(client, tmp_p
     assert again.status_code == 200 and names_of(client, first["id"]) == ["x", "y", "new1", "new2"]
 
 
+# ---- found beside F053/F039: a staged file is never written over --------------------------------------------------------------------
+REC = "{}\n  tool\n\n  1  0  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    {}.0000 C   0  0\nM  END\n$$$$\n"
+
+
+def test_an_appended_molecule_does_not_overwrite_the_file_of_a_renamed_one(client, tmp_path):
+    lib = client.post("/api/libraries", files=[("files", ("a.sdf", REC.format("x", 1).encode()))]).json()["id"]
+    assert client.patch(f"/api/libraries/{lib}/ligands/x", json={"rename": "y"}).status_code == 200
+    r = client.post(f"/api/libraries/{lib}/files", files=[("files", ("b.sdf", REC.format("x", 7).encode()))])
+    assert r.status_code == 200 and names_of(client, lib) == ["y", "x"]                  # the old name is free again, so the new one takes it
+    rows = {row["name"]: row for row in client.get(f"/api/libraries/{lib}", params={"limit": 10, "sort": "seq"}).json()["rows"]}
+    z = {name: (tmp_path / "data" / "libraries" / lib / row["files"]["sdf"]).read_text().splitlines()[4][20:30].strip() for name, row in rows.items()}
+    assert z == {"y": "1.0000", "x": "7.0000"} and rows["y"]["files"] != rows["x"]["files"]          # each keeps its own coordinates
+
+
+def test_a_fresh_ingest_still_stages_under_the_molecules_name(tmp_path):
+    from ligandry.library import ingest
+
+    f = tmp_path / "m.sdf"
+    f.write_text(REC.format("one", 1) + REC.format("two", 2))
+    lib = ingest([f], tmp_path / "s")
+    assert [l.files["sdf"].name for l in lib.ligands] == ["one.sdf", "two.sdf"]
+
+
 # ---- F291: two parts with one name are two files ------------------------------------------------------------------------------
 def test_two_uploaded_files_with_the_same_name_are_both_read_once(client, tmp_path):
     r = client.post("/api/libraries", files=[("files", ("a.smi", b"CCO one\n")), ("files", ("a.smi", b"CCN two\nCCC three\nCCCC four\n"))])
