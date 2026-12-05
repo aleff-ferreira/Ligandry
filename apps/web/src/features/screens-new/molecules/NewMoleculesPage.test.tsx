@@ -1,7 +1,7 @@
 // Component tests for NEW.MOLECULES (UX_SPEC 4.3: AC-NEW.MOLECULES-01..06, AC-NEW-04).
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
-import { render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, keys, toAppError, type Draft, type LibrarySummary, type LigandRow } from '../../../shared/api';
@@ -744,5 +744,110 @@ describe('NEW.MOLECULES the selection belongs to the draft (F158, F155, F165)', 
 
     expect(await screen.findByText('No molecule set has this id.')).toBeTruthy();
     expect(draftSelection() ?? null).toBeNull();
+  });
+});
+
+// N016: Settings, Privacy has a switch for the compound lookup (privacy.compound_lookup) and the server refuses the lookup with 409 E_OFFLINE when it is off or
+// Work offline is on. The Target step already says so for the PDB; the molecules step kept offering a lookup that could not happen.
+describe('NEW.MOLECULES compound lookup and its Privacy switch (N016)', () => {
+  beforeEach(() => {
+    wizard.reset();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
+  afterEach(() => {
+    wizard.reset();
+    vi.restoreAllMocks();
+  });
+
+  const refusal = () =>
+    toAppError(409, {
+      error: {
+        code: 'E_OFFLINE',
+        severity: 'blocker',
+        title: 'Compound lookup is turned off in Privacy settings.',
+        cause: 'Settings, Privacy: Compound lookup is off, so Ligandry does not send the name to PubChem.',
+        effect: 'Nothing was looked up.',
+        fixes: [],
+        raw: null,
+        subject: null,
+        request_id: 'req-off',
+      },
+    });
+
+  /** The paste source of the step, with these settings; the lookup is what the test looks at. */
+  async function openPaste(settings: { network?: Record<string, unknown>; privacy?: Record<string, unknown> } = {}) {
+    const lib = makeSummary();
+    bindDraft(f.draftDoc({ molecules: { library_id: lib.id, selection: null, controls: [], shape: 'keep_file_3d', shape_seed: 1 } }));
+    const view = await mountMolecules((client) => {
+      seedLibrary(client, lib, makeRows(2));
+      client.setQueryData(keys.settings(), {
+        appearance: {},
+        network: { work_offline: false, ...settings.network },
+        privacy: { pdb_fetch: true, ...settings.privacy },
+        storage: { upload_roots: [] },
+      });
+    });
+    await userEvent.setup().click(screen.getByRole('radio', { name: /Paste SMILES/ }));
+    return view;
+  }
+  const lookupBox = () => screen.getByRole('textbox', { name: 'Look up by name, CAS, or PubChem CID' }) as HTMLInputElement;
+  const lookupButton = () => screen.getByRole('button', { name: 'Look up and add' }) as HTMLButtonElement;
+
+  it('with Compound lookup turned off in Privacy, says so in words, disables the box and the button, and sends nothing, not even on Enter', async () => {
+    const post = vi.spyOn(api, 'POST');
+    const { container } = await openPaste({ privacy: { compound_lookup: false } });
+    expect(lookupBox().disabled).toBe(true);
+    expect(lookupButton().disabled).toBe(true);
+    expect(screen.getAllByText('Compound lookup is turned off in Settings, Privacy.').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Working offline is turned on in Network settings.')).toBeNull();
+    fireEvent.keyDown(lookupBox(), { key: 'Enter' });
+    expect(post).not.toHaveBeenCalled();
+    expect(unexplainedDisabledControls(container)).toEqual([]);
+  });
+
+  it('with Work offline on, says that in its own words and disables the box as well as the button', async () => {
+    const post = vi.spyOn(api, 'POST');
+    const { container } = await openPaste({ network: { work_offline: true } });
+    expect(lookupBox().disabled).toBe(true);
+    expect(lookupButton().disabled).toBe(true);
+    expect(screen.getAllByText('Working offline is turned on in Network settings.').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Compound lookup is turned off in Settings, Privacy.')).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+    expect(unexplainedDisabledControls(container)).toEqual([]);
+  });
+
+  it('Work offline wins when both are on: it stops every connection, the switch only this one', async () => {
+    await openPaste({ network: { work_offline: true }, privacy: { compound_lookup: false } });
+    expect(screen.getAllByText('Working offline is turned on in Network settings.').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Compound lookup is turned off in Settings, Privacy.')).toBeNull();
+  });
+
+  it('keeps the lookup open while the switch is on, or while the server has not said (an older server sends no switch)', async () => {
+    await openPaste({ privacy: { compound_lookup: true } });
+    expect(lookupBox().disabled).toBe(false);
+    await userEvent.type(lookupBox(), 'quercetin');
+    expect(lookupButton().disabled).toBe(false);
+    cleanup();
+    await openPaste();
+    expect(lookupBox().disabled).toBe(false);
+  });
+
+  it('shows the server\'s own refusal (409 E_OFFLINE) when the switch was turned off elsewhere after this page read the settings', async () => {
+    const post = vi.spyOn(api, 'POST').mockImplementation((async () => {
+      throw refusal();
+    }) as never);
+    await openPaste({ privacy: { compound_lookup: true } });
+    await userEvent.type(lookupBox(), 'quercetin');
+    await userEvent.click(lookupButton());
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    const shown = await waitFor(() => {
+      const el = document.querySelector('[data-lookup-error]');
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    expect(shown.textContent).toContain('Compound lookup is turned off in Privacy settings.');
+    expect(shown.textContent).toContain('Settings, Privacy: Compound lookup is off, so Ligandry does not send the name to PubChem.');
+    expect(shown.textContent).toContain('Nothing was looked up.');
   });
 });

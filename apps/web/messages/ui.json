@@ -637,6 +637,8 @@
   "ui.settings.privacy.intro": "Ligandry sends nothing unless you use one of these.",
   "ui.settings.privacy.pdb_fetch": "PDB fetch",
   "ui.settings.privacy.pdb_fetch_sends": "the 4-character PDB id or AlphaFold accession",
+  "ui.settings.privacy.compound_lookup": "Compound lookup",
+  "ui.settings.privacy.compound_lookup_sends": "the compound name, CAS number or CID you typed, to PubChem",
   "ui.settings.privacy.msa": "Boltz-2 alignment server",
   "ui.settings.privacy.msa_sends": "your protein's sequence",
   "ui.settings.privacy.updates": "Update checks",

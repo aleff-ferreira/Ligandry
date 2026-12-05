@@ -1041,6 +1041,7 @@
   "plan.molecules.lookup_pending": "Looking up compound...",
   "plan.molecules.lookup_empty": "Enter a compound name, CAS number, or PubChem CID first.",
   "plan.molecules.lookup_offline": "Working offline is turned on in Network settings.",
+  "plan.molecules.lookup_privacy_off": "Compound lookup is turned off in Settings, Privacy.",
   "plan.molecules.lookup_added": "Added {name} (CID {cid}) · {smiles}",
   "plan.molecules.kmers.fasta": "FASTA sequence(s)",
   "plan.molecules.kmers.fasta_help": "Paste one or more FASTA entries (>name followed by amino-acid sequence) or a raw sequence.",
