@@ -21,11 +21,11 @@ ALIASES = {"fast": "fast_triage", "max": "max_accuracy"}
 # 2 to 3 s per molecule on a laptop GPU), and 9% of the top poses moved by more than 2 Å. The other presets keep the budget on
 # purpose and say so: a finished screen reports how many searches ended at a limit (runner.search_census).
 CONVERGED_SEARCH = {"heuristics": False, "nev": 2_500_000}
-# "Fast triage" caps every run at 1,000,000 evaluations (`nev`, with the automatic budget on): the setting its 0.33 s per molecule, its +0.20
-# kcal/mol against Max accuracy and its 19 percent of molecules more than 0.5 kcal/mol worse were measured with (engine-params.md 3.1.2), and
-# the one the card and UX_SPEC 4.4 print. `heurmax` is another setting (it only lowers the ceiling of the automatic budget): the planner ran
-# `heurmax 1000000` until the two preset tables were made one. This table owns the values; engines/presets.py reads it.
-FAST_TRIAGE_SEARCH = {"nrun": 10, "nev": 1_000_000, "lsit": 100}
+# "Fast triage" caps every run at about 1,000,000 evaluations with the automatic budget on. The cap is `heurmax`, not `nev`: while the heuristics
+# are on AutoDock-GPU computes the evaluation count itself and softly limits it by `--heurmax` (host/src/performdocking.cpp: num_of_energy_evals =
+# ceil(heur_evals * heurmax / (heurmax + heur_evals))), so a `--nev` is overwritten and would leave the search uncapped. This table owns the
+# values; engines/presets.py (the card) reads it.
+FAST_TRIAGE_SEARCH = {"nrun": 10, "heurmax": 1_000_000, "lsit": 100}
 ADG_BUCKETS: Dict[str, List[Tuple[Optional[int], Dict[str, Any], str]]] = {
     "fast_triage": [(8, dict(FAST_TRIAGE_SEARCH), "estimate"),
                     (15, dict(FAST_TRIAGE_SEARCH), "estimate"),
@@ -56,6 +56,11 @@ BUCKET_WARNINGS = [None, None, "ADG-TORS-QUALITY", "ADG-TORS-UNRELIABLE"]
 # estimate and the notice never disagree. Used only where the preset's own bucket is `unverified` in ADG_BUCKETS.
 ADG_SLOW_SECONDS: Dict[int, Tuple[float, float]] = {2: (5.0, 60.0), 3: (20.0, 100.0)}
 _EVIDENCE_ORDER = ("measured_here", "your_history", "engine_docs", "estimate", "unverified")       # strongest first (models.Evidence)
+
+
+def _count(value: Any) -> Optional[int]:
+    """A whole number for the bucket's summary columns; a value that is not one (a typed word, which the parameter check reports) is None."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def preset_id(value: Optional[str]) -> str:

@@ -29,8 +29,8 @@ from .. import __version__
 from .. import settings as _settings
 from ..engines import REGISTRY
 from ..engines.describe import ORDER as ENGINE_ORDER
-from ..engines.describe import STALE_DAYS, availability
-from ..engines.records import age_days, read_record
+from ..engines.describe import availability, recorded_health, recorded_selftest, state_of
+from ..engines.records import age_days
 from ..installer import Prefix, fingerprint_changes, host_fingerprint, read_journal, summarize_journal
 from ..messages import load as _catalogue
 from ..paths import get_cache, get_data, get_home, prefix_holds_data
@@ -666,27 +666,16 @@ def _pid_alive(pid: int) -> bool:
 
 
 def engine_state(engine: Any, info: Optional[SystemInfo], prefix: Path, data: Path) -> Dict[str, Any]:
-    """The strip's state from the engine's stored records only (no probe, no self-test): the same rules as the
-    engine card (`describe._state`, B6), mapped to the contract's EngineState, plus the age of the last self-test."""
-    selftest = read_record(engine.id, "selftest", data)
+    """The strip's state from the engine's stored records only (no probe, no self-test): the one rule the engine card
+    uses (`describe.state_of`), plus the age of the last self-test."""
+    status = engine.detect(prefix)
+    selftest = recorded_selftest(engine, prefix, data, status)
     age = age_days((selftest or {}).get("finished_at"))
     age_s = round(age * 86400, 1) if age is not None else None
-    if availability(engine, info, prefix)["status"] == "blocked":
-        state = "not_available"
-    elif not engine.detect(prefix).installed:
-        state = "not_installed"
-    elif (read_record(engine.id, "health", data) or {}).get("error"):
-        state = "needs_repair"
-    elif selftest is None:
-        state = "check_again"                                       # never tested here
-    elif not selftest.get("ok"):
-        state = "needs_repair"
-    elif age is None or age > STALE_DAYS:
-        state = "check_again"                                       # stale self-test
-    else:
-        device = (selftest.get("device") or {}).get("name")
-        names = [g.name for g in info.gpus] if info is not None else []
-        state = "check_again" if device and names and device not in names else "ready"
+    health = recorded_health(engine, prefix, data, status) or {}
+    names = [g.name for g in info.gpus] if info is not None else []
+    state = state_of(status.installed, availability(engine, info, prefix)["status"] == "blocked",
+                     bool(health.get("ok", not health.get("error"))), health.get("code"), selftest, names)
     return {"id": engine.id, "state": state, "selftest_age_s": age_s}
 
 
@@ -737,7 +726,7 @@ def status_document() -> Dict[str, Any]:
     disk = disk_status()
     runs = _runs()
     interrupted = sum(1 for r in runs if r["interrupted"] or r["status"] == "interrupted")
-    attention = sum(1 for e in engines if e.state in ("needs_repair", "check_again")) + (1 if disk.warning else 0) + interrupted
+    attention = sum(1 for e in engines if e.state in ("needs_repair", "needs_rebuild", "check_again")) + (1 if disk.warning else 0) + interrupted
     return {
         "api": {"version": __version__, "uptime_s": round(max(0.0, time.monotonic() - STARTED_MONOTONIC), 1), "pid": os.getpid()},
         "gpus": [g.model_dump() for g in sample.gpus],

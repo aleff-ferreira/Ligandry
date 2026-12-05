@@ -16,6 +16,7 @@ import asyncio
 import hashlib
 import json
 import math
+import os
 import shutil
 import threading
 import time
@@ -28,6 +29,8 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Str
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ..engines import REGISTRY, Box, Ligand
+from ..engines import params as engine_params
+from ..engines import rules as engine_rules
 from ..engines.autodock_gpu import count_branches
 from ..results import score_metadata, sha256_of
 from ..runner import Campaign, EngineRun, host_fingerprint
@@ -38,7 +41,7 @@ from .errors import ErrorBody, Fix, LigandryError, Subject
 from .events import LogStore, frame_v1, frame_v2, iso, parse_position
 from .libraries import load_ligands
 from . import results as results_api
-from .runstate import (LAUNCH_LOCK, active, campaign, data_dir, events_for, forget, get_run, journal_for, log_for,
+from .runstate import (LAUNCH_LOCK, active, campaign, closing, data_dir, events_for, forget, get_run, journal_for, log_for,
                        new_events, prefix_dir, public_commands, redact, register, release, run_dir, store)
 
 router = APIRouter(prefix="/api", tags=["runs"])
@@ -549,6 +552,14 @@ def legacy_gate(body: RunIn, ligands: List[Ligand]) -> Dict[str, Any]:
     if (body.flexibility or {}).get("mode") == "rigid" and not (body.flexibility or {}).get("ack"):
         raise _refused("RIGID_ACK_REQUIRED", "Docking every molecule as a rigid body needs your acknowledgement.",
                        "`flexibility.mode` is `rigid` and `flexibility.ack` is missing (UX_SPEC 5.4).")
+    for entry in body.engines:                      # what the engine itself would stop at (F076, F079): the planner's blockers, for a body that has no plan
+        context = engine_rules.Context(params=dict(entry.params), workers=entry.workers, cpu_count=os.cpu_count(),
+                                       box_size=body.box.size if body.box else None)
+        by_rule = engine_rules.blockers(entry.engine_id, context)
+        stops = [*engine_params.beyond_the_rules(engine_params.problems(REGISTRY[entry.engine_id], entry.params,
+                                                                        entry.seeds or body.seeds.get(entry.engine_id, [])), by_rule), *by_rule]
+        if stops:
+            raise _refused("PLAN_INVALID", stops[0]["title"], " ".join(f"{s['title']}. {s['cause'] or ''}".strip() for s in stops))
     answered = body.decisions.get("rigid_body_found", {})
     suspects, open_names, skipped = [], [], {}
     for lig in ligands:
@@ -873,6 +884,13 @@ def _plain_sentence(config: Dict[str, Any], past: bool, n: Optional[int] = None)
 
 
 # ---- launching -----------------------------------------------------------------------------------
+def _refuse_while_stopping(subject_id: str) -> None:
+    """A server that was asked to stop is ending its screens and engines: nothing new may start behind that (F289)."""
+    if closing():
+        raise LigandryError(503, "E_SHUTTING_DOWN", "Ligandry is stopping.", cause="The server was asked to stop and is ending its screens.",
+                            effect="Nothing started. Start Ligandry again, then continue.", subject=Subject(kind="run", id=subject_id))
+
+
 class _Fanout:
     """Routes campaign events: log lines to the persisted log (batched into `log.batch`), everything else to the ring
     and the journal."""
@@ -974,6 +992,7 @@ def _launch(run_id: str, config: Dict[str, Any], audits: Optional[Dict[str, Any]
     `before_start` runs once every check has passed and nothing else can refuse the launch (a retry forgets its failures
     there, so a refused retry erases nothing)."""
     with LAUNCH_LOCK:
+        _refuse_while_stopping(run_id)
         _claim(run_id)
         if ligands is None:
             ligands = _launch_ligands(config, run_id)
@@ -1216,6 +1235,7 @@ def start_run(body: RunIn) -> RunCreated:
     """Start a screen from a plan (`{plan_id}`), or from the legacy body; both pass the audit and Decision gate.
     409 `PLAN_STALE`, `DECISIONS_OPEN`, `RIGID_ACK_REQUIRED` or `ENGINE_UNHEALTHY` when the gate refuses (the fresh
     plan and diff, or the open decisions, ride along under `current`)."""
+    _refuse_while_stopping(body.plan_id or "")                     # before any screen exists: a refused start leaves no row behind
     passed = _through_gate(body)
     config = passed["config"]
     plan = passed["plan"]

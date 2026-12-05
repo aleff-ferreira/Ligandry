@@ -25,17 +25,23 @@ def now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
-def age_days(timestamp: Optional[str]) -> Optional[float]:
-    """Days since an ISO timestamp written by `now()`; None when absent or unreadable."""
+def epoch_of(timestamp: Optional[str]) -> Optional[float]:
+    """Seconds since the epoch of an ISO timestamp written by `now()`; None when absent or unreadable."""
     if not timestamp:
         return None
     try:
         then = datetime.fromisoformat(timestamp)
-    except ValueError:
+    except (TypeError, ValueError):
         return None
     if then.tzinfo is None:
         then = then.replace(tzinfo=timezone.utc)
-    return (datetime.now(timezone.utc) - then).total_seconds() / 86400
+    return then.timestamp()
+
+
+def age_days(timestamp: Optional[str]) -> Optional[float]:
+    """Days since an ISO timestamp written by `now()`; None when absent or unreadable."""
+    then = epoch_of(timestamp)
+    return None if then is None else (time.time() - then) / 86400
 
 
 def record_dir(engine_id: str, data_dir: Optional[Path] = None) -> Path:

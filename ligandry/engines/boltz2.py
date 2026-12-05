@@ -24,7 +24,7 @@ from .annotations import annotate
 from .base import BatchEngine, BatchSpec, EngineStatus, JobSpec, Result, register, unknown_limits
 from .evidence import ENGINE_DOCS, UNVERIFIED
 
-MAX_AFFINITY_LIGAND_ATOMS = 128          # hard limit in Boltz-2; training limit is 56
+MAX_AFFINITY_LIGAND_ATOMS = 128          # hard limit in Boltz-2, in heavy atoms (it removes the hydrogens first); training limit is 56
 AFFINITY_TRAINED_ATOMS = 56
 MSA_SUFFIXES = (".a3m", ".csv")
 
@@ -106,8 +106,8 @@ class Boltz2(BatchEngine):
 
     def constraints(self) -> List[Dict[str, Any]]:
         return [{"id": "affinity_ligand_atoms", "max": MAX_AFFINITY_LIGAND_ATOMS, "trained_up_to": AFFINITY_TRAINED_ATOMS,
-                 "unit": "atoms", "source": "engine_docs", "evidence": ENGINE_DOCS,
-                 "basis": "Boltz docs: at most 128 atoms; not trained far above 56 (engine-params 3.4)"},
+                 "unit": "heavy atoms", "source": "engine_docs", "evidence": ENGINE_DOCS,
+                 "basis": "Boltz docs: at most 128 atoms, counted without hydrogens (heavy atoms); not trained far above 56 (engine-params 3.4)"},
                 {"id": "chains", "max": 1, "source": "adapter", "evidence": UNVERIFIED,
                  "basis": "the adapter folds one chain of the receptor (engine-params 3.4.3 B2-CHAINS)"}]
 
@@ -137,7 +137,7 @@ class Boltz2(BatchEngine):
             "no_kernels": {"type": "boolean", "default": False,
                            "title": "Disable custom CUDA kernels (needed on some new GPU architectures)"},
             "output_format": {"type": "string", "enum": ["pdb", "mmcif"], "default": "pdb"},
-            "seed": {"type": "integer"},
+            "seed": {"type": "integer", "minimum": 0, "maximum": 4_294_967_295},      # outside it, `seed_everything` runs seed 0 (and warns)
         }})
 
     # ---- input ---------------------------------------------------------------------------------
@@ -265,7 +265,7 @@ class Boltz2(BatchEngine):
             return Result(name, self.id, score=conf.get("confidence_score"), score_direction="higher_better",
                           pose_path=pose, extras=conf_extras)
         if not aff:
-            return Result(name, self.id, error="no affinity output found (is the ligand over 128 atoms?)",
+            return Result(name, self.id, error="no affinity output found (is the ligand over 128 heavy atoms?)",
                           pose_path=pose, extras={"_details": dict(rec_prov)})
         extras: Dict[str, Any] = {k: float(v) for k, v in aff.items() if isinstance(v, (int, float))}
         extras["binder_probability"] = extras.get("affinity_probability_binary", float("nan"))
