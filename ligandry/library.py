@@ -163,15 +163,26 @@ def _short_name(raw: str, fallback: str) -> str:
 
 
 class _Names:
-    """Hands out unique names within one library (duplicates get __2, __3, ...)."""
+    """Hands out unique names within one library (repeats get __2, __3, ...). Every name it returns, the generated ones
+    too, is remembered: a file that already holds `x__2` next to two `x` gets `x`, `x__3` and `x__2`, never `x__2` twice."""
 
     def __init__(self) -> None:
-        self.used: Dict[str, int] = {}
+        self.taken: set = set()
+        self.last: Dict[str, int] = {}                 # a name -> the highest suffix handed out for it
 
     def unique(self, name: str) -> str:
-        n = self.used.get(name, 0) + 1
-        self.used[name] = n
-        return name if n == 1 else f"{name}__{n}"
+        if name not in self.taken:
+            self.taken.add(name)
+            return name
+        n = self.last.get(name, 1)
+        while True:
+            n += 1
+            candidate = f"{name}__{n}"
+            if candidate not in self.taken:
+                break
+        self.last[name] = n
+        self.taken.add(candidate)
+        return candidate
 
 
 # ---- format readers ------------------------------------------------------------------------------
