@@ -2010,7 +2010,8 @@ def compare(a: str = Query(..., description="run id"), b: str = Query(..., descr
                      "delta": (results_api.shaped.figure(round(vb - va, 3), "derived:compare", unit=unit) if (va is not None and vb is not None and verdict == "scores")
                                else None),
                      "rank_a": rank_a, "rank_b": rank_b,
-                     "rank_change": (rank_a - rank_b) if rank_a is not None and rank_b is not None else None,
+                     # B minus A, as the page's "Δ Rank (B − A)" column says: positive means the molecule ranks lower (a larger number) in B
+                     "rank_change": (rank_b - rank_a) if rank_a is not None and rank_b is not None else None,
                      "percentile_a": pct_a, "percentile_b": pct_b,
                      "selectivity_class": sel_class,
                      "pose_a": (ra or {}).get("pose_id"), "pose_b": (rb or {}).get("pose_id")})
