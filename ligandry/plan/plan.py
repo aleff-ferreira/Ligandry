@@ -1463,7 +1463,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     facts = {"n": len(active), "flex_clause": clause, "needs_box": needs_box_any, "chains": f"chains {join_names(receptor.chains)}" if receptor and receptor.chains else None,
              "receptor": receptor.name if receptor else None, "box": (box.size, box.center) if box else None, "engines": facts_engines,
              "protein": protein_treatment, "removed": removed_phrases, "kept": kept, "selected_waters": selected_waters, "seed": shared_seed,
-             "seed_status": "chosen" if any(ed.seed is not None for ed in draft.engines) else "default",
+             "seed_status": "chosen" if any(ed.seed is not None or _seed_in(ed.params) is not None for ed in draft.engines) else "default",
              "estimate": (total_high, total_evidence) if total_known and engine_plans else None, "policies": policy_texts, "remainder": remainder,
              "engines_status": "chosen" if any_chosen_engine else "default", "rigid_ack": ack_ok and rigid_requested,
              "hetero_status": "decision" if any(d.kind == "hetero_group" for d in open_) else ("chosen" if (draft.target.hetero or (receptor and receptor.hetero_choices)) else "default"),
