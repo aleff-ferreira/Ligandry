@@ -76,7 +76,13 @@
   },
   "plan.X-LIG-DUPLICATES.cause": "The set keeps the first of each group of repeats. Left out: {entries}.",
   "plan.X-LIG-DUPLICATES.effect": "They are not docked. A SMILES, a sequence or a structure file repeats another when the structure is the same. A prepared PDBQT file repeats another only when its content is the same: files that differ in atom types, charges or coordinates are separate molecules. To dock a left-out entry as well, put it in a molecule set of its own.",
-  "plan.X-LIB-NOT-CHECKED.title": "The check of this molecule set did not finish, so its molecules are not known to be valid.",
+  "plan.X-CONTROL-NO-ROLE.title": {
+    "one": "{count} control has no flag, so it counts as a binder.",
+    "other": "{count} controls have no flag, so they count as binders."
+  },
+  "plan.X-CONTROL-NO-ROLE.cause": "The hit gate and the ROC AUC need to know whether each control is a binder or not. A control that is listed with no flag is read as a binder, as the list meant before controls could be flagged.",
+  "plan.X-CONTROL-NO-ROLE.effect": "A control that is not a binder will count as one, and the gate and the AUC will say so wrongly. Flag each control as a binder or a non-binder on the Molecules step; the Record names the ones that counted as binders without a flag.",
+  "plan.X-LIB-NOT-CHECKED.title":"The check of this molecule set did not finish, so its molecules are not known to be valid.",
   "plan.X-LIB-NOT-CHECKED.cause": "The check {state}. Until one ends well, the set does not say which entries are valid, how many pieces each has or what it weighs.",
   "plan.X-LIB-NOT-CHECKED.effect": "The plan uses the entries as they were read and calls none of them valid. What the audit finds in each is in the ledger; the check can be run again from the Molecules step.",
   "plan.X-LIG-DUPLICATES.entry_structure": "{name}{where} repeats {kept}: the same structure",

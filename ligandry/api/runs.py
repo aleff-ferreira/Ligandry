@@ -756,8 +756,12 @@ def _draft_ligands(draft_id: Optional[str], plan_id: Optional[str] = None) -> Li
             for l in ((doc.get("molecules") or {}).get("ligands") or []) if l.get("name")]
 
 
-def _diff_doc(changed: List[str]) -> Dict[str, Any]:
-    return {"changes": [{"path": c, "label": c, "before": None, "after": None, "text": f"{c} changed since the plan was computed"}
+def _diff_doc(changed: List[str], diff: Any = None) -> Dict[str, Any]:
+    """The `PlanDiff` of a refused start. `diff` (the gate's own, when it made one) lends what each change was before and is now; the control flags also
+    name the molecules (N023), which a bare label cannot."""
+    seen = {change.label: change for change in (getattr(diff, "changes", None) or [])}
+    return {"changes": [{"path": c, "label": c, "before": seen[c].before if c in seen else None, "after": seen[c].after if c in seen else None,
+                         "text": seen[c].text if c == "control flags" and c in seen else f"{c} changed since the plan was computed"}
                         for c in changed], "comparable": False}
 
 
@@ -794,7 +798,7 @@ def _plan_door(body: RunIn) -> Dict[str, Any]:
         if code == "DECISIONS_OPEN":
             current = {"decisions": [d for d in decisions if d.get("id") in set(verdict.open_decisions)] or decisions}
         elif code == "PLAN_STALE":
-            current = {"plan": plan, "diff": _diff_doc(list(verdict.changed))}
+            current = {"plan": plan, "diff": _diff_doc(list(verdict.changed), verdict.diff)}
         raise _refused(code, verdict.title or verdict.message or "The plan cannot start.",
                        verdict.cause or (", ".join(verdict.blockers) or None), current=current, plan_id=plan_id)
     flex = plan.get("flexibility") or {}
