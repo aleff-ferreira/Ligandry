@@ -17,7 +17,7 @@ Evidence = Literal["measured_here", "your_history", "engine_docs", "estimate", "
 Honour = Literal["honoured", "changed", "n/a"]
 DecisionKind = Literal["over_limit", "rigid_ack", "rigid_body_found", "supplied_pdbqt", "engine_cannot_honour",
                        "hetero_group", "nonstandard_residue", "msa_server", "box_conflict", "over_limit_remainder",
-                       "prep_failed", "metal_model"]
+                       "prep_failed", "metal_model", "salts"]
 StepId = Literal["target", "pocket", "molecules", "engines", "flexibility", "review"]
 PresetId = Literal["fast_triage", "balanced", "max_accuracy", "custom"]
 ReadsFile = Literal["pdbqt", "sdf", "mol2", "pdb", "smiles"]
@@ -118,7 +118,10 @@ class Decision(BaseModel):
     affects: Affects
     step: StepId = "flexibility"
     answered_by: Optional[AnsweredBy] = None
-    ligands: List[str] = Field(default_factory=list)
+    ligands: List[str] = Field(default_factory=list)      # the first names of the molecules it is about (decisions.MAX_NAMES): what a page can list
+    # Every molecule the Decision is about. The answer is applied to all of them (`plan._apply_cells`), whatever `ligands` shows; it is a working
+    # list of the computation, so it is neither published (`affects.ligands` is the count) nor stored with the plan.
+    affected: List[str] = Field(default_factory=list, exclude=True)
     link: Optional[Fix] = None                  # e.g. "Change engines"
 
 
@@ -536,6 +539,8 @@ class Bucket(BaseModel):
     warn: Optional[str] = None
     params: Dict[str, Any] = Field(default_factory=dict)
     evidence: Evidence = "estimate"
+    # The command line this band's batches run (the engine's `command` with this band's values), only when the bands do not all run the same values.
+    command: Optional[List[str]] = None
 
 
 class PresetDoc(BaseModel):

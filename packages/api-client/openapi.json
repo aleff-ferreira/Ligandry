@@ -20984,7 +20984,8 @@
           "box_conflict",
           "over_limit_remainder",
           "prep_failed",
-          "metal_model"
+          "metal_model",
+          "salts"
         ]
       },
       "DecisionOption": {
@@ -33609,6 +33610,15 @@
                 "params": {
                   "type": "object",
                   "additionalProperties": true
+                },
+                "command": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
                 }
               },
               "required": [

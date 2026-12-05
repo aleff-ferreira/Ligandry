@@ -130,8 +130,9 @@ def test_a_mixed_library_is_the_average_of_its_buckets_and_as_weak_as_the_weakes
 
 def test_the_notice_and_the_estimate_quote_the_same_seconds():
     low, high = plan_presets.ADG_SLOW_SECONDS[3]
-    quoted = f"{low:g} to {high:g} s per molecule"
+    quoted = f"{low:g} to {high:g} s"                           # the notice says it as what was measured (at 20 runs), not as what every preset will take (N042)
     assert quoted in plan_copy.FLAGS["ADG-TORS-UNRELIABLE"][1] and quoted in catalogue().text("plan.ADG-TORS-UNRELIABLE.title")
+    assert "At 20 runs" in plan_copy.FLAGS["ADG-TORS-UNRELIABLE"][1] and plan_copy.FLAGS["ADG-TORS-UNRELIABLE"][1] == catalogue().text("plan.ADG-TORS-UNRELIABLE.title")
 
 
 def test_the_rate_of_a_preset_is_averaged_over_the_free_bonds_of_the_molecules_that_will_dock():

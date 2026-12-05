@@ -7,7 +7,7 @@ Policy; an answer that opens the rigid path needs the acknowledgement record (I4
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Collection, Dict, List, Optional, Sequence, Tuple
 
 from ..messages import load
 from . import copy
@@ -29,7 +29,14 @@ def _option(decision_id: str, option_id: str, label: str, consequence: str, **kw
 
 
 def _names(names: Sequence[str]) -> List[str]:
+    """The names a Decision lists for display: the first MAX_NAMES. The answer is about every molecule (`_about`), never only about these."""
     return list(names)[:MAX_NAMES]
+
+
+def _about(names: Sequence[str]) -> dict:
+    """The keyword arguments that tie a Decision to its molecules: the short list for display and the complete list the answer is applied to
+    (`Decision.affected`). With 60 molecules over a limit and "skip them for the engine" answered, all 60 are skipped, not the 50 that are named."""
+    return {"ligands": _names(names), "affected": list(names)}
 
 
 def _affects(names: Sequence[str], engines: Optional[List[str]] = None) -> Affects:
@@ -69,7 +76,7 @@ def supplied_pdbqt(names: Sequence[str], zero_free: int, without_structure: int,
                 question += f" Their structures have {ranges} rotatable bonds."
             question += " They would be docked as rigid pieces."
     return Decision(
-        id=did, kind="supplied_pdbqt", question=question, affects=_affects(names), ligands=_names(names),
+        id=did, kind="supplied_pdbqt", question=question, affects=_affects(names), **_about(names),
         options=[
             _option(did, "re_prepare", "Re-prepare from the structure", "Ligandry builds and audits each file itself.",
                     recommended=True, available=without_structure == 0,
@@ -89,7 +96,7 @@ def over_limit(engine_id: str, engine_name: str, names: Sequence[str], what: str
                 else f"1 molecule has more {unit} than {engine_name} can take.")
     question += f" The limit here is {limit} ({source}, checked {checked_at[:10]})."
     return Decision(
-        id=did, kind="over_limit", question=question, affects=_affects(names, [engine_id]), ligands=_names(names),
+        id=did, kind="over_limit", question=question, affects=_affects(names, [engine_id]), **_about(names),
         options=[
             _option(did, "skip_engine", f"Skip them only for {engine_name}", "The other engines still dock them."),
             _option(did, "skip_all", "Skip them everywhere", "No engine docks them; they stay listed as skipped."),
@@ -103,7 +110,7 @@ def engine_cannot_honour_rings(engine_id: str, engine_name: str, names: Sequence
     n = len(names)
     did = f"engine_cannot_honour:{engine_id}"
     return Decision(
-        id=did, kind="engine_cannot_honour", affects=_affects(names, [engine_id]), ligands=_names(names),
+        id=did, kind="engine_cannot_honour", affects=_affects(names, [engine_id]), **_about(names),
         question=f"{engine_name} cannot bend large rings. {n:,} molecule{'s have' if n != 1 else ' has'} one.",
         options=[
             _option(did, "run_with_change", f"Run {engine_name} with these rings fixed (marked in results)",
@@ -116,7 +123,7 @@ def engine_cannot_honour_internal(engine_id: str, engine_name: str, names: Seque
     n = len(names)
     did = f"engine_cannot_honour:{engine_id}"
     return Decision(
-        id=did, kind="engine_cannot_honour", affects=_affects(names, [engine_id]), ligands=_names(names),
+        id=did, kind="engine_cannot_honour", affects=_affects(names, [engine_id]), **_about(names),
         question=f"{engine_name} decides how the molecule moves; a rigid body or frozen bonds cannot be requested.",
         options=[
             _option(did, "run_with_change", "Run it anyway (the engine decides)", "Your flexibility settings do not apply in this engine."),
@@ -148,6 +155,21 @@ def prep_failed(name: str, error: str, code: str) -> Decision:
             _option(did, "re_prepare", "Re-prepare", "The worker tries again with the same settings; a second failure is shown the same way."),
             _option(did, "leave_out", "Leave it out", "Not docked by any engine; listed as left out."),
         ])
+
+
+def salts(names: Sequence[str]) -> Decision:
+    """UX_SPEC 4.3: a salt (an entry of several separate pieces) raises a visible choice, never a silent cut. The choice is the molecule set's, not the
+    draft's: it is made on the entry (`PATCH /api/libraries/{id}/ligands/{name}` with `salt_choice`), so there is no draft patch, a draft cannot answer it
+    (`CARRIED_BY_THE_DRAFT`) and no Policy can; the Decision is open for as long as a selected entry has none."""
+    n = len(names)
+    what = f"{n:,} molecules are salts or mixtures of separate pieces and nobody chose" if n != 1 else "1 molecule is a salt or a mixture of separate pieces and nobody chose"
+    return Decision(
+        id="salts", kind="salts", affects=_affects(names), **_about(names), step="molecules",
+        question=f"{what} what to do with {'them' if n != 1 else 'it'}. Docked as they are, each would be docked as the whole mixture. What should happen?",
+        options=[DecisionOption(id="keep_largest", label="Keep the largest piece of each", consequence="Each is docked as its largest piece; the original file stays in the set.",
+                                patch=[]),
+                 DecisionOption(id="reject", label="Reject them", consequence="Not docked by any engine; they stay in the set, unselected.", patch=[])],
+        link=Fix(id="molecules", label="Choose on the Molecules step", kind="navigate", to="molecules"))
 
 
 def over_limit_remainder(engine_names: str, limit: str) -> Decision:
@@ -199,7 +221,9 @@ def msa_server(engine_id: str, online: bool = True) -> Decision:
                  "sequence is sent to api.colabfold.com), choose your own alignment file, or skip it (less accurate).",
         options=[_option(did, "colabfold", "Use the ColabFold server", "Your protein's sequence is sent to api.colabfold.com.",
                          available=online, why_not=None if online else load().text("engines.msa_server.option.server.offline")),
-                 _option(did, "own_file", "Use my own alignment file", "Nothing leaves this computer."),
+                 # an answer has no room for the file: it is the engine's `msa` setting itself (a path), and with that set this question is not asked
+                 _option(did, "own_file", "Use my own alignment file", "Nothing leaves this computer.", available=False,
+                         why_not="Give the path of your .a3m or .csv file as the MSA setting of Boltz-2 on the Engines step; this question then goes away."),
                  _option(did, "skip", "Skip the alignment", "Less accurate predictions.")])
 
 
@@ -244,16 +268,27 @@ def metal_model(engine_id: str, engine_name: str, engine_index: int, n: int, map
 # the draft has to say. Recording such an option under `decisions` would close the Decision and change nothing (the engine would stay in the
 # plan and dock the zinc as a plain ion, the molecules would stay rigid), so it does not answer the Decision: the draft carries the change.
 CARRIED_BY_THE_DRAFT = {("metal_model", "leave_engine_out"): "the engine is switched off in the draft (engines[].use is false)",
-                        ("rigid_ack", "keep_free"): "the flexibility mode is flexible"}
+                        ("rigid_ack", "keep_free"): "the flexibility mode is flexible",
+                        # a group of a protein that has no Decisions of its own: the option's patch is `/target/hetero/<group>`, and an answer under `decisions` would
+                        # close the Decision with the group neither kept nor removed in what is prepared (N041)
+                        ("hetero_group", "keep"): "the draft names the group (target.hetero)",
+                        ("hetero_group", "remove"): "the draft names the group (target.hetero)",
+                        # the choice of a salt is the molecule set's, made on its entry (N063)
+                        ("salts", "keep_largest"): "the entries of the molecule set carry the choice (the Molecules step; `salt_choice` of each entry)",
+                        ("salts", "reject"): "the entries of the molecule set carry the choice (the Molecules step; `salt_choice` of each entry)"}
 
 
-def apply_answers(decisions: List[Decision], answers: Dict[str, DecisionAnswer], ack: Optional[Ack]) -> List[Tuple[str, str]]:
+def apply_answers(decisions: List[Decision], answers: Dict[str, DecisionAnswer], ack: Optional[Ack],
+                  receptor_owned: Collection[str] = ()) -> List[Tuple[str, str]]:
     """Record the draft's answers on the Decisions. Returns the problems (an unknown option, a rigid answer without the
-    acknowledgement, an option the draft can only carry out) as (decision id, sentence); such a Decision stays open."""
+    acknowledgement, an option the draft can only carry out) as (decision id, sentence); such a Decision stays open.
+
+    `receptor_owned`: the Decisions of the target's own document. The target keeps their answers with its choices (`PATCH /api/receptors/{id}`), so what it
+    says is what the Decision says, and an answer left in the draft neither closes such a Decision nor replaces the choice (N058)."""
     problems: List[Tuple[str, str]] = []
     for decision in decisions:
         answer = answers.get(decision.id)
-        if answer is None:
+        if answer is None or decision.id in receptor_owned:
             continue
         option = next((o for o in decision.options if o.id == answer.option), None)
         if option is None:

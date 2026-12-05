@@ -157,9 +157,12 @@ def _resolve_treatment_pdb(
                 "waters_removed": vinfo["waters_removed"],
             }
         except targets.TargetError as exc:
-            raise RescoreError(exc.status, exc.code, exc.title, cause=exc.cause) from exc
+            if not (run.get("config") or {}).get("receptor_kept"):
+                raise RescoreError(exc.status, exc.code, exc.title, cause=exc.cause) from exc
+            # a screen that has its own copy of the protein (N121) is not stopped by a target that was deleted: the treatment is applied to that copy
 
-    rec_path = (run.get("config") or {}).get("receptor")
+    config = run.get("config") or {}
+    rec_path = config.get("cleaned_receptor_path") or config.get("receptor")          # the cleaned structure the screen kept, else the file it read
     if not rec_path or not Path(rec_path).is_file():
         raise RescoreError(422, "E_RECEPTOR_NOT_FOUND", "No base receptor structure is available for this screen.")
     atoms, _, _, _ = ra.read_structure(Path(rec_path))

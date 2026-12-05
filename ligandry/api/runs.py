@@ -56,7 +56,9 @@ RESUMABLE = ("interrupted", "stopped", "failed")
 TRANSIENT_CODES = {"ENGINE_EXIT", "ENGINE_EXCEPTION", "ENGINE_UNHEALTHY", "ENGINE_NOT_INSTALLED", "ENGINE_FAILED",
                    "ADG-DLG-TRUNCATED", "PREP_FAILED_TRANSIENT", "NOT_ATTEMPTED"}
 FUNNEL_KEYS = ("input", "prepared", "prep_failed", "docked", "failed", "skipped", "not_attempted")
-PRIVATE_CONFIG_KEYS = ("overrides", "ligand_dir", "audited_by_plan")     # what the stored configuration keeps for the run and the run document does not show
+# what the stored configuration keeps for the run and the run document does not show (the names of every molecule of a set run are not something the page
+# the live screen polls has any use for)
+PRIVATE_CONFIG_KEYS = ("overrides", "ligand_dir", "audited_by_plan", "planned_ligand_names")
 ENGINE_STATUSES = ("waiting", "running", "done", "stopped", "failed", "skipped", "not_installed", "prep_failed", "unhealthy")
 GROUP_TITLES = {
     "PREP_FAILED": "Could not build the molecule", "ADG-REFUSED": "Refused by the engine",
@@ -644,6 +646,7 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
     """The launchable configuration behind a stored Plan: the receptor file and molecule set it was computed from
     (private facts, never public), every engine's plain effective parameters, planned seeds, the per-engine skips of
     its ledger, the box, the flexibility options and the folder of audited prepared files."""
+    from ..plan.planner import params_of
     plan_id = plan["plan_id"]
     left_out = set(private.get("left_out") or [])
     skips: Dict[str, Dict[str, str]] = {}
@@ -660,7 +663,7 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
                                 cause=e.get("reason") or f"The plan lists it as {e['status']}.", effect="Nothing started.",
                                 fixes=[{"id": "repair", "label": "Repair the engine", "kind": "install", "component": e["id"]}],
                                 subject=Subject(kind="engine", id=e["id"]))
-        params = dict(e.get("params") or {})
+        params = params_of(plan, e["id"], dict(e.get("params") or {}))          # with what the Plan's answers stand for (Boltz-2's alignment)
         engine = REGISTRY.get(e["id"])
         device = (e.get("device") or {}).get("index_for_engine")
         if device is not None and engine is not None and engine.device_param:
@@ -682,11 +685,13 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
     if not receptor or not Path(receptor).is_file():
         raise _refused("PLAN_STALE", "The protein file this plan was computed from is gone.",
                        "Changed since you looked: protein file.", current={"plan": plan, "diff": _diff_doc(["protein file"])}, plan_id=plan_id)
-    from ..plan.planner import checked_by_plan, conformer_seed_of, remainder_policy_of
+    from ..plan.planner import bands_of, checked_by_plan, conformer_seed_of, remainder_policy_of
     conformer_seed = conformer_seed_of(private.get("seed"), (plan.get("molecules") or {}).get("shape_seed"))     # 0 is a seed, not "unset"
     remainder = remainder_policy_of(plan)                           # what the run does with the molecules the sampled audit did not check (F257)
+    bands = {e["id"]: bands_of(e) for e in plan.get("engines", []) if e.get("use", True)}          # the values the Plan shows per band of free bonds
     for entry in engines_cfg:
         entry["remainder_policy"] = remainder
+        entry.update(bands.get(entry["engine_id"]) or {})
     keep_waters = bool(private.get("keep_waters", False))
     histidines: Dict[str, str] = dict(private.get("histidines") or {})
     if target_id:
@@ -715,6 +720,8 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
                               "conformer_seed": conformer_seed, "tags": body.tags}
     if remainder == "skip_and_list":                                # the molecules the plan checked keep the answers of its own Decisions
         config["audited_by_plan"] = checked_by_plan(ledger)
+    if private.get("receptor_path") and private["receptor_path"] != receptor:      # the engines read the prepared file: the cleaned structure it was made from is kept too
+        config["cleaned_receptor_path"] = private["receptor_path"]
     box = plan.get("box")
     if box and box.get("center") and box.get("size"):
         config["box"] = {"center": list(box["center"]), "size": list(box["size"])}
@@ -751,8 +758,12 @@ def _draft_ligands(draft_id: Optional[str], plan_id: Optional[str] = None) -> Li
             for l in ((doc.get("molecules") or {}).get("ligands") or []) if l.get("name")]
 
 
-def _diff_doc(changed: List[str]) -> Dict[str, Any]:
-    return {"changes": [{"path": c, "label": c, "before": None, "after": None, "text": f"{c} changed since the plan was computed"}
+def _diff_doc(changed: List[str], diff: Any = None) -> Dict[str, Any]:
+    """The `PlanDiff` of a refused start. `diff` (the gate's own, when it made one) lends what each change was before and is now; the control flags also
+    name the molecules (N023), which a bare label cannot."""
+    seen = {change.label: change for change in (getattr(diff, "changes", None) or [])}
+    return {"changes": [{"path": c, "label": c, "before": seen[c].before if c in seen else None, "after": seen[c].after if c in seen else None,
+                         "text": seen[c].text if c == "control flags" and c in seen else f"{c} changed since the plan was computed"}
                         for c in changed], "comparable": False}
 
 
@@ -789,7 +800,7 @@ def _plan_door(body: RunIn) -> Dict[str, Any]:
         if code == "DECISIONS_OPEN":
             current = {"decisions": [d for d in decisions if d.get("id") in set(verdict.open_decisions)] or decisions}
         elif code == "PLAN_STALE":
-            current = {"plan": plan, "diff": _diff_doc(list(verdict.changed))}
+            current = {"plan": plan, "diff": _diff_doc(list(verdict.changed), verdict.diff)}
         raise _refused(code, verdict.title or verdict.message or "The plan cannot start.",
                        verdict.cause or (", ".join(verdict.blockers) or None), current=current, plan_id=plan_id)
     flex = plan.get("flexibility") or {}
@@ -954,9 +965,12 @@ class _Fanout:
 def _engine_runs(config: Dict[str, Any]) -> List[EngineRun]:
     out = []
     for e in config["engines"]:
+        bands = {int(k): dict(v) for k, v in (e.get("bucket_params") or {}).items()}      # a configuration stored before the Plan's bands ran has none
+        grouping = {"buckets": tuple(int(b) for b in e["bucket_bounds"])} if bands and e.get("bucket_bounds") else {}
         out.append(EngineRun(e["engine_id"], dict(e.get("params") or {}), e.get("workers") or 1, e.get("batch_size"), None,
                              e.get("timeout"), seconds_per_ligand=e.get("seconds_per_ligand"), skip=dict(e.get("skip") or {}),
-                             seeds=[int(s) for s in (e.get("seeds") or [])], remainder_policy=e.get("remainder_policy")))
+                             seeds=[int(s) for s in (e.get("seeds") or [])], remainder_policy=e.get("remainder_policy"),
+                             bucket_params=bands, **grouping))
     return out
 
 
@@ -970,6 +984,66 @@ def _launch_ligands(config: Dict[str, Any], run_id: Optional[str] = None) -> Lis
         raise _refused("PLAN_STALE", "The planned molecule selection is no longer available.",
                        "Open the draft to review its molecule set.", plan_id=config.get("plan_id"))
     return [by_name[name] for name in planned]
+
+
+PROTEIN_FILES = ("receptor", "prepared_receptor_path", "cleaned_receptor_path")       # what a configuration names of the protein
+REFERENCE_PARAMS = ("autobox_ligand", "flexdist_ligand")                              # files of the target's folder an engine's parameters can name
+
+
+def _keep_the_receptor(run_id: str, config: Dict[str, Any]) -> Dict[str, Any]:
+    """Copy the protein files a screen reads into its own folder (`<run>/receptor/`) and point `config` at the copies (N121).
+
+    The configuration names the target's files (the cleaned structure, the prepared PDBQT, a reference molecule of GNINA's box): preparing the target
+    again after a change of its choices replaces them, deleting the target removes them, and the finished screen then read another protein or none. The
+    copies keep the file names; a file named twice is copied once and two different files of one name both stay. A file that is not there is left as it
+    is (the launch says what is missing). `target_id` stays: it names where the protein came from. `receptor_kept` says the screen has its own."""
+    folder = run_dir(run_id) / "receptor"
+    copies: Dict[str, str] = {}                                          # source file -> its copy
+    taken: Dict[str, str] = {}                                           # copy -> the source it holds, so two sources of one name keep both
+
+    def keep(raw: Any, under: Path) -> Optional[str]:
+        source = Path(str(raw)) if raw else None
+        if source is None or not source.is_file():
+            return None
+        if str(source) in copies:
+            return copies[str(source)]
+        copy, n = under / source.name, 1
+        while str(copy) in taken and taken[str(copy)] != str(source):
+            n += 1
+            copy = under / f"{source.stem}.{n}{source.suffix}"
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        partial = copy.with_name(copy.name + ".part")
+        shutil.copyfile(source, partial)
+        os.replace(partial, copy)
+        taken[str(copy)] = str(source)
+        copies[str(source)] = str(copy)
+        return str(copy)
+
+    for key in PROTEIN_FILES:
+        kept = keep(config.get(key), folder)
+        if kept:
+            config[key] = kept
+            if key == "receptor":
+                config["receptor_kept"] = True
+    for engine in config.get("engines") or []:
+        params = engine.get("params") if isinstance(engine, dict) else None
+        for key in REFERENCE_PARAMS:
+            kept = keep(params.get(key), folder / "reference") if isinstance(params, dict) else None
+            if kept:
+                params[key] = kept
+    return config
+
+
+def _start_with_its_own_protein(run_id: str, config: Dict[str, Any]) -> None:
+    """At the first launch of a screen: copy its protein (`_keep_the_receptor`), store the configuration that points at the copies and write
+    `receptor_cleaned`, the cleaned structure the run document and the results read the protein's atoms and cofactors from."""
+    _keep_the_receptor(run_id, config)
+    if not config.get("receptor_kept"):
+        return
+    store().set_config(run_id, config)
+    cleaned = config.get("cleaned_receptor_path") or (config["receptor"] if Path(config["receptor"]).suffix.lower() != ".pdbqt" else None)
+    if cleaned:
+        store().update_meta(run_id, receptor_cleaned=cleaned)
 
 
 def _claim(run_id: str) -> None:
@@ -1011,6 +1085,9 @@ def _launch(run_id: str, config: Dict[str, Any], audits: Optional[Dict[str, Any]
                                 effect="The screen cannot restart.", subject=Subject(kind="run", id=run_id),
                                 fixes=[{"id": "duplicate", "label": "Duplicate with a new protein file", "kind": "navigate",
                                         "to": f"/screens/{run_id}/record"}])
+        if epoch_reason == "start":                                      # a screen that starts keeps its protein; one that starts again reads what it has
+            _start_with_its_own_protein(run_id, config)
+            receptor = Path(config["receptor"])
         if before_start is not None:
             before_start()
         epoch = int(time.time() * 1000)
@@ -1058,7 +1135,10 @@ def _capabilities(config: Dict[str, Any]) -> Dict[str, bool]:
 
 # ---- the run document ------------------------------------------------------------------------------
 def _lane(engine_id: str, doc: Dict[str, Any], expected: int, tally: Dict[str, int],
-          meta_score: Optional[Dict[str, Any]] = None, receptor_text: Optional[str] = None) -> Dict[str, Any]:
+          meta_score: Optional[Dict[str, Any]] = None, receptor_text: Optional[str] = None, expected_has_skips: bool = False) -> Dict[str, Any]:
+    """One engine of the run document. `expected` is what the engine is to dock: the molecules of the screen less the ones skipped for it, which is what
+    the run stores (`meta.expected`); a document that stored none falls back to the molecules of the whole set (`expected_has_skips`), and only then do
+    the skipped rows come off it to say what is still to go."""
     progress = doc.get("progress") or {}
     done = int(doc.get("done", tally.get("done", 0)) or 0)
     failed = int(doc.get("failed", tally.get("failed", 0)) or 0)
@@ -1080,7 +1160,7 @@ def _lane(engine_id: str, doc: Dict[str, Any], expected: int, tally: Dict[str, i
         receptor_text=receptor_text,
     )
     return {"id": engine_id, "status": status, "state": status, "expected": int(expected or 0), "done": done, "failed": failed,
-            "skipped": skipped, "pending": max(0, int(expected or 0) - done - failed - skipped), "batches": batches,
+            "skipped": skipped, "pending": max(0, int(expected or 0) - done - failed - (skipped if expected_has_skips else 0)), "batches": batches,
             "rate_per_s": progress.get("rate_per_s", progress.get("rate")), "eta_s": progress.get("eta_s"),
             "eta_evidence": progress.get("eta_evidence"), "source": source if progress else "plan",
             "message": doc.get("message"), "seeds": [int(s) for s in (doc.get("seeds") or []) if isinstance(s, (int, float))],
@@ -1139,7 +1219,7 @@ def run_document(run: Dict[str, Any]) -> Dict[str, Any]:
         if smeta:
             smeta = {"label": smeta.get("label"), "unit": smeta.get("unit"), "direction": smeta.get("direction")}
         lanes.append(_lane(eid, (meta.get("engines") or {}).get(eid) or {}, expected_per.get(eid, 0), by_engine.get(eid, {}),
-                           meta_score=smeta, receptor_text=rec_text))
+                           meta_score=smeta, receptor_text=rec_text, expected_has_skips=eid not in (meta.get("expected") or {})))
     funnel = {k: int((meta.get("funnel") or {}).get(k, 0) or 0) for k in FUNNEL_KEYS}
     if not meta.get("funnel"):
         funnel["input"] = total
@@ -1584,7 +1664,8 @@ def _by_engine_funnel(run: Dict[str, Any], rows: List[Dict[str, Any]]) -> Dict[s
     for eid in engine_ids + [e for e in tallies if e not in engine_ids]:
         tally = tallies.get(eid, {"done": 0, "failed": 0, "skipped": 0})
         expected = int((meta.get("expected") or {}).get(eid, total) or 0)
-        attempted = tally.get("done", 0) + tally.get("failed", 0) + tally.get("skipped", 0)
+        # what the run stored as expected is what the engine is to dock, the skipped molecules already left out (`_lane`): they are no attempt to count against it
+        attempted = tally.get("done", 0) + tally.get("failed", 0) + (tally.get("skipped", 0) if eid not in (meta.get("expected") or {}) else 0)
         out[eid] = {"input": total, "prepared": int(funnel.get("prepared", 0) or 0), "prep_failed": int(funnel.get("prep_failed", 0) or 0),
                     "docked": tally.get("done", 0), "failed": tally.get("failed", 0), "skipped": tally.get("skipped", 0),
                     "not_attempted": max(0, expected - attempted)}

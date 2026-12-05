@@ -14,7 +14,7 @@
   "flex.FREEZE_NOOP.text": "Your freeze rule matched no bond in this molecule.",
   "flex.FREEZE_NOOP.already": "These bonds were already frozen.",
   "flex.HIGH_TORSIONS.text": "More than {n} free bonds: scores can move more than 1 kcal/mol between seeds.",
-  "flex.HIGH_TORSIONS.upper": "Expect 20 to 100 s per molecule; the search gets under 7% of the evaluations it asks for.",
+  "flex.HIGH_TORSIONS.upper": "At 20 runs a molecule this size took 20 to 100 s and the search got under 7% of the evaluations it asks for.",
   "flex.PENALTY.text": "AutoDock adds +{total} kcal/mol for these {n} free bonds.",
   "flex.UNEXPLAINED_FREEZE.text": "A rotatable bond was left fixed and no rule explains it. This molecule was not prepared, rather than prepared with a hidden constraint.",
   "flex.ENGINE_DISAGREES.text": "The engine used {a} free bonds; Ligandry wrote {b}. This score is not valid.",
