@@ -20,7 +20,7 @@ from ..paths import get_home
 from ..prep.grid import supplied_grid_hash
 from ..prep.tools import PrepError
 from .audit import read_audit
-from .models import DiffChange, Plan, PlanDiff, Verdict, RIGID_ACK_TEXT_VERSION
+from .models import DiffChange, Plan, PlanDiff, Verdict, REMAINDER_ANSWERS, RIGID_ACK_TEXT_VERSION
 from .plan import PlanContext, file_sha
 from .planner import plan_from_legacy, reads_a_file, run_config
 from .store import NotFound, PlanStore
@@ -129,6 +129,19 @@ def stale_inputs(plan: Dict[str, Any], prefix: Optional[Path], private: Optional
     return PlanDiff(changes=changes, comparable=True)
 
 
+def _answer_not_offered_any_more(plan: Dict[str, Any]) -> Optional[DiffChange]:
+    """The remainder Decision of a Plan made before `pause_and_ask` was taken away is answered with it. No run waits for a person, so sealing that
+    Plan would put "the screen pauses and asks you" in a Record whose screen did nothing of the kind: the Plan is stale, and the page that
+    computes it again (from the draft, which asks the question again) is the way on."""
+    for decision in plan.get("decisions") or []:
+        option = (decision.get("answered_by") or {}).get("option")
+        if decision.get("kind") == "over_limit_remainder" and option and option not in REMAINDER_ANSWERS:
+            label = "answer about the molecules not checked yet"
+            return DiffChange(path="decisions.over_limit_remainder", label=label, before=option, after=None,
+                              text=f"Changed since you looked: the {label} ({option.replace('_', ' ')}) is not offered any more")
+    return None
+
+
 def _unhealthy(plan: Dict[str, Any], prefix: Path) -> Optional[Dict[str, Any]]:
     if not check_health:
         return None
@@ -179,6 +192,9 @@ def _verdict(plan: Dict[str, Any], private: Dict[str, Any], draft: Optional[Dict
         return Verdict(ok=False, code="RIGID_ACK_REQUIRED", title="Docking a rigid body needs your acknowledgement.",
                        cause=ack_problems[0].get("cause"), plan=plan, legacy=legacy)
     diff = stale_inputs(plan, prefix, private, library_doc)
+    gone = _answer_not_offered_any_more(plan)
+    if gone is not None:
+        diff.changes.append(gone)
     if diff.changes:
         changed = [c.label for c in diff.changes]
         return Verdict(ok=False, code="PLAN_STALE", title="The plan changed. Review the changes.",

@@ -350,13 +350,13 @@ def test_a_sampled_audit_blocks_start_until_the_remainder_policy_is_chosen(clien
     plan = plan_of(client, doc)
     assert plan["audit"]["status"] == "sampled" and plan["audit"]["method"] == "stratified_sample" and plan["audit"]["audited"] == 10
     remainder = next(d for d in plan["decisions"] if d["kind"] == "over_limit_remainder")
-    assert [o["id"] for o in remainder["options"]] == ["skip_and_list", "fail_visibly", "pause_and_ask"] and not any(o["recommended"] for o in remainder["options"])
+    assert [o["id"] for o in remainder["options"]] == ["skip_and_list", "fail_visibly"] and not any(o["recommended"] for o in remainder["options"])
     assert not plan["can_start"] and any(n["code"] == "X-SAMPLED-AUDIT" for n in plan["notices"])
     rows = client.get(f"/api/plan/{plan['plan_id']}/ligands").json()["rows"]
     assert sum(1 for r in rows if r["engines"]["fakepdbqt"]["text"] == "checked when prepared") == 2
-    doc["over_limit_remainder"] = "pause_and_ask"
+    doc["over_limit_remainder"] = "skip_and_list"
     plan = plan_of(client, doc)
-    assert plan["can_start"] and plan["audit"]["remaining_policy"] == "pause_and_ask" and "pauses and asks you" in plan["sentence_plain"]
+    assert plan["can_start"] and plan["audit"]["remaining_policy"] == "skip_and_list" and "skipped and listed" in plan["sentence_plain"]
 
 
 # ---- the planner on its own, and what the page never computes ---------------------------------------------------------------------

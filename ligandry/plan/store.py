@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..paths import get_data
 from ..prep.meeko_worker import canonical_json
+from .models import RETIRED_REMAINDER_ANSWERS
 
 _LOCK = threading.RLock()
 _DRAFT_ID = r"^[0-9a-f]{12}$"
@@ -84,6 +85,28 @@ def merge_patch(target: Any, patch: Any) -> Any:
     return out
 
 
+def without_retired_answers(draft: Dict[str, Any]) -> Dict[str, Any]:
+    """A stored draft as the program reads it today: the answer to "molecules a sampled audit did not check" that is not offered any more is not
+    there. An earlier version offered `pause_and_ask` and stored it twice (the radio's field and the answer under `decisions`); a draft that
+    still holds it loads, and the Plan asks the question again and keeps Start closed until the person chooses one of the two that remain.
+
+    Only reading goes through here: a request that writes the retired answer is refused (`Draft`), and the file itself is rewritten without it
+    by the draft's next edit."""
+    answers = draft.get("decisions")
+    answer = answers.get("over_limit_remainder") if isinstance(answers, dict) else None
+    answer_retired = isinstance(answer, dict) and answer.get("option") in RETIRED_REMAINDER_ANSWERS
+    field_retired = draft.get("over_limit_remainder") in RETIRED_REMAINDER_ANSWERS
+    if not (answer_retired or field_retired):
+        return draft
+    out = dict(draft)
+    if answer_retired:                                    # the answer is what the Plan reads: its twin goes with it
+        out["decisions"] = {key: value for key, value in answers.items() if key != "over_limit_remainder"}
+        out.pop("over_limit_remainder", None)
+    elif field_retired:                                   # an answer that is still offered is read as it always was
+        out.pop("over_limit_remainder", None)
+    return out
+
+
 class DraftStore:
     def __init__(self, data_dir: Path):
         self.root = Path(data_dir) / "drafts"
@@ -103,7 +126,7 @@ class DraftStore:
         path = self._path(draft_id)
         if not path.is_file():
             raise NotFound(draft_id)
-        doc = json.loads(path.read_text())
+        doc = without_retired_answers(json.loads(path.read_text()))
         return doc, etag_of(doc)
 
     def _write(self, draft_id: str, doc: Dict[str, Any], if_match: Optional[str]) -> Tuple[Dict[str, Any], str]:
@@ -136,7 +159,7 @@ class DraftStore:
             return []
         out = []
         for path in sorted(self.root.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
-            doc = json.loads(path.read_text())
+            doc = without_retired_answers(json.loads(path.read_text()))
             out.append({"id": doc["id"], "name": doc.get("name", ""), "created": doc.get("created"),
                         "updated": doc.get("updated"), "version": doc.get("version", 0), "etag": etag_of(doc)})
         return out
@@ -198,7 +221,7 @@ class PlanStore:
 
     def draft(self, plan_id: str) -> Optional[Dict[str, Any]]:
         path = self._dir(plan_id) / "draft.json"
-        return json.loads(path.read_text()) if path.is_file() else None
+        return without_retired_answers(json.loads(path.read_text())) if path.is_file() else None
 
     def private(self, plan_id: str) -> Dict[str, Any]:
         path = self._dir(plan_id) / "private.json"
