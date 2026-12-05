@@ -10,7 +10,8 @@
 # which starts the detached server and opens the browser. POSIX sh: /bin/sh is dash, which cannot fail a pipeline on
 # an inner command's status, so every download is checked by exit status and the first failure is named.
 #
-# Options: --no-browser --no-wait --port N (passed to setup), --prefix DIR, --allow-root, --allow-unsupported.
+# Options: --no-browser --no-wait --port N (passed to setup), --prefix DIR, --allow-root, --allow-unsupported,
+# --allow-downgrade (replace a newer launcher with this installer's older one; without it the newer one is kept and opened).
 # Environment: LIGANDRY_HOME (prefix), LIGANDRY_WHEEL (a local wheel), LIGANDRY_WHEEL_URL, LIGANDRY_UV_VERSION,
 # LIGANDRY_UV_BASE_URL, LIGANDRY_UV_SHA256, HTTPS_PROXY, NO_PROXY, SSL_CERT_FILE are honoured.
 # Exit codes: 0 ready, 1 failed, 2 usage, 3 system package needed, 4 unsupported system, 5 network, 6 disk, 130 cancelled.
@@ -35,17 +36,18 @@ EMBEDDED_WHEEL_SHA256=""
 
 PREFIX="${LIGANDRY_HOME:-$HOME/.ligandry}"
 SRC="$(cd "$(dirname "$0")" 2>/dev/null && pwd || pwd)"
-ALLOW_ROOT=""; ALLOW_UNSUPPORTED="${LIGANDRY_ALLOW_UNSUPPORTED:-}"; SETUP_ARGS=""
+ALLOW_ROOT=""; ALLOW_UNSUPPORTED="${LIGANDRY_ALLOW_UNSUPPORTED:-}"; ALLOW_DOWNGRADE="${LIGANDRY_ALLOW_DOWNGRADE:-}"; SETUP_ARGS=""
 EXISTING_UPGRADE=""      # the version of an older launcher this run replaces; set by step 2
 
 usage() {
-  echo "usage: install.sh [--no-browser] [--no-wait] [--port N] [--prefix DIR] [--allow-root] [--allow-unsupported]"
+  echo "usage: install.sh [--no-browser] [--no-wait] [--port N] [--prefix DIR] [--allow-root] [--allow-unsupported] [--allow-downgrade]"
 }
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --allow-root) ALLOW_ROOT=1 ;;
     --allow-unsupported) ALLOW_UNSUPPORTED=1 ;;
+    --allow-downgrade) ALLOW_DOWNGRADE=1 ;;
     --no-browser|--no-wait) SETUP_ARGS="$SETUP_ARGS $1" ;;
     --port) [ $# -ge 2 ] || { usage >&2; exit 2; }; shift; SETUP_ARGS="$SETUP_ARGS --port $1" ;;
     --prefix) [ $# -ge 2 ] || { usage >&2; exit 2; }; shift; PREFIX="$1" ;;
@@ -69,6 +71,22 @@ unchanged() {   # [TEXT]: the closing line of a run that stopped. An older launc
   if [ -n "$EXISTING_UPGRADE" ]; then line "Your existing Ligandry ($EXISTING_UPGRADE) was left as it was."; else line "${1:-Nothing was installed.}"; fi
 }
 pretty() { case "$1" in "$HOME"|"$HOME"/*) printf '~%s' "${1#"$HOME"}" ;; *) printf '%s' "$1" ;; esac; }
+numeric_release() {   # "v0.4.0rc1" -> "0.4.0": the leading numbers of a version, without a v or a suffix; nothing when there are none
+  printf '%s' "$1" | sed -n 's/^[vV]\{0,1\}\([0-9][0-9]*\(\.[0-9][0-9]*\)*\).*$/\1/p'
+}
+version_newer() {   # A B: success when release A is above release B, number by number (0.3.10 is above 0.3.9); a suffix such as rc1 is ignored
+  a="$(numeric_release "$1")"; b="$(numeric_release "$2")"
+  [ -n "$a" ] && [ -n "$b" ] || return 1
+  a="$a.0.0.0"; b="$b.0.0.0"
+  i=1
+  while [ "$i" -le 4 ]; do
+    x="$(printf '%s' "$a" | cut -d. -f"$i")"; y="$(printf '%s' "$b" | cut -d. -f"$i")"
+    [ "$x" -gt "$y" ] && return 0
+    [ "$x" -lt "$y" ] && return 1
+    i=$((i + 1))
+  done
+  return 1
+}
 human() {   # megabytes -> "444 GB", "3.1 GB" or "512 MB"
   if [ "$1" -ge 10240 ]; then printf '%s GB' "$(($1 / 1024))"
   elif [ "$1" -ge 1024 ]; then printf '%s.%s GB' "$(($1 * 10 / 1024 / 10))" "$(($1 * 10 / 1024 % 10))"
@@ -272,14 +290,25 @@ if [ -f "$PREFIX/state.json" ]; then
     if [ -x "$LAUNCHER/bin/python" ]; then
       EXISTING_VER="$("$LAUNCHER/bin/python" -c 'import ligandry; print(ligandry.__version__)' 2>/dev/null || true)"
     fi
+    KEEP_EXISTING=""
     if [ -z "$EXISTING_VER" ] || [ "$EXISTING_VER" = "$LIGANDRY_VERSION" ]; then
+      KEEP_EXISTING=1
+    elif version_newer "$EXISTING_VER" "$LIGANDRY_VERSION" && [ -z "$ALLOW_DOWNGRADE" ]; then
+      KEEP_EXISTING=1       # an older installer never replaces a newer launcher: parts written by the newer code would be read by the older (F119)
+      line "Ligandry $EXISTING_VER is newer than this installer ($LIGANDRY_VERSION), so it is kept. To go back to $LIGANDRY_VERSION anyway: add --allow-downgrade"
+    fi
+    if [ -n "$KEEP_EXISTING" ]; then
       register_shortcuts
       line "Opening it. To add or repair parts, use the Engines page in the browser."
       # shellcheck disable=SC2086
       LIGANDRY_HOME="$PREFIX" exec "$LAUNCHER/bin/ligandry" open $SETUP_ARGS
     fi
     EXISTING_UPGRADE="$EXISTING_VER"
-    line "Updating launcher from $EXISTING_VER to $LIGANDRY_VERSION; installed parts are untouched."
+    if version_newer "$EXISTING_VER" "$LIGANDRY_VERSION"; then
+      line "Replacing launcher $EXISTING_VER with the older $LIGANDRY_VERSION; installed parts are untouched."
+    else
+      line "Updating launcher from $EXISTING_VER to $LIGANDRY_VERSION; installed parts are untouched."
+    fi
   else
     line "Its launcher is missing, so only the launcher is added now; no installed part is changed."
   fi
