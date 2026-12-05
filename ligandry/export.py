@@ -254,10 +254,14 @@ echo "[5/5] Results" | tee -a summary.txt
 cat > prep/dlg.py <<'LIGANDRY_DLG_PARSER'
 @@DLG@@
 LIGANDRY_DLG_PARSER
+cat > prep/csvtext.py <<'LIGANDRY_CSV_TEXT'
+@@CSV_TEXT@@
+LIGANDRY_CSV_TEXT
 "$PYTHON" - <<'PY' | tee -a summary.txt
 import csv, sys
 from pathlib import Path
 sys.path.insert(0, "prep")
+from csvtext import csv_text_cell
 from dlg import format_ki, parse_dlg
 rows = []
 for path in sorted(Path("docking").glob("*.dlg")):
@@ -268,7 +272,7 @@ rows.sort(key=lambda row: row[1])
 with open("results.csv", "w", newline="") as fh:
     w = csv.writer(fh)
     w.writerow(["ligand", "best_energy_kcal_mol", "estimated_ki", "rotatable_bonds", "top_cluster_size", "runs"])
-    w.writerows(rows)
+    w.writerows([[csv_text_cell(row[0]), *row[1:]] for row in rows])      # a molecule name that starts like a formula is not run by a spreadsheet
 print(f"{len(rows)} docked ligand(s); best first:")
 for row in rows[:10]:
     print(f"  {row[0]:<24} {row[1]:>8.2f} kcal/mol   Ki {row[2]}")
@@ -368,7 +372,7 @@ def _ligandry_script(config: Dict[str, Any], slurm: bool = False) -> str:
             device = str(int(device))
         values.update({"CENTER": "%g %g %g" % center, "NPTS": "%d %d %d" % _grid_npts(config, spacing), "SPACING": f"{spacing:g}",
                        "NRUN": str(int(config.get("nrun", 20))), "DEVICE": _sh(device), "AD_FLAGS": _adg_flags(config),
-                       "DLG": _embed(_HERE / "dlg.py", "LIGANDRY_DLG_PARSER")})
+                       "DLG": _embed(_HERE / "dlg.py", "LIGANDRY_DLG_PARSER"), "CSV_TEXT": _embed(_HERE / "csvtext.py", "LIGANDRY_CSV_TEXT")})
         parts.append(LIGANDRY_ADG_SETTINGS)
     parts.append(LIGANDRY_SETTINGS)
     parts.append(LIGANDRY_ADG_TOOLS if adg else "")

@@ -45,6 +45,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
+from ..csvtext import csv_text_cell
 from ..engines import REGISTRY
 from ..engines.base import Ligand
 from ..installer import get_home
@@ -1435,8 +1436,9 @@ def problems(library_id: str, cursor: Optional[str] = None, limit: int = Query(P
         buf = io.StringIO()
         w = csv.writer(buf)
         w.writerow(["file", "line", "text", "code", "reason"])
-        for p in store.problems():
-            w.writerow([p.get("source_file") or "", p.get("line") if p.get("line") is not None else "", p.get("text") or "", p.get("code") or "", p.get("reason") or ""])
+        for p in store.problems():                                   # a file name, a line of the file and a reason are the person's text: a spreadsheet must not run them
+            w.writerow([csv_text_cell(p.get("source_file") or ""), p.get("line") if p.get("line") is not None else "", csv_text_cell(p.get("text") or ""),
+                        csv_text_cell(p.get("code") or ""), csv_text_cell(p.get("reason") or "")])
         return Response(buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{library_id}-problems.csv"'})
     try:
         page = store.problems_page(cursor=cursor, limit=limit, q=q)
