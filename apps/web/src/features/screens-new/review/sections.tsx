@@ -81,7 +81,20 @@ export function ReadinessList({ plan }: { plan: Plan | null }) {
 /** Heads-ups shown at most this many causes at a time; the rest are a count that opens them (4.6). */
 export const HEADS_UP_SHOWN = 5;
 
-export function HeadsUps({ plan, acknowledged, onAcknowledge, onFix }: { plan: Plan; acknowledged: ReadonlySet<string>; onAcknowledge: (notice: Notice) => void; onFix: (fix: Fix) => void }) {
+export function HeadsUps({
+  plan,
+  acknowledged,
+  onAcknowledge,
+  onFix,
+  onShowAcknowledged,
+}: {
+  plan: Plan;
+  acknowledged: ReadonlySet<string>;
+  onAcknowledge: (notice: Notice) => void;
+  onFix: (fix: Fix) => void;
+  /** Brings the acknowledged ones back (the page forgets what it hid): without it the line that says how many are hidden is only a line. */
+  onShowAcknowledged?: () => void;
+}) {
   const [all, setAll] = useState(false);
   const groups = groupNotices(headsUpsOf(plan)).filter((g) => g.notices.some((n) => !acknowledged.has(n.id)));
   const hiddenByAck = headsUpsOf(plan).filter((n) => acknowledged.has(n.id)).length;
@@ -103,7 +116,16 @@ export function HeadsUps({ plan, acknowledged, onAcknowledge, onFix }: { plan: P
           {copy('plan.review.more_heads_up', { count: rest, n: formatCount(rest) })}
         </Button>
       ) : null}
-      {hiddenByAck > 0 ? <p className="text-xs text-ink-3">{copy('plan.review.acknowledged', { count: hiddenByAck, n: formatCount(hiddenByAck) })}</p> : null}
+      {hiddenByAck > 0 ? (
+        <p className="flex flex-wrap items-center gap-x-2 text-xs text-ink-3" data-heads-up-hidden="">
+          {copy('plan.review.acknowledged', { count: hiddenByAck, n: formatCount(hiddenByAck) })}
+          {onShowAcknowledged ? (
+            <Button size="sm" variant="ghost" onClick={onShowAcknowledged}>
+              {copy('plan.review.acknowledged_show')}
+            </Button>
+          ) : null}
+        </p>
+      ) : null}
     </div>
   );
 }
