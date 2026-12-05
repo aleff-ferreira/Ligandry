@@ -40,12 +40,13 @@ What is compared. Names are not: a schema's name, its `title`, `description`, `e
     that place, so the names the application gave its own schemas never appear.
 
 Every difference has an id, `<scope> <location>: <what>`. The scope is `schema <Name>` for a schema of the file and
-`<METHOD> <path> <request | status | param kind:name>` for what is inline in an operation. The location writes `.name` for a property,
+`<METHOD> <path> <request | 200 | param kind:name>` for what is inline in an operation. The location writes `.name` for a property,
 `[]` for the items of an array, `{}` for the values of a map and `|1` for the second branch of a union (counted on the application's
 side). Built from structure alone, an id is the same on every Python, FastAPI and Pydantic version:
 
-    schema LigandResultRow flags: only in app
-    GET /api/runs/{}/results 200 rows[].flags: only in app            (when the response is described inline)
+    schema Plan audit: only in app                                    the file's schema Plan lacks `audit`, which the application's model has
+    GET /api/runs/{}/results 200 rows[].flags: only in app            the same for a response that is described inline in the operation
+    GET /api/runs param query:fields: only in file                    the file lists a parameter that the application does not take
 
 `app` is what the application serves, `file` is openapi.json. What the sentence says:
 
@@ -88,10 +89,12 @@ REASONS = {
     "untyped in app": DEFAULT_REASON + ": the route's model is a dict (or Any) where the file describes a record; type the model in the code",
     "required only in file": DEFAULT_REASON + ": the file calls it always present (API_CONTRACT 0.3) and the model gives it a default, which its schema calls optional; "
                              "make the model require it where the code always sets it, or relax the file",
-    "nullable only in app": DEFAULT_REASON + ": the application's model allows null, the interface reads it as never null",
+    "nullable only in app": DEFAULT_REASON + ": the application's model allows null here, the file says never null",
     "only in file": DEFAULT_REASON + ": the file promises something the application's model does not declare",
-    "only in app": DEFAULT_REASON + ": the model declares it and the file lacks it; the schema is paired with more than one model, so it is not added mechanically",
-    "required only in app": DEFAULT_REASON + ": the model requires it; the file keeps it optional because the interface builds this document partially (fixtures, the offline fallback)",
+    "only in app": DEFAULT_REASON + ": the model declares it and the file lacks it; not added mechanically (the schema stands for more than one model, "
+                   "or is a branch of a union)",
+    "required only in app": DEFAULT_REASON + ": the model requires it and the file does not; where the interface builds the document partially (fixtures, "
+                            "the offline fallback in src/app/session.ts) tightening the file breaks its typecheck",
     "media type only in app": DEFAULT_REASON + ": the route sets no response class, so FastAPI declares JSON besides the real media type (code)",
     "body only in file": DEFAULT_REASON + ": the application takes no body on this route, the file still lists one",
 }
