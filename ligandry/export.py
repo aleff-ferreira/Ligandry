@@ -40,6 +40,27 @@ def _sh(value: Any) -> str:
     return shlex.quote(str(value).replace("\r", " ").replace("\n", " ").strip())
 
 
+STAGE_LINE = re.compile(r"(?=.*\S)[A-Za-z0-9 _./:=,+@%-]{1,200}")    # one plain command: no quote, `$`, backtick, `;`, `&`, `|`, `<`, `>`, `(`, `)`, `\`, `#`, glob or new line
+MAX_STAGES = 20
+
+
+def _stage_lines(value: Any) -> List[str]:
+    """`extra_stages` of a configuration a caller gave (the config door of `POST /api/export/script`): a list of at most 20 lines, each one plain
+    command of at most 200 letters, digits, spaces and `. _ / : = , + @ % -`, added to the script as they are. Anything else is refused, and the
+    reason does not repeat it: a line that can chain, redirect, expand or end would make the script run what nobody wrote. The code Ligandry writes for a
+    screen (GNINA's stage) is not given this way."""
+    if value is None or value == [] or value == "":
+        return []
+    if not isinstance(value, list):
+        raise ValueError("extra_stages must be a list of command lines")
+    if len(value) > MAX_STAGES:
+        raise ValueError(f"extra_stages holds at most {MAX_STAGES} lines")
+    for line in value:
+        if not isinstance(line, str) or not STAGE_LINE.fullmatch(line):
+            raise ValueError("every line of extra_stages must be one plain command of at most 200 letters, digits, spaces and . _ / : = , + @ % -")
+    return list(value)
+
+
 def _triple(value: Any, name: str) -> Tuple[float, float, float]:
     if value is None:
         raise ValueError(f"{name} is required")
@@ -346,8 +367,9 @@ def _adg_flags(config: Dict[str, Any]) -> str:
     return " ".join(words)
 
 
-def _ligandry_script(config: Dict[str, Any], slurm: bool = False) -> str:
+def _ligandry_script(config: Dict[str, Any], slurm: bool = False, stage_code: str = "") -> str:
     adg, gnina = bool(config.get("autodock_gpu", True)), bool(config.get("gnina"))
+    lines = _stage_lines(config.get("extra_stages"))
     flex = config.get("flexibility")
     if flex is not None and not isinstance(flex, dict):
         raise ValueError("flexibility must be an object")
@@ -358,7 +380,7 @@ def _ligandry_script(config: Dict[str, Any], slurm: bool = False) -> str:
         "PH": f"{float(config.get('ph', 7.4)):g}",
         "FLEX_JSON": repr(json.dumps(flex, sort_keys=True)), "FORMATS": json.dumps(formats),
         "WORKER": _embed(_HERE / "prep" / "meeko_worker.py", "LIGANDRY_MEEKO_WORKER"),
-        "EXTRA_STAGES": str(config.get("extra_stages") or "")}
+        "EXTRA_STAGES": stage_code + ("\n# ---- extra stages of the configuration ----\n" + "\n".join(lines) + "\n" if lines else "")}
     flow = ["receptor"] + (["AutoGrid4 maps"] if adg else []) + ["ligands (RDKit + Meeko)"] + (["AutoDock-GPU (batch mode)"] if adg else []) \
         + (["GNINA"] if gnina else [])
     values["FLOW"] = " -> ".join(flow)
@@ -532,15 +554,18 @@ def _thesis_script(config: Dict[str, Any], slurm: bool = False) -> str:
 
 
 # ---------------------------------------------------------------------------------------------------
-def generate_bash_script(config: Dict[str, Any], flavor: str = "ligandry", slurm: bool = False) -> str:
+def generate_bash_script(config: Dict[str, Any], flavor: str = "ligandry", slurm: bool = False, *, stage_code: str = "") -> str:
     """A standalone bash pipeline for `config` (workdir, receptor, library, grid_center, grid_size or grid_npts, ...).
-    `slurm` reads relative file names from the folder `sbatch` was run from (see the module's note) and is set by `generate_slurm_script`."""
+    `slurm` reads relative file names from the folder `sbatch` was run from (see the module's note) and is set by `generate_slurm_script`.
+    `stage_code` is script the server wrote for a screen (`generate_run_script`); it is an argument and never a key of `config`, which is the
+    caller's, and whose `extra_stages` is checked (`_stage_lines`)."""
     if flavor not in FLAVORS:
         raise ValueError(f"flavor must be one of {FLAVORS}")
-    return _ligandry_script(config, slurm) if flavor == "ligandry" else _thesis_script(config, slurm)
+    _stage_lines(config.get("extra_stages"))                         # a bad value is refused for either flavour
+    return _ligandry_script(config, slurm, stage_code) if flavor == "ligandry" else _thesis_script(config, slurm)
 
 
-def generate_slurm_script(config: Dict[str, Any], flavor: str = "ligandry") -> str:
+def generate_slurm_script(config: Dict[str, Any], flavor: str = "ligandry", *, stage_code: str = "") -> str:
     """The bash pipeline behind a SLURM header (partition, GPUs, CPUs, memory, time limit)."""
     def word(key: str, default: str) -> str:
         value = str(config.get(key, default))
@@ -554,7 +579,7 @@ def generate_slurm_script(config: Dict[str, Any], flavor: str = "ligandry") -> s
               f"#SBATCH --time={word('time_limit', '24:00:00')}\n#SBATCH --output=%x_%j.log\n#SBATCH --error=%x_%j.err\n\n"
               'echo "SLURM job $SLURM_JOB_ID on $(hostname) at $(date); CUDA devices: ${CUDA_VISIBLE_DEVICES:-unset}"\n'
               "# Load site modules here, e.g.:  module load cuda  (and the tools your cluster provides)\n\n")
-    body = generate_bash_script(config, flavor, slurm=True)
+    body = generate_bash_script(config, flavor, slurm=True, stage_code=stage_code)
     return header + body.split("\n", 1)[1]
 
 
@@ -696,7 +721,7 @@ def run_script_config(run: Dict[str, Any], library: str, workdir: str, receptor:
             extra_stages += (f"\n# ---- {eid}: not exported as a stage in this version; its effective parameters are listed in the header "
                              f"and its recorded command line is above. ----\n")
     out["header"] = redact("\n".join(header)) + "\n"                    # the recorded command lines name the server's folders
-    out["extra_stages"] = extra_stages
+    out["stage_code"] = extra_stages                                     # the server's own script for the other engines: handed to the generator, not read from a config
     return out
 
 
@@ -707,7 +732,7 @@ def generate_run_script(run: Dict[str, Any], fmt: str = "bash", flavor: str = "l
         raise ValueError(reason)
     config = run_script_config(run, library, workdir, receptor)
     make = generate_bash_script if fmt == "bash" else generate_slurm_script
-    script = make(config, flavor)
+    script = make(config, flavor, stage_code=config.get("stage_code", ""))
     lines = script.split("\n")
     cut = 1
     while cut < len(lines) and lines[cut].startswith("#SBATCH"):      # SLURM reads its directives before any other line
