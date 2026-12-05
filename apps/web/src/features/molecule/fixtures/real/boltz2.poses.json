@@ -1,0 +1,181 @@
+{
+ "ligand": "Compound_1",
+ "engines": {
+  "boltz2": {
+   "available": true,
+   "reason": null,
+   "code": null,
+   "native_format": "pdb",
+   "frame": "receptor",
+   "best_pose_id": "82df4bac846b8a2d-1",
+   "engine_top_pose_id": "82df4bac846b8a2d-1",
+   "poses": [
+    {
+     "pose_id": "82df4bac846b8a2d-1",
+     "index": 1,
+     "run": null,
+     "cluster": null,
+     "scores": {
+      "score": {
+       "basis": "engine:Compound_1_model_0.pdb#pose 1",
+       "state": "value",
+       "value": 0.8842936754226685,
+       "unit": "confidence",
+       "direction": "higher_better"
+      },
+      "confidence_score": {
+       "basis": "engine:Compound_1_model_0.pdb#pose 1",
+       "state": "value",
+       "value": 0.8842936754226685,
+       "unit": "0 to 1",
+       "direction": "higher_better"
+      },
+      "iptm": {
+       "basis": "engine:Compound_1_model_0.pdb#pose 1",
+       "state": "value",
+       "value": 0.9317487478256226,
+       "unit": "0 to 1",
+       "direction": "higher_better"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "engine:Compound_1_model_0.pdb#pose 1",
+      "state": "zero",
+      "value": 0.0,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:engine:Compound_1_model_0.pdb#pose 1",
+      "state": "zero",
+      "value": 0.0,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": null,
+     "rmsd_to_control_A": null,
+     "is_best": true,
+     "is_engine_top": true,
+     "in_box": null,
+     "centroid": [
+      9.922,
+      -11.104,
+      36.974
+     ],
+     "atoms": 22,
+     "url": "/api/runs/78242e512564/poses/82df4bac846b8a2d-1",
+     "checks_frame": "paired_receptor",
+     "checks": {
+      "passed": true,
+      "passed_count": 3,
+      "total_checks": 3,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.66,
+      "intermolecular_clash_free": true,
+      "intermolecular_clashes": 0,
+      "min_inter_distance_A": 2.17,
+      "in_box": null
+     },
+     "backbone_rmsd_A": {
+      "basis": "derived:kabsch_ca_rmsd:engine:Compound_1_model_0.pdb#pose 1",
+      "state": "value",
+      "value": 0.718,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "pocket_backbone_rmsd_A": {
+      "basis": "derived:kabsch_pocket_ca_rmsd:engine:Compound_1_model_0.pdb#pose 1",
+      "state": "value",
+      "value": 0.803,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "plddt_mean": 91.91,
+     "protein_url": "/api/runs/78242e512564/poses/82df4bac846b8a2d-1?format=pdb&part=protein",
+     "complex_url": "/api/runs/78242e512564/poses/82df4bac846b8a2d-1?format=pdb&part=complex"
+    }
+   ],
+   "note": "Predicted complex Kabsch-superposed onto reference receptor C-alpha atoms",
+   "pose_choice": null,
+   "receptor_mode": "sequence_only",
+   "cofactors_excluded": false,
+   "excluded_cofactors": [],
+   "waters_excluded": false,
+   "clusters": null,
+   "n_runs": null,
+   "cross_engine_rmsd_A": {}
+  }
+ },
+ "cross_engine_rmsd_A": {},
+ "interaction_consensus": {
+  "engines": [
+   "boltz2"
+  ],
+  "cutoff_A": 4.0,
+  "conserved_residues": 9,
+  "residues": [
+   {
+    "residue": "A:HIS218",
+    "chain": "A",
+    "resnum": "218",
+    "resname": "HIS",
+    "engines_count": 1,
+    "total_engines": 1,
+    "primary_interaction": "salt_bridge",
+    "min_distance_A": 3.01,
+    "by_engine": {
+     "boltz2": {
+      "primary": "salt_bridge",
+      "kinds": [
+       "salt_bridge",
+       "hbond",
+       "pi_stacking"
+      ],
+      "min_distance_A": 3.01
+     }
+    }
+   },
+   {
+    "residue": "A:HIS228",
+    "chain": "A",
+    "resnum": "228",
+    "resname": "HIS",
+    "engines_count": 1,
+    "total_engines": 1,
+    "primary_interaction": "salt_bridge",
+    "min_distance_A": 3.51,
+    "by_engine": {
+     "boltz2": {
+      "primary": "salt_bridge",
+      "kinds": [
+       "salt_bridge"
+      ],
+      "min_distance_A": 3.51
+     }
+    }
+   },
+   {
+    "residue": "A:TYR237",
+    "chain": "A",
+    "resnum": "237",
+    "resname": "TYR",
+    "engines_count": 1,
+    "total_engines": 1,
+    "primary_interaction": "hbond",
+    "min_distance_A": 2.42,
+    "by_engine": {
+     "boltz2": {
+      "primary": "hbond",
+      "kinds": [
+       "hbond"
+      ],
+      "min_distance_A": 2.42
+     }
+    }
+   }
+  ],
+  "ifp_tanimoto": {}
+ }
+}

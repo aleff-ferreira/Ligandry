@@ -56,6 +56,9 @@ export function PoseLandscape({ view }: { view: PoseLandscapeView }) {
         <p className="min-w-0 flex-1 text-sm text-ink">{verdict}</p>
       </div>
       <p className="num text-xs text-ink-2">{numbers}</p>
+      <p className="text-xs text-ink-3" data-landscape-rmsd={view.rmsdBasis}>
+        {view.rmsdBasis === 'symmetry' ? copy('results.molecule.landscape.rmsd_symmetry') : copy('results.molecule.landscape.rmsd_file_order')}
+      </p>
       {crowded ? <p className="text-xs text-ink-3">{copy('results.molecule.landscape.why')}</p> : null}
     </section>
   );

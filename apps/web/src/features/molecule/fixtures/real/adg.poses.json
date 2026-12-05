@@ -1,0 +1,1468 @@
+{
+ "ligand": "Compound_1",
+ "engines": {
+  "autodock-gpu": {
+   "available": true,
+   "reason": null,
+   "code": null,
+   "native_format": "pdbqt",
+   "frame": "receptor",
+   "best_pose_id": "450c208fb6651a94-92",
+   "engine_top_pose_id": "450c208fb6651a94-92",
+   "poses": [
+    {
+     "pose_id": "450c208fb6651a94-1",
+     "index": 1,
+     "run": 1,
+     "cluster": {
+      "rank": 1,
+      "size": 75,
+      "lowest_energy": -6.43,
+      "mean_energy": -6.37
+     },
+     "scores": {
+      "energy": {
+       "basis": "dlg:Compound_1.dlg#pose 1",
+       "state": "value",
+       "value": -6.31,
+       "unit": "kcal/mol",
+       "direction": "lower_better"
+      },
+      "term_intermolecular": {
+       "basis": "dlg:Compound_1.dlg#pose 1",
+       "state": "value",
+       "value": -7.5,
+       "unit": "kcal/mol"
+      },
+      "term_vdw_hbond_desolv": {
+       "basis": "dlg:Compound_1.dlg#pose 1",
+       "state": "value",
+       "value": -8.35,
+       "unit": "kcal/mol"
+      },
+      "term_electrostatic": {
+       "basis": "dlg:Compound_1.dlg#pose 1",
+       "state": "value",
+       "value": 0.85,
+       "unit": "kcal/mol"
+      },
+      "term_internal": {
+       "basis": "dlg:Compound_1.dlg#pose 1",
+       "state": "value",
+       "value": -2.03,
+       "unit": "kcal/mol"
+      },
+      "term_torsional": {
+       "basis": "dlg:Compound_1.dlg#pose 1",
+       "state": "value",
+       "value": 1.19,
+       "unit": "kcal/mol"
+      },
+      "term_unbound": {
+       "basis": "dlg:Compound_1.dlg#pose 1",
+       "state": "value",
+       "value": -2.03,
+       "unit": "kcal/mol"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "dlg:Compound_1.dlg#pose 1",
+      "state": "value",
+      "value": 0.356,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:dlg:Compound_1.dlg#pose 1",
+      "state": "value",
+      "value": 0.356,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": {
+      "basis": "dlg:Compound_1.dlg#pose 1",
+      "state": "value",
+      "value": 38.45,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_control_A": null,
+     "is_best": false,
+     "is_engine_top": false,
+     "in_box": true,
+     "centroid": [
+      7.599,
+      -9.854,
+      37.982
+     ],
+     "atoms": 25,
+     "url": "/api/runs/c3c288c2716f/poses/450c208fb6651a94-1",
+     "checks_frame": "receptor",
+     "checks": {
+      "passed": true,
+      "passed_count": 4,
+      "total_checks": 4,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": true,
+      "intermolecular_clashes": 0,
+      "min_inter_distance_A": 2.6,
+      "in_box": true
+     }
+    },
+    {
+     "pose_id": "450c208fb6651a94-2",
+     "index": 2,
+     "run": 2,
+     "cluster": {
+      "rank": 1,
+      "size": 75,
+      "lowest_energy": -6.43,
+      "mean_energy": -6.37
+     },
+     "scores": {
+      "energy": {
+       "basis": "dlg:Compound_1.dlg#pose 2",
+       "state": "value",
+       "value": -6.37,
+       "unit": "kcal/mol",
+       "direction": "lower_better"
+      },
+      "term_intermolecular": {
+       "basis": "dlg:Compound_1.dlg#pose 2",
+       "state": "value",
+       "value": -7.56,
+       "unit": "kcal/mol"
+      },
+      "term_vdw_hbond_desolv": {
+       "basis": "dlg:Compound_1.dlg#pose 2",
+       "state": "value",
+       "value": -8.32,
+       "unit": "kcal/mol"
+      },
+      "term_electrostatic": {
+       "basis": "dlg:Compound_1.dlg#pose 2",
+       "state": "value",
+       "value": 0.76,
+       "unit": "kcal/mol"
+      },
+      "term_internal": {
+       "basis": "dlg:Compound_1.dlg#pose 2",
+       "state": "value",
+       "value": -1.96,
+       "unit": "kcal/mol"
+      },
+      "term_torsional": {
+       "basis": "dlg:Compound_1.dlg#pose 2",
+       "state": "value",
+       "value": 1.19,
+       "unit": "kcal/mol"
+      },
+      "term_unbound": {
+       "basis": "dlg:Compound_1.dlg#pose 2",
+       "state": "value",
+       "value": -1.96,
+       "unit": "kcal/mol"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "dlg:Compound_1.dlg#pose 2",
+      "state": "value",
+      "value": 0.053,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:dlg:Compound_1.dlg#pose 2",
+      "state": "value",
+      "value": 0.053,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": {
+      "basis": "dlg:Compound_1.dlg#pose 2",
+      "state": "value",
+      "value": 38.4,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_control_A": null,
+     "is_best": false,
+     "is_engine_top": false,
+     "in_box": true,
+     "centroid": [
+      7.529,
+      -9.783,
+      37.887
+     ],
+     "atoms": 25,
+     "url": "/api/runs/c3c288c2716f/poses/450c208fb6651a94-2",
+     "checks_frame": "receptor",
+     "checks": {
+      "passed": true,
+      "passed_count": 4,
+      "total_checks": 4,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": true,
+      "intermolecular_clashes": 0,
+      "min_inter_distance_A": 2.66,
+      "in_box": true
+     }
+    },
+    {
+     "pose_id": "450c208fb6651a94-3",
+     "index": 3,
+     "run": 3,
+     "cluster": {
+      "rank": 1,
+      "size": 75,
+      "lowest_energy": -6.43,
+      "mean_energy": -6.37
+     },
+     "scores": {
+      "energy": {
+       "basis": "dlg:Compound_1.dlg#pose 3",
+       "state": "value",
+       "value": -6.31,
+       "unit": "kcal/mol",
+       "direction": "lower_better"
+      },
+      "term_intermolecular": {
+       "basis": "dlg:Compound_1.dlg#pose 3",
+       "state": "value",
+       "value": -7.5,
+       "unit": "kcal/mol"
+      },
+      "term_vdw_hbond_desolv": {
+       "basis": "dlg:Compound_1.dlg#pose 3",
+       "state": "value",
+       "value": -8.35,
+       "unit": "kcal/mol"
+      },
+      "term_electrostatic": {
+       "basis": "dlg:Compound_1.dlg#pose 3",
+       "state": "value",
+       "value": 0.85,
+       "unit": "kcal/mol"
+      },
+      "term_internal": {
+       "basis": "dlg:Compound_1.dlg#pose 3",
+       "state": "value",
+       "value": -2.02,
+       "unit": "kcal/mol"
+      },
+      "term_torsional": {
+       "basis": "dlg:Compound_1.dlg#pose 3",
+       "state": "value",
+       "value": 1.19,
+       "unit": "kcal/mol"
+      },
+      "term_unbound": {
+       "basis": "dlg:Compound_1.dlg#pose 3",
+       "state": "value",
+       "value": -2.02,
+       "unit": "kcal/mol"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "dlg:Compound_1.dlg#pose 3",
+      "state": "value",
+      "value": 0.367,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:dlg:Compound_1.dlg#pose 3",
+      "state": "value",
+      "value": 0.367,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": {
+      "basis": "dlg:Compound_1.dlg#pose 3",
+      "state": "value",
+      "value": 38.47,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_control_A": null,
+     "is_best": false,
+     "is_engine_top": false,
+     "in_box": true,
+     "centroid": [
+      7.615,
+      -9.852,
+      38.0
+     ],
+     "atoms": 25,
+     "url": "/api/runs/c3c288c2716f/poses/450c208fb6651a94-3",
+     "checks_frame": "receptor",
+     "checks": {
+      "passed": true,
+      "passed_count": 4,
+      "total_checks": 4,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": true,
+      "intermolecular_clashes": 0,
+      "min_inter_distance_A": 2.58,
+      "in_box": true
+     }
+    },
+    {
+     "pose_id": "450c208fb6651a94-4",
+     "index": 4,
+     "run": 4,
+     "cluster": {
+      "rank": 1,
+      "size": 75,
+      "lowest_energy": -6.43,
+      "mean_energy": -6.37
+     },
+     "scores": {
+      "energy": {
+       "basis": "dlg:Compound_1.dlg#pose 4",
+       "state": "value",
+       "value": -6.41,
+       "unit": "kcal/mol",
+       "direction": "lower_better"
+      },
+      "term_intermolecular": {
+       "basis": "dlg:Compound_1.dlg#pose 4",
+       "state": "value",
+       "value": -7.6,
+       "unit": "kcal/mol"
+      },
+      "term_vdw_hbond_desolv": {
+       "basis": "dlg:Compound_1.dlg#pose 4",
+       "state": "value",
+       "value": -8.3,
+       "unit": "kcal/mol"
+      },
+      "term_electrostatic": {
+       "basis": "dlg:Compound_1.dlg#pose 4",
+       "state": "value",
+       "value": 0.7,
+       "unit": "kcal/mol"
+      },
+      "term_internal": {
+       "basis": "dlg:Compound_1.dlg#pose 4",
+       "state": "value",
+       "value": -1.95,
+       "unit": "kcal/mol"
+      },
+      "term_torsional": {
+       "basis": "dlg:Compound_1.dlg#pose 4",
+       "state": "value",
+       "value": 1.19,
+       "unit": "kcal/mol"
+      },
+      "term_unbound": {
+       "basis": "dlg:Compound_1.dlg#pose 4",
+       "state": "value",
+       "value": -1.95,
+       "unit": "kcal/mol"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "dlg:Compound_1.dlg#pose 4",
+      "state": "value",
+      "value": 0.02,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:dlg:Compound_1.dlg#pose 4",
+      "state": "value",
+      "value": 0.02,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": {
+      "basis": "dlg:Compound_1.dlg#pose 4",
+      "state": "value",
+      "value": 38.41,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_control_A": null,
+     "is_best": false,
+     "is_engine_top": false,
+     "in_box": true,
+     "centroid": [
+      7.509,
+      -9.773,
+      37.894
+     ],
+     "atoms": 25,
+     "url": "/api/runs/c3c288c2716f/poses/450c208fb6651a94-4",
+     "checks_frame": "receptor",
+     "checks": {
+      "passed": true,
+      "passed_count": 4,
+      "total_checks": 4,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": true,
+      "intermolecular_clashes": 0,
+      "min_inter_distance_A": 2.67,
+      "in_box": true
+     }
+    },
+    {
+     "pose_id": "450c208fb6651a94-5",
+     "index": 5,
+     "run": 5,
+     "cluster": {
+      "rank": 1,
+      "size": 75,
+      "lowest_energy": -6.43,
+      "mean_energy": -6.37
+     },
+     "scores": {
+      "energy": {
+       "basis": "dlg:Compound_1.dlg#pose 5",
+       "state": "value",
+       "value": -6.4,
+       "unit": "kcal/mol",
+       "direction": "lower_better"
+      },
+      "term_intermolecular": {
+       "basis": "dlg:Compound_1.dlg#pose 5",
+       "state": "value",
+       "value": -7.59,
+       "unit": "kcal/mol"
+      },
+      "term_vdw_hbond_desolv": {
+       "basis": "dlg:Compound_1.dlg#pose 5",
+       "state": "value",
+       "value": -8.3,
+       "unit": "kcal/mol"
+      },
+      "term_electrostatic": {
+       "basis": "dlg:Compound_1.dlg#pose 5",
+       "state": "value",
+       "value": 0.71,
+       "unit": "kcal/mol"
+      },
+      "term_internal": {
+       "basis": "dlg:Compound_1.dlg#pose 5",
+       "state": "value",
+       "value": -1.96,
+       "unit": "kcal/mol"
+      },
+      "term_torsional": {
+       "basis": "dlg:Compound_1.dlg#pose 5",
+       "state": "value",
+       "value": 1.19,
+       "unit": "kcal/mol"
+      },
+      "term_unbound": {
+       "basis": "dlg:Compound_1.dlg#pose 5",
+       "state": "value",
+       "value": -1.96,
+       "unit": "kcal/mol"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "dlg:Compound_1.dlg#pose 5",
+      "state": "value",
+      "value": 0.033,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:dlg:Compound_1.dlg#pose 5",
+      "state": "value",
+      "value": 0.033,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": {
+      "basis": "dlg:Compound_1.dlg#pose 5",
+      "state": "value",
+      "value": 38.33,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_control_A": null,
+     "is_best": false,
+     "is_engine_top": false,
+     "in_box": true,
+     "centroid": [
+      7.51,
+      -9.769,
+      37.878
+     ],
+     "atoms": 25,
+     "url": "/api/runs/c3c288c2716f/poses/450c208fb6651a94-5",
+     "checks_frame": "receptor",
+     "checks": {
+      "passed": true,
+      "passed_count": 4,
+      "total_checks": 4,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": true,
+      "intermolecular_clashes": 0,
+      "min_inter_distance_A": 2.65,
+      "in_box": true
+     }
+    },
+    {
+     "pose_id": "450c208fb6651a94-6",
+     "index": 6,
+     "run": 6,
+     "cluster": {
+      "rank": 1,
+      "size": 75,
+      "lowest_energy": -6.43,
+      "mean_energy": -6.37
+     },
+     "scores": {
+      "energy": {
+       "basis": "dlg:Compound_1.dlg#pose 6",
+       "state": "value",
+       "value": -6.32,
+       "unit": "kcal/mol",
+       "direction": "lower_better"
+      },
+      "term_intermolecular": {
+       "basis": "dlg:Compound_1.dlg#pose 6",
+       "state": "value",
+       "value": -7.52,
+       "unit": "kcal/mol"
+      },
+      "term_vdw_hbond_desolv": {
+       "basis": "dlg:Compound_1.dlg#pose 6",
+       "state": "value",
+       "value": -8.34,
+       "unit": "kcal/mol"
+      },
+      "term_electrostatic": {
+       "basis": "dlg:Compound_1.dlg#pose 6",
+       "state": "value",
+       "value": 0.83,
+       "unit": "kcal/mol"
+      },
+      "term_internal": {
+       "basis": "dlg:Compound_1.dlg#pose 6",
+       "state": "value",
+       "value": -2.02,
+       "unit": "kcal/mol"
+      },
+      "term_torsional": {
+       "basis": "dlg:Compound_1.dlg#pose 6",
+       "state": "value",
+       "value": 1.19,
+       "unit": "kcal/mol"
+      },
+      "term_unbound": {
+       "basis": "dlg:Compound_1.dlg#pose 6",
+       "state": "value",
+       "value": -2.02,
+       "unit": "kcal/mol"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "dlg:Compound_1.dlg#pose 6",
+      "state": "value",
+      "value": 0.348,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:dlg:Compound_1.dlg#pose 6",
+      "state": "value",
+      "value": 0.348,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": {
+      "basis": "dlg:Compound_1.dlg#pose 6",
+      "state": "value",
+      "value": 38.47,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_control_A": null,
+     "is_best": false,
+     "is_engine_top": false,
+     "in_box": true,
+     "centroid": [
+      7.589,
+      -9.855,
+      38.002
+     ],
+     "atoms": 25,
+     "url": "/api/runs/c3c288c2716f/poses/450c208fb6651a94-6",
+     "checks_frame": "receptor",
+     "checks": {
+      "passed": true,
+      "passed_count": 4,
+      "total_checks": 4,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": true,
+      "intermolecular_clashes": 0,
+      "min_inter_distance_A": 2.57,
+      "in_box": true
+     }
+    },
+    {
+     "pose_id": "450c208fb6651a94-7",
+     "index": 7,
+     "run": 7,
+     "cluster": {
+      "rank": 1,
+      "size": 75,
+      "lowest_energy": -6.43,
+      "mean_energy": -6.37
+     },
+     "scores": {
+      "energy": {
+       "basis": "dlg:Compound_1.dlg#pose 7",
+       "state": "value",
+       "value": -6.4,
+       "unit": "kcal/mol",
+       "direction": "lower_better"
+      },
+      "term_intermolecular": {
+       "basis": "dlg:Compound_1.dlg#pose 7",
+       "state": "value",
+       "value": -7.59,
+       "unit": "kcal/mol"
+      },
+      "term_vdw_hbond_desolv": {
+       "basis": "dlg:Compound_1.dlg#pose 7",
+       "state": "value",
+       "value": -8.3,
+       "unit": "kcal/mol"
+      },
+      "term_electrostatic": {
+       "basis": "dlg:Compound_1.dlg#pose 7",
+       "state": "value",
+       "value": 0.71,
+       "unit": "kcal/mol"
+      },
+      "term_internal": {
+       "basis": "dlg:Compound_1.dlg#pose 7",
+       "state": "value",
+       "value": -1.95,
+       "unit": "kcal/mol"
+      },
+      "term_torsional": {
+       "basis": "dlg:Compound_1.dlg#pose 7",
+       "state": "value",
+       "value": 1.19,
+       "unit": "kcal/mol"
+      },
+      "term_unbound": {
+       "basis": "dlg:Compound_1.dlg#pose 7",
+       "state": "value",
+       "value": -1.95,
+       "unit": "kcal/mol"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "dlg:Compound_1.dlg#pose 7",
+      "state": "value",
+      "value": 0.031,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:dlg:Compound_1.dlg#pose 7",
+      "state": "value",
+      "value": 0.031,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": {
+      "basis": "dlg:Compound_1.dlg#pose 7",
+      "state": "value",
+      "value": 38.35,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_control_A": null,
+     "is_best": false,
+     "is_engine_top": false,
+     "in_box": true,
+     "centroid": [
+      7.527,
+      -9.767,
+      37.883
+     ],
+     "atoms": 25,
+     "url": "/api/runs/c3c288c2716f/poses/450c208fb6651a94-7",
+     "checks_frame": "receptor",
+     "checks": {
+      "passed": true,
+      "passed_count": 4,
+      "total_checks": 4,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": true,
+      "intermolecular_clashes": 0,
+      "min_inter_distance_A": 2.67,
+      "in_box": true
+     }
+    },
+    {
+     "pose_id": "450c208fb6651a94-8",
+     "index": 8,
+     "run": 8,
+     "cluster": {
+      "rank": 1,
+      "size": 75,
+      "lowest_energy": -6.43,
+      "mean_energy": -6.37
+     },
+     "scores": {
+      "energy": {
+       "basis": "dlg:Compound_1.dlg#pose 8",
+       "state": "value",
+       "value": -6.39,
+       "unit": "kcal/mol",
+       "direction": "lower_better"
+      },
+      "term_intermolecular": {
+       "basis": "dlg:Compound_1.dlg#pose 8",
+       "state": "value",
+       "value": -7.58,
+       "unit": "kcal/mol"
+      },
+      "term_vdw_hbond_desolv": {
+       "basis": "dlg:Compound_1.dlg#pose 8",
+       "state": "value",
+       "value": -8.32,
+       "unit": "kcal/mol"
+      },
+      "term_electrostatic": {
+       "basis": "dlg:Compound_1.dlg#pose 8",
+       "state": "value",
+       "value": 0.74,
+       "unit": "kcal/mol"
+      },
+      "term_internal": {
+       "basis": "dlg:Compound_1.dlg#pose 8",
+       "state": "value",
+       "value": -1.96,
+       "unit": "kcal/mol"
+      },
+      "term_torsional": {
+       "basis": "dlg:Compound_1.dlg#pose 8",
+       "state": "value",
+       "value": 1.19,
+       "unit": "kcal/mol"
+      },
+      "term_unbound": {
+       "basis": "dlg:Compound_1.dlg#pose 8",
+       "state": "value",
+       "value": -1.96,
+       "unit": "kcal/mol"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "dlg:Compound_1.dlg#pose 8",
+      "state": "value",
+      "value": 0.083,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:dlg:Compound_1.dlg#pose 8",
+      "state": "value",
+      "value": 0.083,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": {
+      "basis": "dlg:Compound_1.dlg#pose 8",
+      "state": "value",
+      "value": 38.33,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_control_A": null,
+     "is_best": false,
+     "is_engine_top": false,
+     "in_box": true,
+     "centroid": [
+      7.582,
+      -9.772,
+      37.869
+     ],
+     "atoms": 25,
+     "url": "/api/runs/c3c288c2716f/poses/450c208fb6651a94-8",
+     "checks_frame": "receptor",
+     "checks": {
+      "passed": true,
+      "passed_count": 4,
+      "total_checks": 4,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": true,
+      "intermolecular_clashes": 0,
+      "min_inter_distance_A": 2.62,
+      "in_box": true
+     }
+    },
+    {
+     "pose_id": "450c208fb6651a94-9",
+     "index": 9,
+     "run": 9,
+     "cluster": {
+      "rank": 3,
+      "size": 18,
+      "lowest_energy": -6.13,
+      "mean_energy": -6.05
+     },
+     "scores": {
+      "energy": {
+       "basis": "dlg:Compound_1.dlg#pose 9",
+       "state": "value",
+       "value": -6.11,
+       "unit": "kcal/mol",
+       "direction": "lower_better"
+      },
+      "term_intermolecular": {
+       "basis": "dlg:Compound_1.dlg#pose 9",
+       "state": "value",
+       "value": -7.31,
+       "unit": "kcal/mol"
+      },
+      "term_vdw_hbond_desolv": {
+       "basis": "dlg:Compound_1.dlg#pose 9",
+       "state": "value",
+       "value": -8.06,
+       "unit": "kcal/mol"
+      },
+      "term_electrostatic": {
+       "basis": "dlg:Compound_1.dlg#pose 9",
+       "state": "value",
+       "value": 0.75,
+       "unit": "kcal/mol"
+      },
+      "term_internal": {
+       "basis": "dlg:Compound_1.dlg#pose 9",
+       "state": "value",
+       "value": -2.13,
+       "unit": "kcal/mol"
+      },
+      "term_torsional": {
+       "basis": "dlg:Compound_1.dlg#pose 9",
+       "state": "value",
+       "value": 1.19,
+       "unit": "kcal/mol"
+      },
+      "term_unbound": {
+       "basis": "dlg:Compound_1.dlg#pose 9",
+       "state": "value",
+       "value": -2.13,
+       "unit": "kcal/mol"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "dlg:Compound_1.dlg#pose 9",
+      "state": "value",
+      "value": 7.62,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:dlg:Compound_1.dlg#pose 9",
+      "state": "value",
+      "value": 7.62,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": {
+      "basis": "dlg:Compound_1.dlg#pose 9",
+      "state": "value",
+      "value": 41.21,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_control_A": null,
+     "is_best": false,
+     "is_engine_top": false,
+     "in_box": true,
+     "centroid": [
+      6.937,
+      -8.481,
+      41.092
+     ],
+     "atoms": 25,
+     "url": "/api/runs/c3c288c2716f/poses/450c208fb6651a94-9",
+     "checks_frame": "receptor",
+     "checks": {
+      "passed": true,
+      "passed_count": 4,
+      "total_checks": 4,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": true,
+      "intermolecular_clashes": 0,
+      "min_inter_distance_A": 2.65,
+      "in_box": true
+     }
+    },
+    {
+     "pose_id": "450c208fb6651a94-10",
+     "index": 10,
+     "run": 10,
+     "cluster": {
+      "rank": 1,
+      "size": 75,
+      "lowest_energy": -6.43,
+      "mean_energy": -6.37
+     },
+     "scores": {
+      "energy": {
+       "basis": "dlg:Compound_1.dlg#pose 10",
+       "state": "value",
+       "value": -6.36,
+       "unit": "kcal/mol",
+       "direction": "lower_better"
+      },
+      "term_intermolecular": {
+       "basis": "dlg:Compound_1.dlg#pose 10",
+       "state": "value",
+       "value": -7.55,
+       "unit": "kcal/mol"
+      },
+      "term_vdw_hbond_desolv": {
+       "basis": "dlg:Compound_1.dlg#pose 10",
+       "state": "value",
+       "value": -8.33,
+       "unit": "kcal/mol"
+      },
+      "term_electrostatic": {
+       "basis": "dlg:Compound_1.dlg#pose 10",
+       "state": "value",
+       "value": 0.78,
+       "unit": "kcal/mol"
+      },
+      "term_internal": {
+       "basis": "dlg:Compound_1.dlg#pose 10",
+       "state": "value",
+       "value": -2.0,
+       "unit": "kcal/mol"
+      },
+      "term_torsional": {
+       "basis": "dlg:Compound_1.dlg#pose 10",
+       "state": "value",
+       "value": 1.19,
+       "unit": "kcal/mol"
+      },
+      "term_unbound": {
+       "basis": "dlg:Compound_1.dlg#pose 10",
+       "state": "value",
+       "value": -2.0,
+       "unit": "kcal/mol"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "dlg:Compound_1.dlg#pose 10",
+      "state": "value",
+      "value": 0.314,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:dlg:Compound_1.dlg#pose 10",
+      "state": "value",
+      "value": 0.314,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": {
+      "basis": "dlg:Compound_1.dlg#pose 10",
+      "state": "value",
+      "value": 38.5,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_control_A": null,
+     "is_best": false,
+     "is_engine_top": false,
+     "in_box": true,
+     "centroid": [
+      7.611,
+      -9.862,
+      38.013
+     ],
+     "atoms": 25,
+     "url": "/api/runs/c3c288c2716f/poses/450c208fb6651a94-10",
+     "checks_frame": "receptor",
+     "checks": {
+      "passed": true,
+      "passed_count": 4,
+      "total_checks": 4,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": true,
+      "intermolecular_clashes": 0,
+      "min_inter_distance_A": 2.57,
+      "in_box": true
+     }
+    },
+    {
+     "pose_id": "450c208fb6651a94-11",
+     "index": 11,
+     "run": 11,
+     "cluster": {
+      "rank": 1,
+      "size": 75,
+      "lowest_energy": -6.43,
+      "mean_energy": -6.37
+     },
+     "scores": {
+      "energy": {
+       "basis": "dlg:Compound_1.dlg#pose 11",
+       "state": "value",
+       "value": -6.18,
+       "unit": "kcal/mol",
+       "direction": "lower_better"
+      },
+      "term_intermolecular": {
+       "basis": "dlg:Compound_1.dlg#pose 11",
+       "state": "value",
+       "value": -7.37,
+       "unit": "kcal/mol"
+      },
+      "term_vdw_hbond_desolv": {
+       "basis": "dlg:Compound_1.dlg#pose 11",
+       "state": "value",
+       "value": -8.26,
+       "unit": "kcal/mol"
+      },
+      "term_electrostatic": {
+       "basis": "dlg:Compound_1.dlg#pose 11",
+       "state": "value",
+       "value": 0.89,
+       "unit": "kcal/mol"
+      },
+      "term_internal": {
+       "basis": "dlg:Compound_1.dlg#pose 11",
+       "state": "value",
+       "value": -2.06,
+       "unit": "kcal/mol"
+      },
+      "term_torsional": {
+       "basis": "dlg:Compound_1.dlg#pose 11",
+       "state": "value",
+       "value": 1.19,
+       "unit": "kcal/mol"
+      },
+      "term_unbound": {
+       "basis": "dlg:Compound_1.dlg#pose 11",
+       "state": "value",
+       "value": -2.06,
+       "unit": "kcal/mol"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "dlg:Compound_1.dlg#pose 11",
+      "state": "value",
+      "value": 0.396,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:dlg:Compound_1.dlg#pose 11",
+      "state": "value",
+      "value": 0.396,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": {
+      "basis": "dlg:Compound_1.dlg#pose 11",
+      "state": "value",
+      "value": 38.44,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_control_A": null,
+     "is_best": false,
+     "is_engine_top": false,
+     "in_box": true,
+     "centroid": [
+      7.569,
+      -9.722,
+      37.94
+     ],
+     "atoms": 25,
+     "url": "/api/runs/c3c288c2716f/poses/450c208fb6651a94-11",
+     "checks_frame": "receptor",
+     "checks": {
+      "passed": true,
+      "passed_count": 4,
+      "total_checks": 4,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": true,
+      "intermolecular_clashes": 0,
+      "min_inter_distance_A": 2.51,
+      "in_box": true
+     }
+    },
+    {
+     "pose_id": "450c208fb6651a94-12",
+     "index": 12,
+     "run": 12,
+     "cluster": {
+      "rank": 1,
+      "size": 75,
+      "lowest_energy": -6.43,
+      "mean_energy": -6.37
+     },
+     "scores": {
+      "energy": {
+       "basis": "dlg:Compound_1.dlg#pose 12",
+       "state": "value",
+       "value": -6.37,
+       "unit": "kcal/mol",
+       "direction": "lower_better"
+      },
+      "term_intermolecular": {
+       "basis": "dlg:Compound_1.dlg#pose 12",
+       "state": "value",
+       "value": -7.56,
+       "unit": "kcal/mol"
+      },
+      "term_vdw_hbond_desolv": {
+       "basis": "dlg:Compound_1.dlg#pose 12",
+       "state": "value",
+       "value": -8.32,
+       "unit": "kcal/mol"
+      },
+      "term_electrostatic": {
+       "basis": "dlg:Compound_1.dlg#pose 12",
+       "state": "value",
+       "value": 0.76,
+       "unit": "kcal/mol"
+      },
+      "term_internal": {
+       "basis": "dlg:Compound_1.dlg#pose 12",
+       "state": "value",
+       "value": -1.98,
+       "unit": "kcal/mol"
+      },
+      "term_torsional": {
+       "basis": "dlg:Compound_1.dlg#pose 12",
+       "state": "value",
+       "value": 1.19,
+       "unit": "kcal/mol"
+      },
+      "term_unbound": {
+       "basis": "dlg:Compound_1.dlg#pose 12",
+       "state": "value",
+       "value": -1.98,
+       "unit": "kcal/mol"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "dlg:Compound_1.dlg#pose 12",
+      "state": "value",
+      "value": 0.273,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:dlg:Compound_1.dlg#pose 12",
+      "state": "value",
+      "value": 0.273,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": {
+      "basis": "dlg:Compound_1.dlg#pose 12",
+      "state": "value",
+      "value": 38.54,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_control_A": null,
+     "is_best": false,
+     "is_engine_top": false,
+     "in_box": true,
+     "centroid": [
+      7.615,
+      -9.861,
+      38.004
+     ],
+     "atoms": 25,
+     "url": "/api/runs/c3c288c2716f/poses/450c208fb6651a94-12",
+     "checks_frame": "receptor",
+     "checks": {
+      "passed": true,
+      "passed_count": 4,
+      "total_checks": 4,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": true,
+      "intermolecular_clashes": 0,
+      "min_inter_distance_A": 2.65,
+      "in_box": true
+     }
+    },
+    {
+     "pose_id": "450c208fb6651a94-92",
+     "index": 92,
+     "run": 92,
+     "cluster": {
+      "rank": 1,
+      "size": 75,
+      "lowest_energy": -6.43,
+      "mean_energy": -6.37
+     },
+     "scores": {
+      "energy": {
+       "basis": "dlg:Compound_1.dlg#pose 92",
+       "state": "value",
+       "value": -6.43,
+       "unit": "kcal/mol",
+       "direction": "lower_better"
+      },
+      "term_intermolecular": {
+       "basis": "dlg:Compound_1.dlg#pose 92",
+       "state": "value",
+       "value": -7.62,
+       "unit": "kcal/mol"
+      },
+      "term_vdw_hbond_desolv": {
+       "basis": "dlg:Compound_1.dlg#pose 92",
+       "state": "value",
+       "value": -8.33,
+       "unit": "kcal/mol"
+      },
+      "term_electrostatic": {
+       "basis": "dlg:Compound_1.dlg#pose 92",
+       "state": "value",
+       "value": 0.7,
+       "unit": "kcal/mol"
+      },
+      "term_internal": {
+       "basis": "dlg:Compound_1.dlg#pose 92",
+       "state": "value",
+       "value": -1.95,
+       "unit": "kcal/mol"
+      },
+      "term_torsional": {
+       "basis": "dlg:Compound_1.dlg#pose 92",
+       "state": "value",
+       "value": 1.19,
+       "unit": "kcal/mol"
+      },
+      "term_unbound": {
+       "basis": "dlg:Compound_1.dlg#pose 92",
+       "state": "value",
+       "value": -1.95,
+       "unit": "kcal/mol"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "dlg:Compound_1.dlg#pose 92",
+      "state": "zero",
+      "value": 0.0,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:dlg:Compound_1.dlg#pose 92",
+      "state": "zero",
+      "value": 0.0,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": {
+      "basis": "dlg:Compound_1.dlg#pose 92",
+      "state": "value",
+      "value": 38.39,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_control_A": null,
+     "is_best": true,
+     "is_engine_top": true,
+     "in_box": true,
+     "centroid": [
+      7.506,
+      -9.774,
+      37.898
+     ],
+     "atoms": 25,
+     "url": "/api/runs/c3c288c2716f/poses/450c208fb6651a94-92",
+     "checks_frame": "receptor",
+     "checks": {
+      "passed": true,
+      "passed_count": 4,
+      "total_checks": 4,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": true,
+      "intermolecular_clashes": 0,
+      "min_inter_distance_A": 2.68,
+      "in_box": true
+     }
+    }
+   ],
+   "note": "RMSD to the best pose: heavy atoms in file order, no symmetry correction; cluster and reference RMSD as the engine printed them",
+   "pose_choice": null,
+   "receptor_mode": "holo",
+   "cofactors_excluded": false,
+   "excluded_cofactors": [],
+   "waters_excluded": false,
+   "clusters": [
+    {
+     "rank": 1,
+     "lowest_energy_kcal_mol": -6.43,
+     "run": 92,
+     "mean_energy_kcal_mol": -6.37,
+     "size": 75
+    },
+    {
+     "rank": 2,
+     "lowest_energy_kcal_mol": -6.24,
+     "run": 67,
+     "mean_energy_kcal_mol": -6.17,
+     "size": 5
+    },
+    {
+     "rank": 3,
+     "lowest_energy_kcal_mol": -6.13,
+     "run": 59,
+     "mean_energy_kcal_mol": -6.05,
+     "size": 18
+    },
+    {
+     "rank": 4,
+     "lowest_energy_kcal_mol": -5.56,
+     "run": 95,
+     "mean_energy_kcal_mol": -5.56,
+     "size": 2
+    }
+   ],
+   "n_runs": 100,
+   "na_tz": {
+    "tz_atoms": 1,
+    "pool": 100,
+    "pool_near": 0,
+    "pool_captured": 0,
+    "na_atoms": 0,
+    "top_run": 92,
+    "top": {
+     "min_distance_A": null,
+     "atom": null,
+     "n_na": 0,
+     "captured": false,
+     "near": false
+    },
+    "retyped": [],
+    "capture_A": 1.0,
+    "near_A": 2.6
+   },
+   "cross_engine_rmsd_A": {}
+  }
+ },
+ "cross_engine_rmsd_A": {},
+ "interaction_consensus": {
+  "engines": [
+   "autodock-gpu"
+  ],
+  "cutoff_A": 4.0,
+  "conserved_residues": 12,
+  "residues": [
+   {
+    "residue": "A:ALA182",
+    "chain": "A",
+    "resnum": "182",
+    "resname": "ALA",
+    "engines_count": 1,
+    "total_engines": 1,
+    "primary_interaction": "hbond",
+    "min_distance_A": 2.68,
+    "by_engine": {
+     "autodock-gpu": {
+      "primary": "hbond",
+      "kinds": [
+       "hbond"
+      ],
+      "min_distance_A": 2.68
+     }
+    }
+   },
+   {
+    "residue": "A:GLU219",
+    "chain": "A",
+    "resnum": "219",
+    "resname": "GLU",
+    "engines_count": 1,
+    "total_engines": 1,
+    "primary_interaction": "hbond",
+    "min_distance_A": 2.92,
+    "by_engine": {
+     "autodock-gpu": {
+      "primary": "hbond",
+      "kinds": [
+       "hbond"
+      ],
+      "min_distance_A": 2.92
+     }
+    }
+   },
+   {
+    "residue": "A:TYR240",
+    "chain": "A",
+    "resnum": "240",
+    "resname": "TYR",
+    "engines_count": 1,
+    "total_engines": 1,
+    "primary_interaction": "hbond",
+    "min_distance_A": 3.03,
+    "by_engine": {
+     "autodock-gpu": {
+      "primary": "hbond",
+      "kinds": [
+       "hbond",
+       "pi_stacking",
+       "hydrophobic"
+      ],
+      "min_distance_A": 3.03
+     }
+    }
+   }
+  ],
+  "ifp_tanimoto": {}
+ }
+}
