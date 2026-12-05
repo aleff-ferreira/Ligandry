@@ -83,13 +83,34 @@ def load(target_id: str) -> Dict[str, Any]:
 
 def save(doc: Dict[str, Any]) -> None:
     """Atomic write; a preparation job and a request may save the same target, so each writer has its own temporary
-    file and the rename happens under the lock."""
+    file and the rename happens under the lock. The write is atomic, not the read-change-write around it: a writer that
+    loads the document, changes it and saves it must hold `doc_lock(id)` for all three (or use `update`), or the last
+    writer silently undoes the other's change."""
     d = root() / doc["id"]
     doc["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     tmp = d / f"target.json.{threading.get_ident()}.tmp"
     with _LOCK:
         tmp.write_text(json.dumps(doc))
         tmp.replace(d / "target.json")
+
+
+_DOC_LOCKS: Dict[str, threading.RLock] = {}
+
+
+def doc_lock(target_id: str) -> "threading.RLock":
+    """The lock of one target's document: held while loading it, changing it and saving it, so two writers (a request and a
+    preparation job, two requests) never overwrite each other's change. Re-entrant; never held across a long tool run."""
+    with _LOCK:
+        return _DOC_LOCKS.setdefault(target_id, threading.RLock())
+
+
+def update(target_id: str, change: Any) -> Dict[str, Any]:
+    """Load the target's document, apply `change(doc)` and save it, all under `doc_lock`; returns the saved document."""
+    with doc_lock(target_id):
+        doc = load(target_id)
+        change(doc)
+        save(doc)
+        return doc
 
 
 def list_targets() -> List[Dict[str, Any]]:
@@ -738,17 +759,54 @@ def _require_tools(prefix: Path) -> None:
                                   "component": "rdkit-meeko"}])
 
 
+def _swap_in(staging: Path, final: Path) -> None:
+    """Make the whole `staging` folder the folder `final` in one rename (the old one is set aside and removed after), so the files
+    that finished screens point at (`final/<file>`) are never missing while a new preparation runs, and a preparation that fails
+    leaves them as they were."""
+    trash = final.with_name(f"{final.name}.{uuid.uuid4().hex[:8]}.old")
+    with _LOCK:
+        if final.exists():
+            final.rename(trash)
+        try:
+            staging.rename(final)
+        except OSError:
+            if trash.exists():
+                trash.rename(final)                                    # put the earlier preparation back
+            raise
+    shutil.rmtree(trash, ignore_errors=True)
+
+
+def _finish_preparation(target_id: str, options: str, card: Dict[str, Any]) -> Dict[str, Any]:
+    """Merge the outcome of a preparation into the target's document as it is *now*: only `prepared` (and the job) are the
+    preparation's to write, so a choice, a saved pocket or a reference file saved while it ran is kept. A result made for choices
+    that are no longer the document's is stored as out of date, not passed off as current."""
+    with doc_lock(target_id):
+        fresh = load(target_id)
+        if card["state"] == "done" and options_hash(fresh) != options:
+            fresh["prepared"] = {"state": "stale", "text": "The choices changed while the protein was being prepared. Prepare it again."}
+        else:
+            fresh["prepared"] = card
+        if card["state"] == "done":
+            fresh["prepare_job"] = None
+        refresh(fresh)
+        save(fresh)
+        return fresh
+
+
 def prepare(doc: Dict[str, Any], prefix: Optional[Path] = None, log: Optional[Any] = None) -> Dict[str, Any]:
-    """Prepare the receptor with the choices applied; the prepared card says exactly what changed."""
+    """Prepare the receptor with the choices applied; the prepared card says exactly what changed.
+
+    `doc` is the document as it was when the preparation began. The work is made in a folder of its own and swapped in when it is
+    whole (a failed preparation leaves the previous files), and the outcome is merged into the stored document (`_finish_preparation`),
+    which is returned."""
     _refuse_unanswered(doc)
     prefix = prefix or get_home()
     options = options_hash(doc)
     d = root() / doc["id"]
-    outdir = d / "prepared"
-    shutil.rmtree(outdir, ignore_errors=True)
+    outdir = d / f"prepared.{uuid.uuid4().hex[:8]}.tmp"
     t0 = time.time()
-    doc["prepared"] = {"state": "running", "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "job_id": doc.get("prepare_job")}
-    save(doc)
+    running = {"state": "running", "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "job_id": doc.get("prepare_job")}
+    update(doc["id"], lambda fresh: fresh.update(prepared=running))
     pdb_source: Optional[str] = None
     his_unmatched: List[str] = []
     try:
@@ -783,12 +841,11 @@ def prepare(doc: Dict[str, Any], prefix: Optional[Path] = None, log: Optional[An
             pdbqt = prepare_receptor(source, outdir, prefix, ph=doc["choices"]["ph"], keep_waters=keep_waters,
                                      log=log, metal_warnings=metal_warnings)
             pdb_source = source.name
+        data = pdbqt.read_bytes()
+        _swap_in(outdir, d / "prepared")
     except (PrepError, OSError, TargetError) as exc:
-        doc["prepared"] = {"state": "failed", "error": str(exc), "text": f"Preparation failed: {exc}"}
-        refresh(doc)
-        save(doc)
-        return doc
-    data = pdbqt.read_bytes()
+        shutil.rmtree(outdir, ignore_errors=True)
+        return _finish_preparation(doc["id"], options, {"state": "failed", "error": str(exc), "text": f"Preparation failed: {exc}"})
     lines = [l for l in data.decode(errors="ignore").splitlines() if l.startswith(("ATOM", "HETATM"))]
     atom_types = [pdbqt_atom_type(l) for l in lines]
     types = sorted(set(atom_types) - {""})
@@ -796,7 +853,7 @@ def prepare(doc: Dict[str, Any], prefix: Optional[Path] = None, log: Optional[An
     for w in metal_warnings:
         if w.get("text") and w["text"] not in actions:
             actions.append(w["text"])
-    doc["prepared"] = {
+    card = {
         "state": "done", "file": pdbqt.name, "sha256": hashlib.sha256(data).hexdigest(), "atoms": len(lines),
         "atom_types": types, "polar_hydrogens": sum(1 for t in atom_types if t == "HD"),
         "hydrogens_added": hydrogens_added, "ph_used": doc["choices"]["ph"] if hydrogens_added else None,
@@ -807,10 +864,7 @@ def prepare(doc: Dict[str, Any], prefix: Optional[Path] = None, log: Optional[An
         "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "evidence": "measured_here", "options_hash": options,
         "tool_versions": tool_versions(prefix), "log_tail": [], "pdb_file": pdb_source,
     }
-    doc["prepare_job"] = None
-    refresh(doc)
-    save(doc)
-    return doc
+    return _finish_preparation(doc["id"], options, card)
 
 
 def pdbqt_atom_type(line: str) -> str:
@@ -913,15 +967,19 @@ def _protonate(pdb: Path, outdir: Path, prefix: Path, ph: float, log: Optional[A
 def add_box(doc: Dict[str, Any], name: str, center: List[float], size: List[float], spacing: float, source: str,
             note: Optional[str] = None, evidence: str = "your_history", size_as_given: Optional[List[float]] = None,
             padding: Optional[float] = None) -> Dict[str, Any]:
-    """Save a named pocket (a box) for reuse; the name is unique within the target (422 otherwise)."""
-    if any(b["name"].strip().lower() == name.strip().lower() for b in doc.get("saved_boxes", [])):
-        raise TargetError(422, "E_VALIDATION", f"A pocket named '{name}' already exists on this target.",
-                          fields=[{"type": "value_error", "loc": ["body", "name"], "msg": "duplicate name", "input": name}])
-    box = {"id": "pk_" + uuid.uuid4().hex[:8], "name": name, "center": center, "size": size, "size_as_given": size_as_given or size,
-           "spacing": spacing, "padding": padding, "source": source, "note": note, "evidence": evidence,
-           "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
-    doc.setdefault("saved_boxes", []).append(box)
-    save(doc)
+    """Save a named pocket (a box) for reuse; the name is unique within the target (422 otherwise). It is added to the stored
+    document as it is now (under its lock), and `doc` follows it."""
+    with doc_lock(doc["id"]):
+        fresh = load(doc["id"])
+        if any(b["name"].strip().lower() == name.strip().lower() for b in fresh.get("saved_boxes", [])):
+            raise TargetError(422, "E_VALIDATION", f"A pocket named '{name}' already exists on this target.",
+                              fields=[{"type": "value_error", "loc": ["body", "name"], "msg": "duplicate name", "input": name}])
+        box = {"id": "pk_" + uuid.uuid4().hex[:8], "name": name, "center": center, "size": size, "size_as_given": size_as_given or size,
+               "spacing": spacing, "padding": padding, "source": source, "note": note, "evidence": evidence,
+               "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+        fresh.setdefault("saved_boxes", []).append(box)
+        save(fresh)
+        doc["saved_boxes"], doc["updated_at"] = fresh["saved_boxes"], fresh["updated_at"]
     return box
 
 
@@ -944,8 +1002,11 @@ def add_reference(doc: Dict[str, Any], filename: str, data: bytes) -> Dict[str, 
     entry = {"id": ref_id, "filename": Path(filename).name, "format": {"sd": "sdf", "mol": "sdf"}.get(ext, ext), "atoms": int(len(xyz)),
              "extent": [round(float(v), 3) for v in (hi - lo)], "centroid": [round(float(v), 3) for v in xyz.mean(axis=0)],
              "sha256": hashlib.sha256(data).hexdigest(), "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "file": f"{ref_id}.{ext}"}
-    doc.setdefault("references", []).append(entry)
-    save(doc)
+    with doc_lock(doc["id"]):                                            # added to the stored document as it is now; `doc` follows it
+        fresh = load(doc["id"])
+        fresh.setdefault("references", []).append(entry)
+        save(fresh)
+        doc["references"], doc["updated_at"] = fresh["references"], fresh["updated_at"]
     return entry
 
 

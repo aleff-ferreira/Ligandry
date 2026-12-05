@@ -1118,38 +1118,44 @@ def get_target(target_id: str, response: Response) -> Dict[str, Any]:
     return doc
 
 
+def _refuse_if_prepared_files_in_use(doc: Dict[str, Any], target_id: str, effect: str) -> None:
+    """409 `REFERENCED` while a started screen uses this target's prepared protein: its files are what the screen recorded."""
+    users = targets.referenced_by(target_id)
+    started = [u for u in users if u.get("status") not in (None, "", "queued", "draft")]
+    if started and (doc.get("prepared") or {}).get("state") == "done":
+        names = ", ".join(u["name"] for u in started)
+        raise api_error(409, "REFERENCED", f"This target's prepared protein is used by {len(started)} screen{'s' if len(started) != 1 else ''}: {names}.",
+                        effect=effect, fixes=[Fix(id="duplicate", label="Duplicate target", kind="navigate", to="target")],
+                        subject=Subject(kind="target", id=target_id), current={"used_by": [{"run_id": u["id"], "name": u["name"]} for u in started]})
+
+
 @router.patch("/{target_id}", response_model=ReceptorDoc)
 def patch_target(target_id: str, body: ReceptorChoices, response: Response, if_match: Optional[str] = Header(None)) -> Dict[str, Any]:
     """Store choices: chains, model, alternate positions, waters, additives, hetero groups (Keep or Remove), non-standard
     residues, pH, histidine forms. Every Decision option's `patch` lands here. `If-Match` (the document's `etag`) is
     checked when sent: 412 with `current` when someone saved first. A patch that would change the prepared file of a
-    target a started screen uses is refused (409 `REFERENCED`)."""
-    doc = _load(target_id)
-    if not doc.get("analysis"):
-        raise api_error(409, "E_TARGET_NOT_ANALYSED", "This file could not be analysed, so there is nothing to choose.")
-    if if_match is not None and if_match.strip().removeprefix("W/").strip('"') != _etag(doc).strip('"'):
-        raise api_error(412, "E_PRECONDITION", "The target changed since this page loaded.",
-                        effect="Nothing was changed; the current document is attached.", current=_public(doc))
-    patch = body.model_dump(exclude_none=True, exclude={"name"})
-    if "hetero" in patch:
-        patch["hetero"] = {_hetero_parts(k, None, None)[0]: v for k, v in patch["hetero"].items()}
-    if patch:
-        users = targets.referenced_by(target_id)
-        started = [u for u in users if u.get("status") not in (None, "", "queued", "draft")]
-        if started and (doc.get("prepared") or {}).get("state") == "done":
-            names = ", ".join(u["name"] for u in started)
-            raise api_error(409, "REFERENCED", f"This target's prepared protein is used by {len(started)} screen{'s' if len(started) != 1 else ''}: {names}.",
-                            effect="Changing a choice would change the file those screens recorded.",
-                            fixes=[Fix(id="duplicate", label="Duplicate target", kind="navigate", to="target")],
-                            subject=Subject(kind="target", id=target_id), current={"used_by": [{"run_id": u["id"], "name": u["name"]} for u in started]})
-    if body.name:
-        doc["name"] = body.name[:120]
-    try:
+    target a started screen uses is refused (409 `REFERENCED`). It is stored on the document as it is when the patch lands
+    (under the document's lock), so a preparation that finishes meanwhile does not undo it."""
+    with targets.doc_lock(target_id):
+        doc = _load(target_id)
+        if not doc.get("analysis"):
+            raise api_error(409, "E_TARGET_NOT_ANALYSED", "This file could not be analysed, so there is nothing to choose.")
+        if if_match is not None and if_match.strip().removeprefix("W/").strip('"') != _etag(doc).strip('"'):
+            raise api_error(412, "E_PRECONDITION", "The target changed since this page loaded.",
+                            effect="Nothing was changed; the current document is attached.", current=_public(doc))
+        patch = body.model_dump(exclude_none=True, exclude={"name"})
+        if "hetero" in patch:
+            patch["hetero"] = {_hetero_parts(k, None, None)[0]: v for k, v in patch["hetero"].items()}
         if patch:
-            targets.apply_choices(doc, patch)
-    except targets.TargetError as exc:
-        _raise(exc)
-    targets.save(doc)
+            _refuse_if_prepared_files_in_use(doc, target_id, "Changing a choice would change the file those screens recorded.")
+        if body.name:
+            doc["name"] = body.name[:120]
+        try:
+            if patch:
+                targets.apply_choices(doc, patch)
+        except targets.TargetError as exc:
+            _raise(exc)
+        targets.save(doc)
     out = _public(doc)
     response.headers["ETag"] = out["etag"]
     return out
@@ -1271,6 +1277,8 @@ def prepare_target(target_id: str, body: Optional[PrepareIn] = None,
     prepared = doc.get("prepared") or {}
     if prepared.get("state") == "done" and not force and prepared.get("options_hash") == targets.options_hash(doc):
         return answers.answer(ReceptorDoc, _public(doc))
+    if force:                                                        # a forced preparation replaces the files a started screen reads
+        _refuse_if_prepared_files_in_use(doc, target_id, "Preparing again would replace the file those screens recorded.")
     if doc["format"] != "pdbqt":
         try:
             find_tool(prefix, "mk_prepare_receptor")
@@ -1288,16 +1296,17 @@ def prepare_target(target_id: str, body: Optional[PrepareIn] = None,
         ctx.progress("preparing", 0, 1, label=f"Preparing {doc['name']}")
         result = targets.prepare(targets.load(target_id), prefix)
         ctx.progress("preparing", 1, 1)
-        if (result.get("prepared") or {}).get("state") != "done":
+        if (result.get("prepared") or {}).get("state") not in ("done", "stale"):      # stale: made, but the choices changed meanwhile; the document says so
             raise LigandryError(500, "E_PREPARE_FAILED", f"Preparing {doc['name']} failed.",
                                 raw=(result.get("prepared") or {}).get("error"), subject=Subject(kind="target", id=target_id))
         return f"/api/receptors/{target_id}"
 
     job = jobs.start("receptor.prepare", work, title=f"Preparing {doc['name']}", cancellable=False)
-    doc["prepared"] = {"state": "running", "job_id": job.id, "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
-    doc["prepare_job"] = job.id
-    targets.save(doc)
-    started.set()
+    running = {"state": "running", "job_id": job.id, "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    try:
+        targets.update(target_id, lambda fresh: fresh.update(prepared=running, prepare_job=job.id))     # only what a start owns: the choices are not touched
+    finally:
+        started.set()
     return jobs.ref_of(job).model_dump()
 
 
@@ -1485,12 +1494,15 @@ def save_pocket(target_id: str, body: SavePocketIn) -> Dict[str, Any]:
 
 @router.delete("/{target_id}/pockets/{pocket_id}", response_model=PocketDeleted)
 def delete_pocket(target_id: str, pocket_id: str) -> Dict[str, Any]:
-    doc = _load(target_id)
-    before = len(doc.get("saved_boxes", []))
-    doc["saved_boxes"] = [b for b in doc.get("saved_boxes", []) if b["id"] != pocket_id]
-    if len(doc["saved_boxes"]) == before:
-        raise api_error(404, "E_NOT_FOUND", f"No saved pocket '{pocket_id}' on this target.", subject=Subject(kind="box", id=pocket_id))
-    targets.save(doc)
+    _load(target_id)                                                  # 404 for a target that does not exist
+
+    def drop(doc: Dict[str, Any]) -> None:
+        before = len(doc.get("saved_boxes", []))
+        doc["saved_boxes"] = [b for b in doc.get("saved_boxes", []) if b["id"] != pocket_id]
+        if len(doc["saved_boxes"]) == before:
+            raise api_error(404, "E_NOT_FOUND", f"No saved pocket '{pocket_id}' on this target.", subject=Subject(kind="box", id=pocket_id))
+
+    targets.update(target_id, drop)
     return {"ok": True}
 
 
@@ -2022,9 +2034,7 @@ def redock(target_id: str, body: RedockIn) -> Dict[str, Any]:
                 "maps_sha256": maps_sha,
                 "retyped": bool(body.retype_na),
             }
-            fresh = targets.load(target_id)
-            fresh["redock"] = result
-            targets.save(fresh)
+            targets.update(target_id, lambda fresh: fresh.update(redock=result))
             ctx.progress("redocking", 1, 1)
             return f"/api/receptors/{target_id}/redock"
         finally:
