@@ -3,7 +3,7 @@
 // effective parameter, the Methods paragraph). Each renders what the Plan holds and nothing the page worked out itself.
 import { useId, useState, type ReactNode } from 'react';
 import type { Draft, Fix, Notice, Plan } from '../../../shared/api';
-import { formatBox, formatBytes, formatCoordinates, formatCount, formatHash, formatList } from '../../../shared/lib';
+import { formatBox, formatBytes, formatCoordinates, formatCount, formatHash, formatList, gridPoints } from '../../../shared/lib';
 import { copy, copyCode } from '../../../shared/messages';
 import { TRIAL_MOLECULES } from './actions';
 import {
@@ -204,9 +204,8 @@ export function WhatStaysFixed({ plan }: { plan: Plan }) {
     const size = triple(plan.box.size);
     const spacing = plan.box.spacing || 0.375;
     const rawPoints = plan.box.points as readonly number[] | undefined;
-    const points: [number, number, number] = rawPoints
-      ? triple(rawPoints)
-      : [Math.round(size[0] / spacing) + 1, Math.round(size[1] / spacing) + 1, Math.round(size[2] / spacing) + 1];
+    // Without the Plan's own points the grid is said as AutoGrid builds it (even intervals, one more point), never rounded over the spacing (N008).
+    const points: [number, number, number] = rawPoints ? triple(rawPoints) : [gridPoints(size[0], spacing), gridPoints(size[1], spacing), gridPoints(size[2], spacing)];
     rows.push([
       copy('plan.review.fixed.box'),
       <QuantityFigure
