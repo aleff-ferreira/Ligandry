@@ -359,6 +359,8 @@ export const installStates: StateSpec[] = [
       mock.start = () =>
         fail(409, 'E_LOCKED', 'Another installation is running', {
           subject: { kind: 'install', id: 'inst-01' },
+          // The server says how long ago it started, counted on its one clock (the page no longer subtracts a timestamp from the browser's, N078).
+          cause: 'It started 12 min ago from the terminal.',
           current: installState({ source: 'terminal', started_at: new Date(Date.now() - 12 * 60_000).toISOString() }),
         });
       mock.install = installState();
