@@ -40,19 +40,22 @@ PLACEHOLDER_PAGE = (ROOT / "apps" / "web" / "placeholder" / "index.html").read_t
 STUB_UV = """#!/bin/sh
 # Stand-in for uv in the bootstrap tests. It records every call; `venv` makes a launcher whose python is this test's
 # interpreter with a private site directory on PYTHONPATH; `pip install` unpacks the wheel there and writes the
-# `ligandry` entry point. Nothing is downloaded and no real environment is made.
+# `ligandry` entry point. Nothing is downloaded and no real environment is made. The launcher is built beside the
+# working one and renamed into place (F117), so `venv` must be asked for a relocatable environment, and its two
+# scripts find their own folder at run time (what `uv venv --relocatable` makes of a real one).
 printf '%s\\n' "$*" >> "$UV_STUB_LOG"
 last() { for a; do :; done; printf '%s' "$a"; }
 case "$1" in
   --version) echo "uv 9.9.9 (stub)" ;;
-  venv) DIR="$(last "$@")"; mkdir -p "$DIR/bin" "$DIR/site"
-        printf '#!/bin/sh\\nexport PYTHONPATH="%s/site${PYTHONPATH:+:$PYTHONPATH}"\\nexec "%s" "$@"\\n' "$DIR" "$REAL_PYTHON" > "$DIR/bin/python"
+  venv) case " $* " in *" --relocatable "*) ;; *) echo "stub uv: the launcher is renamed after it is built: venv needs --relocatable" >&2; exit 1 ;; esac
+        DIR="$(last "$@")"; mkdir -p "$DIR/bin" "$DIR/site"
+        printf '#!/bin/sh\\nD="$(cd "$(dirname "$(realpath "$0")")/.." && pwd)"\\nexport PYTHONPATH="$D/site${PYTHONPATH:+:$PYTHONPATH}"\\nexec "%s" "$@"\\n' "$REAL_PYTHON" > "$DIR/bin/python"
         chmod 755 "$DIR/bin/python" ;;
   pip) SPEC="$(last "$@")"; WHEEL="${SPEC#*file://}"
        PY=""; while [ $# -gt 0 ]; do [ "$1" = "--python" ] && PY="$2"; shift; done
        DIR="$(dirname "$(dirname "$PY")")"
        "$REAL_PYTHON" -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$WHEEL" "$DIR/site"
-       printf '#!/bin/sh\\nexec "%s/bin/python" -m ligandry.cli "$@"\\n' "$DIR" > "$DIR/bin/ligandry"
+       printf '#!/bin/sh\\nD="$(cd "$(dirname "$(realpath "$0")")/.." && pwd)"\\nexec "$D/bin/python" -m ligandry.cli "$@"\\n' > "$DIR/bin/ligandry"
        chmod 755 "$DIR/bin/ligandry" ;;
   build) SRC_DIR="$(last "$@")"; OUT=""
        while [ $# -gt 0 ]; do [ "$1" = "--out-dir" ] && OUT="$2"; shift; done
@@ -271,7 +274,7 @@ def test_the_bootstrap_installs_links_and_hands_over_to_setup(tmp_path, release,
         assert sorted(p.name for p in home.iterdir()) == [".local"]        # no .bashrc, no .profile
         assert (tmp_path / "prefix" / "bin" / "uv").exists() and (launcher / "site" / "ligandry" / "web" / "index.html").exists()
         calls = (tmp_path / "uv.log").read_text()
-        assert "venv --quiet --python 3.12" in calls and "ligandry[server] @ file://" in calls
+        assert "venv --quiet --relocatable --python 3.12" in calls and "ligandry[server] @ file://" in calls
         assert ("/wheel/built/" in "".join(release.seen)) == (via == "url")
         health = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5).read())
         assert {k: health[k] for k in ("status", "version", "web")} == {"status": "ok", "version": __version__, "web": "built"}
@@ -402,6 +405,83 @@ def test_existing_installation_with_older_launcher_is_upgraded_in_place(tmp_path
         assert (prefix / "state.json").read_text() == state
         health = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5).read())
         assert health["version"] == __version__
+    finally:
+        kill_leftover(tmp_path)
+
+
+def seed_old_launcher(tmp_path, version="0.0.1"):
+    """An installed older launcher that records what it is asked to do, with the `~/.local/bin/ligandry` link a real install made."""
+    prefix = tmp_path / "prefix"
+    launcher = prefix / "envs" / "launcher"
+    (launcher / "bin").mkdir(parents=True)
+    (prefix / "state.json").write_text(json.dumps({"core": {"name": "Core"}, "gnina": {"name": "GNINA"}}))
+    calls = tmp_path / "old-launcher.log"
+    new_ready = launcher.parent / "launcher.new" / "site" / "ligandry" / "web" / "index.html"
+    old = launcher / "bin" / "ligandry"
+    old.write_text(f"#!/bin/sh\necho \"$1 new_ready=$([ -f '{new_ready}' ] && echo yes || echo no)\" >> '{calls}'\nexit 0\n")
+    old.chmod(0o755)
+    py = launcher / "bin" / "python"
+    py.write_text(f"#!/bin/sh\necho {version}\n")
+    py.chmod(0o755)
+    link = tmp_path / "home" / ".local" / "bin" / "ligandry"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(old)
+    return types.SimpleNamespace(prefix=prefix, launcher=launcher, old=old, calls=calls, link=link, state=(prefix / "state.json").read_text())
+
+
+def assert_old_launcher_untouched(tmp_path, seeded, proc):
+    """F117: whatever stops an upgrade, the working launcher, its link, the server it runs and the record are exactly as they were."""
+    assert seeded.old.is_file() and os.access(seeded.old, os.X_OK), proc.stdout
+    assert subprocess.run([str(seeded.link)], capture_output=True).returncode == 0       # runnable through the link
+    assert seeded.link.exists() and seeded.link.resolve() == seeded.old.resolve()        # not dangling
+    assert not seeded.calls.exists() or "stop" not in seeded.calls.read_text()           # the running server was left running
+    assert not (seeded.prefix / "envs" / "launcher.new").exists() and not (seeded.prefix / "envs" / "launcher.old").exists()
+    assert (seeded.prefix / "state.json").read_text() == seeded.state
+    assert "Nothing was installed." not in proc.stdout, proc.stdout                      # it is not true: an installation is there
+    assert "Your existing Ligandry (0.0.1) was left as it was." in proc.stdout, proc.stdout
+
+
+def test_an_upgrade_whose_download_fails_keeps_the_working_launcher(tmp_path, release):
+    seeded = seed_old_launcher(tmp_path)
+    env = environment(tmp_path, release, LIGANDRY_WHEEL_URL=f"{release.url}/wheel/nowhere/{WHEEL_NAME}")
+    proc = bootstrap(tmp_path, env, "--no-browser", "--no-wait")
+    assert proc.returncode == 5 and "answered, but the file is not there" in proc.stdout, proc.stdout + proc.stderr
+    assert_old_launcher_untouched(tmp_path, seeded, proc)
+
+
+def test_an_upgrade_whose_wheel_fails_its_checksum_keeps_the_working_launcher(tmp_path, release):
+    seeded = seed_old_launcher(tmp_path)
+    bad = release.root / "wheel" / "corrupt"
+    bad.mkdir()
+    shutil.copy(release.root / "wheel" / "built" / WHEEL_NAME, bad / WHEEL_NAME)
+    (bad / f"{WHEEL_NAME}.sha256").write_text(f"{'0' * 64}  {WHEEL_NAME}\n")
+    proc = bootstrap(tmp_path, environment(tmp_path, release, wheel="corrupt"), "--no-browser", "--no-wait")
+    assert proc.returncode == 1 and "does not match its published checksum" in proc.stdout, proc.stdout + proc.stderr
+    assert_old_launcher_untouched(tmp_path, seeded, proc)
+
+
+def test_an_upgrade_whose_package_has_no_interface_keeps_the_working_launcher(tmp_path, release):
+    seeded = seed_old_launcher(tmp_path)
+    proc = bootstrap(tmp_path, environment(tmp_path, release, wheel="placeholder"), "--no-browser", "--no-wait")
+    assert proc.returncode == 1 and "has no web interface" in proc.stdout, proc.stdout + proc.stderr
+    assert_old_launcher_untouched(tmp_path, seeded, proc)
+
+
+def test_a_successful_upgrade_checks_the_new_launcher_before_it_stops_the_server_and_leaves_no_scraps(tmp_path, release):
+    seeded = seed_old_launcher(tmp_path)
+    port = free_port()
+    try:
+        proc = bootstrap(tmp_path, environment(tmp_path, release), "--no-browser", "--no-wait", "--port", str(port))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert seeded.calls.read_text().splitlines() == ["stop new_ready=yes"]            # stopped once, after the new one was complete
+        envs = seeded.prefix / "envs"
+        assert sorted(p.name for p in envs.iterdir()) == ["launcher"]                    # no launcher.new, no launcher.old
+        assert (seeded.launcher / "site" / "ligandry" / "web" / "index.html").is_file() and "ligandry.cli" in (seeded.launcher / "bin" / "ligandry").read_text()
+        assert seeded.link.exists() and seeded.link.resolve() == (seeded.launcher / "bin" / "ligandry").resolve()
+        health = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5).read())
+        assert health["version"] == __version__
+        stop = subprocess.run([str(seeded.link), "stop"], env=environment(tmp_path, release), capture_output=True, text=True, timeout=60)
+        assert stop.returncode == 0 and "no longer running" in stop.stdout, stop.stdout + stop.stderr    # the moved launcher still runs
     finally:
         kill_leftover(tmp_path)
 

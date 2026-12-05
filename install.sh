@@ -36,6 +36,7 @@ EMBEDDED_WHEEL_SHA256=""
 PREFIX="${LIGANDRY_HOME:-$HOME/.ligandry}"
 SRC="$(cd "$(dirname "$0")" 2>/dev/null && pwd || pwd)"
 ALLOW_ROOT=""; ALLOW_UNSUPPORTED="${LIGANDRY_ALLOW_UNSUPPORTED:-}"; SETUP_ARGS=""
+EXISTING_UPGRADE=""      # the version of an older launcher this run replaces; set by step 2
 
 usage() {
   echo "usage: install.sh [--no-browser] [--no-wait] [--port N] [--prefix DIR] [--allow-root] [--allow-unsupported]"
@@ -64,6 +65,9 @@ ok()   { printf '  %s[ok]%s %-16s%s\n' "$GREEN" "$PLAIN" "$1" "$2"; }
 bad()  { printf '  %s[!!]%s %-16s%s\n' "$RED" "$PLAIN" "$1" "$2"; }
 line() { printf '       %s\n' "$1"; }
 die()  { printf '  (exit %s)\n' "$1"; exit "$1"; }
+unchanged() {   # [TEXT]: the closing line of a run that stopped. An older launcher is only replaced once the new one works, so say what is true.
+  if [ -n "$EXISTING_UPGRADE" ]; then line "Your existing Ligandry ($EXISTING_UPGRADE) was left as it was."; else line "${1:-Nothing was installed.}"; fi
+}
 pretty() { case "$1" in "$HOME"|"$HOME"/*) printf '~%s' "${1#"$HOME"}" ;; *) printf '%s' "$1" ;; esac; }
 human() {   # megabytes -> "444 GB", "3.1 GB" or "512 MB"
   if [ "$1" -ge 10240 ]; then printf '%s GB' "$(($1 / 1024))"
@@ -259,7 +263,7 @@ ok "Disk space" "$(human "$FREE_MB") free"
 
 # ---- 2. Existing installation (S01): read it, change nothing unless upgrading an older launcher ------------------------------
 LAUNCHER="$PREFIX/envs/launcher"
-EXISTING_UPGRADE=""
+LAUNCHER_NEW="$PREFIX/envs/launcher.new"      # the new launcher is built here, checked, and only then swapped in (step 4)
 if [ -f "$PREFIX/state.json" ]; then
   PARTS="$(grep -o '"name"' "$PREFIX/state.json" | wc -l | tr -d ' ')"
   ok "Existing install" "Found an existing Ligandry in $(pretty "$PREFIX"): $PARTS parts. We will only read it unless you ask for changes."
@@ -276,7 +280,6 @@ if [ -f "$PREFIX/state.json" ]; then
     fi
     EXISTING_UPGRADE="$EXISTING_VER"
     line "Updating launcher from $EXISTING_VER to $LIGANDRY_VERSION; installed parts are untouched."
-    LIGANDRY_HOME="$PREFIX" "$LAUNCHER/bin/ligandry" stop >/dev/null 2>&1 || true
   else
     line "Its launcher is missing, so only the launcher is added now; no installed part is changed."
   fi
@@ -378,7 +381,7 @@ download() {     # URL DEST: exits 5 with the copy of 3.4.2 when it fails
     bad "Internet" "could not reach $LAST_HOST (no answer after 3 tries)"
     line "Check the connection, or set a proxy:  export HTTPS_PROXY=http://host:port"
   fi
-  line "Nothing was installed."
+  unchanged
   die 5
 }
 sha256_of() { sha256sum "$1" | cut -d' ' -f1; }
@@ -408,7 +411,7 @@ else
     if [ "$attempt" -ge 2 ]; then
       bad "Package tool" "the downloaded uv does not match its published checksum (from $LAST_HOST)"
       line "The file was deleted, twice. Something between this computer and $LAST_HOST is altering downloads."
-      line "Nothing was installed."
+      unchanged
       die 1
     fi
     attempt=$((attempt + 1))
@@ -426,28 +429,33 @@ else
 fi
 
 # ---- 4. The launcher: Python 3.12 and the Ligandry wheel with the server extra -------------------------------------------------
+# The working launcher is never touched until the new one exists and starts: the new one is built beside it
+# ($PREFIX/envs/launcher.new, relocatable so that its scripts survive the rename), checked, and only then swapped in.
+# Any failure on the way removes launcher.new and leaves what was there as it was (F117).
 export UV_CACHE_DIR="$PREFIX/cache/uv" UV_PYTHON_INSTALL_DIR="$PREFIX/python" UV_NO_PROGRESS=1
 LOG="$PREFIX/logs/bootstrap.log"; : > "$LOG"
 fail_with_log() {
   bad "Ligandry $LIGANDRY_VERSION" "$1"
   line "The last lines of $(pretty "$LOG"):"
   tail -n 20 "$LOG" | sed 's/^/         /'
+  unchanged
   die 1
 }
-rm -rf "$LAUNCHER"
-"$UV" venv --quiet --python "$PYTHON_VERSION" "$LAUNCHER" >>"$LOG" 2>&1 || fail_with_log "could not create the launcher environment (Python $PYTHON_VERSION)"
+trap 'rm -rf "$LAUNCHER_NEW"' EXIT          # whatever ends the run, a half-made launcher does not stay
+rm -rf "$LAUNCHER_NEW"
+"$UV" venv --quiet --relocatable --python "$PYTHON_VERSION" "$LAUNCHER_NEW" >>"$LOG" 2>&1 || fail_with_log "could not create the launcher environment (Python $PYTHON_VERSION)"
 
 if [ -n "${LIGANDRY_WHEEL:-}" ]; then
   WHEEL="$LIGANDRY_WHEEL"
-  [ -f "$WHEEL" ] || { bad "Ligandry $LIGANDRY_VERSION" "LIGANDRY_WHEEL points to a file that does not exist: $WHEEL"; die 2; }
+  [ -f "$WHEEL" ] || { bad "Ligandry $LIGANDRY_VERSION" "LIGANDRY_WHEEL points to a file that does not exist: $WHEEL"; unchanged; die 2; }
 elif [ -n "$EMBEDDED_WHEEL_SHA256" ]; then
   WHEEL="$PREFIX/tmp/$WHEEL_FILE"
-  write_embedded_wheel "$LAUNCHER/bin/python" "$WHEEL" >>"$LOG" 2>&1 || fail_with_log "could not unpack the embedded Ligandry wheel"
+  write_embedded_wheel "$LAUNCHER_NEW/bin/python" "$WHEEL" >>"$LOG" 2>&1 || fail_with_log "could not unpack the embedded Ligandry wheel"
   printf '%s  %s\n' "$EMBEDDED_WHEEL_SHA256" "$WHEEL_FILE" > "$WHEEL.sha256"
   checksum_ok "$WHEEL" "$WHEEL.sha256" || {
     rm -f "$WHEEL" "$WHEEL.sha256"
     bad "Ligandry $LIGANDRY_VERSION" "the embedded Ligandry archive did not match its SHA-256 checksum"
-    line "Download ligandry-installer.sh again from GitHub Releases. Nothing was installed."; die 1; }
+    line "Download ligandry-installer.sh again from GitHub Releases."; unchanged; die 1; }
 elif [ -f "$SRC/pyproject.toml" ] && grep -q '^name = "ligandry"' "$SRC/pyproject.toml"; then
   rm -rf "$PREFIX/tmp/src" "$PREFIX/tmp/wheel"
   mkdir -p "$PREFIX/tmp/src"
@@ -476,7 +484,8 @@ elif [ -f "$SRC/pyproject.toml" ] && grep -q '^name = "ligandry"' "$SRC/pyprojec
       if [ -z "$NODE_WANT" ] || [ "$NODE_WANT" != "$NODE_HAVE" ] || { [ -n "$NODE_SHA256" ] && [ "$NODE_SHA256" != "$NODE_HAVE" ]; }; then
         rm -f "$NODE_TAR" "$NODE_SUMS" "$PREFIX/tmp/src"
         bad "Web build tool" "the downloaded Node.js does not match its published checksum (from $LAST_HOST)"
-        line "The file was deleted. Nothing was installed."
+        line "The file was deleted."
+        unchanged
         die 1
       fi
       rm -rf "$PREFIX/tmp/node-unpack" "$PREFIX/tools/node"
@@ -547,10 +556,10 @@ else
     checksum_ok "$WHEEL" "$WHEEL.sha256" || {
       rm -f "$WHEEL" "$WHEEL.sha256"
       bad "Ligandry $LIGANDRY_VERSION" "the downloaded Ligandry does not match its published checksum (from $LAST_HOST)"
-      line "The file was deleted. Ligandry was not installed."; die 1; }
+      line "The file was deleted."; unchanged "Ligandry was not installed."; die 1; }
   fi
 fi
-"$UV" pip install --quiet --python "$LAUNCHER/bin/python" "ligandry[server] @ file://$WHEEL" >>"$LOG" 2>&1 || fail_with_log "could not install Ligandry into the launcher environment"
+"$UV" pip install --quiet --python "$LAUNCHER_NEW/bin/python" "ligandry[server] @ file://$WHEEL" >>"$LOG" 2>&1 || fail_with_log "could not install Ligandry into the launcher environment"
 
 PYCHECK="$PREFIX/tmp/check.py"
 cat > "$PYCHECK" <<'EOF'
@@ -565,16 +574,34 @@ if 'name="ligandry-placeholder"' in index.read_text(errors="replace")[:4096]:
 print("%d.%d" % sys.version_info[:2])
 EOF
 set +e
-PYV="$("$LAUNCHER/bin/python" "$PYCHECK" 2>>"$LOG")"; rc=$?
+PYV="$("$LAUNCHER_NEW/bin/python" "$PYCHECK" 2>>"$LOG")"; rc=$?
 set -e
 case "$rc" in
   0) ;;
   3) bad "Ligandry $LIGANDRY_VERSION" "this Ligandry package has no web interface"
      line "$PYV"
-     line "Use a release wheel (LIGANDRY_WHEEL_URL=...) or build the interface first (npm run build). Nothing was started."
+     line "Use a release wheel (LIGANDRY_WHEEL_URL=...) or build the interface first (npm run build)."
+     unchanged "Nothing was started."
      die 1 ;;
   *) fail_with_log "Ligandry cannot start in the launcher environment" ;;
 esac
+
+# The new launcher works: only now does the old one stop and give way. Both renames are in one folder, so each is atomic,
+# and a rename that fails puts the old launcher back.
+if [ -n "$EXISTING_UPGRADE" ]; then
+  LIGANDRY_HOME="$PREFIX" "$LAUNCHER/bin/ligandry" stop >/dev/null 2>&1 || true
+fi
+rm -rf "$LAUNCHER.old"
+if [ -e "$LAUNCHER" ] || [ -L "$LAUNCHER" ]; then
+  mv "$LAUNCHER" "$LAUNCHER.old" || { bad "Ligandry $LIGANDRY_VERSION" "the old launcher could not be moved aside in $(pretty "$PREFIX")/envs"; unchanged; die 1; }
+fi
+if ! mv "$LAUNCHER_NEW" "$LAUNCHER"; then
+  [ ! -e "$LAUNCHER.old" ] || mv "$LAUNCHER.old" "$LAUNCHER"
+  bad "Ligandry $LIGANDRY_VERSION" "the new launcher could not be put in place in $(pretty "$PREFIX")/envs"
+  unchanged
+  die 1
+fi
+rm -rf "$LAUNCHER.old"
 ok "Ligandry $LIGANDRY_VERSION" "ready (Python $PYV)"
 
 # ---- 5. Link: ~/.local/bin/ligandry + desktop and applications menu shortcuts --------------------------------------------------
