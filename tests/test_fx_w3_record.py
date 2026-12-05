@@ -129,3 +129,13 @@ def test_finalize_record_redacts_whatever_the_observation_holds(client, tmp_path
     assert stored["observed"] == {"commands": {"x": ["<ligandry>/runs/r/prep", "<home>/p"]}, "failures": [{"message": "No such file: <ligandry>/envs/a/bin/b"}],
                                   "host": {"cwd": "<ligandry>"}, "counts": {"done": 1}, "note": "plain words stay"}
     assert digest == store().get_run(rid)["record_hash"] == R.hash_of(stored)
+
+
+def test_a_home_folder_that_is_the_root_does_not_turn_every_slash_into_a_placeholder(home, monkeypatch):
+    """Some containers run as a user whose home is `/`: redacting it would rewrite every URL and path of the Record."""
+    monkeypatch.setenv("HOME", "/")
+    record = {"failures_url": "/api/runs/r1/ledger", "inputs": {"receptor": {"verify_url": "/api/runs/r1/record/verify"}},
+              "observed": {"commands": {"e": [f"{get_data()}/runs/r1/x"]}}, "notes": {"text": f"in {get_data()}/mine"}}
+    shown = R.public(record)
+    assert shown["failures_url"] == "/api/runs/r1/ledger" and shown["inputs"]["receptor"]["verify_url"] == "/api/runs/r1/record/verify"
+    assert shown["observed"]["commands"]["e"] == ["<ligandry>/runs/r1/x"] and shown["notes"] == record["notes"]      # the data folder still goes; the notes stay theirs

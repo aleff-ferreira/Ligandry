@@ -130,7 +130,10 @@ def _redact(value: Any, roots: List[Tuple[str, str]]) -> Any:
 
 
 def _roots() -> List[Tuple[str, str]]:
-    return sorted({(str(get_data()), "<ligandry>"), (str(get_home()), "<ligandry>"), (str(Path.home()), "<home>")}, key=lambda pair: -len(pair[0]))
+    """The folders to hide, the longest first. A folder that is the root itself (a home of `/`, as in some containers) would rewrite every path and
+    URL of a document, so it is not one."""
+    found = {(str(get_data()), "<ligandry>"), (str(get_home()), "<ligandry>"), (str(Path.home()), "<home>")}
+    return sorted((pair for pair in found if len(pair[0]) > 1), key=lambda pair: -len(pair[0]))
 
 
 def redact(value: Any) -> Any:
