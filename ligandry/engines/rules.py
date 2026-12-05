@@ -40,7 +40,7 @@ class Context:
     """What a rule may look at. Everything optional: a rule that lacks its inputs stays silent."""
     params: Dict[str, Any] = field(default_factory=dict)
     free_bonds: Sequence[int] = ()                 # written torsions per molecule, from the audit
-    ligand_atoms: Sequence[int] = ()               # atoms per molecule (hydrogens included), for Boltz-2
+    ligand_atoms: Sequence[int] = ()               # HEAVY atoms per molecule, for Boltz-2: it removes the hydrogens before it counts (schema.py)
     n_molecules: Optional[int] = None
     box_size: Optional[Sequence[float]] = None     # angstrom
     has_reference: bool = False                    # a reference molecule exists for autobox / flexdist
