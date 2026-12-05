@@ -6,6 +6,8 @@ built by `ligandry.exports.build` over a screen in the test's own data folder.
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import shlex
 import shutil
@@ -16,10 +18,13 @@ import pytest
 from ligandry.api.app import app
 from ligandry.api.runstate import data_dir
 from ligandry.api.session import make_client
-from ligandry.export import generate_bash_script
-from test_fx_b7_scripts import ADG, GNINA, home, run_doc, runner_adg_argv, tools, written   # noqa: F401  (home and tools are fixtures)
+from ligandry.export import generate_bash_script, generate_run_script
+from test_fx_b7_scripts import (ADG, GNINA, Tools, home, run_doc, run_script, runner_adg_argv, stage_inputs, tools,   # noqa: F401  (home and tools are fixtures)
+                                written)
 
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="the exported scripts are bash")
+
+DANGEROUS = ("=", "+", "-", "@", "\t", "\r")                 # what a spreadsheet reads as the start of a formula
 
 CONFIG = {"workdir": "/w", "receptor": "/r.pdb", "library": "/l.smi", "grid_center": "1,2,3", "grid_size": "20,20,20"}
 
@@ -94,3 +99,91 @@ def test_the_record_names_the_conformer_seed(home):
     assert R.seal(plan, "r1", {"conformer_seed": 17}, run_folder=home / "r1")["conformer_seed"] == 17
     assert R.seal(plan, "r2", {}, run_folder=home / "r2")["conformer_seed"] == 99               # the runner's own rule, in one place
     assert R.seal(None, "r3", {}, run_folder=home / "r3")["conformer_seed"] == 42
+
+
+# ---- N033: a spreadsheet must not run a name from a user's file, in any export ---------------------------------------------------------
+def test_one_helper_guards_every_text_cell():
+    from ligandry import results
+    from ligandry.csvtext import csv_text_cell
+
+    assert results.csv_text_cell is csv_text_cell                                          # the helper results.csv already used is this one
+    for lead in DANGEROUS:
+        assert csv_text_cell(lead + "x") == "'" + lead + "x", repr(lead)
+    assert [csv_text_cell(t) for t in ("plain", "L-1", "", "a=b", "'=x")] == ["plain", "L-1", "", "a=b", "'=x"]
+    assert csv_text_cell(-8.0) == -8.0 and csv_text_cell(None) is None                      # only text is touched: a number stays a number
+
+
+def read_rows(text):
+    return list(csv.reader(io.StringIO(text)))
+
+
+def test_the_problems_list_of_a_molecule_set_does_not_run_a_name_or_a_line(tmp_path, monkeypatch):
+    monkeypatch.setenv("LIGANDRY_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("LIGANDRY_DATA", str(tmp_path / "data"))
+    client = make_client(app)
+    files = [("files", (f"{lead}f.smi", f"{lead}B(( n\nCCO ok\n".encode())) for lead in "=+-@"]       # the name of the file and the line that is wrong
+    created = client.post("/api/libraries", files=files)
+    assert created.status_code == 201, created.text
+    rows = read_rows(client.get(f"/api/libraries/{created.json()['id']}/problems?format=csv").text)
+    assert rows[0] == ["file", "line", "text", "code", "reason"] and len(rows) == 5
+    for (file, line, text, code, reason), lead in zip(rows[1:], "=+-@"):
+        assert (file, line, text) == (f"'{lead}f.smi", "1", f"'{lead}B((")                  # quoted, the number untouched
+        assert code == "INVALID" and reason == "the brackets do not match"
+    plain = client.post("/api/libraries", files=[("files", ("a-b.smi", b"B(( n\nCCO ok\n"))]).json()["id"]
+    assert read_rows(client.get(f"/api/libraries/{plain}/problems?format=csv").text)[1][:3] == ["a-b.smi", "1", "B(("]     # a name that does not start with one is as it was
+
+
+def test_the_populations_of_a_protonation_analysis_do_not_run_what_the_person_typed(tmp_path, monkeypatch):
+    monkeypatch.setenv("LIGANDRY_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("LIGANDRY_DATA", str(tmp_path / "data"))
+    from ligandry.paths import get_data
+
+    key = "0123456789abcdef01234567"
+    folder = get_data() / "protonation" / key
+    folder.mkdir(parents=True)
+    states = [{"id": f"{lead}s{i}", "smiles": f"{lead}CC(=O)O", "charge": -1 if i % 2 else 0, "supplied": i == 0, "changes": [], "populations": [0.25, 0.75]}
+              for i, lead in enumerate(DANGEROUS)]
+    doc = {"id": key, "name": "x", "ph": 7.0, "range": {"lower": 0, "upper": 14, "step": 0.5}, "parent_smiles": "CC(=O)O", "points": [7.0, 7.5],
+           "states": states, "coverage": [1.0, 1.0], "rejected": 0, "state_cap": 32, "reference": None, "site_pkas": [], "macro": [], "source": None,
+           "method": {"population_basis": {"id": "custom", "source": '=HYPERLINK("http://evil","x")', "conditions": "+1+1 at 25 C"}}}
+    (folder / "result.json").write_text(json.dumps(doc))
+    client = make_client(app)
+    by_state = list(csv.DictReader(io.StringIO(client.get(f"/api/protonation/analyses/{key}/populations.csv").text)))
+    assert len(by_state) == 2 * len(DANGEROUS)
+    for row, lead in zip(by_state[::2], DANGEROUS):
+        assert row["state"] == "'" + lead + f"s{DANGEROUS.index(lead)}" and row["smiles"] == "'" + lead + "CC(=O)O"
+        assert row["measurement_source"] == "'=HYPERLINK(\"http://evil\",\"x\")" and row["measurement_conditions"] == "'+1+1 at 25 C"
+        assert row["supplied"] in ("True", "False") and row["pH"] in ("7.0", "7.5") and row["predicted_fraction"] in ("0.25", "0.75")   # the rest is as it was
+    by_charge = list(csv.DictReader(io.StringIO(client.get(f"/api/protonation/analyses/{key}/populations.csv?group=charge").text)))
+    assert by_charge and all(r["measurement_source"].startswith("'=HYPERLINK") and r["measurement_conditions"].startswith("'+1+1") for r in by_charge)
+    assert all(r["formal_charge"] in ("0", "-1") for r in by_charge)
+
+
+FAKE_AUTODOCK_GPU = r'''#!@PYTHON@
+import gzip, json, os, pathlib, shutil, sys
+
+with open(os.environ["FAKE_LOG"], "a") as fh:
+    fh.write(json.dumps({"tool": "autodock_gpu", "argv": sys.argv[1:], "cwd": os.getcwd()}) + "\n")
+names = pathlib.Path("filelist.txt").read_text().splitlines()[2::2]          # the maps file, then a molecule file and its name, over and over
+sample = gzip.open("@SAMPLE@", "rt").read().splitlines()
+for name in names:                                                           # the sample DLG of a real run, named as the molecule is
+    lines = ["Ligand name:                               ligands/" + name if l.startswith("Ligand name:") else l for l in sample]
+    pathlib.Path(name + ".dlg").write_text("\n".join(lines) + "\n")
+'''
+
+
+def test_the_results_file_of_the_script_does_not_run_a_molecule_name(home, tools):
+    """The script's own results.csv: the stand-in AutoDock-GPU writes a real DLG per molecule, the script's parser reads them."""
+    sample = Path(__file__).parent / "data" / "dlg" / "benznidazole_v16.dlg.gz"
+    import sys
+    Tools._install(tools.bin / "autodock_gpu", FAKE_AUTODOCK_GPU.replace("@PYTHON@", sys.executable).replace("@SAMPLE@", str(sample)))
+    folder = home / "csv"
+    paths = stage_inputs(folder, library="CCO -2+3\nc1ccccc1 plain\nCCN a-b\n")
+    script = folder / "run.sh"
+    script.write_text(generate_run_script(run_doc([ADG], "rec.pdbqt"), library=paths["library"], workdir=paths["workdir"], receptor=paths["receptor"]))
+    proc = run_script(script, folder, tools)
+    assert proc.returncode == 0, proc.stdout[-1500:] + proc.stderr[-1500:]
+    rows = read_rows((folder / "work" / "results.csv").read_text())
+    assert rows[0][0] == "ligand" and sorted(r[0] for r in rows[1:]) == ["'-2_3", "a-b", "plain"]          # the leading `-` is quoted; the others are not
+    assert all(float(r[1]) < 0 for r in rows[1:])                                                           # the energy is still a number
+    assert "-2_3" in proc.stdout and "'-2_3" not in proc.stdout                                              # what the person reads on the screen is the name

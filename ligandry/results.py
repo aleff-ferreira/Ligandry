@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import natz
+from .csvtext import CSV_FORMULA_TRIGGERS, csv_text_cell    # noqa: F401  the one guard of a text cell (here for the modules that import it from results)
 from .dlg import SCORE_UNCERTAINTY_KCAL, ended_at_limit, format_ki, ki_range
 
 NA_TZ_FLAG = "ADG-NA-TZ-CAPTURE"      # the row flag of a top pose with an NA atom within natz.CAPTURE_A of a TZ pseudo-atom (same code as its notice)
@@ -1456,17 +1457,6 @@ ADDED_CSV_COLUMNS = (
     "stop_reason", "control_role", "formal_charge", "protonation_label", "protonation_ph", "protonation_probability",
     "receptor_mode", "waters_excluded", "validity_outcome", "non_donor_metal_clash", "record_hash",
 )
-
-
-CSV_FORMULA_TRIGGERS = ("=", "+", "-", "@", "\t", "\r")      # what a spreadsheet reads as the start of a formula (OWASP, CSV injection)
-
-
-def csv_text_cell(text: str) -> str:
-    """A text cell as a spreadsheet will read it. A molecule name, an error line or a label comes from a user's file, and a cell that starts
-    with `=`, `+`, `-`, `@`, a tab or a carriage return is run as a formula by Excel and LibreOffice (`=HYPERLINK(...)`, `=cmd|...`), so
-    it gets a leading quote, which a spreadsheet shows as nothing and a script reads as part of the text. Only text is touched: numbers
-    never go through here, so `-8.0` stays a number."""
-    return "'" + text if text.startswith(CSV_FORMULA_TRIGGERS) else text
 
 
 def csv_cell(value: Any, guard: bool = True) -> str:

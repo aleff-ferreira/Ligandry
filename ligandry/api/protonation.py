@@ -20,6 +20,7 @@ from fastapi import APIRouter, Query
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..csvtext import csv_text_cell
 from ..library import with_selection_coverage
 from ..paths import get_data, get_home
 from . import libraries
@@ -468,8 +469,8 @@ def populations(key: str, group: Literal["state", "charge"] = Query("state")):
     data = _result(key)
     basis = data["method"].get("population_basis", {})
     ref = basis.get("reference") or data.get("reference") or {}
-    source_val = ref.get("url") or ref.get("source") or basis.get("source") or ""
-    conditions_val = ref.get("conditions") or basis.get("conditions") or ""
+    source_val = csv_text_cell(ref.get("url") or ref.get("source") or basis.get("source") or "")        # what the person typed (the source, the conditions, the
+    conditions_val = csv_text_cell(ref.get("conditions") or basis.get("conditions") or "")             # molecule's SMILES) is text a spreadsheet must not run
     mixed_val = bool(basis.get("mixed_scale", ref.get("mixed_scale", False)))
     site_order_val = ",".join(str(a) for a in (basis.get("site_order") or ref.get("site_order") or []))
     out = io.StringIO()
@@ -490,7 +491,7 @@ def populations(key: str, group: Literal["state", "charge"] = Query("state")):
                         value,
                         "MolGpKa",
                         VERSION,
-                        basis.get("id", "model"),
+                        csv_text_cell(basis.get("id", "model")),
                         mixed_val,
                         conditions_val,
                         source_val,
@@ -513,15 +514,15 @@ def populations(key: str, group: Literal["state", "charge"] = Query("state")):
         for ph, value in zip(data["points"], state["populations"]):
             writer.writerow(
                 [
-                    state["id"],
-                    state["smiles"],
+                    csv_text_cell(state["id"]),
+                    csv_text_cell(state["smiles"]),
                     state["charge"],
                     state["supplied"],
                     ph,
                     value,
                     "MolGpKa",
                     VERSION,
-                    basis.get("id", "model"),
+                    csv_text_cell(basis.get("id", "model")),
                     source_val,
                     key,
                     basis.get("conditional_ph"),
