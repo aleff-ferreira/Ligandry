@@ -108,6 +108,52 @@ def test_both_preset_tables_agree_on_the_converged_bucket():
     assert ad.buckets[0].values == plan_presets.ADG_BUCKETS["max_accuracy"][0][1]
 
 
+def test_both_preset_tables_agree_on_every_bucket_of_every_preset():
+    """The table the planner runs (plan/presets.py) and the one the card, the schema annotations and the Plan describe (engines/presets.py) had
+    drifted on every Fast triage bucket (`heurmax` run, `nev` described); only one bucket of one preset was compared. Now every bucket of every
+    preset: its free-bond edges, values, warning and evidence."""
+    from ligandry.engines import presets as engine_presets
+
+    shown = {p.id: p for p in engine_presets.PRESETS["autodock-gpu"]}
+    assert set(shown) == set(plan_presets.ADG_BUCKETS) == {"fast_triage", "balanced", "max_accuracy"}
+    for preset_id, rows in plan_presets.ADG_BUCKETS.items():
+        buckets = shown[preset_id].buckets
+        assert len(buckets) == len(rows) == len(plan_presets.BUCKET_LABELS) == len(plan_presets.BUCKET_WARNINGS) == 4
+        lower = 0
+        for i, ((upper, values, evidence), bucket) in enumerate(zip(rows, buckets)):
+            assert (bucket.min_free_bonds, bucket.max_free_bonds) == (lower, upper), (preset_id, i)
+            assert bucket.values == values and bucket.evidence == evidence, (preset_id, i, bucket.values, values)
+            assert bucket.warnings == ((plan_presets.BUCKET_WARNINGS[i],) if plan_presets.BUCKET_WARNINGS[i] else ()), (preset_id, i)
+            lower = (upper or 0) + 1
+
+
+def test_what_the_planner_runs_is_what_the_card_describes_for_every_bucket():
+    from ligandry.engines import presets as engine_presets
+
+    defaults = AutoDockGPU().defaults()
+    for preset in engine_presets.PRESETS["autodock-gpu"]:
+        for i, (upper, _, _) in enumerate(plan_presets.ADG_BUCKETS[preset.id]):
+            free_bonds = upper if upper is not None else 30                                         # a molecule in the bucket
+            run, buckets = plan_presets.effective_params("autodock-gpu", preset.id, {}, None, [free_bonds])
+            assert run == engine_presets.expand("autodock-gpu", preset.id, free_bonds=free_bonds), (preset.id, i)
+            assert buckets[i]["params"] == preset.buckets[i].values and buckets[i]["ligands"] == 1, (preset.id, i)
+            assert plan_presets.preset_values("autodock-gpu", preset.id, [free_bonds]) == run
+            if preset.id == "fast_triage":                                                          # one search whatever the flexibility: the chip says Fast triage
+                assert engine_presets.match("autodock-gpu", run, defaults) == "fast_triage", i
+
+
+def test_fast_triage_runs_the_evaluation_cap_it_is_described_with(tmp_path):
+    """Measured (0.33 s per molecule, +0.20 kcal/mol against Max accuracy) and described with a cap of 1,000,000 evaluations (`nev`, the automatic
+    budget on); the planner ran `heurmax 1000000`, which only lowers the ceiling of the automatic budget."""
+    params = plan_presets.effective_params("autodock-gpu", "fast_triage", {"seed": 173}, 173, [3, 5])[0]
+    assert params == {"nrun": 10, "nev": 1_000_000, "lsit": 100, "seed": 173}
+    cmd = AutoDockGPU().build_batch_command(BatchSpec(Path("rec.pdbqt"), [Ligand("a", path=tmp_path / "a.pdbqt")], tmp_path, params=params),
+                                            Path("autodock_gpu"))
+    pairs = {cmd[i]: cmd[i + 1] for i, token in enumerate(cmd[:-1]) if token.startswith("--")}
+    assert pairs["--heuristics"] == "1" and pairs["--nev"] == "1000000" and pairs["--nrun"] == "10" and pairs["--lsit"] == "100"
+    assert "--heurmax" not in pairs and pairs["--autostop"] == "1" and pairs["--seed"] == "173"
+
+
 def test_the_converged_command_is_what_the_audit_ran(tmp_path):
     params = plan_presets.effective_params("autodock-gpu", "max_accuracy", {"seed": 173}, 173, [3, 5, 6])[0]
     cmd = AutoDockGPU().build_batch_command(BatchSpec(Path("rec.pdbqt"), [Ligand("a", path=tmp_path / "a.pdbqt")], tmp_path, params=params),

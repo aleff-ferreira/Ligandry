@@ -21,11 +21,16 @@ ALIASES = {"fast": "fast_triage", "max": "max_accuracy"}
 # 2 to 3 s per molecule on a laptop GPU), and 9% of the top poses moved by more than 2 Å. The other presets keep the budget on
 # purpose and say so: a finished screen reports how many searches ended at a limit (runner.search_census).
 CONVERGED_SEARCH = {"heuristics": False, "nev": 2_500_000}
+# "Fast triage" caps every run at 1,000,000 evaluations (`nev`, with the automatic budget on): the setting its 0.33 s per molecule, its +0.20
+# kcal/mol against Max accuracy and its 19 percent of molecules more than 0.5 kcal/mol worse were measured with (engine-params.md 3.1.2), and
+# the one the card and UX_SPEC 4.4 print. `heurmax` is another setting (it only lowers the ceiling of the automatic budget): the planner ran
+# `heurmax 1000000` until the two preset tables were made one. This table owns the values; engines/presets.py reads it.
+FAST_TRIAGE_SEARCH = {"nrun": 10, "nev": 1_000_000, "lsit": 100}
 ADG_BUCKETS: Dict[str, List[Tuple[Optional[int], Dict[str, Any], str]]] = {
-    "fast_triage": [(8, {"nrun": 10, "heurmax": 1_000_000, "lsit": 100}, "estimate"),
-                    (15, {"nrun": 10, "heurmax": 1_000_000, "lsit": 100}, "estimate"),
-                    (24, {"nrun": 10, "heurmax": 1_000_000, "lsit": 100}, "estimate"),
-                    (None, {"nrun": 10, "heurmax": 1_000_000, "lsit": 100}, "estimate")],
+    "fast_triage": [(8, dict(FAST_TRIAGE_SEARCH), "estimate"),
+                    (15, dict(FAST_TRIAGE_SEARCH), "estimate"),
+                    (24, dict(FAST_TRIAGE_SEARCH), "estimate"),
+                    (None, dict(FAST_TRIAGE_SEARCH), "estimate")],
     "balanced": [(8, {"nrun": 20}, "estimate"), (15, {"nrun": 50}, "estimate"),
                  (24, {"nrun": 100, "heurmax": 50_000_000}, "unverified"),
                  (None, {"nrun": 100, "heurmax": 50_000_000}, "unverified")],
@@ -44,6 +49,13 @@ RATES: Dict[str, Dict[str, Tuple[float, float, str]]] = {
 }
 BUCKET_LABELS = ["up to 8 free bonds", "9 to 15", "16 to 24", "25 or more"]
 BUCKET_WARNINGS = [None, None, "ADG-TORS-QUALITY", "ADG-TORS-UNRELIABLE"]
+# Seconds per AutoDock-GPU molecule (low, high) in the buckets from 16 free bonds up, by bucket index. From there the search is capped by its
+# budget (it gets under half, then under 7 percent, of the evaluations it asks for) and the time is set by the molecule, not by the preset:
+# one ligand at 20 runs on the thesis protein, wall-clock (engine-params.md 3.1.3), took 5.8 s at 16 free bonds and 21.7 s at 23 (60.1 s at
+# 100 runs), 22 to 102 s at 27 to 39. The upper bucket is the range `ADG-TORS-UNRELIABLE` quotes to the person (plan.json, copy.FLAGS), so the
+# estimate and the notice never disagree. Used only where the preset's own bucket is `unverified` in ADG_BUCKETS.
+ADG_SLOW_SECONDS: Dict[int, Tuple[float, float]] = {2: (5.0, 60.0), 3: (20.0, 100.0)}
+_EVIDENCE_ORDER = ("measured_here", "your_history", "engine_docs", "estimate", "unverified")       # strongest first (models.Evidence)
 
 
 def preset_id(value: Optional[str]) -> str:
@@ -76,6 +88,12 @@ def preset_values(engine_id: str, preset: str, free_bond_counts: Optional[List[i
     return {}
 
 
+def _count(value: Any) -> Optional[int]:
+    """A whole number for a bucket's `nrun` and `heurmax`; None for anything else, which the Plan then reports as an invalid parameter (the bucket
+    document is typed, and a value such as `nrun: "abc"` must reach that report and not end the request in a validation error)."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 def effective_params(engine_id: str, preset: str, params: Dict[str, Any], seed: Optional[int],
                      free_bond_counts: List[int]) -> Tuple[Dict[str, Any], List[dict]]:
     """(effective parameters, buckets). User params override the preset; `custom` applies no preset values."""
@@ -90,7 +108,7 @@ def effective_params(engine_id: str, preset: str, params: Dict[str, Any], seed: 
         for i, (upper, values, evidence) in enumerate(rows):
             merged = {**values, **params}
             buckets.append({"label": BUCKET_LABELS[i], "max_free_bonds": upper, "ligands": counts[i], "molecules": counts[i],
-                            "nrun": merged.get("nrun"), "heurmax": merged.get("heurmax"), "warn": BUCKET_WARNINGS[i],
+                            "nrun": _count(merged.get("nrun")), "heurmax": _count(merged.get("heurmax")), "warn": BUCKET_WARNINGS[i],
                             "params": merged, "evidence": evidence})
     out.update(params)
     if seed is not None and "seed" not in params:
@@ -100,3 +118,25 @@ def effective_params(engine_id: str, preset: str, params: Dict[str, Any], seed: 
 
 def rate(engine_id: str, preset: str) -> Optional[Tuple[float, float, str]]:
     return RATES.get(engine_id, {}).get(preset_id(preset))
+
+
+def seconds_per_molecule(engine_id: str, preset: str, free_bond_counts: Optional[List[int]] = None) -> Optional[Tuple[float, float, str]]:
+    """(low, high, evidence): the seconds per molecule of a preset on an engine for molecules with these free-bond counts.
+
+    `RATES` is what was measured, on drug-like molecules. For AutoDock-GPU the molecules in a bucket that the preset only infers (`unverified` in
+    ADG_BUCKETS) are timed by `ADG_SLOW_SECONDS` instead, never faster than the preset's own rate; the answer is the average over the molecules
+    and its evidence is the weakest of the buckets that hold one. Without counts (nothing audited yet) or for any other engine it is `rate`."""
+    measured = rate(engine_id, preset)
+    pid = preset_id(preset)
+    if measured is None or engine_id != "autodock-gpu" or pid not in ADG_BUCKETS or not free_bond_counts:
+        return measured
+    low = high = 0.0
+    weakest = measured[2]
+    for free in free_bond_counts:
+        bucket = bucket_index(free)
+        evidence = ADG_BUCKETS[pid][bucket][2]
+        slow = ADG_SLOW_SECONDS.get(bucket) if evidence == "unverified" else None
+        low += max(measured[0], slow[0]) if slow else measured[0]
+        high += max(measured[1], slow[1]) if slow else measured[1]
+        weakest = max(weakest, evidence, key=_EVIDENCE_ORDER.index)
+    return low / len(free_bond_counts), high / len(free_bond_counts), weakest

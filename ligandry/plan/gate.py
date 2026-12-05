@@ -85,6 +85,14 @@ def _receptor_changes(receptor: Dict[str, Any], private: Dict[str, Any]) -> List
         if used_now != recorded:
             return [DiffChange(path="inputs.receptor.sha256", label="protein file", before=recorded, after=used_now,
                                text="Changed since you looked: protein file")]
+    # The file the engines read is the prepared one, and the plan's hash and the Record cover it. A protein prepared again after Review (a
+    # histidine override changes the prepared file and not the structure it was made from) is a protein other than the one that was reviewed.
+    prepared, prepared_recorded = private.get("prepared_receptor_path"), private.get("prepared_receptor_sha256")
+    if prepared and prepared_recorded:
+        prepared_now = file_sha(Path(prepared)) if Path(prepared).is_file() else None
+        if prepared_now != prepared_recorded:
+            return [DiffChange(path="target.prepared.sha256", label="prepared protein", before=prepared_recorded, after=prepared_now,
+                               text="Changed since you looked: prepared protein")]
     return []
 
 

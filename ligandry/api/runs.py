@@ -668,7 +668,8 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
     if not receptor or not Path(receptor).is_file():
         raise _refused("PLAN_STALE", "The protein file this plan was computed from is gone.",
                        "Changed since you looked: protein file.", current={"plan": plan, "diff": _diff_doc(["protein file"])}, plan_id=plan_id)
-    conformer_seed = int(private.get("seed") or ((plan.get("molecules") or {}).get("shape_seed")) or 42)
+    from ..plan.planner import conformer_seed_of
+    conformer_seed = conformer_seed_of(private.get("seed"), (plan.get("molecules") or {}).get("shape_seed"))     # 0 is a seed, not "unset"
     keep_waters = bool(private.get("keep_waters", False))
     histidines: Dict[str, str] = dict(private.get("histidines") or {})
     if target_id:
@@ -1003,7 +1004,8 @@ def _launch(run_id: str, config: Dict[str, Any], audits: Optional[Dict[str, Any]
         camp.histidines = dict(config.get("histidines") or {})
         camp.retype = {str(name): [int(s) for s in serials] for name, serials in (config.get("retype") or {}).items()}
         camp.retype_rule = config.get("retype_rule") or None
-        camp.conformer_seed = int(config.get("conformer_seed") or ((plan or {}).get("molecules") or {}).get("shape_seed") or 42)
+        from ..plan.planner import conformer_seed_of
+        camp.conformer_seed = conformer_seed_of(config.get("conformer_seed"), ((plan or {}).get("molecules") or {}).get("shape_seed"))
         register(run_id, camp)
 
         def work() -> None:
