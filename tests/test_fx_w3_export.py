@@ -290,3 +290,48 @@ def test_a_screens_own_stages_still_reach_its_script(home, tools):
     assert "[6] GNINA" in script and '"$GNINA"' in script
     asked_for = generate_bash_script({**CONFIG, "stage_code": "echo smuggled"})                 # a key of the generator's own is not read from a config
     assert "smuggled" not in asked_for
+
+
+# ---- N006: the zip's references include the tools that prepared the protein ----------------------------------------------------------
+def bibliography(home, preparation):
+    """The `citations.bib` of an export of a screen whose Record says `preparation` of its protein (None: a receptor the Record knows nothing of)."""
+    from ligandry.api.runstate import store
+
+    rid = make_screen(home, [ADG])
+    receptor = {"filename": "3shi_h.pdbqt", "sha256": "a" * 64}
+    store().set_record(rid, {"schema": 1, "run_id": rid, "plan_hash": "a" * 64, "citations": [],
+                             "inputs": {"receptor": {**receptor, **({"preparation": preparation} if preparation is not None else {})}}})
+    folder = unpack(build_zip(rid, home, None, citations_bibtex=True), home / f"unzipped-{rid}")
+    return (folder / "citations.bib").read_text()
+
+
+def keys_of(bib):
+    import re
+
+    return re.findall(r"^@\w+\{([^,]+),", bib, flags=re.M)
+
+
+def test_the_references_name_pdb2pqr_and_propka_when_the_record_says_they_added_the_hydrogens(home):
+    bib = bibliography(home, {"hydrogens_added": True, "ph": 7.4, "tool_versions": {"pdb2pqr": "3.6.1", "propka": "3.5.0"}, "metal_warnings": []})
+    keys = keys_of(bib)
+    assert keys == ["santosmartins2021autodockgpu", "morris2009autodock4", "jurrus2018pdb2pqr", "olsson2011propka3", "meeko", "rdkit"]
+    assert all(entry.count("{") == entry.count("}") for entry in bib.split("\n\n"))                  # every entry is whole
+    assert "10.1021/ct100578z" in bib                                                                # the PROPKA3 paper the Record itself cites
+
+
+def test_the_references_do_not_name_what_the_record_does_not_say_was_used(home):
+    for preparation in (None, {"hydrogens_added": False, "ph": None, "tool_versions": {}, "metal_warnings": []}):
+        keys = keys_of(bibliography(home, preparation))
+        assert keys == ["santosmartins2021autodockgpu", "morris2009autodock4", "meeko", "rdkit"], preparation
+
+
+def test_the_zip_and_the_record_agree_on_what_prepared_the_protein(home):
+    """The Record's own list (`record.citations`) and the zip's bibliography are two tables; a tool one names, the other does not leave out."""
+    from ligandry import exports, record as R
+
+    plan = {"plan_id": "abc123abc123", "plan_hash": "f" * 64, "engines": [{"id": "autodock-gpu"}], "reproducibility": {"versions": {"meeko": "0.8.0"}}}
+    preparation = {"hydrogens_added": True, "ph": 7.4, "tool_versions": {"pdb2pqr": "3.6.1"}, "metal_warnings": []}
+    in_the_record = {c["engine"] for c in R._citations(plan, preparation=preparation)}
+    assert {"PDB2PQR", "PROPKA"} <= in_the_record
+    in_the_zip = exports._citations(["autodock-gpu"], None, exports.preparation_tools({"record": {"inputs": {"receptor": {"preparation": preparation}}}}))
+    assert {"jurrus2018pdb2pqr", "olsson2011propka3"} <= set(keys_of(in_the_zip))
