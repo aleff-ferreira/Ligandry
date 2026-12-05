@@ -22,7 +22,7 @@ def test_smiles_variants(tmp_path):
     f.write_text("# comment\nSMILES,name\nCCO, ethanol\nc1ccccc1\tbenzene ring\nCC(=O)O\n")
     assert read_smiles(f) == [("CCO", "ethanol"), ("c1ccccc1", "benzene ring"), ("CC(=O)O", None)]
     assert [(l.name, l.smiles) for l in ingest([f], tmp_path / "s").ligands] == [
-        ("ethanol", "CCO"), ("benzene", "c1ccccc1"), ("x_3", "CC(=O)O")]          # unnamed rows are numbered after the file
+        ("ethanol", "CCO"), ("benzene_ring", "c1ccccc1"), ("x_3", "CC(=O)O")]      # the whole name, not its first word (F047); unnamed rows are numbered
 
 
 def test_sdf_is_split_into_one_staged_file_per_compound(tmp_path):
@@ -61,7 +61,7 @@ def test_names_are_unique_and_filesystem_safe(tmp_path):
     rec = "{}\n  tool\n\n  1  0  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 C   0  0\nM  END\n$$$$\n"
     f.write_text(rec.format("my/ligand 1") + rec.format("my/ligand 1") + rec.format(""))
     lib = ingest([f], tmp_path / "s")
-    assert [l.name for l in lib.ligands] == ["my_ligand", "my_ligand__2", "lib_3"]
+    assert [l.name for l in lib.ligands] == ["my_ligand_1", "my_ligand_1__2", "lib_3"]            # `my/ligand 1` whole (F047), the repeat numbered
     assert all("/" not in l.name and l.files["sdf"].parent == tmp_path / "s" for l in lib.ligands)
 
 
@@ -90,7 +90,7 @@ def test_single_structure_files_are_copied_into_staging(tmp_path):
     src.write_text("ROOT\nENDROOT\nTORSDOF 0\n")
     lib = ingest([src], tmp_path / "s")
     (lig,) = lib.ligands
-    assert lig.name == "My" and lig.files["pdbqt"].parent == tmp_path / "s" and lib.molecule_class == "pre_prepared"
+    assert lig.name == "My_Lig" and lig.files["pdbqt"].parent == tmp_path / "s" and lib.molecule_class == "pre_prepared"       # F047: not cut at the blank
 
 
 def test_missing_and_unknown_inputs_are_reported_not_fatal(tmp_path):
