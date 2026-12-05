@@ -19,7 +19,6 @@ import subprocess
 import threading
 import time
 import urllib.error
-import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Tuple
@@ -32,7 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from .. import p2rank, pocket, targets
 from ..paths import get_home
 from ..prep.tools import PrepError, find_tool
-from . import answers, capabilities, jobs
+from . import answers, capabilities, jobs, outbound
 from .errors import Fix, LigandryError, Subject
 from .problem import Decision, Notice, api_error
 
@@ -973,12 +972,14 @@ def _normalize_alphafold_id(raw_id: str) -> str:
 
 def _fetch_pdb(pdb_id: str) -> tuple:
     """`pdb_id.pdb` from RCSB (PDB format first; mmCIF when the entry has no PDB file and gemmi is available).
-    The request carries exactly the 4-character id and nothing else (contract 5.1)."""
+    The request carries exactly the 4-character id and nothing else (contract 5.1), and only when Work offline is off and
+    Settings, Privacy allows the PDB fetch: the server refuses, not only the page."""
+    outbound.require("pdb_fetch", to="target")
     exts = ["pdb"] + (["cif"] if targets._worker_python(None) else [])
     last = ""
     for ext in exts:
         try:
-            with urllib.request.urlopen(RCSB_URL.format(pdb_id=pdb_id, ext=ext), timeout=30) as resp:   # noqa: S310  fixed host
+            with outbound.open_url(RCSB_URL.format(pdb_id=pdb_id, ext=ext), timeout=30) as resp:
                 return resp.read(), ext
         except urllib.error.HTTPError as exc:
             last = f"RCSB answered {exc.code} for {pdb_id.upper()}.{ext}"
@@ -992,12 +993,13 @@ def _fetch_pdb(pdb_id: str) -> tuple:
 
 
 def _fetch_alphafold(af_id: str) -> tuple:
-    """Fetch `{af_id}-model_v4.pdb` from AlphaFold DB (EBI)."""
+    """Fetch `{af_id}-model_v4.pdb` from AlphaFold DB (EBI); the same switch as the PDB fetch decides whether it may go out."""
+    outbound.require("pdb_fetch", to="target")
     exts = ["pdb"] + (["cif"] if targets._worker_python(None) else [])
     last = ""
     for ext in exts:
         try:
-            with urllib.request.urlopen(ALPHAFOLD_URL.format(af_id=af_id, ext=ext), timeout=30) as resp:  # noqa: S310  fixed host
+            with outbound.open_url(ALPHAFOLD_URL.format(af_id=af_id, ext=ext), timeout=30) as resp:
                 return resp.read(), ext
         except urllib.error.HTTPError as exc:
             last = f"AlphaFold DB answered {exc.code} for {af_id}.{ext}"

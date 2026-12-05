@@ -255,6 +255,21 @@
   "errors.E_OFFLINE.cause": "{detail}",
   "errors.E_OFFLINE.effect": "Nothing was downloaded.",
   "errors.E_OFFLINE.todo": "Connect, or upload the file instead.",
+  "errors.E_OFFLINE.work_offline.title": "Needs the internet. Working offline is turned on in Network settings.",
+  "errors.E_OFFLINE.work_offline.cause": "Work offline is enabled.",
+  "errors.E_OFFLINE.pdb_fetch.title": "PDB fetch is turned off in Privacy settings.",
+  "errors.E_OFFLINE.pdb_fetch.cause": "Settings, Privacy: PDB fetch is off, so Ligandry does not contact the PDB or AlphaFold DB.",
+  "errors.E_OFFLINE.pdb_fetch.effect": "Nothing was fetched.",
+  "errors.E_OFFLINE.pdb_fetch.fixes": [
+    {
+      "id": "upload",
+      "label": "Upload the file instead",
+      "kind": "navigate"
+    }
+  ],
+  "errors.E_OFFLINE.compound_lookup.title": "Compound lookup is turned off in Privacy settings.",
+  "errors.E_OFFLINE.compound_lookup.cause": "Settings, Privacy: Compound lookup is off, so Ligandry does not send the name to PubChem.",
+  "errors.E_OFFLINE.compound_lookup.effect": "Nothing was looked up.",
   "errors.E_PREPARE_FAILED.title": "Preparing the protein failed",
   "errors.E_PREPARE_FAILED.cause": "{detail}",
   "errors.E_PREPARE_FAILED.effect": "The protein is not prepared; nothing else was changed.",
