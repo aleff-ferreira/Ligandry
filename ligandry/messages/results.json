@@ -624,6 +624,8 @@
   "results.molecule.diagram_title": "2D pocket pharmacophore map",
   "results.molecule.diagram_subtitle": "Radial active-site interaction layout encoded by line geometry and glyph shape; select a residue to filter the contacts table.",
   "results.molecule.diagram_summary": "{ligand}: {count} pocket residues within cutoff ({directional} directional contacts)",
+  "results.molecule.diagram_summary_partial": "{ligand}: showing {count} of {total} pocket residues within cutoff ({directional} directional contacts)",
+  "results.molecule.diagram_truncated": "Showing {count} of {total} pocket residues: strongest interactions first, then closest.",
   "results.molecule.diagram_export_svg": "Download 2D diagram (.svg)",
   "results.molecule.diagram_all_residues": "All residues",
   "results.molecule.diagram_conserved_legend": "Outer dashed halo marks multi-engine consensus residues",
