@@ -1,5 +1,6 @@
 // PocketDiagram2D: 2D radial active-site pharmacophore diagram with non-hue line/glyph encoding (L12)
 // and standalone vector SVG export resolved through themeColors (zero raw hex literals, HT02).
+// @copy-sections: results.molecule   (the Flexibility page loads this module with the rest of shared/chem and not the whole results domain)
 import { useMemo, useRef } from 'react';
 import { formatCount, formatDecimal } from '../lib';
 import { copy } from '../messages';

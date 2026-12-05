@@ -2,12 +2,19 @@
 // plus the app setting), Theme (the data attributes on <html>), Settings (server copy applied over the local one),
 // capabilities (GET /api/system features), tooltips and toasts.
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
-import { LazyMotion, MotionConfig, domAnimation } from 'motion/react';
+import { LazyMotion, MotionConfig } from 'motion/react';
 import { useEffect, type ReactNode } from 'react';
 import { settingsQuery, systemQuery, featuresOf } from '../shared/api';
 import { CapabilitiesProvider, applyAppearance, useAppearanceWriter, useUiStore, type Appearance } from '../shared/shell';
 import { ToastProvider, TooltipProvider } from '../shared/ui';
 import type { SessionState } from './session';
+
+/**
+ * The animation features of `LazyMotion`, fetched after the first paint: a `m` component renders without them and gains
+ * them when they arrive, and nothing needs them to paint. Imported statically they cost 16 KB of the 260 KB shell budget
+ * (UX_SPEC 9.2); no component renders `m` yet, so nothing waits for them.
+ */
+const loadMotionFeatures = () => import('./motionFeatures').then((module) => module.default);
 
 export function createQueryClient(): QueryClient {
   return new QueryClient({
@@ -55,7 +62,7 @@ export function AppProviders({ queryClient, session, children }: { queryClient: 
   const motion = useUiStore((s) => s.appearance.motion);
   return (
     <QueryClientProvider client={queryClient}>
-      <LazyMotion features={domAnimation} strict>
+      <LazyMotion features={loadMotionFeatures} strict>
         <MotionConfig reducedMotion={motion === 'reduce' ? 'always' : 'user'}>
           <TooltipProvider>
             <ToastProvider>

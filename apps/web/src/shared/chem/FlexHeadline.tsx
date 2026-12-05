@@ -2,6 +2,7 @@
 // clauses are text and slots (2.8): the page styles and links the slots, the copy exists once, on the server. Underline
 // carries the clause status and the accessible text repeats it in words: dotted = default, solid = chosen by you, wavy with
 // a triangle = a Decision is open. Zero rigid bodies and zero open decisions are said in words, never as a green tick.
+// @copy-sections: plan.updating   (its one word of the plan domain; the molecule page loads shared/chem without the Plan)
 import { copy } from '../messages';
 import { RigidStamp, StateGlyph, cn } from '../ui';
 import type { SentenceToken } from './types';

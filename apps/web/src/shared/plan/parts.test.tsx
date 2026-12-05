@@ -1,7 +1,7 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { NoticeRow } from './NoticeRow';
+import { NoticeRow } from '../notices';
 import { Policy, policyAnswerLabel, policyAppliedText, policyClassLabel, POLICY_ANSWERS } from './Policy';
 import { PriceTag, durationText } from './PriceTag';
 import { WhyNot } from './WhyNot';

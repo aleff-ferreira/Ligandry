@@ -23,7 +23,8 @@ export type Domain = (typeof CATALOGUE_DOMAINS)[number];
  * The first paint carries only the words it can show: `ui` and `errors`. Every other domain (about three quarters of the
  * catalogue) belongs to screens that load later, so it travels with them: `domains/<domain>.ts` registers it, and the
  * build (vite/message-domains.ts) adds that import to every module that mentions one of its ids. Nothing is imported by
- * hand, and a module that reads ids it did not write (the server's) says so with `@copy-domains: plan flex`.
+ * hand, and a module that reads ids it did not write (the server's) says so with `@copy-domains: plan flex`. A small part
+ * that needs a few words of a big domain says which with `@copy-sections: plan.notice` and gets just those words.
  */
 export const LAZY_DOMAINS = ['install', 'engines', 'plan', 'flex', 'results'] as const;
 
@@ -79,11 +80,13 @@ export function copy(id: string, params?: Params): string {
     if (import.meta.env.DEV && !warned.has(id)) {
       warned.add(id);
       const name = id.split('.')[0] ?? '';
-      const lazy = (LAZY_DOMAINS as readonly string[]).includes(name) && !registered.has(name);
+      const lazy = (LAZY_DOMAINS as readonly string[]).includes(name);
       console.warn(
-        lazy
+        lazy && !registered.has(name)
           ? `[copy] ${id}: the '${name}' domain is not loaded. A module that uses its words must contain the id as a literal, or say '@copy-domains: ${name}' in a comment`
-          : `[copy] missing catalogue id: ${id}`,
+          : lazy
+            ? `[copy] missing catalogue id: ${id} (only some words of '${name}' are loaded: a module that says '@copy-sections' must name the section of every id it reads)`
+            : `[copy] missing catalogue id: ${id}`,
       );
     }
     return id;

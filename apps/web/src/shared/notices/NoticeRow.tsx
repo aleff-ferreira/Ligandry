@@ -1,6 +1,7 @@
 // One notice of a Plan (UX_SPEC 4.8): its severity as shape plus word, the title, why and what it affects, the engine's own
 // words when it quotes one, the evidence chip and the fixes as buttons. The same row serves the Decision inbox, the Review's
 // Needs-you and Heads-up lists and the engine cards, so a notice looks the same wherever it is raised.
+// @copy-sections: plan.notice   (the four words of this row; the run and molecule pages show notices without loading the Plan)
 import type { Fix, Notice } from '../api';
 import { formatCount } from '../lib';
 import { copy } from '../messages';
