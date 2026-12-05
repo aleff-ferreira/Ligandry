@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -29,8 +29,7 @@ from .. import __version__
 from .. import settings as _settings
 from ..engines import REGISTRY
 from ..engines.describe import ORDER as ENGINE_ORDER
-from ..engines.describe import STALE_DAYS, availability
-from ..engines.records import age_days, read_record
+from ..engines.describe import Readiness, readiness
 from ..installer import Prefix, fingerprint_changes, host_fingerprint, read_journal, summarize_journal
 from ..messages import load as _catalogue
 from ..paths import get_cache, get_data, get_home, prefix_holds_data
@@ -666,34 +665,22 @@ def _pid_alive(pid: int) -> bool:
 
 
 def engine_state(engine: Any, info: Optional[SystemInfo], prefix: Path, data: Path) -> Dict[str, Any]:
-    """The strip's state from the engine's stored records only (no probe, no self-test): the same rules as the
-    engine card (`describe._state`, B6), mapped to the contract's EngineState, plus the age of the last self-test."""
-    selftest = read_record(engine.id, "selftest", data)
-    age = age_days((selftest or {}).get("finished_at"))
-    age_s = round(age * 86400, 1) if age is not None else None
-    if availability(engine, info, prefix)["status"] == "blocked":
-        state = "not_available"
-    elif not engine.detect(prefix).installed:
-        state = "not_installed"
-    elif (read_record(engine.id, "health", data) or {}).get("error"):
-        state = "needs_repair"
-    elif selftest is None:
-        state = "check_again"                                       # never tested here
-    elif not selftest.get("ok"):
-        state = "needs_repair"
-    elif age is None or age > STALE_DAYS:
-        state = "check_again"                                       # stale self-test
-    else:
-        device = (selftest.get("device") or {}).get("name")
-        names = [g.name for g in info.gpus] if info is not None else []
-        state = "check_again" if device and names and device not in names else "ready"
-    return {"id": engine.id, "state": state, "selftest_age_s": age_s}
+    """The strip's state of one engine: `describe.readiness`, the one function that decides it (R10: the Engines page,
+    Home, this strip and the component card all ask it), from the stored records only (a poll starts nothing), plus the
+    age of the last self-test."""
+    ready = readiness(engine, prefix, info, data, probe=False)
+    return {"id": engine.id, "state": ready.state, "selftest_age_s": ready.selftest_age_s}
+
+
+def engine_readiness(info: Optional[SystemInfo]) -> List[Tuple[Any, Readiness]]:
+    """Every engine with what decides its state, in the fixed card order (API_CONTRACT 4.4)."""
+    prefix, data = get_home(), get_data()
+    order = [e for e in ENGINE_ORDER if e in REGISTRY] + [e for e in REGISTRY if e not in ENGINE_ORDER]
+    return [(REGISTRY[engine_id], readiness(REGISTRY[engine_id], prefix, info, data, probe=False)) for engine_id in order]
 
 
 def engine_states(info: Optional[SystemInfo]) -> List[EngineStatus]:
-    prefix, data = get_home(), get_data()
-    order = [e for e in ENGINE_ORDER if e in REGISTRY] + [e for e in REGISTRY if e not in ENGINE_ORDER]
-    return [EngineStatus(**engine_state(REGISTRY[engine_id], info, prefix, data)) for engine_id in order]
+    return [EngineStatus(id=engine.id, state=ready.state, selftest_age_s=ready.selftest_age_s) for engine, ready in engine_readiness(info)]
 
 
 def open_decisions() -> int:

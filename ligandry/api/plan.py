@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from .. import poses as pose_layer
 from .. import record as record_module
-from ..engines import REGISTRY, Ligand
+from ..engines import Ligand
 from ..paths import get_home
 from ..plan import copy as plan_copy, gate
 from ..plan.audit import read_audit, start_audit
@@ -37,7 +37,7 @@ from ..prep.ligands import prepare_ligands
 from ..prep.meeko_worker import DEFAULT_FLEXIBILITY, RULE_SETTING, effective_flexibility, safe_name
 from ..prep.tools import PrepError
 from ..timestamps import iso_z
-from . import answers, capabilities, jobs, serverpaths
+from . import answers, capabilities, jobs, machine, serverpaths
 from .errors import LigandryError, Subject, validation_error
 from .jobs import (EndEvent, JobEvent, JobFinishedEvent, JobLogEvent, JobProgressEvent, JobRef, JobStartedEvent, ResetEvent, decode_cursor,
                    encode_cursor)
@@ -614,11 +614,8 @@ def home() -> HomeOut:
     """The next best action, computed here so the page renders `rule_id` and never a rule of its own (AC-HOME-03).
     Rules 1 and 2 (an interrupted or running install) need the installer journal of the install module; until it is
     read here they cannot fire, which the response says in `attention` when it matters."""
-    prefix = get_home()
-    engines = []
-    for engine in REGISTRY.values():
-        status = engine.detect(prefix)
-        engines.append({"id": engine.id, "name": engine.name, "state": "ready" if status.installed else "not_installed"})
+    readiness = machine.engine_readiness(machine.cached_system(max_age=float("inf")).info)   # the states /api/status and /api/engines send (R10)
+    engines = [{"id": engine.id, "state": ready.state} for engine, ready in readiness]
     runs: List[Dict[str, Any]] = []
     try:
         from .runstate import store as run_store
@@ -635,7 +632,7 @@ def home() -> HomeOut:
     running = next((r for r in runs if r["status"] in ("running", "queued")), None)
     interrupted = next((r for r in runs if r["status"] == "interrupted"), None)
     needy = next((d for d in draft_rows if d["needs_you"]), None)
-    ready = [e for e in engines if e["state"] == "ready"]
+    usable = [engine.id for engine, ready in readiness if ready.usable]                     # installed and its program starts (rule 6 and 7)
     if running is not None:
         meta = running.get("meta") or {}
         done = sum(v.get("done", 0) for v in (meta.get("engines") or {}).values())
@@ -650,7 +647,7 @@ def home() -> HomeOut:
     elif needy is not None:
         rule, card = 5, {"title": f"\"{needy['name']}\" needs {needy['needs_you']} decision{'s' if needy['needs_you'] != 1 else ''} before it can start", "body": "",
                          "primary": _fix("continue", "Continue the draft", f"/screens/new?draft={needy['id']}"), "secondary": None, "values": {"n": needy["needs_you"]}}
-    elif not ready:
+    elif not usable:
         rule, card = 6, {"title": "Set up Ligandry", "body": "Ligandry finds out what this computer can do and installs only what you choose.",
                          "primary": _fix("setup", "Set up Ligandry", "/setup"), "secondary": None, "values": {}}
     elif not runs:
@@ -659,7 +656,7 @@ def home() -> HomeOut:
     else:
         rule, card = 8, {"title": "Start a new screen", "body": "", "primary": _fix("new", "New screen", "/screens/new"), "secondary": None, "values": {}}
     return HomeOut(rule_id=rule, card=card, attention=[], attention_more=0, computer={"line": "", "details_url": "/api/system"}, recent=recent,
-                   drafts=draft_rows[:5], engines=[{"id": e["id"], "state": e["state"]} for e in engines], bridge=None)
+                   drafts=draft_rows[:5], engines=engines, bridge=None)
 
 
 # ---- the Record and the Receipts (API_CONTRACT 7.11, 7.12, 7.13) -------------------------------------------------------------
