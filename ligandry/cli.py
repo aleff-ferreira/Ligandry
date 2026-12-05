@@ -17,12 +17,14 @@ import secrets
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
+from contextlib import closing
 from pathlib import Path
 from typing import List, Optional, TextIO, Tuple
 
@@ -725,6 +727,34 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _running_screens() -> int:
+    """How many screens are running or waiting in this data folder; read-only, and 0 when there is no database yet."""
+    db = get_data() / "ligandry.db"
+    if not db.is_file():
+        return 0
+    try:
+        with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2.0)) as conn:
+            return int(conn.execute("SELECT COUNT(*) FROM runs WHERE status IN ('running', 'queued')").fetchone()[0])
+    except sqlite3.Error:
+        return 0
+
+
+def _update_blocker(prefix: Prefix, server_running: bool) -> "Optional[updater.UpdateError]":
+    """Why an update has to wait: an installation is running (the launcher would change under it), or a screen runs on the server the
+    update would stop. A screen only counts when there is a server to stop: a leftover `running` row is nobody's work."""
+    from . import updater
+
+    lock = prefix.read_lock()
+    if lock is not None and not lock.stale:
+        return updater.UpdateError("E_LOCKED", "An installation is running.", status=409,
+                                   cause=f"Installation {lock.install_id} is still running and the update would change Ligandry under it. Update when it has finished.")
+    screens = _running_screens() if server_running else 0
+    if screens:
+        return updater.UpdateError("E_RUN_ACTIVE", "A screen is running." if screens == 1 else f"{screens} screens are running.", status=409,
+                                   cause="Updating stops Ligandry, and that stops them. Wait until they finish, or stop them first.")
+    return None
+
+
 def cmd_update(args) -> int:
     """`ligandry update` (manual update control): checks GitHub Releases on request; installs only with `--yes`."""
     from . import updater
@@ -775,26 +805,44 @@ def cmd_update(args) -> int:
             note(f"See {report['html_url']}")
         return 1
 
-    info = _read_registration()
-    was_running = bool(info and _pid_alive(int(info.get("pid", 0))))
-    if was_running:
-        cmd_stop(args)
+    def refuse(exc: "updater.UpdateError", **extra) -> int:
+        if getattr(args, "json", False):
+            print(json.dumps({"ok": False, "code": exc.code, "title": exc.title, "cause": exc.cause, **extra}))
+        else:
+            say("bad", "Update", exc.title)
+            if exc.cause:
+                note(exc.cause)
+        return 1
 
+    # The running Ligandry is stopped only when nothing else can fail before the launcher changes (F123): the release is downloaded and
+    # verified first, and a running screen or installation is a reason to wait, not something to cut off.
+    info = _read_registration()
+    was_running = bool(info and _is_our_server(info))
+    busy = _update_blocker(_prefix(args), was_running)
+    if busy is not None:
+        return refuse(busy)
     try:
-        installed = updater.perform_self_update(
+        prepared = updater.prepare_self_update(
             _prefix(args).root,
             wheel_url=report["wheel_url"],
             sha256_url=report["sha256_url"],
             target_version=report["latest_version"],
         )
     except updater.UpdateError as exc:
-        if getattr(args, "json", False):
-            print(json.dumps({"ok": False, "code": exc.code, "title": exc.title, "cause": exc.cause}))
-        else:
-            say("bad", "Update", exc.title)
-            if exc.cause:
-                note(exc.cause)
+        return refuse(exc)
+    stopped = False
+    try:
+        if was_running:
+            cmd_stop(args)
+            stopped = True
+        installed = updater.install_prepared(prepared)
+    except updater.UpdateError as exc:
+        refuse(exc, **({"server_stopped": True} if stopped else {}))
+        if stopped and not getattr(args, "json", False):
+            note("Ligandry was stopped for the update and is not running. Start it again with:  ligandry open")
         return 1
+    finally:
+        prepared.cleanup()
 
     if getattr(args, "json", False):
         print(json.dumps({**report, "updated": True, **installed}, indent=2))

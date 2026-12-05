@@ -22,9 +22,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from . import __version__
 from . import settings as _settings
@@ -310,15 +311,32 @@ def verify_wheel_archive(wheel_path: Path, expected_sha256: str) -> str:
     return digest
 
 
-def perform_self_update(
+@dataclass
+class PreparedUpdate:
+    """A release that is downloaded and verified and waits to go into the launcher. Nothing has been changed yet: whoever holds it
+    decides when the running Ligandry stops, and calls `cleanup()` when it is installed or given up (F123)."""
+
+    launcher_py: Path
+    uv_cmd: str
+    wheel_path: Path
+    sha256: str
+    target_version: str
+    tmp_dir: Path
+
+    def cleanup(self) -> None:
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+
+def prepare_self_update(
     prefix_root: Path,
     *,
     wheel_url: str,
     sha256_url: str,
     target_version: str,
     timeout: float = 60.0,
-) -> Dict[str, Any]:
-    """Download, verify, and install a release wheel into ``$PREFIX/envs/launcher``."""
+) -> PreparedUpdate:
+    """Everything that can fail before the running Ligandry has to stop: online, a managed launcher, uv, the download, the checksum
+    and the wheel's interface. Raises `UpdateError`; the launcher is not touched."""
     _ensure_online()
     launcher_py = prefix_root / "envs" / "launcher" / "bin" / "python"
     if not launcher_py.is_file():
@@ -358,38 +376,64 @@ def perform_self_update(
         wheel_path.write_bytes(wheel_bytes)
         expected_sha = parse_sha256_text(sha_bytes.decode("utf-8", errors="replace"))
         verified_sha = verify_wheel_archive(wheel_path, expected_sha)
-
-        proc = subprocess.run(
-            [uv_cmd, "pip", "install", "--quiet", "--python", str(launcher_py), f"ligandry[server] @ file://{wheel_path}"],
-            capture_output=True,
-            text=True,
-        )
-        if proc.returncode != 0:
-            raise UpdateError(
-                "E_INSTALL_FAILED",
-                "uv pip install could not upgrade the launcher environment.",
-                cause=(proc.stderr or proc.stdout or "").strip() or f"exit {proc.returncode}",
-                status=500,
-            )
-
-        verify_proc = subprocess.run(
-            [str(launcher_py), "-c", "import ligandry; print(ligandry.__version__)"],
-            capture_output=True,
-            text=True,
-        )
-        if verify_proc.returncode != 0:
-            raise UpdateError(
-                "E_INSTALL_FAILED",
-                "Upgraded launcher environment failed import verification.",
-                cause=(verify_proc.stderr or verify_proc.stdout or "").strip(),
-                status=500,
-            )
-        installed_version = verify_proc.stdout.strip() or normalize_version(target_version)
-        return {
-            "previous_version": __version__,
-            "installed_version": installed_version,
-            "sha256": verified_sha,
-            "launcher_python": str(launcher_py),
-        }
-    finally:
+        return PreparedUpdate(launcher_py, uv_cmd, wheel_path, verified_sha, target_version, tmp_dir)
+    except BaseException:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+
+
+def install_prepared(prepared: PreparedUpdate) -> Dict[str, Any]:
+    """Put a prepared release into ``$PREFIX/envs/launcher`` and check that the upgraded environment imports it. This is the step that
+    changes the launcher, so a running Ligandry has to be stopped before it."""
+    proc = subprocess.run(
+        [prepared.uv_cmd, "pip", "install", "--quiet", "--python", str(prepared.launcher_py), f"ligandry[server] @ file://{prepared.wheel_path}"],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        raise UpdateError(
+            "E_INSTALL_FAILED",
+            "uv pip install could not upgrade the launcher environment.",
+            cause=(proc.stderr or proc.stdout or "").strip() or f"exit {proc.returncode}",
+            status=500,
+        )
+
+    verify_proc = subprocess.run(
+        [str(prepared.launcher_py), "-c", "import ligandry; print(ligandry.__version__)"],
+        capture_output=True,
+        text=True,
+    )
+    if verify_proc.returncode != 0:
+        raise UpdateError(
+            "E_INSTALL_FAILED",
+            "Upgraded launcher environment failed import verification.",
+            cause=(verify_proc.stderr or verify_proc.stdout or "").strip(),
+            status=500,
+        )
+    installed_version = verify_proc.stdout.strip() or normalize_version(prepared.target_version)
+    return {
+        "previous_version": __version__,
+        "installed_version": installed_version,
+        "sha256": prepared.sha256,
+        "launcher_python": str(prepared.launcher_py),
+    }
+
+
+def perform_self_update(
+    prefix_root: Path,
+    *,
+    wheel_url: str,
+    sha256_url: str,
+    target_version: str,
+    timeout: float = 60.0,
+    before_install: Optional[Callable[[], None]] = None,
+) -> Dict[str, Any]:
+    """Download, verify, and install a release wheel into ``$PREFIX/envs/launcher``. `before_install` runs once the release is verified
+    and just before the launcher is changed (the place to stop a running Ligandry)."""
+    prepared = prepare_self_update(prefix_root, wheel_url=wheel_url, sha256_url=sha256_url, target_version=target_version, timeout=timeout)
+    try:
+        if before_install is not None:
+            before_install()
+        return install_prepared(prepared)
+    finally:
+        prepared.cleanup()

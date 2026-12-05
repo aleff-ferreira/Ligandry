@@ -21,12 +21,18 @@ from ligandry import cli
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
+    """A private data folder and prefix. `cli.DEFAULT_PREFIX` was read from the environment when the module was imported, so
+    it is replaced as well (and HOME with it): no command of these tests can reach the owner's `~/.ligandry`."""
+    monkeypatch.setenv("HOME", str(tmp_path / "userhome"))
     monkeypatch.setenv("LIGANDRY_DATA", str(tmp_path / "data"))
     monkeypatch.setenv("LIGANDRY_HOME", str(tmp_path / "prefix"))
     monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setattr(cli, "DEFAULT_PREFIX", tmp_path / "prefix")
     for name in ("LIGANDRY_BOOTSTRAP", "SSH_CONNECTION", "SSH_TTY", "LIGANDRY_SIMULATE_HOST"):
         monkeypatch.delenv(name, raising=False)
     (tmp_path / "data").mkdir()
+    (tmp_path / "userhome").mkdir()
+    assert str(cli._prefix(type("Args", (), {"prefix": None})()).root).startswith(str(tmp_path))
     return tmp_path
 
 
@@ -54,6 +60,124 @@ def fake_server():
     if proc.poll() is None:
         proc.kill()
     proc.wait()
+
+
+from ligandry import settings, updater                                   # noqa: E402
+from ligandry.installer import Prefix                                    # noqa: E402
+from ligandry.runstore import RunStore                                   # noqa: E402
+
+RELEASE = {"current_version": "0.0.1", "latest_version": "9.9.9", "tag_name": "v9.9.9", "update_available": True, "published_at": None,
+           "html_url": "https://example.test/releases/v9.9.9", "wheel_url": "https://example.test/ligandry-9.9.9-py3-none-any.whl",
+           "sha256_url": "https://example.test/ligandry-9.9.9-py3-none-any.whl.sha256", "checked_at": "2026-12-05T00:00:00.000Z", "note": None}
+
+
+@pytest.fixture
+def update_env(home, monkeypatch):
+    settings.apply({"network": {"work_offline": False}})
+    monkeypatch.setattr(updater, "check_latest_release", lambda *a, **k: dict(RELEASE))
+    return home
+
+
+def prepared_at(home: Path) -> "updater.PreparedUpdate":
+    work = home / "prefix" / "tmp" / "update-x"
+    work.mkdir(parents=True)
+    wheel = work / "ligandry-9.9.9-py3-none-any.whl"
+    wheel.write_bytes(b"wheel")
+    return updater.PreparedUpdate(launcher_py=home / "prefix" / "envs" / "launcher" / "bin" / "python", uv_cmd="uv", wheel_path=wheel,
+                                  sha256="0" * 64, target_version="9.9.9", tmp_dir=work)
+
+
+# ---- F123: update --yes --------------------------------------------------------------------------------------------------------
+def test_a_failed_update_check_of_the_preconditions_leaves_the_running_server_alone(update_env, fake_server, capsys):
+    """No managed launcher (a git checkout, E_DEV_INSTALL) is known before anything is downloaded; it must not cost the user their server."""
+    register(update_env, fake_server.pid)
+    assert cli.main(["update", "--yes", "--json"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is False and out["code"] == "E_DEV_INSTALL"
+    assert fake_server.poll() is None and cli._is_our_server(cli._read_registration())
+    assert (update_env / "data" / "server.json").exists()
+
+
+def test_every_precondition_failure_is_reported_before_the_server_is_stopped(update_env, fake_server, monkeypatch, capsys):
+    register(update_env, fake_server.pid)
+    for code in ("E_OFFLINE", "E_CHECKSUM", "E_WHEEL_INVALID", "E_MISSING_UV"):
+        def refuse(*a, _code=code, **k):
+            raise updater.UpdateError(_code, f"{_code} happened", cause="because", status=409)
+        monkeypatch.setattr(updater, "prepare_self_update", refuse)
+        assert cli.main(["update", "--yes", "--json"]) == 1
+        assert json.loads(capsys.readouterr().out)["code"] == code
+        assert fake_server.poll() is None
+    assert cli.main(["update", "--yes"]) == 1
+    assert "stopped" not in capsys.readouterr().out.lower()
+
+
+def test_the_server_stops_only_between_the_download_and_the_install_and_the_download_is_cleaned_up(update_env, fake_server, monkeypatch, capsys):
+    register(update_env, fake_server.pid)
+    prepared = prepared_at(update_env)
+    order = []
+    monkeypatch.setattr(updater, "prepare_self_update", lambda *a, **k: order.append("prepare") or prepared)
+    monkeypatch.setattr(cli, "cmd_stop", lambda args: order.append("stop") or 0)
+    monkeypatch.setattr(updater, "install_prepared", lambda p: order.append("install") or {"previous_version": "0.0.1", "installed_version": "9.9.9",
+                                                                                           "sha256": p.sha256, "launcher_python": str(p.launcher_py)})
+    assert cli.main(["update", "--yes"]) == 0
+    assert order == ["prepare", "stop", "install"]
+    out = capsys.readouterr().out
+    assert "updated from 0.0.1" in out and "ligandry open" in out
+    assert not prepared.tmp_dir.exists()
+
+
+def test_when_the_install_fails_the_user_is_told_the_server_was_stopped_and_how_to_start_it(update_env, fake_server, monkeypatch, capsys):
+    register(update_env, fake_server.pid)
+    prepared = prepared_at(update_env)
+    monkeypatch.setattr(updater, "prepare_self_update", lambda *a, **k: prepared)
+
+    def broken(p):
+        raise updater.UpdateError("E_INSTALL_FAILED", "uv pip install could not upgrade the launcher environment.", cause="disk full", status=500)
+
+    monkeypatch.setattr(updater, "install_prepared", broken)
+    assert cli.main(["update", "--yes"]) == 1
+    out = capsys.readouterr().out
+    assert "uv pip install could not upgrade" in out and "disk full" in out
+    assert "ligandry open" in out and "was stopped" in out
+    assert not cli._pid_alive(fake_server.pid)                               # it was stopped for the install, as the message says
+    assert not prepared.tmp_dir.exists()
+
+
+def test_a_failed_install_says_so_in_json_too(update_env, fake_server, monkeypatch, capsys):
+    register(update_env, fake_server.pid)
+    monkeypatch.setattr(updater, "prepare_self_update", lambda *a, **k: prepared_at(update_env))
+    monkeypatch.setattr(updater, "install_prepared", lambda p: (_ for _ in ()).throw(updater.UpdateError("E_INSTALL_FAILED", "uv pip install failed", status=500)))
+    assert cli.main(["update", "--yes", "--json"]) == 1
+    out = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert out["code"] == "E_INSTALL_FAILED" and out["server_stopped"] is True
+
+
+def test_an_update_is_refused_while_an_installation_runs(update_env, fake_server, monkeypatch, capsys):
+    register(update_env, fake_server.pid)
+    Prefix(update_env / "prefix").root.mkdir(parents=True, exist_ok=True)
+    (update_env / "prefix" / ".install.lock").write_text(json.dumps({"pid": os.getpid(), "install_id": "aaaaaaaaaaaa", "started_at": "2026-12-05T00:00:00Z", "face": "browser"}))
+    monkeypatch.setattr(updater, "prepare_self_update", lambda *a, **k: pytest.fail("nothing is downloaded for an update that is refused"))
+    assert cli.main(["update", "--yes", "--json"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is False and out["code"] == "E_LOCKED" and "installation" in out["title"].lower()
+    assert fake_server.poll() is None
+
+
+def test_an_update_is_refused_while_a_screen_runs_on_the_server_that_would_be_stopped(update_env, fake_server, monkeypatch, capsys):
+    register(update_env, fake_server.pid)
+    store = RunStore(update_env / "data" / "ligandry.db")
+    run_id = store.create_run("a screen", {})
+    store.set_status(run_id, "running")
+    store.close()
+    monkeypatch.setattr(updater, "prepare_self_update", lambda *a, **k: pytest.fail("nothing is downloaded for an update that is refused"))
+    assert cli.main(["update", "--yes", "--json"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is False and out["code"] == "E_RUN_ACTIVE" and "screen" in out["title"].lower()
+    assert fake_server.poll() is None
+    (update_env / "data" / "server.json").unlink()                          # no server to stop: a leftover 'running' row is nobody's work
+    monkeypatch.setattr(updater, "prepare_self_update", lambda *a, **k: (_ for _ in ()).throw(updater.UpdateError("E_DEV_INSTALL", "no launcher")))
+    assert cli.main(["update", "--yes", "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["code"] == "E_DEV_INSTALL"
 
 
 # ---- F122: stop ----------------------------------------------------------------------------------------------------------------
