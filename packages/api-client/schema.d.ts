@@ -3533,7 +3533,7 @@ export type components = {
             molecule?: {
                 sentence: string;
                 /** @enum {string} */
-                treatment: "free_bonds_from_file" | "own_perception_or_file" | "generated";
+                treatment: "free_bonds_from_file" | "own_perception_or_file" | "generated" | "smiles_text";
             };
             name: string;
             /** @enum {string} */
@@ -3551,7 +3551,7 @@ export type components = {
             protein?: {
                 sentence: string;
                 /** @enum {string} */
-                treatment: "rigid" | "rigid_unless_flexres" | "predicted" | "moves";
+                treatment: "rigid" | "rigid_unless_flexres" | "predicted" | "moves" | "not_used";
             };
             quality_bands?: components["schemas"]["QualityBands"] | null;
             reads_file?: components["schemas"]["ReadsFile"];
@@ -3606,7 +3606,7 @@ export type components = {
             seconds?: number;
             version: string | null;
         };
-        /** @description 'autodock-gpu' | 'gnina' | 'vina-gpu' | 'boltz2' | 'dynamicbind' or an engine registered by tests */
+        /** @description 'autodock-gpu' | 'gnina' | 'vina-gpu' | 'boltz2' | 'dynamicbind' | 'cellgemma' or an engine registered by tests */
         EngineId: string;
         /** @description JSON Schema (type, properties, required, enum, default, minimum, maximum, title, items) plus x-ligandry */
         EngineSchema: {
@@ -5601,7 +5601,7 @@ export type components = {
             molecule: {
                 sentence: string;
                 /** @enum {string} */
-                treatment: "free_bonds_from_file" | "own_perception_or_file" | "generated";
+                treatment: "free_bonds_from_file" | "own_perception_or_file" | "generated" | "smiles_text";
             };
             name: string;
             preset: {
@@ -5616,7 +5616,7 @@ export type components = {
             protein: {
                 sentence: string;
                 /** @enum {string} */
-                treatment: "rigid" | "rigid_unless_flexres" | "predicted" | "moves";
+                treatment: "rigid" | "rigid_unless_flexres" | "predicted" | "moves" | "not_used";
             };
             reads_file: components["schemas"]["ReadsFile"];
             reads_file_reason: string;
@@ -5984,7 +5984,7 @@ export type components = {
                 remote_possible: boolean;
             }[];
             /** @enum {string} */
-            id: "starter" | "minimal" | "docking" | "full" | "hpc-worker" | "example_only" | "gnina" | "boltz2" | "dynamicbind";
+            id: "starter" | "minimal" | "docking" | "full" | "hpc-worker" | "example_only" | "gnina" | "boltz2" | "dynamicbind" | "cellgemma";
             peak_bytes: number;
             preselected: boolean;
             reason: string | null;

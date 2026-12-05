@@ -25,6 +25,20 @@ export function engineKey(id: string): EngineKey | null {
   return ENGINE_KEY[id] ?? null;
 }
 
+/**
+ * Engines the token table of 8.3 has no accent colour or marker for (the table holds five, and a sixth hue has to pass the
+ * colour-blind separation check of every pair, which is a design decision of its own): the name and monogram to print, in the
+ * neutral ink the chip already uses for an engine it does not know.
+ */
+const UNTOKENED_ENGINES: Record<string, { name: string; monogram: string }> = {
+  cellgemma: { name: 'CellGemma', monogram: 'CG' },
+};
+
+/** The display name of an engine id: the token's name, else the untokened table's, else the id itself. */
+export function engineDisplayName(id: string): string | null {
+  return UNTOKENED_ENGINES[id]?.name ?? null;
+}
+
 export interface EngineChipProps extends HTMLAttributes<HTMLSpanElement> {
   /** API id (`autodock-gpu`) or token key (`ad`). */
   engine: string;
@@ -37,8 +51,9 @@ export interface EngineChipProps extends HTMLAttributes<HTMLSpanElement> {
 /** A rectangle on bg-2 with a 3 px leading bar in the engine accent and the monogram in ink (8.3). */
 export function EngineChip({ engine, full = false, verified = true, className, ...rest }: EngineChipProps) {
   const key = engineKey(engine);
-  const name = key ? engineTokens[key].name : engine;
-  const monogram = key ? engineTokens[key].monogram : engine.slice(0, 2).toUpperCase();
+  const untokened = key ? undefined : UNTOKENED_ENGINES[engine];
+  const name = key ? engineTokens[key].name : (untokened?.name ?? engine);
+  const monogram = key ? engineTokens[key].monogram : (untokened?.monogram ?? engine.slice(0, 2).toUpperCase());
   return (
     <span
       className={cn('inline-flex h-6 items-stretch overflow-hidden rounded-1 border border-line-2 bg-surface-2 align-middle text-[13px] font-[600] text-ink', className)}

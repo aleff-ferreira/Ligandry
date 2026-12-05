@@ -28,7 +28,7 @@ import {
   updateSelection,
   writeRecord,
 } from '../../shared/system';
-import { engineKey, Banner, Button, EmptyState, ErrorPanel, Progress, Sheet, Skeleton } from '../../shared/ui';
+import { engineDisplayName, engineKey, Banner, Button, EmptyState, ErrorPanel, Progress, Sheet, Skeleton } from '../../shared/ui';
 import { engines as engineTokens } from '../../shared/theme';
 import { FailureCard } from './FailureCard';
 import { SetupFrame } from './SetupFrame';
@@ -45,7 +45,7 @@ type Act =
 
 function engineName(id: string): string {
   const key = engineKey(id);
-  return key ? engineTokens[key].name : id;
+  return key ? engineTokens[key].name : (engineDisplayName(id) ?? id);
 }
 
 /** A clock that ticks once a second while it is asked to, for the elapsed time of a bar that has no percentage. */

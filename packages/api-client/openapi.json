@@ -19096,7 +19096,7 @@
       },
       "EngineId": {
         "type": "string",
-        "description": "'autodock-gpu' | 'gnina' | 'vina-gpu' | 'boltz2' | 'dynamicbind' or an engine registered by tests"
+        "description": "'autodock-gpu' | 'gnina' | 'vina-gpu' | 'boltz2' | 'dynamicbind' | 'cellgemma' or an engine registered by tests"
       },
       "ReadsFile": {
         "type": "string",
@@ -23180,7 +23180,8 @@
               "example_only",
               "gnina",
               "boltz2",
-              "dynamicbind"
+              "dynamicbind",
+              "cellgemma"
             ]
           },
           "title": {
@@ -26214,7 +26215,8 @@
                   "rigid",
                   "rigid_unless_flexres",
                   "predicted",
-                  "moves"
+                  "moves",
+                  "not_used"
                 ]
               },
               "sentence": {
@@ -26234,7 +26236,8 @@
                 "enum": [
                   "free_bonds_from_file",
                   "own_perception_or_file",
-                  "generated"
+                  "generated",
+                  "smiles_text"
                 ]
               },
               "sentence": {
@@ -31934,7 +31937,8 @@
                   "rigid",
                   "rigid_unless_flexres",
                   "predicted",
-                  "moves"
+                  "moves",
+                  "not_used"
                 ]
               },
               "sentence": {
@@ -31954,7 +31958,8 @@
                 "enum": [
                   "free_bonds_from_file",
                   "own_perception_or_file",
-                  "generated"
+                  "generated",
+                  "smiles_text"
                 ]
               },
               "sentence": {
