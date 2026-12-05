@@ -9,8 +9,10 @@ when stdout is not a terminal.
 from __future__ import annotations
 
 import argparse
+import copy
 import getpass
 import json
+import logging
 import os
 import platform
 import secrets
@@ -353,6 +355,54 @@ class LaunchFailed(Exception):
         self.log, self.code = log, code
 
 
+SERVER_LOG_BYTES = 5 * 1024 * 1024         # the launcher starts a new server.log, at the next start, once it is past this size
+SERVER_LOG_KEEP = 3                        # and keeps this many older ones (server.log.1 is the newest)
+
+
+def _open_server_log(path: Path):
+    """The file the detached server writes to, opened for appending. Only its owner may read it (it names what a person works on), the
+    mode of one an earlier version made is corrected, and past SERVER_LOG_BYTES the old one is kept aside (a few generations) instead of
+    the file growing for ever: a real one reached 11 MB and 162,000 lines (F150)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if path.is_file() and path.stat().st_size > SERVER_LOG_BYTES:
+            for n in range(SERVER_LOG_KEEP, 1, -1):
+                older = path.with_name(f"{path.name}.{n - 1}")
+                if older.exists():
+                    os.replace(older, path.with_name(f"{path.name}.{n}"))
+            os.replace(path, path.with_name(f"{path.name}.1"))
+    except OSError:
+        pass                                                   # a log that cannot be rotated is still a log
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+    except OSError:
+        pass
+    return os.fdopen(fd, "ab")
+
+
+class _FailedRequestsOnly(logging.Filter):
+    """Keeps the access-log lines of requests that failed (status 400 and above). A browser polls /api/install, /api/status and /api/health
+    all the time, and those lines were 95% of a real server.log without telling anyone anything."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            return int(record.args[4]) >= 400                 # uvicorn: (client, method, path, http version, status)
+        except (TypeError, ValueError, IndexError):
+            return True                                        # never lose a line this cannot read
+
+
+def _server_log_config(level: str) -> dict:
+    """uvicorn's logging configuration, with the access log reduced to the failed requests unless Log detail (Settings, Advanced) is `debug`."""
+    from uvicorn.config import LOGGING_CONFIG
+
+    config = copy.deepcopy(LOGGING_CONFIG)
+    if level != "debug":
+        config["filters"] = {"failed_requests_only": {"()": _FailedRequestsOnly}}
+        config["loggers"]["uvicorn.access"]["filters"] = ["failed_requests_only"]
+    return config
+
+
 def _start_server(port: int) -> Tuple[dict, str]:
     """Start the detached server: own session (closing the terminal never stops it, MD17), output in the data
     folder's log, the first token and the control key handed over its stdin so neither is on disk or in `ps`.
@@ -362,7 +412,7 @@ def _start_server(port: int) -> Tuple[dict, str]:
     log_path = data / "logs" / "server.log"
     token, control = secrets.token_hex(16), secrets.token_hex(16)
     cmd = [sys.executable, "-m", "ligandry.cli", "serve", "--port", str(port), "--launcher"]
-    with log_path.open("ab") as log:
+    with _open_server_log(log_path) as log:
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
                                 start_new_session=True, cwd=str(data), text=True)
     assert proc.stdin is not None
@@ -667,7 +717,9 @@ def cmd_serve(args) -> int:
     session.on_quit = _quit_soon
     if web_state(web_dir()) != "built":
         print(f"[!!] Web interface   {NO_INTERFACE} (the API is served, the page is not)", file=sys.stderr)
-    uvicorn.run("ligandry.api.app:app", host=host, port=args.port, reload=False)
+    level = str((_settings.effective().get("advanced") or {}).get("log_level") or "info").lower()     # Log detail (Settings, Advanced)
+    level = level if level in ("info", "debug") else "info"
+    uvicorn.run("ligandry.api.app:app", host=host, port=args.port, reload=False, log_level=level, log_config=_server_log_config(level))
     return 0
 
 
