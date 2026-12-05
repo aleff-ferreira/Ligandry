@@ -1,6 +1,7 @@
 // Unit tests for the PHYSICAL CHECKS tab (API_CONTRACT 9.6): a diagnostic, never a filter; every state printed; no raw placeholder on screen.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { validityQuery, validityReferenceQuery } from '../../shared/api';
 import { CapabilitiesProvider } from '../../shared/shell';
@@ -215,5 +216,48 @@ describe('ValidityPanel', () => {
     const { container } = mount(doc);
     expect(container.querySelector('[data-non-donor-metal-banner="a-pass"]')).toBeNull();
     expect(screen.queryByText('Non-donor metal clash')).toBeNull();
+  });
+
+  describe('F175: one panel per molecule', () => {
+    const forLigand = (ligand: string, poseId: string) => ({ ...DOC, ligand, engines: { 'autodock-gpu': { ...DOC.engines['autodock-gpu'], poses: [pose(poseId, 'passes', checks())] } } });
+    const wrap = (qc: QueryClient, ligand: string) => (
+      <QueryClientProvider client={qc}>
+        <CapabilitiesProvider flags={{ pose_validity: true }} loaded>
+          <TooltipProvider>
+            <ToastProvider>
+              <ValidityPanel id="run-1" ligand={ligand} />
+            </ToastProvider>
+          </TooltipProvider>
+        </CapabilitiesProvider>
+      </QueryClientProvider>
+    );
+    const client = () => new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchOnMount: false, refetchOnWindowFocus: false } } });
+
+    it("never prints the previous molecule's verdicts under the next molecule while its checks load", () => {
+      const qc = client();
+      qc.setQueryData(validityReferenceQuery().queryKey, REFERENCE as never);
+      qc.setQueryData(validityQuery('run-1', 'mol-a', 'top').queryKey, forLigand('mol-a', 'A-pose-1') as never);
+      void qc.prefetchQuery({ queryKey: validityQuery('run-1', 'mol-b', 'top').queryKey, queryFn: () => new Promise(() => undefined) }); // the checks of the next molecule take a few seconds
+      const view = render(wrap(qc, 'mol-a'));
+      expect(view.container.querySelector('[data-pose-validity="A-pose-1"]')).toBeTruthy();
+      view.rerender(wrap(qc, 'mol-b'));
+      expect(view.container.querySelector('[data-validity-panel]')).toBeTruthy();
+      expect(view.container.querySelector('[data-pose-validity]')).toBeNull();
+      expect(screen.queryByText('Passes the published checks')).toBeNull();
+    });
+
+    it('asks again for the top pose of the next molecule: `Check every pose` belongs to the molecule it was pressed for', async () => {
+      const qc = client();
+      qc.setQueryData(validityReferenceQuery().queryKey, REFERENCE as never);
+      qc.setQueryData(validityQuery('run-1', 'mol-a', 'top').queryKey, forLigand('mol-a', 'A-pose-1') as never);
+      qc.setQueryData(validityQuery('run-1', 'mol-a', 'all').queryKey, forLigand('mol-a', 'A-pose-1') as never);
+      qc.setQueryData(validityQuery('run-1', 'mol-b', 'top').queryKey, forLigand('mol-b', 'B-pose-1') as never);
+      const view = render(wrap(qc, 'mol-a'));
+      await userEvent.setup().click(screen.getByRole('button', { name: 'Check every pose' }));
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Check every pose' })).toBeNull()); // the scope is now `all`
+      view.rerender(wrap(qc, 'mol-b'));
+      expect(view.container.querySelector('[data-pose-validity="B-pose-1"]')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Check every pose' })).toBeTruthy();
+    });
   });
 });
