@@ -96,8 +96,10 @@ These are the ones that break a build, not advice:
    To add copy, append to the Python-side file your stream owns and regenerate.
    Only `ui` and `errors` ship in the first paint; the other domains load with the routes that use them (the build
    attaches them to each module that mentions one of their ids, `vite/message-domains.ts`). Shared building blocks that
-   load at first paint may use only those two; `test/message-domains.test.ts` says which file does not. See
-   `ligandry/messages/README.md`, "How the web bundle carries it".
+   load at first paint may use only those two; `test/message-domains.test.ts` says which file does not. A small part
+   that needs a few words of a big domain says which section it reads (`@copy-sections: plan.notice`) and gets only
+   those words, which keeps the weight of a page down (9.2); the same test checks that it reads nothing else of that
+   domain. See `ligandry/messages/README.md`, "How the web bundle carries it".
 3. **Every number is a `Figure` with a provenance basis** (8.12, L3), in one of its eight states. A blank cell is a
    bug (L6), and `ligandry/figure-requires-provenance` fails a `Figure` without a basis.
 4. **Every disabled control states its reason** next to it (2.8), linked with `aria-describedby`. No dead buttons.
