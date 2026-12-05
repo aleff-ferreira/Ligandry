@@ -144,7 +144,7 @@ describe('AutoDock-GPU result (F171, F172, F173, F170)', () => {
     await m.router.load();
     await screen.findByRole('heading', { name: LIGAND });
     const range = card(m.container, 'autodock-gpu:ki_uM').querySelector('[data-ki-range]');
-    expect(range?.textContent).toBe('Range for the usual docking error: 210 nM to 180 µM');
+    expect(range?.textContent?.replace(/\s/g, ' ')).toBe('Range for the usual docking error: 210 nM to 180 µM');      // the units are set apart by a no-break space
   });
 
   it('F171 says how the search ended in the engine\'s own words, with the numbers the DLG gave', async () => {
