@@ -4,7 +4,8 @@
 //
 // Rules it keeps (UX_SPEC 6.5, 8.8, 9.2): it draws only while something changes (no idle loop), only while the canvas is
 // visible, never animates under reduced motion (the camera and fades cut), re-reads the design tokens when the theme
-// changes, frees every GPU object on dispose, and survives a lost context by rebuilding from its CPU data.
+// changes, frees every GPU object on dispose (and gives the context back when its canvas has left the page), and survives a
+// lost context by rebuilding from its CPU data.
 import { formatCount, formatDecimal } from '../lib';
 import { copy } from '../messages';
 import { HANDLE_IDS, handlePosition, sameBox } from './box';
@@ -35,13 +36,14 @@ import { MEASURE_ATOMS, candidateOrder, measurementOf, stepIndex, type Candidate
 import { vdistance, vdot, vlength } from './math';
 import { niceScaleBar, TRIAD_RADIUS } from './overlay';
 import { buildPalette, ENGINE_SLOT, SLOT, slotColor, type Palette } from './palette';
+import { poseNames } from './poseNames';
 import { rolesKey } from './roles';
 import { pickNearest } from './picking';
 import { POCKET_CUTOFF, STICK_RESIDUES } from './limits';
 import { buildPocket, buildPose, buildReceptor, CYLINDER_FLOATS, LAYER, LAYER_COUNT, pocketNames, POSE_LAYERS, selectPocket, type PartData, type PickSet, type PoseBuild, type ReceptorBuild } from './scene';
 import { parseStructure, type Structure } from './structure';
 import { createDotSurface } from './surface';
-import { themeColors } from '../theme';
+import { engines as engineTokens, themeColors } from '../theme';
 import { engineKey } from '../ui';
 import { flipRows, matteOverWhiteAndBlack, publicationRatio, scaleBarBox, withFullAlpha, type SnapshotVariant } from './snapshot';
 import { CameraRig, Fade } from './tween';
@@ -63,7 +65,9 @@ const SELECTION_ALPHA = 0.5;
 
 interface PoseEntry {
   id: string;
+  /** What the page calls the pose: the name it has in a sentence (the id is an opaque key). */
   label: string;
+  engine: string | undefined;
   text: string;
   structure: Structure;
   part: PartData;
@@ -334,7 +338,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
    * it over white and over black and keeping the difference. None of them has any of the page's controls: the canvas holds
    * only the scene.
    */
-  async function makeImage(variant: SnapshotVariant): Promise<Blob | null> {
+  async function renderImage(variant: SnapshotVariant): Promise<Blob | null> {
     if (lost || disposed || !renderer) return null;
     const toBlob = (c: HTMLCanvasElement) => new Promise<Blob | null>((resolve) => c.toBlob((blob) => resolve(blob), 'image/png'));
     if (variant === 'theme') {
@@ -358,6 +362,20 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     ctx.putImageData(new ImageData(pixels, width, height), 0, 0);
     if (variant === 'publication') drawScaleBar(ctx, height, ratio, slotColor(base, SLOT.INK));
     return toBlob(out);
+  }
+
+  /**
+   * The image, or null when it cannot be made (the contract of `snapshot`, and what the page turns into "could not be made in this
+   * browser"). A GPU that cannot allocate the off-screen target (the one at twice the pixels, most of all) makes the renderer
+   * throw: that must not escape as a rejection, which nothing awaits, with the page left saying it is preparing an image.
+   */
+  async function makeImage(variant: SnapshotVariant): Promise<Blob | null> {
+    try {
+      return await renderImage(variant);
+    } catch (error) {
+      console.error('[viewer] the image could not be made', error);
+      return null;
+    }
   }
 
   // ---- overlays ---------------------------------------------------------------------------------------------------
@@ -424,11 +442,13 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   /**
    * Brings the drawn poses in line with `next`. `changed` is a different set of poses or different coordinates (a new scene: the
    * camera may reframe and the picks are cleared); `rolesOnly` is the same file with other bond roles drawn on it, which is an
-   * overlay being switched, not a new scene, so the camera and the person's picks stay where they are.
+   * overlay being switched, not a new scene, so the camera and the person's picks stay where they are. `renamed` is a pose that
+   * is called something else now (the words that name its atoms change, the atoms do not).
    */
-  function reconcilePoses(next: ViewerPoseOverlay[], showRoles: boolean): { changed: boolean; rolesOnly: boolean } {
+  function reconcilePoses(next: ViewerPoseOverlay[], showRoles: boolean): { changed: boolean; rolesOnly: boolean; renamed: boolean } {
     let changed = false;
     let rolesOnly = false;
+    let renamed = false;
     const animate = !reducedMotion() && (poses.length > 0 || receptor !== null);
     const wanted = new Set(next.map((p) => p.id));
     for (const entry of poses) {
@@ -442,9 +462,19 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       const roles = showRoles ? (overlay.roles ?? null) : null;
       const key = rolesKey(roles);
       const colorSlot = poseSlot(overlay, ordinal);
-      const existing = poses.find((p) => p.id === overlay.id && !p.leaving);
+      // A pose asked for again while it is still fading out is the same pose: it comes back, from where its fade had got to. A
+      // second entry under its id would share the renderer part of the first (the parts are kept by id), and when the first fade
+      // ended it would take the second's part away: the page counting a pose that is no longer drawn.
+      const existing = poses.find((p) => p.id === overlay.id && !p.leaving) ?? poses.find((p) => p.id === overlay.id);
       if (existing) {
+        if (existing.leaving) {
+          existing.leaving = false;
+          existing.fade.to(1, !animate);
+          changed = true;
+        }
+        if (existing.label !== overlay.label || existing.engine !== overlay.engine) renamed = true;
         existing.label = overlay.label;
+        existing.engine = overlay.engine;
         if (existing.text === overlay.structureText && existing.rolesKey === key && existing.colorSlot === colorSlot) return;
         // Same pose id, new coordinates or other roles: replace in place.
         const sameFile = existing.text === overlay.structureText;
@@ -471,12 +501,12 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       const built = buildPose(structure, overlay.id, layer, colorSlot, roles, overlay.tint === 'peptide');
       const fade = new Fade(animate ? 0 : 1);
       fade.to(1, !animate);
-      poses.push({ id: overlay.id, label: overlay.label, text: overlay.structureText, structure, part: built.part, layer, colorSlot, fade, leaving: false, hydrogensHidden: built.hydrogensHidden, statesOrders: built.statesOrders, rolesKey: key, roles: built.roles, ligandXyz: built.ligandXyz, induced: built.induced });
+      poses.push({ id: overlay.id, label: overlay.label, engine: overlay.engine, text: overlay.structureText, structure, part: built.part, layer, colorSlot, fade, leaving: false, hydrogensHidden: built.hydrogensHidden, statesOrders: built.statesOrders, rolesKey: key, roles: built.roles, ligandXyz: built.ligandXyz, induced: built.induced });
       layerAlpha[layer] = fade.opacity;
       renderer?.setPart(`pose:${overlay.id}`, built.part);
       changed = true;
     });
-    return { changed, rolesOnly };
+    return { changed, rolesOnly, renamed };
   }
 
   function rebuildReceptor(text: string | null): void {
@@ -627,17 +657,33 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     return { set: best.set, index: best.index, info: best.set.describe(best.index) };
   }
 
+  /**
+   * What a pose is called in a sentence: the label the page gave it, told apart from another pose of the same label by its engine.
+   * It is read when the sentence is made, never kept with the atom: a pose that is renamed without moving keeps the part it was
+   * built as, and the picks it answers must say the new name. (`PickInfo.pose` is the pose's id, an opaque key.)
+   */
+  const poseName = (id: string): string => {
+    const engineName = (engine: string): string => {
+      const key = engineKey(engine);
+      return key ? engineTokens[key].name : engine;
+    };
+    const named = poseNames(poses.filter((p) => !p.leaving), engineName).get(id);
+    if (named !== undefined) return named;
+    // A pose on its way out is not in the list any more but still has its label.
+    return poses.find((p) => p.id === id)?.label || id;
+  };
+
   const describePick = (info: PickInfo): string => {
     const xyz = { x: formatDecimal(info.xyz[0], 2), y: formatDecimal(info.xyz[1], 2), z: formatDecimal(info.xyz[2], 2) };
     if (info.kind === 'residue') return copy('ui.viewer.pick_residue', { residue: info.residue, chain: info.chain, ...xyz });
-    if (info.pose) return copy('ui.viewer.pick_pose_atom', { element: info.element, atom: info.atom, pose: info.pose, ...xyz });
+    if (info.pose) return copy('ui.viewer.pick_pose_atom', { element: info.element, atom: info.atom, pose: poseName(info.pose), ...xyz });
     return copy('ui.viewer.pick_atom', { element: info.element, atom: info.atom, residue: info.residue, chain: info.chain, ...xyz });
   };
 
   /** An atom in a sentence: the pose's name for a ligand atom, the residue and chain for the protein's (a number alone is ambiguous across chains). */
   const describeShort = (info: PickInfo): string => {
     if (info.kind === 'residue') return `${info.residue} ${info.chain}`;
-    return info.pose ? `${info.element} ${info.atom} ${info.pose}` : `${info.element} ${info.atom} ${info.residue} ${info.chain}`;
+    return info.pose ? `${info.element} ${info.atom} ${poseName(info.pose)}` : `${info.element} ${info.atom} ${info.residue} ${info.chain}`;
   };
 
   /** The tooltip shows what the pointer is over, or else the atom the keyboard cursor stands on, at its place on screen. */
@@ -1174,6 +1220,8 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
         if (!userMoved) reframe = true;
       }
       if (reframe) pendingFrame = { which: pocketSphere() ? 'pocket' : 'protein', resetAngles: previous === null };
+      // A tooltip that is showing a pose's atom says the pose's name as it is now.
+      if (reconciled.renamed) syncTooltip();
       for (const id of HANDLE_IDS) els.handles[id].dataset.active = String(id === next.activeHandle);
       if (next.surface !== surfaceWanted) {
         surfaceWanted = next.surface;
@@ -1229,10 +1277,15 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       reader.dispose();
       renderer?.dispose();
       renderer = null;
-      // The GPU objects are freed above. The context itself goes with the canvas; a canvas that stays mounted (React
-      // strict mode mounts twice) can be given a new viewer, which a context lost on purpose could not.
+      // The GPU objects are freed above. The context itself goes back to the browser when its canvas has left the page (React
+      // removes the canvas, then runs the cleanup that gets here): nobody can draw on it again, and a browser keeps only about
+      // sixteen live contexts and drops the oldest past that, which a context left to the collector counts against until it
+      // runs. A canvas that is still in the page (React strict mode mounts twice; a hot reload) can be given a new viewer, which
+      // a context lost on purpose could not serve, so that one keeps its context. The listeners are off already: giving a
+      // context back must not read as the browser losing it.
       canvas.width = 1;
       canvas.height = 1;
+      if (!canvas.isConnected) gl.getExtension('WEBGL_lose_context')?.loseContext();
     },
   };
   hooks.onRenderer?.(readRendererInfo(gl));

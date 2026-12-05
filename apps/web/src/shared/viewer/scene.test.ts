@@ -59,6 +59,53 @@ describe('buildReceptor', () => {
   });
 });
 
+describe('buildReceptor on a prepared receptor, whose every atom is an ATOM record (F218)', () => {
+  // The receptor the results page draws is the prepared PDBQT converted to PDB with its record names kept (ligandry/poses.py
+  // pdbqt_to_pdb), and a PDBQT writes a zinc, a calcium or a kept cofactor as ATOM like the rest of the protein.
+  const asAtoms = (text: string): string => text.replace(/^HETATM/gm, 'ATOM  ');
+  const withIons = (extra: string[] = []): string => [asAtoms(demoReceptorPdb()).replace(/\nEND$/, ''), pdbAtom(900, 'CA', 'CA', 'A', 101, [20, 5, 24], 'CA', 'ATOM  '), ...extra, 'END'].join('\n');
+  const atomPicks = (b: ReturnType<typeof buildReceptor>) => Array.from({ length: b.part.picks.count }, (_, i) => b.part.picks.describe(i)).filter((p) => p.kind === 'atom');
+
+  it('draws its metals and lists them as cofactors, as it does when the file writes them as HETATM', () => {
+    const built = buildReceptor(parseStructure(withIons()));
+    expect(built.cofactors).toEqual(['ZN', 'CA']);
+    expect(atomPicks(built).map((p) => p.element)).toEqual(['Zn', 'Ca']);
+    const same = buildReceptor(parseStructure(demoReceptorPdb()));
+    expect(same.cofactors).toEqual(['ZN']);
+    expect(built.part.sphereCount).toBe(same.part.sphereCount + 1);                    // the same drawing, and the calcium
+  });
+
+  it('covers every ion with what it draws, so the dot surface computed around it never floats outside the scene', () => {
+    // The surface is built around all the heavy atoms of the file (startSurface), ions included: an ion that was not drawn left its
+    // dots in the air, outside the bounds the camera and the clip are fitted to.
+    const far = parseStructure(withIons([pdbAtom(901, 'ZN', 'ZN', 'A', 102, [60, 5, 24], 'ZN', 'ATOM  ')]));
+    const { center, radius } = buildReceptor(far).part;
+    const ions = Array.from({ length: far.count }, (_, i) => i).filter((i) => far.z[i] === 30 || far.z[i] === 20);
+    expect(ions).toHaveLength(3);
+    for (const i of ions) expect(Math.hypot(far.xyz[3 * i]! - center[0], far.xyz[3 * i + 1]! - center[1], far.xyz[3 * i + 2]! - center[2])).toBeLessThanOrEqual(radius + 1e-3);
+  });
+
+  it('leaves a modified amino acid in the chain: it has a C-alpha to draw the backbone through', () => {
+    const lines = asAtoms(demoReceptorPdb()).split('\n').map((l) => (l.startsWith('ATOM') && l.slice(22, 26).trim() === '5' ? `${l.slice(0, 17)}TPO${l.slice(20)}` : l));
+    const built = buildReceptor(parseStructure(lines.join('\n')));
+    expect(built.cofactors).not.toContain('TPO');
+    // Still one pick on the backbone for each of the 48 residues, the modified one included.
+    expect(Array.from({ length: built.part.picks.count }, (_, i) => built.part.picks.describe(i)).filter((p) => p.kind === 'residue')).toHaveLength(48);
+  });
+
+  it('does not list a water as a cofactor', () => {
+    const water = [pdbAtom(902, 'O', 'HOH', 'A', 300, [8, 8, 20], 'O', 'ATOM  ')];
+    expect(buildReceptor(parseStructure(withIons(water))).cofactors).toEqual(['ZN', 'CA']);
+  });
+
+  it('draws a molecule that came with no receptor even when its records are ATOM (a pose file given as the structure)', () => {
+    const molecule = [pdbAtom(1, 'C1', 'UNL', 'A', 1, [0, 0, 0], 'C', 'ATOM  '), pdbAtom(2, 'O1', 'UNL', 'A', 1, [1.3, 0, 0], 'O', 'ATOM  ')].join('\n');
+    const built = buildReceptor(parseStructure(molecule));
+    expect(built.part.sphereCount).toBe(2);
+    expect(built.cofactors).toEqual(['UNL']);
+  });
+});
+
 describe('selectPocket', () => {
   it('picks the residues within the cut-off of a ligand atom, nearest first when capped', () => {
     const all = selectPocket(receptor, { ligand: ligand.xyz, box: null }, 4.5, 400);
@@ -205,6 +252,13 @@ describe('buildPose bond orders', () => {
     const s = parseStructure(text);
     expect(Array.from(s.bondOrders ?? [])).toEqual([2]);
     expect(buildPose(s, 'c', LAYER.POSE, SLOT.CARBON_POSE).part.cylinderCount).toBe(2);
+  });
+
+  it('draws the stated double bond of a model-wrapped file, whose CONECT records come after the ENDMDL (F224)', () => {
+    const text = ['MODEL        1', pdbAtom(1, 'C1', 'LIG', 'L', 1, [0, 0, 0], 'C', 'HETATM'), pdbAtom(2, 'O1', 'LIG', 'L', 1, [1.2, 0, 0], 'O', 'HETATM'), 'ENDMDL', 'CONECT    1    2    2', 'END'].join('\n');
+    const built = buildPose(parseStructure(text), 'c', LAYER.POSE, SLOT.CARBON_POSE);
+    expect(built.statesOrders, 'the page says the file states its orders').toBe(true);
+    expect(built.part.cylinderCount, 'two parallel sticks').toBe(2);
   });
 });
 

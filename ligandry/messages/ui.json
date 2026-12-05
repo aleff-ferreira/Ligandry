@@ -1156,6 +1156,12 @@
   "ui.setup.test.output": "The last lines the test wrote",
   "ui.viewer.label": "3D structure view",
   "ui.viewer.no_webgl2": "3D view needs WebGL 2. This browser or graphics setup does not offer it.",
+  "ui.viewer.failed": "The 3D view could not be started. Try again, and if it fails again, reload the page.",
+  "ui.viewer.retry": "Try again",
+  "ui.viewer.atoms_only": {
+    "one": "{atoms} atom in the file.",
+    "other": "{atoms} atoms in the file."
+  },
   "ui.viewer.reset": "Reset",
   "ui.viewer.undo": "Undo",
   "ui.viewer.redo": "Redo",
@@ -1234,6 +1240,8 @@
   "ui.viewer.pick_atom": "{element} {atom} · {residue} {chain} · {x}, {y}, {z} Å",
   "ui.viewer.pick_pose_atom": "{pose} · {element} {atom} · {x}, {y}, {z} Å",
   "ui.viewer.pick_residue": "{residue} {chain} · backbone · {x}, {y}, {z} Å",
+  "ui.viewer.pose_name_engine": "{label} ({engine})",
+  "ui.viewer.pose_name_nth": "{label} ({n})",
   "ui.viewer.selected": "Selected {what}.",
   "ui.viewer.measured": "Distance {value} Å between {a} and {b}.",
   "ui.viewer.measured_angle": "Angle {value} degrees at {b}, between {a} and {c}.",
