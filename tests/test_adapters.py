@@ -38,6 +38,42 @@ def test_sequence_chain_selection(receptor):
         sequence_from_pdb(receptor, "Z")
 
 
+# A residue written as HETATM is still a residue of the protein (selenomethionine mapped to methionine, a phosphoserine);
+# the sequence Boltz-2 folds used to lose it (F028).
+HETATM_PROTEIN = """\
+HETATM    1  CA  MSE A   1      0.0 0.0 0.0  1.00  0.00          SE
+ATOM      2  CA  PRO A   2      0.0 0.0 0.0  1.00  0.00           C
+HETATM    3  CA  SEP A   3      0.0 0.0 0.0  1.00  0.00           C
+ATOM      4  CA  ARG A   4      0.0 0.0 0.0  1.00  0.00           C
+HETATM    5  CA  MET A   5      0.0 0.0 0.0  1.00  0.00           C
+HETATM    6 CA    CA A 301      0.0 0.0 0.0  1.00  0.00          CA
+HETATM    7  CA  HOH A 302      0.0 0.0 0.0  1.00  0.00           C
+HETATM    8  CA  UNK A   6      0.0 0.0 0.0  1.00  0.00           C
+"""
+
+
+def test_sequence_includes_residues_written_as_hetatm_but_not_ions():
+    assert pdb_chain_sequences(HETATM_PROTEIN) == {"A": "MPSRM"}          # MSE -> M, SEP -> S (its parent), a calcium ion is not a residue
+
+
+def test_sequence_of_the_cleaned_cofactor_fixture_has_the_selenomethionine():
+    from ligandry.prep import receptor_analysis as ra
+    atoms, _, _, _ = ra.read_structure(Path(__file__).parent / "data" / "cofactor_fixture.pdb")
+    lines, _ = ra.clean_atoms(atoms, {"chains": ["A"], "nonstandard": {"MSE": "MET"}, "hetero": {"FAD": "remove", "NDP": "remove", "ZN": "remove"}})
+    cleaned = "\n".join(lines)
+    assert any(l.startswith("HETATM") and l[17:20] == "MET" for l in lines)          # the converted residue keeps its record type
+    assert pdb_chain_sequences(cleaned) == {"A": "MPRAYDLVVL"}                       # it used to start at P: "PRAYDLVVL"
+
+
+def test_a_blank_chain_does_not_take_the_place_of_chain_a():
+    text = ("ATOM      1  CA  ALA A   1      0.0 0.0 0.0  1.00  0.00           C\n"
+            "ATOM      2  CA  GLY     1      0.0 0.0 0.0  1.00  0.00           C\n")
+    seqs = pdb_chain_sequences(text)
+    assert seqs["A"] == "A" and sorted(seqs.values()) == ["A", "G"] and len(seqs) == 2        # the two chains used to merge into "AG"
+    only_blank = "ATOM      1  CA  GLY     1      0.0 0.0 0.0  1.00  0.00           C\n"
+    assert pdb_chain_sequences(only_blank) == {"A": "G"}                                    # a chain without an id is still reachable as "A"
+
+
 # ---- GNINA -----------------------------------------------------------------------------------
 SDF = """mol
 $$$$
