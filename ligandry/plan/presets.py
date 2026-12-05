@@ -21,11 +21,16 @@ ALIASES = {"fast": "fast_triage", "max": "max_accuracy"}
 # 2 to 3 s per molecule on a laptop GPU), and 9% of the top poses moved by more than 2 Å. The other presets keep the budget on
 # purpose and say so: a finished screen reports how many searches ended at a limit (runner.search_census).
 CONVERGED_SEARCH = {"heuristics": False, "nev": 2_500_000}
+# "Fast triage" caps every run at 1,000,000 evaluations (`nev`, with the automatic budget on): the setting its 0.33 s per molecule, its +0.20
+# kcal/mol against Max accuracy and its 19 percent of molecules more than 0.5 kcal/mol worse were measured with (engine-params.md 3.1.2), and
+# the one the card and UX_SPEC 4.4 print. `heurmax` is another setting (it only lowers the ceiling of the automatic budget): the planner ran
+# `heurmax 1000000` until the two preset tables were made one. This table owns the values; engines/presets.py reads it.
+FAST_TRIAGE_SEARCH = {"nrun": 10, "nev": 1_000_000, "lsit": 100}
 ADG_BUCKETS: Dict[str, List[Tuple[Optional[int], Dict[str, Any], str]]] = {
-    "fast_triage": [(8, {"nrun": 10, "heurmax": 1_000_000, "lsit": 100}, "estimate"),
-                    (15, {"nrun": 10, "heurmax": 1_000_000, "lsit": 100}, "estimate"),
-                    (24, {"nrun": 10, "heurmax": 1_000_000, "lsit": 100}, "estimate"),
-                    (None, {"nrun": 10, "heurmax": 1_000_000, "lsit": 100}, "estimate")],
+    "fast_triage": [(8, dict(FAST_TRIAGE_SEARCH), "estimate"),
+                    (15, dict(FAST_TRIAGE_SEARCH), "estimate"),
+                    (24, dict(FAST_TRIAGE_SEARCH), "estimate"),
+                    (None, dict(FAST_TRIAGE_SEARCH), "estimate")],
     "balanced": [(8, {"nrun": 20}, "estimate"), (15, {"nrun": 50}, "estimate"),
                  (24, {"nrun": 100, "heurmax": 50_000_000}, "unverified"),
                  (None, {"nrun": 100, "heurmax": 50_000_000}, "unverified")],
