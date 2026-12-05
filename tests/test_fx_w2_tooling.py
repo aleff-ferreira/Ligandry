@@ -249,6 +249,26 @@ def test_the_checking_workflows_get_the_read_only_token(name):
     assert workflow(name)["permissions"] == {"contents": "read"}
 
 
+def test_the_release_builds_the_tag_it_names_tests_it_and_publishes_from_a_job_that_alone_can_write():
+    release = workflow("release.yml")
+    assert release["permissions"] == {"contents": "read"}                         # the job that builds never holds a token that can write
+    build, publish = release["jobs"]["build"], release["jobs"]["publish"]
+    assert [name for name, job in release["jobs"].items() if (job.get("permissions") or {}).get("contents") == "write"] == ["publish"]
+    assert publish["needs"] in ("build", ["build"])                                # nothing is published unless the build and its tests passed
+    # The commit built is the tag's. A manual run with a tag used to build the branch it was started from and attach it to that tag's release.
+    checkout = next(step for step in build["steps"] if str(step.get("uses", "")).startswith("actions/checkout"))
+    assert checkout["with"]["ref"] == "${{ github.event.inputs.tag || github.ref }}"
+    shell = commands(build)
+    assert "git rev-parse HEAD" in shell and "git rev-list -n1" in shell          # and a step says so
+    # The backend suite (with its skip budget) and `npm run check` run before anything is built, let alone published.
+    assert "scripts/check_skip_budget.py" in shell
+    assert shell.index("pytest") < shell.index("npm run check") < shell.index("uv build")
+    published = [step for step in publish["steps"] if "action-gh-release" in str(step.get("uses", ""))]
+    assert len(published) == 1 and not [step for step in build["steps"] if "action-gh-release" in str(step.get("uses", ""))]
+    # One answer to "which tag": the build says it, the publish job and the release it fills in use that.
+    assert published[0]["with"]["tag_name"] == "${{ needs.build.outputs.tag }}" and "needs.build.outputs.tag" in str(publish["if"])
+
+
 def test_the_generated_files_check_sees_a_file_that_is_new_as_well_as_one_that_changed():
     """`git diff --exit-code -- <paths>` is blind to a generated file that is untracked and to any path the list forgot."""
     shell = commands(workflow("web.yml")["jobs"]["generated"])
