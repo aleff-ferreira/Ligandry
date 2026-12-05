@@ -2891,7 +2891,7 @@ export type components = {
             center: components["schemas"]["Vec3"];
             size: components["schemas"]["Vec3"];
         };
-        "BoxIn-Output": {
+        BoxInOutput: {
             center: number[];
             size: number[];
         };
@@ -3641,7 +3641,25 @@ export type components = {
              */
             updated_at: string;
         };
-        "Draft-Input": {
+        DraftEngine: {
+            batch_size: number | null;
+            device: string | null;
+            id: components["schemas"]["EngineId"];
+            params: {
+                [key: string]: unknown;
+            };
+            /** @enum {string} */
+            preset: "fast_triage" | "balanced" | "max_accuracy" | "custom";
+            reads_file?: ("pdbqt" | "sdf") | null;
+            /** @enum {integer} */
+            replicates: 1 | 3 | 5;
+            seed?: number | null;
+            seeds: number[];
+            timeout_s: number | null;
+            use: boolean;
+            workers: number | null;
+        };
+        DraftInput: {
             acks?: components["schemas"]["Ack"][];
             audit?: components["schemas"]["AuditDraft"];
             consensus?: {
@@ -3661,7 +3679,7 @@ export type components = {
             flexibility?: components["schemas"]["FlexibilityDraft"];
             id?: string | null;
             is_example?: boolean;
-            molecules?: components["schemas"]["MoleculesDraft-Input"];
+            molecules?: components["schemas"]["MoleculesDraftInput"];
             name?: string;
             needs_you?: number;
             over_limit_remainder?: ("skip_and_list" | "fail_visibly") | null;
@@ -3678,24 +3696,6 @@ export type components = {
             updated?: string | null;
             updated_at?: string | null;
             version?: number;
-        };
-        DraftEngine: {
-            batch_size: number | null;
-            device: string | null;
-            id: components["schemas"]["EngineId"];
-            params: {
-                [key: string]: unknown;
-            };
-            /** @enum {string} */
-            preset: "fast_triage" | "balanced" | "max_accuracy" | "custom";
-            reads_file?: ("pdbqt" | "sdf") | null;
-            /** @enum {integer} */
-            replicates: 1 | 3 | 5;
-            seed?: number | null;
-            seeds: number[];
-            timeout_s: number | null;
-            use: boolean;
-            workers: number | null;
         };
         /** @description Partial<Draft> (JSON merge patch, RFC 7396) */
         DraftPatch: {
@@ -5602,7 +5602,7 @@ export type components = {
             };
             version: string;
         };
-        "MoleculesDraft-Input": {
+        MoleculesDraftInput: {
             conformer?: components["schemas"]["ConformerDraft"];
             controls?: string[];
             exclude?: string[];
@@ -6375,7 +6375,7 @@ export type components = {
             preview?: boolean;
         };
         PocketDraft: {
-            box?: components["schemas"]["BoxIn-Output"] | null;
+            box?: components["schemas"]["BoxInOutput"] | null;
             center?: number[] | null;
             name?: string | null;
             padding?: number | null;
@@ -7693,7 +7693,7 @@ export type components = {
             step?: number;
         };
         RulePreviewIn: {
-            draft?: components["schemas"]["Draft-Input"] | null;
+            draft?: components["schemas"]["DraftInput"] | null;
             draft_id?: string | null;
             /** @description 12 lowercase hex characters */
             plan_id: string;

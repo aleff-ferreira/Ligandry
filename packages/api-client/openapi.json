@@ -35522,7 +35522,7 @@
           "draft": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/Draft-Input"
+                "$ref": "#/components/schemas/DraftInput"
               },
               {
                 "type": "null"
@@ -46656,7 +46656,7 @@
           "title"
         ]
       },
-      "Draft-Input": {
+      "DraftInput": {
         "type": "object",
         "properties": {
           "id": {
@@ -46722,7 +46722,7 @@
             "$ref": "#/components/schemas/PocketDraft"
           },
           "molecules": {
-            "$ref": "#/components/schemas/MoleculesDraft-Input"
+            "$ref": "#/components/schemas/MoleculesDraftInput"
           },
           "engines": {
             "type": "array",
@@ -46883,7 +46883,7 @@
           "box": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/BoxIn-Output"
+                "$ref": "#/components/schemas/BoxInOutput"
               },
               {
                 "type": "null"
@@ -46959,7 +46959,7 @@
         },
         "additionalProperties": false
       },
-      "BoxIn-Output": {
+      "BoxInOutput": {
         "type": "object",
         "properties": {
           "center": {
@@ -46985,7 +46985,7 @@
         ],
         "additionalProperties": false
       },
-      "MoleculesDraft-Input": {
+      "MoleculesDraftInput": {
         "type": "object",
         "properties": {
           "library_id": {
