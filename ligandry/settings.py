@@ -198,7 +198,7 @@ APPLIED: Dict[str, Tuple[str, str]] = {
     "computer.gpus_allowed": ("ligandry/api/install.py", "gpus_allowed"),
     "storage.upload_roots": ("ligandry/api/install.py", "upload_roots"),
     "network.proxy_url": ("ligandry/updater.py", "proxy_url"),
-    "network.no_proxy": ("ligandry/api/outbound.py", '"no_proxy"'),
+    "network.no_proxy": ("ligandry/api/outbound.py", "network_handlers"),
     "network.ca_file": ("ligandry/updater.py", "ca_file"),
     "network.work_offline": ("ligandry/updater.py", "work_offline()"),
     "privacy.pdb_fetch": ("ligandry/api/receptors.py", '"pdb_fetch"'),
@@ -447,6 +447,35 @@ def proxy_url(*, with_credentials: bool = False) -> Optional[str]:
             scheme, _, rest = url.partition("://")
             return f"{scheme}://{auth}@{rest}"
     return url
+
+
+def bypasses_proxy(host: str, no_proxy: Optional[str]) -> bool:
+    """Settings, Network, no-proxy list: comma-separated hosts, a leading dot or the bare domain covering its subdomains, `*` for all."""
+    host = host.lower().rstrip(".")
+    for entry in (no_proxy or "").split(","):
+        entry = entry.strip().lower().lstrip(".")
+        if entry and (entry == "*" or host == entry or host.endswith("." + entry)):
+            return True
+    return False
+
+
+def network_handlers(url: str) -> List[Any]:
+    """The ``urllib`` handlers Settings, Network asks for when ``url`` is fetched: the proxy (with its stored credentials) unless
+    the host is on the no-proxy list, and the certificate file. Empty when neither is set, so the caller keeps the default opener
+    and the environment's proxy variables apply as they always did."""
+    import ssl
+    import urllib.request
+
+    network = effective()["network"]
+    handlers: List[Any] = []
+    proxy = proxy_url(with_credentials=True)
+    if proxy:
+        host = urlsplit(url).hostname or ""
+        handlers.append(urllib.request.ProxyHandler({} if bypasses_proxy(host, network.get("no_proxy")) else {"http": proxy, "https": proxy}))
+    ca_file = network.get("ca_file")
+    if ca_file and Path(ca_file).is_file():
+        handlers.append(urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=str(ca_file))))
+    return handlers
 
 
 def document(detected: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
