@@ -16,23 +16,25 @@ describe('SampledAudit', () => {
     expect(screen.getByText("Molecules that turn out to exceed AutoDock-GPU's limit of 12 free bonds:")).toBeTruthy();
   });
 
-  it('offers three answers with none preselected, and says Start stays blocked until one is chosen (MD9, L5)', () => {
+  it('offers the two answers a screen carries out with none preselected, and says Start stays blocked until one is chosen (MD9, L5)', () => {
     const onChange = vi.fn();
     render(<SampledAudit plan={plan()} engines={engines} value={null} onChange={onChange} />);
     const radios = screen.getAllByRole('radio') as HTMLInputElement[];
-    expect(radios).toHaveLength(3);
+    expect(radios).toHaveLength(2);
+    expect(screen.getByRole('radio', { name: /skip them and list them/ })).toBeTruthy();
+    expect(screen.queryByRole('radio', { name: /pause/i })).toBeNull();                      // no screen waits for a Decision (F257)
     expect(radios.every((r) => r.getAttribute('aria-checked') !== 'true' && r.getAttribute('data-state') !== 'checked')).toBe(true);
     expect(screen.getByText('Start stays blocked until you choose.')).toBeTruthy();
     fireEvent.click(screen.getByRole('radio', { name: /fail them visibly/ }));
     expect(onChange).toHaveBeenCalledWith('fail_visibly');
   });
 
-  it('U13 holds the three answers with the reason shown beside each, and changes nothing', () => {
+  it('U13 holds the two answers with the reason shown beside each, and changes nothing', () => {
     const onChange = vi.fn();
     render(<SampledAudit plan={plan()} engines={engines} value="skip_and_list" onChange={onChange} disabledReason="Read-only now that the screen exists." />);
     const radios = screen.getAllByRole('radio');
     expect(radios.every((r) => r.hasAttribute('disabled'))).toBe(true);
-    expect(screen.getAllByText('Read-only now that the screen exists.')).toHaveLength(3);
+    expect(screen.getAllByText('Read-only now that the screen exists.')).toHaveLength(2);
     fireEvent.click(radios[1] as HTMLElement);
     expect(onChange).not.toHaveBeenCalled();
   });

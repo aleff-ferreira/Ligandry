@@ -12,7 +12,7 @@ export type PolicyClass = PolicyDoc['class'];
 
 /** The classes a Policy may answer, and the answers each accepts: the contract's own enumeration (API_CONTRACT 7.9). */
 export const POLICY_ANSWERS: Record<PolicyClass, readonly string[]> = {
-  over_limit: ['skip_and_list', 'fail_visibly', 'pause_and_ask'],
+  over_limit: ['skip_and_list', 'fail_visibly'],
   supplied_pdbqt: ['re_prepare_when_structure_else_ask'],
   engine_cannot_honour: ['run_with_change', 'skip_for_engine'],
 };

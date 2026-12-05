@@ -27,7 +27,7 @@ import { RulesPanel } from './RulesPanel';
 import { useUnderstood } from './understood';
 
 type Mode = 'flexible' | 'custom' | 'rigid';
-type Policy = 'skip_and_list' | 'fail_visibly' | 'pause_and_ask';
+type Policy = 'skip_and_list' | 'fail_visibly';
 
 interface AckTarget {
   scope: { kind: 'set' } | { kind: 'molecule'; name: string };
@@ -242,7 +242,9 @@ export function FlexibilityPage() {
   const perBond = perBondOf(plan, enginesDocs);
   const changedRules = plan?.flexibility?.changed_from_defaults ?? null;
   const showAromaticCut = (plan?.notices ?? []).some((n) => n.code === 'MACRO_KEPT_RIGID');
-  const remainder: Policy | null = (draft?.over_limit_remainder ?? plan?.flexibility?.audit?.remaining_policy ?? null) as Policy | null;
+  // Only an answer the run carries out counts as an answer: a plan made before the third one was taken away reads as not answered.
+  const answered = draft?.over_limit_remainder ?? plan?.flexibility?.audit?.remaining_policy ?? null;
+  const remainder: Policy | null = answered === 'skip_and_list' || answered === 'fail_visibly' ? answered : null;
 
   const continueReason = open.length > 0 ? copy('plan.DECISIONS_OPEN.title', { count: open.length }) : running ? copy('flex.page.continue_audit') : undefined;
   // The frame keeps the margin rail still until its text changes, so a fresh object each render is fine (StepFrame).
