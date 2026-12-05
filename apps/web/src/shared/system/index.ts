@@ -5,7 +5,7 @@ export { SystemStepCard, type SystemStepCardProps } from './SystemStepCard';
 export { InstallStepRow, COMPONENT_KIND, componentWord, phaseText, stepFraction, type InstallStepRowProps } from './InstallStepRow';
 export { CommandPreview, type CommandPreviewProps } from './CommandPreview';
 export { LogViewer, type LogViewerProps, type LogLine } from './LogViewer';
-export { ComponentCard, cardPlan, cardWord, type ComponentCardProps, type CardAction, type CardPlan } from './ComponentCard';
+export { ComponentCard, cardPlan, cardWord, type ComponentCardProps, type CardAction, type CardPlan, type CardPlanOptions } from './ComponentCard';
 export { DeviceCard, type DeviceCardProps } from './DeviceCard';
 export { StorageBar, categoryName, type StorageBarProps } from './StorageBar';
 export { SupportReportPreview, type SupportReportPreviewProps } from './SupportReportPreview';

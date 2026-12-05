@@ -369,6 +369,8 @@
   "engines.state.update": "Update",
   "engines.state.installing": "Installing",
   "engines.state.never_tested": "Not tested on this computer yet",
+  "engines.state.no_selftest": "No self-test",
+  "engines.state.no_selftest_line": "This engine has no self-test.",
   "engines.state.selftest_failed": "The last self-test failed",
   "engines.state.stale_days": "Last checked more than {days} days ago",
   "engines.state.gpu_changed": "Last tested on {old}; this computer now has {new}",
