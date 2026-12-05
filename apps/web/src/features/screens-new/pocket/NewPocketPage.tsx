@@ -47,7 +47,6 @@ import {
   Checkbox,
   ChoiceCardGroup,
   EvidenceChip,
-  Figure,
   FileDrop,
   NumberField,
   ResidueInput,
@@ -58,22 +57,9 @@ import {
   parseResidues,
   useToast,
   type ChoiceCardOption,
-  type FigureProps,
   type StateKind,
 } from "../../../shared/ui";
 
-interface RedockResultDoc {
-  run_id: string;
-  pose_id: string;
-  rmsd_A: FigureProps["figure"];
-  threshold_A: { value: number; source: string };
-  pass: boolean | null;
-  seconds: number;
-  engine: string;
-  sentence: string;
-  hetero_key?: string | null;
-  reference_file_id?: string | null;
-}
 import { ViewerShell, type ViewerBox } from "../../../shared/viewer";
 import {
   computeGridReadout,
@@ -86,6 +72,8 @@ import {
   type PocketWay,
 } from './model';
 import { PaddingSetting, SpacingSetting } from './PocketSettings';
+import { readRedock, sameBox } from './redock';
+import { RedockResultView } from './RedockResult';
 
 const ENGINE_STATUS_KIND: Record<
   "ok" | "warn" | "blocked" | "ignores_box",
@@ -655,8 +643,12 @@ export function NewPocketPage() {
     [draftBox, spacing, checkQuery.data],
   );
   const [redockJobId, setRedockJobId] = useState<string | null>(null);
-  const [redockResult, setRedockResult] = useState<RedockResultDoc | null>(null);
+  const [redockResult, setRedockResult] = useState<unknown>(null);
   const [redockJobError, setRedockJobError] = useState<string | null>(null);
+  // The options of the check for AutoDock4Zn maps (F164) and the box the last check of this page ran with: a result is for one box.
+  const [redockMaps, setRedockMaps] = useState<string>("");
+  const [redockRetype, setRedockRetype] = useState<boolean>(false);
+  const [redockBox, setRedockBox] = useState<{ center: readonly number[]; size: readonly number[] } | null>(null);
 
   const redockJob = useQuery({
     ...jobQuery(redockJobId ?? "", 500),
@@ -681,8 +673,11 @@ export function NewPocketPage() {
           box: { center: draftBox.center, size: draftBox.size },
           engine: "autodock-gpu",
           preset: "balanced",
+          ...(redockMaps.trim() ? { maps_fld: redockMaps.trim() } : {}),
+          ...(redockRetype ? { retype_na: true } : {}),
         },
       });
+      setRedockBox({ center: draftBox.center, size: draftBox.size });
       return unwrap(res);
     },
     onSuccess: (ref) => {
@@ -697,7 +692,7 @@ export function NewPocketPage() {
       void api
         .GET("/api/receptors/{id}/redock", { params: { path: { id: receptorId } } })
         .then((res) => {
-          const doc = unwrap(res) as unknown as RedockResultDoc | undefined;
+          const doc: unknown = unwrap(res);
           if (doc) setRedockResult(doc);
           void queryClient.invalidateQueries({ queryKey: keys.receptor(receptorId) });
         })
@@ -731,9 +726,10 @@ export function NewPocketPage() {
       : redockMutation.isPending || Boolean(redockJobId)
         ? copy("plan.pocket.redock_running")
         : undefined);
-  const effectiveRedock =
-    redockResult ??
-    ((receptor.data as (typeof receptor.data & { redock?: RedockResultDoc | null }) | undefined)?.redock ?? null);
+  const effectiveRedock = redockResult ?? (receptor.data as { redock?: unknown } | undefined)?.redock ?? null;
+  const redockView = readRedock(effectiveRedock);
+  // A check ran for one box: when the box has been changed since, the result on screen says so (the server does not store the box with it).
+  const redockBoxChanged = Boolean(redockResult && redockBox && draftBox && !sameBox(redockBox, draftBox));
 
   return (
     <StepFrame
@@ -1366,39 +1362,28 @@ export function NewPocketPage() {
                   })
                 }
               />
+              {/* For a structure whose maps carry a zinc model: the maps to dock into, and the retype that answers the NA-TZ artefact (F164) */}
+              <Disclosure summary={copy("plan.pocket.redock.options")}>
+                <TextField
+                  label={copy("engines.card.supplied_maps")}
+                  help={copy("engines.card.supplied_maps_help")}
+                  value={redockMaps}
+                  onChange={(e) => setRedockMaps(e.target.value)}
+                  placeholder="/home/user/my-grid/receptor.maps.fld"
+                  spellCheck={false}
+                  mono
+                />
+                <Checkbox
+                  label={copy("plan.pocket.redock.retype")}
+                  checked={redockRetype}
+                  onChange={setRedockRetype}
+                />
+                <p className="text-xs text-ink-3">{copy("plan.pocket.redock.retype_help")}</p>
+              </Disclosure>
               {redockJobError ? (
                 <Banner kind="heads_up" title={redockJobError} />
               ) : null}
-              {effectiveRedock ? (
-                <div
-                  className="space-y-2 rounded-2 border border-line bg-surface-2 p-3 text-sm"
-                  data-testid="redock-result"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2 font-[600] text-ink">
-                      <Figure
-                        figure={effectiveRedock.rmsd_A}
-                        basis={effectiveRedock.rmsd_A.basis ?? "redock:symmetry_rmsd"}
-                        kind="distance"
-                      />
-                      <Tag tone={effectiveRedock.pass ? "strong" : "neutral"}>
-                        {effectiveRedock.pass === true
-                          ? copy("plan.pocket.redock_pass")
-                          : effectiveRedock.pass === false
-                            ? copy("plan.pocket.redock_fail")
-                            : copy("plan.pocket.redock_inconclusive")}
-                      </Tag>
-                    </div>
-                    <span className="text-xs text-ink-3">
-                      {copy("plan.pocket.redock_threshold", {
-                        value: formatDecimal(effectiveRedock.threshold_A.value, 1),
-                        source: effectiveRedock.threshold_A.source,
-                      })}
-                    </span>
-                  </div>
-                  <p className="text-xs text-ink-2">{effectiveRedock.sentence}</p>
-                </div>
-              ) : null}
+              {redockView ? <RedockResultView result={redockView} boxChanged={redockBoxChanged} /> : null}
             </section>
           </>
         )}
