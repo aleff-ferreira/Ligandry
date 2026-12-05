@@ -31,9 +31,9 @@ from typing import List, Optional, TextIO, Tuple
 from . import __version__
 from . import settings as _settings
 from .components import PROFILES, Catalog, rate
-from .installer import DEFAULT_PREFIX, InstallError, Prefix, TerminalRenderer, absolute_path, exit_code, install, uninstall
+from .installer import DEFAULT_PREFIX, InstallError, Prefix, absolute_path, uninstall
 from .paths import get_data
-from .system import detect
+from .system import current_system, detect
 
 # ASCII-safe marks only (UX_SPEC 3.4): a component's compatibility on this host.
 ICON = {"ok": "[ok]", "caveats": "[!!]", "unavailable": "[--]"}
@@ -111,65 +111,39 @@ def _interactive_select(catalog: Catalog, info) -> List[str]:
 
 
 def cmd_install(args) -> int:
-    """`ligandry install` (UX_SPEC 3.4.5): the plan first, then the install with B2's terminal renderer (`--json`
-    prints one NDJSON event per line, the same schema as the browser's stream). Exit codes are those of 3.3."""
+    """`ligandry install` (UX_SPEC 3.4.5): the installer's own terminal face, `ligandry.installer.cli.main`. It plans with the same planner and
+    host (the simulated one included) as the browser's wizard, prints the plan, asks `Proceed? [Y/n]`, runs the same job and prints its
+    events (`--json`: one NDJSON event per line); the exit codes are those of 3.3. What stays here is what that face does not do: refuse to
+    run as the administrator, refuse an unsupported system unless told to try, and the numbered picker when nothing was chosen (F136)."""
     if _as_root(args):
         return 2
-    catalog, info, prefix = Catalog.load(), detect(), _prefix(args)
     from .api.machine import supported
+    from .installer.cli import main as installer_main
+
+    prefix = _prefix(args)
+    info = current_system(prefix.root)
     verdict = supported(info)
     if verdict["status"] == "unsupported" and not getattr(args, "allow_unsupported", False):
         say("bad", "This computer", f"{info.distro} {info.distro_version}, {info.arch}".strip())
         note(verdict["reason"] or "Ligandry supports Ubuntu 20.04, 22.04 and 24.04 for now (also Ubuntu on WSL2).")
         note("Nothing was installed.")
         return 4
-    selected: List[str] = []
-    if args.profile:
-        selected += PROFILES[args.profile]
-    if args.with_:
-        selected += [c for part in args.with_ for c in part.split(",") if c]
-    if not selected:
+    with_ = list(args.with_ or [])
+    if not args.profile and not [c for part in with_ for c in part.split(",") if c]:
         if not sys.stdin.isatty() or args.json:
             print("Nothing selected. Use --with, --profile, or run interactively.", file=sys.stderr)
             return 2
-        selected = _interactive_select(catalog, info)
-    skip = {c for part in (args.without or []) for c in part.split(",")}
-    selected = [c for c in selected if c not in skip] or ["core"]
-    plan = catalog.resolve(selected, info.capabilities)
-    total = sum(c.size_mb for c in plan)
-    if not args.json:
-        print(f"Install plan ({total} MB) into {pretty(prefix.root)}:")
-        for c in plan:
-            compat = rate(c, info)
-            print(f"  {ICON[compat.status]} {c.id}")
-            for reason in compat.reasons:
-                print(f"         - {reason}")
-    if args.dry_run:
-        return 0
-    if not (args.yes or args.json) and sys.stdin.isatty():
-        if input("Proceed? [Y/n] ").strip().lower() in ("n", "no"):
-            return 130
-    finished: dict = {}
-    renderer = TerminalRenderer(json_mode=bool(args.json))
-
-    def on_event(event: dict) -> None:
-        if event.get("type") == "install.finished":
-            finished.update(event)
-        if args.json:
-            renderer(event)
-
-    try:
-        install(catalog, selected, prefix, dry_run=False, system=info, on_event=on_event,
-                log=(lambda line: None) if args.json else print)
-    except KeyboardInterrupt:
-        print("\n  Install was cancelled. Run the same command again to resume.", file=sys.stderr)
-        return 130
-    except InstallError as exc:
-        if not args.json:
-            say("bad", "Install", str(exc))
-            note(f"code {exc.code}")
-        return exit_code(finished) if finished else 1
-    return exit_code(finished) if finished else 0
+        with_ = [",".join(_interactive_select(Catalog.load(), info))]
+    argv = ["--prefix", str(prefix.root)]
+    if args.profile:
+        argv += ["--profile", args.profile]
+    for flag, values in (("--with", with_), ("--without", args.without), ("--defer", args.defer)):
+        for part in values or []:
+            argv += [flag, part]
+    for flag, on in (("--dry-run", args.dry_run), ("-y", args.yes), ("--json", args.json), ("--text", args.text)):
+        if on:
+            argv.append(flag)
+    return installer_main(argv)
 
 
 def cmd_uninstall(args) -> int:
@@ -710,6 +684,8 @@ def build_parser() -> argparse.ArgumentParser:
     i = sub.add_parser("install", parents=[common], help="install components (interactive when none are given)")
     i.add_argument("--with", dest="with_", action="append", metavar="IDS")
     i.add_argument("--without", action="append", metavar="IDS")
+    i.add_argument("--defer", action="append", metavar="IDS", help="plan these parts for later: listed, left out of the sizes")
+    i.add_argument("--text", action="store_true", help="plain lines, no progress line")
     i.add_argument("--profile", choices=sorted(PROFILES))
     i.add_argument("--dry-run", action="store_true", help="print the plan and exit")
     i.add_argument("-y", "--yes", action="store_true", help="do not ask before installing")
