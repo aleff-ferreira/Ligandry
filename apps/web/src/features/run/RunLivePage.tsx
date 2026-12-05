@@ -158,6 +158,14 @@ function RunLive({ id }: { id: string }) {
 
   const isLiveStatus = data?.status === 'running' || data?.status === 'queued';
 
+  // The stream's handler reads the lane metadata as it is when an event arrives. The map is a new object whenever the run document is read again
+  // (a lane's progress is enough), so it is a ref and not a dependency of the effect below: that would close the stream and open it again on
+  // every read, and events arriving in between are missed or replayed (N083).
+  const engineMetaRef = useRef(engineMetaById);
+  useEffect(() => {
+    engineMetaRef.current = engineMetaById;
+  }, [engineMetaById]);
+
   useEffect(() => {
     if (!isLiveStatus) return;
     setNowMs(Date.now());
@@ -240,7 +248,7 @@ function RunLive({ id }: { id: string }) {
               score_figure?: FigureLike & { label?: string | null };
             };
             if (r.status === 'done' && !r.invalid && typeof r.ligand === 'string' && typeof r.engine === 'string' && typeof r.score === 'number' && Number.isFinite(r.score)) {
-              const laneMeta = engineMetaById[r.engine];
+              const laneMeta = engineMetaRef.current[r.engine];
               incomingHits.push({
                 ligand: r.ligand,
                 engine: r.engine,
@@ -267,7 +275,7 @@ function RunLive({ id }: { id: string }) {
       handle.close();
       if (streamRef.current === handle) streamRef.current = null;
     };
-  }, [id, isLiveStatus, data?.urls?.events, data?.epoch, refetch, engineMetaById]);
+  }, [id, isLiveStatus, data?.urls?.events, data?.epoch, refetch]);
 
   // After a reload the stream replays only what comes next, so "leading molecules" would be the leading ones since this tab
   // connected. Once, when a screen that has scored molecules is opened, start from the server's best rows of each engine (F019).

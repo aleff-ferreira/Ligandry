@@ -4,7 +4,7 @@ import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRou
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { unexplainedDisabledControls } from '../../shared/plan';
-import { api, runQuery, toAppError, type StreamEvent, type StreamHandle, type StreamState } from '../../shared/api';
+import { api, keys, runQuery, toAppError, type StreamEvent, type StreamHandle, type StreamState } from '../../shared/api';
 import type * as ApiModule from '../../shared/api';
 import type * as ShellModule from '../../shared/shell';
 import { ToastProvider, TooltipProvider } from '../../shared/ui';
@@ -14,10 +14,15 @@ import { RunLivePage } from './RunLivePage';
 interface CapturedStreamOpts {
   onState?: (s: StreamState) => void;
   onEvents?: (events: StreamEvent[]) => void;
-  onResync?: () => void;
+  onResync?: (reason?: string) => void;
 }
 
 let lastStreamOpts: CapturedStreamOpts | null = null;
+/** How many times the page read the run document. */
+let runReads = 0;
+/** How many streams the page opened and closed (N083: a refetch of the same screen is neither). */
+let streamOpened = 0;
+let streamClosed = 0;
 let currentRunData: Record<string, unknown> | null = null;
 /** What the page last registered for `p` (null when it registered none): the test calls its handler like the keyboard would. */
 let pauseShortcut: { id: string; handler: () => void } | null = null;
@@ -28,13 +33,19 @@ vi.mock('../../shared/api', async (importOriginal) => {
     ...orig,
     runQuery: (runId: string) => ({
       queryKey: orig.keys.run(runId),
-      queryFn: async () => currentRunData,
+      queryFn: async () => {
+        runReads += 1;
+        return currentRunData;
+      },
       staleTime: Infinity,
     }),
     openStream: (opts: CapturedStreamOpts): StreamHandle => {
       lastStreamOpts = opts;
+      streamOpened += 1;
       return {
-        close: () => undefined,
+        close: () => {
+          streamClosed += 1;
+        },
         log: { snapshot: () => [], droppedCount: 0 } as unknown as StreamHandle['log'],
       } as unknown as StreamHandle;
     },
@@ -69,6 +80,9 @@ beforeAll(() => {
 
 beforeEach(() => {
   lastStreamOpts = null;
+  runReads = 0;
+  streamOpened = 0;
+  streamClosed = 0;
   pauseShortcut = null;
   (api.POST as unknown as Mock).mockClear();
 });
@@ -142,7 +156,7 @@ async function mountRunLive(runOverride?: Record<string, unknown>) {
     await screen.findByRole('heading', { name: runData.name });
   }
 
-  return { ...utils, router };
+  return { ...utils, router, qc };
 }
 
 describe('RUN.LIVE multi-engine O3 & controls_first O7', () => {
@@ -503,6 +517,50 @@ const resultEvent = (seq: number, ligand: string, engine: string, score: number)
   score,
   invalid: null,
   score_figure: { state: 'value', value: score, unit: 'kcal/mol', basis: engine, direction: 'lower_better', label: 'ΔG' },
+});
+
+describe('RUN.LIVE event stream (N083, N084)', () => {
+  it('N083: reading the screen again does not close and reopen the stream, and the stream\'s handler reads the new document\'s lane figures', async () => {
+    const { container, qc } = await mountRunLive();
+    expect(streamOpened).toBe(1);
+    const stream = lastStreamOpts;
+
+    // The screen moved on: the next read of the same screen has a new engines array (progress changed), and one lane now declares another unit.
+    const engines = (currentRunData!.engines as Array<Record<string, unknown>>).map((engine) =>
+      engine.id === 'autodock-gpu' ? { ...engine, done: 5, expected: 10, score_meta: { label: 'ΔG', unit: 'kJ/mol', direction: 'lower_better' } } : { ...engine, done: (engine.done as number) + 1 },
+    );
+    currentRunData = { ...currentRunData!, engines };
+    await act(async () => {
+      await qc.invalidateQueries({ queryKey: keys.run(RUN_ID) });
+    });
+    // the page has the new document (the query client hands it to the page a tick after the read)
+    await waitFor(() => expect(container.querySelector('[data-engine-lane="autodock-gpu"] p[aria-label]')?.getAttribute('aria-label')).toBe('5 of 10 molecules'));
+
+    expect(streamOpened).toBe(1);                        // an open stream is kept: closing it can miss events and reopening it replays them
+    expect(streamClosed).toBe(0);
+    expect(lastStreamOpts).toBe(stream);
+    act(() => {
+      lastStreamOpts?.onEvents?.([{ seq: 1, ts: '2026-11-26T12:00:00Z', type: 'result', ligand: 'after_refetch', engine: 'autodock-gpu', status: 'done', score: -7, invalid: null } as unknown as StreamEvent]);
+    });
+    await waitFor(() => expect(container.querySelector('[data-live-engine-group="autodock-gpu"]')?.textContent).toContain('kJ/mol'));
+  });
+
+  it('N083: the stream is opened again when the screen\'s own address or epoch changes', async () => {
+    const { qc } = await mountRunLive();
+    currentRunData = { ...currentRunData!, epoch: 2 };
+    await act(async () => {
+      await qc.invalidateQueries({ queryKey: keys.run(RUN_ID) });
+    });
+    await waitFor(() => expect(streamOpened).toBe(2));
+    expect(streamClosed).toBe(1);
+  });
+
+  it('N084: a snapshot read asked for by the stream (it is quiet: nothing arrived for 30 s) reads the run document again', async () => {
+    await mountRunLive();
+    const reads = runReads;
+    act(() => lastStreamOpts?.onResync?.('quiet'));
+    await waitFor(() => expect(runReads).toBe(reads + 1));
+  });
 });
 
 describe('RUN.LIVE when the screen changes under the page', () => {
