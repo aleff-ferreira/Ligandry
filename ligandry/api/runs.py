@@ -2275,7 +2275,7 @@ def _preview_for_run(run_id: str, body: Optional[ExportIn]) -> Tuple[Dict[str, A
         from ..export import script_unavailable_reason
         if reason := script_unavailable_reason(run):
             raise LigandryError(422, "E_VALIDATION", reason, severity="invalid")
-    table = results_api.table_for(run_id)
+    table = results_api.ranked_table_for(run_id)               # the screen's ranking, when one is saved (a "top n" export is its top n)
     names = zipper.selected_names(table, request["what"])
     preview = zipper.preview(run, table, names, request)
     return run, request, names, preview
@@ -2358,7 +2358,7 @@ def run_report(run_id: str, top: int = Query(20, ge=1, le=500)) -> HTMLResponse:
     flexibility summary, Methods and provenance. Save as PDF uses the browser's print dialog."""
     from .. import report
     run = get_run(run_id)
-    return HTMLResponse(report.render(run, run_document(run), results_api.table_for(run_id), top=top))
+    return HTMLResponse(report.render(run, run_document(run), results_api.ranked_table_for(run_id), top=top))
 
 
 router.include_router(results_api.router)

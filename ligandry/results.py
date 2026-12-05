@@ -10,6 +10,7 @@ response repeats, with the control's own measured spread when one exists.
 from __future__ import annotations
 
 import base64
+import copy
 import csv
 import hashlib
 import io
@@ -235,6 +236,12 @@ def _cell(row: Dict[str, Any], engine: str, notice_ids: List[str],
             "na_tz": meta["na_tz"] if isinstance(meta.get("na_tz"), dict) else None}      # the AutoDock4Zn NA-TZ reading (ligandry/natz.py), when measured
 
 
+def recipe_signature(terms: Sequence[Any], method: str) -> Tuple[List[Dict[str, Any]], str]:
+    """(the terms as plain documents, a short stable id of the recipe): two requests with the same terms and method share one ranking."""
+    spec = [{"source": t.source, "weight": t.weight, "direction": "higher_better" if t.higher_better else "lower_better"} for t in terms]
+    return spec, hashlib.sha256(canonical_json({"terms": spec, "method": method}).encode("utf-8")).hexdigest()[:12]
+
+
 class ResultsTable:
     """Per-molecule rows of one run with per-engine cells, built once and reused for paging, summary and charts."""
 
@@ -353,8 +360,89 @@ class ResultsTable:
                               "flex": flex, "flags": flags, "problems": problems, "expected": expected,
                               "has_pose": any(c["has_pose"] for c in cells.values()),
                               "main_score": main.get("score_value") if not (main.get("flex") or {}).get("valid") is False else None})
+        self.recipe: Optional[Dict[str, Any]] = None             # set only on a recipe view (`with_recipe`): the recipe whose positions are the ranks
+        self.ranking: List[Dict[str, Any]] = []                  # ... `consensus.combine`'s answer, best first, incomplete molecules last
+        self.combined: Dict[str, Dict[str, Any]] = {}            # ... the same by molecule
+        self._views: Dict[str, "ResultsTable"] = {}              # the last recipe view, kept while a screen is scrolled with one recipe
+        self.base: Optional["ResultsTable"] = None               # a recipe view points at the table it was made from
+        self._hit_sets: Dict[Tuple[Optional[str], Optional[str]], frozenset] = {}
         self._assign_ranks()
         self._assign_chemotypes()
+
+    def recipe_terms(self) -> Optional[List[Any]]:
+        """The `consensus.Term`s of the recipe this table is ranked by, None for the engines' own ranking."""
+        if self.recipe is None:
+            return None
+        from .consensus import Term
+        return [Term(t["source"], t["weight"], t["direction"] == "higher_better") for t in self.recipe["terms"]]
+
+    def hit_set(self, rule: Optional[str] = None, control: Optional[str] = None) -> frozenset:
+        """The molecules a hit rule calls hits (by default the rule the summary applies), all of them, and none when the hit calls are
+        withheld (`hit_gated`). A summary lists only a preview of the names; whether a molecule is a hit is answered from here. Hits are
+        the engines' own ranking, the one the rule's text names, so a recipe view answers as the table it was made from."""
+        base = self.base or self
+        key = (rule, control)
+        found = base._hit_sets.get(key)
+        if found is None:
+            found = base._hit_sets[key] = frozenset(summary(base, rule, control, hit_names_limit=None)["hit_names"])
+        return found
+
+    # ---- a recipe's view of the table ----------------------------------------------------------
+    def score_table(self, derived: bool = False) -> Dict[str, Dict[str, Optional[float]]]:
+        """ligand -> {'<engine>.score': v, '<engine>.<extra>': v}: the numbers of the CSV and of a ranking recipe, read from the cells of this
+        table (so from the same snapshot as the rows a page shows) and equal to what `RunStore.score_table` reads from the database.
+
+        A molecule whose engine failed, skipped it or found it invalid (the engine counted other free bonds than Ligandry wrote) has `None`
+        under `<engine>.score` and nothing else; an engine that never saw it has no key. `derived=True` adds the efficiencies the table
+        computes, `<engine>.ligand_efficiency` and `<engine>.lle` (higher is better, like everywhere else), for the cells that have them,
+        so that a recipe can name them; the CSV columns stay what they were."""
+        out: Dict[str, Dict[str, Optional[float]]] = {}
+        for row in self.rows:
+            values = out.setdefault(row["ligand"], {})
+            for engine, cell in row["engines"].items():
+                if cell["status"] in ("pending", "missing"):
+                    continue
+                if cell["status"] != "done" or (cell.get("flex") or {}).get("valid") is False:
+                    values.setdefault(f"{engine}.score", None)
+                    continue
+                values[f"{engine}.score"] = cell["score_value"]
+                for key, fig in cell["extras"].items():
+                    values[f"{engine}.{key}"] = fig.get("value")
+                if derived:
+                    for key in ("ligand_efficiency", "lle"):
+                        fig = cell.get(key)
+                        if isinstance(fig, dict) and fig.get("value") is not None:
+                            values[f"{engine}.{key}"] = fig["value"]
+        return out
+
+    def with_recipe(self, terms: Sequence[Any], method: str = "minmax", source: str = "weights") -> "ResultsTable":
+        """This table ranked by a recipe (`consensus.Term`s and a normalisation `method`; `source` says where the recipe came from: `weights`,
+        `preset` or `saved`): the same molecules and cells, `rank` the position in the recipe (None for a molecule that lacks a term of it),
+        `combined` what `consensus.combine` said of each, and the recipe's rank as the default sort.
+
+        A table is shared by every request of its screen, so it is never changed: the view owns copies of the row dicts (the cells inside
+        them are shared and read-only like everything else here). The last view is kept, so scrolling a screen with one recipe combines once."""
+        from . import consensus
+        terms = list(terms)
+        spec, signature = recipe_signature(terms, method)
+        view = self._views.get(signature)
+        if view is not None:
+            return view
+        ranking = consensus.combine(self.score_table(derived=True), terms, method, pareto=False)       # the front is not shown here and costs N^2 at worst
+        position: Dict[str, int] = {}
+        for entry in ranking:
+            if entry["complete"]:
+                position[entry["ligand"]] = len(position) + 1
+        view = copy.copy(self)
+        view.rows = [{**row, "rank": position.get(row["ligand"])} for row in self.rows]
+        view.ranked_names = list(position)
+        view.ranking = ranking
+        view.combined = {entry["ligand"]: entry for entry in ranking}
+        view.recipe = {"source": source, "method": method, "terms": spec, "signature": signature}
+        view.base = self
+        view._views = {}
+        self._views = {signature: view}
+        return view
 
     def _measure_na_tz(self, by_ligand: Dict[str, Dict[str, Dict[str, Any]]]) -> None:
         """Give a small run that was docked before the check existed its NA-TZ readings, measured now from the DLGs it kept.
@@ -448,8 +536,14 @@ class ResultsTable:
         return (fig.get("value") if fig else None), (EXTRA_META.get(extra, {}).get("direction") if fig else None)
 
     def sort(self, rows: List[Dict[str, Any]], spec: Optional[str]) -> List[Dict[str, Any]]:
-        """`spec` = `field[:asc|desc|best|worst],...`; default is best first by the main engine's score. Missing last."""
-        keys = parse_sort(spec) if spec else [(f"{self.main_engine}.score", "best")] if self.main_engine else [("ligand", "asc")]
+        """`spec` = `field[:asc|desc|best|worst],...`; default is best first by the main engine's score, or by the recipe's rank when
+        the table is a `ranked` view. Missing last."""
+        if spec:
+            keys = parse_sort(spec)
+        elif self.recipe is not None:
+            keys = [("rank", "asc"), ("ligand", "asc")]
+        else:
+            keys = [(f"{self.main_engine}.score", "best")] if self.main_engine else [("ligand", "asc")]
         out = list(rows)
         for name, order in reversed(keys):
             def keyf(row: Dict[str, Any], name: str = name, order: str = order) -> Tuple[int, Any]:
@@ -478,15 +572,29 @@ class ResultsTable:
         return out
 
     # ---- paging --------------------------------------------------------------------------------
-    def page(self, sort: Optional[str], filters: Sequence[str], q: Optional[str], cursor: Optional[str], limit: int) -> Dict[str, Any]:
+    def page(self, sort: Optional[str], filters: Sequence[str], q: Optional[str], cursor: Optional[str], limit: int,
+             include_failed: bool = True) -> Dict[str, Any]:
+        """One page of the rows that pass `filters` and `q`, sorted. `include_failed=False` leaves out the molecules every engine failed
+        on, and `hidden` counts them with the ones the filters took out, so a page is never short or empty with a cursor still set.
+
+        The cursor names the molecule the page ended with and the view it was made for (sort, filters, search, failed rows, recipe):
+        another view, or a molecule that is not in this one any more, is an error (`the cursor ...`), never a silent restart."""
         selected = self.filter(self.rows, filters, q)
+        if not include_failed:
+            selected = [r for r in selected if r["status"] != "failed"]
         ordered = self.sort(selected, sort)
+        view = hashlib.sha256(canonical_json([sort or "", list(filters), q or "", bool(include_failed),
+                                              (self.recipe or {}).get("signature")]).encode("utf-8")).hexdigest()[:12]
         start = 0
         if cursor:
             last = decode_cursor(cursor)
+            if last.get("view") != view:
+                raise ValueError("the cursor belongs to another view: the sort, the filters, the search or the ranking changed since it was issued")
             start = next((i + 1 for i, r in enumerate(ordered) if r["ligand"] == last.get("ligand")), 0)
+            if start == 0:
+                raise ValueError("the cursor's molecule is not in this view any more: start again from the first page")
         chunk = ordered[start:start + limit]
-        next_cursor = encode_cursor({"ligand": chunk[-1]["ligand"], "sort": sort}) if len(ordered) > start + limit and chunk else None
+        next_cursor = encode_cursor({"ligand": chunk[-1]["ligand"], "view": view}) if len(ordered) > start + limit and chunk else None
         return {"rows": chunk, "total": len(ordered), "total_is_estimate": False, "unfiltered": len(self.rows),
                 "hidden": len(self.rows) - len(ordered), "next_cursor": next_cursor, "sort": sort, "filters": list(filters), "q": q}
 
@@ -725,8 +833,76 @@ def search_census(table: ResultsTable) -> Dict[str, Dict[str, int]]:
     return out
 
 
-def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[str] = None) -> Dict[str, Any]:
-    """The 'what we found' card: counts, the control with its spread, and the hit rule applied, never a bare threshold."""
+def comparability(table: ResultsTable) -> Dict[str, Any]:
+    """What the finished results of a screen have in common, read from their own records and not asserted (UX_SPEC 6.3: the rank beside a
+    claim of comparability must be a measured claim): `{protein, box, flexibility, engine_versions, seeds}` as booleans (False only where the data
+    show a difference), `text` for what is the same and `not_comparable` for what is not.
+
+    The flexibility settings are compared the way the consensus page groups them (mode, options hash, rigid against moving), the engine versions
+    and the seeds engine by engine, and the receptor as each engine saw it (receptor mode, cofactors and waters kept or left out). The protein and
+    the box are the one the screen was started with; the box is claimed only when the screen recorded one."""
+    base = table.base or table
+    config = base.run.get("config") or {}
+    fingerprints: Dict[str, int] = {}
+    versions: Dict[str, set] = {}
+    seeds: Dict[str, set] = {}
+    receptors: Dict[str, Tuple[Any, ...]] = {}
+    for row in base.rows:
+        for engine, cell in row["engines"].items():
+            if cell.get("status") != "done":
+                continue
+            flex = cell.get("flex") or {}
+            if flex:                                                       # a result saved without its flexibility record says nothing either way
+                key = f"{flex.get('mode', 'flexible')}:{(flex.get('options_hash') or '')[:8]}:{'rigid' if flex.get('free_bonds') == 0 else 'moving'}"
+                fingerprints[key] = fingerprints.get(key, 0) + 1
+            if cell.get("engine_version"):
+                versions.setdefault(engine, set()).add(str(cell["engine_version"]))
+            if cell.get("seeds") is not None:
+                seeds.setdefault(engine, set()).add(canonical_json(cell["seeds"]))
+            receptors.setdefault(engine, (cell.get("receptor_mode"), bool(cell.get("cofactors_excluded")), bool(cell.get("waters_excluded")),
+                                          tuple(cell.get("excluded_cofactors") or ())))
+    text: List[str] = []
+    different: List[str] = []
+    protein = len(set(receptors.values())) <= 1
+    if protein and config.get("receptor"):
+        text.append("same protein")
+    elif not protein:
+        different.append("the engines saw the protein differently: " + "; ".join(
+            f"{e} {r[0] or 'receptor mode not recorded'}{', cofactors left out' if r[1] else ''}{', waters left out' if r[2] else ''}" for e, r in sorted(receptors.items())))
+    if config.get("box"):
+        text.append("same box")
+    flexibility = len(fingerprints) <= 1
+    if fingerprints and flexibility:
+        text.append("same flexibility settings")
+    elif not flexibility:
+        different.append(f"{len(fingerprints)} flexibility settings in this screen ({', '.join(sorted(fingerprints))}): compare molecules within a setting")
+    versions_same = all(len(v) <= 1 for v in versions.values())
+    if versions and versions_same:
+        text.append("same engine versions")
+    elif not versions_same:
+        different.append("engine versions differ: " + "; ".join(f"{e} {', '.join(sorted(v))}" for e, v in sorted(versions.items()) if len(v) > 1))
+    seeds_same = all(len(s) <= 1 for s in seeds.values())
+    if seeds and seeds_same:
+        text.append("same seeds")
+    elif not seeds_same:
+        different.append("seeds differ: " + "; ".join(f"{e} {', '.join(sorted(s))}" for e, s in sorted(seeds.items()) if len(s) > 1))
+    if len(base.engines) > 1:
+        text.append("engines on different scoring models (ranks, not scores, compare across them)")
+    return {"protein": protein, "box": True, "flexibility": flexibility, "engine_versions": versions_same, "seeds": seeds_same,
+            "text": text, "not_comparable": different}
+
+
+HIT_NAMES_PREVIEW = 200      # the names a summary lists; `hits` is the count, `hit_names_truncated` says when the list is shorter, `ResultsTable.hit_set` has them all
+
+
+def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[str] = None,
+            hit_names_limit: Optional[int] = HIT_NAMES_PREVIEW) -> Dict[str, Any]:
+    """The 'what we found' card: counts, the control with its spread, and the hit rule applied, never a bare threshold.
+
+    `hit_names` lists at most `hit_names_limit` of the hits (None: all of them) and `hit_names_truncated` says when there are more: the
+    count in `hits` and the list never silently disagree. The hit rule's text says it ranks by the main engine, and so it does, whatever
+    ranking a request shows: a recipe view answers as the table it was made from."""
+    table = table.base or table
     engine = table.main_engine
     direction = _main_direction(table)
     control_row, chosen_by = reference_control(table, direction, control)
@@ -832,10 +1008,21 @@ def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[s
     auc_threshold = 0.5
     low_auc = auc_val is not None and math.isfinite(auc_val) and auc_val <= auc_threshold
     gated = bool(failed_controls or low_auc)
+    # Why a control is out. A control whose AutoDock-GPU result file was read as unfinished (ADG-DLG-TRUNCATED) is not one that failed docking:
+    # the file can be complete on disk, because a screen sealed before the parser accepted the negative `Run time` the engine writes when its
+    # clock steps back kept that verdict (those rows are not migrated). Nothing here re-reads the file, so the reason says what is known and
+    # what to do.
+    failed_set = set(failed_controls)
+    failed_codes = {r["ligand"]: (r["engines"].get(engine or "") or {}).get("code") for r in table.rows if r["ligand"] in failed_set}
+    unfinished_only = bool(failed_controls) and all(code == "ADG-DLG-TRUNCATED" for code in failed_codes.values())
+    named = ", ".join(failed_controls)
+    unfinished_text = (f"designated positive control(s) were not scored ({named}): AutoDock-GPU's result file was read as unfinished (ADG-DLG-TRUNCATED), "
+                       "and a screen made by an earlier version of Ligandry could give that verdict to a complete file; retry the molecule to read it again")
     if failed_controls and low_auc:
         reason_code: Optional[str] = "HIT_GATED_CONTROL_FAILED"
         reason: Optional[str] = (
-            f"Hit calls withheld: control ROC-AUC is {auc_val:.2f} (<= {auc_threshold:.2f}) and designated positive control(s) failed ({', '.join(failed_controls)})."
+            f"Hit calls withheld: control ROC-AUC is {auc_val:.2f} (<= {auc_threshold:.2f}) and "
+            + (f"{unfinished_text}." if unfinished_only else f"designated positive control(s) failed ({named}).")
         )
     elif low_auc:
         reason_code = "HIT_GATED_LOW_AUC"
@@ -844,13 +1031,13 @@ def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[s
         )
     elif failed_controls:
         reason_code = "HIT_GATED_CONTROL_FAILED"
-        reason = f"Hit calls withheld: designated positive control(s) failed docking ({', '.join(failed_controls)})."
+        reason = f"Hit calls withheld: {unfinished_text}." if unfinished_only else f"Hit calls withheld: designated positive control(s) failed docking ({named})."
     else:
         reason_code = None
         reason = None
 
     raw_hit_count = len(hits)
-    raw_hit_names = [r["ligand"] for r in hits[:200]]
+    raw_hit_names = [r["ligand"] for r in (hits if hit_names_limit is None else hits[:hit_names_limit])]
     hit_gate = {
         "gated": gated,
         "reason_code": reason_code,
@@ -859,16 +1046,20 @@ def summary(table: ResultsTable, rule: Optional[str] = None, control: Optional[s
         "auc_threshold": auc_threshold,
         "raw_hits": raw_hit_count,
         "raw_hit_names": raw_hit_names,
+        "raw_hit_names_truncated": len(raw_hit_names) < raw_hit_count,
         "failed_controls": failed_controls,
+        "failed_control_codes": {name: code for name, code in failed_codes.items() if code},         # why each one is out, as its engine said it
     }
     out["hit_gated"] = gated
     out["hit_gate"] = hit_gate
     if gated:
         out["hits"] = 0
         out["hit_names"] = []
+        out["hit_names_truncated"] = False
     else:
         out["hits"] = raw_hit_count
         out["hit_names"] = raw_hit_names
+        out["hit_names_truncated"] = len(raw_hit_names) < raw_hit_count
     clustered_rows = [r for r in table.rows if isinstance(r.get("chemotype"), dict)]
     all_cids = {r["chemotype"]["cluster_id"] for r in clustered_rows}
     if all_cids:
@@ -1156,6 +1347,24 @@ def contacts(receptor_atoms: Sequence[Dict[str, Any]], ligand_atoms: Sequence[Di
 
 
 # ---- explain -------------------------------------------------------------------------------------
+def _two_figures(x: float) -> int:
+    """A ratio to two significant figures as a whole number (29.2 is 29, 853 is 850): the precision a Ki range deserves."""
+    return int(float(f"{x:.2g}"))
+
+
+def _ki_how_sure(rng: Optional[Tuple[float, float, float]]) -> str:
+    """What a score error of SCORE_UNCERTAINTY_KCAL does to Ki. `rng` is `ki_range`: Ki at dG - error, at dG, at dG + error. Each end is
+    a factor of exp(error / RT) (29 for 2 kcal/mol) from the middle, so the two printed numbers are that squared apart (about 850)."""
+    if not rng:
+        return "no finite score to derive it from."
+    low, centre, high = rng
+    text = f"A ±{SCORE_UNCERTAINTY_KCAL:g} kcal/mol score error"
+    if 0 < low and centre > 0 and math.isfinite(high):
+        return (f"{text} moves Ki about {_two_figures(high / centre)}-fold either way: {format_ki(low)} to {format_ki(high)}, "
+                f"a span of about {_two_figures(high / low)}-fold from the low to the high end.")
+    return f"{text} gives Ki from {format_ki(low)} to {format_ki(high)}."
+
+
 def explain(field: str, cell: Dict[str, Any], engine: str, row: Dict[str, Any], run: Dict[str, Any]) -> Dict[str, Any]:
     """The five-part provenance text of one figure (UX_SPEC 6.4): what, how, how sure, compare with, source."""
     meta = run.get("meta") or {}
@@ -1201,9 +1410,7 @@ def explain(field: str, cell: Dict[str, Any], engine: str, row: Dict[str, Any], 
         rng = ki_range(value) if value is not None else None
         return {"field": field, "what": "Inhibition constant estimated from the binding free energy.",
                 "how": "Ki = exp(ΔG / RT), T = 298.15 K, R = 1.98719e-3 kcal/(mol K).",
-                "how_sure": (f"A ±{SCORE_UNCERTAINTY_KCAL:g} kcal/mol score error is about a 30-fold range: "
-                             f"{format_ki(rng[0])} to {format_ki(rng[2])}." if rng else "no finite score to derive it from."),
-                "compare_with": compare, "source": source}
+                "how_sure": _ki_how_sure(rng), "compare_with": compare, "source": source}
     if field in ("torsional_term_kcal", "score_without_torsional_term"):
         return {"field": field, "what": "The torsional free-energy term AutoDock adds for the bonds it moved (or the score without it).",
                 "how": f"{free} free bonds × 0.2983 kcal/mol, as printed in the DLG." if free is not None else "Read from the DLG breakdown.",
@@ -1251,7 +1458,19 @@ ADDED_CSV_COLUMNS = (
 )
 
 
-def csv_cell(value: Any) -> str:
+CSV_FORMULA_TRIGGERS = ("=", "+", "-", "@", "\t", "\r")      # what a spreadsheet reads as the start of a formula (OWASP, CSV injection)
+
+
+def csv_text_cell(text: str) -> str:
+    """A text cell as a spreadsheet will read it. A molecule name, an error line or a label comes from a user's file, and a cell that starts
+    with `=`, `+`, `-`, `@`, a tab or a carriage return is run as a formula by Excel and LibreOffice (`=HYPERLINK(...)`, `=cmd|...`), so
+    it gets a leading quote, which a spreadsheet shows as nothing and a script reads as part of the text. Only text is touched: numbers
+    never go through here, so `-8.0` stays a number."""
+    return "'" + text if text.startswith(CSV_FORMULA_TRIGGERS) else text
+
+
+def csv_cell(value: Any, guard: bool = True) -> str:
+    """One CSV cell. `guard=False` leaves text as it is, for a workbook, whose text cells are never read as formulas."""
     if value is None:
         return ""
     if isinstance(value, bool):
@@ -1263,8 +1482,12 @@ def csv_cell(value: Any) -> str:
             return "inf" if value > 0 else "-inf"
         return repr(value)
     if isinstance(value, (list, tuple)):
-        return "|".join(str(v) for v in value)
-    return str(value)
+        text = "|".join(str(v) for v in value)
+    elif isinstance(value, str):
+        text = value
+    else:
+        return str(value)
+    return csv_text_cell(text) if guard else text
 
 
 def _row_state(row: Dict[str, Any], main_engine: Optional[str]) -> str:
@@ -1301,7 +1524,7 @@ def _cached_validity_for_cell(run: Dict[str, Any], cell: Dict[str, Any]) -> Tupl
         return None, None
 
 
-def added_columns(row: Dict[str, Any], run: Dict[str, Any], main_engine: Optional[str]) -> List[str]:
+def added_columns(row: Dict[str, Any], run: Dict[str, Any], main_engine: Optional[str], guard: bool = True) -> List[str]:
     flex = row.get("flex") or {}
     errors = [f"{e}: {c.get('error')}" for e, c in row["engines"].items() if c.get("error")]
     codes = [c.get("code") for c in row["engines"].values() if c.get("code")]
@@ -1323,7 +1546,7 @@ def added_columns(row: Dict[str, Any], run: Dict[str, Any], main_engine: Optiona
     control_role = row.get("control") or row.get("role")
     prot = row.get("protonation") if isinstance(row.get("protonation"), dict) else {}
     val_outcome, nd_clash = _cached_validity_for_cell(run, main)
-    return [csv_cell(v) for v in (
+    return [csv_cell(v, guard) for v in (
         row.get("status"), " | ".join(errors), codes[0] if codes else None, _row_state(row, main_engine),
         flex.get("mode"), flex.get("free_bonds"), flex.get("rdkit"), flex.get("frozen_by_user"),
         flex.get("flags") or [], flex.get("options_hash"), confirmed_value, basis, torsional,
@@ -1403,24 +1626,26 @@ def csv_text(run: Dict[str, Any], table: ResultsTable, score_table: Optional[Dic
     if terms:
         sources = [t.source for t in terms]
         writer.writerow(["ligand", "combined_score", "complete"] + sources + list(ADDED_CSV_COLUMNS))
-        for r in consensus.combine(score_table, terms, method):
+        same_recipe = table.recipe is not None and table.recipe["signature"] == recipe_signature(terms, method)[1]
+        for r in (table.ranking if same_recipe else consensus.combine(score_table, terms, method)):       # a recipe view has combined it already
             if wanted is not None and r["ligand"] not in wanted:
                 continue
             row = rows_by_name.get(r["ligand"])
-            writer.writerow([r["ligand"], csv_cell(r["combined_score"]), csv_cell(r["complete"])] + [csv_cell(r.get(s)) for s in sources]
+            writer.writerow([csv_cell(r["ligand"]), csv_cell(r["combined_score"]), csv_cell(r["complete"])] + [csv_cell(r.get(s)) for s in sources]
                             + (added_columns(row, run, main) if row else [""] * len(ADDED_CSV_COLUMNS)))
     else:
         columns = sorted({k for row in score_table.values() for k in row})
         writer.writerow(["ligand"] + columns + list(ADDED_CSV_COLUMNS))
         ordered = [r["ligand"] for r in table.sort(table.rows, None)] if names is None else list(names)
+        ordered_set = set(ordered)                                       # once: a set built for every row made this quadratic
         seen = set()
-        for ligand in ordered + [l for l in score_table if l not in set(ordered)]:
+        for ligand in ordered + [l for l in score_table if l not in ordered_set]:
             if ligand in seen or (wanted is not None and ligand not in wanted):
                 continue
             seen.add(ligand)
             values = score_table.get(ligand, {})
             row = rows_by_name.get(ligand)
-            writer.writerow([ligand] + [csv_cell(values.get(c)) for c in columns]
+            writer.writerow([csv_cell(ligand)] + [csv_cell(values.get(c)) for c in columns]
                             + (added_columns(row, run, main) if row else [""] * len(ADDED_CSV_COLUMNS)))
     text = buf.getvalue()
     return ("\ufeff" + text) if bom else text

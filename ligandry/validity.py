@@ -216,10 +216,12 @@ def cached_metal_clashes(run_directory: Path, rows: Sequence[Dict[str, Any]], n:
                     "ligand": row.get("ligand"),
                     "engine": row.get("engine"),
                     "pose": pose_n_str,
-                    "closest_angstrom": detail.get("closest_angstrom"),
-                    "cutoff_angstrom": detail.get("cutoff_angstrom") or detail.get("limit_angstrom") or 2.8,
-                    "ligand_atom": detail.get("ligand_atom"),
-                    "metal_atom": detail.get("metal_atom"),
+                    # what `validity_worker.non_donor_metal_contact_check` writes: the closest atom is named by its element and its index in the file
+                    "closest_angstrom": detail.get("closest_A"),
+                    "cutoff_angstrom": detail.get("limit_A") or 2.8,
+                    "ligand_atom": detail.get("ligand_element"),
+                    "ligand_atom_index": detail.get("ligand_atom"),
+                    "metal_atom": detail.get("metal_element"),
                 })
                 break
     return clashes

@@ -193,12 +193,16 @@ class Gnina(Engine):
                 poses.append(tags)
         if not poses:
             return Result(job.ligand.name, self.id, error="no scored poses in output")
-        best = min(poses, key=lambda t: t["minimizedAffinity"])      # Vina score: lower is better
+        best_index = min(range(len(poses)), key=lambda i: poses[i]["minimizedAffinity"])      # Vina score: lower is better (the first of equals)
+        best = poses[best_index]
         extras = {"cnn_score": best.get("CNNscore"), "cnn_affinity": best.get("CNNaffinity"),
                   "cnn_vs": best.get("CNN_VS"), "cnn_variance": best.get("CNNaffinity_variance"),
                   "n_poses": float(len(poses))}
+        # The score and the CNN extras are those of the best-Vina pose, which GNINA's own order (by CNN score) need not put first: the result says
+        # which pose it is, so that the table, the CSV and the molecule page all name the same one (best_run, as AutoDock-GPU's adapter writes it).
+        details = {"best_run": best_index + 1}
         return Result(job.ligand.name, self.id, score=best["minimizedAffinity"], pose_path=out,
-                      extras={k: v for k, v in extras.items() if v is not None})
+                      extras={**{k: v for k, v in extras.items() if v is not None}, "_details": details})
 
 
 register(Gnina())
