@@ -1,6 +1,6 @@
 // The words for a flag of a result row (UX_SPEC 6.2): the table says what a flag means, the code stays as a tooltip and in the
 // Record. A code this page has no words for is returned as null and shown as the code it is.
-import { copy } from '../../shared/messages';
+import { copy } from '../messages';
 
 export function flagLabel(code: string): string | null {
   switch (code) {

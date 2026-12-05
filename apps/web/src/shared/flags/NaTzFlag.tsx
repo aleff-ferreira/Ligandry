@@ -2,9 +2,9 @@
 // capture distance of a TZ pseudo-atom is flagged ADG-NA-TZ-CAPTURE: the grid rewards that contact far more than an oxygen that
 // coordinates the zinc, so the pose and its score may be an artefact of the grid. The flag says so in words, with the pose's own numbers.
 // @copy-domains: engines
-import { formatCount, formatDecimal } from '../../shared/lib';
-import { copy, copyCode } from '../../shared/messages';
-import { Popover, Tag } from '../../shared/ui';
+import { formatCount, formatDecimal } from '../lib';
+import { copy, copyCode } from '../messages';
+import { Popover, Tag } from '../ui';
 
 /** What a result keeps of its poses' NA atoms against the TZ pseudo-atoms (`na_tz` of a result cell). */
 export interface NaTzStat {
@@ -47,14 +47,24 @@ export function naTzNotice(stat: NaTzStat | null | undefined): Notice {
   return { title: copy('results.flag.na_tz_capture_generic'), cause, effect: copy('results.flag.na_tz_capture_effect_generic') };
 }
 
-export function NaTzCaptureFlag({ ligand, stat }: { ligand: string; stat: NaTzStat | null | undefined }) {
+/** The NA-TZ reading a molecule carries: the one of the engine cell whose top pose is captured, else of the first cell that has one. */
+export function naTzOfEngines(cells: Record<string, { na_tz?: NaTzStat | null }> | null | undefined): NaTzStat | null {
+  let found: NaTzStat | null = null;
+  for (const cell of Object.values(cells ?? {})) {
+    const stat = cell.na_tz;
+    if (stat && (found === null || (stat.top?.captured && !found.top?.captured))) found = stat;
+  }
+  return found;
+}
+
+export function NaTzCaptureFlag({ ligand, stat, tone }: { ligand: string; stat: NaTzStat | null | undefined; tone?: 'neutral' | 'strong' }) {
   const notice = naTzNotice(stat);
   return (
     <Popover
       label={copy('results.flag.na_tz_capture_popover')}
       trigger={
         <button type="button" className="rounded-1" aria-label={copy('results.flag.na_tz_capture_label', { ligand })}>
-          <Tag>{copy('results.flag.na_tz_capture')}</Tag>
+          <Tag tone={tone}>{copy('results.flag.na_tz_capture')}</Tag>
         </button>
       }
     >

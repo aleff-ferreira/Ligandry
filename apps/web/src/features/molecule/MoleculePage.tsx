@@ -19,7 +19,8 @@ import { engineName, PocketDiagram2D } from "../../shared/chem";
 import { controlKindWord, formatCount, formatDecimal } from "../../shared/lib";
 import { PoseLandscape } from "./PoseLandscape";
 import { poseLandscape } from "./poseLandscape";
-import { copy, copyCode, hasCopy } from "../../shared/messages";
+import { FlagTag, naTzOfEngines } from "../../shared/flags";
+import { copy } from "../../shared/messages";
 import { ScreenRoute } from "../../shared/run-state";
 import { useBreadcrumb, usePageShortcut } from "../../shared/shell";
 import {
@@ -130,11 +131,6 @@ function describeStructuralMotif(motifId: string): string {
 function poseForViewer(text: string): string {
   if (text.includes("ATOM  ") || text.includes("HETATM")) return text;
   return text.split("$$$$")[0] ?? text;
-}
-
-/** The flags a molecule carries, as the short words of the catalogue where it has them, else the server's code. */
-function flagLabel(code: string): string | null {
-  return hasCopy(`results.molecule.flag.${code}.label`) ? copyCode("results", `molecule.flag.${code}`, "label") : null;
 }
 
 /**
@@ -1593,9 +1589,12 @@ function Molecule({ id, ligand }: { id: string; ligand: string }) {
           ) : null}
           {flags.map((code) => (
             <span key={code} data-molecule-flag={code}>
-              <Tag tone={code === NA_TZ_CAPTURE || code === "ENGINE_DISAGREES" || code === "FROZEN_MOVED" ? "strong" : "neutral"}>
-                {flagLabel(code) ?? <span className="mono">{code}</span>}
-              </Tag>
+              <FlagTag
+                code={code}
+                ligand={data.ligand}
+                naTz={naTzOfEngines(engineCells)}
+                tone={code === NA_TZ_CAPTURE || code === "ENGINE_DISAGREES" || code === "FROZEN_MOVED" ? "strong" : "neutral"}
+              />
             </span>
           ))}
         </div>
