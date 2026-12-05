@@ -11,14 +11,16 @@ from typing import Dict, List, Optional, Sequence
 
 from . import copy
 from .metals import COORDINATION_REACH
-from .models import Ack, Affects, AnsweredBy, Decision, DecisionAnswer, DecisionOption, Fix, RIGID_ACK_TEXT_VERSION
+from .models import Ack, Affects, AnsweredBy, Decision, DecisionAnswer, DecisionOption, Fix, RIGID_ACK_TEXT_VERSION, pointer_token
 
 NON_RESOLVING = {"freeze_to_fit"}               # an answer that opens the assistant; the Decision stays open until the molecules fit
 MAX_NAMES = 50
 
 
 def _patch(decision_id: str, option_id: str) -> List[dict]:
-    return [{"op": "add", "path": f"/decisions/{decision_id}", "value": {"option": option_id}}]
+    """The answer as a JSON Patch. The id of some Decisions holds a molecule's name (`rigid_body_found:<name>`), so it is escaped as one segment of the
+    path (RFC 6901): a name with a `/` or a `~` was read as several segments and the browser skipped the operation."""
+    return [{"op": "add", "path": f"/decisions/{pointer_token(decision_id)}", "value": {"option": option_id}}]
 
 
 def _option(decision_id: str, option_id: str, label: str, consequence: str, **kw) -> DecisionOption:

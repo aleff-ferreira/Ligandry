@@ -221,3 +221,21 @@ def test_leaving_out_failed_molecules_keeps_the_exclusions_the_person_already_ma
     assert sorted(both["molecules"]["exclude"]) == ["bad1", "bad2", "bad3", "kept_out_by_hand"]
     final = compute_plan(Draft(**both), ctx)[0]
     assert not any(n.code == "PREP_FAILED" for n in final.notices) and final.molecules.selected == 1
+
+
+def test_a_decision_about_a_molecule_with_a_slash_in_its_name_can_be_answered_by_the_patch_of_its_option():
+    """`(+/-)-warfarin` was written into the path as three segments: the browser walked decisions -> 'rigid_body_found:(+' -> ... and skipped
+    the operation, so the Re-prepare, Dock rigid and Leave out buttons did nothing and the plan stayed blocked."""
+    from ligandry.plan import decisions as D
+
+    name = "(+/-)-warfarin~x"
+    escaped = "(+~1-)-warfarin~0x"
+    for decision in (D.rigid_body_found(name, 3, True), D.prep_failed(name, "boom", "EMBED_FAILED")):
+        assert decision.id.endswith(name)
+        for option in decision.options:
+            [op] = option.patch
+            assert op["path"] == f"/decisions/{decision.id.split(':')[0]}:{escaped}", option.id
+            assert apply_ops({"decisions": {}}, option.patch)["decisions"] == {decision.id: {"option": option.id}}      # one answer, under the molecule's own id
+    plain = D.rigid_body_found("warfarin", 3, True).options[0].patch                                         # names without either character are written as before
+    assert plain == [{"op": "add", "path": "/decisions/rigid_body_found:warfarin", "value": {"option": "re_prepare"}}]
+    assert D.over_limit("adg", "AutoDock-GPU", ["m"], "free bonds", 57, 60, "2026-12-01T00:00:00", "probe").options[0].patch[0]["path"] == "/decisions/over_limit:adg"
