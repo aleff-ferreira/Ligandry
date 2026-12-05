@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 from . import poses as pose_layer
 from .poses import PoseError
+from .record import CITATIONS as RECORD_CITATIONS
 from .results import ResultsTable, csv_text, parse_atoms, summary as results_summary
 from .xlsx import results_xlsx_bytes
 
@@ -53,6 +54,7 @@ CITATIONS = {
     "pdb2pqr": ("Jurrus E, et al. Improvements to the APBS biomolecular solvation software suite. Protein Sci 2018;27:112-128.",
                 "@article{jurrus2018pdb2pqr, title={Improvements to the APBS Biomolecular Solvation Software Suite}, "
                 "author={Jurrus, Elizabeth and Engel, Dave and Star, Keith and others}, journal={Protein Science}, volume={27}, pages={112--128}, year={2018}}"),
+    "propka": (RECORD_CITATIONS["propka"]["text"], RECORD_CITATIONS["propka"]["bibtex"]),      # the one reference the Record names for PROPKA (record.CITATIONS)
     "meeko": ("Meeko: preparation of small molecules for AutoDock (Forli Lab). https://github.com/forlilab/Meeko",
               "@misc{meeko, title={Meeko}, author={{Forli Lab}}, howpublished={\\url{https://github.com/forlilab/Meeko}}}"),
     "rdkit": ("RDKit: Open-source cheminformatics. https://www.rdkit.org",
@@ -261,11 +263,20 @@ def _gnina_citation(version: Optional[str] = None) -> Tuple[str, str]:
     return CITATIONS["gnina"]
 
 
-def _citations(engines: Sequence[str], versions: Optional[Dict[str, Any]] = None) -> str:
+def preparation_tools(run: Dict[str, Any]) -> List[str]:
+    """The tools the Record says prepared the protein, to be cited with the engines: when it says PDB2PQR added the hydrogens
+    (`inputs.receptor.preparation.hydrogens_added`) it was with PROPKA's pKa values, the same rule as the Record's own `citations`
+    (`record._citations`); a receptor the Record knows nothing about preparing (a supplied PDBQT) names none."""
+    record = run.get("record") if isinstance(run.get("record"), dict) else {}
+    preparation = (((record.get("inputs") or {}).get("receptor") or {}).get("preparation")) or {}
+    return ["pdb2pqr", "propka"] if isinstance(preparation, dict) and preparation.get("hydrogens_added") else []
+
+
+def _citations(engines: Sequence[str], versions: Optional[Dict[str, Any]] = None, tools: Sequence[str] = ()) -> str:
     keys = [e for e in engines if e in CITATIONS]
     if "autodock-gpu" in engines and "autogrid4" not in keys:
         keys.append("autogrid4")
-    for tool in ("meeko", "rdkit"):
+    for tool in (*tools, "meeko", "rdkit"):
         if tool not in keys:
             keys.append(tool)
     gnina_ver = (versions or {}).get("gnina")
@@ -530,7 +541,8 @@ def _build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path
                     continue
                 add_text(zf, f"flexibility/{stems.get(name) or _safe(name)}.flex.json", json.dumps({**doc, "plan_hash": plan_hash}, indent=1), count=1)
         if include.get("citations_bibtex"):
-            add_text(zf, "citations.bib", f"% Ligandry export, plan_hash {plan_hash}\n" + _citations(table.engines, (run.get("meta") or {}).get("versions")))
+            add_text(zf, "citations.bib", f"% Ligandry export, plan_hash {plan_hash}\n"
+                     + _citations(table.engines, (run.get("meta") or {}).get("versions"), preparation_tools(run)))
         if include.get("engine_outputs"):
             outputs = _engine_outputs(table, names)
             shared = Counter((engine, path.name) for _, engine, path in outputs)
