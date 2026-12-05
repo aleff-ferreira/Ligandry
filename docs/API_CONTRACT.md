@@ -109,7 +109,7 @@ operation **[code]**.
 | Session | Every `/api/*` route except `GET /api/health`, `/api/session` (`GET`, `POST` and `DELETE`; a `DELETE` without a session is answered 401 by the route itself), `POST /api/session/links` (it needs the launcher's control key instead) and `GET /api/messages` requires the cookie `ligandry_sid` (HttpOnly, SameSite=Strict, Path=/, Max-Age 2592000 sliding). Missing or unknown cookie: **401** with error code `E_NOT_SIGNED_IN`. |
 | Host and Origin | Every `/api/*` request except `GET /api/health`, and `GET /openapi.json`, requires `Host` in the allow-list (`127.0.0.1:{port}`, `localhost:{port}`, `[::1]:{port}`, plus this computer's own names when LAN access is enabled); a mutating route (POST, PUT, PATCH, DELETE) also requires, when an `Origin` header is present, `Origin` equal to the server's own origin. Otherwise **403** `E_ORIGIN`. The answer to a wrong `Host` quotes only that request's `Host` (cut at 80 characters), never the names the server answers to. |
 | Content types | JSON routes require `Content-Type: application/json` (**415** `E_CONTENT_TYPE` otherwise). Multipart upload routes require the header `X-Ligandry-Upload: 1` (**403** `E_UPLOAD_HEADER` otherwise). |
-| Body size | A request body that is not a multipart upload is limited to 32 MiB (the largest legitimate field is a proteome FASTA of about 13 MB): **413** `E_TOO_LARGE`, answered before the route reads it (a body without a length is counted as it arrives). A multipart upload keeps the limit of the route that takes it (64 MB for a target, 16 MB for a reference molecule, 2 GB for a molecule set). |
+| Body size | A request body that is not a multipart upload is limited to 32 MiB (the largest legitimate field is a proteome FASTA of about 13 MB): **413** `E_TOO_LARGE`, answered before the route reads it (a body without a length is counted as it arrives). A multipart upload keeps the limit of the route that takes it (64 MB for a target, 16 MB for a reference molecule, 2 GB for a molecule set), and the four routes that take one (`POST /api/libraries`, `POST /api/libraries/{id}/files`, `POST /api/receptors`, `POST /api/receptors/{id}/reference`) are guarded before the form is parsed (`ligandry/api/uploadlimit.py`, inside the session check): a declared length above the limit plus 1 MiB for the form's own lines is refused with the route's own 413 code (`E_UPLOAD_TOO_LARGE`, `T-TOO-BIG`, `E_TOO_LARGE`) before a byte is read, and a body that declares no length, or too small a one, is counted as it arrives and stopped past the limit, so nothing is written to disk. The routes keep their own checks for a file just over the limit inside that allowance. |
 | Documentation pages | `/docs` and `/redoc` are not served (they load third-party scripts inside the origin whose cookie authorises the whole API). The schema is `GET /openapi.json`; it answers to the `Host` check and needs no cookie, for the tooling that diffs it. |
 | CORS | No `Access-Control-Allow-*` header is ever sent. |
 | Paths | No endpoint in this contract accepts a server file path from the client. Files are uploaded, or chosen through the sandboxed chooser rooted in folders listed in Settings, Storage (`GET /api/storage/browse`, section 4.13). `POST /api/libraries/paths` and the path fields of the legacy `POST /api/runs` body are deprecated (section 12) and refused when `settings.advanced.allow_server_paths` is false (default false once the session model ships; true until then so the existing tests pass). |
@@ -157,12 +157,15 @@ The web client applies the `patch` of an `apply` fix to the draft and sends the 
 answer and never by absence. So a fix that clears an answer `replace`s it with `[]` or `null` (`retype_clear`, 5.9a), and a fix that adds names to a list appends them one `add` at a time
 (`/molecules/exclude/-`, the `leave_out` fix of a `PREP_FAILED` group), which keeps what the list already holds **[code]**.
 
-`to` is an absolute interface route (`/screens/new`, `/settings/network`) or a bare name the interface resolves: a wizard
-step (`overview`, `target`, `pocket`, `molecules`, `engines`, `flexibility`, `review`) or a section (`doctor`, `setup`,
-`targets`). The interface follows nothing else, so a file to download or an external address is not a route. Two fixes
-do not follow the rule today: the `own_address` link of `E_ORIGIN` (the absolute address `http://127.0.0.1:{port}/`, sent to
-a page that reached the server under a wrong name) and the `download_problems` link of a set's problem list (`problems.csv`)
-**[code]**.
+`to` of a `navigate` fix is an absolute interface route (`/screens/new`, `/settings/network`) or a bare name the interface
+resolves: a wizard step (`overview`, `target`, `pocket`, `molecules`, `engines`, `flexibility`, `review`) or a section (`doctor`,
+`setup`, `targets`). The bare name `engines` is the wizard's Engines step; the engines manager is the route `/engines`. The
+interface follows nothing else for a `navigate` fix, so a file to download or an external address is not a route. A `link` fix may
+also carry an absolute `http` or `https` address, which opens in a new tab (the `own_address` link of `E_ORIGIN`:
+`http://127.0.0.1:{port}/`, sent to a page that reached the server under a wrong name), or a path under `/api/`, which the
+browser downloads (the `download_problems` link of a set's problem list: `/api/libraries/{id}/problems?format=csv`); any other
+scheme, a protocol-relative address and a name nobody knows are not followed. `tests/test_fx_f7_fix_routes.py` reads every fix the
+message catalogue and the Python package can send and checks that its target is one the interface follows **[code]**.
 
 `fields` lists at most 50 invalid fields (`cause` says "and N more"). The `input` of an item is the rejected value only when
 it is short: a text is cut at 200 characters, a longer list or object is replaced by its size (`"[40 items]"`,
@@ -1608,7 +1611,11 @@ The existing endpoints keep every field and behaviour the tests assert **[code]*
   `POST /api/libraries/{id}/mapping` (6.3).
 - Form fields added: `name` (optional), `mapping` (optional JSON `{ file: string; smiles_column: string; name_column: string | null }[]`).
 - Every SMILES is validated at intake by the chem worker (today an invalid SMILES is accepted and fails later **[N]**).
-  Invalid lines become problems with their line number; salts (multi-fragment entries) become a **choice**, never a silent cut.
+  Invalid lines become problems with their line number; salts (multi-fragment entries) become a **choice**, never a silent cut: a Plan that
+  uses a set holds a selected salt that has no `salt_choice` open as the Decision `salts` (2.3, 7.2).
+- A file whose format cannot be told is a problem with the code `UNKNOWN_FORMAT`. Its text says what was seen ("the first line does not
+  look like SMILES, SDF, MOL2, FASTA, PDB or PDBQT") and quotes no byte of the file: the upload's 422, the set's `errors`, the problems
+  list and its CSV name the file and never print its content **[code: `library.detect_format`]**.
 - Names that collapse after file-safe renaming (`[^A-Za-z0-9_.-]` becomes `_` **[code: runner.sanitize_ligand_names]**)
   are reported as `name_collisions` and the set cannot be used in a Plan until resolved (`PATCH .../ligands/{name}`).
 - A molecule's name is all of the name its file gives it (a SMILES title, a name column, an SD title), made file-safe: runs of
@@ -1670,8 +1677,10 @@ compatibility with `load_ligands` **[code]**).
 
 - `offset`/`limit` keep working exactly as today (`limit` clamped to 1..1000, default 100). New query: `cursor`, `sort`, `filter`,
   `q`, `fields`, `selection=all|selected|controls|problems`. When any of those is present the response is `Page<LigandRow>`
-  (`limit` then defaults to 200); otherwise the legacy envelope (`...summary, offset, limit, ligands: LigandRow[]`), which has no
-  `next_cursor`: a client that wants to follow a cursor through every row sends one of them.
+  (`limit` then defaults to 200); otherwise the legacy envelope (`...summary, offset, limit, ligands: LigandRow[], next_cursor: string | null,
+  applied: { sort: 'seq'; filter: ''; q: '' }`). `next_cursor` continues right after the window in the plain view (by `seq`; null when the window
+  reaches the end of the set, whatever the `offset`), so `limit` alone pages a set of any size: `?cursor=<next_cursor>&limit=N` answers the next
+  `Page<LigandRow>`, and a cursor of this view is refused (**422** `E_CURSOR`) under another sort **[code]**.
 - `LigandRow` keeps `name`, `smiles`, `sequence`, `files`, `is_3d` **[code]** and adds:
 ```ts
 interface LigandRow {
@@ -1702,14 +1711,14 @@ Errors: 404; 422 `E_CURSOR`. Files: `ligandry/librarystore.py` (indexed, paged q
 |---|---|---|---|
 | `GET /api/libraries` (changed) | query 1.4 optional (`cursor`, `limit`, `q`) | as today: the summaries without `preview`, newest first (by when the set was last written) **[code]**, each with the added fields of 6.1; with `cursor`/`limit`: `Page<LibrarySummary>`, and only the sets of that page are summarised | 422 `E_CURSOR`, `E_VALIDATION` (a limit outside 1..1000) |
 | `GET /api/libraries/{id}/funnel` | | `{ funnel: LibrarySummary['funnel']; by_reason: { code: string; count: number; text: string }[]; selection: SelectionDoc; validator: LibrarySummary['validator'] }` | 404 |
-| `GET /api/libraries/{id}/problems` | query 1.4; `format=json\|csv` | `Page<{ file: string; line: number \| null; text: string; code: string; reason: string; choice: Fix[] }>` or a CSV attachment | 404 |
+| `GET /api/libraries/{id}/problems` | query 1.4; `format=json\|csv` | `Page<{ file: string; line: number \| null; text: string; code: string; reason: string; choice: Fix[] }>` or a CSV attachment (`<id>-problems.csv`; the file name, the line's text and the reason are quoted like the cells of `results.csv`, 8.10, so an upload named `=f.smi` is not a formula) | 404 |
 | `POST /api/libraries/{id}/mapping` | `{ file: string; smiles_column: string; name_column: string \| null }[]` | 200 `LibrarySummary` (ingest completes for those files) | 404; 422 unknown column |
 | `POST /api/libraries/{id}/files` | multipart `files` (append more files to an existing set; resumable uploads send `Content-Range`) | 200 `LibrarySummary` | 404; 409 `REFERENCED` (used by a started run) |
 | `POST /api/libraries/{id}/depictions` | `{ names: string[] }` (at most 50) | `{ depictions: Record<string, Drawing \| null> }` (2D coordinates and bond lists from a long-lived worker) | 404; 422 over 50 |
 | `POST /api/libraries/{id}/subset` | `{ kind: 'random'; n: number; seed?: number } \| { kind: 'selection'; names: string[] } \| { kind: 'query'; filter: string; q?: string }` | 201 `LibrarySummary` of a **new** set with `derived_from: { library_id, kind, seed }` | 404; 422 |
-| `POST /api/libraries/{id}/selection` | `{ kind: 'all' \| 'names' \| 'query' \| 'random'; names?: string[]; filter?: string; q?: string; n?: number; seed?: number }` | 200 `SelectionDoc` (what a Plan will use; never 'the first N'; written to the set's own `selected` flags: repeats and rejected salts never enter a selection) | 404; 422 |
+| `POST /api/libraries/{id}/selection` | `{ kind: 'all' \| 'names' \| 'query' \| 'random'; names?: string[]; filter?: string; q?: string; n?: number; seed?: number }` | 200 `SelectionDoc` (what a Plan will use; never 'the first N'; written to the set's own `selected` flags: repeats and rejected salts never enter a selection) | 404; 409 `E_DESCRIPTORS_PENDING` (`kind: 'query'` on properties the set's check has not filled yet, below); 422 |
 | `PATCH /api/libraries/{id}/ligands/{name}` | `{ role?: 'control_binder' \| 'control_nonbinder'; clear_role?: boolean; tags?: string[]; rename?: string; salt_choice?: 'largest' \| 'reject' }` (below) | 200 `LigandRow` | 404; 409 `REFERENCED`; 422 duplicate name; 422 for a salt choice on a one-piece molecule; 503 `E_WORKER_UNAVAILABLE` |
-| `POST /api/libraries/{id}/filters/preview` | `{ filter: string; q?: string }` | `{ would_remove: number; would_keep: number; sample: string[] }` ('would remove N' before a filter is turned on: it counts the set's **selected** molecules; `sample` is at most 20 names) | 404; 422 |
+| `POST /api/libraries/{id}/filters/preview` | `{ filter: string; q?: string }` | `{ would_remove: number; would_keep: number; sample: string[] }` ('would remove N' before a filter is turned on: it counts the set's **selected** molecules; `sample` is at most 20 names) | 404; 409 `E_DESCRIPTORS_PENDING` (below); 422 |
 | `POST /api/libraries/kmers` (changed) | existing body plus `preview?: boolean`, `source_names?: boolean` | `preview: true` → 200 `{ total_generated, unique, duplicates_removed, length_distribution, per_source: {source, windows}[] }` without creating a set; otherwise the existing 201 plus `provenance_ready: true` (each piece carries `source`, `start`, `end`, `mw`, `charge_ph7` in its `LigandRow.descriptors`/`source`) | existing 422s |
 | `POST /api/libraries/{id}/flex-sample` (reserved) | `{ n?: number; seed?: number; engines?: EngineId[] }` | planned: 202 `JobRef` (`kind: 'plan.audit'`, 'Check free bonds on a sample'); result: `{ sampled: number; free_bonds: { min, median, max }; over_limit: Record<EngineId, number>; seed: number }`. Today: **501** `E_NOT_AVAILABLE`, after the set is found, and no job exists; the Plan's own audit (`POST /api/plan`, 7.2) is where every selected molecule is checked | 404; 501 |
 | `POST /api/libraries/{id}/validate` | | 200 `LibrarySummary`: checks again the rows that were never checked, after a check that was cancelled, failed or stopped with the server (`validator: 'pending'`). It runs as the first check does: before the answer for a small set, as a job (`validation`) for a large one. While a check runs, and when every row has been checked, nothing starts and the summary comes back | 404; 503 `E_WORKER_UNAVAILABLE` |
@@ -1727,7 +1736,17 @@ again; a subset that asks for it by name or query copies it unselected); `larges
 descriptors, pre-check flags and atom-ceiling flags are recomputed for that piece, and a molecule that came from a structure file gets
 a one-piece SDF as its staged file in place of the whole-salt file (the upload itself stays). Both refuse a one-piece molecule (**422**), and
 `largest` needs the RDKit worker (**503** otherwise). `rename` and `salt_choice` change the set's identity (`sha256`), follow the rename in the
-set's recorded selection, and are refused (**409** `REFERENCED`) while a stored screen uses the set; a role or a tag changes neither.
+set's recorded selection, and are refused (**409** `REFERENCED`) while a stored screen uses the set; a role or a tag changes neither. A rename is also
+followed in the drafts that use the set, except those that started a screen: the molecules a draft selects or leaves out, its controls, its retype
+answers, the answer about the molecule's own `rigid_body_found` Decision and its per-molecule flexibility overrides take the new name, so a Plan made
+from the draft still finds the molecule **[code: `libraries._rename_in_drafts`]**.
+
+**A filter before the properties exist.** A filter that reads a property the set's check fills (`mw`, `heavy_atoms`, `atoms`, `rotatable_bonds`, `hbd`,
+`hba`, `logp`, `charge`, `longest_a`, `formula`, `fragments`, `described`, `flag`, `flags`, `precheck`, `prechecks`) is refused with **409**
+`E_DESCRIPTORS_PENDING` by `POST .../filters/preview` and by `POST .../selection` with `kind: 'query'`, while the check of the set is not `done` or any row's
+properties are still pending: a row without them would count as failing every clause, and "would remove all of them" or a selection of none would be computed from
+nothing. The error's `current` is `{ state, pending, fields }` (the check's state, how many rows have no properties yet, the fields the filter reads), and nothing is
+counted or selected. A filter on what the intake knows (name, role, tags, format, file) is answered as before **[code: `libraries._require_the_check`]**.
 
 Files: `ligandry/librarystore.py`, `ligandry/prep/chem_worker.py`, `ligandry/peptides.py` (`Fragment.mw`, `charge_ph7` already exist **[code]**), `ligandry/prep/audit.py` (flex-sample).
 
@@ -1771,7 +1790,7 @@ interface ProtonationAnalysis {
 | `GET /api/protonation/analyses` | | the eight most recent distinct analyses, newest first: `{ id, name, ph, states: number, parent: string, charge: number, range, source, basis: string, conditional_ph: number \| null, mixed_scale: boolean }[]` | |
 | `POST /api/protonation/analyses` | `ProtonationAnalyzeIn` | 200 `ProtonationAnalysis` (a request that was answered before returns the stored analysis at once) | 409 `E_PROTONATION_INSTALL` (the component is not installed), `E_PROTONATION_BUSY` (one calculation runs at a time); 422 `E_PROTONATION_INPUT`, `E_PROTONATION_PH`, `E_PROTONATION_TIME` (over 150 s: narrow the range or raise the step) |
 | `GET /api/protonation/analyses/{key}` | | 200 `ProtonationAnalysis` | 404 `E_PROTONATION_GONE` |
-| `GET /api/protonation/analyses/{key}/populations.csv` | query `group=state\|charge` (default `state`) | `text/csv` attachment: one row per state (or per formal charge) and pH with the fraction, the model and its version, the population basis and the measurement fields | 404 |
+| `GET /api/protonation/analyses/{key}/populations.csv` | query `group=state\|charge` (default `state`) | `text/csv` attachment: one row per state (or per formal charge) and pH with the fraction, the model and its version, the population basis and the measurement fields; a text cell that a spreadsheet would run as a formula (it starts with `=`, `+`, `-`, `@`, a tab or a carriage return: a SMILES, a state id, the source or conditions the person typed) gets a leading quote, numbers and booleans are untouched (`ligandry/csvtext.py`) | 404 |
 | `POST /api/protonation/analyses/{key}/sdf` | `{ ph: number; states: string[] }` (1 to 512 state ids; `ph` one of `points`) | `chemical/x-mdl-sdfile` attachment: one record per state with its SMILES, formal charge, pH, predicted fraction, predictor, population basis and measurement fields as one-line data fields | 404; 422 `E_PROTONATION_PH` (not a calculated pH), `E_PROTONATION_STATE` (a state the analysis lacks, or a repeat) |
 | `GET /api/protonation/analyses/{key}/sites.png` | | `image/png`: the molecule with its ionisable sites | 404 |
 | `GET /api/protonation/analyses/{key}/structures/{state}.png`, `.../{state}.mol` | | `image/png` or `chemical/x-mdl-molfile` of one state | 404 `E_PROTONATION_STATE` |
