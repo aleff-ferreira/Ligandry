@@ -441,6 +441,54 @@ def assert_old_launcher_untouched(tmp_path, seeded, proc):
     assert "Your existing Ligandry (0.0.1) was left as it was." in proc.stdout, proc.stdout
 
 
+@pytest.mark.parametrize("installed", ["9.9.9", "99", "9.0.0rc1"])
+def test_an_older_installer_does_not_replace_a_newer_launcher(tmp_path, release, installed):
+    """F119: only an equal version opened the existing install; a newer one was stopped and replaced by the older pinned wheel."""
+    seeded = seed_old_launcher(tmp_path, installed)
+    proc = bootstrap(tmp_path, environment(tmp_path, release), "--no-browser", "--no-wait")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert f"Ligandry {installed} is newer than this installer ({__version__}), so it is kept." in proc.stdout
+    assert "--allow-downgrade" in proc.stdout and "Updating launcher" not in proc.stdout
+    assert [line.split()[0] for line in seeded.calls.read_text().splitlines()] == ["open"]       # it was opened, not stopped or replaced
+    assert seeded.old.is_file() and release.seen == [] and not (tmp_path / "uv.log").exists()      # nothing fetched, nothing built
+    assert (seeded.prefix / "state.json").read_text() == seeded.state
+
+
+def test_a_forced_downgrade_replaces_the_newer_launcher_and_says_so(tmp_path, release):
+    seeded = seed_old_launcher(tmp_path, "9.9.9")
+    port = free_port()
+    try:
+        proc = bootstrap(tmp_path, environment(tmp_path, release), "--no-browser", "--no-wait", "--port", str(port), "--allow-downgrade")
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert f"Replacing launcher 9.9.9 with the older {__version__}; installed parts are untouched." in proc.stdout
+        assert "is newer than this installer" not in proc.stdout and "ligandry.cli" in seeded.old.read_text()
+    finally:
+        kill_leftover(tmp_path)
+
+
+def test_a_newer_installer_replaces_an_older_launcher_of_a_higher_text_but_lower_number(tmp_path, release):
+    seeded = seed_old_launcher(tmp_path, "0.1.99")
+    port = free_port()
+    try:
+        proc = bootstrap(tmp_path, environment(tmp_path, release), "--no-browser", "--no-wait", "--port", str(port))
+        assert proc.returncode == 0 and f"Updating launcher from 0.1.99 to {__version__}" in proc.stdout, proc.stdout + proc.stderr
+        assert "ligandry.cli" in seeded.old.read_text()
+    finally:
+        kill_leftover(tmp_path)
+
+
+@pytest.mark.parametrize("a, b, newer", [("0.3.10", "0.3.9", True), ("0.3.9", "0.3.10", False), ("1.0.0", "0.99.99", True), ("0.3.7", "0.3.7", False),
+                                         ("v0.4.0", "0.3.7", True), ("0.4.0rc1", "0.4.0", False), ("0.4.0.post1", "0.4.0", False), ("1", "0.9.9", True),
+                                         ("0.3", "0.3.0", False), ("unknown", "0.3.7", False), ("0.3.7", "", False)])
+def test_versions_are_compared_number_by_number(a, b, newer):
+    """The comparison install.sh uses for F119, run by itself: 0.3.10 is above 0.3.9 (as text it is below)."""
+    text = INSTALL_SH.read_text()
+    functions = re.search(r"^numeric_release\(\) \{.*?^version_newer\(\) \{.*?^\}\n", text, re.S | re.M).group(0)
+    proc = subprocess.run(["sh", "-c", functions + '\nif version_newer "$1" "$2"; then echo yes; else echo no; fi', "sh", a, b],
+                          capture_output=True, text=True, timeout=30)
+    assert proc.stdout.strip() == ("yes" if newer else "no"), proc.stderr
+
+
 def test_an_upgrade_whose_download_fails_keeps_the_working_launcher(tmp_path, release):
     seeded = seed_old_launcher(tmp_path)
     env = environment(tmp_path, release, LIGANDRY_WHEEL_URL=f"{release.url}/wheel/nowhere/{WHEEL_NAME}")
