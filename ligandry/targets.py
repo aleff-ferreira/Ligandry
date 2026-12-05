@@ -4,8 +4,11 @@ One target lives in `<home>/targets/<id>/`:
 
     original.<ext>     the file as uploaded or fetched (never changed; its sha256 is the target identity)
     target.json        this document: analysis, choices, decisions, prepared card, saved pockets, reference files
-    atoms.json         the atom table the box tools read (`ligandry.pocket.AtomTable`)
     cleaned.pdb        the structure after the choices (the viewer's "As prepared" view, the preparation input)
+    cleaned.json       what was changed to make it, the id map of chains and residues the PDB format could not hold, and the
+                       hash of the choices it was made for
+    atoms.json         the atom table the box tools read (`ligandry.pocket.AtomTable`), made with cleaned.pdb: the same model,
+                       chains and residues, with the file's own ids
     prepared/          `<stem>.pdbqt` written by `ligandry.prep.receptor.prepare_receptor`, plus PDB2PQR output
     references/        reference molecule files placed in the protein frame (box suggestion, GNINA autobox, redock)
     pockets.json       the geometric pocket scan, once run
@@ -21,6 +24,7 @@ import gzip
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -33,8 +37,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from .paths import get_data, get_home
 from .pocket import AtomTable
 from .prep import receptor_analysis as ra
-from .prep.receptor import (MIN_H_FRACTION, apply_histidine_states, has_hydrogens, histidine_states, metal_override_warnings,
-                            prepare_receptor, protonate_pdb, replace_guard_warnings)
+from .prep.receptor import (MIN_H_FRACTION, apply_chosen_histidines, apply_histidine_states, has_hydrogens, histidine_states,
+                            metal_override_warnings, prepare_receptor, protonate_pdb, replace_guard_warnings, warnings_to_file)
 from .prep.tools import PrepError, find_tool, run_tool
 
 WORKER = Path(ra.__file__)
@@ -44,8 +48,10 @@ DEFAULT_PH = 7.4
 RECOMMENDED_PH = (6.0, 8.0)
 HIS_STATES = ("HID", "HIE", "HIP")
 RIGID_ENGINES = "AutoDock-GPU, Vina-GPU and GNINA"
+CLEAN_VERSION = 2                    # bump when the cleaned structure or its sidecars change: older ones are rebuilt on next use
 _LOCK = threading.Lock()
-_TABLES: Dict[str, Tuple[float, AtomTable]] = {}
+_TABLES: Dict[str, Tuple[Tuple[int, int], AtomTable]] = {}
+_BUILD_LOCKS: Dict[str, threading.Lock] = {}
 
 
 class TargetError(Exception):
@@ -176,10 +182,11 @@ def create(filename: str, data: bytes, source: Dict[str, Any], prefix: Optional[
 
 
 def analyse(original: Path, prefix: Optional[Path]) -> Tuple[Dict[str, Any], str]:
-    """The analysis document plus the atom table on disk; the worker env when present, else in-process."""
+    """The analysis document; the worker env when present, else in-process. The atom table the box tools read is not made
+    here: it is a by-product of cleaning (`cleaned_pdb`), so it always describes the structure the choices give."""
     python = _worker_python(prefix)
     if python and not original.name.startswith("original.pdbqt"):
-        proc = subprocess.run([str(python), str(WORKER), "analyse", str(original), "--atoms"], capture_output=True,
+        proc = subprocess.run([str(python), str(WORKER), "analyse", str(original)], capture_output=True,
                               text=True, timeout=600)
         if proc.returncode != 0 or not proc.stdout.strip():
             raise ra.Unreadable("the analysis worker failed: " + " | ".join(proc.stderr.strip().splitlines()[-2:]))
@@ -188,8 +195,7 @@ def analyse(original: Path, prefix: Optional[Path]) -> Tuple[Dict[str, Any], str
             raise ra.Unreadable(out.get("reason", "unreadable"), out.get("line"))
         analysis, backend = out["analysis"], "worker"
     else:
-        analysis, backend = ra.analyse_file(original, with_atoms=True), "in-process"
-    (original.parent / "atoms.json").write_text(json.dumps(analysis.pop("atom_table")))
+        analysis, backend = ra.analyse_file(original), "in-process"
     return analysis, backend
 
 
@@ -200,10 +206,14 @@ def _worker_python(prefix: Optional[Path]) -> Optional[Path]:
         return None
 
 
-def atom_table(doc: Dict[str, Any]) -> AtomTable:
-    """The target's atoms as arrays, cached per file version."""
+def atom_table(doc: Dict[str, Any], prefix: Optional[Path] = None) -> AtomTable:
+    """The atoms the box tools read, as arrays: the model, chains, residues and groups the choices give (what is prepared and
+    docked, plus the hetero groups taken out, which a box can still surround), with the file's own chain ids and residue
+    numbers. Rebuilt with `cleaned_pdb` whenever the choices that change the structure change; cached per file version."""
+    cleaned_pdb(doc, prefix)                                       # makes atoms.json for the current choices when it is out of date
     path = root() / doc["id"] / "atoms.json"
-    stamp = path.stat().st_mtime
+    st = path.stat()
+    stamp = (st.st_mtime_ns, st.st_size)
     with _LOCK:
         cached = _TABLES.get(doc["id"])
         if cached and cached[0] == stamp:
@@ -469,12 +479,22 @@ def apply_choices(doc: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
     if json.dumps(ch, sort_keys=True) != before:
         if doc.get("prepared") and doc["prepared"].get("state") == "done":
             doc["prepared"] = {"state": "stale", "text": "The choices changed after the protein was prepared. Prepare it again."}
-        for stale in ("cleaned.pdb", "cleaned.json"):
-            p = root() / doc["id"] / stale
-            if p.exists():
-                p.unlink()
+        drop_derived(doc["id"])
     refresh(doc)
     return doc
+
+
+def drop_derived(target_id: str) -> None:
+    """Forget what was made from the earlier choices: the cleaned structure and its record, the pocket scan and the P2Rank
+    predictions. (The atom table is replaced, never removed, when the cleaned structure is made again; each of these also
+    carries the hash of the choices it was made for, so a stale one is never served even if this is missed.)"""
+    d = root() / target_id
+    for name in ("cleaned.pdb", "cleaned.json", "pockets.json"):
+        (d / name).unlink(missing_ok=True)
+    for p2 in d.glob("p2rank-*.json"):
+        p2.unlink(missing_ok=True)
+    with _LOCK:
+        _TABLES.pop(target_id, None)
 
 
 # ---- cleaning and preparation ---------------------------------------------------------------------------
@@ -522,60 +542,105 @@ def _without_paths(text: str, prefix: Optional[Path] = None) -> str:
     return text
 
 
-def cleaned_pdb(doc: Dict[str, Any], prefix: Optional[Path] = None) -> Tuple[Path, Dict[str, Any]]:
-    """The structure after the choices (rebuilt when the choices changed), with the "what we changed" counts."""
-    d = root() / doc["id"]
-    out = d / "cleaned.pdb"
-    changes_file = d / "cleaned.json"
-    if out.is_file() and changes_file.is_file():
-        return out, json.loads(changes_file.read_text())
+def cleaning_hash(doc: Dict[str, Any]) -> str:
+    """What `cleaned.pdb`, its atom table and the pocket scan depend on: the cleaning choices of the file. The pH and the histidine
+    forms change the preparation, not the geometry, so they are not in it (`options_hash` has them)."""
+    body = {"clean": clean_choices(doc), "format": doc["format"], "version": CLEAN_VERSION}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:16]
+
+
+def _build_lock(target_id: str) -> threading.Lock:
+    with _LOCK:
+        return _BUILD_LOCKS.setdefault(target_id, threading.Lock())
+
+
+def _clean_failure(reason: str, code: Optional[str], stderr: str, prefix: Optional[Path], what: str) -> TargetError:
+    """The refusal for a cleaning that did not produce a structure: nothing left, too many chains, or a tool failure."""
+    reason = (reason or "").strip()
+    if "no atoms remain" in reason.lower():
+        return TargetError(422, "T-EMPTY", reason or "Cleaning removed all atoms.")
+    if code == ra.ChainLimit.code:
+        return TargetError(422, code, "This structure has more kept chains than the PDB format has letters for.", cause=reason,
+                           effect="Nothing was changed.")
+    return TargetError(500, "E_CLEAN_FAILED", what, cause=_without_paths(reason or (stderr or "").strip()[-400:], prefix))
+
+
+def _run_cleaner(doc: Dict[str, Any], choices: Dict[str, Any], out: Path, atoms_out: Optional[Path], prefix: Optional[Path],
+                 what: str = "Cleaning the structure failed.") -> Dict[str, Any]:
+    """Clean the original structure with `choices` into the PDB file `out` (and the box tools' atom table into `atoms_out`) and
+    return the "what we changed" record. The worker env reads mmCIF; without it the in-process reader does PDB. Each output is
+    written under a temporary name and moved into place, so a reader never meets a half-written file."""
     original = original_path(doc)
     python = _worker_python(prefix)
-    choices = clean_choices(doc)
-    if python and doc["format"] != "pdbqt":
-        cj = d / "choices.json"
-        cj.write_text(json.dumps(choices))
-        proc = subprocess.run([str(python), str(WORKER), "clean", str(original), str(cj), str(out)], capture_output=True,
-                              text=True, timeout=600)
-        if proc.returncode != 0 or not proc.stdout.strip():
-            raise TargetError(
-                500,
-                "E_CLEAN_FAILED",
-                "Cleaning the structure failed.",
-                cause=_without_paths((proc.stderr or "").strip()[-400:], prefix),
-            )
-        try:
-            payload = json.loads(proc.stdout.splitlines()[-1])
-        except ValueError:
-            payload = {"ok": False, "reason": "invalid worker output"}
-        if not isinstance(payload, dict):
-            payload = {"ok": False, "reason": "invalid worker output"}
-        if not payload.get("ok") or "changes" not in payload:
-            reason = str(payload.get("reason") or "").strip()
-            if "no atoms remain" in reason.lower():
-                raise TargetError(422, "T-EMPTY", reason or "Cleaning removed all atoms.")
-            raise TargetError(
-                500,
-                "E_CLEAN_FAILED",
-                "Cleaning the structure failed.",
-                cause=_without_paths(reason or (proc.stderr or "").strip()[-400:], prefix),
-            )
-        changes = payload["changes"]
-    else:
-        try:
-            changes = ra.clean_file(original, choices, out)
-        except ra.Unreadable as exc:
-            reason = str(exc.reason or "").strip()
-            if "no atoms remain" in reason.lower():
-                raise TargetError(422, "T-EMPTY", reason or "Cleaning removed all atoms.") from exc
-            raise TargetError(
-                500,
-                "E_CLEAN_FAILED",
-                "Cleaning the structure failed.",
-                cause=_without_paths(reason, prefix),
-            ) from exc
-    changes_file.write_text(json.dumps(changes))
-    return out, changes
+    tag = f"{os.getpid()}-{threading.get_ident()}"
+    tmp_out = out.with_name(f"{out.name}.{tag}.tmp")
+    tmp_atoms = atoms_out.with_name(f"{atoms_out.name}.{tag}.tmp") if atoms_out is not None else None
+    choices_file = out.with_name(f"choices-{tag}.json")
+    try:
+        if python and doc["format"] != "pdbqt":
+            choices_file.write_text(json.dumps(choices))
+            cmd = [str(python), str(WORKER), "clean", str(original), str(choices_file), str(tmp_out)] + ([str(tmp_atoms)] if tmp_atoms else [])
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            if proc.returncode != 0 or not proc.stdout.strip():
+                raise TargetError(500, "E_CLEAN_FAILED", what, cause=_without_paths((proc.stderr or "").strip()[-400:], prefix))
+            try:
+                payload = json.loads(proc.stdout.splitlines()[-1])
+            except ValueError:
+                payload = {"ok": False, "reason": "invalid worker output"}
+            if not isinstance(payload, dict):
+                payload = {"ok": False, "reason": "invalid worker output"}
+            if not payload.get("ok") or "changes" not in payload:
+                raise _clean_failure(str(payload.get("reason") or ""), payload.get("code"), proc.stderr, prefix, what)
+            changes = payload["changes"]
+        else:
+            try:
+                changes = ra.clean_file(original, choices, tmp_out, tmp_atoms)
+            except ra.Unreadable as exc:
+                raise _clean_failure(str(exc.reason or ""), exc.code, "", prefix, what) from exc
+        tmp_out.replace(out)
+        if tmp_atoms is not None:
+            tmp_atoms.replace(atoms_out)
+        return changes
+    finally:
+        for leftover in (tmp_out, tmp_atoms, choices_file):
+            if leftover is not None:
+                leftover.unlink(missing_ok=True)
+
+
+def cleaned_pdb(doc: Dict[str, Any], prefix: Optional[Path] = None) -> Tuple[Path, Dict[str, Any]]:
+    """The structure after the choices, with the "what we changed" record (rebuilt when the choices changed).
+
+    `cleaned.pdb` is what the viewer shows and the preparation reads; `cleaned.json` is the record, with the map of the
+    chains and residues the PDB format could not hold as they were (`changes["id_map"]`) and the hash of the choices it was
+    made for; `atoms.json` is the box tools' atom table of the same result. They are made together, and a set made for other
+    choices is never served."""
+    d = root() / doc["id"]
+    out, changes_file, atoms_file = d / "cleaned.pdb", d / "cleaned.json", d / "atoms.json"
+    want = cleaning_hash(doc)
+
+    def current() -> Optional[Dict[str, Any]]:
+        if out.is_file() and changes_file.is_file() and atoms_file.is_file():
+            try:
+                changes = json.loads(changes_file.read_text())
+            except ValueError:
+                return None
+            if isinstance(changes, dict) and changes.get("cleaning_hash") == want:
+                return changes
+        return None
+
+    changes = current()
+    if changes is not None:
+        return out, changes
+    with _build_lock(doc["id"]):
+        changes = current()                                            # another request may have made it while this one waited
+        if changes is not None:
+            return out, changes
+        changes = _run_cleaner(doc, clean_choices(doc), out, atoms_file, prefix)
+        changes["cleaning_hash"] = want
+        tmp = changes_file.with_name(f"cleaned.json.{os.getpid()}-{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(changes))
+        tmp.replace(changes_file)                                      # last: its presence says the other two are complete
+        return out, changes
 
 
 def open_decisions(doc: Dict[str, Any]) -> List[str]:
@@ -645,14 +710,16 @@ def prepare(doc: Dict[str, Any], prefix: Optional[Path] = None, log: Optional[An
             his_applied: Dict[str, str] = {}
             his_propka: Dict[str, str] = {}
             metal_warnings: List[Dict[str, str]] = []
+            id_map = ra.IdMap(changes.get("id_map"))                    # the file's chain and residue ids <-> the cleaned structure's
             if hydrogens_added:
                 source = protonate_pdb(source, outdir, prefix, ph=doc["choices"]["ph"], keep_waters=keep_waters,
                                        log=log, metal_warnings=metal_warnings)
-                his_propka = histidine_states(source)
+                his_propka = {id_map.id_to_file(k) or k: v for k, v in histidine_states(source).items()}
             chosen = active_histidines(doc)
             if chosen:
-                his_applied = apply_histidine_states(source, chosen, unmatched=his_unmatched)
-                replace_guard_warnings(metal_warnings, metal_override_warnings(cleaned, his_applied, source))
+                his_applied, his_unmatched, overrides = apply_chosen_histidines(source, chosen, cleaned, id_map)
+                replace_guard_warnings(metal_warnings, overrides)
+            warnings_to_file(metal_warnings, id_map)
             pdbqt = prepare_receptor(source, outdir, prefix, ph=doc["choices"]["ph"], keep_waters=keep_waters,
                                      log=log, metal_warnings=metal_warnings)
             pdb_source = source.name
@@ -755,6 +822,14 @@ def what_we_changed(doc: Dict[str, Any], changes: Dict[str, Any], hydrogens_adde
         parts.append(f"treated {k} x{v} as {doc['choices']['nonstandard'].get(k)}")
     if changes.get("altloc_atoms_resolved"):
         parts.append(f"chose one position for {_plural(changes['altloc_atoms_resolved'], 'atom')} with alternates")
+    id_map = changes.get("id_map") or {}
+    if id_map.get("chains"):
+        parts.append("renamed " + ", ".join(f"chain {k} as {v}" for k, v in id_map["chains"].items())
+                     + " (the PDB format holds one letter)")
+    renumbered = list(dict.fromkeys(row[0] for row in id_map.get("residues") or []))
+    if renumbered:
+        parts.append(f"renumbered chain{'s' if len(renumbered) > 1 else ''} {', '.join(renumbered)} from 1 "
+                     "(the PDB format holds residue numbers from -999 to 9999)")
     parts.append(f"added hydrogens at pH {doc['choices']['ph']:g}" if hydrogens_added else "kept your hydrogens")
     chosen = histidines if histidines is not None else active_histidines(doc)
     if chosen:
@@ -916,26 +991,13 @@ def materialize_variant(
         meta = json.loads(meta_file.read_text())
     else:
         vdir.mkdir(parents=True, exist_ok=True)
-        original = original_path(doc)
-        python = _worker_python(prefix)
         if doc["format"] == "pdbqt":
             src = supplied_pdbqt(doc)
             shutil.copy2(src, cleaned_out)
             changes = {"as_is": True, "kept_waters": 0, "removed_waters": 0}
-        elif python:
-            cj = vdir / "choices.json"
-            cj.write_text(json.dumps(base_choices))
-            proc = subprocess.run([str(python), str(WORKER), "clean", str(original), str(cj), str(cleaned_out)],
-                                  capture_output=True, text=True, timeout=600)
-            if proc.returncode != 0 or not proc.stdout.strip():
-                raise TargetError(500, "E_CLEAN_FAILED", "Cleaning the receptor variant failed.",
-                                  cause=_without_paths((proc.stderr or "").strip()[-400:], prefix))
-            payload = json.loads(proc.stdout.splitlines()[-1])
-            if not payload.get("ok"):
-                raise TargetError(422, "T-EMPTY", str(payload.get("reason") or "Cleaning removed all atoms."))
-            changes = payload["changes"]
         else:
-            changes = ra.clean_file(original, base_choices, cleaned_out)
+            changes = _run_cleaner(doc, base_choices, cleaned_out, None, prefix, what="Cleaning the receptor variant failed.")
+        (vdir / "cleaned.json").write_text(json.dumps(changes))        # beside cleaned.pdb, as for the target: the id map travels with it
         meta = {
             "target_id": target_id,
             "variant_id": variant_key,
@@ -943,6 +1005,7 @@ def materialize_variant(
             "selected_waters": sel_clean if waters == "selected" else [],
             "waters_kept": int(changes.get("kept_waters", 0)),
             "waters_removed": int(changes.get("removed_waters", 0)),
+            "id_map": changes.get("id_map"),
         }
         meta_file.write_text(json.dumps(meta))
 
@@ -963,10 +1026,12 @@ def materialize_variant(
                 shutil.copy2(cleaned_out, source)                        # the cached cleaned file is never edited
                 if not has_hydrogens(source):
                     source = protonate_pdb(source, prep_dir, prefix, ph=ph, keep_waters=keep_w, metal_warnings=metal_warnings)
+                id_map = ra.IdMap(meta.get("id_map"))
                 chosen = active_histidines(doc)
                 if chosen:
-                    his_applied = apply_histidine_states(source, chosen, unmatched=his_unmatched)
-                    replace_guard_warnings(metal_warnings, metal_override_warnings(cleaned_out, his_applied, source))
+                    his_applied, his_unmatched, overrides = apply_chosen_histidines(source, chosen, cleaned_out, id_map)
+                    replace_guard_warnings(metal_warnings, overrides)
+                warnings_to_file(metal_warnings, id_map)
                 built = prepare_receptor(source, prep_dir, prefix, ph=ph, keep_waters=keep_w, metal_warnings=metal_warnings)
                 shutil.copy2(built, pdbqt_out)
             except (PrepError, OSError) as exc:
