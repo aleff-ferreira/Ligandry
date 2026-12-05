@@ -20,8 +20,17 @@ const VERDICT_WORD: Record<Verdict, () => string> = {
   not_recorded: () => copy('results.record.verify_not_recorded'),
 };
 
+/**
+ * The route component. The notes box keeps what was typed (and fills itself only from a Record that has notes), so the page is
+ * keyed by the screen: the command palette's "find screen" moves /screens/A/record to /screens/B/record without remounting the
+ * route, and B must not show, or save, A's notes (F205).
+ */
 export function RecordPage() {
   const { id = 'run-finished' } = useParams({ strict: false }) as { id?: string };
+  return <RecordView key={id} id={id} />;
+}
+
+function RecordView({ id }: { id: string }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const toast = useToast();
