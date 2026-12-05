@@ -27,6 +27,7 @@ import math
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import threading
 import time
@@ -92,20 +93,21 @@ def save(doc: Dict[str, Any]) -> None:
 
 
 def list_targets() -> List[Dict[str, Any]]:
+    usage = run_usage()                                            # one read of the run store for every target of the list
     out = []
     for f in sorted(root().glob("*/target.json"), key=lambda p: p.stat().st_mtime, reverse=True):
-        out.append(summary(json.loads(f.read_text())))
+        out.append(summary(json.loads(f.read_text()), usage))
     return out
 
 
-def summary(doc: Dict[str, Any]) -> Dict[str, Any]:
+def summary(doc: Dict[str, Any], usage: Optional["RunUsage"] = None) -> Dict[str, Any]:
     a = doc.get("analysis") or {}
     return {"id": doc["id"], "name": doc["name"], "created": doc["created"], "created_at": doc["created_at"],
             "format": doc["format"], "sha256": doc["sha256"], "bytes": doc["bytes"], "source": doc["source"],
             "chains": len(a.get("chains", [])), "residues": a.get("residues", 0), "atoms": (a.get("atoms") or {}).get("total", 0),
             "status": doc["status"], "prepared": bool(doc.get("prepared") and doc["prepared"].get("state") == "done"),
             "open_decisions": sum(1 for d in doc.get("decisions", []) if not d.get("answered_by")),
-            "saved_boxes": len(doc.get("saved_boxes", [])), "used_by": referenced_by(doc["id"])}
+            "saved_boxes": len(doc.get("saved_boxes", [])), "used_by": referenced_by(doc["id"], usage)}
 
 
 # ---- intake ----------------------------------------------------------------------------------------
@@ -962,35 +964,113 @@ def reference_xyz(doc: Dict[str, Any], ref_id: str):
     return reference_coordinates(path.read_text(errors="ignore"), entry["filename"]), entry
 
 
-def run_configs() -> List[Dict[str, Any]]:
-    """Every stored run with its configuration, from the run store wherever it lives (the data folder, or the prefix
-    for a legacy layout)."""
-    from .runstore import RunStore                                      # local import: the store opens the file
-    seen, out = set(), []
-    for db in (get_data() / "ligandry.db", get_home() / "ligandry.db"):
-        if not db.is_file() or db.resolve() in seen:
-            continue
-        seen.add(db.resolve())
-        st = RunStore(db)
+def _run_db() -> Path:
+    """The run database the run APIs see: the data folder's. (A legacy layout keeps it in the prefix, and then the data folder *is* the
+    prefix; with the data folder elsewhere, a `ligandry.db` left in the prefix belongs to no run API and is not read.)"""
+    return get_data() / "ligandry.db"
+
+
+def _read_runs(columns: str, json_paths: Sequence[str] = ()) -> Tuple[List[str], List[Tuple[Any, ...]]]:
+    """`(column names, rows)` of the runs of the data folder, newest first, read through a read-only connection: no schema work, no
+    journal-mode change, no write of any kind, and nothing at all when there is no run database yet. `columns` are plain columns of
+    `runs` (those the file does not have yet, as in a database from before they were added, read as 0/NULL); `json_paths` are keys of
+    the run's `config`, taken by SQLite so the rows stay small (and, where SQLite has no JSON functions, by Python)."""
+    db = _run_db()
+    if not db.is_file():
+        return [], []
+    con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)
+    try:
+        have = {r[1] for r in con.execute("PRAGMA table_info(runs)")}
+        wanted = [c.strip() for c in columns.split(",") if c.strip()]
+        select = [c if c in have else f"NULL AS {c}" for c in wanted]
+        names = list(wanted)
         try:
-            out.extend(st.list_runs())
-        finally:
-            st.close()
-    return out
+            for key in json_paths:
+                select.append(f"CASE WHEN json_valid(config) THEN json_extract(config, '$.{key}') END")
+                names.append(f"config.{key}")
+            rows = con.execute(f"SELECT {', '.join(select)} FROM runs ORDER BY created DESC").fetchall()
+        except sqlite3.OperationalError:                                   # no JSON functions in this SQLite: parse the config here
+            rows = con.execute(f"SELECT {', '.join([c if c in have else f'NULL AS {c}' for c in wanted] + ['config'])} FROM runs "
+                               "ORDER BY created DESC").fetchall()
+            parsed = []
+            for row in rows:
+                try:
+                    cfg = json.loads(row[-1]) if row[-1] else {}
+                except ValueError:
+                    cfg = {}
+                parsed.append(tuple(row[:-1]) + tuple((cfg or {}).get(key) if isinstance(cfg, dict) else None for key in json_paths))
+            rows = parsed
+        return names, rows
+    finally:
+        con.close()
 
 
-def referenced_by(target_id: str) -> List[Dict[str, str]]:
-    """Runs whose stored configuration names this target (by id, or by a receptor path inside its folder)."""
-    folder = str((root() / target_id).resolve())
+def run_configs() -> List[Dict[str, Any]]:
+    """Every stored run of the data folder with its configuration, newest first: `id`, `name`, `status`, `created`, `started`,
+    `finished`, `is_trust_check` and the parsed `config` (the record and the run's meta are not read). Read-only."""
+    names, rows = _read_runs("id, name, status, created, started, finished, is_trust_check, config")
     out = []
-    for run in run_configs():
-        if run.get("is_trust_check"):
-            continue
-        cfg = run.get("config") or {}
-        receptor = str(cfg.get("receptor") or "")
-        if cfg.get("target_id") == target_id or cfg.get("receptor_id") == target_id or receptor.startswith(folder):
-            out.append({"id": run["id"], "name": run.get("name") or run["id"], "status": run.get("status") or ""})
+    for row in rows:
+        run = dict(zip(names, row))
+        try:
+            run["config"] = json.loads(run["config"]) if run.get("config") else {}
+        except ValueError:
+            run["config"] = {}
+        run["is_trust_check"] = bool(run.get("is_trust_check"))
+        out.append(run)
     return out
+
+
+class RunUsage:
+    """Which stored runs name which target and which molecule set, from one pass over the run store.
+
+    A listing used to open the run database for every target and every set it summarised (a schema write transaction and a read of every
+    run's configuration, record and meta each time: twelve seconds for a few dozen sets beside 331 runs). One `RunUsage` is built
+    per request (`run_usage()`) and answers every target and set of it. Runs come newest first."""
+
+    def __init__(self, rows: Sequence[Tuple[Any, ...]] = ()):
+        self.runs: List[Dict[str, Any]] = []
+        self._by_id: Dict[str, List[int]] = {}
+        self._by_folder: Dict[str, List[int]] = {}
+        self._by_library: Dict[str, List[int]] = {}
+        for pos, (rid, name, status, trust, target_id, receptor_id, receptor, library_id) in enumerate(rows):
+            self.runs.append({"id": rid, "name": name or rid, "status": status or "", "trust": bool(trust)})
+            for key in {target_id, receptor_id}:
+                if key:
+                    self._by_id.setdefault(str(key), []).append(pos)
+            if receptor:                                                   # a receptor path inside the target's folder names the target too
+                text = str(receptor)
+                self._by_folder.setdefault(text, []).append(pos)
+                for parent in Path(text).parents:
+                    self._by_folder.setdefault(str(parent), []).append(pos)
+            if library_id:
+                self._by_library.setdefault(str(library_id), []).append(pos)
+
+    def of_target(self, target_id: str) -> List[Dict[str, str]]:
+        """`[{id, name, status}]` of the screens that use the target (trust checks are not screens), newest first."""
+        if not ID_RE.fullmatch(target_id):
+            return []
+        folder = str((root() / target_id).resolve())
+        hits = set(self._by_id.get(target_id, ())) | set(self._by_folder.get(folder, ()))
+        return [{"id": r["id"], "name": r["name"], "status": r["status"]} for r in (self.runs[p] for p in sorted(hits)) if not r["trust"]]
+
+    def of_library(self, library_id: str) -> List[Dict[str, str]]:
+        """`[{id, name, status}]` of the stored runs whose configuration names the molecule set, newest first."""
+        return [{"id": r["id"], "name": r["name"], "status": r["status"]} for r in (self.runs[p] for p in self._by_library.get(library_id, ()))]
+
+
+def run_usage() -> RunUsage:
+    """The reverse index of the runs of the data folder: one read-only pass (`RunUsage`)."""
+    _, rows = _read_runs("id, name, status, is_trust_check", ("target_id", "receptor_id", "receptor", "library_id"))
+    return RunUsage(rows)
+
+
+def referenced_by(target_id: str, usage: Optional[RunUsage] = None) -> List[Dict[str, str]]:
+    """Runs whose stored configuration names this target (by id, or by a receptor path inside its folder). Pass the `usage` of
+    the request when summarising several targets."""
+    if not ID_RE.fullmatch(target_id):                                  # not an id of ours: no run names it (and no path is resolved)
+        return []
+    return (usage or run_usage()).of_target(target_id)
 
 
 def folder_bytes(target_id: str) -> int:
@@ -999,6 +1079,7 @@ def folder_bytes(target_id: str) -> int:
 
 def delete(target_id: str) -> int:
     """Remove a target and everything under it; returns the bytes freed. Refused while a screen references it."""
+    target_dir(target_id)                                               # the id is validated first: a malformed one is a 404, nothing else
     users = referenced_by(target_id)
     if users:
         names = ", ".join(u["name"] for u in users)

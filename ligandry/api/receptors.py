@@ -748,8 +748,8 @@ def _hetero_docs(a: Dict[str, Any], ch: Dict[str, Any], decisions: List[Dict[str
     return out
 
 
-def _public(doc: Dict[str, Any]) -> Dict[str, Any]:
-    """The contract's `ReceptorDoc` from the stored document; never a path."""
+def _public(doc: Dict[str, Any], usage: Optional[targets.RunUsage] = None) -> Dict[str, Any]:
+    """The contract's `ReceptorDoc` from the stored document; never a path. A list passes the `usage` it read once for all its rows."""
     a = doc.get("analysis") or {}
     ch = doc.get("choices") or {}
     atoms = a.get("atoms") or {}
@@ -804,7 +804,7 @@ def _public(doc: Dict[str, Any]) -> Dict[str, Any]:
         state = "failed" if not prepared_doc else "done"
     source = dict(doc.get("source") or {})
     source["kind"] = {"pdb_id": "pdb_fetch"}.get(source.get("kind"), source.get("kind") or "upload")
-    used = [{"run_id": u["id"], "name": u["name"], "status": u.get("status")} for u in targets.referenced_by(doc["id"])]
+    used = [{"run_id": u["id"], "name": u["name"], "status": u.get("status")} for u in targets.referenced_by(doc["id"], usage)]
     rigid = next((n for n in doc.get("notices", []) if n.get("code", n.get("id")) == "X-REC-RIGID"), None)
     return {
         "id": doc["id"], "name": doc["name"], "filename": doc["filename"], "format": doc["format"], "sha256": doc["sha256"],
@@ -1105,7 +1105,8 @@ def list_targets(cursor: Optional[str] = None, limit: int = Query(PAGE_DEFAULT, 
         docs = [d for d in docs if needle in d["name"].lower() or needle in d["id"] or needle in d.get("filename", "").lower()]
     offset = jobs.decode_cursor(cursor, "receptors") if cursor else 0
     page = docs[offset:offset + limit]
-    return {"rows": [_summary_of(_public(d)) for d in page],
+    usage = targets.run_usage()                                    # the screens that use each target: one read of the run store for the page
+    return {"rows": [_summary_of(_public(d, usage)) for d in page],
             "next_cursor": jobs.encode_cursor(offset + limit, "receptors") if offset + limit < len(docs) else None,
             "total": len(docs), "total_is_estimate": False, "applied": {"sort": sort, "filter": "", "q": q or ""}}
 
