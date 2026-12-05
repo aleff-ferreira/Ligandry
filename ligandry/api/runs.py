@@ -55,7 +55,9 @@ RESUMABLE = ("interrupted", "stopped", "failed")
 TRANSIENT_CODES = {"ENGINE_EXIT", "ENGINE_EXCEPTION", "ENGINE_UNHEALTHY", "ENGINE_NOT_INSTALLED", "ENGINE_FAILED",
                    "ADG-DLG-TRUNCATED", "PREP_FAILED_TRANSIENT", "NOT_ATTEMPTED"}
 FUNNEL_KEYS = ("input", "prepared", "prep_failed", "docked", "failed", "skipped", "not_attempted")
-PRIVATE_CONFIG_KEYS = ("overrides", "ligand_dir", "audited_by_plan")     # what the stored configuration keeps for the run and the run document does not show
+# what the stored configuration keeps for the run and the run document does not show (the names of every molecule of a set run are not something the page
+# the live screen polls has any use for)
+PRIVATE_CONFIG_KEYS = ("overrides", "ligand_dir", "audited_by_plan", "planned_ligand_names")
 ENGINE_STATUSES = ("waiting", "running", "done", "stopped", "failed", "skipped", "not_installed", "prep_failed", "unhealthy")
 GROUP_TITLES = {
     "PREP_FAILED": "Could not build the molecule", "ADG-REFUSED": "Refused by the engine",
@@ -1126,7 +1128,10 @@ def _capabilities(config: Dict[str, Any]) -> Dict[str, bool]:
 
 # ---- the run document ------------------------------------------------------------------------------
 def _lane(engine_id: str, doc: Dict[str, Any], expected: int, tally: Dict[str, int],
-          meta_score: Optional[Dict[str, Any]] = None, receptor_text: Optional[str] = None) -> Dict[str, Any]:
+          meta_score: Optional[Dict[str, Any]] = None, receptor_text: Optional[str] = None, expected_has_skips: bool = False) -> Dict[str, Any]:
+    """One engine of the run document. `expected` is what the engine is to dock: the molecules of the screen less the ones skipped for it, which is what
+    the run stores (`meta.expected`); a document that stored none falls back to the molecules of the whole set (`expected_has_skips`), and only then do
+    the skipped rows come off it to say what is still to go."""
     progress = doc.get("progress") or {}
     done = int(doc.get("done", tally.get("done", 0)) or 0)
     failed = int(doc.get("failed", tally.get("failed", 0)) or 0)
@@ -1148,7 +1153,7 @@ def _lane(engine_id: str, doc: Dict[str, Any], expected: int, tally: Dict[str, i
         receptor_text=receptor_text,
     )
     return {"id": engine_id, "status": status, "state": status, "expected": int(expected or 0), "done": done, "failed": failed,
-            "skipped": skipped, "pending": max(0, int(expected or 0) - done - failed - skipped), "batches": batches,
+            "skipped": skipped, "pending": max(0, int(expected or 0) - done - failed - (skipped if expected_has_skips else 0)), "batches": batches,
             "rate_per_s": progress.get("rate_per_s", progress.get("rate")), "eta_s": progress.get("eta_s"),
             "eta_evidence": progress.get("eta_evidence"), "source": source if progress else "plan",
             "message": doc.get("message"), "seeds": [int(s) for s in (doc.get("seeds") or []) if isinstance(s, (int, float))],
@@ -1207,7 +1212,7 @@ def run_document(run: Dict[str, Any]) -> Dict[str, Any]:
         if smeta:
             smeta = {"label": smeta.get("label"), "unit": smeta.get("unit"), "direction": smeta.get("direction")}
         lanes.append(_lane(eid, (meta.get("engines") or {}).get(eid) or {}, expected_per.get(eid, 0), by_engine.get(eid, {}),
-                           meta_score=smeta, receptor_text=rec_text))
+                           meta_score=smeta, receptor_text=rec_text, expected_has_skips=eid not in (meta.get("expected") or {})))
     funnel = {k: int((meta.get("funnel") or {}).get(k, 0) or 0) for k in FUNNEL_KEYS}
     if not meta.get("funnel"):
         funnel["input"] = total
@@ -1652,7 +1657,8 @@ def _by_engine_funnel(run: Dict[str, Any], rows: List[Dict[str, Any]]) -> Dict[s
     for eid in engine_ids + [e for e in tallies if e not in engine_ids]:
         tally = tallies.get(eid, {"done": 0, "failed": 0, "skipped": 0})
         expected = int((meta.get("expected") or {}).get(eid, total) or 0)
-        attempted = tally.get("done", 0) + tally.get("failed", 0) + tally.get("skipped", 0)
+        # what the run stored as expected is what the engine is to dock, the skipped molecules already left out (`_lane`): they are no attempt to count against it
+        attempted = tally.get("done", 0) + tally.get("failed", 0) + (tally.get("skipped", 0) if eid not in (meta.get("expected") or {}) else 0)
         out[eid] = {"input": total, "prepared": int(funnel.get("prepared", 0) or 0), "prep_failed": int(funnel.get("prep_failed", 0) or 0),
                     "docked": tally.get("done", 0), "failed": tally.get("failed", 0), "skipped": tally.get("skipped", 0),
                     "not_attempted": max(0, expected - attempted)}
