@@ -457,6 +457,15 @@ def _close(d: Path) -> None:
         store.close()
 
 
+def _discard(d: Path) -> None:
+    """Remove a set folder that was never finished, with its open store; never raises."""
+    try:
+        _close(d)
+    except Exception:                                                     # noqa: BLE001  cleaning up must not hide the real error
+        pass
+    shutil.rmtree(d, ignore_errors=True)
+
+
 def _import_legacy(d: Path) -> LibStore:
     """A set written by the first API (`library.json` only) becomes a store on first use; nothing is lost."""
     doc = json.loads((d / "library.json").read_text())
@@ -946,21 +955,23 @@ def _apply_selection(store: LibStore, selection: Optional[Dict[str, Any]]) -> Di
 # ---- intake --------------------------------------------------------------------------------------------------
 def _ingest_into(d: Path, files: List[Path], name: str, mapping: Optional[Dict[str, Dict[str, Optional[str]]]] = None,
                  source: Optional[Dict[str, Any]] = None, source_names: Optional[Dict[Path, str]] = None) -> Dict[str, Any]:
+    """A new set in the folder `d`; whatever goes wrong, the folder and its store are removed (no ghost set stays in the list)."""
     try:
-        lib = ingest(files, d / "staged", mapping=mapping, source_names=source_names)
-    except UnsafeArchive as exc:
-        shutil.rmtree(d, ignore_errors=True)
-        raise api_error(400, "E_UNSAFE_ARCHIVE", str(exc), effect="Nothing was imported from it.")
-    except LibraryError as exc:
-        shutil.rmtree(d, ignore_errors=True)
-        raise api_error(422, "E_NO_MOLECULES", str(exc))
-    if not lib.ligands and not lib.needs_mapping:
-        shutil.rmtree(d, ignore_errors=True)
-        reasons = "; ".join(lib.errors[:3]) or "empty input"
-        raise api_error(422, "E_NO_MOLECULES", "No ligands found: " + reasons,
-                        effect="The set was not created.", raw="\n".join(lib.errors[:10]) or None)
-    save_library(lib, name, d, source=source)
-    return _summary(d, _store(d))
+        try:
+            lib = ingest(files, d / "staged", mapping=mapping, source_names=source_names)
+        except UnsafeArchive as exc:
+            raise api_error(400, "E_UNSAFE_ARCHIVE", str(exc), effect="Nothing was imported from it.")
+        except LibraryError as exc:
+            raise api_error(422, "E_NO_MOLECULES", str(exc))
+        if not lib.ligands and not lib.needs_mapping:
+            reasons = "; ".join(lib.errors[:3]) or "empty input"
+            raise api_error(422, "E_NO_MOLECULES", "No ligands found: " + reasons,
+                            effect="The set was not created.", raw="\n".join(lib.errors[:10]) or None)
+        save_library(lib, name, d, source=source)
+        return _summary(d, _store(d))
+    except BaseException:
+        _discard(d)
+        raise
 
 
 def _parse_mapping(raw: Optional[str]) -> Optional[Dict[str, Dict[str, Optional[str]]]]:
@@ -991,14 +1002,19 @@ async def upload_library(request: Request, files: List[UploadFile] = File(...), 
         raise api_error(413, "E_UPLOAD_TOO_LARGE", f"This upload is larger than the {MAX_UPLOAD_BYTES >> 30} GB limit.",
                         effect="Nothing was uploaded.", fixes=[Fix(id="split", label="Upload the set in parts", kind="navigate", to="molecules")])
     d = _new_dir()
-    saved: List[Path] = []
-    for up in files:
-        target = d / "uploads" / (Path(up.filename or "upload").name or "upload")
-        target.parent.mkdir(exist_ok=True)
-        with target.open("wb") as out:
-            shutil.copyfileobj(up.file, out)
-        saved.append(target)
-    return _ingest_into(d, saved, (name or ", ".join(p.name for p in saved))[:120], _parse_mapping(mapping),
+    try:
+        saved: List[Path] = []
+        for up in files:
+            target = d / "uploads" / (Path(up.filename or "upload").name or "upload")
+            target.parent.mkdir(exist_ok=True)
+            with target.open("wb") as out:
+                shutil.copyfileobj(up.file, out)
+            saved.append(target)
+        parsed = _parse_mapping(mapping)
+    except BaseException:
+        _discard(d)
+        raise
+    return _ingest_into(d, saved, (name or ", ".join(p.name for p in saved))[:120], parsed,
                         source={"kind": "upload", "files": [p.name for p in saved]})
 
 
@@ -1286,29 +1302,39 @@ def set_mapping(library_id: str, body: List[MappingIn]) -> Dict[str, Any]:
     return _summary(d, store)
 
 
-def _append_files(d: Path, store: LibStore, files: List[Path], mapping=None, source_names=None) -> None:
+def _append_files(d: Path, store: LibStore, files: List[Path], mapping=None, source_names=None, forget: Sequence[Path] = ()) -> None:
+    """Read `files` into the set. The rows, their problems and the file results go in together or not at all; when they do not,
+    the structure files this call staged and the `forget` files (the uploads it was handed) are removed, so a retry starts clean."""
     from ..library import _Names
     names = _Names()
     for n in store.names():
         names.unique(n)
+    staged: List[Path] = []
     try:
-        lib = ingest(files, d / "staged", _names=names, mapping=mapping, source_names=source_names)
-    except UnsafeArchive as exc:
-        raise api_error(400, "E_UNSAFE_ARCHIVE", str(exc), effect="Nothing was imported from it.")
-    except LibraryError as exc:
-        raise api_error(422, "E_NO_MOLECULES", str(exc))
-    store.insert(_rows_from_library(lib, d))
-    store.add_problems(lib.problems)
-    for f in lib.files:
-        store.set_file(f["name"], format=f.get("format"), bytes=f.get("bytes", 0), read=f.get("read", 0), problems=f.get("problems", 0),
-                       needs_mapping=json.dumps(True) if f.get("needs_mapping") else None)
-    if lib.needs_mapping:
-        store.set_meta("needs_mapping", (store.get_meta("needs_mapping") or []) + list(lib.needs_mapping))
-    formats = store.get_meta("formats") or []
-    store.set_meta("formats", formats + [f for f in lib.formats if f not in formats])
-    kinds = {r["format"] for r in store.rows()}
-    store.set_meta("molecule_class", "peptide" if kinds == {"fasta"} else "pre_prepared" if kinds == {"pdbqt"} else "small_molecule")
-    validator = _validate(d, store, get_home())
+        try:
+            lib = ingest(files, d / "staged", _names=names, mapping=mapping, source_names=source_names)
+        except UnsafeArchive as exc:
+            raise api_error(400, "E_UNSAFE_ARCHIVE", str(exc), effect="Nothing was imported from it.")
+        except LibraryError as exc:
+            raise api_error(422, "E_NO_MOLECULES", str(exc))
+        staged = [Path(p) for lig in lib.ligands for p in lig.files.values()]
+        with store.transaction():
+            store.insert(_rows_from_library(lib, d))
+            store.add_problems(lib.problems)
+            for f in lib.files:
+                store.set_file(f["name"], format=f.get("format"), bytes=f.get("bytes", 0), read=f.get("read", 0), problems=f.get("problems", 0),
+                               needs_mapping=json.dumps(True) if f.get("needs_mapping") else None)
+            if lib.needs_mapping:
+                store.set_meta("needs_mapping", (store.get_meta("needs_mapping") or []) + list(lib.needs_mapping))
+            formats = store.get_meta("formats") or []
+            store.set_meta("formats", formats + [f for f in lib.formats if f not in formats])
+            kinds = set(store.distinct("format"))
+            store.set_meta("molecule_class", "peptide" if kinds == {"fasta"} else "pre_prepared" if kinds == {"pdbqt"} else "small_molecule")
+    except BaseException:
+        for path in [*staged, *map(Path, forget)]:
+            path.unlink(missing_ok=True)
+        raise
+    validator = _validate(d, store, get_home())                           # the rows are in: a failure from here keeps them (and their files)
     _finish(d, store, validator)
 
 
@@ -1328,14 +1354,20 @@ async def append_files(library_id: str, files: List[UploadFile] = File(...), map
     d = _dir(library_id)
     _refuse_if_referenced(library_id, "Adding molecules")
     store = _store(d)
-    saved = []
-    for up in files:
-        target = d / "uploads" / (Path(up.filename or "upload").name or "upload")
-        target.parent.mkdir(exist_ok=True)
-        with target.open("wb") as out:
-            shutil.copyfileobj(up.file, out)
-        saved.append(target)
-    _append_files(d, store, saved, mapping=_parse_mapping(mapping))
+    saved: List[Path] = []
+    try:
+        for up in files:
+            target = d / "uploads" / (Path(up.filename or "upload").name or "upload")
+            target.parent.mkdir(exist_ok=True)
+            with target.open("wb") as out:
+                shutil.copyfileobj(up.file, out)
+            saved.append(target)
+        parsed = _parse_mapping(mapping)
+    except BaseException:
+        for path in saved:
+            path.unlink(missing_ok=True)
+        raise
+    _append_files(d, store, saved, mapping=parsed, forget=saved)
     return _summary(d, store)
 
 
