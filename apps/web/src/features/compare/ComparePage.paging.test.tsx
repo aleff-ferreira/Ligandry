@@ -67,7 +67,7 @@ describe('ComparePage: every row, and the counts of the whole comparison', () =>
     expect(screen.getByRole('button', { name: 'Selective for B (20)' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Shared top leads (10)' })).toBeTruthy();
     expect(container.querySelector('[data-list-capped]')).toBeNull();
-  });
+  }, 30_000);                                                   // 250 rows through three pages: 2 s alone, 9 s on a loaded machine
 
   it('when the table holds only part of the rows, the buttons still carry the counts of all of them, and the page says how many it holds', async () => {
     vi.spyOn(api, 'GET').mockImplementation((async (path: string) => (path === '/api/runs' ? ok(screensAB) : ok({}))) as never);
