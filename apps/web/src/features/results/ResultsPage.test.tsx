@@ -1,7 +1,7 @@
 // Unit tests for RESULTS (UX_SPEC 6.3: AC-RESULTS-01, AC-RESULTS-02, AC-RESULTS-04, AC-RESULTS-05, AC-RESULTS-06, AC-NEW-04).
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { api, resultSummaryQuery, resultsQuery, runQuery } from '../../shared/api';
 import { parseAggregates, resultAggregatesQuery } from '../../shared/charts';
@@ -74,7 +74,7 @@ async function mountResults(rows: unknown[], summaryOverride?: unknown, aggregat
   );
   await router.load();
   await screen.findByRole('heading', { name: 'Results' });
-  return rendered;
+  return { ...rendered, router };
 }
 
 describe('ResultsPage', () => {
@@ -621,6 +621,77 @@ describe('ResultsPage', () => {
     expect(banner.textContent).toContain('boltz2');
     expect(banner.textContent).toContain('sequence-only prediction; no cofactors or waters in input');
     expect(banner.textContent).not.toContain('excluded');
+  });
+});
+
+// ---- F205: another screen is another view -------------------------------------------------------------------------------------
+describe('ResultsPage when the screen changes under the page', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('F205: the search text and status filter typed on one screen are not carried to the next', async () => {
+    const row = { ligand: 'lig-a', rank: 1, status: 'done', scores: { autodock_dg: { state: 'value', value: -7.5, unit: 'kcal/mol', basis: 'autodock-gpu' } } };
+    vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+      if (path === '/api/runs/{id}') return { data: { id: 'other-screen', name: 'Other screen', status: 'done' } };
+      if (path === '/api/runs/{id}/results') return { data: { columns: [], rows: [row], total: 1 } };
+      return { data: {} };
+    }) as never);
+    const { container, router } = await mountResults([row]);
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'ketone' } });
+    fireEvent.click(screen.getByRole('radio', { name: /Problems/i }));
+    expect(container.querySelector('[data-active-filter]')).toBeTruthy();
+
+    // Ctrl+K, "find screen": the browser's location moves to the other screen's results, the same page component stays mounted.
+    window.history.replaceState(null, '', '/screens/other-screen/results');
+    void router.navigate({ to: '/screens/$id/results', params: { id: 'other-screen' } });
+    await waitFor(() => expect(container.querySelector('[data-results-page="other-screen"]')).toBeTruthy());
+    expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('');
+    expect(container.querySelector('[data-active-filter]')).toBeNull();
+  });
+});
+
+// ---- F213: the search the server runs -----------------------------------------------------------------------------------------
+describe('ResultsPage search', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const score = { autodock_dg: { state: 'value', value: -7.5, unit: 'kcal/mol', basis: 'autodock-gpu' } };
+  const named = (ligand: string, rank: number, extra: Record<string, unknown> = {}) => ({ ligand, rank, status: 'done', scores: score, ...extra });
+
+  it('F213: keeps a molecule the server found by its SMILES or tag, though its name does not contain the text, and keeps the table while it asks', async () => {
+    const all = [named('benznidazole', 1), named('lig-007', 2, { smiles: 'CC(=O)c1ccccc1' })];
+    let release: (doc: unknown) => void = () => undefined;
+    const qCalls: Array<string | undefined> = [];
+    vi.spyOn(api, 'GET').mockImplementation((async (path: string, init?: { params?: { query?: { q?: string } } }) => {
+      if (path === '/api/runs/{id}/results') {
+        const q = init?.params?.query?.q;
+        qCalls.push(q);
+        // The server's rule: the name, the SMILES or a tag contains the text. Held back until the test lets it answer.
+        return { data: await new Promise((resolve) => { release = resolve; }) };
+      }
+      return { data: {} };
+    }) as never);
+    const { container } = await mountResults(all);
+    expect(container.querySelectorAll('[data-result-row]')).toHaveLength(2);
+
+    const box = screen.getByRole('searchbox');
+    fireEvent.change(box, { target: { value: 'C' } });
+    fireEvent.change(box, { target: { value: 'CC' } });
+    fireEvent.change(box, { target: { value: 'CC(=O)' } });
+    // Typing does not swap the table for a skeleton, and asks the server once the typing stops (not once per key).
+    expect(container.querySelector('[role="status"][aria-busy="true"]')).toBeNull();
+    expect(container.querySelectorAll('[data-result-row]')).toHaveLength(2);
+    await waitFor(() => expect(qCalls).toEqual(['CC(=O)']));
+    expect(container.querySelectorAll('[data-result-row]')).toHaveLength(2);
+
+    await act(async () => {
+      release({ columns: [], rows: [named('lig-007', 1, { smiles: 'CC(=O)c1ccccc1' })], total: 1 });
+    });
+    await waitFor(() => expect(container.querySelectorAll('[data-result-row]')).toHaveLength(1));
+    expect(container.querySelector('[data-result-row="lig-007"]')).toBeTruthy();
+    expect(screen.queryByText('Nothing matches these filters.')).toBeNull();
   });
 });
 

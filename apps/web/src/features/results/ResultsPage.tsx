@@ -1,7 +1,7 @@
 // RESULTS (UX_SPEC 6.3, route /screens/$id/results): virtualised result grid (AC-RESULTS-02), URL-synced search/filter/sort
 // with active filter chip (AC-RESULTS-04), ScoreHistogram with table twin (AC-RESULTS-06), all eight Figure states (HT01),
 // FlexBadge, RigidStamp, and struck-through invalid scores (AC-RESULTS-05). Owner: W8, milestone M1.
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -15,6 +15,7 @@ import { RunStateNotice, useWatchedRun } from '../../shared/run-state';
 import { useBreadcrumb, usePageShortcut, useRunBanner, useSearchFocus } from '../../shared/shell';
 import { flexSummaryOf, type RawFlex } from './flexSummary';
 import { searchBudgetSummary, searchOutcomesOf, type SearchOutcome } from './searchBudget';
+import { useDebouncedValue } from './useDebouncedValue';
 import {
   Banner,
   Button,
@@ -36,6 +37,9 @@ import {
 
 /** A scatter of fewer dots than this says nothing a table does not. */
 const MIN_SCATTER_POINTS = 3;
+
+/** How long the search box is still before the server is asked (UX_SPEC 6.3). */
+const SEARCH_DEBOUNCE_MS = 150;
 
 interface ResultCol {
   id: string;
@@ -220,10 +224,19 @@ function normalizeRow(raw: RawRowInput): NormalizedResultRow {
   };
 }
 
+/**
+ * The route component. The page keeps its search, filters, picked row and cursor, so it is keyed by the screen: the command
+ * palette's "find screen" moves /screens/A/results to /screens/B/results without remounting the route, and B starts from its own
+ * view (F205).
+ */
 export function ResultsPage() {
   const { id = "run-finished" } = useParams({ strict: false }) as {
     id?: string;
   };
+  return <Results key={id} id={id} />;
+}
+
+function Results({ id }: { id: string }) {
   const navigate = useNavigate();
   const initial = useMemo(() => readInitialUrlState(), []);
   const [q, setQ] = useState(initial.q);
@@ -279,7 +292,14 @@ export function ResultsPage() {
   // While the screen runs, the page follows it (5 s); it says so, and says what a stopped or interrupted one holds (F203).
   const { run, pollMs } = useWatchedRun(id);
   const summary = useQuery({ ...resultSummaryQuery(id), refetchInterval: pollMs });
-  const results = useQuery({ ...resultsQuery(id, { q: q.trim() || undefined }), refetchInterval: pollMs });
+  // The search is the server's (name, SMILES or tag; the table below does not filter it again). It asks when the typing stops, and
+  // the table stays on screen while it does (F213, UX_SPEC 6.3: 150 ms debounce).
+  const serverQ = useDebouncedValue(q.trim(), SEARCH_DEBOUNCE_MS);
+  const results = useQuery({
+    ...resultsQuery(id, { q: serverQ || undefined }),
+    refetchInterval: pollMs,
+    placeholderData: keepPreviousData,
+  });
 
   useBreadcrumb([
     { label: copy("ui.screens.title"), href: "/screens" },
@@ -373,9 +393,7 @@ export function ResultsPage() {
   );
 
   const visibleRows = useMemo(() => {
-    const needle = q.trim().toLowerCase();
     const filtered = normalizedRows.filter((row) => {
-      if (needle && !row.ligand.toLowerCase().includes(needle)) return false;
       if (
         statusFilter === "done" &&
         (row.status !== "done" || row.invalid !== null)
@@ -425,7 +443,6 @@ export function ResultsPage() {
     return filtered;
   }, [
     normalizedRows,
-    q,
     statusFilter,
     diverseMode,
     hasChemotypes,
@@ -1091,6 +1108,7 @@ export function ResultsPage() {
             tabIndex={0}
             role="region"
             aria-label={copy('ui.results_page.title')}
+            aria-busy={results.isPlaceholderData || undefined}
             className="relative max-h-[68vh] overflow-auto rounded-2 border border-line"
           >
             <table className="w-full border-collapse text-sm">
