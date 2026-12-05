@@ -255,9 +255,10 @@ def card_for(facts: Facts) -> Tuple[int, Dict[str, Any], Optional[str]]:
                    "primary": _card_fix("open", "Open screen", f"/screens/{running['id']}"), "secondary": None, "values": {"done": done, "total": total}}, None
     if interrupted is not None:
         done, _ = _done_total(interrupted)
-        return 4, {"title": "This screen stopped when Ligandry stopped", "body": f"Resume skips the {done} molecules that are finished.",
-                   "primary": _card_fix("resume", "Resume", f"/screens/{interrupted['id']}"),
-                   "secondary": _card_fix("see", "See what is done", f"/screens/{interrupted['id']}/results"), "values": {"done": done}}, f"RUN-STOPPED:{interrupted['id']}"
+        # The screen's own page offers Continue (the restart from the stored plan; only a paused screen is resumed), so the card says Continue (N086).
+        return 4, {"title": cat.text("ui.home.rule.4.title"), "body": cat.text("ui.home.rule.4.body", n=done, done=done),
+                   "primary": _card_fix("continue", cat.text("ui.home.rule.4.primary"), f"/screens/{interrupted['id']}"),
+                   "secondary": _card_fix("see", cat.text("ui.home.rule.4.secondary"), f"/screens/{interrupted['id']}/results"), "values": {"done": done}}, f"RUN-STOPPED:{interrupted['id']}"
     if needy is not None:
         return 5, {"title": f"\"{needy['name']}\" needs {needy['needs_you']} decision{'s' if needy['needs_you'] != 1 else ''} before it can start", "body": "",
                    "primary": _card_fix("continue", "Continue the draft", f"/screens/new?draft={needy['id']}"), "secondary": None,
