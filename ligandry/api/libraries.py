@@ -985,6 +985,9 @@ async def upload_library(request: Request, files: List[UploadFile] = File(...), 
     if length and length.isdigit() and int(length) > MAX_UPLOAD_BYTES:
         raise api_error(413, "E_UPLOAD_TOO_LARGE", f"This upload is larger than the {MAX_UPLOAD_BYTES >> 30} GB limit.",
                         effect="Nothing was uploaded.", fixes=[Fix(id="split", label="Upload the set in parts", kind="navigate", to="molecules")])
+    if sum(up.size or 0 for up in files) > MAX_UPLOAD_BYTES:                 # a body that did not declare its length: the size the parser counted
+        raise api_error(413, "E_UPLOAD_TOO_LARGE", f"This upload is larger than the {MAX_UPLOAD_BYTES >> 30} GB limit.",
+                        effect="Nothing was uploaded.", fixes=[Fix(id="split", label="Upload the set in parts", kind="navigate", to="molecules")])
     d = _new_dir()
     saved: List[Path] = []
     for up in files:
