@@ -12,7 +12,7 @@ import { copy } from '../messages';
 import { Button, EngineChip, IconButton, SegmentedControl, cn } from '../ui';
 import { HANDLE_IDS, nudgeBox } from './box';
 import { POCKET_CUTOFF } from './limits';
-import { parseStructureText, type ParsedStructure } from './pdb';
+import { parseStructure, type Structure } from './structure';
 import { SNAPSHOT_FILE } from './snapshot';
 import { countRoles, rolesKey, type RoleCounts } from './roles';
 import type { BoxHandleId, RendererInfo, SceneInfo, SnapshotVariant, StageInput, StageLifecycle, ViewerBox, ViewerPoseOverlay } from './types';
@@ -131,10 +131,11 @@ function describeScene(info: SceneInfo | null, fallback: { chains: number; atoms
  * summary the spec promises there (UX_SPEC 6.5). It says only what the light reader of this module can know without a canvas: no
  * pocket, which needs the renderer's own reader.
  */
-function describeFile(parsed: ParsedStructure, poses: ViewerPoseOverlay[], box: ViewerBox | null | undefined): string {
+function describeFile(file: Structure, poses: ViewerPoseOverlay[], box: ViewerBox | null | undefined): string {
   const parts: string[] = [];
-  if (parsed.chainCount > 0) parts.push(copy('ui.viewer.summary', { count: parsed.chainCount, atoms: formatCount(parsed.atomCount) }));
-  else if (parsed.atomCount > 0) parts.push(copy('ui.viewer.atoms_only', { count: parsed.atomCount, atoms: formatCount(parsed.atomCount) }));
+  const chains = file.stats.chains.length;
+  if (chains > 0) parts.push(copy('ui.viewer.summary', { count: chains, atoms: formatCount(file.count) }));
+  else if (file.count > 0) parts.push(copy('ui.viewer.atoms_only', { count: file.count, atoms: formatCount(file.count) }));
   if (box) parts.push(`${copy('ui.viewer.hud_box', { x: formatDecimal(box.size[0], 1), y: formatDecimal(box.size[1], 1), z: formatDecimal(box.size[2], 1) })}.`);
   const docked = poses.filter((pose) => !pose.tint || pose.tint === 'comparison');
   if (docked.length > 0) parts.push(`${copy('ui.viewer.legend_pose')}: ${formatList(docked.map((pose) => pose.label))}.`);
@@ -325,7 +326,9 @@ export function ViewerShell({
   // browser that cannot make a context would be asked (and would complain) each time.
   const [attempt, setAttempt] = useState(0);
   const webgl2 = useMemo(() => webgl2Available ?? detectWebGL2(), [webgl2Available, attempt]);
-  const parsed = useMemo(() => parseStructureText(structureText), [structureText]);
+  // The file is read with the reader of the 3D view itself (no water, one position of an atom, the first model), so the sentence about it says the same
+  // numbers whether the view can draw or not (N011).
+  const file = useMemo(() => parseStructure(structureText), [structureText]);
   const [activeHandle, setActiveHandle] = useState<BoxHandleId>('centre');
   const [lifecycle, setLifecycle] = useState<StageLifecycle>('loading');
   const [info, setInfo] = useState<SceneInfo | null>(null);
@@ -439,7 +442,7 @@ export function ViewerShell({
     announce(next ? copy('ui.viewer.roles_on', { summary: describeRoles(countRoles(poses.flatMap((p) => p.roles?.bonds ?? []))) }) : copy('ui.viewer.roles_off'));
   }, [poses, rolesOn]);
 
-  const hasScene = parsed.atomCount > 0 || Boolean(box) || poses.length > 0;
+  const hasScene = file.count > 0 || Boolean(box) || poses.length > 0;
   const failed = lifecycle === 'failed';
   // A stage that has been shown stays while the page fetches again what it shows (the old text is gone and the new one is not
   // here yet, as when the target report switches between the original and the prepared file). Going and coming back would make
@@ -449,12 +452,12 @@ export function ViewerShell({
   useEffect(() => {
     stageWasShown.current = showStage;
   }, [showStage]);
-  const caption = describeScene(info, { chains: parsed.chainCount, atoms: parsed.atomCount });
+  const caption = describeScene(info, { chains: file.stats.chains.length, atoms: file.count });
   const focusable = Boolean(box) || poses.length > 0;
   // The stage was asked for and did not start (the renderer's chunk did not load, the context could not be made): that is not the
   // browser lacking WebGL 2, and the person can try again. Without WebGL 2 at all the view says so and keeps its text summary.
   const stageFailed = webgl2 && failed;
-  const fileSummary = webgl2 && !failed ? '' : describeFile(parsed, poses, box);
+  const fileSummary = webgl2 && !failed ? '' : describeFile(file, poses, box);
   const retry = useCallback(() => {
     setInfo(null);
     setRenderer(null);
