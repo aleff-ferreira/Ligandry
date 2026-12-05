@@ -93,6 +93,25 @@ describe('ViewerShell without WebGL 2', () => {
   });
 });
 
+describe('the grid points the box announcement states (F221)', () => {
+  // The run builds an even number of intervals (AutoGrid wants even counts) and a map holds one point more than that: 31.0 A at
+  // 0.375 A is 84 intervals, 85 points. The announcement used to round the edge over the spacing and add one: 84.
+  it.each([
+    ['31.0', 31, 85],
+    ['26.3', 26.3, 73],
+    ['20.0', 20, 55],
+    ['30.0', 30, 81],
+    ['22.5', 22.5, 61],
+    ['31.5', 31.5, 85],
+  ])('says %s A on the long axis is %i grid points at 0.375 A', async (shown, edge, points) => {
+    const user = userEvent.setup();
+    render(<ViewerShell webgl2Available={false} box={{ center: [0, 0, 0], size: [edge, 12, 12] }} spacing={0.375} onBoxChange={vi.fn()} />);
+    screen.getByRole('button', { name: 'Centre' }).focus();
+    await user.keyboard('{ArrowUp}');
+    await waitFor(() => expect(document.querySelector('[data-live-region="polite"]')?.textContent).toBe(`Box now ${shown} by 12.0 by 12.0 angstrom, ${points} points on the long axis`));
+  });
+});
+
 describe('ViewerShell with WebGL 2', () => {
   it('shows a labelled canvas and a keyboard region, and asks the controller to draw what the props say', async () => {
     render(<ViewerShell webgl2Available structureText={SAMPLE_PDB} box={BOX} onBoxChange={vi.fn()} />);

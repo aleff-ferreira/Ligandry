@@ -1,6 +1,7 @@
 // Tolerant readers and pure box helpers for NEW.POCKET (UX_SPEC 4.2, owner W5).
 // Normalises both the full FastAPI ReceptorDoc and the simplified fake-api shapes, without inventing coordinates.
 import type { BoxCheckDoc, BoxSource, ReceptorDoc } from '../../../shared/api';
+import { gridIntervals } from '../../../shared/lib';
 import type { ViewerBox } from '../../../shared/viewer';
 
 export type PocketWay = 'ligand' | 'residues' | 'pocket' | 'reference_file' | 'coordinates' | 'blind';
@@ -116,9 +117,10 @@ export function computeGridReadout(box: ViewerBox, spacing: number | null, check
   // Without the server's own readout and without a spacing there is nothing honest to compute: no readout, not one made with a spacing of the page's own.
   if (spacing === null || !(spacing > 0)) return null;
   const safeStep = spacing;
-  const ix = Math.max(1, Math.round(box.size[0] / safeStep));
-  const iy = Math.max(1, Math.round(box.size[1] / safeStep));
-  const iz = Math.max(1, Math.round(box.size[2] / safeStep));
+  // The intervals the run will build for these edges (an even number, AutoGrid's rule), not the edges rounded to spacings.
+  const ix = gridIntervals(box.size[0], safeStep);
+  const iy = gridIntervals(box.size[1], safeStep);
+  const iz = gridIntervals(box.size[2], safeStep);
   const sx = ix * safeStep;
   const sy = iy * safeStep;
   const sz = iz * safeStep;

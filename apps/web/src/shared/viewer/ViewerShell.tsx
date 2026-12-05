@@ -7,7 +7,7 @@
 // the camera and the renderer are `ViewerStage` and the lazy `webgl-viewer` chunk.
 import { Focus, Maximize2, Redo2, RotateCcw, Undo2, ZoomIn, ZoomOut } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
-import { announce, formatCount, formatDecimal, formatList } from '../lib';
+import { announce, formatCount, formatDecimal, formatList, gridPoints } from '../lib';
 import { copy } from '../messages';
 import { Button, EngineChip, IconButton, SegmentedControl, cn } from '../ui';
 import { HANDLE_IDS, nudgeBox } from './box';
@@ -323,8 +323,9 @@ export function ViewerShell({
       const y = formatDecimal(next.size[1], 1);
       const z = formatDecimal(next.size[2], 1);
       if (spacing && spacing > 0) {
+        // The points of the grid the run will build (an even number of intervals, one more point than that), not of a rounded edge.
         const longEdge = Math.max(next.size[0], next.size[1], next.size[2]);
-        const points = formatCount(Math.round(longEdge / spacing) + 1);
+        const points = formatCount(gridPoints(longEdge, spacing));
         announce(copy('ui.viewer.box_announced', { x, y, z, points }));
       } else {
         announce(copy('ui.viewer.box_announced_plain', { x, y, z }));
