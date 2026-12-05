@@ -116,12 +116,13 @@ function interactionStroke(kind: InteractionKind): {
   switch (kind) {
     case 'metal_coordination':
       return { stroke: 'var(--ink-1)', width: 2.8 };
+    // Neutral ink, not an engine colour: a contact of a pocket residue is not an engine's (8.1). The kinds differ by their dash and their glyph, never by hue alone (L12).
     case 'hbond':
-      return { stroke: 'var(--eng-gn)', dash: '6 3.5', width: 2.1 };
+      return { stroke: 'var(--ink-2)', dash: '6 3.5', width: 2.1 };
     case 'salt_bridge':
-      return { stroke: 'var(--eng-ad)', dash: '8 3 2 3', width: 2.4 };
+      return { stroke: 'var(--ink-2)', dash: '8 3 2 3', width: 2.4 };
     case 'pi_stacking':
-      return { stroke: 'var(--eng-vg)', dash: '2.5 3.5', width: 2.2 };
+      return { stroke: 'var(--ink-2)', dash: '2.5 3.5', width: 2.2 };
     case 'halogen_bond':
       return { stroke: 'var(--ok)', dash: '10 4', width: 2.0 };
     case 'steric_clash':

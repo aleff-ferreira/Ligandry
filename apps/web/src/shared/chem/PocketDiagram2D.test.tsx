@@ -147,3 +147,35 @@ describe('PocketDiagram2D distances and clashes', () => {
     expect(nodes.map((n) => n.residue)).not.toContain('LEU A 114');
   });
 });
+
+// H7 (d): the interactions were stroked in the colours of three engines (salt bridge `--eng-ad`, hydrogen bond `--eng-gn`, pi stacking `--eng-vg`). An engine colour means that engine
+// wherever it is drawn (UX_SPEC 8.1: colour is reserved for engine identity, status, selection, labelled data encodings and the brand), and a pocket residue's contact is not an engine's.
+// The kinds stay apart by what the figure always said they must differ by, never hue alone: the dash and the glyph (L12). (N108 did the same for the rank comparison chart, with --ink-2.)
+describe('PocketDiagram2D colour', () => {
+  const EVERY_KIND: PocketContact[] = [
+    { residue: 'ZN A 301', atoms: 'ZN — N1', distance_A: 2.1, interaction: 'metal_coordination' },
+    { residue: 'ARG A 7', atoms: 'NH1 — O1', distance_A: 3.0, interaction: 'salt_bridge' },
+    { residue: 'ASP A 12', atoms: 'OD1 — N1', distance_A: 2.9, interaction: 'hbond' },
+    { residue: 'TYR A 110', atoms: 'CZ — C7', distance_A: 3.6, interaction: 'pi_stacking' },
+    { residue: 'LEU A 53', atoms: 'CD1 — C9', distance_A: 3.8, interaction: 'hydrophobic' },
+    { residue: 'PHE A 9', atoms: 'BR — O3', distance_A: 3.3, interaction: 'halogen_bond' },
+    { residue: 'GLY A 2', atoms: 'CA — C4', distance_A: 1.9, interaction: 'steric_clash' },
+    { residue: 'SER A 4', atoms: 'CB — C5', distance_A: 4.1, interaction: 'proximity' },
+  ];
+  const spokes = (container: HTMLElement) => [...container.querySelectorAll('[data-diagram-spoke] line')];
+
+  it('strokes no interaction in the colour of an engine', () => {
+    const { container } = render(<PocketDiagram2D ligandName="L" contacts={EVERY_KIND} />);
+    expect(spokes(container).length).toBeGreaterThanOrEqual(7);
+    expect(container.innerHTML).not.toMatch(/--eng-|--color-(ad|gn|vg|b2|db)/);
+  });
+
+  it('still tells the directional interactions apart without colour: each has its own dash', () => {
+    const { container } = render(<PocketDiagram2D ligandName="L" contacts={EVERY_KIND} />);
+    const dash = (residue: string) => container.querySelector(`[data-diagram-spoke="${residue}"] line`)?.getAttribute('stroke-dasharray');
+    const dashes = ['ARG A 7', 'ASP A 12', 'TYR A 110'].map(dash);
+    expect(new Set(dashes).size).toBe(3);
+    for (const d of dashes) expect(d).toBeTruthy();
+    expect(container.querySelector('[data-diagram-spoke="ARG A 7"] line')?.getAttribute('stroke')).toBe('var(--ink-2)');
+  });
+});
