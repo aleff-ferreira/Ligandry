@@ -7,6 +7,10 @@ import ligandry from './eslint-rules/index.js';
 
 // Layering (UX_SPEC 10.4): shared imports nothing from features; entities import only shared/lib; features import
 // entities and shared; routes import features; features never import features (10.3 rule 4).
+//
+// The plugin prints deprecation warnings for this shape, and the shape stays on purpose: moving it to `policies` is not mechanical (PINS.md). The new
+// `partialMatch: false` is not the old `mode: 'full'`: it matches folders, so one file can belong to several elements (`src/shared/api/errors.ts` became a
+// `root`), and a first attempt made eight of the nine layering fixtures of test/lint-rules.test.ts fail. Port it with those in front of you.
 const elements = [
   { type: 'routes', pattern: 'src/routes/**/*', mode: 'full' },
   { type: 'app', pattern: 'src/app/**/*', mode: 'full' },
