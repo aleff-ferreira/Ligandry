@@ -19,10 +19,10 @@ vi.mock("../../shared/shell", async (importOriginal) => ({
 
 const RUN_ID = "run-test-consensus";
 
-async function mountConsensus(zeroInitialWeights = false, aggregates?: unknown, ranking: unknown[] = [], runOverride: Record<string, unknown> = {}) {
+async function mountConsensus(zeroInitialWeights = false, aggregates?: unknown, ranking: unknown[] = [], runOverride: Record<string, unknown> = {}, rankingDoc?: unknown) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   qc.setQueryData(runQuery(RUN_ID).queryKey, { id: RUN_ID, name: 'Consensus Screen', status: 'finished', ...runOverride } as never);
-  qc.setQueryData(rankingQuery(RUN_ID).queryKey, { method: 'rank', terms: [], ranking } as never);
+  qc.setQueryData(rankingQuery(RUN_ID).queryKey, (rankingDoc ?? { method: 'rank', terms: [], ranking }) as never);
   if (aggregates) qc.setQueryData(resultAggregatesQuery(RUN_ID).queryKey, parseAggregates(aggregates));
   qc.setQueryData(consensusPresetsQuery().queryKey, {
     presets: [
@@ -178,6 +178,59 @@ describe("ConsensusPage", () => {
     cleanup();
     const finished = await mountConsensus(false, undefined, [], { status: 'done', ...counts });
     expect(finished.container.querySelector('[data-run-state]')).toBeNull();
+  });
+
+  // ---- F211: what the preview is ------------------------------------------------------------------------------------------------
+  /** `GET /api/runs/{id}/ranking` of a ranking saved with the rank-mean preset's terms (autodock_dg only in the test's presets). */
+  const savedDoc = (over: Record<string, unknown> = {}) => ({
+    saved: { method: 'rank', terms: [{ source: 'autodock_dg', direction: 'lower_better', weight: 1 }], saved_at: '2026-12-01T10:00:00Z' },
+    terms_available: [],
+    normalised: { ligands: ['lig-a', 'lig-b'], columns: { autodock_dg: [1.0, 0.2] }, pareto: [], method: 'rank', incomplete: [] },
+    ranking: [
+      { rank: 1, ligand: 'lig-a', combined: 1.0, complete: true, pareto: false },
+      { rank: 2, ligand: 'lig-b', combined: 0.2, complete: true, pareto: false },
+    ],
+    fingerprints: { groups: 1, text: null },
+    ...over,
+  });
+  const previewOf = (container: HTMLElement) => container.querySelector('[data-consensus-preview]');
+
+  it('F211: re-weights the saved normalised columns live when the method and the terms are the saved ones', async () => {
+    const { container } = await mountConsensus(false, undefined, [], {}, savedDoc());
+    const preview = previewOf(container)!;
+    expect(preview.getAttribute('data-consensus-preview')).toBe('live');
+    expect(preview.textContent).toContain('Live consensus preview');
+  });
+
+  it('F211: when the method is changed the preview is the saved ranking, and says so, instead of a preview that did not change', async () => {
+    const { container } = await mountConsensus(false, undefined, [], {}, savedDoc());
+    fireEvent.click(screen.getByRole('radio', { name: copy('results.consensus.method_minmax') }));
+    const preview = previewOf(container)!;
+    expect(preview.getAttribute('data-consensus-preview')).toBe('saved');
+    expect(preview.textContent).toContain('Saved ranking');
+    expect(preview.textContent).not.toContain('Live consensus preview');
+    expect(preview.textContent).toContain('Apply ranking');
+  });
+
+  it('F211: a recipe whose terms are not the saved ones is not previewed under its own heading with the saved ranking', async () => {
+    const { container } = await mountConsensus(false, undefined, [], {}, savedDoc({ normalised: { ligands: ['lig-a', 'lig-b'], columns: { other_term: [1.0, 0.2] }, pareto: [], method: 'rank' } }));
+    expect(previewOf(container)!.getAttribute('data-consensus-preview')).toBe('saved');
+  });
+
+  it('F211: says no ranking is saved yet instead of leaving the preview out without a word', async () => {
+    const { container } = await mountConsensus(false, undefined, [], {}, savedDoc({ saved: null, normalised: { ligands: [], columns: {}, pareto: [] }, ranking: [] }));
+    expect(previewOf(container)).toBeNull();
+    expect(container.querySelector('[data-consensus-not-saved]')!.textContent).toContain('No ranking is saved for this screen yet');
+  });
+
+  it('F211: orders two molecules with the same combined score the way the server does, by name in code-point order', async () => {
+    const doc = savedDoc({
+      normalised: { ligands: ['a-lig', 'B-lig'], columns: { autodock_dg: [0.5, 0.5] }, pareto: [], method: 'rank' },
+      ranking: [],
+    });
+    const { container } = await mountConsensus(false, undefined, [], {}, doc);
+    const names = Array.from(container.querySelectorAll('[data-ranking-row]')).map((li) => li.getAttribute('data-ranking-row'));
+    expect(names).toEqual(['B-lig', 'a-lig']);
   });
 
   it('draws no agreement charts when the server sent none', async () => {
