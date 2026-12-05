@@ -58,25 +58,34 @@ def cmd_detect(args) -> int:
     return 0
 
 
+def _health_of(entry: Optional[dict]) -> Optional[dict]:
+    """The install record's verdict on a part (`verified`, `unverified` or `cannot_start`, with the check's message); None when it has none."""
+    return ((entry or {}).get("health") or None) if isinstance(entry, dict) else None
+
+
 def cmd_list(args) -> int:
     catalog, info, prefix = Catalog.load(), detect(), _prefix(args)
-    installed = set(prefix.installed())
+    state = prefix.read_state()
     rows = []
     for c in catalog.components.values():
         if args.group and c.group != args.group:
             continue
         compat = rate(c, info)
-        rows.append((c.group, c.id, c.name, c.size_mb, compat, c.id in installed))
+        rows.append((c.group, c.id, c.name, c.size_mb, compat, c.id in state, _health_of(state.get(c.id))))
     if args.json:
         print(json.dumps([{"id": r[1], "name": r[2], "group": r[0], "size_mb": r[3],
                            "status": r[4].status, "reasons": r[4].reasons,
-                           "remote_possible": r[4].remote_possible, "installed": r[5]} for r in rows], indent=2))
+                           "remote_possible": r[4].remote_possible, "installed": r[5],
+                           "health": (r[6] or {}).get("state") if r[5] else None} for r in rows], indent=2))
         return 0
-    for group, cid, name, size, compat, inst in sorted(rows):
-        print(f"[{'x' if inst else ' '}] {ICON[compat.status]} {cid:<18} {group:<8} {size:>6} MB  {name}")
+    for group, cid, name, size, compat, inst, health in sorted(rows, key=lambda r: r[:6]):
+        broken = inst and (health or {}).get("state") == "cannot_start"
+        print(f"[{'!' if broken else 'x' if inst else ' '}] {ICON[compat.status]} {cid:<18} {group:<8} {size:>6} MB  {name}")
+        if broken:
+            print(f"         - installed, but it cannot start: {(health or {}).get('message') or (health or {}).get('code') or 'its check failed'}")
         for reason in compat.reasons:
             print(f"         - {reason}")
-    print("\n[ok] compatible   [!!] works with caveats (a remote backend can help)   [--] unavailable on this host")
+    print("\n[x] installed   [!] installed but cannot start   [ok] compatible   [!!] works with caveats (a remote backend can help)   [--] unavailable on this host")
     return 0
 
 
@@ -177,11 +186,19 @@ def cmd_status(args) -> int:
     prefix = _prefix(args)
     print(f"Prefix: {pretty(prefix.root)}")
     state = prefix.read_state()
+    broken = 0
     for cid in sorted(state):
-        print(f"  [ok] {cid}")
+        health = _health_of(state[cid]) or {}
+        if health.get("state") != "cannot_start":
+            print(f"  [ok] {cid}")
+            continue
+        broken += 1                                    # the installer records a part whose check failed as installed but not working (S35)
+        print(f"  [!!] {cid}: installed, but it cannot start" + (f" ({health['code']})" if health.get("code") else ""))
+        if health.get("message"):
+            note(health["message"])
     if not state:
         print("  (nothing installed)")
-    return 0
+    return 1 if broken else 0
 
 
 def cmd_doctor(args) -> int:
