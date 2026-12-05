@@ -69,6 +69,88 @@ def test_two_stereocentres_each_get_a_wedge(worker):
     assert len(wedges(threonine)) == 2
 
 
+# ---- F049: a worker that stops answering is stopped, and the next call starts a new one -------------------------------------------------
+STUB = '''
+import json, os, sys, time
+for line in sys.stdin:
+    request = json.loads(line)
+    with open(os.environ["STUB_LOG"], "a") as log:
+        log.write(json.dumps(request["op"]) + "\\n")
+    items = request.get("items", [])
+    if any(i.get("key") == "hang" for i in items):
+        time.sleep(3600)
+    if any(i.get("key") == "slow" for i in items):
+        time.sleep(0.4)
+    print(json.dumps({"id": request["id"], "ok": True, "result": {"results": [{"key": i["key"], "ok": True} for i in items]}}), flush=True)
+'''
+
+
+@pytest.fixture
+def stub(tmp_path, monkeypatch):
+    script = tmp_path / "stub_worker.py"
+    script.write_text(STUB)
+    monkeypatch.setenv("STUB_LOG", str(tmp_path / "requests.log"))
+    return script, tmp_path / "requests.log"
+
+
+def test_a_worker_that_hangs_is_stopped_after_its_time_and_not_asked_again(stub):
+    script, log = stub
+    w = depict.Worker(sys.executable, script, timeout=1.0)
+    try:
+        assert w.call("validate", [{"key": "fine"}])[0]["ok"] is True
+        process = w._proc
+        started = time.monotonic()
+        with pytest.raises(depict.WorkerTimeout) as raised:
+            w.call("validate", [{"key": "first"}, {"key": "hang"}])
+        assert time.monotonic() - started < 20                                       # a bound, not a measurement
+        assert "validate" in str(raised.value) and "first" in str(raised.value) and "2 items" in str(raised.value)
+        assert isinstance(raised.value, depict.WorkerError) and w._proc is None and process.poll() is not None      # the process is gone
+        assert log.read_text().count("\n") == 2                                       # the hung batch was not sent a second time
+        assert w.call("validate", [{"key": "again"}])[0]["ok"] is True               # a new worker answers
+    finally:
+        w.close()
+
+
+def test_a_slow_worker_that_answers_in_time_is_left_alone(stub):
+    script, _ = stub
+    w = depict.Worker(sys.executable, script, timeout=10.0)
+    try:
+        assert w.call("validate", [{"key": "slow"}])[0]["ok"] is True and w.restarts == 0
+    finally:
+        w.close()
+
+
+def test_a_crashed_worker_is_still_restarted_once(stub):
+    script, _ = stub
+    w = depict.Worker(sys.executable, script, timeout=5.0)
+    try:
+        w.call("ping")
+        w._proc.kill()
+        w._proc.wait(timeout=5)
+        assert w.call("validate", [{"key": "k"}])[0]["ok"] is True
+    finally:
+        w.close()
+
+
+def test_a_validation_whose_worker_hangs_says_so(tmp_path, monkeypatch):
+    from ligandry.api import libraries
+    from ligandry.api.app import app
+    from ligandry.api.session import make_client
+
+    class Hung:
+        def call(self, op, items=None):
+            raise depict.WorkerTimeout("the worker did not answer within 1 s (describe, 1 items from 'm')")
+
+    monkeypatch.setenv("LIGANDRY_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("LIGANDRY_DATA", str(tmp_path / "data"))
+    monkeypatch.setattr(depict, "get_worker", lambda prefix: Hung())
+    client = make_client(app)
+    r = client.post("/api/libraries", files=[("files", ("a.smi", b"CCO m\n"))])
+    assert r.status_code == 503 and r.json()["code"] == "E_WORKER_UNAVAILABLE" and "did not answer within 1 s" in r.json()["cause"]
+    (summary,) = client.get("/api/libraries").json()                                  # the set is kept, and says its check failed
+    assert summary["validator"] == "pending" and libraries._store(libraries._dir(summary["id"])).get_meta("validation")["state"] == "failed"
+
+
 # ---- a drawing cached before the wedges existed is drawn again ------------------------------------------------------------------
 def test_the_api_draws_the_enantiomers_apart_and_replaces_a_cached_flat_drawing(tmp_path, monkeypatch):
     from fx_b3_support import linked_prefix
