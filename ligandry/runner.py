@@ -36,7 +36,7 @@ from .engines.autodock_gpu import count_branches
 from .messages import text as message_text
 from .prep.stage import EngineInputs, prepare_inputs
 from .prep.tools import PrepError, find_tool
-from .runstore import RunStore
+from .runstore import RunStore, worked_seconds
 
 Event = Dict[str, Any]
 _SAFE = re.compile(r"[^A-Za-z0-9_.-]")
@@ -44,6 +44,7 @@ _SAFE = re.compile(r"[^A-Za-z0-9_.-]")
 DEFAULT_FREE_BOND_BUCKETS = (8, 15, 24)      # UX_SPEC 4.4 effort bands: up to 8, 9 to 15, 16 to 24, 25 or more
 DEFAULT_BATCH_SECONDS = 180.0                # a batch should last about 2 to 5 minutes (UX_SPEC 4.7, managed)
 MIN_BATCH, MAX_BATCH = 10, 1000
+PROGRESS_WRITE_S = 1.0                       # the run document takes a progress write about once a second per engine
 RATE_WINDOW_S = 60.0                         # measured rate over the last minute (UX_SPEC 6.1)
 ETA_MIN_SAMPLES, ETA_MIN_SECONDS = 20, 30.0  # an ETA is shown only after 20 samples or 30 s
 _HOST_TTL_S = 60.0
@@ -300,6 +301,38 @@ class Campaign:
         self._eta_s: Optional[float] = None
         self._stage = "queued"
         self._current_engine: Optional[str] = None
+        # How long this screen has worked, measured here with a monotonic clock (never the difference of two wall-clock
+        # stamps, which a clock step bends and which counts a pause and the days between two sessions): earlier sessions
+        # (stored), plus this one, less the time spent in a pause that was reached.
+        self._clock: Callable[[], float] = time.monotonic
+        self._clock_lock = threading.Lock()
+        self._t_session: Optional[float] = None
+        self._base_active_s = 0.0
+        self._paused_s = 0.0
+        self._pause_since: Optional[float] = None
+        self._progress_written: Dict[str, float] = {}    # engine -> monotonic time of its last progress write into the run document
+        self.thread: Optional[threading.Thread] = None   # set by whoever runs the campaign in a thread (api/runs.py)
+
+    # ---- working time ------------------------------------------------------------------------
+    def active_seconds(self) -> float:
+        """Seconds this screen has worked so far, across its sessions, with the time paused left out."""
+        with self._clock_lock:
+            if self._t_session is None:
+                return self._base_active_s
+            now = self._clock()
+            paused = self._paused_s + ((now - self._pause_since) if self._pause_since is not None else 0.0)
+            return self._base_active_s + max(0.0, now - self._t_session - paused)
+
+    def _begin_pause(self) -> None:
+        with self._clock_lock:
+            if self._pause_since is None:
+                self._pause_since = self._clock()
+
+    def _end_pause(self) -> None:
+        with self._clock_lock:
+            if self._pause_since is not None:
+                self._paused_s += max(0.0, self._clock() - self._pause_since)
+                self._pause_since = None
 
     # ---- control -----------------------------------------------------------------------------
     def stop(self, keep_partial: bool = True) -> Dict[str, Any]:
@@ -317,6 +350,7 @@ class Campaign:
             self._emit_control("run.stopping", waiting_for=waiting["text"], discarding=discarding, keep_partial=keep_partial)
             self._cancel.set()             # after the event: nothing the cancel causes can be announced before it
             self._running.set()            # release paused workers so they can exit
+            self._end_pause()              # the screen works again (it is finishing)
         return {"discarding": discarding, "keep_partial": keep_partial}
 
     def discarding(self) -> Optional[Dict[str, Any]]:
@@ -352,6 +386,7 @@ class Campaign:
             self.store.set_paused(self.run_id, False)
             self.store.update_meta(self.run_id, pausing=None)
             self._running.set()
+            self._end_pause()
             self._emit_control("run.resumed")
 
     @property
@@ -417,6 +452,7 @@ class Campaign:
                 if self._inflight or self._batch is not None:
                     return
             self._pause_reached = True
+            self._begin_pause()                                    # from here the screen is not working: its clock leaves this out
             self.store.set_paused(self.run_id, True)
             self.store.update_meta(self.run_id, pausing=None)
             self._emit_control("run.paused")
@@ -443,6 +479,9 @@ class Campaign:
     # ---- execution ---------------------------------------------------------------------------
     def run(self) -> str:
         expected = {e.engine_id: len(self.ligands) - len(e.skip) for e in self.engines}
+        with self._clock_lock:                                     # read before `running` clears the finish time of an earlier session
+            self._base_active_s = worked_seconds(self.store.get_run(self.run_id, with_names=False) or {}) or 0.0
+            self._t_session = self._clock()
         self.store.set_status(self.run_id, "running")
         self.store.set_paused(self.run_id, False)                  # a pause belongs to the campaign that was asked to pause
         self._set_stage("prep")
@@ -479,7 +518,7 @@ class Campaign:
             self._set_stage("finished")
             counts = self.store.counts(self.run_id)
             self.store.update_meta(self.run_id, finished=time.time(), funnel=self._funnel(), stopping=False, pausing=None,
-                                   error=str(exc), summary=self.summary("failed", counts))
+                                   error=str(exc), summary=self.summary("failed", counts), active_s=self._worked_now())
             now = time.time()
             record_hash = self._finalize_record("failed", counts, self.summary("failed", counts), now)
             self.store.set_paused(self.run_id, False)                # a finished screen is not paused
@@ -497,7 +536,8 @@ class Campaign:
         self._emit("run.stage", stage="rank", state="done", engine=None, counts=self._funnel())
         summary = self.summary(status, counts)
         self.store.update_meta(self.run_id, finished=time.time(), stopped_batch=self.stopped_batch, funnel=self._funnel(),
-                               stopping=False, pausing=None, summary=summary, error=extra.get("error"))
+                               stopping=False, pausing=None, summary=summary, error=extra.get("error"),
+                               active_s=self._worked_now())
         self._set_stage("finished")
         now = time.time()
         record_hash = self._finalize_record(status, counts, summary, now)   # before the terminal status: a restart may follow at once
@@ -508,14 +548,19 @@ class Campaign:
         self._emit("run.finished", status=status, counts=self._funnel(), pairs=counts, record_hash=record_hash, summary=summary, **extra)
         return status
 
+    def _worked_now(self) -> float:
+        """The time this screen has worked, for the document: a pause still in force at the end is not work."""
+        self._end_pause()
+        return round(self.active_seconds(), 1)
+
     def _record_hash(self) -> Optional[str]:
-        run = self.store.get_run(self.run_id) or {}
+        run = self.store.get_run(self.run_id, with_names=False) or {}
         return run.get("record_hash") or ((run.get("record") or {}).get("plan_hash"))
 
     def _finalize_record(self, status: str, counts: Dict[str, int], summary: str, finished: Optional[float] = None) -> Optional[str]:
         """The Record grows with what was observed (UX_SPEC 6.8, L9): the seeds that ran and the seeds the engines
         reported, versions, host and GPU, argument lists, timings, counts and every failure; then it gets its hash."""
-        run = self.store.get_run(self.run_id) or {}
+        run = self.store.get_run(self.run_id, with_names=False) or {}
         meta = run.get("meta") or {}
         effective: Dict[str, List[int]] = {}
         failures = []
@@ -531,6 +576,7 @@ class Campaign:
         timeline += [{"stage": "engine", "engine": eid, "seconds": doc.get("seconds"), "status": doc.get("state")}
                      for eid, doc in engines_meta.items() if isinstance(doc, dict)]
         observed = {"status": status, "finished_at": _iso(finished or time.time()), "started_at": _iso(meta.get("started")), "counts": counts,
+                    "active_s": meta.get("active_s"),               # the time the screen worked (monotonic clock, pauses left out)
                     "funnel": self._funnel(), "summary": summary, "seeds": self.seeds, "effective_seeds": effective,
                     "versions": self.versions, "host": meta.get("host"), "devices": meta.get("devices"),
                     "commands": {e: list(c) for e, c in self.commands.items()}, "timeline": timeline,
@@ -969,7 +1015,8 @@ class Campaign:
         doc = {"state": state, **tally, **more}
         if progress is not None:
             doc["progress"] = progress
-        self.store.update_meta(self.run_id, engines={engine_id: doc})
+        # `active_s` rides along so a screen that dies keeps the work time measured up to its last write
+        self.store.update_meta(self.run_id, engines={engine_id: doc}, active_s=round(self.active_seconds(), 1))
 
     # ---- engines -----------------------------------------------------------------------------
     def _seed(self, engine: Any, er: EngineRun) -> None:
@@ -1077,7 +1124,7 @@ class Campaign:
         if takes_seed(engine) and len(er.seeds) > 1 and runnable:
             self._run_multi_seed(engine, er, exe, runnable, env, inputs, meter)
         elif isinstance(engine, BatchEngine):
-            run_doc = self.store.get_run(self.run_id) or {}
+            run_doc = self.store.get_run(self.run_id, with_names=False) or {}
             run_meta = run_doc.get("meta") or {}
             crashed = bool(run_meta.get("reconciled") and not run_meta.get("stopped_batch"))
             engine_wdir = self.workdir / er.engine_id
@@ -1141,7 +1188,10 @@ class Campaign:
         message = None
         if status == "stopped" and self.stopped_batch and self.stopped_batch["engine"] == er.engine_id:
             sb = self.stopped_batch
-            if sb.get("batch") is None:
+            if sb.get("seeds_planned"):
+                message = (f"{sb['discarded']} molecule(s) had not run all {sb['seeds_planned']} seeds yet and will be redone, "
+                           "with every seed, on resume")
+            elif sb.get("batch") is None:
                 message = f"{sb['discarded']} molecule(s) were in progress and will be redone on resume"
             else:
                 message = (f"kept {sb['kept']} finished molecule(s) of the batch in progress; "
@@ -1199,10 +1249,14 @@ class Campaign:
 
             control_spread: Dict[str, float] = {}
             by_lig_summary: Dict[str, Dict[str, Any]] = {}
+            saved = 0
             for lig in subset:
                 entries = per_lig.get(lig.name) or []
                 original = self.back.get(lig.name, lig.name)
-                if not entries:
+                if len(entries) < len(seed_list):
+                    # A stop ended the seed loop before every planned seed had run for this molecule. Statistics over the seeds
+                    # that did run are not the replicate result the record claims (`seeds` is the whole plan), so nothing is
+                    # saved: the molecule stays unsettled and Continue docks it again with every seed.
                     continue
                 samples = []
                 pose_lists = []
@@ -1258,10 +1312,14 @@ class Campaign:
                 extras["_details"] = details
                 final_res = replace(rep_res, extras=extras)
                 self._save(final_res, batch=rep_batch)
+                saved += 1
                 meter.add(1)
                 self._progress(er.engine_id, meter, "batch" if isinstance(engine, BatchEngine) else "per_ligand")
 
-            existing_run = self.store.get_run(self.run_id) or {}
+            if saved < len(subset) and self._cancel.is_set():
+                self.stopped_batch = {"engine": er.engine_id, "batch": None, "kept": saved, "discarded": len(subset) - saved,
+                                      "keep_partial": self._keep_partial, "seeds_planned": len(seed_list)}
+            existing_run = self.store.get_run(self.run_id, with_names=False) or {}
             existing_meta = existing_run.get("meta") or {}
             existing_rep = (existing_meta.get("replicates") or {}).get(er.engine_id) or {}
             merged_by_ligand = {**dict(existing_rep.get("by_ligand") or {}), **by_lig_summary}
@@ -1328,7 +1386,7 @@ class Campaign:
             "roc_auc": roc_auc,
             "passed": passed,
         }
-        existing_cf = ((self.store.get_run(self.run_id) or {}).get("meta") or {}).get("controls_first") or {}
+        existing_cf = ((self.store.get_run(self.run_id, with_names=False) or {}).get("meta") or {}).get("controls_first") or {}
         by_engine = dict(existing_cf.get("by_engine") or {})
         by_engine[er.engine_id] = engine_doc
         all_passed = all(bool(entry.get("passed")) for entry in by_engine.values())
@@ -1379,7 +1437,13 @@ class Campaign:
     def _progress(self, engine_id: str, meter: ProgressMeter, source: str, **more: Any) -> None:
         payload = meter.payload()
         tally = self._counts.get(engine_id, {"done": 0, "failed": 0, "skipped": 0})
-        self._engine_state(engine_id, "running", progress=payload, **more)
+        # The event goes out for every molecule; the run document is rewritten (read, merged, written under the store lock)
+        # at most once a second per engine, when the batches change, and at the end. A per-molecule write at 100,000
+        # molecules held the store for the whole screen and made Stop, Pause and every snapshot queue behind it.
+        now = time.monotonic()
+        if "batches" in more or meter.done >= meter.total or now - self._progress_written.get(engine_id, -PROGRESS_WRITE_S) >= PROGRESS_WRITE_S:
+            self._progress_written[engine_id] = now
+            self._engine_state(engine_id, "running", progress=payload, **more)
         batch = more.get("batch")
         self._emit("engine.progress", engine=engine_id, source=source, **payload, failed=tally.get("failed", 0),
                    skipped=tally.get("skipped", 0), **{k: v for k, v in more.items() if k != "batch"},
@@ -1412,8 +1476,8 @@ class Campaign:
             job = JobSpec(inputs.receptor, lig, wdir, self.box, dict(inputs.params))
             engine.prepare(job)
             cmd = engine.build_command(job, exe)
-            self.commands.setdefault(er.engine_id, cmd)
-            self.store.update_meta(self.run_id, commands=self.commands)
+            if self.commands.setdefault(er.engine_id, cmd) is cmd:      # written once per engine, not once per molecule
+                self.store.update_meta(self.run_id, commands=self.commands)
             rc = self.backend.run(cmd, engine.working_directory(job, exe), env,
                                   self._logger(er.engine_id, lig.name, tail), self._cancel, er.timeout)
             if rc != 0:
@@ -1507,20 +1571,27 @@ class Campaign:
             engine.prepare_batch(batch)
             job_like = JobSpec(inputs.receptor, chunk[0], wdir, self.box, batch.params)
             cmd = engine.build_batch_command(batch, exe)
-            self.commands.setdefault(er.engine_id, cmd)
-            self.store.update_meta(self.run_id, commands=self.commands)
+            if self.commands.setdefault(er.engine_id, cmd) is cmd:          # written once per engine, not once per batch
+                self.store.update_meta(self.run_id, commands=self.commands)
             t0 = time.monotonic()
             rc = self.backend.run(cmd, engine.working_directory(job_like, exe), env,
                                   self._logger(er.engine_id, f"batch_{idx:05d}", tail, reader, on_log_event),
                                   self._cancel, er.timeout)
             seconds = time.monotonic() - t0
             if rc != 0:
-                self._fail_all(er.engine_id, chunk, f"exit {rc}: " + " | ".join(list(tail)[-3:]), code="ENGINE_EXIT", batch=idx)
+                # A process that died (crash, out of memory, a timeout) may have finished molecules before it did: the engine
+                # says which (`parse_partial`), they are kept, and only the rest fail. Its time says nothing about a good batch.
+                kept = self._salvage_finished(engine, batch, reader, idx)
+                self._fail_all(er.engine_id, [l for l in chunk if l.name not in kept],
+                               f"exit {rc}: " + " | ".join(list(tail)[-3:]), code="ENGINE_EXIT", batch=idx)
+                seconds = 0.0
             else:
                 results = (engine.parse_batch(batch, "\n".join(tail), log=reader) if reader is not None   # type: ignore[call-arg]
                            else engine.parse_batch(batch, "\n".join(tail)))
                 for res in results:
                     self._save(res, batch=idx)
+                if not any(res.error is None and res.score is not None for res in results):
+                    seconds = 0.0                                     # an engine that refused everything at once sets no rate either
             meter.done = done_before + len(chunk)                     # the batch is the unit of truth once it ends
             return seconds
         except CancelledError:
@@ -1536,6 +1607,19 @@ class Campaign:
             self._fail_all(er.engine_id, chunk, f"{type(exc).__name__}: {exc}", code="ENGINE_EXCEPTION", batch=idx)
             meter.done = done_before + len(chunk)
             return 0.0
+
+    def _salvage_finished(self, engine: BatchEngine, batch: BatchSpec, reader: Any, idx: int) -> set:
+        """Save the molecules of a batch whose process died that the engine had finished writing; returns their (safe) names.
+        An engine that cannot tell what it finished (no `parse_partial`) keeps nothing."""
+        if not hasattr(engine, "parse_partial"):
+            return set()
+        try:
+            kept = engine.parse_partial(batch, reader)               # type: ignore[attr-defined]
+        except Exception:                                            # noqa: BLE001  a salvage that cannot be read keeps nothing
+            return set()
+        for res in kept:
+            self._save(res, batch=idx)
+        return {res.ligand for res in kept}
 
     @staticmethod
     def _clear_stale_outputs(wdir: Path, chunk: List[Ligand]) -> None:

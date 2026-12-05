@@ -778,7 +778,14 @@ def test_a_run_keeps_the_roles_its_controls_had_when_it_started(client):
     for name, role in (("aa", "control_binder"), ("bbbb", "control_nonbinder")):
         assert c.patch(f"/api/libraries/{lib}/ligands/{name}", json={"role": role}).status_code == 200
     assert _control_roles(lib, ["aa", "bbbb", "cccccc"]) == {"aa": "control_binder", "bbbb": "control_nonbinder"}
-    assert _control_roles(lib, []) == {} and _control_roles("no-such-set", ["aa"]) == {}
+    assert _control_roles(lib, []) == {}
+    # F323: a set whose flags cannot be read is not "no roles" (this asserted `== {}`, which made every listed control a binder
+    # in the hit gate and the ROC AUC without a word): the start is refused with the reason
+    from ligandry.api.errors import LigandryError
+
+    with pytest.raises(LigandryError) as refused:
+        _control_roles("no-such-set", ["aa"])
+    assert refused.value.status == 409 and refused.value.error.code == "PLAN_STALE"
 
 
 def test_protomer_aware_clustering_charge_provenance_small_set_and_charged_le_cautions(client):

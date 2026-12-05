@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import shutil
 import time
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
@@ -13,9 +14,10 @@ from .. import targets
 from ..engines import REGISTRY
 from ..installer import get_home
 from . import runs as runs_api
+from . import runstate
 from .errors import LigandryError, Subject
 from .libraries import load_ligands
-from .runstate import prefix_dir, store
+from .runstate import prefix_dir, reconcile_running, store
 
 router = APIRouter(prefix="/api/campaigns", tags=["campaigns"])
 
@@ -57,6 +59,8 @@ class CampaignIn(BaseModel):
     controls_first: bool = False
     notes: Optional[str] = None
     launch: bool = True
+    decisions: Dict[str, Dict[str, str]] = Field(
+        default_factory=dict, description="answered decisions of the start gate, as at `POST /api/runs`: kind -> molecule name -> option id")
 
 
 class CampaignSummaryOut(BaseModel):
@@ -141,6 +145,7 @@ def _validate_inputs(base_receptor_id: str, library_id: str, engines: List[str])
 
 @router.get("", response_model=CampaignListOut)
 def list_campaigns() -> Dict[str, List[Dict[str, Any]]]:
+    reconcile_running()                       # a screen left running or queued by a process that is gone reads as it is: interrupted
     cstore = _cstore()
     rstore = store()
     try:
@@ -221,95 +226,149 @@ def create_campaign(body: CampaignIn) -> Dict[str, Any]:
     for c_name in body.control_group:
         control_roles[c_name] = "control_binder"
 
+    # The same gate as `POST /api/runs`: unknown engines, an empty set, and a supplied PDBQT that would be docked as one rigid
+    # piece without a recorded choice (`decisions` carries the answers). Nothing is created when it refuses.
+    gate_body = runs_api.RunIn(name=body.name, target_id=body.base_receptor_id, library_id=body.library_id, decisions=body.decisions,
+                               engines=[runs_api.EngineIn(engine_id=e) for e in body.engines])
+    verdict = runs_api.legacy_gate(gate_body, ligands)
+    gate = {k: v for k, v in verdict.items() if k != "skips"}
+
     cells_to_store: List[Dict[str, Any]] = []
+    created: List[Tuple[str, Dict[str, Any]]] = []           # (screen id, its configuration) of every screen row made, in order
+    launched: List[str] = []
     try:
-        for cell in matrix:
-            vinfo = variants_by_tid[cell["treatment_id"]]
-            run_ids: List[str] = []
-            if cell["active"]:
-                rec_file = vinfo.get("pdbqt") or vinfo["cleaned_pdb"]
-                for rep_idx in range(body.replicates):
-                    seed = body.seed_base + rep_idx
-                    run_name = f"{body.name} · {cell['treatment_label']} · {cell['engine_id']} · seed {seed}"
-                    run_cfg = {
-                        "name": run_name,
-                        "receptor": vinfo["cleaned_pdb"],
-                        "prepared_receptor_path": rec_file,
-                        "receptor_id": body.base_receptor_id,
-                        "target_id": body.base_receptor_id,
-                        "library_id": body.library_id,
-                        "ligands": lig_dicts,
-                        "engines": [{"engine_id": cell["engine_id"], "params": {"seed": seed}, "seeds": [seed]}],
-                        "box": box,
-                        "ph": float((rec_doc.get("choices") or {}).get("ph", targets.DEFAULT_PH)),
-                        "keep_waters": cell["waters"] in ("keep", "selected"),
-                        "selected_waters": cell["selected_waters"],
-                        "controls": list(body.control_group),
-                        "controls_first": bool(body.controls_first),
-                        "control_roles": control_roles,
-                        "campaign_id": campaign_id,
-                        "cell_id": cell["cell_id"],
-                        "treatment_id": cell["treatment_id"],
-                    }
-                    rid = rstore.create_run(
-                        run_name,
-                        run_cfg,
-                        tags=["campaign", f"campaign:{campaign_id}", f"treatment:{cell['treatment_id']}"],
-                        meta={
+        # Held from the first row to the last launch: a read that reconciles runs (every list does) cannot see a screen that
+        # is made but not yet registered, and a screen is never launched before its campaign exists.
+        with runs_api.LAUNCH_LOCK:
+            for cell in matrix:
+                vinfo = variants_by_tid[cell["treatment_id"]]
+                run_ids: List[str] = []
+                if cell["active"]:
+                    rec_file = vinfo.get("pdbqt") or vinfo["cleaned_pdb"]
+                    for rep_idx in range(body.replicates):
+                        seed = body.seed_base + rep_idx
+                        run_name = f"{body.name} · {cell['treatment_label']} · {cell['engine_id']} · seed {seed}"
+                        run_cfg = {
+                            "name": run_name,
+                            "receptor": vinfo["cleaned_pdb"],
+                            "prepared_receptor_path": rec_file,
+                            "receptor_id": body.base_receptor_id,
+                            "target_id": body.base_receptor_id,
+                            "library_id": body.library_id,
+                            "ligands": lig_dicts,
+                            "engines": [{"engine_id": cell["engine_id"], "params": {"seed": seed}, "seeds": [seed],
+                                         "skip": dict(verdict["skips"])}],
+                            "box": box,
+                            "ph": float((rec_doc.get("choices") or {}).get("ph", targets.DEFAULT_PH)),
+                            "keep_waters": runs_api.water_kept(cell["waters"]),
+                            "selected_waters": cell["selected_waters"],
+                            "controls": list(body.control_group),
+                            "controls_first": bool(body.controls_first),
+                            "control_roles": control_roles,
+                            "decisions": body.decisions,
                             "campaign_id": campaign_id,
                             "cell_id": cell["cell_id"],
                             "treatment_id": cell["treatment_id"],
-                            "treatment_label": cell["treatment_label"],
-                            "waters": cell["waters"],
-                            "seeds": {cell["engine_id"]: {"value": seed, "source": "campaign", "planned": [seed]}},
-                        },
-                        replicate_group=cell["replicate_group"],
-                    )
-                    run_ids.append(rid)
-                    if body.launch:
-                        runs_api._launch(rid, run_cfg, ligands=ligands)
+                        }
+                        rid = rstore.create_run(
+                            run_name,
+                            run_cfg,
+                            tags=["campaign", f"campaign:{campaign_id}", f"treatment:{cell['treatment_id']}"],
+                            meta={
+                                "campaign_id": campaign_id,
+                                "cell_id": cell["cell_id"],
+                                "treatment_id": cell["treatment_id"],
+                                "treatment_label": cell["treatment_label"],
+                                "waters": cell["waters"],
+                                "seeds": {cell["engine_id"]: {"value": seed, "source": "campaign", "planned": [seed]}},
+                                "gate": gate,
+                                "target_name": rec_doc.get("name"),
+                            },
+                            replicate_group=cell["replicate_group"],
+                        )
+                        created.append((rid, run_cfg))
+                        # sealed like any other screen (its set is named by id: the inline copy of the molecules stays out of it)
+                        record = runs_api._seal(None, rid, {**{k: v for k, v in run_cfg.items() if k != "ligands"}, "gate": gate})
+                        rstore.set_record(rid, record, plan_hash=record.get("plan_hash"))
+                        run_ids.append(rid)
 
-            cells_to_store.append({
-                **cell,
-                "run_ids": run_ids,
-                "variant_info": {
-                    "variant_id": vinfo["variant_id"],
-                    "waters_kept": vinfo["waters_kept"],
-                    "waters_removed": vinfo["waters_removed"],
-                    "has_pdbqt": bool(vinfo.get("pdbqt")),
-                },
-            })
+                cells_to_store.append({
+                    **cell,
+                    "run_ids": run_ids,
+                    "variant_info": {
+                        "variant_id": vinfo["variant_id"],
+                        "waters_kept": vinfo["waters_kept"],
+                        "waters_removed": vinfo["waters_removed"],
+                        "has_pdbqt": bool(vinfo.get("pdbqt")),
+                    },
+                })
 
-        cstore.create(
-            {
-                "id": campaign_id,
-                "name": body.name,
-                "base_receptor_id": body.base_receptor_id,
-                "library_id": body.library_id,
-                "replicates": body.replicates,
-                "seed_base": body.seed_base,
-                "config": {
-                    "treatments": treatments_raw,
-                    "engines": list(body.engines),
-                    "box": box,
-                    "control_group": list(body.control_group),
-                    "controls_first": bool(body.controls_first),
-                    "notes": body.notes,
-                    "ligands": [{"name": l.name} for l in ligands],
+            cstore.create(
+                {
+                    "id": campaign_id,
+                    "name": body.name,
+                    "base_receptor_id": body.base_receptor_id,
+                    "library_id": body.library_id,
+                    "replicates": body.replicates,
+                    "seed_base": body.seed_base,
+                    "config": {
+                        "treatments": treatments_raw,
+                        "engines": list(body.engines),
+                        "box": box,
+                        "control_group": list(body.control_group),
+                        "controls_first": bool(body.controls_first),
+                        "notes": body.notes,
+                        "ligands": [{"name": l.name} for l in ligands],
+                    },
                 },
-            },
-            cells_to_store,
-        )
+                cells_to_store,
+            )
+            if body.launch:
+                for rid, run_cfg in created:
+                    runs_api._launch(rid, run_cfg, ligands=ligands)
+                    launched.append(rid)
         detail = camp_mod.campaign_detail(cstore, rstore, campaign_id, prefix=prefix_dir())
         assert detail is not None
         detail["preflight"] = camp_mod.preflight_summary(treatments_raw, body.engines, body.replicates, len(ligands))
         return detail
+    except BaseException:
+        _roll_back(rstore, cstore, campaign_id, [rid for rid, _ in created], launched)
+        raise
     finally:
         cstore.close()
 
 
+def _roll_back(rstore: Any, cstore: Any, campaign_id: str, run_ids: List[str], launched: List[str]) -> None:
+    """A campaign that could not be created leaves nothing behind: the screens already launched are stopped (and waited for,
+    a screen that is running cannot be deleted), then every screen row, its folder and the campaign are removed. A screen that
+    does not stop in time keeps its row, and then the campaign row too, so no screen is left without its campaign."""
+    threads = []
+    for rid in launched:
+        camp = runstate.campaign(rid)
+        if camp is not None:
+            try:
+                camp.stop(keep_partial=False)
+            except Exception:                                       # noqa: BLE001  rolling back must go on
+                pass
+            threads.append(getattr(camp, "thread", None))
+    for thread in threads:
+        if thread is not None:
+            thread.join(15)
+    still_running = False
+    for rid in run_ids:
+        if rid in runstate.active():
+            still_running = True
+            continue
+        shutil.rmtree(runstate.run_dir(rid), ignore_errors=True)
+        rstore.delete_run(rid)
+        runstate.forget(rid)
+    if not still_running:
+        cstore.delete_campaign(campaign_id)
+
+
 @router.get("/{campaign_id}", response_model=CampaignDetailOut)
 def get_campaign(campaign_id: str) -> Dict[str, Any]:
+    reconcile_running()
     cstore = _cstore()
     try:
         detail = camp_mod.campaign_detail(cstore, store(), campaign_id, prefix=prefix_dir())

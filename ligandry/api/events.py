@@ -144,7 +144,9 @@ class EventJournal:
                 fh.write(json.dumps(event, default=str) + "\n")
 
     def read(self, epoch: Optional[int] = None, after: int = -1) -> List[Event]:
-        """Events of `epoch` (the newest epoch in the file when None) with `seq` above `after`, in order."""
+        """Events of `epoch` (the newest epoch in the file when None) with `seq` above `after`, in sequence order, each once.
+        A journal written by a version that stamped and wrote in two steps can hold neighbours out of order (and a replay that
+        walks it in file order drops the ones that follow a higher number), so the order is the sequence's, not the file's."""
         if not self.path.is_file():
             return []
         events: List[Event] = []
@@ -157,7 +159,12 @@ class EventJournal:
         if not events:
             return []
         wanted = epoch if epoch is not None else max(int(e.get("epoch", 0)) for e in events)
-        return [e for e in events if int(e.get("epoch", 0)) == wanted and int(e.get("seq", -1)) > after]
+        chosen: Dict[int, Event] = {}
+        for e in events:
+            seq = int(e.get("seq", -1))
+            if int(e.get("epoch", 0)) == wanted and seq > after:
+                chosen.setdefault(seq, e)
+        return [chosen[seq] for seq in sorted(chosen)]
 
     def last(self) -> Optional[Event]:
         items = self.read()
@@ -180,15 +187,18 @@ class LogStore:
         return self._count
 
     def append(self, engine: str, ligand: Optional[str], line: str, stream: str = "stdout") -> int:
-        """Persist one line; returns its offset (line index in the file)."""
-        record = {"offset": self._count, "ts": time.time(), "engine": engine, "ligand": ligand or None,
-                  "stream": stream, "line": line}
+        """Persist one line; returns its offset (line index in the file). The offset is taken under the lock that writes the
+        line: read outside it, two workers of a per-molecule engine got the same offset and the stored numbers drifted from
+        the file positions that `read` counts."""
         with self._lock:
+            offset = self._count
+            record = {"offset": offset, "ts": time.time(), "engine": engine, "ligand": ligand or None,
+                      "stream": stream, "line": line}
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(record) + "\n")
             self._count += 1
-            return record["offset"]
+            return offset
 
     def read(self, start: int = 0, limit: int = 1000, engine: Optional[str] = None, ligand: Any = None,
              q: Optional[str] = None, stream: Optional[str] = None) -> Tuple[List[Dict[str, Any]], int, int]:

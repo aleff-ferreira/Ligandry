@@ -41,6 +41,20 @@ def test_probe_nonzero_exit_alone_is_not_a_failure(tmp_path):
     assert h.ok and h.version == "usage: eng [options]"
 
 
+def test_probe_version_is_the_banner_not_a_python_warning_printed_before_it(tmp_path):
+    """F129: the first line of merged stdout and stderr was recorded as the version, and a Python tool that warns on start-up
+    (a SyntaxWarning with the offending source line under it) put that warning on the card and in the record."""
+    warning = "/env/lib/python3.12/site-packages/pkg/mod.py:81: SyntaxWarning: invalid escape sequence '\\d'"
+    exe = script(tmp_path / "tool", f"echo \"{warning}\" >&2; echo '  pattern = \"\\d+\"' >&2; echo 'pKasso 0.6.5'")
+    assert probe([str(exe), "--version"]).version == "pKasso 0.6.5"
+    only_noise = script(tmp_path / "noisy", f"echo \"{warning}\" >&2; exit 0")
+    assert probe([str(only_noise), "--version"]).version == warning                  # nothing better to say: the first line, as before
+    plain = script(tmp_path / "plain", "echo 'DeprecationWarning is a banner of its own'; echo 'tool 1.2'")
+    assert probe([str(plain)]).version == "tool 1.2"
+    traceback = script(tmp_path / "tb", "echo 'Traceback (most recent call last):' >&2; echo '  File \"x.py\", line 1' >&2; echo 'v2.0'")
+    assert probe([str(traceback)]).version == "v2.0"
+
+
 def test_probe_unrunnable_and_slow(tmp_path):
     assert "cannot execute" in probe([str(tmp_path / "missing")]).message
     assert not probe([str(tmp_path / "missing")]).ok
