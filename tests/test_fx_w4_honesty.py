@@ -194,3 +194,104 @@ def test_the_notice_that_the_home_card_already_is_is_still_in_the_bell(client, s
 
 def test_the_list_of_the_bell_needs_a_session(client, scratch):
     assert TestClient(app, base_url=BASE).get("/api/home/attention").status_code == 401
+
+
+# ---- H4: no sentence names a command that does not exist -----------------------------------------------------------------------
+import argparse
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+# `ligandry install --with gnina`: the program's name in lower case, at a word boundary that is not a path (`~/.ligandry`, `/ligandry/`), a subcommand, and the
+# words after it up to the end of the command. "Ligandry" in prose starts with a capital and is never matched.
+COMMAND = re.compile(r"(?<![\w./~-])ligandry (?P<sub>[a-z][a-z-]*)(?P<tail>(?: (?:--?[A-Za-z][\w-]*|[\w./{}<>:=@,%-]+))*)")
+PROSE_AFTER_THE_NAME = {"command"}              # "Add a ligandry command in ~/.local/bin": the noun, not a subcommand
+
+
+def cli_surface():
+    """`({subcommand: its options}, the options before any subcommand)` of the real parser of `ligandry`."""
+    from ligandry.cli import build_parser
+
+    parser = build_parser()
+    subparsers = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    commands = {name: {opt for action in sub._actions for opt in action.option_strings} for name, sub in subparsers.choices.items()}
+    return commands, {opt for action in parser._actions for opt in action.option_strings}
+
+
+def invented_in(text):
+    """What `text` says to run that `ligandry` cannot: the subcommands and flags it names that the parser does not have."""
+    commands, top = cli_surface()
+    out = []
+    for m in COMMAND.finditer(text):
+        sub = m.group("sub")
+        if sub in PROSE_AFTER_THE_NAME:
+            continue
+        if sub not in commands:
+            out.append(f"ligandry {sub}")
+            continue
+        for word in m.group("tail").split():
+            if word.startswith("-") and word not in commands[sub] | top and word not in ("-h", "--help"):
+                out.append(f"ligandry {sub} {word}")
+    return out
+
+
+def strings_of(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from strings_of(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from strings_of(item)
+
+
+def every_sentence_the_interface_can_print():
+    """`(where, text)` for the whole catalogue, the installer's own table of fallback copy, and the literals of the web sources."""
+    from ligandry.installer.messages import FALLBACK
+
+    for message_id, value in load().messages.items():
+        for text in strings_of(value):
+            yield message_id, text
+    for code, fields in FALLBACK.items():
+        for text in strings_of(fields):
+            yield f"installer.messages.FALLBACK[{code}]", text
+    for path in sorted((ROOT / "apps" / "web" / "src").rglob("*.ts*")):
+        if ".test." not in path.name and "generated" not in path.parts and not path.name.endswith(".d.ts"):
+            yield path.relative_to(ROOT).as_posix(), path.read_text(encoding="utf-8")
+
+
+def test_no_sentence_names_a_command_or_a_flag_that_ligandry_does_not_have():
+    """`ligandry install --offline`, `ligandry bundle` and `ligandry install --from components.lock` were printed as instructions; none of them is built
+    (UX_SPEC 3.4.5), and the parser answers `unrecognized arguments` or `invalid choice`. The words are checked against the real parser."""
+    found, mentioned = {}, []
+    for where, text in every_sentence_the_interface_can_print():
+        for m in COMMAND.finditer(text):
+            if m.group("sub") not in PROSE_AFTER_THE_NAME:
+                mentioned.append((m.group("sub"), tuple(w for w in m.group("tail").split() if w.startswith("-"))))
+        for bad in invented_in(text):
+            found.setdefault(where, []).append(bad)
+    assert not found, "these name a command the CLI does not have (reword to what exists: `ligandry install --with ...`, `open`, `update --yes`, `stop`):\n" + "\n".join(
+        f"  {where}: {', '.join(sorted(set(bad)))}" for where, bad in sorted(found.items()))
+    assert {("open", ()), ("update", ("--yes",)), ("install", ("--with",))} <= set(mentioned), "the scan found none of the commands that do exist: it reads nothing"
+
+
+def test_the_scan_reads_a_command_the_way_the_parser_does():
+    assert invented_in("Run ligandry open in a terminal.") == [] and invented_in("Install it with `ligandry install --profile hpc-worker --dry-run -y`") == []
+    assert invented_in("ligandry install --offline {file}") == ["ligandry install --offline"]
+    assert invented_in("Or install from a bundle: ligandry install --from components.lock in a terminal.") == ["ligandry install --from"]
+    assert invented_in("ligandry bundle --with starter -o x.tar.xz") == ["ligandry bundle"]
+    assert invented_in("ligandry update --yes && ligandry open") == []
+    assert invented_in("Where Ligandry's software lives (~/.ligandry by default); the ligandry command: {path}; Add a ligandry command") == []
+    assert invented_in("ligandry doctor --fix") == ["ligandry doctor --fix"], "`doctor --fix` is not built either"
+
+
+def test_the_words_that_sent_a_person_to_a_command_that_does_not_exist_now_say_what_to_do():
+    cat = load()
+    for gone in ("install.S03.bundle", "install.S19.cli_hint", "install.S19.cli_offline", "install.S19.cli_bundle"):
+        assert not cat.has(gone), f"{gone} told a person to run a command that is not built"
+    said = cat.text("engines.manage.restore.not_json")
+    assert "ligandry" not in said and "Save my setup" in said and "components.lock" in said
+    from ligandry.installer.messages import FALLBACK
+
+    assert "bundle" not in FALLBACK["S03"]["effect"]
