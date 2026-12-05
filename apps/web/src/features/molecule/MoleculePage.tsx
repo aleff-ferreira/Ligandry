@@ -1,7 +1,7 @@
 // MOLECULE (UX_SPEC 6.4, route /screens/$id/results/$ligand): per-molecule scores, tabbed Pose & 3D ViewerShell,
 // honest Energy breakdown (AC-MOLECULE-02), distance-only Contacts (AC-MOLECULE-04), and read-only FlexAuditPanel (FX-11).
 import { useQuery } from "@tanstack/react-query";
-import { Link, useNavigate, useParams } from "@tanstack/react-router";
+import { Link, Navigate, useNavigate, useParams } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import {
   asAppError,
@@ -20,6 +20,7 @@ import { controlKindWord, formatCount, formatDecimal } from "../../shared/lib";
 import { PoseLandscape } from "./PoseLandscape";
 import { poseLandscape } from "./poseLandscape";
 import { copy, copyCode, hasCopy } from "../../shared/messages";
+import { ScreenRoute } from "../../shared/run-state";
 import { useBreadcrumb, usePageShortcut } from "../../shared/shell";
 import {
   Banner,
@@ -136,10 +137,20 @@ function flagLabel(code: string): string | null {
   return hasCopy(`results.molecule.flag.${code}.label`) ? copyCode("results", `molecule.flag.${code}`, "label") : null;
 }
 
+/**
+ * The route component. Both names come from the route: a page that took a fixture's (`run-finished`, `benznidazole`) when the route named none asked the
+ * server for a molecule nobody chose (N088). Keyed by the screen, so nothing chosen on one screen's molecule is carried to another's.
+ */
 export function MoleculePage() {
-  const { id = "run-finished", ligand = "benznidazole" } = useParams({
-    strict: false,
-  }) as { id?: string; ligand?: string };
+  const { ligand } = useParams({ strict: false }) as { ligand?: string };
+  return (
+    <ScreenRoute>
+      {(id) => (ligand ? <Molecule key={id} id={id} ligand={ligand} /> : <Navigate to="/screens/$id/results" params={{ id }} replace />)}
+    </ScreenRoute>
+  );
+}
+
+function Molecule({ id, ligand }: { id: string; ligand: string }) {
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState("pose");
   // The pose on show is part of the page's address (`?pose=`), so a link copied from the viewer opens the same pose.

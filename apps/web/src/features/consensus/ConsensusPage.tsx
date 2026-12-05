@@ -2,13 +2,13 @@
 // disclosure (AC-CONSENSUS-03), custom term weights and normalisation method, and Ctrl+Enter save. Owner: W7, M4.
 // @copy-domains: engines
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, asAppError, consensusPresetsQuery, keys, rankingQuery, unwrap, type RankingIn } from '../../shared/api';
 import { EngineAgreement, hasEngineAgreement, resultAggregatesQuery } from '../../shared/charts';
 import { formatCount, formatDecimal } from '../../shared/lib';
 import { copy, copyCode } from '../../shared/messages';
-import { RunStateNotice, useWatchedRun } from '../../shared/run-state';
+import { RunStateNotice, ScreenRoute, useWatchedRun } from '../../shared/run-state';
 import { useBreadcrumb, usePageShortcut } from '../../shared/shell';
 import { Banner, Button, ErrorPanel, SegmentedControl, Skeleton, Slider, Tag, cn, useToast } from '../../shared/ui';
 
@@ -35,10 +35,7 @@ interface PreviewRow {
  * the route, and B starts from its own view (F205).
  */
 export function ConsensusPage() {
-  const { id = "run-finished" } = useParams({ strict: false }) as {
-    id?: string;
-  };
-  return <Consensus key={id} id={id} />;
+  return <ScreenRoute>{(id) => <Consensus key={id} id={id} />}</ScreenRoute>;
 }
 
 function Consensus({ id }: { id: string }) {
