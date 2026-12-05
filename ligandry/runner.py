@@ -1515,12 +1515,19 @@ class Campaign:
                                   self._cancel, er.timeout)
             seconds = time.monotonic() - t0
             if rc != 0:
-                self._fail_all(er.engine_id, chunk, f"exit {rc}: " + " | ".join(list(tail)[-3:]), code="ENGINE_EXIT", batch=idx)
+                # A process that died (crash, out of memory, a timeout) may have finished molecules before it did: the engine
+                # says which (`parse_partial`), they are kept, and only the rest fail. Its time says nothing about a good batch.
+                kept = self._salvage_finished(engine, batch, reader, idx)
+                self._fail_all(er.engine_id, [l for l in chunk if l.name not in kept],
+                               f"exit {rc}: " + " | ".join(list(tail)[-3:]), code="ENGINE_EXIT", batch=idx)
+                seconds = 0.0
             else:
                 results = (engine.parse_batch(batch, "\n".join(tail), log=reader) if reader is not None   # type: ignore[call-arg]
                            else engine.parse_batch(batch, "\n".join(tail)))
                 for res in results:
                     self._save(res, batch=idx)
+                if not any(res.error is None and res.score is not None for res in results):
+                    seconds = 0.0                                     # an engine that refused everything at once sets no rate either
             meter.done = done_before + len(chunk)                     # the batch is the unit of truth once it ends
             return seconds
         except CancelledError:
@@ -1536,6 +1543,19 @@ class Campaign:
             self._fail_all(er.engine_id, chunk, f"{type(exc).__name__}: {exc}", code="ENGINE_EXCEPTION", batch=idx)
             meter.done = done_before + len(chunk)
             return 0.0
+
+    def _salvage_finished(self, engine: BatchEngine, batch: BatchSpec, reader: Any, idx: int) -> set:
+        """Save the molecules of a batch whose process died that the engine had finished writing; returns their (safe) names.
+        An engine that cannot tell what it finished (no `parse_partial`) keeps nothing."""
+        if not hasattr(engine, "parse_partial"):
+            return set()
+        try:
+            kept = engine.parse_partial(batch, reader)               # type: ignore[attr-defined]
+        except Exception:                                            # noqa: BLE001  a salvage that cannot be read keeps nothing
+            return set()
+        for res in kept:
+            self._save(res, batch=idx)
+        return {res.ligand for res in kept}
 
     @staticmethod
     def _clear_stale_outputs(wdir: Path, chunk: List[Ligand]) -> None:
