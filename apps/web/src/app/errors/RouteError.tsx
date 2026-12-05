@@ -2,7 +2,7 @@
 // Copy details and Open Doctor; stack traces stay in the console. Also the not-signed-in page and the server-down banner.
 import { useNavigate, useRouter } from '@tanstack/react-router';
 import { useEffect } from 'react';
-import { API_ORIGIN, AppError, asAppError } from '../../shared/api';
+import { API_ORIGIN, AppError, asAppError, staleAssetError } from '../../shared/api';
 import { copy } from '../../shared/messages';
 import { Banner, Button, CodeBlock, ErrorPanel } from '../../shared/ui';
 import { isChunkLoadError, reloadForStaleAsset, reloadPage } from '../staleAssets';
@@ -12,17 +12,7 @@ import { isChunkLoadError, reloadForStaleAsset, reloadPage } from '../staleAsset
  * "Failed to fetch dynamically imported module", which `asAppError` would read as "Ligandry is not responding", and the person would look for a server problem.
  */
 function boundaryError(error: unknown, stale: boolean): AppError {
-  if (stale) {
-    return new AppError({
-      code: 'E_STALE_PAGE',
-      status: 0,
-      title: copy('ui.error.boundary_title'),
-      cause: copy('ui.error.stale_cause'),
-      effect: copy('errors.E_INTERNAL.effect'),
-      todo: copy('ui.error.stale_todo'),
-      raw: error instanceof Error ? error.message : String(error),
-    });
-  }
+  if (stale) return staleAssetError(error);
   const appError = error instanceof AppError ? error : asAppError(error);
   return new AppError({
     code: appError.code === 'UNKNOWN' ? 'E_INTERNAL' : appError.code,

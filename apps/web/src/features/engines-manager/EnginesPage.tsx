@@ -88,7 +88,7 @@ export function EnginesPage() {
         </h1>
       </div>
 
-      {actions.error ? <p className="text-sm text-crit-text" role="alert">{actions.error}</p> : null}
+      {actions.error ? <ErrorPanel error={actions.error} alert /> : null}
 
       {loading ? (
         <div className="grid gap-4 md:grid-cols-2" aria-busy="true">
