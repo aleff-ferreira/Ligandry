@@ -12,7 +12,8 @@ from ligandry.messages import load
 def test_boltzs_size_limit_is_counted_in_heavy_atoms_everywhere_it_is_worded():
     cat = load()
     title, cause = cat.get("engines.B2-LIG-SIZE.title"), cat.get("engines.B2-LIG-SIZE.cause")
-    assert "heavy atoms" in title and "heavy atoms" in cause
+    assert "heavy atoms" in title
+    assert set(cause) == {"one", "other"} and all("heavy atoms" in form for form in cause.values())      # the cause is a plural entry: both forms say so
     blocked = rules.b2_lig_size(rules.Context(ligand_atoms=[129], params={"predict_affinity": True}))
     assert blocked["severity"] == "blocker" and "128 heavy atoms" in blocked["title"]
     heads_up = rules.b2_lig_size(rules.Context(ligand_atoms=[60, 50], params={"predict_affinity": True}))
