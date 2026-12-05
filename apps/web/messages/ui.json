@@ -452,10 +452,6 @@
   "ui.screens.filter.running": "Running",
   "ui.screens.filter.finished": "Finished",
   "ui.screens.filter.drafts": "Drafts",
-  "ui.screens.delete": {
-    "one": "Delete {count} screen",
-    "other": "Delete {count} screens"
-  },
   "ui.screens.delete_question": {
     "one": "Delete {count} screen and {size}? Molecule sets and targets they used are kept.",
     "other": "Delete {count} screens and {size}? Molecule sets and targets they used are kept."
