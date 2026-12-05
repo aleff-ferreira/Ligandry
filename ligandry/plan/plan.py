@@ -1714,7 +1714,7 @@ def _apply_cells(rows: List[_Row], decisions: List[Decision], names: Dict[str, s
         if decision.answered_by is None:
             continue
         option = decision.answered_by.option
-        affected = set(decision.ligands)
+        affected = set(decision.affected or decision.ligands)       # every molecule it is about; `ligands` is only the short list a page shows
         for row in rows:
             if decision.kind == "over_limit" and row.name in affected:
                 for eid in decision.affects.engines:
