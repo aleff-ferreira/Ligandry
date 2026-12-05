@@ -1,0 +1,847 @@
+{
+ "ligand": "Compound_1",
+ "engines": {
+  "gnina": {
+   "available": true,
+   "reason": null,
+   "code": null,
+   "native_format": "sdf",
+   "frame": "receptor",
+   "best_pose_id": "0c0caf22ef7934c0-1",
+   "engine_top_pose_id": "0c0caf22ef7934c0-1",
+   "poses": [
+    {
+     "pose_id": "0c0caf22ef7934c0-1",
+     "index": 1,
+     "run": null,
+     "cluster": null,
+     "scores": {
+      "minimizedAffinity": {
+       "basis": "engine:Compound_1.sdf.gz#pose 1",
+       "state": "value",
+       "value": -10.62469,
+       "unit": "kcal/mol",
+       "direction": "lower_better"
+      },
+      "CNNscore": {
+       "basis": "engine:Compound_1.sdf.gz#pose 1",
+       "state": "value",
+       "value": 0.8238534927,
+       "unit": "0 to 1",
+       "direction": "higher_better"
+      },
+      "CNNaffinity": {
+       "basis": "engine:Compound_1.sdf.gz#pose 1",
+       "state": "value",
+       "value": 5.666077137,
+       "unit": "pK",
+       "direction": "higher_better"
+      },
+      "CNN_VS": {
+       "basis": "engine:Compound_1.sdf.gz#pose 1",
+       "state": "value",
+       "value": 4.6680173874,
+       "unit": "CNNscore × CNNaffinity",
+       "direction": "higher_better"
+      },
+      "CNNaffinity_variance": {
+       "basis": "engine:Compound_1.sdf.gz#pose 1",
+       "state": "value",
+       "value": 0.2986497283,
+       "unit": "pK²",
+       "direction": "lower_better"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "engine:Compound_1.sdf.gz#pose 1",
+      "state": "zero",
+      "value": 0.0,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:engine:Compound_1.sdf.gz#pose 1",
+      "state": "zero",
+      "value": 0.0,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": null,
+     "rmsd_to_control_A": null,
+     "is_best": true,
+     "is_engine_top": true,
+     "in_box": true,
+     "centroid": [
+      7.669,
+      -9.734,
+      38.012
+     ],
+     "atoms": 25,
+     "url": "/api/runs/5092393fba69/poses/0c0caf22ef7934c0-1",
+     "checks_frame": "receptor",
+     "checks": {
+      "passed": true,
+      "passed_count": 4,
+      "total_checks": 4,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": true,
+      "intermolecular_clashes": 0,
+      "min_inter_distance_A": 2.92,
+      "in_box": true
+     }
+    },
+    {
+     "pose_id": "0c0caf22ef7934c0-2",
+     "index": 2,
+     "run": null,
+     "cluster": null,
+     "scores": {
+      "minimizedAffinity": {
+       "basis": "engine:Compound_1.sdf.gz#pose 2",
+       "state": "value",
+       "value": -10.51934,
+       "unit": "kcal/mol",
+       "direction": "lower_better"
+      },
+      "CNNscore": {
+       "basis": "engine:Compound_1.sdf.gz#pose 2",
+       "state": "value",
+       "value": 0.7337554693,
+       "unit": "0 to 1",
+       "direction": "higher_better"
+      },
+      "CNNaffinity": {
+       "basis": "engine:Compound_1.sdf.gz#pose 2",
+       "state": "value",
+       "value": 5.4727134705,
+       "unit": "pK",
+       "direction": "higher_better"
+      },
+      "CNN_VS": {
+       "basis": "engine:Compound_1.sdf.gz#pose 2",
+       "state": "value",
+       "value": 4.0156335831,
+       "unit": "CNNscore × CNNaffinity",
+       "direction": "higher_better"
+      },
+      "CNNaffinity_variance": {
+       "basis": "engine:Compound_1.sdf.gz#pose 2",
+       "state": "value",
+       "value": 0.1288691014,
+       "unit": "pK²",
+       "direction": "lower_better"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "engine:Compound_1.sdf.gz#pose 2",
+      "state": "value",
+      "value": 1.426,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:engine:Compound_1.sdf.gz#pose 2",
+      "state": "value",
+      "value": 1.426,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": null,
+     "rmsd_to_control_A": null,
+     "is_best": false,
+     "is_engine_top": false,
+     "in_box": true,
+     "centroid": [
+      7.627,
+      -9.696,
+      38.203
+     ],
+     "atoms": 25,
+     "url": "/api/runs/5092393fba69/poses/0c0caf22ef7934c0-2",
+     "checks_frame": "receptor",
+     "checks": {
+      "passed": true,
+      "passed_count": 4,
+      "total_checks": 4,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": true,
+      "intermolecular_clashes": 0,
+      "min_inter_distance_A": 2.98,
+      "in_box": true
+     }
+    },
+    {
+     "pose_id": "0c0caf22ef7934c0-3",
+     "index": 3,
+     "run": null,
+     "cluster": null,
+     "scores": {
+      "minimizedAffinity": {
+       "basis": "engine:Compound_1.sdf.gz#pose 3",
+       "state": "value",
+       "value": -9.81395,
+       "unit": "kcal/mol",
+       "direction": "lower_better"
+      },
+      "CNNscore": {
+       "basis": "engine:Compound_1.sdf.gz#pose 3",
+       "state": "value",
+       "value": 0.5867195725,
+       "unit": "0 to 1",
+       "direction": "higher_better"
+      },
+      "CNNaffinity": {
+       "basis": "engine:Compound_1.sdf.gz#pose 3",
+       "state": "value",
+       "value": 4.8150620461,
+       "unit": "pK",
+       "direction": "higher_better"
+      },
+      "CNN_VS": {
+       "basis": "engine:Compound_1.sdf.gz#pose 3",
+       "state": "value",
+       "value": 2.8250911236,
+       "unit": "CNNscore × CNNaffinity",
+       "direction": "higher_better"
+      },
+      "CNNaffinity_variance": {
+       "basis": "engine:Compound_1.sdf.gz#pose 3",
+       "state": "value",
+       "value": 0.3421653807,
+       "unit": "pK²",
+       "direction": "lower_better"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "engine:Compound_1.sdf.gz#pose 3",
+      "state": "value",
+      "value": 7.621,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:engine:Compound_1.sdf.gz#pose 3",
+      "state": "value",
+      "value": 7.621,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": null,
+     "rmsd_to_control_A": null,
+     "is_best": false,
+     "is_engine_top": false,
+     "in_box": true,
+     "centroid": [
+      6.497,
+      -8.104,
+      41.126
+     ],
+     "atoms": 25,
+     "url": "/api/runs/5092393fba69/poses/0c0caf22ef7934c0-3",
+     "checks_frame": "receptor",
+     "checks": {
+      "passed": true,
+      "passed_count": 4,
+      "total_checks": 4,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": true,
+      "intermolecular_clashes": 0,
+      "min_inter_distance_A": 2.7,
+      "in_box": true
+     }
+    },
+    {
+     "pose_id": "0c0caf22ef7934c0-4",
+     "index": 4,
+     "run": null,
+     "cluster": null,
+     "scores": {
+      "minimizedAffinity": {
+       "basis": "engine:Compound_1.sdf.gz#pose 4",
+       "state": "value",
+       "value": -5.86757,
+       "unit": "kcal/mol",
+       "direction": "lower_better"
+      },
+      "CNNscore": {
+       "basis": "engine:Compound_1.sdf.gz#pose 4",
+       "state": "value",
+       "value": 0.4308594167,
+       "unit": "0 to 1",
+       "direction": "higher_better"
+      },
+      "CNNaffinity": {
+       "basis": "engine:Compound_1.sdf.gz#pose 4",
+       "state": "value",
+       "value": 4.6359710693,
+       "unit": "pK",
+       "direction": "higher_better"
+      },
+      "CNN_VS": {
+       "basis": "engine:Compound_1.sdf.gz#pose 4",
+       "state": "value",
+       "value": 1.9974517822,
+       "unit": "CNNscore × CNNaffinity",
+       "direction": "higher_better"
+      },
+      "CNNaffinity_variance": {
+       "basis": "engine:Compound_1.sdf.gz#pose 4",
+       "state": "value",
+       "value": 0.1098467708,
+       "unit": "pK²",
+       "direction": "lower_better"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "engine:Compound_1.sdf.gz#pose 4",
+      "state": "value",
+      "value": 7.575,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:engine:Compound_1.sdf.gz#pose 4",
+      "state": "value",
+      "value": 7.575,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": null,
+     "rmsd_to_control_A": null,
+     "is_best": false,
+     "is_engine_top": false,
+     "in_box": true,
+     "centroid": [
+      9.077,
+      -14.966,
+      36.183
+     ],
+     "atoms": 25,
+     "url": "/api/runs/5092393fba69/poses/0c0caf22ef7934c0-4",
+     "checks_frame": "receptor",
+     "checks": {
+      "passed": true,
+      "passed_count": 4,
+      "total_checks": 4,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": true,
+      "intermolecular_clashes": 0,
+      "min_inter_distance_A": 2.77,
+      "in_box": true
+     }
+    },
+    {
+     "pose_id": "0c0caf22ef7934c0-5",
+     "index": 5,
+     "run": null,
+     "cluster": null,
+     "scores": {
+      "minimizedAffinity": {
+       "basis": "engine:Compound_1.sdf.gz#pose 5",
+       "state": "value",
+       "value": -6.73727,
+       "unit": "kcal/mol",
+       "direction": "lower_better"
+      },
+      "CNNscore": {
+       "basis": "engine:Compound_1.sdf.gz#pose 5",
+       "state": "value",
+       "value": 0.4297782183,
+       "unit": "0 to 1",
+       "direction": "higher_better"
+      },
+      "CNNaffinity": {
+       "basis": "engine:Compound_1.sdf.gz#pose 5",
+       "state": "value",
+       "value": 4.8928112984,
+       "unit": "pK",
+       "direction": "higher_better"
+      },
+      "CNN_VS": {
+       "basis": "engine:Compound_1.sdf.gz#pose 5",
+       "state": "value",
+       "value": 2.1028237343,
+       "unit": "CNNscore × CNNaffinity",
+       "direction": "higher_better"
+      },
+      "CNNaffinity_variance": {
+       "basis": "engine:Compound_1.sdf.gz#pose 5",
+       "state": "value",
+       "value": 0.1183762327,
+       "unit": "pK²",
+       "direction": "lower_better"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "engine:Compound_1.sdf.gz#pose 5",
+      "state": "value",
+      "value": 7.016,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:engine:Compound_1.sdf.gz#pose 5",
+      "state": "value",
+      "value": 7.016,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": null,
+     "rmsd_to_control_A": null,
+     "is_best": false,
+     "is_engine_top": false,
+     "in_box": true,
+     "centroid": [
+      9.555,
+      -13.701,
+      36.873
+     ],
+     "atoms": 25,
+     "url": "/api/runs/5092393fba69/poses/0c0caf22ef7934c0-5",
+     "checks_frame": "receptor",
+     "checks": {
+      "passed": true,
+      "passed_count": 4,
+      "total_checks": 4,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": true,
+      "intermolecular_clashes": 0,
+      "min_inter_distance_A": 2.55,
+      "in_box": true
+     }
+    },
+    {
+     "pose_id": "0c0caf22ef7934c0-6",
+     "index": 6,
+     "run": null,
+     "cluster": null,
+     "scores": {
+      "minimizedAffinity": {
+       "basis": "engine:Compound_1.sdf.gz#pose 6",
+       "state": "value",
+       "value": -9.05032,
+       "unit": "kcal/mol",
+       "direction": "lower_better"
+      },
+      "CNNscore": {
+       "basis": "engine:Compound_1.sdf.gz#pose 6",
+       "state": "value",
+       "value": 0.3947302103,
+       "unit": "0 to 1",
+       "direction": "higher_better"
+      },
+      "CNNaffinity": {
+       "basis": "engine:Compound_1.sdf.gz#pose 6",
+       "state": "value",
+       "value": 4.8747010231,
+       "unit": "pK",
+       "direction": "higher_better"
+      },
+      "CNN_VS": {
+       "basis": "engine:Compound_1.sdf.gz#pose 6",
+       "state": "value",
+       "value": 1.9241917133,
+       "unit": "CNNscore × CNNaffinity",
+       "direction": "higher_better"
+      },
+      "CNNaffinity_variance": {
+       "basis": "engine:Compound_1.sdf.gz#pose 6",
+       "state": "value",
+       "value": 0.2848869562,
+       "unit": "pK²",
+       "direction": "lower_better"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "engine:Compound_1.sdf.gz#pose 6",
+      "state": "value",
+      "value": 2.198,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:engine:Compound_1.sdf.gz#pose 6",
+      "state": "value",
+      "value": 2.198,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": null,
+     "rmsd_to_control_A": null,
+     "is_best": false,
+     "is_engine_top": false,
+     "in_box": true,
+     "centroid": [
+      8.103,
+      -10.827,
+      37.845
+     ],
+     "atoms": 25,
+     "url": "/api/runs/5092393fba69/poses/0c0caf22ef7934c0-6",
+     "checks_frame": "receptor",
+     "checks": {
+      "passed": true,
+      "passed_count": 4,
+      "total_checks": 4,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": true,
+      "intermolecular_clashes": 0,
+      "min_inter_distance_A": 2.64,
+      "in_box": true
+     }
+    },
+    {
+     "pose_id": "0c0caf22ef7934c0-7",
+     "index": 7,
+     "run": null,
+     "cluster": null,
+     "scores": {
+      "minimizedAffinity": {
+       "basis": "engine:Compound_1.sdf.gz#pose 7",
+       "state": "value",
+       "value": -6.81052,
+       "unit": "kcal/mol",
+       "direction": "lower_better"
+      },
+      "CNNscore": {
+       "basis": "engine:Compound_1.sdf.gz#pose 7",
+       "state": "value",
+       "value": 0.3767888546,
+       "unit": "0 to 1",
+       "direction": "higher_better"
+      },
+      "CNNaffinity": {
+       "basis": "engine:Compound_1.sdf.gz#pose 7",
+       "state": "value",
+       "value": 4.7133216858,
+       "unit": "pK",
+       "direction": "higher_better"
+      },
+      "CNN_VS": {
+       "basis": "engine:Compound_1.sdf.gz#pose 7",
+       "state": "value",
+       "value": 1.7759270668,
+       "unit": "CNNscore × CNNaffinity",
+       "direction": "higher_better"
+      },
+      "CNNaffinity_variance": {
+       "basis": "engine:Compound_1.sdf.gz#pose 7",
+       "state": "value",
+       "value": 0.244973585,
+       "unit": "pK²",
+       "direction": "lower_better"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "engine:Compound_1.sdf.gz#pose 7",
+      "state": "value",
+      "value": 6.439,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:engine:Compound_1.sdf.gz#pose 7",
+      "state": "value",
+      "value": 6.439,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": null,
+     "rmsd_to_control_A": null,
+     "is_best": false,
+     "is_engine_top": false,
+     "in_box": true,
+     "centroid": [
+      7.507,
+      -14.036,
+      38.107
+     ],
+     "atoms": 25,
+     "url": "/api/runs/5092393fba69/poses/0c0caf22ef7934c0-7",
+     "checks_frame": "receptor",
+     "checks": {
+      "passed": true,
+      "passed_count": 4,
+      "total_checks": 4,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": true,
+      "intermolecular_clashes": 0,
+      "min_inter_distance_A": 2.65,
+      "in_box": true
+     }
+    },
+    {
+     "pose_id": "0c0caf22ef7934c0-8",
+     "index": 8,
+     "run": null,
+     "cluster": null,
+     "scores": {
+      "minimizedAffinity": {
+       "basis": "engine:Compound_1.sdf.gz#pose 8",
+       "state": "value",
+       "value": -6.49889,
+       "unit": "kcal/mol",
+       "direction": "lower_better"
+      },
+      "CNNscore": {
+       "basis": "engine:Compound_1.sdf.gz#pose 8",
+       "state": "value",
+       "value": 0.3723953366,
+       "unit": "0 to 1",
+       "direction": "higher_better"
+      },
+      "CNNaffinity": {
+       "basis": "engine:Compound_1.sdf.gz#pose 8",
+       "state": "value",
+       "value": 4.5234723091,
+       "unit": "pK",
+       "direction": "higher_better"
+      },
+      "CNN_VS": {
+       "basis": "engine:Compound_1.sdf.gz#pose 8",
+       "state": "value",
+       "value": 1.6845200062,
+       "unit": "CNNscore × CNNaffinity",
+       "direction": "higher_better"
+      },
+      "CNNaffinity_variance": {
+       "basis": "engine:Compound_1.sdf.gz#pose 8",
+       "state": "value",
+       "value": 0.2406429499,
+       "unit": "pK²",
+       "direction": "lower_better"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "engine:Compound_1.sdf.gz#pose 8",
+      "state": "value",
+      "value": 8.265,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:engine:Compound_1.sdf.gz#pose 8",
+      "state": "value",
+      "value": 8.265,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": null,
+     "rmsd_to_control_A": null,
+     "is_best": false,
+     "is_engine_top": false,
+     "in_box": true,
+     "centroid": [
+      10.344,
+      -13.968,
+      37.004
+     ],
+     "atoms": 25,
+     "url": "/api/runs/5092393fba69/poses/0c0caf22ef7934c0-8",
+     "checks_frame": "receptor",
+     "checks": {
+      "passed": true,
+      "passed_count": 4,
+      "total_checks": 4,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": true,
+      "intermolecular_clashes": 0,
+      "min_inter_distance_A": 2.45,
+      "in_box": true
+     }
+    },
+    {
+     "pose_id": "0c0caf22ef7934c0-9",
+     "index": 9,
+     "run": null,
+     "cluster": null,
+     "scores": {
+      "minimizedAffinity": {
+       "basis": "engine:Compound_1.sdf.gz#pose 9",
+       "state": "value",
+       "value": -6.49937,
+       "unit": "kcal/mol",
+       "direction": "lower_better"
+      },
+      "CNNscore": {
+       "basis": "engine:Compound_1.sdf.gz#pose 9",
+       "state": "value",
+       "value": 0.3496529758,
+       "unit": "0 to 1",
+       "direction": "higher_better"
+      },
+      "CNNaffinity": {
+       "basis": "engine:Compound_1.sdf.gz#pose 9",
+       "state": "value",
+       "value": 4.7020020485,
+       "unit": "pK",
+       "direction": "higher_better"
+      },
+      "CNN_VS": {
+       "basis": "engine:Compound_1.sdf.gz#pose 9",
+       "state": "value",
+       "value": 1.6440689564,
+       "unit": "CNNscore × CNNaffinity",
+       "direction": "higher_better"
+      },
+      "CNNaffinity_variance": {
+       "basis": "engine:Compound_1.sdf.gz#pose 9",
+       "state": "value",
+       "value": 0.1392166018,
+       "unit": "pK²",
+       "direction": "lower_better"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "engine:Compound_1.sdf.gz#pose 9",
+      "state": "value",
+      "value": 6.083,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:engine:Compound_1.sdf.gz#pose 9",
+      "state": "value",
+      "value": 6.083,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": null,
+     "rmsd_to_control_A": null,
+     "is_best": false,
+     "is_engine_top": false,
+     "in_box": true,
+     "centroid": [
+      9.27,
+      -13.624,
+      37.13
+     ],
+     "atoms": 25,
+     "url": "/api/runs/5092393fba69/poses/0c0caf22ef7934c0-9",
+     "checks_frame": "receptor",
+     "checks": {
+      "passed": true,
+      "passed_count": 4,
+      "total_checks": 4,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": true,
+      "intermolecular_clashes": 0,
+      "min_inter_distance_A": 2.85,
+      "in_box": true
+     }
+    }
+   ],
+   "note": "RMSD to the best-Vina pose: heavy atoms in file order, no symmetry correction",
+   "pose_choice": {
+    "shown": "best_vina",
+    "pose": 1,
+    "gnina_favourite": 1,
+    "id": "GN-RANK",
+    "text": "These numbers are for pose 1 of 9, the pose with the best Vina score. GNINA's own favourite is pose 1."
+   },
+   "receptor_mode": "holo",
+   "cofactors_excluded": false,
+   "excluded_cofactors": [],
+   "waters_excluded": false,
+   "clusters": null,
+   "n_runs": null,
+   "cross_engine_rmsd_A": {}
+  }
+ },
+ "cross_engine_rmsd_A": {},
+ "interaction_consensus": {
+  "engines": [
+   "gnina"
+  ],
+  "cutoff_A": 4.0,
+  "conserved_residues": 13,
+  "residues": [
+   {
+    "residue": "A:ALA182",
+    "chain": "A",
+    "resnum": "182",
+    "resname": "ALA",
+    "engines_count": 1,
+    "total_engines": 1,
+    "primary_interaction": "hbond",
+    "min_distance_A": 2.92,
+    "by_engine": {
+     "gnina": {
+      "primary": "hbond",
+      "kinds": [
+       "hbond"
+      ],
+      "min_distance_A": 2.92
+     }
+    }
+   },
+   {
+    "residue": "A:LEU181",
+    "chain": "A",
+    "resnum": "181",
+    "resname": "LEU",
+    "engines_count": 1,
+    "total_engines": 1,
+    "primary_interaction": "hbond",
+    "min_distance_A": 2.95,
+    "by_engine": {
+     "gnina": {
+      "primary": "hbond",
+      "kinds": [
+       "hbond",
+       "hydrophobic"
+      ],
+      "min_distance_A": 2.95
+     }
+    }
+   },
+   {
+    "residue": "A:GLU219",
+    "chain": "A",
+    "resnum": "219",
+    "resname": "GLU",
+    "engines_count": 1,
+    "total_engines": 1,
+    "primary_interaction": "hbond",
+    "min_distance_A": 3.08,
+    "by_engine": {
+     "gnina": {
+      "primary": "hbond",
+      "kinds": [
+       "hbond"
+      ],
+      "min_distance_A": 3.08
+     }
+    }
+   }
+  ],
+  "ifp_tanimoto": {}
+ }
+}
