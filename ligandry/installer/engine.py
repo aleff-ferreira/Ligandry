@@ -51,7 +51,8 @@ SMOKE_TITLES = {"core": "The server answers and the web interface is present",
                 "pose-validity": "Import the checks and read their versions",
                 "autodock-gpu": "Dock a test molecule and probe the limits",
                 "gnina": "Dock one molecule against the test fragment",
-                "boltz2": "Check that PyTorch has kernels for this GPU", "dynamicbind": "Check that PyTorch has kernels for this GPU"}
+                "boltz2": "Check that PyTorch has kernels for this GPU", "dynamicbind": "Check that PyTorch has kernels for this GPU",
+                "cellgemma": "Check that PyTorch has kernels for this GPU"}
 
 _SECRETS = (re.compile(r"(gh[pousr]_[A-Za-z0-9]{20,})"), re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._-]{10,}"),
             re.compile(r"(?i)(token[=:]\s*)[A-Za-z0-9._-]{8,}"), re.compile(r"(://[^/@:\s]+:)[^/@\s]+(@)"))
