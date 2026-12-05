@@ -1068,6 +1068,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     _group(notices, "PENALTY", "info", with_flag("PENALTY"), f"AutoDock adds more than {copy.PENALTY_FLAG_KCAL:g} kcal/mol of torsional term "
            "to these molecules.", persistent=True)
     by_code: Dict[str, List[str]] = {}
+    left_out_by_you = set(draft.molecules.exclude)
     for name, (error, code) in failures.items():
         by_code.setdefault(code, []).append(name)
     for code, names in by_code.items():
@@ -1075,7 +1076,10 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         _group(notices, "PREP_FAILED", "failure", names, f"{len(names):,} molecule{'s' if len(names) != 1 else ''} could not be prepared ({code}).",
                id=f"PREP_FAILED:{code}", cause=sample_error, effect="Not docked by any engine; listed as failed. No rigid file was made.",
                persistent=True, fixes=[Fix(id="leave_out", label="Leave them out", kind="apply",
-                                           patch=[{"op": "add", "path": "/molecules/exclude", "value": names}])])
+                                           # appended to the list as the draft holds it when the fix is applied: an `add` of the list itself would replace
+                                           # the molecules the person already left out, and the group of another failure code applied before it
+                                           patch=[{"op": "add", "path": "/molecules/exclude/-", "value": n} for n in names
+                                                  if n not in left_out_by_you])])
     gnina_row = next(((e, i) for i, (e, _, _, _) in enumerate(engine_rows) if e.id == "gnina"), None)
     gnina_sdf = gnina_row is not None and bool(reads["gnina"]) and reads["gnina"][0] != "pdbqt"
     if gnina_sdf:
