@@ -1784,7 +1784,11 @@ reach are the remainder, and the Decision `over_limit_remainder` (the radio `ove
 is found over an engine's free-bond limit when it is prepared during the screen. It has two answers: `skip_and_list` (the molecule is
 recorded as skipped for that engine, with the reason, and listed) and `fail_visibly` (it goes to the engine, and the engine's own refusal is
 the row). Unanswered, it is treated as `fail_visibly` at run time; the Plan does not let a sampled audit start until the radio is answered (8.1).
-No screen pauses to ask: there is no third answer.
+No screen pauses to ask: there is no third answer, and a request that names the earlier `pause_and_ask` is refused (**422** `E_VALIDATION`). A stored
+draft that still holds it reads as unanswered, and a stored Plan whose answer is not offered any more is `PLAN_STALE` when it is started (the diff
+names `decisions.over_limit_remainder`). The run carries the answer out for an engine that reads the prepared PDBQT, against a free-bond limit the
+program already knows (`Engine.limits`, else the stored or tabulated one), and only for molecules the Plan did not audit itself: the Plan's own
+Decisions stand for those. A molecule skipped this way has status `skipped`, `code: 'SKIPPED_BY_CHOICE'` and a reason that names its free bonds and the limit **[code]**.
 Files: new `ligandry/plan/drafts.py` (`<data>/drafts/<id>.json`, atomic; ETag = sha256 of the document).
 
 ### 7.2 `POST /api/plan`
@@ -1974,7 +1978,8 @@ this server process) answers `end` alone; unknown plan: 404.
 interface Policy { id: Id; name: string; class: 'over_limit' | 'supplied_pdbqt' | 'engine_cannot_honour'; answer: string; created_at: Timestamp; used_by: { run_id: Id; name: string }[]; description: string }
 ```
 `answer` values: `over_limit`: `skip_and_list` | `fail_visibly` (the two answers of the `over_limit` and `over_limit_remainder` Decisions: the first
-answers an `over_limit` Decision with `skip_engine` and the remainder Decision with `skip_and_list`; there is no third answer);
+answers an `over_limit` Decision with `skip_engine` and the remainder Decision with `skip_and_list`; there is no third answer: a request that names
+`pause_and_ask` is **422** `E_VALIDATION`, and a stored Policy that has it is not loaded);
 `supplied_pdbqt`: `re_prepare_when_structure_else_ask`; `engine_cannot_honour`: `run_with_change` | `skip_for_engine`. A policy MUST NOT answer `rigid_ack`, `hetero_group`,
 `msa_server`, `box_conflict`, `nonstandard_residue` or `metal_model` (**422** `POLICY_CLASS` otherwise). `GET` → `{ policies: Policy[] }`;
 `POST` **201** `Policy`; `PUT` **200**; `DELETE` **200** `{ ok: true }` (never changes a finished screen's Record).
@@ -2113,7 +2118,7 @@ the Record (with the controls and their roles, 7.11) and the draft becomes `star
 
 Errors: **409** `PLAN_STALE` with `current: { plan: Plan; diff: PlanDiff }` (the fresh Plan and what changed, so the
 Review shows 'Changed since you looked'; the diff can name the prepared protein, and a set whose control flags cannot be read is
-also `PLAN_STALE`); **409** `PLAN_STARTED` (the same `plan_id` already runs as a screen that has not ended: no second screen is
+also `PLAN_STALE`, as is a Plan whose remainder answer is not offered any more, 7.1); **409** `PLAN_STARTED` (the same `plan_id` already runs as a screen that has not ended: no second screen is
 made; `fixes` opens the running screen; `current: { run_id, plan_id }`; a plan whose screen ended starts again as it always did);
 **409** `DECISIONS_OPEN` with `current: { decisions: Decision[] }`; **409** `PLAN_INVALID` (the Plan has blockers, or its audit failed) and
 `AUDIT_PENDING` (the molecules are still being checked); **409** `RIGID_ACK_REQUIRED`; **409** `ENGINE_UNHEALTHY` (`fixes`: repair);
@@ -2243,7 +2248,8 @@ instead of re-preparing silently; `fixes`: duplicate); 422 `E_RUN_NO_CONFIG` (no
 be read: `cause` names the field; `fixes`: duplicate with the same choices; also for retry and the follow-up of 8.5); 503 `E_SHUTTING_DOWN` (the server is stopping).
 
 No Decision opens while a screen runs in this version: there is no route that answers one, and `RunDoc.decisions_open` (8.3) is always empty. Every Decision is answered before
-Start (7.1).
+Start (7.1); a molecule of the unaudited remainder that the screen finds over an engine's free-bond limit is handled by the answer already given to
+`over_limit_remainder`, and nothing is asked.
 
 ### 8.7 `GET /api/runs/{id}/ledger`, `POST /api/runs/{id}/retry`
 
