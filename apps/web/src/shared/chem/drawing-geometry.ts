@@ -109,6 +109,60 @@ export interface Segment {
   dashed: boolean;
 }
 
+/** A stereo bond as the server drew it (`wedge` of a depiction bond, B3): `up` is a solid wedge, `down` a hash. The contract's DrawingBond has no such field yet. */
+export type Stereo = 'up' | 'down';
+
+export function stereoOf(bond: DrawingBond): Stereo | null {
+  const wedge = (bond as DrawingBond & { wedge?: unknown }).wedge;
+  return wedge === 'up' || wedge === 'down' ? wedge : null;
+}
+
+/** A wedge: the triangle of three points, narrow at the bond's first atom. */
+export interface WedgeShape {
+  kind: 'wedge';
+  points: ReadonlyArray<readonly [number, number]>;
+}
+
+/** A hash: short lines across the bond, growing from its first atom to its second. */
+export interface HashShape {
+  kind: 'hash';
+  lines: ReadonlyArray<Segment>;
+}
+
+/** Half the width of the wide end of a wedge or hash, as a fraction of the bond's length. */
+const WEDGE_HALF_WIDTH = 0.1;
+const HASH_LINES = 6;
+
+/**
+ * The shape of a stereo bond. The stereocentre is the bond's first atom (RDKit begins a wedge there): the narrow end sits at it and the wide end at the other atom.
+ * Endpoints are pulled back by `shortenA` and `shortenB` like the lines of any bond.
+ */
+export function stereoShape(bond: BondGeom, stereo: Stereo, shortenA: number, shortenB: number): WedgeShape | HashShape {
+  const ux = (bond.b.x - bond.a.x) / bond.length;
+  const uy = (bond.b.y - bond.a.y) / bond.length;
+  const nx = -uy;
+  const ny = ux;
+  const most = bond.length * 0.8;
+  const asked = shortenA + shortenB;
+  const f = asked > most ? most / asked : 1;
+  const x1 = bond.a.x + ux * shortenA * f;
+  const y1 = bond.a.y + uy * shortenA * f;
+  const x2 = bond.b.x - ux * shortenB * f;
+  const y2 = bond.b.y - uy * shortenB * f;
+  const half = bond.length * WEDGE_HALF_WIDTH;
+  if (stereo === 'up') {
+    return { kind: 'wedge', points: [[x1, y1], [x2 + nx * half, y2 + ny * half], [x2 - nx * half, y2 - ny * half]] };
+  }
+  const lines: Segment[] = [];
+  for (let i = 1; i <= HASH_LINES; i += 1) {
+    const t = i / HASH_LINES;
+    const cx = x1 + (x2 - x1) * t;
+    const cy = y1 + (y2 - y1) * t;
+    lines.push({ x1: cx - nx * half * t, y1: cy - ny * half * t, x2: cx + nx * half * t, y2: cy + ny * half * t, dashed: false });
+  }
+  return { kind: 'hash', lines };
+}
+
 /**
  * The lines of one bond: one line for a single bond, two for a double, three for a triple and a solid plus a dashed one
  * for an aromatic bond. Endpoints are pulled back by `shortenA` and `shortenB` (drawing units) next to a label.

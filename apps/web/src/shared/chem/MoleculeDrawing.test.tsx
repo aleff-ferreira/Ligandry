@@ -131,3 +131,52 @@ describe('MoleculeDrawing', () => {
     expect(screen.getByText('No drawing: this file came prepared, so there is no structure to draw.')).toBeTruthy();
   });
 });
+
+// N070: the server's depictions mark a stereo bond (`wedge`: "up" for a solid wedge, "down" for a hash; B3); the drawing drew them as plain lines, so the two
+// enantiomers looked the same. The wedge is narrow at the atom the bond starts from (the stereocentre) and wide at the other end, as RDKit draws it.
+describe('MoleculeDrawing stereo bonds (N070)', () => {
+  const atom = (i: number, el: string, x: number, y: number) => ({ i, el, x, y, charge: 0, h: 0 });
+  const bond = (a: number, b: number, wedge?: 'up' | 'down') => ({ a, b, order: 1, state: 'plain', reason: null, ring: false, ...(wedge ? { wedge } : {}) });
+  const STEREO = {
+    atoms: [atom(0, 'C', 0, 0), atom(1, 'C', 2, 0), atom(2, 'C', -1, 1.7), atom(3, 'C', -1, -1.7)],
+    bonds: [bond(0, 1, 'up'), bond(0, 2, 'down'), bond(0, 3)],
+    viewBox: '-2 -2.5 5 5',
+  } as unknown as Parameters<typeof MoleculeDrawing>[0]['drawing'];
+
+  it('draws a wedge bond as a filled triangle, narrow at its first atom and wide at its second, in place of the line', () => {
+    const { container } = render(<MoleculeDrawing drawing={STEREO} name="stereo" mode="static" />);
+    const group = container.querySelector('[data-bond="0-1"]')!;
+    const wedge = group.querySelector('polygon[data-role="wedge"]')!;
+    expect(wedge).not.toBeNull();
+    expect(group.querySelector('line[data-role="stroke"]')).toBeNull();
+    const points = wedge.getAttribute('points')!.trim().split(/\s+/).map((p) => p.split(',').map(Number) as [number, number]);
+    expect(points).toHaveLength(3);
+    const [tip, left, right] = points as [[number, number], [number, number], [number, number]];
+    expect(tip[0]).toBeCloseTo(0, 5);                                    // the stereocentre, atom 0
+    expect(tip[1]).toBeCloseTo(0, 5);
+    expect(left[0]).toBeCloseTo(right[0], 5);                            // the wide end is square to the bond, at atom 1 (x = 2)
+    expect(left[0]).toBeCloseTo(2, 5);
+    expect(Math.abs(left[1] - right[1])).toBeGreaterThan(0.2);
+    expect(wedge.getAttribute('fill')).toMatch(/^var\(--/);              // a token, not a colour
+  });
+
+  it('draws a hash bond as short lines across the bond that grow from its first atom to its second', () => {
+    const { container } = render(<MoleculeDrawing drawing={STEREO} name="stereo" mode="static" />);
+    const group = container.querySelector('[data-bond="0-2"]')!;
+    const hash = group.querySelector('[data-role="hash"]')!;
+    expect(hash).not.toBeNull();
+    expect(group.querySelector('polygon')).toBeNull();
+    const lines = Array.from(hash.querySelectorAll('line')).map((l) => Math.hypot(Number(l.getAttribute('x2')) - Number(l.getAttribute('x1')), Number(l.getAttribute('y2')) - Number(l.getAttribute('y1'))));
+    expect(lines.length).toBeGreaterThanOrEqual(4);
+    for (let i = 1; i < lines.length; i += 1) expect(lines[i]!).toBeGreaterThan(lines[i - 1]!);
+    expect(group.querySelector('line[data-role="stroke"]')).not.toBeNull();   // the hash lines are the bond's strokes (weight, legibility)
+  });
+
+  it('draws a bond with no wedge as the plain line it was, and a thumbnail wears the wedge too', () => {
+    const { container } = render(<MoleculeDrawing drawing={STEREO} name="stereo" mode="thumbnail" size={32} />);
+    expect(container.querySelector('[data-bond="0-3"] polygon, [data-bond="0-3"] [data-role="hash"]')).toBeNull();
+    expect(container.querySelectorAll('[data-bond="0-3"] line[data-role="stroke"]')).toHaveLength(1);
+    expect(container.querySelector('[data-bond="0-1"] polygon[data-role="wedge"]')).not.toBeNull();
+    expect(container.querySelector('[data-bond="0-2"] [data-role="hash"]')).not.toBeNull();
+  });
+});
