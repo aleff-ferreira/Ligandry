@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
 from fastapi import APIRouter, Header, Query
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ..engines import REGISTRY, Box, Ligand
 from ..engines.autodock_gpu import count_branches
@@ -476,10 +476,37 @@ def _refused(code: str, title: str, cause: Optional[str], current: Any = None, p
                          subject=Subject(kind="plan", id=plan_id or code), current=current)
 
 
+def water_kept(choice: Optional[str]) -> bool:
+    """Whether a target's water choice leaves crystal waters in the receptor: `keep` (all) and `selected` (the chosen ones).
+    PDB2PQR runs with `--drop-water` when this is false, so every place that turns a choice into the flag asks here."""
+    return choice in ("keep", "selected")
+
+
 def _ligands_of(body: RunIn) -> List[Ligand]:
     if body.library_id:
         return load_ligands(body.library_id)
     return [Ligand(l.name, l.smiles, Path(l.path) if l.path else None, sequence=l.sequence) for l in body.ligands]
+
+
+def _stored_body(config: Dict[str, Any], run_id: Optional[str] = None) -> RunIn:
+    """The legacy body a stored configuration reads as (restart, retry, follow-up).
+
+    A campaign replicate run stores its molecule set AND an inline copy of the molecules (other readers fall back to the
+    copy), which the one-door rule of `RunIn` refuses. The set is the source of truth, as it is at the plan door, so the
+    copy is left out here. A configuration that is still not a valid body is a 422 with the reason, never a 500."""
+    fields = {k: v for k, v in config.items() if k in RunIn.model_fields}
+    if fields.get("library_id") and fields.get("ligands"):
+        fields.pop("ligands")
+    try:
+        return RunIn(**fields)
+    except ValidationError as exc:
+        first = (exc.errors() or [{}])[0]
+        where = ".".join(str(part) for part in first.get("loc", ()))
+        raise LigandryError(422, "E_RUN_CONFIG_INVALID", "The stored settings of this screen cannot be read, so it cannot start again.",
+                            cause=f"{where + ': ' if where else ''}{first.get('msg', 'the settings are not valid')}",
+                            effect="Nothing was changed.", subject=Subject(kind="run", id=run_id) if run_id else None,
+                            fixes=[Fix(id="duplicate", label="Duplicate with the same choices", kind="navigate",
+                                       to=f"/screens/{run_id}/record")] if run_id else []) from exc
 
 
 def _receptor_from_target(target_id: str) -> Path:
@@ -627,7 +654,8 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
             from .. import targets
             tdoc = targets.load(target_id)
             tch = tdoc.get("choices") or {}
-            keep_waters = tch.get("waters") == "keep"
+            if "keep_waters" not in private:                        # the plan's own answer stands; the target's choice only fills a gap
+                keep_waters = water_kept(tch.get("waters"))
             kept_chains = set(tch.get("chains") or [])
             kept_his_ids = {hs["id"] for hs in (tdoc.get("analysis") or {}).get("histidines", [])
                             if not (hs.get("chain") and kept_chains and hs["chain"] not in kept_chains)}
@@ -770,7 +798,7 @@ def _through_gate(body: RunIn) -> Dict[str, Any]:
             from .. import targets
             tdoc = targets.load(body.target_id)
             tch = tdoc.get("choices") or {}
-            config["keep_waters"] = tch.get("waters") in ("keep", "selected")
+            config["keep_waters"] = water_kept(tch.get("waters"))
             kept_chains = set(tch.get("chains") or [])
             kept_his_ids = {hs["id"] for hs in (tdoc.get("analysis") or {}).get("histidines", [])
                             if not (hs.get("chain") and kept_chains and hs["chain"] not in kept_chains)}
@@ -882,9 +910,8 @@ def _engine_runs(config: Dict[str, Any]) -> List[EngineRun]:
     return out
 
 
-def _launch_ligands(config: Dict[str, Any]) -> List[Ligand]:
-    body = RunIn(**{k: v for k, v in config.items() if k in RunIn.model_fields})
-    ligands = _ligands_of(body)
+def _launch_ligands(config: Dict[str, Any], run_id: Optional[str] = None) -> List[Ligand]:
+    ligands = _ligands_of(_stored_body(config, run_id))
     planned = config.get("planned_ligand_names")
     if planned is None:
         return ligands
@@ -907,7 +934,7 @@ def _launch(run_id: str, config: Dict[str, Any], audits: Optional[Dict[str, Any]
                 raise LigandryError(409, "RUN_ACTIVE", "This screen is already running.", effect="Nothing was changed.",
                                     subject=Subject(kind="run", id=run_id))
         if ligands is None:
-            ligands = _launch_ligands(config)
+            ligands = _launch_ligands(config, run_id)
         receptor = Path(config["receptor"])
         if not receptor.is_file():
             raise LigandryError(409 if epoch_reason != "start" else 422, "PLAN_STALE" if epoch_reason != "start" else "E_RECEPTOR_NOT_FOUND",
@@ -1706,7 +1733,7 @@ def _save_set(run: Dict[str, Any], names: List[str], name: str) -> str:
     from ..library import Library
     from .libraries import _new_dir, save_library
     config = run.get("config") or {}
-    ligands = _ligands_of(RunIn(**{k: v for k, v in config.items() if k in RunIn.model_fields}))
+    ligands = _ligands_of(_stored_body(config, run["id"]))
     chosen = [l for l in ligands if l.name in set(names)]
     lib = Library(ligands=chosen, formats=["selection"])
     lib.meta = {l.name: {"format": "selection", "is_3d": None} for l in chosen}

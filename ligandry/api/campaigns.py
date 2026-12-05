@@ -242,7 +242,7 @@ def create_campaign(body: CampaignIn) -> Dict[str, Any]:
                         "engines": [{"engine_id": cell["engine_id"], "params": {"seed": seed}, "seeds": [seed]}],
                         "box": box,
                         "ph": float((rec_doc.get("choices") or {}).get("ph", targets.DEFAULT_PH)),
-                        "keep_waters": cell["waters"] in ("keep", "selected"),
+                        "keep_waters": runs_api.water_kept(cell["waters"]),
                         "selected_waters": cell["selected_waters"],
                         "controls": list(body.control_group),
                         "controls_first": bool(body.controls_first),
