@@ -19,10 +19,12 @@ _LOCK = threading.RLock()
 _DRAFT_ID = r"^[0-9a-f]{12}$"
 
 
-def _write_json_atomic(path: Path, doc: Any) -> None:
+def _write_json_atomic(path: Path, doc: Any, strict: bool = False) -> None:
+    """Write `doc` to `path` atomically. `strict` refuses NaN and Infinity (ValueError) instead of writing the words, which JSON does not have: the
+    draft a person edits is written that way, so a file that strict readers cannot read is never made."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
-    payload = json.dumps(doc, default=str).encode("utf-8")
+    payload = json.dumps(doc, default=str, allow_nan=not strict).encode("utf-8")
     with tmp.open("wb") as fh:
         fh.write(payload)
         fh.flush()
@@ -94,7 +96,7 @@ class DraftStore:
         doc = dict(draft)
         doc.update(id=uuid.uuid4().hex[:12], created=now(), updated=now(), version=1)
         with _LOCK:
-            _write_json_atomic(self._path(doc["id"]), doc)
+            _write_json_atomic(self._path(doc["id"]), doc, strict=True)
         return doc, etag_of(doc)
 
     def get(self, draft_id: str) -> Tuple[Dict[str, Any], str]:
@@ -111,7 +113,7 @@ class DraftStore:
                 raise Conflict(etag)
             doc = dict(doc)
             doc.update(id=draft_id, created=current.get("created"), updated=now(), version=current.get("version", 0) + 1)
-            _write_json_atomic(self._path(draft_id), doc)
+            _write_json_atomic(self._path(draft_id), doc, strict=True)
         return doc, etag_of(doc)
 
     def replace(self, draft_id: str, draft: Dict[str, Any], if_match: Optional[str]) -> Tuple[Dict[str, Any], str]:

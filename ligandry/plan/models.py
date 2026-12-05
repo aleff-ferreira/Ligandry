@@ -8,7 +8,7 @@ error object (1.2). The legacy names of the first planner (UX_SPEC 11.4: `pocket
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
@@ -31,6 +31,18 @@ _PRESET_ALIASES = {"fast": "fast_triage", "max": "max_accuracy", "fast_triage": 
 class Range(BaseModel):
     low: float
     high: float
+
+
+def non_finite_numbers(doc: Any, path: Tuple[Any, ...] = ()) -> List[Tuple[Any, ...]]:
+    """The paths of the numbers in `doc` that are NaN or infinite. JSON has neither, Python's reader accepts the words `NaN` and `Infinity`
+    anyway, and a draft that holds one writes a file that strict readers cannot read and answers `null` for a number it requires."""
+    if isinstance(doc, float):
+        return [path] if doc != doc or doc in (float("inf"), float("-inf")) else []
+    if isinstance(doc, dict):
+        return [p for key, value in doc.items() for p in non_finite_numbers(value, path + (key,))]
+    if isinstance(doc, (list, tuple)):
+        return [p for index, value in enumerate(doc) for p in non_finite_numbers(value, path + (index,))]
+    return []
 
 
 def pointer_token(name: str) -> str:
