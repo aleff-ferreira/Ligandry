@@ -563,6 +563,7 @@
     "one": "Affects {n} molecule",
     "other": "Affects {n} molecules"
   },
+  "plan.decision.affects_screen": "Affects the whole screen",
   "plan.decision.needs_ack": "Needs your acknowledgement",
   "plan.decision.acknowledge": "Acknowledge: {option}",
   "plan.decision.ack_where": "The acknowledgement is given on the Flexibility step.",

@@ -56,6 +56,19 @@ describe('DecisionCard', () => {
     expect(screen.getByText(/Affects 3 molecules · AutoDock-GPU · peptide-a, peptide-b, peptide-c/)).not.toBeNull();
   });
 
+  it('says "the whole screen", not "0 molecules", for a Decision about the protein or an engine (the server names no molecule for it)', () => {
+    const decision = { ...f.overLimitDecision(), kind: 'hetero_group', affects: { ligands: 0, engines: ['autodock-gpu', 'gnina'], ligand_names: null } } as unknown as Decision;
+    render(<DecisionCard decision={decision} onAnswer={vi.fn()} engineName={(id) => (id === 'gnina' ? 'GNINA' : 'AutoDock-GPU')} />);
+    expect(screen.getByText('Affects the whole screen · AutoDock-GPU and GNINA')).not.toBeNull();
+    expect(screen.queryByText(/Affects 0 molecules/)).toBeNull();
+  });
+
+  it('counts one molecule as one molecule', () => {
+    const decision = { ...f.overLimitDecision(), affects: { ligands: 1, engines: [], ligand_names: ['peptide-a'] } } as unknown as Decision;
+    render(<DecisionCard decision={decision} onAnswer={vi.fn()} />);
+    expect(screen.getByText('Affects 1 molecule · peptide-a')).not.toBeNull();
+  });
+
   it('does not answer a choice that needs a written acknowledgement: it leads to where the acknowledgement is given', async () => {
     const onAnswer = vi.fn();
     const onAcknowledge = vi.fn();
