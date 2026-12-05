@@ -85,6 +85,16 @@ function PoseRescore({ id, search }: { id: string; search?: RescoreSearch }) {
   const [sourceEngine, setSourceEngine] = useState(search?.engine ?? '');
   const activeSourceEngine = sourceEngine || engineOptions[0]?.value || 'autodock-gpu';
   const [poseRank, setPoseRank] = useState<string>(String(search?.pose ?? 1));
+  // The pose is the engine's own number for it (the number in the pose's id, as the molecule page's poses say), not a rank. The engine's poses are offered by
+  // their numbers, the one the page was linked to is always among them, and with no list the first three are (N048).
+  const poseOptions = useMemo(() => {
+    const group = (poses.data as { engines?: Record<string, { poses?: Array<{ index?: number }> }> } | undefined)?.engines?.[activeSourceEngine];
+    const numbers = new Set<number>((group?.poses ?? []).map((pose) => pose.index).filter((n): n is number => Number.isInteger(n) && (n as number) >= 1));
+    if (numbers.size === 0) [1, 2, 3].forEach((n) => numbers.add(n));
+    const chosen = Number(poseRank);
+    if (Number.isInteger(chosen) && chosen >= 1) numbers.add(chosen);
+    return [...numbers].sort((a, b) => a - b).map((n) => ({ value: String(n), label: copy('ui.rescore_page.pose_option', { n }) }));
+  }, [poses.data, activeSourceEngine, poseRank]);
   const [cnnMode, setCnnMode] = useState('rescore');
   const [minimize, setMinimize] = useState(false);
 
@@ -192,7 +202,7 @@ function PoseRescore({ id, search }: { id: string; search?: RescoreSearch }) {
             label={copy('ui.rescore_page.pose_rank_label')}
             value={poseRank}
             onChange={setPoseRank}
-            options={[{ value: '1', label: 'Pose #1' }, { value: '2', label: 'Pose #2' }, { value: '3', label: 'Pose #3' }]}
+            options={poseOptions}
           />
           <Select label={copy('ui.rescore_page.cnn_mode_label')} value={cnnMode} onChange={setCnnMode} options={CNN_MODE_OPTIONS} />
         </div>
