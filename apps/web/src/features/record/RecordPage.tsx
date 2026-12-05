@@ -8,6 +8,7 @@ import { formatCount, formatHash, formatRelative } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { useBreadcrumb } from '../../shared/shell';
 import { Banner, Button, CodeBlock, CopyField, EngineChip, ErrorPanel, Skeleton, Tag, TextArea, useCopy, useToast } from '../../shared/ui';
+import { hostLine, type RecordHost } from './host';
 import { bibtexOf, methodsNeedsChoice } from './methods';
 
 export function RecordPage() {
@@ -91,7 +92,7 @@ export function RecordPage() {
     observed?: {
       versions?: Record<string, unknown> & { tools?: Record<string, unknown> };
     } | null;
-    host?: { arch?: string; gpus?: string[]; driver?: string | null; distro_version?: string | null };
+    host?: RecordHost;
     policies_applied?: Array<{ name?: string; decision?: string }>;
     inputs: typeof record.data.inputs & {
       target?: { name: string; sha256: string };
@@ -322,10 +323,8 @@ export function RecordPage() {
       {hostInfo ? (
         <section className="space-y-2 panel p-5 text-sm">
           <h2 className="text-base font-[600] text-ink">{copy('ui.record_page.host')}</h2>
-          <p className="mono text-xs text-ink-2">
-            {[hostInfo.arch, hostInfo.distro_version, ...(hostInfo.gpus ?? []), hostInfo.driver ? `driver ${hostInfo.driver}` : null]
-              .filter(Boolean)
-              .join(' · ')}
+          <p className="mono text-xs text-ink-2" data-record-host="">
+            {hostLine(hostInfo as RecordHost)}
           </p>
         </section>
       ) : null}
