@@ -152,3 +152,34 @@ describe('Copy link to this view', () => {
     expect(screen.getByText(/^Could not copy it\. Select it here/)).not.toBeNull();
   });
 });
+
+// H7 (e): the palette is a dialog opened by state, built on cmdk's own dialog, which gives Radix no `onCloseAutoFocus` to hand the focus back with (the fix of N101 reaches Dialog
+// and Sheet only). Closing it left the focus at the top of the page: a keyboard user pressed Ctrl+K, chose or gave up, and had lost their place (WCAG 2.4.3).
+describe('focus when the palette closes', () => {
+  // Found once, before the palette opens: an open dialog hides the rest of the page from the accessibility tree, so the button cannot be asked for by role while it is open.
+  const find = () => screen.getByRole('button', { name: 'Open the palette' });
+
+  it('gives it back to the element that had it when the palette opened, whether the person gives up with Esc or chooses an entry that stays on the page', async () => {
+    await renderPalette(false, 'all');
+    const opener = find();
+    await userEvent.click(opener);
+    await screen.findByPlaceholderText('Search or run...');
+    expect(document.activeElement).not.toBe(opener);                                     // the focus is in the palette
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+
+    await userEvent.click(opener);
+    await userEvent.click(await screen.findByText('Copy link to this view'));            // runs, toasts, and stays on this page
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+  });
+
+  it('does not take the focus from where the chosen entry put it (the first open Decision), not even after the palette has closed', async () => {
+    await renderPalette(true, 'why');
+    await userEvent.click(find());
+    await userEvent.click(await screen.findByText('Why is Start blocked?'));             // moves the focus to the Decision
+    const radio = screen.getByRole('radio', { name: 'Dock as it is' });
+    await waitFor(() => expect(document.activeElement).toBe(radio));
+    await later(150);
+    expect(document.activeElement).toBe(radio);
+  });
+});

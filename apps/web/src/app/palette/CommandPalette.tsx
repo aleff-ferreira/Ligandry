@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, enginesQuery, installCurrentQuery, runsQuery, receptorsQuery, librariesQuery } from '../../shared/api';
 import { copy, glossary } from '../../shared/messages';
 import { useFeature, useUiStore } from '../../shared/shell';
-import { Kbd, copyToClipboard, useToast } from '../../shared/ui';
+import { Kbd, copyToClipboard, useReturnFocusOnClose, useToast } from '../../shared/ui';
 import { useAppearanceWriter } from '../providers';
 
 interface Entry {
@@ -39,6 +39,8 @@ export function CommandPalette({ open, onOpenChange, scope }: { open: boolean; o
   useEffect(() => {
     if (open) inputRef.current?.focus();
   }, [open]);
+  // ... and goes back to where it was when the palette closes (cmdk's dialog has no `onCloseAutoFocus` for it): the keyboard user keeps their place.
+  useReturnFocusOnClose(open);
   const ui = useUiStore();
   const writeAppearance = useAppearanceWriter();
   const samples = useFeature('samples');
