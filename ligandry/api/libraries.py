@@ -30,9 +30,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterator, List, Literal, Optional, Sequence, Tuple, Union
 
 from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
@@ -70,6 +71,7 @@ PUBCHEM_NAME_URL = (
 )
 _LOCK = threading.Lock()
 _STORES: Dict[Path, LibStore] = {}
+_SET_LOCKS: Dict[str, "threading.RLock"] = {}          # one per molecule set: the edits, the check's start and its end take turns
 PRECHECK_TEXT = {
     "SALT": "This entry has {fragments} separate pieces (a salt or a mixture). Keep the largest, or reject it.",
     "ELEMENT": "Contains {elements}: not every engine has parameters for it.",
@@ -451,6 +453,16 @@ def _store(d: Path) -> LibStore:
         return store
 
 
+def _set_lock(library_id: str) -> "threading.RLock":
+    """The lock of one set. Whatever changes the set (an edit, a selection, an append, the start and the end of its check) holds it,
+    so two requests on the same set never interleave; it is re-entrant, and no request holds two sets' locks."""
+    with _LOCK:
+        lock = _SET_LOCKS.get(library_id)
+        if lock is None:
+            lock = _SET_LOCKS[library_id] = threading.RLock()
+        return lock
+
+
 def _close(d: Path) -> None:
     with _LOCK:
         store = _STORES.pop(d / "set.sqlite", None)
@@ -613,18 +625,26 @@ def _selection_doc(store: LibStore) -> Dict[str, Any]:
     return {**doc, "count": store.count("selected=1"), "total": total, "recorded": True}
 
 
+def _validation_state(store: LibStore) -> Tuple[Dict[str, Any], str, Optional[jobs.Job]]:
+    """(the stored note, the state, the job) of a set's check. The states: `done`; `running` (its job is alive); `cancelled`,
+    `failed` and `pending` (a check that did not finish, none runs); `interrupted`: the note says `running` but its job is gone or
+    ended without writing its end, which is what a server restart in the middle of a check leaves."""
+    validation = store.get_meta("validation") or {"state": "pending", "validator": "pending", "job_id": None}
+    job = jobs.get(validation["job_id"]) if validation.get("job_id") else None
+    state = validation.get("state") or "pending"
+    if state == "running" and (job is None or job.finished):
+        state = "interrupted"
+    return validation, state, job
+
+
 def _summary(d: Path, store: LibStore, preview: int = PREVIEW) -> Dict[str, Any]:
     funnel = store.funnel()
-    validation = store.get_meta("validation") or {"state": "pending", "validator": "pending", "job_id": None}
-    pending = validation.get("state") in ("running", "pending")
+    validation, state, job = _validation_state(store)
+    pending = state != "done"                      # until a check ends well the counts are not known and nothing is called valid
     rows = store.rows(limit=preview) if preview else []
     thumbs = set(store.depictions([r["name"] for r in rows])) if rows else set()
     problems = store.problems(limit=50)
-    job_ref = None
-    if validation.get("job_id"):
-        job = jobs.get(validation["job_id"])
-        if job is not None:
-            job_ref = jobs.ref_of(job).model_dump()
+    job_ref = jobs.ref_of(job).model_dump() if job is not None else None
     audits = store.rows("pdbqt_audit IS NOT NULL")
     supplied = None
     if audits:
@@ -778,9 +798,7 @@ def _validate(d: Path, store: LibStore, prefix: Path, ctx: Optional[jobs.JobCont
                     ctx.check_cancel()
                 try:
                     results = worker.call(op, chunk)
-                except depict.WorkerError as exc:
-                    store.set_meta("validation", {"state": "failed", "validator": "rdkit", "job_id": store.get_meta("validation", {}).get("job_id"),
-                                                  "error": str(exc)})
+                except depict.WorkerError as exc:                   # the caller's `_validation_attempt` records that the check failed
                     raise api_error(503, "E_WORKER_UNAVAILABLE", "The chemistry worker stopped answering.", cause=str(exc),
                                     effect="The set was created; descriptors and validation are missing.",
                                     fixes=[Fix(id="install_rdkit", label="Install the RDKit environment", kind="install", component="rdkit-meeko")])
@@ -847,9 +865,10 @@ def _validate(d: Path, store: LibStore, prefix: Path, ctx: Optional[jobs.JobCont
                 extra.append((r["name"], {"flags": flags}))
         if extra:
             store.update_many(extra)
-    store.mark_duplicates()
-    _apply_selection(store, store.get_meta("selection"))
-    store.set_meta("name_collisions", _name_collisions(store))
+    with _set_lock(d.name):                                                   # the check ends while edits may arrive: take turns with them
+        store.mark_duplicates()
+        _apply_selection(store, store.get_meta("selection"))
+        store.set_meta("name_collisions", _name_collisions(store))
     return validator
 
 
@@ -874,43 +893,84 @@ def _name_collisions(store: LibStore) -> List[Dict[str, Any]]:
     return out
 
 
-def _finish(d: Path, store: LibStore, validator: str, job_id: Optional[str] = None) -> None:
-    store.set_meta_many({"validation": {"state": "done", "validator": validator, "job_id": job_id}, "sha256": _sha256(d, store)})
+def _seal(d: Path, store: LibStore) -> None:
+    """Refresh what is derived from the rows: the set's identity (`sha256`) and the export `load_ligands` and the planner read.
+    An edit calls this. It says nothing about the check: only `_finish` records that one ended well."""
+    store.set_meta("sha256", _sha256(d, store))
     _export(d, store)
 
 
-def _start_validation(d: Path, store: LibStore, prefix: Path, wait: bool) -> None:
-    """Validate now when the set is small or the caller waits; otherwise as a job the summary points at."""
+def _finish(d: Path, store: LibStore, validator: str, job_id: Optional[str] = None) -> None:
+    """A check ran to its end: seal the set, then note it as done. (A crash between the two leaves a note that is not `done`, and the
+    check is run again; the other order could call an unfinished set finished.)"""
+    with _set_lock(d.name):
+        _seal(d, store)
+        store.set_meta("validation", {"state": "done", "validator": validator, "job_id": job_id})
+
+
+def _record_validation(d: Path, store: LibStore, state: str, job_id: Optional[str] = None, error: Optional[str] = None) -> None:
+    with _set_lock(d.name):
+        store.set_meta("validation", {"state": state, "validator": "pending", "job_id": job_id, **({"error": error} if error else {})})
+
+
+@contextmanager
+def _validation_attempt(d: Path, store: LibStore, job_id: Optional[str] = None) -> Iterator[None]:
+    """Note how a check ended when it did not end well, so the set says `cancelled` or `failed` (and `POST /{id}/validate` runs the
+    rows it never reached) instead of `running` for ever. The rows the check did reach keep what it wrote."""
+    try:
+        yield
+    except jobs.JobCancelled:
+        _record_validation(d, store, "cancelled", job_id)
+        raise
+    except BaseException as exc:
+        _record_validation(d, store, "failed", job_id, error=getattr(getattr(exc, "error", None), "cause", None) or str(exc))
+        raise
+
+
+def _start_validation(d: Path, store: LibStore, prefix: Path, wait: bool) -> Optional[jobs.Job]:
+    """Check the rows that were never checked: now when the set is small or the caller waits; otherwise as a job the summary points at."""
     if wait or store.count() <= VALIDATE_SYNC_MAX:
-        validator = _validate(d, store, prefix)
+        with _validation_attempt(d, store):
+            validator = _validate(d, store, prefix)
         _finish(d, store, validator)
-        return
+        return None
 
     def work(ctx: jobs.JobContext) -> str:
-        validator = _validate(d, store, prefix, ctx)
+        with _validation_attempt(d, store, ctx.id):
+            validator = _validate(d, store, prefix, ctx)
         _finish(d, store, validator, ctx.id)
         return f"/api/libraries/{d.name}"
 
-    job = jobs.start("library.validate", work, title=f"Checking {store.get_meta('name') or d.name}")
-    store.set_meta("validation", {"state": "running", "validator": "pending", "job_id": job.id})
-    _export(d, store)
+    with _set_lock(d.name):          # the job's end and its failure notes wait for this block, so none of them can be overwritten by the note below
+        store.set_meta("validation", {"state": "running", "validator": "pending", "job_id": None})
+        job = jobs.start("library.validate", work, title=f"Checking {store.get_meta('name') or d.name}")
+        note = store.get_meta("validation") or {}
+        if note.get("state") == "running" and not note.get("job_id"):
+            store.set_meta("validation", {**note, "job_id": job.id})
+        _export(d, store)
+    return job
 
 
 def save_library(lib: Library, name: str, directory: Path, *, prefix: Optional[Path] = None, source: Optional[Dict[str, Any]] = None,
                  is_example: bool = False, derived_from: Optional[Dict[str, Any]] = None, wait: Optional[bool] = None,
                  validate: bool = True) -> str:
     """Persist an ingested library: the store, the problems, the per-file results, then validation and the export.
-    `wait=None` validates before returning when the set is small (contract 6.1 [D]); True always waits."""
+    `wait=None` validates before returning when the set is small (contract 6.1 [D]); True always waits.
+    When the rows cannot be stored the folder is removed. A check that fails afterwards leaves the set, noted as failed."""
     store = _store(directory)
-    now = time.time()
-    store.set_meta_many({"name": name, "created": now, "created_at": _iso(now), "molecule_class": lib.molecule_class,
-                         "formats": list(lib.formats), "source": source or {"kind": "upload"}, "is_example": is_example,
-                         "derived_from": derived_from, "needs_mapping": list(lib.needs_mapping)})
-    store.insert(_rows_from_library(lib, directory))
-    store.add_problems(lib.problems)
-    for f in lib.files:
-        store.set_file(f["name"], format=f.get("format"), bytes=f.get("bytes", 0), read=f.get("read", 0), problems=f.get("problems", 0),
-                       needs_mapping=json.dumps(True) if f.get("needs_mapping") else None)
+    try:
+        now = time.time()
+        store.set_meta_many({"name": name, "created": now, "created_at": _iso(now), "molecule_class": lib.molecule_class,
+                             "formats": list(lib.formats), "source": source or {"kind": "upload"}, "is_example": is_example,
+                             "derived_from": derived_from, "needs_mapping": list(lib.needs_mapping)})
+        store.insert(_rows_from_library(lib, directory))
+        store.add_problems(lib.problems)
+        for f in lib.files:
+            store.set_file(f["name"], format=f.get("format"), bytes=f.get("bytes", 0), read=f.get("read", 0), problems=f.get("problems", 0),
+                           needs_mapping=json.dumps(True) if f.get("needs_mapping") else None)
+    except BaseException:
+        _discard(directory)
+        raise
     if validate:
         _start_validation(directory, store, prefix or get_home(), bool(wait))
     else:
@@ -962,7 +1022,8 @@ def _apply_selection(store: LibStore, selection: Optional[Dict[str, Any]]) -> Di
 # ---- intake --------------------------------------------------------------------------------------------------
 def _ingest_into(d: Path, files: List[Path], name: str, mapping: Optional[Dict[str, Dict[str, Optional[str]]]] = None,
                  source: Optional[Dict[str, Any]] = None, source_names: Optional[Dict[Path, str]] = None) -> Dict[str, Any]:
-    """A new set in the folder `d`; whatever goes wrong, the folder and its store are removed (no ghost set stays in the list)."""
+    """A new set in the folder `d`. When it cannot be made the folder and its store are removed, so no ghost set stays in the list;
+    a check of the rows that fails afterwards leaves the set, noted as failed (see `save_library`)."""
     try:
         try:
             lib = ingest(files, d / "staged", mapping=mapping, source_names=source_names)
@@ -974,11 +1035,11 @@ def _ingest_into(d: Path, files: List[Path], name: str, mapping: Optional[Dict[s
             reasons = "; ".join(lib.errors[:3]) or "empty input"
             raise api_error(422, "E_NO_MOLECULES", "No ligands found: " + reasons,
                             effect="The set was not created.", raw="\n".join(lib.errors[:10]) or None)
-        save_library(lib, name, d, source=source)
-        return _summary(d, _store(d))
     except BaseException:
         _discard(d)
         raise
+    save_library(lib, name, d, source=source)
+    return _summary(d, _store(d))
 
 
 def _parse_mapping(raw: Optional[str]) -> Optional[Dict[str, Dict[str, Optional[str]]]]:
@@ -1305,7 +1366,23 @@ def set_mapping(library_id: str, body: List[MappingIn]) -> Dict[str, Any]:
         needs.pop(item.file, None)
         store.set_file(item.file, needs_mapping=None)
     store.set_meta("needs_mapping", list(needs.values()))
-    _finish(d, store, (store.get_meta("validation") or {}).get("validator", "syntax"))
+    _seal(d, store)
+    return _summary(d, store)
+
+
+@router.post("/{library_id}/validate", response_model=LibrarySummary,
+             responses=answers.errors(404, 503, s503="`E_WORKER_UNAVAILABLE`: the chemistry worker stopped answering; the rows it reached keep their results."))
+def revalidate(library_id: str) -> Dict[str, Any]:
+    """Check again the rows that were never checked: after a check that was cancelled, failed or stopped with the server (the summary
+    says `validator: "pending"`). It runs the way the first check does, before the answer for a small set and as a job (`validation`)
+    for a large one. While a check runs, and when every row has been checked, nothing is started and the summary comes back."""
+    d = _dir(library_id)
+    store = _store(d)
+    with _set_lock(library_id):
+        _, state, _ = _validation_state(store)
+        if state == "running" or (state == "done" and not store.count("descriptors_state IN ('pending', 'estimated')")):
+            return _summary(d, store)
+        _start_validation(d, store, get_home(), wait=False)
     return _summary(d, store)
 
 
@@ -1341,7 +1418,8 @@ def _append_files(d: Path, store: LibStore, files: List[Path], mapping=None, sou
         for path in [*staged, *map(Path, forget)]:
             path.unlink(missing_ok=True)
         raise
-    validator = _validate(d, store, get_home())                           # the rows are in: a failure from here keeps them (and their files)
+    with _validation_attempt(d, store):                                   # the rows are in: a failure from here keeps them (and their files)
+        validator = _validate(d, store, get_home())
     _finish(d, store, validator)
 
 
@@ -1470,8 +1548,9 @@ def subset(library_id: str, body: SubsetIn) -> Dict[str, Any]:
     now = time.time()
     parent_name = store.get_meta("name") or library_id
     label = body.name or (f"{parent_name}: random {len(chosen)}, seed {seed}" if body.kind == "random" else f"{parent_name}: {len(chosen)} selected")
+    parent_note, parent_state, _ = _validation_state(store)
     for key, value in (("name", label), ("created", now), ("created_at", _iso(now)), ("molecule_class", store.get_meta("molecule_class")),
-                       ("formats", store.get_meta("formats")), ("validation", {"state": "done", "validator": (store.get_meta("validation") or {}).get("validator", "syntax"), "job_id": None}),
+                       ("formats", store.get_meta("formats")),
                        ("is_example", store.get_meta("is_example")), ("source", {"kind": "subset", "library_id": library_id}),
                        ("derived_from", {"library_id": library_id, "kind": body.kind, "seed": seed, "n": body.n, "filter": body.filter, "q": body.q})):
         new_store.set_meta(key, value)
@@ -1493,7 +1572,11 @@ def subset(library_id: str, body: SubsetIn) -> Dict[str, Any]:
         rows.append(row)
     new_store.insert(rows)
     new_store.set_file(f"subset of {library_id}", format="subset", bytes=0, read=len(rows), problems=0)
-    _finish(new, new_store, (store.get_meta("validation") or {}).get("validator", "syntax"))
+    if parent_state == "done":
+        _finish(new, new_store, parent_note.get("validator", "syntax"))
+    else:                                                                 # its rows were not all checked in the parent: they are not here either
+        new_store.set_meta("validation", {"state": "pending", "validator": "pending", "job_id": None})
+        _seal(new, new_store)
     return _summary(new, new_store)
 
 
@@ -1604,7 +1687,7 @@ def patch_ligand(library_id: str, name: str, body: LigandPatch) -> Dict[str, Any
         store.rename(name, body.rename)
         name = body.rename
         store.set_meta("name_collisions", _name_collisions(store))
-    _finish(d, store, (store.get_meta("validation") or {}).get("validator", "syntax"))
+    _seal(d, store)
     return _row_out(store.get(name), set(store.depictions([name])))
 
 
