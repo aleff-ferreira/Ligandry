@@ -3,7 +3,7 @@
 // minus a timestamp the server wrote (the two clocks disagree after a sleep, and on WSL2); and a button that is disabled says why in words that are true.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { api } from '../../shared/api';
 import { ToastProvider, TooltipProvider } from '../../shared/ui';
@@ -101,12 +101,24 @@ it('installWorkedSeconds adds what the finished steps took to what the running o
   expect(installWorkedSeconds(retrying)).toBe(12);
 });
 
-it('while a part waits for the system step, Pause is disabled and says so; it does not claim the install is stopping', async () => {
+// H7 (c): the page said Pause was "not available while a part waits for the system step", because the server used to report `needs_input` before `paused`. The state document now
+// puts `cancelling` first, then `paused`, then `needs_input` (N077): a pause during the wait is accepted (`POST /api/install/{id}/pause` answers 202 for `needs_input`) and the
+// install then reads `paused`, which the page answers with Resume while the open system step stays on the page. So Pause is offered while a part waits, and is disabled only while stopping.
+it('while a part waits for the system step, Pause is offered with no reason, and pressing it asks the server to pause', async () => {
+  const post = vi.spyOn(api, 'POST').mockResolvedValue({ data: { ok: true, at: 'step_boundary', waiting_for: { component: 'autodock-gpu', step: 0 } }, error: undefined, response: new Response(null, { status: 202 }) } as never);
   await open(compiling({ status: 'needs_input' }));
   const pause = screen.getByRole('button', { name: 'Pause' }) as HTMLButtonElement;
-  expect(pause.disabled).toBe(true);
-  expect(screen.getByText('Not available while a part waits for the system step below.')).toBeTruthy();
+  expect(pause.disabled).toBe(false);
+  expect(screen.queryByText('Not available while a part waits for the system step below.')).toBeNull();
   expect(screen.queryByText('Stopping after this part...')).toBeNull();
+  pause.click();
+  await waitFor(() => expect(post).toHaveBeenCalledWith('/api/install/{id}/pause', expect.objectContaining({ params: { path: { id: 'inst-1' } } })));
+});
+
+it('a pause during the wait is a paused install: Resume is offered, not Pause', async () => {
+  await open(compiling({ status: 'paused' }));
+  expect(screen.getByRole('button', { name: 'Resume' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull();
 });
 
 it('while the install is stopping, Pause says that', async () => {
