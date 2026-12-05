@@ -1383,7 +1383,11 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     head, clause = headline(len(active), mode_shown, statistics.median(frees) if frees else None, max(frees) if frees else None,
                             rigid_bodies, needs_you, frozen_by_user, rules_changed, len(audited_rows),
                             "default" if is_default_flexibility(flex) else "chosen")
-    remaining_policy = answers.get("over_limit_remainder").option if answers.get("over_limit_remainder") else draft.over_limit_remainder
+    # What happens to the molecules the audit did not check is what the Decision was answered with, by the draft or by a named Policy: the run reads
+    # this (`planner.remainder_policy_of`), so a Policy's answer has to be here too. Without a Decision (a full audit) it is whatever the draft holds.
+    remainder_decision = next((d for d in decisions if d.id == "over_limit_remainder" and d.answered_by is not None), None)
+    remaining_policy = (remainder_decision.answered_by.option if remainder_decision is not None
+                        else answers.get("over_limit_remainder").option if answers.get("over_limit_remainder") else draft.over_limit_remainder)
     audit_doc = AuditDoc(status=audit_status, job_id=job.id if job else None, audited=len(audited_names), of=len(active),   # type: ignore[arg-type]
                          method="full" if audit_mode == "full" else SAMPLE_METHOD,                                       # type: ignore[arg-type]
                          seed=draft.audit.seed if audit_mode == "sample" else None, remaining_policy=remaining_policy,
@@ -1501,9 +1505,11 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     remainder = None
     if audit_mode == "sample":
         answer = next((d.answered_by for d in decisions if d.id == "over_limit_remainder" and d.answered_by), None)
-        if answer:
-            remainder = "Molecules found over a limit while preparing: " + {"skip_and_list": "skipped and listed", "fail_visibly": "failed visibly",
-                                                                            "pause_and_ask": "the screen pauses and asks you"}[answer.option] + "."
+        # what the run does with each answer (`runner.Campaign._run_engine`), in the words of the answer and nothing the run does not do
+        handling = {"skip_and_list": "skipped and listed for the engine whose limit they exceed",
+                    "fail_visibly": "failed visibly, with the engine's own refusal"}.get(answer.option) if answer else None
+        if handling:
+            remainder = "Molecules found over a limit while preparing: " + handling + "."
     protein_modes = {getattr(e, "protein_treatment", "rigid") for e, _, _, _ in engine_rows}
     if protein_modes == {"predicted"}:
         protein_treatment = "The protein is predicted together with each ligand."
