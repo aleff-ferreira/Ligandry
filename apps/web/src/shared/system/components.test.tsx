@@ -76,6 +76,26 @@ describe('PreflightRow', () => {
     render(wrap(<ul><PreflightRow check={{ ...base, status: 'fix', fixes: [{ id: 'w', label: 'Move to WSL2', kind: 'command', command: { text: 'wsl --set-version Ubuntu 2', needs_root: false } }] }} /></ul>));
     expect(screen.getByText('wsl --set-version Ubuntu 2')).toBeTruthy();
   });
+  // N081: a row that is still being checked drew a skeleton in place of its detail, whatever the detail said, so what the server had to say about it ("Looking for a
+  // graphics card...", a result that is in but not final) never reached the page. The skeleton is for a row that has nothing to say yet.
+  it('shows the detail of a row that is still being checked, beside the word for its status', () => {
+    const { container } = render(wrap(<ul><PreflightRow check={{ ...base, status: 'pending', detail: 'Asking nvidia-smi for the cards...' }} /></ul>));
+    expect(screen.getByText('Asking nvidia-smi for the cards...')).toBeTruthy();
+    expect(container.querySelector('[data-status="pending"]')?.textContent?.trim().length ?? 0).toBeGreaterThan(0);
+    expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+  });
+  it('draws the skeleton for a row that is still being checked and has no detail yet', () => {
+    const { container } = render(wrap(<ul><PreflightRow check={{ ...base, status: 'pending', detail: '' }} /></ul>));
+    expect(screen.queryByText('NVIDIA RTX 5070 Laptop')).toBeNull();
+    expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
+  });
+  it('shows the detail of every other status as before', () => {
+    for (const status of ['ok', 'note', 'fix', 'blocked', 'skipped'] as const) {
+      const { unmount } = render(wrap(<ul><PreflightRow check={{ ...base, status }} /></ul>));
+      expect(screen.getByText('NVIDIA RTX 5070 Laptop'), status).toBeTruthy();
+      unmount();
+    }
+  });
 });
 
 describe('SystemStepCard', () => {
