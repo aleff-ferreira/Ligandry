@@ -2,7 +2,7 @@
 
     python depict_worker.py            # one JSON request per stdin line, one JSON answer per stdout line
 
-Request  {"id": n, "op": "ping"|"validate"|"describe"|"depict"|"read"|"peptide", "items": [...]}
+Request  {"id": n, "op": "ping"|"validate"|"describe"|"depict"|"read"|"peptide"|"desalt", "items": [...]}
 Answer   {"id": n, "ok": true, "result": ...}   or   {"id": n, "ok": false, "error": "..."}
 
 Ops (each item carries a `key` the caller uses to match answers):
@@ -12,6 +12,7 @@ Ops (each item carries a `key` the caller uses to match answers):
     depict    {"smiles"}    -> 2D coordinates, bond list and a viewBox for the thumbnail drawn by the browser
     read      {"path"}      -> the molecule of a staged SDF/MOL/MOL2/PDB file: canonical SMILES, is_3d, descriptors, flags
     peptide   {"sequence"}  -> the molecule of a linear peptide (standard residues): SMILES and descriptors
+    desalt    {"path", "out", "name"} -> writes the largest fragment of a structure file to `out` (SDF, coordinates kept)
 
 Nothing here decides anything scientific: flags name facts (`SALT`, `ELEMENT`, `ATOMTYPE_NO_MAP`, `IONISABLE_DRAWN_NEUTRAL`,
 `NO_STRUCTURE`); the Plan turns them into notices and Decisions. The RDKit baseline for rotatable bonds is always the
@@ -205,8 +206,24 @@ def op_peptide(item):
     return out
 
 
+def op_desalt(item):
+    """'Keep the largest piece' for a molecule that comes from a structure file: the piece with the most heavy atoms (the one
+    `fragments` names), written to `out` as an SDF with its coordinates and hydrogens. The preparation reads that file, so it
+    must hold one piece: Meeko refuses a file with several."""
+    try:
+        mol = read_structure(item["path"])
+    except Exception as exc:                                       # noqa: BLE001  one bad file is this item's answer
+        return {"key": item["key"], "ok": False, "reason": str(exc), "raw": str(exc)}
+    frags = Chem.GetMolFrags(mol, asMols=True)
+    largest = max(frags, key=lambda m: m.GetNumHeavyAtoms())
+    largest.SetProp("_Name", str(item.get("name") or ""))
+    Path(item["out"]).write_text(Chem.MolToMolBlock(largest) + "$$$$\n")
+    heavy = Chem.RemoveHs(largest)
+    return {"key": item["key"], "ok": True, "fragments": len(frags), "canonical": Chem.MolToSmiles(heavy), "heavy_atoms": heavy.GetNumHeavyAtoms()}
+
+
 OPS = {"validate": lambda i: op_validate(i, False), "describe": lambda i: op_validate(i, True), "depict": op_depict,
-       "read": op_read, "peptide": op_peptide}
+       "read": op_read, "peptide": op_peptide, "desalt": op_desalt}
 
 
 def handle(request):

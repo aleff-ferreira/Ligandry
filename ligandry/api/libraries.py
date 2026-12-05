@@ -21,6 +21,7 @@ import csv
 import hashlib
 import io
 import json
+import os
 import random
 import re
 import shutil
@@ -709,6 +710,15 @@ def _engine_atom_limits(prefix: Path) -> List[Tuple[str, int, str]]:
     return out
 
 
+def _with_atom_limits(flags: Optional[Sequence[Any]], atoms: int, limits: Sequence[Tuple[str, int, str]]) -> List[Any]:
+    """The row's flags with TOO_MANY_ATOMS recomputed for `atoms` against every engine ceiling."""
+    out = [f for f in (flags or []) if isinstance(f, str) or f.get("code") != "TOO_MANY_ATOMS"]
+    for eid, max_atoms, source in limits:
+        if atoms > max_atoms:
+            out.append({"code": "TOO_MANY_ATOMS", "engine": eid, "values": {"atoms": atoms, "max_atoms": max_atoms, "engine": eid, "source": source}})
+    return out
+
+
 def _audit_pdbqt(d: Path, r: Dict[str, Any]) -> Dict[str, Any]:
     rel = (r.get("files") or {}).get("pdbqt")
     text = (d / rel).read_text(errors="ignore") if rel and (d / rel).is_file() else ""
@@ -832,10 +842,7 @@ def _validate(d: Path, store: LibStore, prefix: Path, ctx: Optional[jobs.JobCont
     if limits:
         extra: List[Tuple[str, Dict[str, Any]]] = []
         for r in store.rows("atoms IS NOT NULL"):
-            flags = [f for f in (r.get("flags") or []) if isinstance(f, str) or f.get("code") != "TOO_MANY_ATOMS"]
-            for eid, max_atoms, source in limits:
-                if r["atoms"] > max_atoms:
-                    flags.append({"code": "TOO_MANY_ATOMS", "engine": eid, "values": {"atoms": r["atoms"], "max_atoms": max_atoms, "engine": eid, "source": source}})
+            flags = _with_atom_limits(r.get("flags"), r["atoms"], limits)
             if flags != (r.get("flags") or []):
                 extra.append((r["name"], {"flags": flags}))
         if extra:
@@ -1514,6 +1521,56 @@ def set_selection(library_id: str, body: SelectionIn) -> Dict[str, Any]:
     return doc
 
 
+STRUCTURE_FORMATS = ("sdf", "mol2", "pdb")             # the structure files the preparation builds from (`prep.ligands.BUILDABLE`)
+DESCRIBED_FLAGS = ("SALT", "ELEMENT", "ATOMTYPE_NO_MAP", "IONISABLE_DRAWN_NEUTRAL")      # the flags the worker derives from the structure
+
+
+def _largest_fields(d: Path, row: Dict[str, Any]) -> Dict[str, Any]:
+    """What changes in a row when its largest piece becomes the molecule (UX_SPEC 4.3, 'keep the largest').
+
+    The descriptors, the pre-check flags and the atom-ceiling flags are those of that piece, not of the whole mixture (LE, LLE, the
+    charge and the filters read them). A molecule that comes from a structure file gets a file that holds only that piece, with
+    its coordinates: the preparation builds from the file when there is one, and Meeko refuses a file with several pieces.
+    Needs the RDKit worker; nothing is changed when it cannot answer."""
+    name, largest = row["name"], row.get("largest")
+    if not largest:
+        raise api_error(422, "E_VALIDATION", f"'{name}' has no largest piece on record: check the set again first.")
+    worker = depict.get_worker(get_home())
+    if worker is None:
+        raise api_error(503, "E_WORKER_UNAVAILABLE", "Keeping the largest piece needs the RDKit environment, which is not installed.",
+                        effect="The molecule was not changed.",
+                        fixes=[Fix(id="install_rdkit", label="Install the RDKit environment", kind="install", component="rdkit-meeko")])
+    files = dict(row.get("files") or {})
+    rel = next((files[f] for f in STRUCTURE_FORMATS if f in files), None)
+    try:
+        (res,) = worker.call("describe", [{"key": name, "smiles": largest}])
+        if not res.get("ok"):
+            raise api_error(422, "E_VALIDATION", f"RDKit cannot read the largest piece of '{name}': {res.get('reason')}")
+        fields: Dict[str, Any] = {"mw": res.get("mw"), "heavy_atoms": res.get("heavy_atoms"), "atoms": res.get("atoms_with_h"),
+                                  "rotatable_bonds": res.get("rotatable_bonds"), "hbd": res.get("hbd"), "hba": res.get("hba"),
+                                  "logp": res.get("logp"), "charge": res.get("charge"), "formula": res.get("formula"),
+                                  "elements": res.get("elements"), "descriptors_state": "done", "descriptors_note": None}
+        flags = [f for f in (row.get("flags") or []) if not (isinstance(f, str) and f in DESCRIBED_FLAGS)]
+        flags = ["SALT"] + [f for f in res.get("flags") or [] if f != "SALT"] + flags        # it was a salt: the pre-check keeps saying so
+        limits = _engine_atom_limits(get_home())
+        fields["flags"] = _with_atom_limits(flags, res["atoms_with_h"], limits) if limits else flags
+        if rel:
+            src = d / rel
+            dest = src.with_suffix(".sdf")
+            part = dest.with_name(dest.name + ".part")
+            (done,) = worker.call("desalt", [{"key": name, "name": name, "path": str(src), "out": str(part)}])
+            if not done.get("ok"):
+                part.unlink(missing_ok=True)
+                raise api_error(422, "E_VALIDATION", f"The structure file of '{name}' could not be reduced to its largest piece: {done.get('reason')}")
+            os.replace(part, dest)
+            files = {k: v for k, v in files.items() if k not in STRUCTURE_FORMATS}
+            files["sdf"] = _relative(dest, d)
+            fields["files"] = files
+    except depict.WorkerError as exc:
+        raise api_error(503, "E_WORKER_UNAVAILABLE", "The chemistry worker stopped answering.", cause=str(exc), effect="The molecule was not changed.")
+    return fields
+
+
 @router.patch("/{library_id}/ligands/{name}", response_model=LigandRow)
 def patch_ligand(library_id: str, name: str, body: LigandPatch) -> Dict[str, Any]:
     """Mark a control (known binder or non-binder), tag, rename, or choose what to do with a salt."""
@@ -1534,6 +1591,8 @@ def patch_ligand(library_id: str, name: str, body: LigandPatch) -> Dict[str, Any
     if body.salt_choice is not None:
         if (row.get("fragments") or 1) <= 1:
             raise api_error(422, "E_VALIDATION", f"'{name}' is one piece: there is no salt choice to make.")
+        if body.salt_choice == "largest":
+            fields.update(_largest_fields(d, row))
         fields["salt_choice"] = body.salt_choice
         fields["selected"] = 0 if body.salt_choice == "reject" else (0 if row.get("duplicate_of") else 1)
     if fields:
