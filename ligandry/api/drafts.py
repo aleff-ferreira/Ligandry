@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Header, Query, Response
 from pydantic import BaseModel, ValidationError
 
-from ..plan.models import Draft, DraftPage, FlexibilityDraft, OkOut, RIGID_ACK_TEXT_VERSION
+from ..plan.models import Draft, DraftPage, FlexibilityDraft, OkOut, RIGID_ACK_TEXT_VERSION, non_finite_numbers
 from ..plan.plan import draft_hash
 from ..plan.store import Conflict, DraftStore, NotFound, data_dir, etag_of
 from . import answers, capabilities, serverpaths
@@ -37,13 +37,26 @@ def store() -> DraftStore:
     return DraftStore(data_dir())
 
 
+def _invalid(errors: List[Dict[str, Any]]) -> LigandryError:
+    error = validation_error(errors, title="The draft is not valid.")
+    return LigandryError(422, error.code, error.title, cause=error.cause, effect=error.effect, raw=error.raw,
+                         fields=[f.model_dump() for f in error.fields or []])
+
+
+def reject_non_finite(doc: Any) -> None:
+    """422 when the draft a client sent holds NaN or Infinity anywhere (a box edge, a timeout, an engine parameter): they are not JSON, they would
+    be written to the draft's file as the words `NaN` and `Infinity`, and a required number would read back as `null`."""
+    paths = non_finite_numbers(doc)
+    if paths:
+        raise _invalid([{"loc": path, "msg": "a number must be finite, not NaN or Infinity", "type": "finite_number"} for path in paths[:20]])
+
+
 def _validate(doc: Dict[str, Any]) -> Draft:
+    reject_non_finite(doc)
     try:
         return Draft(**doc)
     except ValidationError as exc:
-        error = validation_error(exc.errors(), title="The draft is not valid.")
-        raise LigandryError(422, error.code, error.title, cause=error.cause, effect=error.effect, raw=error.raw,
-                            fields=[f.model_dump() for f in error.fields or []])
+        raise _invalid(exc.errors())
 
 
 def _ack_ok(draft: Draft) -> bool:

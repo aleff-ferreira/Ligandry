@@ -37,6 +37,7 @@ from ..prep.ligands import prepare_ligands
 from ..prep.meeko_worker import DEFAULT_FLEXIBILITY, RULE_SETTING, effective_flexibility, safe_name
 from ..prep.tools import PrepError
 from . import answers, capabilities, jobs, serverpaths
+from .drafts import reject_non_finite
 from .errors import LigandryError, Subject, validation_error
 from .jobs import (EndEvent, JobEvent, JobFinishedEvent, JobLogEvent, JobProgressEvent, JobRef, JobStartedEvent, ResetEvent, decode_cursor,
                    encode_cursor)
@@ -154,6 +155,7 @@ def post_plan(body: PlanRequest) -> Dict[str, Any]:
         draft.id = body.draft_id
     elif body.draft is not None:
         draft = body.draft
+        reject_non_finite(draft.model_dump())              # NaN and Infinity are not numbers of a box, a timeout or a parameter; 422 before anything is computed
     else:
         raise LigandryError(422, "E_VALIDATION", "Give `draft_id` or an inline `draft`.", effect="Nothing was computed.", severity="invalid")
     serverpaths.require_for_draft(draft)                  # SEC-8: the planner reads `target.path` and `molecules.ligands[].path`
