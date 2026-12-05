@@ -34,8 +34,9 @@ export function NoticesBell({ enabled }: { enabled: boolean }) {
   return (
     <Popover
       label={copy('ui.notices.title')}
-      // The whole list can be long: the popover keeps to the room the window has and scrolls inside it.
-      className="max-h-[min(32rem,var(--radix-popover-content-available-height))] overflow-y-auto"
+      // The whole list can be long: the popover keeps to the room the window has and scrolls inside it. Radix sets the
+      // available-height property on the content while it is open; the fallback is the cap itself, for anywhere it is not set.
+      className="max-h-[min(32rem,var(--radix-popover-content-available-height,32rem))] overflow-y-auto"
       trigger={
         <IconButton label={count ? copy('ui.topbar.notices_count', { count }) : copy('ui.topbar.notices')} variant="ghost" className="relative">
           <Bell size={18} />
