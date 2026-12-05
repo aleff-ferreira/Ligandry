@@ -1,4 +1,3 @@
-import './zodSetup'; // first: before any schema is built (it silences the refused `new Function` probe the page's CSP would report)
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App, installStaleAssetReload } from './app';
