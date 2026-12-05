@@ -10,12 +10,12 @@ prints is read from the installed engine (`ligandry.pocket.engine_box_limits`), 
 
 from __future__ import annotations
 
-import gzip
 import hashlib
 import json
 import math
 import re
 import shutil
+import ssl
 import subprocess
 import threading
 import time
@@ -32,6 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from starlette.concurrency import run_in_threadpool
 
 from .. import p2rank, pocket, targets
+from .. import settings as app_settings
 from ..paths import get_home
 from ..prep import receptor_analysis as ra
 from ..prep.tools import PrepError, find_tool
@@ -978,11 +979,14 @@ async def create_target(request: Request) -> Dict[str, Any]:
     cannot be a target is refused with its `T-*` code (415 unreadable, 422 empty, small molecule, no protein, backbone only)."""
     content_type = request.headers.get("content-type", "")
     if content_type.startswith("multipart/form-data"):
+        _refuse_oversized_body(request, targets.MAX_UPLOAD_BYTES, "T-TOO-BIG",
+                               f"This file is larger than the {targets.MAX_UPLOAD_BYTES >> 20} MB limit.")
         form = await request.form()
         upload = form.get("file")
         if upload is None or isinstance(upload, str):
             raise api_error(422, "E_VALIDATION", "Send a structure file as `file`, or a JSON body with `pdb_id`.")
-        data = await upload.read()
+        data = await _read_upload(upload, targets.MAX_UPLOAD_BYTES, "T-TOO-BIG",
+                                  f"This file is larger than the {targets.MAX_UPLOAD_BYTES >> 20} MB limit.")
         name = form.get("name")
         # The analysis runs a subprocess (up to ten minutes) and the download waits on the network: neither may run on the event
         # loop, which every other request, the event streams and the progress of the jobs share.
@@ -996,6 +1000,29 @@ async def create_target(request: Request) -> Dict[str, Any]:
     return await run_in_threadpool(_fetch_and_store, body)
 
 
+REFERENCE_MAX_BYTES = 16 << 20
+MULTIPART_SLACK = 1 << 20          # the boundary lines and the other fields a multipart body holds beside its file
+
+
+def _refuse_oversized_body(request: Request, limit: int, code: str, title: str) -> None:
+    """413 for a body whose declared length cannot hold a file within `limit`, before any of it is parsed (a body that does not
+    declare its length is checked as it is read, by `_read_upload`)."""
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > limit + MULTIPART_SLACK:
+        raise api_error(413, code, title, effect="Nothing was stored.")
+
+
+async def _read_upload(upload: Any, limit: int, code: str, title: str) -> bytes:
+    """The bytes of an uploaded file, refused (413) when it exceeds `limit`: by the size the parser already counted, else by a
+    read that stops one byte past the limit: an oversized file is never read into memory whole."""
+    if getattr(upload, "size", None) is not None and upload.size > limit:
+        raise api_error(413, code, title, effect="Nothing was stored.")
+    data = await upload.read(limit + 1)
+    if len(data) > limit:
+        raise api_error(413, code, title, effect="Nothing was stored.")
+    return data
+
+
 def _store_upload(filename: str, data: bytes, source: Dict[str, Any], name: Optional[str]) -> Dict[str, Any]:
     """Store and analyse an uploaded structure: the document the upload answers with (a blocking step, run in a worker thread)."""
     try:
@@ -1005,8 +1032,40 @@ def _store_upload(filename: str, data: bytes, source: Dict[str, Any], name: Opti
     return _public(doc)
 
 
+def _upload_fix() -> Fix:
+    return Fix(id="upload", label="Upload the file instead", kind="navigate", to="target")
+
+
+def _check_fetch_allowed() -> None:
+    """Fetching by id is the user's to switch off (Settings, Privacy: PDB fetch; Network: Work offline). The page hides the field, but
+    the server is the one that decides: an API client or a script gets the same refusal, before anything is sent."""
+    effective = app_settings.effective()
+    if (effective.get("network") or {}).get("work_offline"):
+        raise api_error(409, "E_OFFLINE", "Work offline is on, so nothing is fetched from the internet.",
+                        cause="Settings, Network: Work offline is on.", effect="Nothing was fetched.", fixes=[_upload_fix()])
+    if not (effective.get("privacy") or {}).get("pdb_fetch", True):
+        raise api_error(409, "E_OFFLINE", "Fetching from the PDB is turned off.",
+                        cause="Settings, Privacy: PDB fetch is off.", effect="Nothing was fetched.", fixes=[_upload_fix()])
+
+
+def _urlopen(url: str, timeout: int = 30):
+    """The response of `url`, through the proxy and the certificate bundle of Settings, Network when they are set (as the updater does);
+    the environment's proxy otherwise."""
+    network = app_settings.effective().get("network") or {}
+    handlers: List[Any] = []
+    if network.get("proxy_url"):
+        handlers.append(urllib.request.ProxyHandler({"http": network["proxy_url"], "https": network["proxy_url"]}))
+    ca_file = network.get("ca_file")
+    if ca_file and Path(ca_file).is_file():
+        handlers.append(urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=str(ca_file))))
+    if not handlers:
+        return urllib.request.urlopen(url, timeout=timeout)                      # noqa: S310  fixed hosts
+    return urllib.request.build_opener(*handlers).open(url, timeout=timeout)    # noqa: S310
+
+
 def _fetch_and_store(body: FetchIn) -> Dict[str, Any]:
     """Download the entry a `pdb_id` names (RCSB, or AlphaFold DB), store and analyse it (a blocking step, run in a worker thread)."""
+    _check_fetch_allowed()
     raw_id = body.pdb_id.strip()
     if len(raw_id) == 4 and raw_id[0].isdigit():
         pdb_id = raw_id.lower()
@@ -1041,8 +1100,8 @@ def _fetch_pdb(pdb_id: str) -> tuple:
     last = ""
     for ext in exts:
         try:
-            with urllib.request.urlopen(RCSB_URL.format(pdb_id=pdb_id, ext=ext), timeout=30) as resp:   # noqa: S310  fixed host
-                return resp.read(), ext
+            with _urlopen(RCSB_URL.format(pdb_id=pdb_id, ext=ext)) as resp:
+                return resp.read(targets.MAX_UPLOAD_BYTES + 1), ext                 # one byte past the limit: create() refuses a larger entry
         except urllib.error.HTTPError as exc:
             last = f"RCSB answered {exc.code} for {pdb_id.upper()}.{ext}"
             if exc.code != 404:
@@ -1060,8 +1119,8 @@ def _fetch_alphafold(af_id: str) -> tuple:
     last = ""
     for ext in exts:
         try:
-            with urllib.request.urlopen(ALPHAFOLD_URL.format(af_id=af_id, ext=ext), timeout=30) as resp:  # noqa: S310  fixed host
-                return resp.read(), ext
+            with _urlopen(ALPHAFOLD_URL.format(af_id=af_id, ext=ext)) as resp:
+                return resp.read(targets.MAX_UPLOAD_BYTES + 1), ext
         except urllib.error.HTTPError as exc:
             last = f"AlphaFold DB answered {exc.code} for {af_id}.{ext}"
             if exc.code != 404:
@@ -1202,7 +1261,10 @@ def structure(target_id: str, view: Optional[Literal["original", "cleaned", "pre
             raise api_error(422, "E_VALIDATION", "PDBQT is only the prepared view's format.")
         data = targets.original_path(doc).read_bytes()
         if doc["gzipped"]:
-            data = gzip.decompress(data)
+            try:
+                data = targets.gunzip(data)
+            except targets.TargetError as exc:
+                _raise(exc)
         if format == "cif" and doc["format"] != "cif":
             data, media, ext = _convert_cif(doc, targets.original_path(doc)), "chemical/x-mmcif", "cif"
         elif format == "pdb" and doc["format"] == "cif":
@@ -1317,13 +1379,12 @@ async def upload_reference(target_id: str, request: Request) -> Dict[str, Any]:
     """Store a reference molecule file (SDF, PDB, MOL2) already placed in the protein frame: the box's `reference_file`
     way, GNINA's `autobox_ligand` and the redock reference."""
     doc = _load(target_id)
+    _refuse_oversized_body(request, REFERENCE_MAX_BYTES, "E_TOO_LARGE", "A reference molecule file is at most 16 MB.")
     form = await request.form()
     upload = form.get("file")
     if upload is None or isinstance(upload, str):
         raise api_error(422, "E_VALIDATION", "Send the reference molecule as `file`.")
-    data = await upload.read()
-    if len(data) > 16 << 20:
-        raise api_error(413, "E_TOO_LARGE", "A reference molecule file is at most 16 MB.")
+    data = await _read_upload(upload, REFERENCE_MAX_BYTES, "E_TOO_LARGE", "A reference molecule file is at most 16 MB.")
     return await run_in_threadpool(_store_reference, doc, upload.filename or "reference.sdf", data)
 
 
@@ -1732,7 +1793,7 @@ def _resolve_redock_inputs(doc: Dict[str, Any], hetero_key: Optional[str], refer
     try:
         orig_path = targets.original_path(doc)
         raw_bytes = orig_path.read_bytes()
-        orig_text = gzip.decompress(raw_bytes).decode("utf-8", errors="replace") if doc.get("gzipped") else raw_bytes.decode("utf-8", errors="replace")
+        orig_text = ra.gunzip(raw_bytes).decode("utf-8", errors="replace") if doc.get("gzipped") else raw_bytes.decode("utf-8", errors="replace")
     except Exception:
         orig_path = None
         orig_text = ""

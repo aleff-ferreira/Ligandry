@@ -175,10 +175,21 @@ class _Names:
 
 
 # ---- format readers ------------------------------------------------------------------------------
+def _gunzip_capped(raw: bytes) -> bytes:
+    """`gzip.decompress` with the archive cap: a file of a megabyte that claims gigabytes is refused as it is unpacked, not after."""
+    from .prep.receptor_analysis import TooBig, Unreadable, gunzip
+    try:
+        return gunzip(raw, MAX_ARCHIVE_BYTES)
+    except TooBig:
+        raise UnsafeArchive(f"a gzip file unpacks to more than {MAX_ARCHIVE_BYTES >> 30} GiB") from None
+    except Unreadable as exc:
+        raise LibraryError(f"a gzip file cannot be read: {exc.reason}") from None
+
+
 def _text_of(path: Path) -> str:
     raw = Path(path).read_bytes()
     if raw[:2] == b"\x1f\x8b":
-        raw = gzip.decompress(raw)
+        raw = _gunzip_capped(raw)
     return raw.decode("utf-8", errors="ignore")
 
 
@@ -528,7 +539,7 @@ def ingest(files: Sequence[Path], staging: Path, _names: Optional[_Names] = None
             suffix = Path(file.name[:-3] if file.name.lower().endswith(".gz") else file.name).suffix.lower()
             dest = staging / f"{nm}{suffix}"
             if file.read_bytes()[:2] == b"\x1f\x8b":
-                dest.write_bytes(gzip.decompress(file.read_bytes()))
+                dest.write_bytes(_gunzip_capped(file.read_bytes()))
             else:
                 shutil.copy2(file, dest)
             add(fmt, Ligand(nm, path=dest), source_file=shown, line=None, record=1, name_as_given=None)
