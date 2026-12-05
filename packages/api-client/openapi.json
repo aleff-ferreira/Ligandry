@@ -198,16 +198,6 @@
           }
         },
         "responses": {
-          "200": {
-            "description": "signed in (current server answers 200)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SessionOut"
-                }
-              }
-            }
-          },
           "201": {
             "description": "signed in",
             "content": {
@@ -1642,6 +1632,14 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -2145,7 +2143,7 @@
           }
         ],
         "requestBody": {
-          "required": true,
+          "required": false,
           "content": {
             "application/json": {
               "schema": {
@@ -2918,6 +2916,11 @@
                 "schema": {
                   "$ref": "#/components/schemas/ComponentsLock"
                 }
+              },
+              "application/toml": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -3472,7 +3475,7 @@
           {
             "name": "root",
             "in": "query",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }
@@ -3708,7 +3711,7 @@
         ],
         "x-owner": "ligandry/api/install.py",
         "requestBody": {
-          "required": true,
+          "required": false,
           "content": {
             "application/json": {
               "schema": {
@@ -4237,6 +4240,14 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4586,6 +4597,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -4925,7 +4944,7 @@
           }
         ],
         "requestBody": {
-          "required": true,
+          "required": false,
           "content": {
             "application/json": {
               "schema": {
@@ -5047,7 +5066,7 @@
           }
         ],
         "requestBody": {
-          "required": true,
+          "required": false,
           "content": {
             "application/json": {
               "schema": {
@@ -5363,7 +5382,7 @@
         ],
         "x-owner": "ligandry/api/install.py",
         "requestBody": {
-          "required": true,
+          "required": false,
           "content": {
             "application/json": {
               "schema": {
@@ -5817,7 +5836,7 @@
         ],
         "x-owner": "ligandry/api/receptors.py",
         "requestBody": {
-          "required": true,
+          "required": false,
           "content": {
             "application/json": {
               "schema": {
@@ -6509,6 +6528,20 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "name": "which",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "original",
+                "cleaned",
+                "prepared"
+              ]
+            },
+            "description": "legacy alias of view"
           }
         ],
         "responses": {
@@ -6516,6 +6549,18 @@
             "description": "file",
             "content": {
               "chemical/x-pdb": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "chemical/x-mmcif": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "chemical/x-pdbqt": {
                 "schema": {
                   "type": "string",
                   "format": "binary"
@@ -6622,10 +6667,20 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "wait",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "block until preparation finished and answer 200 with the document",
+              "type": "boolean"
+            },
+            "description": "block until preparation finished and answer 200 with the document"
           }
         ],
         "requestBody": {
-          "required": true,
+          "required": false,
           "content": {
             "application/json": {
               "schema": {
@@ -6879,7 +6934,7 @@
           }
         ],
         "requestBody": {
-          "required": true,
+          "required": false,
           "content": {
             "multipart/form-data": {
               "schema": {
@@ -6898,8 +6953,8 @@
           }
         },
         "responses": {
-          "200": {
-            "description": "ok",
+          "201": {
+            "description": "created",
             "content": {
               "application/json": {
                 "schema": {
@@ -7139,10 +7194,20 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "wait",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "run the scan now and answer 200 with the result",
+              "type": "boolean"
+            },
+            "description": "run the scan now and answer 200 with the result"
           }
         ],
         "requestBody": {
-          "required": true,
+          "required": false,
           "content": {
             "application/json": {
               "schema": {
@@ -7152,6 +7217,16 @@
           }
         },
         "responses": {
+          "200": {
+            "description": "the scan ran inside the request (`?wait=1`): the same document as GET",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PocketsDoc"
+                }
+              }
+            }
+          },
           "202": {
             "description": "job",
             "content": {
@@ -9957,7 +10032,7 @@
           }
         ],
         "requestBody": {
-          "required": true,
+          "required": false,
           "content": {
             "application/json": {
               "schema": {
@@ -12764,6 +12839,14 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -14756,6 +14839,15 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "name": "confirm",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "legacy: `confirm=0` is a preview"
           }
         ],
         "responses": {
@@ -14878,7 +14970,7 @@
           }
         ],
         "requestBody": {
-          "required": true,
+          "required": false,
           "content": {
             "application/json": {
               "schema": {
@@ -15129,7 +15221,7 @@
           }
         ],
         "requestBody": {
-          "required": true,
+          "required": false,
           "content": {
             "application/json": {
               "schema": {
@@ -15986,6 +16078,16 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "legacy name of `offset`"
           }
         ],
         "responses": {
@@ -15995,6 +16097,11 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/RunLogDoc"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -16121,6 +16228,14 @@
             "required": false,
             "schema": {
               "type": "integer"
+            }
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -16503,6 +16618,22 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "weights",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -16619,6 +16750,14 @@
           },
           {
             "name": "hit_rule",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "control",
             "in": "query",
             "required": false,
             "schema": {
@@ -17027,7 +17166,7 @@
           {
             "name": "field",
             "in": "query",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             },
@@ -17656,7 +17795,7 @@
           }
         ],
         "requestBody": {
-          "required": true,
+          "required": false,
           "content": {
             "application/json": {
               "schema": {
@@ -18419,6 +18558,15 @@
               "maximum": 1
             },
             "description": "1 adds the stored physical-check result to the SDF properties (only what was already computed)"
+          },
+          {
+            "name": "part",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^(ligand|protein|complex)$"
+            }
           }
         ],
         "responses": {
@@ -18434,6 +18582,18 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PoseMeta"
+                }
+              },
+              "chemical/x-pdb": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "chemical/x-pdbqt": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
                 }
               }
             }
@@ -18569,6 +18729,12 @@
             "description": "file",
             "content": {
               "chemical/x-pdb": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "chemical/x-pdbqt": {
                 "schema": {
                   "type": "string",
                   "format": "binary"
@@ -18843,6 +19009,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "typed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1
+            }
           }
         ],
         "responses": {
@@ -19060,7 +19236,7 @@
           }
         ],
         "requestBody": {
-          "required": true,
+          "required": false,
           "content": {
             "application/json": {
               "schema": {
@@ -20275,7 +20451,8 @@
           "pdbqt",
           "sdf",
           "smiles",
-          "pdb"
+          "pdb",
+          "mol2"
         ]
       },
       "Honour": {
@@ -20579,7 +20756,10 @@
             "enum": [
               "failure",
               "blocker",
-              "invalid"
+              "invalid",
+              "decision",
+              "heads_up",
+              "info"
             ]
           },
           "title": {
@@ -21894,6 +22074,15 @@
                       "type": "null"
                     }
                   ]
+                },
+                "ring": {
+                  "type": "boolean"
+                },
+                "wedge": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [
@@ -22454,6 +22643,18 @@
               }
             ],
             "description": "I11 for the molecule after its run: every pose of every engine whose poses carry the audit's torsion tree is measured (`ok`: no frozen bond of any measured pose changed by more than `tolerance_deg`); `not_verifiable` with the reason when none could be."
+          },
+          "reasons": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "row": {
+            "$ref": "#/components/schemas/LedgerRow"
           }
         },
         "required": [
@@ -22964,6 +23165,16 @@
           },
           "cancellable": {
             "type": "boolean"
+          },
+          "cancel_requested": {
+            "type": "boolean"
+          },
+          "id": {
+            "description": "legacy alias of job_id; removed after M3",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
           }
         },
         "required": [
@@ -22980,7 +23191,9 @@
           "error",
           "last_event_seq",
           "epoch",
-          "cancellable"
+          "cancellable",
+          "id",
+          "title"
         ]
       },
       "PageOfJob": {
@@ -23179,7 +23392,8 @@
           }
         },
         "required": [
-          "expires_at"
+          "expires_at",
+          "signed_in"
         ]
       },
       "SessionGone": {
@@ -23190,11 +23404,29 @@
           },
           "stopping": {
             "type": "boolean"
+          },
+          "expires_at": {
+            "description": "ISO-8601; slides with every request",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lan_enabled": {
+            "description": "Settings, Advanced: other computers may connect (never in this version)",
+            "type": "boolean"
+          },
+          "signed_in": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "string"
           }
         },
         "required": [
           "ok",
-          "stopping"
+          "stopping",
+          "signed_in"
         ]
       },
       "Health": {
@@ -23226,7 +23458,9 @@
         },
         "required": [
           "status",
-          "version"
+          "version",
+          "uptime_s",
+          "web"
         ]
       },
       "SupportStatus": {
@@ -23960,6 +24194,18 @@
                   "type": "string",
                   "format": "date-time",
                   "description": "ISO-8601 UTC, millisecond precision, Z suffix"
+                },
+                "index": {
+                  "type": "integer"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "uuid": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [
@@ -23971,7 +24217,8 @@
                 "temperature_c",
                 "power_w",
                 "unavailable_reason",
-                "sampled_at"
+                "sampled_at",
+                "index"
               ]
             }
           },
@@ -24097,6 +24344,13 @@
             "type": "string",
             "format": "date-time",
             "description": "ISO-8601 UTC, millisecond precision, Z suffix"
+          },
+          "gpus_unavailable_reason": {
+            "description": "why `gpus` is empty (no nvidia-smi, or it failed)",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -24304,6 +24558,18 @@
           },
           "seconds": {
             "type": "number"
+          },
+          "for": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "states": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -24331,6 +24597,12 @@
             "items": {
               "type": "string"
             }
+          },
+          "prefix": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -25157,6 +25429,20 @@
               },
               "use_own_micromamba": {
                 "type": "boolean"
+              },
+              "assume_no_gpu": {
+                "description": "the user chose 'Continue without a GPU' (S06, S07, S09, S12): plan the processor path",
+                "type": "boolean"
+              },
+              "gpu_targets": {
+                "description": "S13: the compute capabilities to build for (all when null)",
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                }
               }
             },
             "required": [
@@ -25683,7 +25969,37 @@
             "type": "string"
           },
           "lock": {
-            "type": "object"
+            "type": "object",
+            "properties": {
+              "components": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/LockEntry"
+                }
+              },
+              "created_at": {
+                "type": "string"
+              },
+              "host": {
+                "$ref": "#/components/schemas/HostFingerprintOut"
+              },
+              "ligandry": {
+                "type": "string"
+              },
+              "version": {
+                "type": "integer"
+              }
+            }
+          },
+          "selection": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "states": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -25743,6 +26059,13 @@
           },
           "state_url": {
             "type": "string"
+          },
+          "notices": {
+            "description": "a stale lock that was cleared (S33)",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NoticeOut"
+            }
           }
         },
         "required": [
@@ -26379,6 +26702,13 @@
               "string",
               "null"
             ]
+          },
+          "running_screens": {
+            "description": "screens running now that use this part: it cannot be repaired or rebuilt under them (409 `E_RUN_ACTIVE`)",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunningScreenOut"
+            }
           }
         },
         "required": [
@@ -26462,6 +26792,13 @@
                 "type": "null"
               }
             ]
+          },
+          "running_screens": {
+            "description": "screens running now that use this part: it cannot be removed under them (409 `E_RUN_ACTIVE`)",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunningScreenOut"
+            }
           }
         },
         "required": [
@@ -26973,11 +27310,15 @@
             "enum": [
               "cancelling"
             ]
+          },
+          "job": {
+            "$ref": "#/components/schemas/JobOut"
           }
         },
         "required": [
           "ok",
-          "status"
+          "status",
+          "job"
         ]
       },
       "ScoreDef": {
@@ -27760,6 +28101,25 @@
               "text",
               "residues"
             ]
+          },
+          "decision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "option_labels": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "presets": {
+            "type": "object",
+            "additionalProperties": true
           }
         },
         "required": [
@@ -27881,9 +28241,16 @@
               "properties": {
                 "x-ligandry": {
                   "$ref": "#/components/schemas/XLigandryProperty"
+                },
+                "type": {
+                  "type": "string"
                 }
               },
-              "additionalProperties": true
+              "additionalProperties": true,
+              "required": [
+                "type",
+                "x-ligandry"
+              ]
             }
           },
           "required": {
@@ -27898,7 +28265,8 @@
         },
         "required": [
           "type",
-          "properties"
+          "properties",
+          "x-ligandry"
         ],
         "additionalProperties": true
       },
@@ -28590,6 +28958,12 @@
                     "what"
                   ]
                 }
+              },
+              "compound_lookup": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -28720,7 +29094,8 @@
           }
         },
         "required": [
-          "version"
+          "version",
+          "domains"
         ]
       },
       "ReceptorChain": {
@@ -29115,6 +29490,18 @@
                   "string",
                   "null"
                 ]
+              },
+              "filename": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sample_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -29154,240 +29541,11 @@
               "$ref": "#/components/schemas/ReceptorChain"
             }
           },
-          "altlocs": {
-            "type": "object",
-            "properties": {
-              "atoms": {
-                "type": "integer"
-              },
-              "policy": {
-                "type": "string",
-                "enum": [
-                  "highest_occupancy",
-                  "A",
-                  "B"
-                ]
-              },
-              "near_pocket": {
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "atoms",
-              "policy",
-              "near_pocket"
-            ]
-          },
-          "waters": {
-            "type": "object",
-            "properties": {
-              "count": {
-                "type": "integer"
-              },
-              "choice": {
-                "type": "string",
-                "enum": [
-                  "remove",
-                  "keep"
-                ]
-              }
-            },
-            "required": [
-              "count",
-              "choice"
-            ]
-          },
           "hetero": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/HeteroGroup"
             }
-          },
-          "nonstandard_residues": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "resname": {
-                  "type": "string"
-                },
-                "count": {
-                  "type": "integer"
-                },
-                "mapping": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "choice": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "enum": [
-                    "map",
-                    "remove",
-                    null
-                  ]
-                },
-                "decision_id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                }
-              },
-              "required": [
-                "resname",
-                "count",
-                "mapping",
-                "choice",
-                "decision_id"
-              ]
-            }
-          },
-          "disulfides": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "a": {
-                  "type": "string"
-                },
-                "b": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "a",
-                "b"
-              ]
-            }
-          },
-          "ph": {
-            "type": "number"
-          },
-          "ph_used": {
-            "type": "boolean"
-          },
-          "histidines": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "id": {
-                  "type": "string"
-                },
-                "near_pocket": {
-                  "type": [
-                    "boolean",
-                    "null"
-                  ]
-                },
-                "from_file": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "enum": [
-                    "HID",
-                    "HIE",
-                    "HIP",
-                    null
-                  ]
-                },
-                "propka": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "enum": [
-                    "HID",
-                    "HIE",
-                    "HIP",
-                    null
-                  ]
-                },
-                "choice": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "enum": [
-                    "HID",
-                    "HIE",
-                    "HIP",
-                    null
-                  ]
-                }
-              },
-              "required": [
-                "id",
-                "near_pocket",
-                "from_file",
-                "propka",
-                "choice"
-              ]
-            }
-          },
-          "bounding_box": {
-            "type": "object",
-            "properties": {
-              "min": {
-                "$ref": "#/components/schemas/Vec3"
-              },
-              "max": {
-                "$ref": "#/components/schemas/Vec3"
-              },
-              "center": {
-                "$ref": "#/components/schemas/Vec3"
-              },
-              "size": {
-                "$ref": "#/components/schemas/Vec3"
-              }
-            },
-            "required": [
-              "min",
-              "max",
-              "center",
-              "size"
-            ]
-          },
-          "center_of_mass": {
-            "$ref": "#/components/schemas/Vec3"
-          },
-          "flexibility": {
-            "type": "object",
-            "properties": {
-              "treatment": {
-                "type": "string",
-                "enum": [
-                  "rigid"
-                ]
-              },
-              "text": {
-                "type": "string"
-              },
-              "available": {
-                "type": "boolean",
-                "enum": [
-                  false
-                ]
-              },
-              "reason": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "treatment",
-              "text",
-              "available",
-              "reason"
-            ]
           },
           "prepared": {
             "oneOf": [
@@ -29417,6 +29575,12 @@
                 },
                 "name": {
                   "type": "string"
+                },
+                "status": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [
@@ -29425,15 +29589,20 @@
               ]
             }
           },
-          "prepare_job": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/JobRef"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "created": {
+            "type": "number"
+          },
+          "open_decisions": {
+            "type": "integer"
+          },
+          "prepared_state": {
+            "$ref": "#/components/schemas/PreparedState"
+          },
+          "residues": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
           }
         },
         "required": [
@@ -29455,21 +29624,15 @@
           "models",
           "model_chosen",
           "chains",
-          "altlocs",
-          "waters",
           "hetero",
-          "nonstandard_residues",
-          "disulfides",
-          "ph",
-          "ph_used",
-          "histidines",
-          "bounding_box",
-          "center_of_mass",
-          "flexibility",
           "prepared",
           "pockets",
           "used_by",
-          "prepare_job"
+          "created",
+          "open_decisions",
+          "prepared_state",
+          "residues",
+          "status"
         ]
       },
       "ReceptorDoc": {
@@ -29527,6 +29690,18 @@
                 ]
               },
               "pdb_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "filename": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sample_id": {
                 "type": [
                   "string",
                   "null"
@@ -29589,6 +29764,12 @@
                   "integer",
                   "null"
                 ]
+              },
+              "labels": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
               }
             },
             "required": [
@@ -29607,7 +29788,8 @@
                 "type": "string",
                 "enum": [
                   "remove",
-                  "keep"
+                  "keep",
+                  "selected"
                 ]
               }
             },
@@ -29676,6 +29858,18 @@
                 },
                 "b": {
                   "type": "string"
+                },
+                "distance_angstrom": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "source": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [
@@ -29833,6 +30027,12 @@
                 },
                 "name": {
                   "type": "string"
+                },
+                "status": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [
@@ -29874,6 +30074,65 @@
               }
             ],
             "title": "Redock"
+          },
+          "analysis": {
+            "description": "the full analysis report the fields above are derived from",
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "analysis_backend": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "choices": {
+            "description": "the stored choices (the PATCH body's shape, plus answered_at)",
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "created": {
+            "type": "number"
+          },
+          "gzipped": {
+            "type": "boolean"
+          },
+          "open_decisions": {
+            "type": "integer"
+          },
+          "ph_recommended": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "prepared_state": {
+            "$ref": "#/components/schemas/PreparedState"
+          },
+          "references": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReferenceOut"
+            }
+          },
+          "residues": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "analysing",
+              "ready",
+              "needs_you",
+              "blocked",
+              "error"
+            ]
           }
         },
         "required": [
@@ -29911,7 +30170,14 @@
           "used_by",
           "prepare_job",
           "notices",
-          "decisions"
+          "decisions",
+          "created",
+          "open_decisions",
+          "ph_recommended",
+          "prepared_state",
+          "references",
+          "residues",
+          "status"
         ]
       },
       "PageOfReceptorSummary": {
@@ -30091,7 +30357,8 @@
               "residues",
               "pocket",
               "reference_file",
-              "blind"
+              "blind",
+              "reference"
             ]
           },
           "hetero_key": {
@@ -30105,8 +30372,7 @@
           },
           "pocket_id": {
             "type": "string",
-            "pattern": "^[0-9a-f]{12}$",
-            "description": "12 lowercase hex characters"
+            "description": "a pocket id: `pk_` and 8 hex characters for a saved or scanned pocket, `p2rank-<key>-<rank>` for a P2Rank prediction"
           },
           "reference_file_id": {
             "type": "string",
@@ -30121,6 +30387,50 @@
           },
           "spacing": {
             "type": "number"
+          },
+          "chain": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "engines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "group": {
+            "description": "legacy alias of hetero_key",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pocket_rank": {
+            "description": "legacy: the pocket's rank instead of its id",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1.0
+          },
+          "reference": {
+            "description": "legacy: the reference file inline",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReferenceIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resseq": {
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -30157,6 +30467,60 @@
             "items": {
               "type": "string"
             }
+          },
+          "center": {
+            "description": "legacy alias of box.center",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "longest_molecule_angstrom": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0.0
+          },
+          "picked_group": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "picked_residues": {
+            "description": "legacy alias of residues (text)",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reference": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReferenceIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "size": {
+            "description": "legacy alias of box.size",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
           }
         },
         "required": [
@@ -30346,6 +30710,9 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "truncated": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -30381,6 +30748,29 @@
           },
           "check": {
             "$ref": "#/components/schemas/BoxCheckDoc"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "pocket": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "selection": {
+            "description": "the residues or group the box was built around",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "selection_atoms": {
+            "type": "integer"
           }
         },
         "required": [
@@ -30388,7 +30778,9 @@
           "rationale",
           "residues_inside",
           "reference",
-          "check"
+          "check",
+          "evidence",
+          "mode"
         ]
       },
       "ReferenceOut": {
@@ -30410,6 +30802,12 @@
           },
           "format": {
             "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
           }
         },
         "required": [
@@ -30417,7 +30815,9 @@
           "atoms",
           "extent",
           "centroid",
-          "format"
+          "format",
+          "filename",
+          "sha256"
         ]
       },
       "PocketsIn": {
@@ -30438,8 +30838,7 @@
               "properties": {
                 "id": {
                   "type": "string",
-                  "pattern": "^[0-9a-f]{12}$",
-                  "description": "12 lowercase hex characters"
+                  "description": "a pocket id: `pk_` and 8 hex characters for a saved or scanned pocket, `p2rank-<key>-<rank>` for a P2Rank prediction"
                 },
                 "rank": {
                   "type": "integer"
@@ -30515,6 +30914,12 @@
                       "type": "null"
                     }
                   ]
+                },
+                "extent": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  }
                 }
               },
               "required": [
@@ -30527,7 +30932,8 @@
                 "score",
                 "method",
                 "verified",
-                "note"
+                "note",
+                "extent"
               ]
             }
           },
@@ -30541,13 +30947,26 @@
             "type": "string",
             "format": "date-time",
             "description": "ISO-8601 UTC, millisecond precision, Z suffix"
+          },
+          "evidence": {
+            "type": "string",
+            "enum": [
+              "unverified"
+            ]
+          },
+          "note": {
+            "type": "string"
+          },
+          "scanned": {
+            "type": "boolean"
           }
         },
         "required": [
           "pockets",
           "method",
           "seconds",
-          "at"
+          "at",
+          "scanned"
         ]
       },
       "RedockIn": {
@@ -30624,6 +31043,25 @@
           },
           "spacing": {
             "type": "number"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "ligand",
+              "residues",
+              "pocket",
+              "reference_file",
+              "coordinates",
+              "blind",
+              "sample",
+              "edited"
+            ]
           }
         },
         "required": [
@@ -31260,7 +31698,9 @@
                 "type": "string",
                 "enum": [
                   "3d_from_file",
-                  "will_be_built"
+                  "will_be_built",
+                  "none",
+                  "prepared_elsewhere"
                 ]
               },
               "method": {
@@ -31284,6 +31724,42 @@
           },
           "thumbnail_ready": {
             "type": "boolean"
+          },
+          "duplicate_of": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name_as_given": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provenance": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Provenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "salt_choice": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "largest",
+                  "reject"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -31291,7 +31767,9 @@
           "smiles",
           "sequence",
           "files",
-          "is_3d"
+          "is_3d",
+          "shape",
+          "source"
         ]
       },
       "PageOfLigandRow": {
@@ -31451,12 +31929,16 @@
           },
           "selection": {
             "$ref": "#/components/schemas/SelectionDoc"
+          },
+          "validator": {
+            "type": "string"
           }
         },
         "required": [
           "funnel",
           "by_reason",
-          "selection"
+          "selection",
+          "validator"
         ]
       },
       "LibraryProblem": {
@@ -31485,6 +31967,12 @@
             "items": {
               "$ref": "#/components/schemas/Fix"
             }
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -31599,6 +32087,10 @@
                 }
               ]
             }
+          },
+          "worker": {
+            "type": "object",
+            "additionalProperties": true
           }
         },
         "required": [
@@ -31736,6 +32228,9 @@
               "largest",
               "reject"
             ]
+          },
+          "clear_role": {
+            "type": "boolean"
           }
         }
       },
@@ -31744,6 +32239,12 @@
         "properties": {
           "filter": {
             "type": "string"
+          },
+          "q": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -31841,10 +32342,41 @@
           },
           "source_names": {
             "type": "boolean"
+          },
+          "fasta": {
+            "description": "FASTA text of the source proteins",
+            "type": "string",
+            "minLength": 1
+          },
+          "max_len": {
+            "type": "integer",
+            "minimum": 1.0,
+            "maximum": 50.0
+          },
+          "min_len": {
+            "type": "integer",
+            "minimum": 1.0,
+            "maximum": 50.0
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remove_duplicates": {
+            "type": "boolean"
+          },
+          "step": {
+            "type": "integer",
+            "minimum": 1.0
           }
         },
         "additionalProperties": true,
-        "description": "the existing kmers body plus preview and source_names"
+        "description": "the existing kmers body plus preview and source_names",
+        "required": [
+          "fasta"
+        ]
       },
       "KmersPreview": {
         "type": "object",
@@ -31911,7 +32443,25 @@
       "PathsIn": {
         "type": "object",
         "additionalProperties": true,
-        "description": "deprecated (SEC-8)"
+        "description": "deprecated (SEC-8)",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          }
+        },
+        "required": [
+          "paths"
+        ]
       },
       "ConsensusTerm": {
         "type": "object",
@@ -31990,6 +32540,26 @@
               1,
               3,
               5
+            ]
+          },
+          "reads_file": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "pdbqt",
+                  "sdf"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "seed": {
+            "type": [
+              "integer",
+              "null"
             ]
           }
         },
@@ -32131,7 +32701,7 @@
                   "string",
                   "null"
                 ],
-                "pattern": "^[0-9a-f]{12}$"
+                "description": "a pocket id: `pk_` and 8 hex characters for a saved or scanned pocket, `p2rank-<key>-<rank>` for a P2Rank prediction"
               },
               "reference_file_id": {
                 "type": [
@@ -32536,7 +33106,7 @@
                   "string",
                   "null"
                 ],
-                "pattern": "^[0-9a-f]{12}$"
+                "description": "a pocket id: `pk_` and 8 hex characters for a saved or scanned pocket, `p2rank-<key>-<rank>` for a P2Rank prediction"
               },
               "reference_file_id": {
                 "type": [
@@ -32957,6 +33527,9 @@
                     "value"
                   ]
                 }
+              },
+              "name": {
+                "type": "string"
               }
             },
             "required": [
@@ -33016,6 +33589,26 @@
                     "string",
                     "null"
                   ]
+                },
+                "evidence": {
+                  "type": "string",
+                  "enum": [
+                    "measured_here",
+                    "your_history",
+                    "engine_docs",
+                    "estimate",
+                    "unverified"
+                  ]
+                },
+                "label": {
+                  "type": "string"
+                },
+                "molecules": {
+                  "type": "integer"
+                },
+                "params": {
+                  "type": "object",
+                  "additionalProperties": true
                 }
               },
               "required": [
@@ -33154,6 +33747,21 @@
               },
               "needs_decision": {
                 "type": "integer"
+              },
+              "blocked": {
+                "type": "integer"
+              },
+              "caution": {
+                "type": "integer"
+              },
+              "engine_decides": {
+                "type": "integer"
+              },
+              "failed": {
+                "type": "integer"
+              },
+              "pending": {
+                "type": "integer"
               }
             },
             "required": [
@@ -33209,6 +33817,57 @@
             "items": {
               "$ref": "#/components/schemas/Notice"
             }
+          },
+          "count_basis": {
+            "type": "string",
+            "enum": [
+              "engine",
+              "estimated",
+              "n/a"
+            ]
+          },
+          "evidence": {
+            "type": "string",
+            "enum": [
+              "measured_here",
+              "your_history",
+              "engine_docs",
+              "estimate",
+              "unverified"
+            ]
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "quality_bands": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/QualityBands"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "seconds_per_molecule": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Range"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "seed": {
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -33380,6 +34039,12 @@
                 },
                 "estimated": {
                   "type": "boolean"
+                },
+                "failed": {
+                  "type": "integer"
+                },
+                "pending": {
+                  "type": "integer"
                 }
               },
               "required": [
@@ -33453,6 +34118,18 @@
                   "number",
                   "null"
                 ]
+              },
+              "failed": {
+                "type": "integer"
+              },
+              "message": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pending": {
+                "type": "integer"
               }
             },
             "required": [
@@ -33484,6 +34161,18 @@
               "effective",
               "reason"
             ]
+          },
+          "conformer": {
+            "type": "string"
+          },
+          "frozen_by_user": {
+            "type": "integer"
+          },
+          "per_bond_kcal": {
+            "type": "number"
+          },
+          "rules_changed": {
+            "type": "integer"
           }
         },
         "required": [
@@ -33701,7 +34390,8 @@
                     "type": "string",
                     "enum": [
                       "kept",
-                      "added"
+                      "added",
+                      "auto"
                     ]
                   },
                   "ph": {
@@ -34383,7 +35073,10 @@
                     "skipped",
                     "blocked",
                     "failed",
-                    "excluded"
+                    "excluded",
+                    "pending",
+                    "rigid_body",
+                    "supplied"
                   ]
                 },
                 "text": {
@@ -34430,6 +35123,12 @@
                   "string",
                   "null"
                 ]
+              },
+              "code": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -34443,6 +35142,28 @@
           },
           "audit_url": {
             "type": "string"
+          },
+          "count_basis": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "options_hash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "audited",
+              "pending",
+              "failed",
+              "supplied",
+              "left_out"
+            ]
           }
         },
         "required": [
@@ -34542,6 +35263,10 @@
                 "b"
               ]
             }
+          },
+          "flexibility": {
+            "type": "object",
+            "additionalProperties": true
           }
         },
         "required": [
@@ -34727,6 +35452,22 @@
           },
           "seconds": {
             "type": "number"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ligand": {
+            "type": "string"
+          },
+          "limits": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": true
+            }
           }
         },
         "required": [
@@ -34777,6 +35518,27 @@
                 ]
               }
             ]
+          },
+          "draft": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Draft-Input"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "draft_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sample": {
+            "type": "integer",
+            "minimum": 1.0,
+            "maximum": 2000.0
           }
         },
         "required": [
@@ -34871,6 +35633,24 @@
           },
           "seconds": {
             "type": "number"
+          },
+          "failures": {
+            "type": "integer"
+          },
+          "molecules": {
+            "type": "integer"
+          },
+          "sampled": {
+            "type": "boolean"
+          },
+          "seed": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "text": {
+            "type": "string"
           }
         },
         "required": [
@@ -34964,6 +35744,12 @@
           },
           "description": {
             "type": "string"
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -35857,6 +36643,16 @@
               "null"
             ],
             "additionalProperties": true
+          },
+          "integrity": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RecordIntegrity"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -35922,6 +36718,9 @@
             "required": [
               "matches"
             ]
+          },
+          "record": {
+            "$ref": "#/components/schemas/RecordIntegrity"
           }
         },
         "required": [
@@ -36214,10 +37013,21 @@
           },
           "events_url": {
             "type": "string"
+          },
+          "gate": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "status": {
+            "type": "string"
           }
         },
         "required": [
-          "id"
+          "id",
+          "events_url",
+          "gate",
+          "record_url",
+          "status"
         ]
       },
       "PlanDiff": {
@@ -36369,6 +37179,24 @@
           },
           "starred": {
             "type": "boolean"
+          },
+          "counts": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "plan_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total": {
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -36376,7 +37204,9 @@
           "name",
           "status",
           "created",
-          "finished"
+          "finished",
+          "counts",
+          "paused"
         ]
       },
       "PageOfRunRow": {
@@ -36582,6 +37412,23 @@
               "string",
               "null"
             ]
+          },
+          "progress": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "score_meta": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "state": {
+            "type": "string"
           }
         },
         "required": [
@@ -36600,7 +37447,8 @@
           "message",
           "seeds",
           "version",
-          "device"
+          "device",
+          "state"
         ]
       },
       "RunBanner": {
@@ -37050,6 +37898,117 @@
               "string",
               "null"
             ]
+          },
+          "capabilities": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "boolean"
+            }
+          },
+          "commands": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "controls_first": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "decisions": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "devices": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "effective_seeds": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              }
+            }
+          },
+          "elapsed_s": {
+            "description": "seconds the screen has worked, measured by the server with a monotonic clock: pauses and the time between sessions are left out; live while it runs",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "engines_by_id": {
+            "description": "legacy: the lanes keyed by engine id",
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "gate": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "host_facts": {
+            "description": "legacy: the full detection document",
+            "type": "object",
+            "additionalProperties": true
+          },
+          "interrupted": {
+            "type": "boolean"
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "notices_total": {
+            "type": "integer"
+          },
+          "prep": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "record_sealed": {
+            "type": "boolean"
+          },
+          "resumable": {
+            "type": "boolean"
+          },
+          "seeds": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "starred": {
+            "type": "boolean"
+          },
+          "stopped_batch": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "total": {
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -37060,7 +38019,21 @@
           "created",
           "finished",
           "counts",
-          "active"
+          "active",
+          "banner",
+          "capabilities",
+          "engines",
+          "epoch",
+          "events_persisted",
+          "expected",
+          "funnel",
+          "interrupted",
+          "last_event_seq",
+          "paused",
+          "problems",
+          "record_sealed",
+          "resumable",
+          "urls"
         ]
       },
       "RunPatchIn": {
@@ -37077,6 +38050,13 @@
           },
           "starred": {
             "type": "boolean"
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 20000
           }
         }
       },
@@ -37106,6 +38086,12 @@
             "items": {
               "$ref": "#/components/schemas/JsonPatch"
             }
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -37119,7 +38105,11 @@
               "repeat_3_seeds",
               "rescore_gnina_refinement",
               "check_boltz2",
-              "save_molecule_set"
+              "save_molecule_set",
+              "duplicate",
+              "repeat_seeds",
+              "rescore_gnina",
+              "save_set"
             ]
           },
           "selection": {
@@ -37143,11 +38133,44 @@
               },
               "q": {
                 "type": "string"
+              },
+              "top": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 1.0
               }
             },
             "required": [
               "kind"
             ]
+          },
+          "ligands": {
+            "description": "legacy: `selection.names`",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "replicates": {
+            "type": "integer",
+            "minimum": 1.0,
+            "maximum": 9.0
+          },
+          "top": {
+            "description": "legacy: take the top N of the main ranking",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1.0
           }
         },
         "required": [
@@ -37164,7 +38187,10 @@
           "state": {
             "type": "string",
             "enum": [
-              "pausing"
+              "pausing",
+              "paused",
+              "running",
+              "stopping"
             ]
           },
           "waiting_for": {
@@ -37175,10 +38201,42 @@
               "number",
               "null"
             ]
+          },
+          "discarding": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "keep_partial": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "stage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
           }
         },
         "required": [
-          "ok"
+          "ok",
+          "message",
+          "paused",
+          "state",
+          "status"
         ]
       },
       "StopIn": {
@@ -37198,7 +38256,10 @@
           "state": {
             "type": "string",
             "enum": [
-              "stopping"
+              "stopping",
+              "paused",
+              "pausing",
+              "running"
             ]
           },
           "discarding": {
@@ -37229,10 +38290,47 @@
                 "type": "null"
               }
             ]
+          },
+          "eta_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "keep_partial": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "stage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "waiting_for": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
-          "ok"
+          "ok",
+          "message",
+          "paused",
+          "state",
+          "status"
         ]
       },
       "RestartOut": {
@@ -37249,10 +38347,27 @@
               "null"
             ],
             "pattern": "^[0-9a-f]{12}$"
+          },
+          "events_url": {
+            "type": "string"
+          },
+          "gate": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "record_url": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
           }
         },
         "required": [
-          "id"
+          "id",
+          "events_url",
+          "gate",
+          "record_url",
+          "status"
         ]
       },
       "LedgerProblemRow": {
@@ -37314,6 +38429,15 @@
               "string",
               "null"
             ]
+          },
+          "action": {
+            "type": "string"
+          },
+          "flags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -37326,7 +38450,8 @@
           "raw",
           "flag",
           "retryable",
-          "decision_id"
+          "decision_id",
+          "action"
         ]
       },
       "PageOfLedgerProblemRow": {
@@ -37437,6 +38562,15 @@
                 },
                 "ligands_url": {
                   "type": "string"
+                },
+                "ligands": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "reason": {
+                  "type": "string"
                 }
               },
               "required": [
@@ -37446,18 +38580,24 @@
                 "count",
                 "raw",
                 "action",
-                "ligands_url"
+                "ligands_url",
+                "ligands",
+                "reason"
               ]
             }
           },
           "rows": {
             "$ref": "#/components/schemas/PageOfLedgerProblemRow"
+          },
+          "total_rows": {
+            "type": "integer"
           }
         },
         "required": [
           "counts",
           "groups",
-          "rows"
+          "rows",
+          "total_rows"
         ]
       },
       "RetryIn": {
@@ -37512,6 +38652,15 @@
           },
           "re_prepare": {
             "type": "boolean"
+          },
+          "all_failed": {
+            "type": "boolean"
+          },
+          "codes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -37528,11 +38677,23 @@
           },
           "retrying": {
             "type": "integer"
+          },
+          "launched": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          },
+          "retried": {
+            "type": "integer"
           }
         },
         "required": [
           "id",
-          "retrying"
+          "retrying",
+          "launched",
+          "message",
+          "retried"
         ]
       },
       "RunLogDoc": {
@@ -37570,6 +38731,12 @@
                 },
                 "text": {
                   "type": "string"
+                },
+                "line": {
+                  "type": "string"
+                },
+                "offset": {
+                  "type": "integer"
                 }
               },
               "required": [
@@ -37578,7 +38745,9 @@
                 "engine",
                 "ligand",
                 "stream",
-                "text"
+                "text",
+                "line",
+                "offset"
               ]
             }
           },
@@ -37593,13 +38762,21 @@
           },
           "total": {
             "type": "integer"
+          },
+          "next": {
+            "type": "integer"
+          },
+          "start": {
+            "type": "integer"
           }
         },
         "required": [
           "lines",
           "offset",
           "next_offset",
-          "total"
+          "total",
+          "next",
+          "start"
         ]
       },
       "ResultRow": {
@@ -37809,7 +38986,8 @@
           "extras",
           "pose_path",
           "error",
-          "updated"
+          "updated",
+          "score_figure"
         ]
       },
       "EngineCell": {
@@ -37932,6 +39110,26 @@
             ],
             "title": "Na Tz",
             "description": "AutoDock4Zn NA-TZ reading of an AutoDock-GPU result whose maps carry TZ pseudo-atoms: `top` (the top pose's nearest NA atom to a TZ and whether it is within `capture_A`), `pool` and `pool_near` (poses, and those with an NA atom within `near_A`), `retyped`"
+          },
+          "ligand_efficiency": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Figure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lle": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Figure"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -38132,6 +39330,13 @@
           },
           "problems": {
             "type": "integer"
+          },
+          "is_hit": {
+            "description": "a hit under the summary's default hit rule (the whole list, whatever its length; false while hit calls are withheld)",
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "required": [
@@ -38144,7 +39349,8 @@
           "flags",
           "flex",
           "engines",
-          "problems"
+          "problems",
+          "status"
         ]
       },
       "PageOfLigandResultRow": {
@@ -38209,7 +39415,31 @@
             "type": "array",
             "items": {
               "type": "object",
-              "additionalProperties": true
+              "additionalProperties": true,
+              "properties": {
+                "combined_score": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "complete": {
+                  "type": "boolean"
+                },
+                "ligand": {
+                  "type": "string"
+                },
+                "missing": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "complete",
+                "ligand"
+              ]
             }
           }
         },
@@ -38331,6 +39561,12 @@
                     "items": {
                       "type": "string"
                     }
+                  },
+                  "not_comparable": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
                   }
                 },
                 "required": [
@@ -38341,6 +39577,30 @@
                   "seeds",
                   "text"
                 ]
+              },
+              "hit_gate": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/HitGateDoc"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "hit_gated": {
+                "type": "boolean"
+              },
+              "hit_names": {
+                "description": "a preview: the first hits, at most 200; `hits` is the count",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "hit_names_truncated": {
+                "description": "`hit_names` lists fewer molecules than `hits` counts; whether one molecule is a hit is `is_hit` of its row or its page",
+                "type": "boolean"
               }
             },
             "required": [
@@ -38514,6 +39774,91 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "direction": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "lower_better",
+                  "higher_better"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "diversity": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "engine": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enrichment": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "hit_names": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "hit_names_truncated": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "hits": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "not_comparable": {
+            "description": "where the results of the screen differ (the same list as `found.comparable.not_comparable`)",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "rule": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "seeds": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
             ]
           }
         },
@@ -39261,7 +40606,8 @@
           "engines",
           "prep",
           "provenance",
-          "urls"
+          "urls",
+          "status"
         ]
       },
       "ExplainDoc": {
@@ -39912,6 +41258,9 @@
                 "rank_change"
               ]
             }
+          },
+          "mode": {
+            "type": "string"
           }
         },
         "required": [
@@ -39922,7 +41271,8 @@
           "replicates",
           "rows",
           "summary",
-          "movers"
+          "movers",
+          "mode"
         ]
       },
       "ExportIn": {
@@ -40231,12 +41581,16 @@
           },
           "preview": {
             "$ref": "#/components/schemas/ExportPreview"
+          },
+          "status_url": {
+            "type": "string"
           }
         },
         "required": [
           "export_id",
           "job",
-          "preview"
+          "preview",
+          "status_url"
         ]
       },
       "ExportDoc": {
@@ -40283,6 +41637,22 @@
           },
           "download_url": {
             "type": "string"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "request": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
           }
         },
         "required": [
@@ -40291,7 +41661,10 @@
           "files",
           "bytes",
           "ready",
-          "download_url"
+          "download_url",
+          "request",
+          "run_id",
+          "status"
         ]
       },
       "ScriptIn": {
@@ -40316,6 +41689,20 @@
             "type": "string",
             "pattern": "^[0-9a-f]{12}$",
             "description": "12 lowercase hex characters"
+          },
+          "library": {
+            "description": "with run_id / plan_id: the molecule file the script reads (default library.smi)",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workdir": {
+            "description": "with run_id / plan_id: where the script works (default ./ligandry_run)",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": true
@@ -41003,6 +42390,13 @@
               "type": "object",
               "additionalProperties": true
             }
+          },
+          "checks": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
           }
         },
         "required": [
@@ -41283,6 +42677,12 @@
                 "type": "null"
               }
             ]
+          },
+          "engines_ready": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -41300,7 +42700,8 @@
           "reason",
           "duration",
           "provenance",
-          "last_run"
+          "last_run",
+          "engines_ready"
         ]
       },
       "SamplesDoc": {
@@ -41364,6 +42765,25 @@
           },
           "draft_url": {
             "type": "string"
+          },
+          "engines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "plan_reason": {
+            "description": "why plan_id is null: no engine ready, or the planner's refusal",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pocket_id": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -41372,7 +42792,9 @@
           "draft_id",
           "plan_id",
           "plan_url",
-          "draft_url"
+          "draft_url",
+          "engines",
+          "pocket_id"
         ]
       },
       "Envelope": {
@@ -43738,6 +45160,16 @@
             "type": "boolean",
             "title": "Launch",
             "default": true
+          },
+          "decisions": {
+            "description": "answered decisions of the start gate, as at `POST /api/runs`: kind -> molecule name -> option id",
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
           }
         },
         "additionalProperties": false,
@@ -44719,6 +46151,1258 @@
         "required": [
           "url",
           "expires_at"
+        ]
+      },
+      "RunningScreenOut": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ]
+      },
+      "PreparedState": {
+        "description": "Where preparation stands when `prepared` is null or stale (`running`, `failed`, `stale`), with the sentence.",
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "none",
+              "running",
+              "done",
+              "failed",
+              "stale"
+            ]
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "job_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "RecordIntegrity": {
+        "description": "The Record's own check (API_CONTRACT 7.11): `stored` is the hash it was sealed with when its screen finished, `recomputed` the hash of the\nRecord as the stored results and the screen's meta make it now. They differ when something a hash covers changed after the seal. All\nthree are null while the screen is not over.",
+        "type": "object",
+        "properties": {
+          "stored": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recomputed": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "matches": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "Provenance": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "start": {
+            "type": "integer"
+          },
+          "end": {
+            "type": "integer"
+          },
+          "length": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source",
+          "start",
+          "end",
+          "length"
+        ]
+      },
+      "LockEntry": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "variant": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "HostFingerprintOut": {
+        "type": "object",
+        "properties": {
+          "glibc": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "arch": {
+            "type": "string"
+          },
+          "gpus": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "driver": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prefix": {
+            "type": "string"
+          },
+          "distro_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "arch",
+          "gpus",
+          "prefix"
+        ]
+      },
+      "NoticeOut": {
+        "description": "The Notice of API_CONTRACT 2.3: `id` is the instance, `code` the stable id.",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "info",
+              "heads_up",
+              "decision",
+              "blocker",
+              "failure",
+              "invalid"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "cause": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effect": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "raw": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subject": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "fixes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FixOut"
+            }
+          },
+          "evidence": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "measured_here",
+                  "your_history",
+                  "engine_docs",
+                  "estimate",
+                  "unverified"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "persistent": {
+            "type": "boolean"
+          },
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "code",
+          "severity",
+          "title"
+        ],
+        "additionalProperties": true
+      },
+      "FixOut": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "kind"
+        ],
+        "additionalProperties": true
+      },
+      "JobOut": {
+        "type": "object",
+        "properties": {
+          "job_id": {
+            "description": "12 lowercase hex characters",
+            "type": "string"
+          },
+          "kind": {
+            "description": "library.ingest | receptor.prepare | plan.audit | doctor | export | ... (contract 1.5)",
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "finished",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "events_url": {
+            "type": "string"
+          },
+          "result_url": {
+            "description": "where the result is read once the job finished",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "legacy alias of job_id; removed after M3",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "progress": {
+            "$ref": "#/components/schemas/Progress"
+          },
+          "result_ref": {
+            "description": "what the job produced (a receptor, an export, a report)",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Subject"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ApiError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_event_seq": {
+            "description": "sequence number of the newest event; -1 when there is none",
+            "type": "integer"
+          },
+          "epoch": {
+            "type": "integer"
+          },
+          "cancellable": {
+            "type": "boolean"
+          },
+          "cancel_requested": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "job_id",
+          "kind",
+          "status",
+          "events_url",
+          "id",
+          "title",
+          "created_at",
+          "progress",
+          "epoch",
+          "cancellable"
+        ]
+      },
+      "Progress": {
+        "type": "object",
+        "properties": {
+          "phase": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "done": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "total": {
+            "description": "null while unknown",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "indeterminate": {
+            "description": "no count to show: a spinner, not a bar",
+            "type": "boolean"
+          },
+          "elapsed_s": {
+            "type": "number"
+          }
+        }
+      },
+      "ApiError": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "description": "stable id such as E_NOT_SIGNED_IN; the message catalogue holds the sentences",
+            "type": "string"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "info",
+              "heads_up",
+              "decision",
+              "blocker",
+              "failure",
+              "invalid"
+            ]
+          },
+          "title": {
+            "description": "what happened, one sentence",
+            "type": "string"
+          },
+          "cause": {
+            "description": "why, with the evidence",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effect": {
+            "description": "what it affects",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fixes": {
+            "description": "what to do",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Fix"
+            }
+          },
+          "raw": {
+            "description": "the program's own words, quoted, never rewritten",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subject": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Subject"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_id": {
+            "description": "8 hex; also the X-Ligandry-Request-Id header",
+            "type": "string"
+          },
+          "fields": {
+            "description": "E_VALIDATION: which fields and why",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ValidationItem"
+            }
+          },
+          "detail": {
+            "description": "legacy: the former FastAPI payload; removed after M3"
+          }
+        },
+        "required": [
+          "code",
+          "severity",
+          "title"
+        ]
+      },
+      "Draft-Input": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "etag": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "draft_hash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "started"
+            ]
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "is_example": {
+            "type": "boolean"
+          },
+          "derived_from": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "target": {
+            "$ref": "#/components/schemas/TargetDraft"
+          },
+          "pocket": {
+            "$ref": "#/components/schemas/PocketDraft"
+          },
+          "molecules": {
+            "$ref": "#/components/schemas/MoleculesDraft-Input"
+          },
+          "engines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EngineDraft"
+            }
+          },
+          "consensus": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "flexibility": {
+            "$ref": "#/components/schemas/FlexibilityDraft"
+          },
+          "decisions": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DecisionAnswer"
+            }
+          },
+          "acks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Ack"
+            }
+          },
+          "trust_checks": {
+            "$ref": "#/components/schemas/TrustChecks"
+          },
+          "over_limit_remainder": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "skip_and_list",
+                  "fail_visibly"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "plan": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "needs_you": {
+            "type": "integer"
+          },
+          "audit": {
+            "$ref": "#/components/schemas/AuditDraft"
+          },
+          "policies": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "created": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TargetDraft": {
+        "type": "object",
+        "properties": {
+          "receptor_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "chains": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "waters": {
+            "type": "string",
+            "enum": [
+              "remove",
+              "keep",
+              "selected"
+            ]
+          },
+          "selected_waters": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "additives": {
+            "type": "string",
+            "enum": [
+              "remove",
+              "keep"
+            ]
+          },
+          "hetero": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "keep",
+                "remove"
+              ]
+            }
+          },
+          "ph": {
+            "type": "number",
+            "minimum": 0.0,
+            "maximum": 14.0
+          },
+          "hydrogens": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "keep",
+              "add"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "PocketDraft": {
+        "type": "object",
+        "properties": {
+          "box": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BoxIn-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "center": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "size": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "spacing": {
+            "type": "number",
+            "maximum": 2.0,
+            "exclusiveMinimum": 0.05
+          },
+          "padding": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0.0,
+            "maximum": 20.0
+          },
+          "source": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "pocket_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reference_file_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "way": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "BoxIn-Output": {
+        "type": "object",
+        "properties": {
+          "center": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "size": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          }
+        },
+        "required": [
+          "center",
+          "size"
+        ],
+        "additionalProperties": false
+      },
+      "MoleculesDraft-Input": {
+        "type": "object",
+        "properties": {
+          "library_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ligands": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LigandDraft"
+            }
+          },
+          "selection": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "exclude": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sample": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SampleDraft"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "conformer": {
+            "$ref": "#/components/schemas/ConformerDraft"
+          },
+          "controls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "shape": {
+            "type": "string",
+            "enum": [
+              "keep_file_3d",
+              "rebuild_all"
+            ]
+          },
+          "shape_seed": {
+            "type": "integer"
+          },
+          "retype": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              }
+            }
+          },
+          "retype_rule": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "recommended"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "LigandDraft": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "smiles": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sequence": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "SampleDraft": {
+        "type": "object",
+        "properties": {
+          "n": {
+            "type": "integer",
+            "minimum": 1.0
+          },
+          "seed": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "n",
+          "seed"
+        ],
+        "additionalProperties": false
+      },
+      "ConformerDraft": {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "enum": [
+              "file_or_build",
+              "rebuild"
+            ]
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "optimize": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "EngineDraft": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "use": {
+            "type": "boolean"
+          },
+          "preset": {
+            "type": "string",
+            "enum": [
+              "fast_triage",
+              "balanced",
+              "max_accuracy",
+              "custom"
+            ]
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "workers": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1.0,
+            "maximum": 64.0
+          },
+          "batch_size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1.0,
+            "maximum": 100000.0
+          },
+          "timeout_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "device": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seeds": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "seed": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "replicates": {
+            "type": "integer",
+            "enum": [
+              1,
+              3,
+              5
+            ]
+          },
+          "reads_file": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "pdbqt",
+                  "sdf"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "FlexibilityDraft": {
+        "description": "Contract 2.6 `FlexibilityOptions` as the draft carries it (only what the user changed is required).",
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "flexible",
+              "custom",
+              "rigid"
+            ]
+          },
+          "amides": {
+            "type": "string",
+            "enum": [
+              "frozen",
+              "flexible"
+            ]
+          },
+          "macrocycles": {
+            "type": "string",
+            "enum": [
+              "open",
+              "rigid"
+            ]
+          },
+          "macrocycle_allow_aromatic_cut": {
+            "type": "boolean"
+          },
+          "polar_h_rotors": {
+            "type": "string",
+            "enum": [
+              "flexible",
+              "frozen"
+            ]
+          },
+          "symmetric_tops": {
+            "type": "string",
+            "enum": [
+              "flexible",
+              "frozen"
+            ]
+          },
+          "esters": {
+            "type": "string",
+            "enum": [
+              "flexible",
+              "frozen"
+            ]
+          },
+          "freeze": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "ring_opening": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "gnina_input": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "pdbqt",
+              "sdf"
+            ]
+          },
+          "ack": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Ack"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ligands": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LigandFlexOverride"
+            }
+          },
+          "per_ligand": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "DecisionAnswer": {
+        "type": "object",
+        "properties": {
+          "option": {
+            "type": "string"
+          },
+          "at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "option"
+        ],
+        "additionalProperties": false
+      },
+      "TrustChecks": {
+        "type": "object",
+        "properties": {
+          "redock": {
+            "type": "boolean"
+          },
+          "controls_first": {
+            "type": "boolean"
+          },
+          "pilot": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "type": "integer"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "AuditDraft": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "full",
+              "sample"
+            ]
+          },
+          "sample_size": {
+            "type": "integer",
+            "minimum": 10.0
+          },
+          "seed": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReferenceIn": {
+        "type": "object",
+        "properties": {
+          "filename": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000000
+          }
+        },
+        "required": [
+          "text"
         ]
       }
     },

@@ -295,10 +295,12 @@ def test_the_operations_are_the_method_and_the_path_with_the_names_taken_out():
 def test_update_keeps_the_reason_of_what_is_still_a_difference_gives_new_ones_the_default_and_drops_what_is_fixed(tmp_path):
     path = tmp_path / "allow.json"
     path.write_text(json.dumps({"a: only in app": "needs the model typed", "b: only in file": "fixed since"}), encoding="utf-8")
-    fresh = drift.write_allow_list({"a: only in app": "only in app", "c: only in app": "only in app"}, path)
-    assert fresh == {"a: only in app": "needs the model typed", "c: only in app": drift.DEFAULT_REASON}
-    assert json.loads(path.read_text(encoding="utf-8")) == fresh
+    fresh = drift.write_allow_list({"a: only in app": "only in app", "c: untyped in app": "untyped in app", "e": "something else"}, path)
+    assert fresh == {"a: only in app": "needs the model typed", "c: untyped in app": drift.reason_for("untyped in app"), "e": drift.DEFAULT_REASON}
+    assert fresh["c: untyped in app"].startswith(drift.DEFAULT_REASON) and json.loads(path.read_text(encoding="utf-8")) == fresh
     assert drift.write_allow_list({"d": "x"}, path, reason="because")["d"] == "because"
+    path.write_text(json.dumps({"f": drift.DEFAULT_REASON, "g": "by hand"}), encoding="utf-8")                # a bare default becomes the category's, a hand-written reason stays
+    assert drift.write_allow_list({"f": "untyped in app", "g": "untyped in app"}, path) == {"f": drift.reason_for("untyped in app"), "g": "by hand"}
 
 
 def test_the_guard_builds_the_application_in_memory_and_never_reads_the_owners_installation(monkeypatch):
