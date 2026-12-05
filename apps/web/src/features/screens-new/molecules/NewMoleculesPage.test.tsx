@@ -78,6 +78,23 @@ function bindDraft(initial: Draft) {
   return () => doc;
 }
 
+/** The answer of a typed client call: what openapi-fetch resolves with when the request succeeded. */
+function ok<T>(data: T, status = 200) {
+  return { data, error: undefined, response: new Response(null, { status }) } as never;
+}
+
+/** An error the way the client's middleware throws it for a failed request (404 `E_NOT_FOUND`, 409 `REFERENCED`, ...). */
+function failure(status: number, code: string, title: string, extra: Record<string, unknown> = {}) {
+  return toAppError(status, { error: { code, severity: 'failure', title, cause: null, effect: null, fixes: [], raw: null, subject: null, request_id: 'req-test', ...extra } });
+}
+
+/** The seed of a page test: the settings, the sets and the first page of one set. */
+function seedLibrary(client: QueryClient, lib: LibrarySummary, rows: LigandRow[], extra: Record<string, unknown> = {}) {
+  client.setQueryData(keys.libraries(), [lib]);
+  client.setQueryData(keys.settings(), { appearance: {}, network: { work_offline: false }, privacy: { pdb_fetch: true }, storage: { upload_roots: [] } });
+  client.setQueryData(keys.library(lib.id, { limit: 200 }), { ...lib, offset: 0, limit: 200, ligands: rows, ...extra });
+}
+
 async function mountMolecules(seedClient: (client: QueryClient) => void) {
   window.scrollTo = (() => undefined) as typeof window.scrollTo;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } });
@@ -292,5 +309,440 @@ describe('NEW.MOLECULES page', () => {
     expect(postSpy).toHaveBeenCalledTimes(2);
 
     expect(unexplainedDisabledControls(container)).toEqual([]);
+  });
+});
+
+describe('NEW.MOLECULES controls (F154, F165)', () => {
+  beforeEach(() => {
+    wizard.reset();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
+  afterEach(() => {
+    wizard.reset();
+    vi.restoreAllMocks();
+  });
+
+  const controlDraft = (controls: string[]) =>
+    f.draftDoc({ molecules: { library_id: 'c1c2c3d4e5f6', selection: null, controls, shape: 'keep_file_3d', shape_seed: 1 } });
+  const controlsOf = () => wizard.getState().effective?.molecules.controls;
+
+  it('F154: None takes the control mark off with clear_role (the server reads role:null as "not given") and the draft follows the row the server returns', async () => {
+    const user = userEvent.setup();
+    const lib = makeSummary();
+    const rows = makeRows(3);
+    (rows[0] as { role: string | null }).role = 'control_binder';
+    bindDraft(controlDraft(['lig_1']));
+    const patchSpy = vi.spyOn(api, 'PATCH').mockImplementation((async () => ok({ ...rows[0], role: null })) as never);
+
+    await mountMolecules((client) => seedLibrary(client, lib, rows));
+    const select = (await screen.findByLabelText('Control: lig_1')) as HTMLSelectElement;
+    expect(select.value).toBe('control_binder');
+    expect(controlsOf()).toEqual(['lig_1']);
+
+    await user.selectOptions(select, 'none');
+
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
+    const [path, init] = patchSpy.mock.calls[0] as unknown as [string, { params: { path: { id: string; name: string } }; body: Record<string, unknown> }];
+    expect(path).toBe('/api/libraries/{id}/ligands/{name}');
+    expect(init.params.path).toEqual({ id: lib.id, name: 'lig_1' });
+    expect(init.body).toEqual({ clear_role: true });
+    await waitFor(() => expect(controlsOf()).toEqual([]));
+  });
+
+  it('F154: the draft lists a control only when the server says the molecule holds a role', async () => {
+    const user = userEvent.setup();
+    const lib = makeSummary();
+    const rows = makeRows(3);
+    bindDraft(controlDraft([]));
+    // The server keeps whatever the request could not change: its row still carries the role.
+    const patchSpy = vi.spyOn(api, 'PATCH').mockImplementation((async () => ok({ ...rows[1], role: 'control_nonbinder' })) as never);
+
+    await mountMolecules((client) => seedLibrary(client, lib, rows));
+    await user.selectOptions(await screen.findByLabelText('Control: lig_2'), 'control_nonbinder');
+
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
+    expect((patchSpy.mock.calls[0] as unknown as [string, { body: unknown }])[1].body).toEqual({ role: 'control_nonbinder' });
+    await waitFor(() => expect(controlsOf()).toEqual(['lig_2']));
+  });
+
+  it('F165: a molecule that is gone (404) is not made a control: the draft stays as it was and the server error is shown', async () => {
+    const user = userEvent.setup();
+    const lib = makeSummary();
+    const rows = makeRows(2);
+    bindDraft(controlDraft([]));
+    const patchSpy = vi.spyOn(api, 'PATCH').mockImplementation((async () => {
+      throw failure(404, 'E_NOT_FOUND', "No molecule named 'lig_1' in this set.");
+    }) as never);
+
+    await mountMolecules((client) => seedLibrary(client, lib, rows));
+    await user.selectOptions(await screen.findByLabelText('Control: lig_1'), 'control_binder');
+
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("No molecule named 'lig_1' in this set.")).toBeTruthy();
+    expect(controlsOf()).toEqual([]);
+  });
+});
+
+describe('NEW.MOLECULES salts and mixtures (F043)', () => {
+  beforeEach(() => {
+    wizard.reset();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
+  afterEach(() => {
+    wizard.reset();
+    vi.restoreAllMocks();
+  });
+
+  const SALT_TEXT = 'This entry has 3 separate pieces (a salt or a mixture). Keep the largest, or reject it.';
+  const saltPrechecks = [
+    { code: 'SALT', engine: null, text: SALT_TEXT, values: { fragments: 3 } },
+    { code: 'ELEMENT', engine: null, text: 'Contains Na: not every engine has parameters for it.', values: { elements: 'Na' } },
+    { code: 'ATOMTYPE_NO_MAP', engine: null, text: 'Halogens and phosphorus need extra affinity maps; the grid step adds them.', values: {} },
+  ];
+  const saltDraft = () => f.draftDoc({ molecules: { library_id: 'c1c2c3d4e5f6', selection: null, controls: [], shape: 'keep_file_3d', shape_seed: 1 } });
+
+  /** A set with a few multi-piece entries; the typed client is faked the way the server answers: PATCH changes the row, GET reads it back. */
+  function saltWorld(names: string[], decided: Record<string, 'largest' | 'reject'> = {}) {
+    const lib = makeSummary({ funnel: { read: 6, valid: 6, unique: 6, selected: 6, problems: 0, duplicates: 0, salts: names.length }, n_errors: 0, supplied_pdbqt: null });
+    const rows = makeRows(6).map((row) => {
+      const salty = names.includes(row.name);
+      return { ...row, prechecks: salty ? saltPrechecks : [], salt_choice: decided[row.name] ?? null } as unknown as LigandRow;
+    });
+    const choices: Record<string, string | null> = {};
+    const patchSpy = vi.spyOn(api, 'PATCH').mockImplementation((async (_path: string, init: { params: { path: { name: string } }; body: { salt_choice?: 'largest' | 'reject' } }) => {
+      const row = rows.find((r) => r.name === init.params.path.name)!;
+      (row as unknown as { salt_choice: string | null }).salt_choice = init.body.salt_choice ?? null;
+      choices[row.name] = init.body.salt_choice ?? null;
+      return ok(row);
+    }) as never);
+    const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (path: string, init?: { params?: { query?: { filter?: string } } }) => {
+      if (path === '/api/libraries') return ok([lib]);
+      if (path === '/api/engines') return ok([]);
+      if (path !== '/api/libraries/{id}') return ok({});
+      if (init?.params?.query?.filter === 'flag has SALT') {
+        const salty = rows.filter((r) => names.includes(r.name));
+        return ok({ rows: salty, next_cursor: null, total: salty.length, total_is_estimate: false, applied: { sort: 'seq', filter: 'flag has SALT', q: '' } });
+      }
+      return ok({ ...lib, offset: 0, limit: 200, ligands: rows });
+    }) as never);
+    return { lib, rows, patchSpy, getSpy, choices };
+  }
+
+  it('shows what each pre-check says (all of them) and a Keep the largest / Reject choice on a salt row; Keep the largest answers with salt_choice: largest', async () => {
+    const user = userEvent.setup();
+    const { lib, rows, patchSpy } = saltWorld(['lig_2']);
+    bindDraft(saltDraft());
+
+    const { container } = await mountMolecules((client) => seedLibrary(client, lib, rows));
+
+    // The bare code chips are one button per row that opens every sentence, the third one too.
+    const flags = await screen.findByRole('button', { name: /Pre-checks for lig_2/ });
+    expect(flags.textContent).toContain('SALT');
+    expect(flags.textContent).toContain('+1');
+    await user.click(flags);
+    expect(await screen.findByText(SALT_TEXT)).toBeTruthy();
+    expect(screen.getByText('Halogens and phosphorus need extra affinity maps; the grid step adds them.')).toBeTruthy();
+    await user.keyboard('{Escape}');
+
+    // Only the salt row asks for a choice.
+    expect(screen.queryByRole('button', { name: 'Keep the largest piece of lig_1' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Reject lig_2' })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Keep the largest piece of lig_2' }));
+
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
+    const [path, init] = patchSpy.mock.calls[0] as unknown as [string, { params: { path: { id: string; name: string } }; body: unknown }];
+    expect(path).toBe('/api/libraries/{id}/ligands/{name}');
+    expect(init.params.path).toEqual({ id: lib.id, name: 'lig_2' });
+    expect(init.body).toEqual({ salt_choice: 'largest' });
+    // The row says what was chosen once the server's row is read back.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Keep the largest piece of lig_2' }).getAttribute('aria-pressed')).toBe('true'));
+    expect(screen.getByRole('button', { name: 'Reject lig_2' }).getAttribute('aria-pressed')).toBe('false');
+    expect(unexplainedDisabledControls(container)).toEqual([]);
+  });
+
+  it('Reject sends salt_choice: reject', async () => {
+    const user = userEvent.setup();
+    const { lib, rows, patchSpy } = saltWorld(['lig_3']);
+    bindDraft(saltDraft());
+    await mountMolecules((client) => seedLibrary(client, lib, rows));
+
+    await user.click(await screen.findByRole('button', { name: 'Reject lig_3' }));
+
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
+    expect((patchSpy.mock.calls[0] as unknown as [string, { body: unknown }])[1].body).toEqual({ salt_choice: 'reject' });
+  });
+
+  it('answers every undecided salt of the set at once and leaves the ones that already have a choice alone', async () => {
+    const user = userEvent.setup();
+    const { lib, rows, patchSpy, choices } = saltWorld(['lig_1', 'lig_2', 'lig_4'], { lig_2: 'reject' });
+    bindDraft(saltDraft());
+    await mountMolecules((client) => seedLibrary(client, lib, rows));
+
+    expect(await screen.findByText(/3 entries are salts or mixtures/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Keep the largest piece of every undecided entry' }));
+
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(2));
+    expect(choices).toEqual({ lig_1: 'largest', lig_4: 'largest' });
+  });
+
+  it('shows the refusal when the set is used by a screen (409): its title and what it would change', async () => {
+    const user = userEvent.setup();
+    const { lib, rows, patchSpy } = saltWorld(['lig_1']);
+    patchSpy.mockImplementation((async () => {
+      throw failure(409, 'REFERENCED', 'This molecule set is used by 1 screen: Old screen.', { effect: 'Renaming or changing a molecule would change what those screens recorded.' });
+    }) as never);
+    bindDraft(saltDraft());
+    await mountMolecules((client) => seedLibrary(client, lib, rows));
+
+    await user.click(await screen.findByRole('button', { name: 'Reject lig_1' }));
+
+    expect(await screen.findByText('This molecule set is used by 1 screen: Old screen.')).toBeTruthy();
+    expect(screen.getByText('Renaming or changing a molecule would change what those screens recorded.')).toBeTruthy();
+  });
+});
+
+describe('NEW.MOLECULES the selection belongs to the draft (F158, F155, F165)', () => {
+  beforeEach(() => {
+    wizard.reset();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
+  afterEach(() => {
+    wizard.reset();
+    vi.restoreAllMocks();
+  });
+
+  type Held = { kind: 'all' | 'random' | 'query'; n?: number; seed?: number; filter?: string; count: number };
+  interface WorldSet {
+    id: string;
+    name: string;
+    held: Held;
+    unique?: number;
+    /** `pending`: the properties are on their way; `unavailable`: there is no chemistry worker. */
+    properties?: 'ready' | 'pending' | 'unavailable';
+  }
+  const SET_A = 'c1c2c3d4e5f6';
+  const SET_B = 'd1d2d3d4d5d6';
+
+  /** The saved sets as the server keeps them, with the typed client faked the way it answers: POST /selection changes what a set holds, GET reads it back. */
+  function world(sets: WorldSet[], queryKeeps = 5) {
+    const state = sets.map((s) => ({ ...s, held: { ...s.held }, unique: s.unique ?? 8, properties: s.properties ?? 'ready' }));
+    const byId = (id: string) => state.find((s) => s.id === id)!;
+    const doc = (s: (typeof state)[number]) => ({
+      kind: s.held.kind,
+      count: s.held.count,
+      total: s.unique,
+      names: null,
+      filter: s.held.filter ?? null,
+      q: null,
+      n: s.held.n ?? null,
+      seed: s.held.seed ?? null,
+      recorded: true,
+    });
+    const summary = (s: (typeof state)[number]) =>
+      makeSummary({
+        id: s.id,
+        name: s.name,
+        total: s.unique,
+        n_errors: 0,
+        supplied_pdbqt: null,
+        funnel: { read: s.unique, valid: s.unique, unique: s.unique, selected: s.held.count, problems: 0, duplicates: 0, salts: 0 },
+        selection: doc(s),
+        descriptors_ready: s.properties === 'ready',
+        validator: s.properties === 'ready' ? 'rdkit' : s.properties === 'pending' ? 'pending' : 'syntax',
+      });
+    const post = vi.spyOn(api, 'POST').mockImplementation((async (path: string, init: { params?: { path: { id: string } }; body: Record<string, unknown> }) => {
+      if (path === '/api/libraries/{id}/selection') {
+        const s = byId(init.params!.path.id);
+        const body = init.body as { kind: 'all' | 'random' | 'query'; n?: number; seed?: number; filter?: string };
+        s.held = { kind: body.kind, n: body.n, seed: body.seed, filter: body.filter, count: body.kind === 'all' ? s.unique : body.kind === 'query' ? queryKeeps : Math.min(body.n ?? 0, s.unique) };
+        return ok(doc(s));
+      }
+      if (path === '/api/libraries/{id}/filters/preview') return ok({ would_remove: s_unique(init.params!.path.id) - queryKeeps, would_keep: queryKeeps, sample: [] });
+      return ok({});
+    }) as never);
+    const s_unique = (id: string) => byId(id).unique;
+    vi.spyOn(api, 'GET').mockImplementation((async (path: string, init?: { params?: { path?: { id: string } } }) => {
+      if (path === '/api/libraries') return ok(state.map(summary));
+      if (path === '/api/engines') return ok([]);
+      if (path === '/api/libraries/{id}') {
+        const s = byId(init!.params!.path!.id);
+        return ok({ ...summary(s), offset: 0, limit: 200, ligands: makeRows(s.unique) });
+      }
+      return ok({});
+    }) as never);
+    return {
+      state,
+      selectionPosts: () =>
+        post.mock.calls
+          .filter((c) => c[0] === '/api/libraries/{id}/selection')
+          .map((c) => ({ id: (c[1] as { params: { path: { id: string } } }).params.path.id, body: (c[1] as { body: unknown }).body })),
+      seed: (client: QueryClient) => {
+        client.setQueryData(keys.libraries(), state.map(summary));
+        client.setQueryData(keys.settings(), { appearance: {}, network: { work_offline: false }, privacy: { pdb_fetch: true }, storage: { upload_roots: [] } });
+        for (const s of state) client.setQueryData(keys.library(s.id, { limit: 200 }), { ...summary(s), offset: 0, limit: 200, ligands: makeRows(s.unique) });
+      },
+    };
+  }
+
+  const draftOn = (id: string | null, selection: unknown = null) =>
+    f.draftDoc({ molecules: { library_id: id, selection, controls: [], shape: 'keep_file_3d', shape_seed: 1 } } as never);
+  const selectedTile = () => screen.getByText('Selected', { selector: 'dt' }).nextElementSibling?.textContent;
+  const modeRadio = (name: RegExp) => screen.getByRole('radio', { name }).getAttribute('data-state');
+  const draftSelection = () => wizard.getState().effective?.molecules.selection as Record<string, unknown> | null | undefined;
+
+  it('F158: a set that another screen left with a subset is put back to all when a new screen chooses it, so Use all is never next to a smaller Selected count', async () => {
+    const user = userEvent.setup();
+    const w = world([{ id: SET_A, name: 'Kinase set', held: { kind: 'random', n: 3, seed: 1, count: 3 } }]);
+    bindDraft(draftOn(null));
+    const { container } = await mountMolecules((client) => w.seed(client));
+
+    await user.click(container.querySelector(`[data-library-choice="${SET_A}"]`) as HTMLElement);
+
+    await waitFor(() => expect(w.selectionPosts()).toEqual([{ id: SET_A, body: { kind: 'all' } }]));
+    await waitFor(() => expect(selectedTile()).toBe('8'));
+    expect(modeRadio(/All unique valid molecules/)).toBe('checked');
+    expect(draftSelection() ?? null).toBeNull();
+  });
+
+  it('F158: a draft that says all puts the set back to all when its Molecules step opens on a set another screen filtered', async () => {
+    const w = world([{ id: SET_A, name: 'Kinase set', held: { kind: 'query', filter: 'mw<=100', count: 2 } }]);
+    bindDraft(draftOn(SET_A));
+    await mountMolecules((client) => w.seed(client));
+
+    await waitFor(() => expect(w.selectionPosts()).toEqual([{ id: SET_A, body: { kind: 'all' } }]));
+    await waitFor(() => expect(selectedTile()).toBe('8'));
+  });
+
+  it('F158: a draft that has a filter asks the set for that filter when the set holds something else, and keeps its own record', async () => {
+    const filtered = { kind: 'query', count: 5, total: 8, names: null, filter: 'mw<=500', q: null, n: null, seed: null, recorded: true };
+    const w = world([{ id: SET_A, name: 'Kinase set', held: { kind: 'all', count: 8 } }]);
+    bindDraft(draftOn(SET_A, filtered));
+    await mountMolecules((client) => w.seed(client));
+
+    await waitFor(() => expect(w.selectionPosts()).toEqual([{ id: SET_A, body: { kind: 'query', filter: 'mw<=500' } }]));
+    expect(draftSelection()).toMatchObject({ kind: 'query', filter: 'mw<=500' });
+  });
+
+  it('F158: a set that already holds what the draft needs is left alone', async () => {
+    const w = world([{ id: SET_A, name: 'Kinase set', held: { kind: 'all', count: 8 } }]);
+    bindDraft(draftOn(SET_A, { kind: 'random', n: 3, seed: 5, count: 3, total: 8, names: null, filter: null, q: null, recorded: true }));
+    await mountMolecules((client) => w.seed(client));
+
+    expect(await screen.findByText('Random sample of 3, seed 5.')).toBeTruthy();
+    expect(selectedTile()).toBe('3');
+    expect(w.selectionPosts()).toEqual([]);
+  });
+
+  it('F158: a random sample is the draft\'s own: the set is offered whole and the sample is recorded with its size and seed, never written to the shared set', async () => {
+    const user = userEvent.setup();
+    const w = world([{ id: SET_A, name: 'Kinase set', held: { kind: 'all', count: 8 } }]);
+    bindDraft(draftOn(SET_A));
+    await mountMolecules((client) => w.seed(client));
+
+    await user.click(await screen.findByRole('radio', { name: /Random sample of N/ }));
+    const n = screen.getByRole('textbox', { name: /Sample size N/ });
+    await user.clear(n);
+    await user.type(n, '3');
+    await user.click(screen.getByRole('button', { name: 'Apply random sample' }));
+
+    await waitFor(() => expect(draftSelection()).toMatchObject({ kind: 'random', n: 3, count: 3, total: 8 }));
+    expect(w.selectionPosts().map((p) => (p.body as { kind: string }).kind)).toEqual(['all']);
+    expect(selectedTile()).toBe('3');
+    expect(w.state[0]!.held.kind).toBe('all');
+  });
+
+  it('F155: Turn filter on waits, and says why, while the molecules\' properties are being calculated; the page asks again until they are ready', async () => {
+    const w = world([{ id: SET_A, name: 'Kinase set', held: { kind: 'all', count: 8 }, properties: 'pending' }]);
+    bindDraft(draftOn(SET_A));
+    const { container } = await mountMolecules((client) => w.seed(client));
+
+    const apply = (await screen.findByRole('button', { name: /Turn filter on/ })) as HTMLButtonElement;
+    expect(apply.disabled).toBe(true);
+    expect(screen.getAllByText('The molecules\' properties are still being calculated, so a filter cannot be checked yet.').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: /Drug-like/ })).toBeNull();
+    expect(unexplainedDisabledControls(container)).toEqual([]);
+
+    w.state[0]!.properties = 'ready';
+    await waitFor(() => expect(screen.queryByText('The molecules\' properties are still being calculated, so a filter cannot be checked yet.')).toBeNull(), { timeout: 5000 });
+    expect(screen.getByRole('button', { name: /Drug-like/ })).toBeTruthy();
+  });
+
+  it('F155: without the chemistry worker the properties never come, and the page says so instead of waiting', async () => {
+    const w = world([{ id: SET_A, name: 'Kinase set', held: { kind: 'all', count: 8 }, properties: 'unavailable' }]);
+    bindDraft(draftOn(SET_A));
+    await mountMolecules((client) => w.seed(client));
+
+    expect((await screen.findAllByText('The molecules\' properties were not calculated for this set (they need the RDKit chemistry environment), so a filter cannot be checked.')).length).toBeGreaterThan(0);
+    expect((screen.getByRole('button', { name: /Turn filter on/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('F155: a preview made for one set is not offered for the next, and its expression is not carried over', async () => {
+    const user = userEvent.setup();
+    const w = world([
+      { id: SET_A, name: 'Kinase set', held: { kind: 'all', count: 8 } },
+      { id: SET_B, name: 'Fragment set', held: { kind: 'all', count: 8 } },
+    ]);
+    bindDraft(draftOn(SET_A));
+    const { container } = await mountMolecules((client) => w.seed(client));
+
+    await user.click(await screen.findByRole('button', { name: /Drug-like/ }));
+    expect(await screen.findByText(/Turning this on would remove 3 molecules and keep 5/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: /Turn filter on/ }) as HTMLButtonElement).disabled).toBe(false);
+
+    await user.click(container.querySelector(`[data-library-choice="${SET_B}"]`) as HTMLElement);
+
+    await waitFor(() => expect(screen.queryByText(/Turning this on would remove 3 molecules and keep 5/)).toBeNull());
+    expect((screen.getByRole('button', { name: /Turn filter on/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('textbox', { name: /Filter expression/ }) as HTMLInputElement).value).toBe('');
+  });
+
+  it('F155: a preview and Turn filter on count the same molecules: with a filter already on, another cannot be checked until it is turned off', async () => {
+    const user = userEvent.setup();
+    const on = { kind: 'query', count: 5, total: 8, names: null, filter: 'mw<=500', q: null, n: null, seed: null, recorded: true };
+    const w = world([{ id: SET_A, name: 'Kinase set', held: { kind: 'query', filter: 'mw<=500', count: 5 } }]);
+    bindDraft(draftOn(SET_A, on));
+    await mountMolecules((client) => w.seed(client));
+
+    expect((await screen.findByRole('button', { name: 'Check how many it would remove' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getAllByText('A filter is on. It chooses from the whole set: turn it off to check another expression.').length).toBeGreaterThan(0);
+    expect(modeRadio(/All unique valid molecules/)).toBe('unchecked');
+
+    await user.click(screen.getByRole('button', { name: 'Turn filter off (use all)' }));
+    await waitFor(() => expect(w.selectionPosts()).toEqual([{ id: SET_A, body: { kind: 'all' } }]));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Check how many it would remove' }) as HTMLButtonElement).disabled).toBe(false)); // the expression is still there
+    expect(screen.queryByText('A filter is on. It chooses from the whole set: turn it off to check another expression.')).toBeNull();
+  });
+
+  it('F155: a filter that no molecule passes cannot be turned on: there would be nothing to dock', async () => {
+    const user = userEvent.setup();
+    const w = world([{ id: SET_A, name: 'Kinase set', held: { kind: 'all', count: 8 } }], 0);
+    bindDraft(draftOn(SET_A));
+    await mountMolecules((client) => w.seed(client));
+
+    await user.type(await screen.findByRole('textbox', { name: /Filter expression/ }), 'mw<=10');
+    await user.click(screen.getByRole('button', { name: 'Check how many it would remove' }));
+
+    expect(await screen.findByText(/Turning this on would remove 8 molecules and keep 0/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: /Turn filter on/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getAllByText('No molecule passes this filter, so there would be nothing to dock.').length).toBeGreaterThan(0);
+  });
+
+  it('F165: a set that is gone (404) when a selection is applied is not recorded in the draft: the error is shown', async () => {
+    const user = userEvent.setup();
+    const w = world([{ id: SET_A, name: 'Kinase set', held: { kind: 'all', count: 8 } }]);
+    bindDraft(draftOn(SET_A));
+    await mountMolecules((client) => w.seed(client));
+    vi.mocked(api.POST).mockImplementation((async () => {
+      throw failure(404, 'E_NOT_FOUND', 'No molecule set has this id.');
+    }) as never);
+
+    await user.click(await screen.findByRole('radio', { name: /Random sample of N/ }));
+    await user.click(screen.getByRole('button', { name: 'Apply random sample' }));
+
+    expect(await screen.findByText('No molecule set has this id.')).toBeTruthy();
+    expect(draftSelection() ?? null).toBeNull();
   });
 });

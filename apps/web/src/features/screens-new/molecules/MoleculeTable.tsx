@@ -6,7 +6,9 @@ import type { LigandRow } from '../../../shared/api';
 import { formatCount, formatDecimal } from '../../../shared/lib';
 import { copy } from '../../../shared/messages';
 import { useSearchFocus } from '../../../shared/shell';
-import { Button, Select, Tag, TextField } from '../../../shared/ui';
+import { Button, Select, TextField } from '../../../shared/ui';
+import type { SaltChoice } from './model';
+import { PrecheckFlags, SaltChoiceButtons } from './RowFlags';
 
 export interface MoleculeTableProps {
   rows: LigandRow[];
@@ -17,9 +19,15 @@ export interface MoleculeTableProps {
   loadingMore: boolean;
   onLoadMore: () => void;
   onRoleChange: (name: string, role: 'control_binder' | 'control_nonbinder' | null) => void;
+  /** A salt or a mixture: keep its largest piece, or reject the entry. */
+  onSaltChoice: (name: string, choice: SaltChoice) => void;
+  /** The molecule whose salt choice is being saved. */
+  saltBusy?: string | null;
 }
 
 const ROW_HEIGHT = 44;
+/** One template for the header and every row; the last column holds the pre-check chips and the salt choice. */
+const GRID = 'grid grid-cols-[minmax(9rem,1.4fr)_minmax(6rem,0.9fr)_5rem_5rem_5rem_4.5rem_6.5rem_9.5rem_minmax(18rem,1.6fr)] items-center gap-2';
 
 function shapeLabel(row: LigandRow): string {
   const kind = (row as { shape?: { kind?: string } }).shape?.kind;
@@ -37,6 +45,8 @@ export function MoleculeTable({
   loadingMore,
   onLoadMore,
   onRoleChange,
+  onSaltChoice,
+  saltBusy = null,
 }: MoleculeTableProps) {
   const parentRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -82,10 +92,7 @@ export function MoleculeTable({
         <div role="table" aria-label={copy('plan.molecules.table.title')}>
           {/* Sticky header */}
           <div role="rowgroup" className="sticky top-0 z-10">
-            <div
-              role="row"
-              className="grid grid-cols-[minmax(9rem,1.4fr)_minmax(6rem,0.9fr)_5rem_5rem_5rem_4.5rem_6.5rem_9.5rem_minmax(6rem,1fr)] items-center gap-2 border-b border-line bg-surface-2 px-3 py-2 text-xs font-[600] text-ink-2"
-            >
+            <div role="row" className={`${GRID} border-b border-line bg-surface-2 px-3 py-2 text-xs font-[600] text-ink-2`}>
               <span role="columnheader">{copy('plan.molecules.table.col.name')}</span>
               <span role="columnheader">{copy('plan.molecules.table.col.source')}</span>
               <span role="columnheader" className="text-right">{copy('plan.molecules.table.col.heavy')}</span>
@@ -115,7 +122,6 @@ export function MoleculeTable({
                 ? `${row.source.file}:${row.source.line}`
                 : row.source.file
               : '—';
-            const prechecks = row.prechecks ?? [];
             return (
               <div
                 key={row.name}
@@ -129,7 +135,7 @@ export function MoleculeTable({
                   height: `${ROW_HEIGHT}px`,
                   transform: `translateY(${vRow.start}px)`,
                 }}
-                className="grid grid-cols-[minmax(9rem,1.4fr)_minmax(6rem,0.9fr)_5rem_5rem_5rem_4.5rem_6.5rem_9.5rem_minmax(6rem,1fr)] items-center gap-2 border-b border-line px-3 text-xs hover:bg-hover"
+                className={`${GRID} border-b border-line px-3 text-xs hover:bg-hover`}
               >
                 <span role="cell" className="mono truncate font-[500] text-ink" title={row.smiles ?? row.sequence ?? row.name}>
                   {row.name}
@@ -165,10 +171,9 @@ export function MoleculeTable({
                     onChange={(v) => onRoleChange(row.name, v === 'none' ? null : (v as 'control_binder' | 'control_nonbinder'))}
                   />
                 </div>
-                <div role="cell" className="flex flex-wrap gap-1 overflow-hidden">
-                  {prechecks.slice(0, 2).map((p) => (
-                    <Tag key={p.code}>{p.code}</Tag>
-                  ))}
+                <div role="cell" className="flex min-w-0 items-center gap-2">
+                  <PrecheckFlags row={row} />
+                  <SaltChoiceButtons row={row} busy={saltBusy} onChoose={onSaltChoice} />
                 </div>
               </div>
             );
