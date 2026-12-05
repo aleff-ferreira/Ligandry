@@ -44,7 +44,9 @@ _health_lock = threading.Lock()
 
 def context_for(system: Optional["SystemInfo"], own_opencl: bool = False) -> _rules.Context:
     """A rule context that holds only host facts (no settings), for availability and the card's standing notices. `own_opencl`: the installed component
-    carries its own OpenCL runtime, so the host not having one is no reason to block it."""
+    carries its own OpenCL runtime, so the host not having one is no reason to block it. `online` stays at its default: Work offline is a switch
+    the person flips, not a fact about the host, and the rules it feeds (B2-MSA-OFFLINE) read a draft's parameters, so the plan and the legacy
+    start set it where those are known."""
     if system is None:
         return _rules.Context()
     return _rules.Context(gpu_compute_capabilities=[g.compute_cap for g in system.gpus if g.compute_cap],

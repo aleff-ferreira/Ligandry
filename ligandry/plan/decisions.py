@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from ..messages import load
 from . import copy
 from .metals import COORDINATION_REACH
 from .models import Ack, Affects, AnsweredBy, Decision, DecisionAnswer, DecisionOption, Fix, RIGID_ACK_TEXT_VERSION, pointer_token
@@ -186,13 +187,16 @@ def nonstandard_residue(residue: str, count: int, standard: Optional[str]) -> De
                  _option(did, "remove", "Remove", "Taken out of the protein before docking.")])
 
 
-def msa_server(engine_id: str) -> Decision:
+def msa_server(engine_id: str, online: bool = True) -> Decision:
+    """The Boltz-2 alignment, with no default. While Work offline is on (`online` false) the server option stays in the list with its
+    reason and cannot be chosen: nothing may be sent to it (UX_SPEC 4.4, 7.4)."""
     did = f"msa_server:{engine_id}"
     return Decision(
         id=did, kind="msa_server", affects=Affects(ligands=0, engines=[engine_id]), step="engines",
         question="Boltz-2 needs an evolutionary alignment of your protein. Use the free ColabFold server (your protein's "
                  "sequence is sent to api.colabfold.com), choose your own alignment file, or skip it (less accurate).",
-        options=[_option(did, "colabfold", "Use the ColabFold server", "Your protein's sequence is sent to api.colabfold.com."),
+        options=[_option(did, "colabfold", "Use the ColabFold server", "Your protein's sequence is sent to api.colabfold.com.",
+                         available=online, why_not=None if online else load().text("engines.msa_server.option.server.offline")),
                  _option(did, "own_file", "Use my own alignment file", "Nothing leaves this computer."),
                  _option(did, "skip", "Skip the alignment", "Less accurate predictions.")])
 
@@ -250,8 +254,11 @@ def apply_answers(decisions: List[Decision], answers: Dict[str, DecisionAnswer],
         if answer is None:
             continue
         option = next((o for o in decision.options if o.id == answer.option), None)
-        if option is None or not option.available:
+        if option is None:
             problems.append((decision.id, f"{decision.id}: '{answer.option}' is not one of its options"))
+            continue
+        if not option.available:                                  # listed, with its reason, and not the person's to choose now
+            problems.append((decision.id, f"{decision.id}: '{answer.option}' cannot be chosen now" + (f". {option.why_not}" if option.why_not else "")))
             continue
         carried_by = CARRIED_BY_THE_DRAFT.get((decision.kind, option.id))
         if carried_by:
