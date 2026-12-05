@@ -597,7 +597,7 @@ def prepare(doc: Dict[str, Any], prefix: Optional[Path] = None, log: Optional[An
     d = root() / doc["id"]
     outdir = d / "prepared"
     shutil.rmtree(outdir, ignore_errors=True)
-    t0 = time.time()
+    t0 = time.monotonic()                                            # the seconds shown on the prepared card: a clock that does not step back
     doc["prepared"] = {"state": "running", "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "job_id": doc.get("prepare_job")}
     save(doc)
     pdb_source: Optional[str] = None
@@ -647,7 +647,7 @@ def prepare(doc: Dict[str, Any], prefix: Optional[Path] = None, log: Optional[An
         "atom_types": types, "polar_hydrogens": sum(1 for t in atom_types if t == "HD"),
         "hydrogens_added": hydrogens_added, "ph_used": doc["choices"]["ph"] if hydrogens_added else None,
         "histidines_applied": his_applied, "histidines_propka": his_propka, "metal_warnings": metal_warnings,
-        "changes": changes, "seconds": round(time.time() - t0, 2),
+        "changes": changes, "seconds": round(time.monotonic() - t0, 2),
         "text": what_we_changed(doc, changes, hydrogens_added, hashlib.sha256(data).hexdigest()),
         "actions": actions,
         "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "evidence": "measured_here", "options_hash": options,

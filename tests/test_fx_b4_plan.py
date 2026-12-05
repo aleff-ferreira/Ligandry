@@ -174,7 +174,7 @@ def apply_ops(document, ops):
     return merge_patch(document, {top: patched[top] for top in {op["path"].lstrip("/").split("/")[0] for op in ops}})
 
 
-def failing_preparation(monkeypatch, failures):
+def failing_preparation(monkeypatch, failures, seconds=1.25):
     """The audit of molecules that are given as SMILES, with `failures` (name -> (why, code)) the molecules the worker could not prepare."""
     from pathlib import Path
     from types import SimpleNamespace
@@ -189,6 +189,7 @@ def failing_preparation(monkeypatch, failures):
         def __init__(self, ligands):
             sent = {l.name for l in ligands}                                                           # only the molecules it was given can fail
             self.done = self.total = len(ligands)
+            self.seconds = seconds                                                                     # measured by the job with a clock that does not step back
             self.result = SimpleNamespace(errors={n: why for n, (why, _) in failures.items() if n in sent},
                                           codes={n: code for n, (_, code) in failures.items() if n in sent})
 
@@ -239,3 +240,46 @@ def test_a_decision_about_a_molecule_with_a_slash_in_its_name_can_be_answered_by
     plain = D.rigid_body_found("warfarin", 3, True).options[0].patch                                         # names without either character are written as before
     assert plain == [{"op": "add", "path": "/decisions/rigid_body_found:warfarin", "value": {"option": "re_prepare"}}]
     assert D.over_limit("adg", "AutoDock-GPU", ["m"], "free bonds", 57, 60, "2026-12-01T00:00:00", "probe").options[0].patch[0]["path"] == "/decisions/over_limit:adg"
+
+
+# ---- F326: a duration of ours is measured with a clock that does not step back ---------------------------------------------------------
+def test_the_seconds_of_an_audit_come_from_a_monotonic_clock_and_are_never_negative(monkeypatch, tmp_path):
+    """This WSL2's wall clock steps back by a second or two about every thirty seconds: `finished - started` of two `time.time()` readings was
+    -1.5 s for an audit during which it did, and the Plan's `audit.seconds` said so."""
+    from types import SimpleNamespace
+
+    from ligandry.engines import Ligand
+    from ligandry.plan import audit as audit_module
+
+    wall = {"now": 1000.0}
+    monkeypatch.setattr(audit_module.time, "time", lambda: wall["now"])
+
+    def prepare(ligands, directory, prefix, formats, **kwargs):
+        wall["now"] -= 1.5                                                                             # the wall clock steps back while the molecules are prepared
+        return SimpleNamespace(errors={}, codes={}, audits={}, ligands=list(ligands))
+
+    monkeypatch.setattr(audit_module, "prepare_ligands", prepare)
+    job = audit_module.start_audit("fx-b4-wall-clock", [Ligand("a", "CCO")], tmp_path, tmp_path, {}, {}, 42, True)
+    job.wait(20)
+    assert job.state == "done" and job.finished is not None and job.finished < job.started                 # the wall readings do go backwards ...
+    assert job.seconds is not None and 0 <= job.seconds < 5                                                  # ... the duration does not
+
+
+def test_the_plan_reports_the_audit_seconds_of_the_job_and_never_a_negative_one(home, tmp_path, monkeypatch):
+    failing_preparation(monkeypatch, {})
+    doc = draft_doc(tmp_path, [{"name": "m", "smiles": "CCO"}], ("fakepdbqt",))
+    ctx = PlanContext(prefix=home, data_dir=home, wait=True, engines={"fakepdbqt": FakePdbqt()})
+    assert compute_plan(Draft(**doc), ctx)[0].audit.seconds == 1.25
+    failing_preparation(monkeypatch, {}, seconds=-3.0)                                                       # a duration that was measured negative is clamped
+    assert compute_plan(Draft(**doc), ctx)[0].audit.seconds == 0.0
+
+
+def test_the_last_run_of_a_sample_does_not_show_a_negative_duration(monkeypatch):
+    from ligandry import targets
+    from ligandry.api import samples
+
+    run = {"id": "r1", "status": "done", "config": {"sample_id": "s1"}, "finished": 1000.0, "started": 1001.5, "created": 999.0}   # the clock stepped back
+    monkeypatch.setattr(targets, "run_configs", lambda: [run])
+    assert samples._last_run("s1")["seconds"] == 0.0
+    monkeypatch.setattr(targets, "run_configs", lambda: [{**run, "started": 990.0}])
+    assert samples._last_run("s1")["seconds"] == 10.0

@@ -276,7 +276,7 @@ def _last_run(sample_id: str) -> Optional[Dict[str, Any]]:
     finished = run.get("finished")
     started = run.get("started") or run.get("created")
     return {"run_id": run["id"], "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(finished)) if finished else None,
-            "seconds": round(finished - started, 1) if finished and started else None}
+            "seconds": round(max(0.0, finished - started), 1) if finished and started else None}       # two wall-clock readings: never negative
 
 
 def _doc(sample_id: str, manifest: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
