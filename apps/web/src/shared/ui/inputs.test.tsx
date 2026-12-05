@@ -124,6 +124,92 @@ describe('NumberField never rewrites what the person is typing', () => {
   });
 });
 
+// F239: a decimal comma (0,375 in Brazil, Germany, France) used to lose its comma and become a number a thousand times larger, with no message.
+describe('NumberField and a comma in the number', () => {
+  const setup = (props: Partial<Parameters<typeof NumberField>[0]> = {}) => {
+    const onChange = vi.fn();
+    render(<NumberField label="Spacing" value={null} onChange={onChange} decimals={3} {...props} />);
+    return { onChange, box: screen.getByRole('textbox', { name: 'Spacing' }) as HTMLInputElement };
+  };
+
+  it('reads a decimal comma as the decimal mark: 0,375 is 0.375, and says how it was read', async () => {
+    const { onChange, box } = setup();
+    await userEvent.type(box, '0,375');
+    expect(onChange).toHaveBeenLastCalledWith(0.375);
+    expect(onChange).not.toHaveBeenCalledWith(375);
+    expect(box.value).toBe('0,375');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('Read as 0.375')).not.toBeNull();
+  });
+
+  it.each([
+    ['2,5', 2.5],
+    ['1,5', 1.5],
+    ['12,34', 12.34],
+    ['-0,5', -0.5],
+  ])('reads %s as %s, not as the digits glued together', async (text, expected) => {
+    const { onChange } = setup();
+    await userEvent.type(screen.getByRole('textbox', { name: 'Spacing' }), text);
+    expect(onChange).toHaveBeenLastCalledWith(expected);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('refuses a comma that could be a decimal mark or a thousands separator, names both readings and writes neither', async () => {
+    const { onChange } = setup();
+    await userEvent.type(screen.getByRole('textbox', { name: 'Spacing' }), '1,234');
+    expect(screen.getByRole('alert').textContent).toBe('“1,234” could be 1.234 or 1234. Write 1.234 with a point, or 1234 with no separator.');
+    expect(onChange).not.toHaveBeenCalledWith(1234);
+    expect(onChange).not.toHaveBeenCalledWith(1.234);
+    expect(screen.queryByText(/^Read as/)).toBeNull();
+  });
+
+  it('refuses a pasted 12,345 as a whole: nothing is written', async () => {
+    const { onChange, box } = setup();
+    box.focus();
+    await userEvent.paste('12,345');
+    expect(screen.getByRole('alert').textContent).toContain('could be 12.345 or 12345');
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('reads a thousands separator only in exact groups, and says how it was read', async () => {
+    const { onChange, box } = setup({ decimals: 0 });
+    box.focus();
+    await userEvent.paste('1,234,567');
+    expect(onChange).toHaveBeenLastCalledWith(1234567);
+    expect(screen.getByText('Read as 1234567')).not.toBeNull();
+    await userEvent.clear(box);
+    await userEvent.paste('1.234,5');
+    expect(onChange).toHaveBeenLastCalledWith(1234.5);
+  });
+
+  it('says only that it is not a number when the commas fit no reading', async () => {
+    const { onChange } = setup();
+    await userEvent.type(screen.getByRole('textbox', { name: 'Spacing' }), '1,2,3');
+    expect(screen.getByRole('alert').textContent).toBe('Enter a number');
+    expect(onChange).toHaveBeenLastCalledWith(1.2);
+  });
+
+  it('takes a point at the end while the person is still typing: 5. is 5, and 2.25 arrives as typed', async () => {
+    const { onChange, box } = setup();
+    await userEvent.type(box, '2.');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(onChange).toHaveBeenLastCalledWith(2);
+    await userEvent.type(box, '25');
+    expect(onChange).toHaveBeenLastCalledWith(2.25);
+    expect(box.value).toBe('2.25');
+  });
+
+  it('keeps the comma the person typed while the field echoes the value back, and shows the value in the interface notation when it changes from outside', async () => {
+    let set: (v: number | null) => void = () => undefined;
+    render(<Echo initial={null} decimals={3} expose={(f) => (set = f)} />);
+    await userEvent.type(input(), '0,375');
+    expect(input().value).toBe('0,375');
+    act(() => set(0.5));
+    expect(input().value).toBe('0.500');
+    expect(screen.queryByText(/^Read as/)).toBeNull();
+  });
+});
+
 describe('TermHelp', () => {
   it('draws nothing for a term the glossary does not hold, or for none', () => {
     const { container, rerender } = render(<TermHelp term="no_such_term" />);

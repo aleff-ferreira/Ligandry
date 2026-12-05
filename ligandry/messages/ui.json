@@ -302,6 +302,8 @@
   "ui.number.increase": "Increase",
   "ui.number.decrease": "Decrease",
   "ui.number.not_a_number": "Enter a number",
+  "ui.number.ambiguous": "“{text}” could be {decimal} or {whole}. Write {decimal} with a point, or {whole} with no separator.",
+  "ui.number.read_as": "Read as {value}",
   "ui.slider.recommended": "recommended {min} to {max}",
   "ui.slider.engine_default": "engine default: {value}",
   "ui.seed.label": "Random seed",
