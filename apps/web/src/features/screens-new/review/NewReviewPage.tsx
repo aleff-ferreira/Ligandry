@@ -4,9 +4,8 @@
 // Decision is open or the plan went stale, which this page shows inline with the changes (AC-NEW.REVIEW-01, -02). Owner: W6.
 import { useNavigate } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { z } from 'zod';
 import type { Notice } from '../../../shared/api';
-import { formatCount, formatHash, storageGet, storageSet } from '../../../shared/lib';
+import { formatCount, formatHash, storageGet, storageSet, z } from '../../../shared/lib';
 import { copy } from '../../../shared/messages';
 import {
   DecisionInbox,

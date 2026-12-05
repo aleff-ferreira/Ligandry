@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { z } from 'zod';
+import { z } from './zod';
 import { csvList, decodeFilters, decodeSearch, encodeFilters, encodeSearch, type Filter } from './url-state';
 
 const schema = z.object({

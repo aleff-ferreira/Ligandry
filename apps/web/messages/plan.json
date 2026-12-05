@@ -891,7 +891,10 @@
   "plan.target.report.models_help": "This file holds {count} models of the same protein. Using model {chosen}.",
   "plan.target.report.altlocs": "Alternate positions",
   "plan.target.report.altlocs_none": "None.",
-  "plan.target.report.altlocs_some": "{count} atoms have alternate positions. Choice: {choice}.",
+  "plan.target.report.altlocs_some": {
+    "one": "{n} atom has alternate positions. Choice: {choice}.",
+    "other": "{n} atoms have alternate positions. Choice: {choice}."
+  },
   "plan.target.report.altloc_occ": "Highest occupancy (A when equal)",
   "plan.target.report.altloc_a": "Conformer A",
   "plan.target.report.altloc_b": "Conformer B",
@@ -904,8 +907,14 @@
   "plan.target.report.h_partial": "Partially present ({count}). Preparation will complete hydrogens at pH {ph}.",
   "plan.target.report.waters": "Water",
   "plan.target.report.waters_none": "No crystallographic waters found.",
-  "plan.target.report.waters_remove": "{count} waters are removed. Keep crystallographic waters only if you know a bridging water matters.",
-  "plan.target.report.waters_keep": "{count} waters are kept as part of the receptor.",
+  "plan.target.report.waters_remove": {
+    "one": "{n} water is removed. Keep crystallographic waters only if you know a bridging water matters.",
+    "other": "{n} waters are removed. Keep crystallographic waters only if you know a bridging water matters."
+  },
+  "plan.target.report.waters_keep": {
+    "one": "{n} water is kept as part of the receptor.",
+    "other": "{n} waters are kept as part of the receptor."
+  },
   "plan.target.report.waters_selected": "Selected waters",
   "plan.target.report.keep_waters_switch": "Keep crystallographic waters",
   "plan.target.report.additives": "Common crystallisation additives",
@@ -933,7 +942,10 @@
   "plan.target.report.histidine_file": "File: {state}",
   "plan.target.report.gaps": "Missing residues and chain breaks",
   "plan.target.report.gaps_none": "None.",
-  "plan.target.report.gap_line": "Chain {chain}: {missing} residues missing between {after} and {before}.",
+  "plan.target.report.gap_line": {
+    "one": "Chain {chain}: {n} residue missing between {after} and {before}.",
+    "other": "Chain {chain}: {n} residues missing between {after} and {before}."
+  },
   "plan.target.report.disulfides": "Disulfides",
   "plan.target.report.disulfides_count": {
     "one": "{count} disulfide bridge",

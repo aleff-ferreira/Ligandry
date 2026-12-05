@@ -1,6 +1,6 @@
 // localStorage and sessionStorage wrappers (UX_SPEC 10.5): every access in try/catch; the page renders correctly without
 // storage. Per-viewer conveniences only (theme, density, collapsed panels, unsent drafts); nothing scientific.
-import type { z } from 'zod';
+import type { z } from './zod';
 
 type Area = 'local' | 'session';
 

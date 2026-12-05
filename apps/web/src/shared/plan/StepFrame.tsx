@@ -80,7 +80,8 @@ export const stepLabel = (step: WizardStepId): string => copyCode('ui', 'new_wiz
 
 // ---- the stepper ---------------------------------------------------------------------------------------------------------------------
 
-function StepperNav({ current, states, go, draftId }: { current: WizardStepId; states: ReturnType<typeof stepStates>; go: (href: string) => void; draftId?: string }) {
+/** `pending`: the first Plan of the draft is still being computed or fetched, so no step has a status yet; saying "Not started" for them would be a claim nobody checked. */
+function StepperNav({ current, states, go, draftId, pending = false }: { current: WizardStepId; states: ReturnType<typeof stepStates>; go: (href: string) => void; draftId?: string; pending?: boolean }) {
   const steps = FRAME_STEPS.filter((s) => s !== 'overview') as Exclude<WizardStepId, 'overview'>[];
   return (
     <nav aria-label={copy('ui.new_wizard.stepper_label')} data-stepper="">
@@ -111,7 +112,7 @@ function StepperNav({ current, states, go, draftId }: { current: WizardStepId; s
                   </span>
                   <span className={cn('text-sm', isCurrent ? 'font-[600]' : 'font-[500]')}>{stepLabel(id)}</span>
                 </span>
-                <StatusPill kind={STEP_STATUS_KIND[state.status]} word={word} className="pl-7 text-xs" />
+                <StatusPill kind={STEP_STATUS_KIND[state.status]} word={word} className={cn('pl-7 text-xs', pending && 'invisible')} />
               </a>
               {state.status === 'locked' && state.reason ? <p className="pl-8 text-xs text-ink-3">{state.reason}</p> : null}
             </li>
@@ -417,7 +418,7 @@ export function StepFrame({ step, title, children, notes, primary, continueDisab
   useActiveDraftLookup();
   const go = useGo();
   const { draft, planApi, saveNow } = useWizard();
-  const { plan } = planApi;
+  const { plan, phase } = planApi;
   const states = useMemo(() => stepStates(plan), [plan]);
   const next = neighbour(step, 1);
   const prev = neighbour(step, -1);
@@ -529,7 +530,7 @@ export function StepFrame({ step, title, children, notes, primary, continueDisab
       <header className="content-gutter space-y-3 border-b border-line bg-surface-1 py-3">
         <div className="mx-auto w-full max-w-[var(--layout-wizard-column)] space-y-3">
           <DraftHeader step={step} />
-          {step === 'overview' ? null : <StepperNav current={step} states={states} go={go} draftId={draft?.id} />}
+          {step === 'overview' ? null : <StepperNav current={step} states={states} go={go} draftId={draft?.id} pending={!plan && phase === 'updating'} />}
         </div>
       </header>
       <div className="content-gutter mx-auto w-full max-w-[var(--layout-wizard-column)] flex-1 space-y-6 pb-8 pt-6">

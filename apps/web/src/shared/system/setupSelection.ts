@@ -3,8 +3,7 @@
 // ("Add engines", 3.6) and has to hand it a part to add. It is a per-tab convenience in sessionStorage (10.5), read through
 // `useSyncExternalStore`; the server resolves it into the one plan (L11), so this holds choices, never rules.
 import { useSyncExternalStore } from 'react';
-import { z } from 'zod';
-import { storageGet, storageSet } from '../lib';
+import { storageGet, storageSet, z } from '../lib';
 
 const KEY = 'ligandry.setup.selection';
 const RECORD_KEY = 'ligandry.setup.record';

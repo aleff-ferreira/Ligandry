@@ -1,7 +1,7 @@
 // URL state (UX_SPEC 2.4, 10.5): zod-validated search params with a `v=1` prefix, filters as a small DSL
 // (`adg.dg<=-7;fb:0..31`), and total decoding: unknown or stale state degrades to defaults and is counted so the page
 // can show "Ignored n filters this version does not know".
-import { z } from 'zod';
+import { z } from './zod';
 
 export const URL_VERSION = '1';
 
