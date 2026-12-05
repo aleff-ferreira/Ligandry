@@ -143,6 +143,8 @@ def op_depict(item):
     rdDepictor.SetPreferCoordGen(False)
     rdDepictor.Compute2DCoords(mol)
     conf = mol.GetConformer()
+    Chem.WedgeMolBonds(mol, conf)       # a molecule read from a SMILES has chiral tags but no wedge or hash bond until this: without it
+                                        # the two enantiomers are one flat drawing
     atoms = []
     for a in mol.GetAtoms():
         p = conf.GetAtomPosition(a.GetIdx())

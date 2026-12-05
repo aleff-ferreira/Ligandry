@@ -60,6 +60,7 @@ ID_RE = re.compile(r"[0-9a-f]{12}")
 _SAFE = re.compile(r"[^A-Za-z0-9_.-]")                 # the runner's file-safe renaming [code: runner.sanitize_ligand_names]
 VALIDATE_SYNC_MAX = 2000                               # rows validated before the answer; above, a job (contract 6.1 [D])
 DEPICT_MAX = 50
+DRAWING_VERSION = 2                                    # 1: before the drawings carried wedge and hash bonds (no stamp); 2: with them
 PREVIEW = 20
 MAX_UPLOAD_BYTES = 2 << 30
 PAGE_DEFAULT, PAGE_LIMIT = 200, 1000
@@ -1544,7 +1545,8 @@ def depictions(library_id: str, body: DepictionsIn) -> Dict[str, Any]:
         raise api_error(422, "E_VALIDATION", f"Ask for at most {DEPICT_MAX} drawings at a time ({len(body.names)} requested).",
                         fields=[{"type": "too_long", "loc": ["body", "names"], "msg": f"at most {DEPICT_MAX}", "input": len(body.names)}])
     store = _store(d)
-    cached = store.depictions(body.names)
+    cached = {n: drawing for n, drawing in store.depictions(body.names).items()
+              if drawing is None or drawing.get("v") == DRAWING_VERSION}          # a drawing of an earlier version (no wedges) is drawn again
     missing = [n for n in body.names if n not in cached]
     out: Dict[str, Any] = {n: cached.get(n) for n in body.names if n in cached}
     info: Dict[str, Any] = {}
@@ -1585,7 +1587,8 @@ def depictions(library_id: str, body: DepictionsIn) -> Dict[str, Any]:
             if not res.get("ok"):
                 drawn[res["key"]] = None
                 continue
-            drawn[res["key"]] = {"atoms": [{"i": a["i"], "el": a["el"], "x": a["x"], "y": a["y"], "charge": a.get("charge", 0), "h": a.get("h", 0)}
+            drawn[res["key"]] = {"v": DRAWING_VERSION,
+                                 "atoms": [{"i": a["i"], "el": a["el"], "x": a["x"], "y": a["y"], "charge": a.get("charge", 0), "h": a.get("h", 0)}
                                            for a in res["atoms"]],
                                  "bonds": [{"a": b["a"], "b": b["b"], "order": "aromatic" if b.get("aromatic") else b["order"], "state": "plain",
                                             "reason": None, "ring": bool(b.get("ring")), "wedge": b.get("wedge")} for b in res["bonds"]],
