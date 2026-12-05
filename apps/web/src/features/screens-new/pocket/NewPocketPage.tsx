@@ -332,6 +332,8 @@ export function NewPocketPage() {
     spacing,
   ]);
 
+  // The box's own history answers before the wizard's settings history (priority 0): while a box edit can be taken back, Ctrl+Z takes that back. Undo and redo share the
+  // priority: no chord matches the other (a chord without Shift is not the chord with it), so the order between them decides nothing.
   const undoShortcut = useMemo(
     () => ({
       id: 'pocket.undo',
@@ -352,7 +354,7 @@ export function NewPocketPage() {
       id: 'pocket.redo',
       keys: 'ctrl+shift+z',
       description: 'ui.keys.pocket_redo',
-      priority: 6,
+      priority: 5,
       when: () => history.future.length > 0,
       handler: (e: KeyboardEvent) => {
         if (history.future.length === 0) return;
