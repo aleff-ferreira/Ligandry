@@ -1,0 +1,312 @@
+{
+ "ligand": "Compound_1",
+ "smiles": "O=c1c([O-])c(-c2ccc(O)c([O-])c2)oc2cc(O)cc(O)c12",
+ "heavy_atoms": 22,
+ "formal_charge": -2,
+ "protonation": {
+  "parent": "Compound 1",
+  "label": "3-O (-H), 3′-O (-H)",
+  "probability": 0.01064002262289617,
+  "ph": 7.5
+ },
+ "ligand_efficiency": {
+  "state": "value",
+  "basis": "derived:-score/heavy_atoms",
+  "value": 0.292,
+  "unit": "kcal/(mol·atom)",
+  "direction": "higher_better",
+  "evidence": "estimate"
+ },
+ "lle": {
+  "state": "value",
+  "basis": "derived:pKd_equiv-logP",
+  "value": 3.99,
+  "unit": "pKd − logP",
+  "direction": "higher_better",
+  "evidence": "estimate"
+ },
+ "chemotype": {
+  "cluster_id": 1,
+  "cluster_size": 1,
+  "is_rep": true,
+  "representative": "Compound_1",
+  "similarity_to_rep": 1.0,
+  "cutoff_tanimoto": 0.65,
+  "protomer_count": 1,
+  "skeleton_count": 1,
+  "is_protomer_group": false
+ },
+ "medchem": {
+  "heavy_atoms": 22,
+  "mw": 300.22,
+  "logp": -1.94,
+  "tpsa": 137.02,
+  "hbd": 3,
+  "hba": 7,
+  "rotatable_bonds": 1,
+  "aromatic_rings": 3,
+  "fsp3": 0.0,
+  "lipinski_passes": 4,
+  "veber_ok": true,
+  "qed_estimate": 0.717,
+  "alerts": [],
+  "qed_figure": {
+   "basis": "derived:smiles_qed",
+   "state": "value",
+   "value": 0.717,
+   "direction": "higher_better",
+   "evidence": "estimate"
+  }
+ },
+ "sar_neighbors": [],
+ "rank": {
+  "position": 1,
+  "of": 1,
+  "top_pct": 100.0
+ },
+ "control": null,
+ "flags": [],
+ "flex": {
+  "mode": "flexible",
+  "free_bonds": 4,
+  "engine_confirmed": {
+   "autodock-gpu": {
+    "value": 4,
+    "basis": "engine"
+   }
+  },
+  "rdkit": 1,
+  "frozen_by_user": 0,
+  "torsional_term_kcal": 1.19,
+  "penalty_per_free_bond": 0.2983,
+  "options_hash": "5b753c82d2faa6ce76fa3bede09155c72cc78b15164910254c1d5c773e7ca788",
+  "flags": [],
+  "valid": true,
+  "basis": "audit"
+ },
+ "status": "done",
+ "problems": 0,
+ "engines": {
+  "autodock-gpu": {
+   "status": "done",
+   "score": {
+    "basis": "engine",
+    "state": "value",
+    "value": -6.43,
+    "unit": "kcal/mol",
+    "direction": "lower_better",
+    "uncertainty": {
+     "low": -6.43,
+     "high": -5.56,
+     "kind": "run energies (same seed)"
+    }
+   },
+   "score_value": -6.43,
+   "direction": "lower_better",
+   "unit": "kcal/mol",
+   "extras": {
+    "ki_uM": {
+     "basis": "engine",
+     "state": "value",
+     "value": 19.352785103461287,
+     "unit": "µM",
+     "direction": "lower_better"
+    },
+    "n_poses": {
+     "basis": "engine",
+     "state": "value",
+     "value": 100.0,
+     "unit": "poses"
+    },
+    "n_clusters": {
+     "basis": "engine",
+     "state": "value",
+     "value": 4.0,
+     "unit": "clusters"
+    },
+    "top_cluster_size": {
+     "basis": "engine",
+     "state": "value",
+     "value": 75.0,
+     "unit": "poses",
+     "direction": "higher_better"
+    },
+    "mean_energy": {
+     "basis": "engine",
+     "state": "value",
+     "value": -6.37,
+     "unit": "kcal/mol",
+     "direction": "lower_better"
+    },
+    "rotatable_bonds": {
+     "basis": "engine",
+     "state": "value",
+     "value": 4.0,
+     "unit": "free bonds"
+    },
+    "ligand_rotatable_bonds": {
+     "basis": "engine",
+     "state": "value",
+     "value": 4.0,
+     "unit": "free bonds"
+    },
+    "torsional_term_kcal": {
+     "basis": "engine",
+     "state": "value",
+     "value": 1.19,
+     "unit": "kcal/mol"
+    },
+    "score_without_torsional_term": {
+     "basis": "engine",
+     "state": "value",
+     "value": -7.62,
+     "unit": "kcal/mol",
+     "direction": "lower_better"
+    },
+    "evals_performed": {
+     "basis": "engine",
+     "state": "value",
+     "value": 261051.0,
+     "unit": "evaluations"
+    },
+    "evals_set": {
+     "basis": "engine",
+     "state": "value",
+     "value": 244898.0,
+     "unit": "evaluations"
+    },
+    "run_energy_min": {
+     "basis": "engine",
+     "state": "value",
+     "value": -6.43,
+     "unit": "kcal/mol",
+     "direction": "lower_better"
+    },
+    "run_energy_max": {
+     "basis": "engine",
+     "state": "value",
+     "value": -5.56,
+     "unit": "kcal/mol",
+     "direction": "lower_better"
+    }
+   },
+   "ligand_efficiency": {
+    "basis": "derived:-score/heavy_atoms",
+    "state": "value",
+    "value": 0.292,
+    "unit": "kcal/(mol·atom)",
+    "direction": "higher_better",
+    "evidence": "estimate"
+   },
+   "lle": {
+    "basis": "derived:pKd_equiv-logP",
+    "state": "value",
+    "value": 3.99,
+    "unit": "pKd − logP",
+    "direction": "higher_better",
+    "evidence": "estimate"
+   },
+   "error": null,
+   "code": null,
+   "notices": [
+    "ADG-NOT-CONVERGED:Compound_1"
+   ],
+   "flex": {
+    "mode": "flexible",
+    "free_bonds": 4,
+    "engine_confirmed": {
+     "value": 4,
+     "basis": "engine"
+    },
+    "rdkit": 1,
+    "frozen_by_user": 0,
+    "torsional_term_kcal": 1.19,
+    "penalty_per_free_bond": 0.2983,
+    "options_hash": "5b753c82d2faa6ce76fa3bede09155c72cc78b15164910254c1d5c773e7ca788",
+    "flags": [],
+    "valid": true,
+    "basis": "audit"
+   },
+   "stop": {
+    "reason": "evaluation_cap",
+    "text": "evaluation limit reached, not converged",
+    "evals_performed": 261051,
+    "evals_set": 244898,
+    "generations_used": 15,
+    "generations_max": 42000,
+    "basis": "derived from the DLG counters"
+   },
+   "engine_version": "v1.6",
+   "seeds": [
+    173
+   ],
+   "key": "450c208fb6651a94",
+   "batch": 0,
+   "has_pose": true,
+   "pose_id": "450c208fb6651a94-92",
+   "receptor_mode": "holo",
+   "cofactors_excluded": false,
+   "excluded_cofactors": [],
+   "waters_excluded": false,
+   "na_tz": {
+    "tz_atoms": 1,
+    "pool": 100,
+    "pool_near": 0,
+    "pool_captured": 0,
+    "na_atoms": 0,
+    "top_run": 92,
+    "top": {
+     "min_distance_A": null,
+     "atom": null,
+     "n_na": 0,
+     "captured": false,
+     "near": false
+    },
+    "retyped": [],
+    "capture_A": 1.0,
+    "near_A": 2.6
+   }
+  }
+ },
+ "provenance": {
+  "versions": {
+   "tools": {
+    "meeko": "0.8.0",
+    "rdkit": "2026.09.1"
+   },
+   "autodock-gpu": "AutoDock-GPU version: v1.6"
+  },
+  "seeds": {
+   "autodock-gpu": {
+    "value": 173,
+    "source": "given",
+    "planned": [
+     173
+    ]
+   }
+  },
+  "box": null,
+  "plan_id": "19430e07e407"
+ },
+ "urls": {
+  "poses": "/api/runs/c3c288c2716f/results/Compound_1/poses",
+  "flex": "/api/runs/c3c288c2716f/results/Compound_1/flex",
+  "energy": "/api/runs/c3c288c2716f/results/Compound_1/energy",
+  "contacts": "/api/runs/c3c288c2716f/results/Compound_1/contacts",
+  "log": "/api/runs/c3c288c2716f/log"
+ },
+ "hit_gated": false,
+ "hit_gate": {
+  "gated": false,
+  "reason_code": null,
+  "reason": null,
+  "auc": null,
+  "auc_threshold": 0.5,
+  "raw_hits": 1,
+  "raw_hit_names": [
+   "Compound_1"
+  ],
+  "failed_controls": []
+ },
+ "is_hit": true
+}

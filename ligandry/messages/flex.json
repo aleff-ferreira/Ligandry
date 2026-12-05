@@ -475,6 +475,9 @@
   "flex.engines.status.blocked": "blocked",
   "flex.engines.status.failed": "could not be prepared",
   "flex.engines.status.excluded": "left out (your choice)",
+  "flex.engines.status.pending": "not checked yet",
+  "flex.engines.status.rigid_body": "rigid body (your choice)",
+  "flex.engines.status.supplied": "ok (prepared elsewhere)",
   "flex.engines.summary.ok": "{count} ok",
   "flex.engines.summary.caution": "{count} ok (caution)",
   "flex.engines.summary.needs_you": {
@@ -530,6 +533,7 @@
   "flex.ledger.outside_sample": "not checked yet: it is checked when it is prepared",
   "flex.ledger.empty": "No molecule matches these filters.",
   "flex.ledger.clear": "Clear the filters",
+  "flex.ledger.filter_ignored": "The server did not apply the range you chose, so this list is not narrowed to it. Clear the filters to continue.",
   "flex.ledger.open": "Open the audit of {name}",
   "flex.ledger.selected": {
     "one": "{count} selected",

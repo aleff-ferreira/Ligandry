@@ -308,6 +308,42 @@ def test_ledger_paging_is_bound_to_the_view(client, tmp_path):
     assert client.get("/api/plan/not-an-id").status_code == 404
 
 
+def test_ledger_filter_narrows_the_list_and_is_bound_to_its_cursor(client, tmp_path):
+    """F166: the free-bond brush of the flexibility page sends `filter=free:3..4` (the string `encodeFilters` writes); the server used to
+    drop it, so the page said it showed 3 to 4 free bonds over a list of every molecule."""
+    doc = draft_doc(tmp_path, supplied(tmp_path, {f"m{i:02d}": i for i in range(1, 8)}), decisions={"supplied_pdbqt": {"option": "dock_as_is"}})
+    pid = plan_of(client, doc)["plan_id"]
+
+    def ledger(**params):
+        return client.get(f"/api/plan/{pid}/ligands", params=params)
+
+    assert ledger().json()["total"] == 7
+    brushed = ledger(filter="free:3..4").json()
+    assert [r["name"] for r in brushed["rows"]] == ["m03", "m04"] and brushed["total"] == 2
+    assert "free:3..4" in brushed["applied"]["filter"]                    # the page can see what was applied
+    for spelling in ("free=3..4", "free 3..4", "v=1;free:3..4", "free>=3;free<=4", "free in 3,4"):
+        assert [r["name"] for r in ledger(filter=spelling).json()["rows"]] == ["m03", "m04"], spelling
+    assert [r["name"] for r in ledger(filter="free:..2").json()["rows"]] == ["m01", "m02"]      # an open end
+    assert [r["name"] for r in ledger(filter="free:6..").json()["rows"]] == ["m06", "m07"]
+    assert [r["name"] for r in ledger(filter="free!=1;atoms<=3", sort="-free").json()["rows"]] == ["m02"]   # more than one count, with a sort
+    assert ledger(filter="free:3..4", q="m04").json()["total"] == 1       # beside the search and the status filters
+    assert ledger(filter="free:3..4", status="flags").json()["total"] == 2
+    assert ledger(filter="free:8..9").json()["total"] == 0
+
+    # a page cursor belongs to the view it was made for, the filter included (API_CONTRACT 1.4)
+    first = ledger(filter="free:2..6", limit=2).json()
+    assert first["next_cursor"] and first["total"] == 5
+    assert [r["name"] for r in ledger(filter="free:2..6", limit=2, cursor=first["next_cursor"]).json()["rows"]] == ["m04", "m05"]
+    for other in ({"filter": "free:3..4"}, {}):
+        r = ledger(limit=2, cursor=first["next_cursor"], **other)
+        assert r.status_code == 422 and r.json()["error"]["code"] == "E_CURSOR"
+
+    # a clause the ledger cannot read is an answer, not a silently unfiltered list
+    for bad in ("mw<=500", "free:a..b", "free ~ 3", "free"):
+        r = ledger(filter=bad)
+        assert r.status_code == 422 and r.json()["error"]["code"] == "E_VALIDATION", bad
+
+
 def test_a_sampled_audit_blocks_start_until_the_remainder_policy_is_chosen(client, tmp_path):
     doc = draft_doc(tmp_path, supplied(tmp_path, {f"m{i:02d}": 1 for i in range(12)}), decisions={"supplied_pdbqt": {"option": "dock_as_is"}},
                     audit={"mode": "sample", "sample_size": 10, "seed": 7})

@@ -1,0 +1,328 @@
+{
+ "ligand": "Compound_1",
+ "engines": {
+  "dynamicbind": {
+   "available": true,
+   "reason": null,
+   "code": null,
+   "native_format": "sdf",
+   "frame": "receptor",
+   "best_pose_id": "d32652190091a838-1",
+   "engine_top_pose_id": "d32652190091a838-1",
+   "poses": [
+    {
+     "pose_id": "d32652190091a838-1",
+     "index": 1,
+     "run": null,
+     "cluster": null,
+     "scores": {
+      "affinity": {
+       "basis": "engine:rank1_ligand_lddt0.6367_affinity5.2064.sdf#pose 1",
+       "state": "value",
+       "value": 5.2064,
+       "unit": "pKd",
+       "direction": "higher_better"
+      },
+      "lddt": {
+       "basis": "engine:rank1_ligand_lddt0.6367_affinity5.2064.sdf#pose 1",
+       "state": "value",
+       "value": 0.6367,
+       "unit": "0 to 1",
+       "direction": "higher_better"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "engine:rank1_ligand_lddt0.6367_affinity5.2064.sdf#pose 1",
+      "state": "zero",
+      "value": 0.0,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:engine:rank1_ligand_lddt0.6367_affinity5.2064.sdf#pose 1",
+      "state": "zero",
+      "value": 0.0,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": null,
+     "rmsd_to_control_A": null,
+     "is_best": true,
+     "is_engine_top": true,
+     "in_box": null,
+     "centroid": [
+      6.891,
+      -8.213,
+      40.57
+     ],
+     "atoms": 22,
+     "url": "/api/runs/6acf6c549837/poses/d32652190091a838-1",
+     "checks_frame": "paired_receptor",
+     "checks": {
+      "passed": false,
+      "passed_count": 2,
+      "total_checks": 3,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": false,
+      "intermolecular_clashes": 4,
+      "min_inter_distance_A": 1.65,
+      "in_box": null
+     },
+     "backbone_rmsd_A": {
+      "basis": "derived:kabsch_ca_rmsd:engine:rank1_ligand_lddt0.6367_affinity5.2064.sdf#pose 1",
+      "state": "value",
+      "value": 0.255,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "pocket_backbone_rmsd_A": {
+      "basis": "derived:kabsch_pocket_ca_rmsd:engine:rank1_ligand_lddt0.6367_affinity5.2064.sdf#pose 1",
+      "state": "value",
+      "value": 0.165,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "protein_url": "/api/runs/6acf6c549837/poses/d32652190091a838-1?format=pdb&part=protein",
+     "complex_url": "/api/runs/6acf6c549837/poses/d32652190091a838-1?format=pdb&part=complex"
+    },
+    {
+     "pose_id": "d32652190091a838-2",
+     "index": 2,
+     "run": null,
+     "cluster": null,
+     "scores": {
+      "affinity": {
+       "basis": "engine:rank1_ligand_lddt0.6367_affinity5.2064.sdf#pose 2",
+       "state": "value",
+       "value": 5.5127,
+       "unit": "pKd",
+       "direction": "higher_better"
+      },
+      "lddt": {
+       "basis": "engine:rank1_ligand_lddt0.6367_affinity5.2064.sdf#pose 2",
+       "state": "value",
+       "value": 0.5331,
+       "unit": "0 to 1",
+       "direction": "higher_better"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "engine:rank1_ligand_lddt0.6367_affinity5.2064.sdf#pose 2",
+      "state": "value",
+      "value": 12.933,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:engine:rank1_ligand_lddt0.6367_affinity5.2064.sdf#pose 2",
+      "state": "value",
+      "value": 12.933,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": null,
+     "rmsd_to_control_A": null,
+     "is_best": false,
+     "is_engine_top": false,
+     "in_box": null,
+     "centroid": [
+      17.794,
+      -9.316,
+      37.455
+     ],
+     "atoms": 22,
+     "url": "/api/runs/6acf6c549837/poses/d32652190091a838-2",
+     "checks_frame": "paired_receptor",
+     "checks": {
+      "passed": false,
+      "passed_count": 2,
+      "total_checks": 3,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": false,
+      "intermolecular_clashes": 3,
+      "min_inter_distance_A": 1.45,
+      "in_box": null
+     },
+     "backbone_rmsd_A": {
+      "basis": "derived:kabsch_ca_rmsd:engine:rank1_ligand_lddt0.6367_affinity5.2064.sdf#pose 2",
+      "state": "value",
+      "value": 0.193,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "pocket_backbone_rmsd_A": {
+      "basis": "derived:kabsch_pocket_ca_rmsd:engine:rank1_ligand_lddt0.6367_affinity5.2064.sdf#pose 2",
+      "state": "value",
+      "value": 0.208,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "protein_url": "/api/runs/6acf6c549837/poses/d32652190091a838-2?format=pdb&part=protein",
+     "complex_url": "/api/runs/6acf6c549837/poses/d32652190091a838-2?format=pdb&part=complex"
+    },
+    {
+     "pose_id": "d32652190091a838-3",
+     "index": 3,
+     "run": null,
+     "cluster": null,
+     "scores": {
+      "affinity": {
+       "basis": "engine:rank1_ligand_lddt0.6367_affinity5.2064.sdf#pose 3",
+       "state": "value",
+       "value": 5.3791,
+       "unit": "pKd",
+       "direction": "higher_better"
+      },
+      "lddt": {
+       "basis": "engine:rank1_ligand_lddt0.6367_affinity5.2064.sdf#pose 3",
+       "state": "value",
+       "value": 0.4552,
+       "unit": "0 to 1",
+       "direction": "higher_better"
+      }
+     },
+     "rmsd_to_best_A": {
+      "basis": "engine:rank1_ligand_lddt0.6367_affinity5.2064.sdf#pose 3",
+      "state": "value",
+      "value": 10.987,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_symmetry_to_best_A": {
+      "basis": "derived:symmetry_rmsd:engine:rank1_ligand_lddt0.6367_affinity5.2064.sdf#pose 3",
+      "state": "value",
+      "value": 10.987,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "rmsd_to_reference_A": null,
+     "rmsd_to_control_A": null,
+     "is_best": false,
+     "is_engine_top": false,
+     "in_box": null,
+     "centroid": [
+      -0.594,
+      -1.637,
+      42.068
+     ],
+     "atoms": 22,
+     "url": "/api/runs/6acf6c549837/poses/d32652190091a838-3",
+     "checks_frame": "paired_receptor",
+     "checks": {
+      "passed": false,
+      "passed_count": 2,
+      "total_checks": 3,
+      "bond_lengths_ok": true,
+      "intramolecular_clash_free": true,
+      "intramolecular_clashes": 0,
+      "min_intra_distance_A": 2.53,
+      "intermolecular_clash_free": false,
+      "intermolecular_clashes": 2,
+      "min_inter_distance_A": 1.31,
+      "in_box": null
+     },
+     "backbone_rmsd_A": {
+      "basis": "derived:kabsch_ca_rmsd:engine:rank1_ligand_lddt0.6367_affinity5.2064.sdf#pose 3",
+      "state": "value",
+      "value": 0.259,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "pocket_backbone_rmsd_A": {
+      "basis": "derived:kabsch_pocket_ca_rmsd:engine:rank1_ligand_lddt0.6367_affinity5.2064.sdf#pose 3",
+      "state": "value",
+      "value": 0.504,
+      "unit": "Å",
+      "direction": "lower_better"
+     },
+     "protein_url": "/api/runs/6acf6c549837/poses/d32652190091a838-3?format=pdb&part=protein",
+     "complex_url": "/api/runs/6acf6c549837/poses/d32652190091a838-3?format=pdb&part=complex"
+    }
+   ],
+   "note": "Induced-fit complex Kabsch-superposed onto reference receptor C-alpha atoms",
+   "pose_choice": null,
+   "receptor_mode": "protein_only",
+   "cofactors_excluded": false,
+   "excluded_cofactors": [],
+   "waters_excluded": false,
+   "clusters": null,
+   "n_runs": null,
+   "cross_engine_rmsd_A": {}
+  }
+ },
+ "cross_engine_rmsd_A": {},
+ "interaction_consensus": {
+  "engines": [
+   "dynamicbind"
+  ],
+  "cutoff_A": 4.0,
+  "conserved_residues": 13,
+  "residues": [
+   {
+    "residue": "A:TYR240",
+    "chain": "A",
+    "resnum": "240",
+    "resname": "TYR",
+    "engines_count": 1,
+    "total_engines": 1,
+    "primary_interaction": "hbond",
+    "min_distance_A": 2.47,
+    "by_engine": {
+     "dynamicbind": {
+      "primary": "hbond",
+      "kinds": [
+       "hbond",
+       "hydrophobic"
+      ],
+      "min_distance_A": 2.47
+     }
+    }
+   },
+   {
+    "residue": "A:GLU219",
+    "chain": "A",
+    "resnum": "219",
+    "resname": "GLU",
+    "engines_count": 1,
+    "total_engines": 1,
+    "primary_interaction": "hbond",
+    "min_distance_A": 2.65,
+    "by_engine": {
+     "dynamicbind": {
+      "primary": "hbond",
+      "kinds": [
+       "hbond"
+      ],
+      "min_distance_A": 2.65
+     }
+    }
+   },
+   {
+    "residue": "A:THR241",
+    "chain": "A",
+    "resnum": "241",
+    "resname": "THR",
+    "engines_count": 1,
+    "total_engines": 1,
+    "primary_interaction": "hbond",
+    "min_distance_A": 3.24,
+    "by_engine": {
+     "dynamicbind": {
+      "primary": "hbond",
+      "kinds": [
+       "hbond"
+      ],
+      "min_distance_A": 3.24
+     }
+    }
+   }
+  ],
+  "ifp_tanimoto": {}
+ }
+}

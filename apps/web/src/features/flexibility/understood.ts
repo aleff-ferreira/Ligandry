@@ -25,10 +25,23 @@ export function useUnderstood(draftId: string | null): { all: ReadonlySet<string
   return { all, add };
 }
 
-/** The flags understood for one molecule, in the form the audit panel keeps them (`CODE:engine`). */
-export function forLigand(all: ReadonlySet<string>, ligand: string): ReadonlySet<string> {
-  const prefix = `${ligand}|`;
-  return new Set([...all].filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length)));
+/** A mark is `<molecule>|<CODE>:<engine>`. The flag part never holds a `|` (a code and an engine id are plain words), so the last `|` ends the molecule's name, and a name may hold any number of them (F178). */
+export const understoodKey = (ligand: string, flag: string) => `${ligand}|${flag}`;
+
+function split(key: string): { ligand: string; flag: string } | null {
+  const at = key.lastIndexOf('|');
+  return at < 0 ? null : { ligand: key.slice(0, at), flag: key.slice(at + 1) };
 }
 
-export const understoodKey = (ligand: string, flag: string) => `${ligand}|${flag}`;
+/** The flags understood for one molecule, in the form the audit panel keeps them (`CODE:engine`). */
+export function forLigand(all: ReadonlySet<string>, ligand: string): ReadonlySet<string> {
+  return new Set([...all].flatMap((key) => {
+    const mark = split(key);
+    return mark !== null && mark.ligand === ligand ? [mark.flag] : [];
+  }));
+}
+
+/** The stored marks of one molecule, whole (the ledger prints them for assistive technology). */
+export function keysForLigand(all: ReadonlySet<string>, ligand: string): string[] {
+  return [...all].filter((key) => split(key)?.ligand === ligand);
+}

@@ -278,7 +278,23 @@ function ReadingGuide({ reference }: { reference: ValidityReference | undefined 
   );
 }
 
-export function ValidityPanel({ id, ligand, selectedPoseId }: { id: string; ligand: string; selectedPoseId?: string | null }) {
+interface ValidityPanelProps {
+  id: string;
+  ligand: string;
+  selectedPoseId?: string | null;
+}
+
+/**
+ * One panel per molecule. The page stays mounted while a reader steps from molecule to molecule (j and k), and the checks of the next one take a
+ * few seconds: without this the previous molecule's poses and verdicts stayed on screen under the new name until the new ones arrived, and a
+ * `Check every pose` pressed for one molecule was asked again for the next (F175). The panel's own `keepPreviousData` still smooths the change of
+ * scope within one molecule.
+ */
+export function ValidityPanel(props: ValidityPanelProps) {
+  return <MoleculeChecks key={`${props.id}/${props.ligand}`} {...props} />;
+}
+
+function MoleculeChecks({ id, ligand, selectedPoseId }: ValidityPanelProps) {
   const feature = useFeature('pose_validity');
   const [scope, setScope] = useState<Scope>('top');
   const checks = useQuery({ ...validityQuery(id, ligand, scope), enabled: feature.enabled, placeholderData: keepPreviousData });

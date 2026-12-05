@@ -26,6 +26,7 @@ from ..engines import REGISTRY, Ligand
 from ..paths import get_home
 from ..plan import copy as plan_copy, gate
 from ..plan.audit import read_audit, start_audit
+from ..plan.ledger_filter import applied_filter, ledger_filter
 from ..plan.limits import engine_limits
 from ..plan.models import (AuditOut, Draft, LedgerPage, LedgerRow, OkOut, Plan, PlanRequest, PoliciesOut, PolicyDoc,
                            ReceiptDoc, ReceiptsPage, RecordIntegrity, RecordNotesIn, RecordOut, RecordVerifyOut, RulePreviewOut,
@@ -199,24 +200,31 @@ def _row_matches(row: Dict[str, Any], status: str, engine: Optional[str]) -> boo
 
 @router.get("/plan/{plan_id}/ligands", response_model=LedgerPage)
 def plan_ligands(plan_id: str, status: str = Query("all"), engine: Optional[str] = Query(None), cursor: Optional[str] = None,
-                 limit: int = Query(200, ge=1, le=1000), sort: str = Query("name"), q: Optional[str] = Query(None)) -> LedgerPage:
+                 limit: int = Query(200, ge=1, le=1000), sort: str = Query("name"), q: Optional[str] = Query(None),
+                 filter: Optional[str] = Query(None, description="Counts to keep, API_CONTRACT 1.4: `free:3..4`, `atoms<=60;free>=5` over free, rdkit_strict, atoms, heavy_atoms, torsdof")) -> LedgerPage:
     """The ledger (UX_SPEC 5.5): one status cell per selected engine, cursor-paged."""
     if status not in LEDGER_STATUSES:
         raise LigandryError(422, "E_VALIDATION", f"`status` is one of {', '.join(LEDGER_STATUSES)}.", severity="invalid")
     key = sort.lstrip("-")
     if key not in SORTABLE:
         raise LigandryError(422, "E_VALIDATION", f"`sort` is one of {', '.join(SORTABLE)} (prefix `-` for descending).", severity="invalid")
+    try:
+        counts_ok = ledger_filter(filter)
+    except ValueError as exc:
+        raise LigandryError(422, "E_VALIDATION", str(exc), severity="invalid") from None
     _load(plan_id)
     rows = plans().ledger(plan_id)
     needle = (q or "").lower()
-    rows = [r for r in rows if _row_matches(r, status, engine) and (not needle or needle in r["name"].lower())]
+    rows = [r for r in rows if _row_matches(r, status, engine) and (not needle or needle in r["name"].lower()) and counts_ok(r)]
     rows = sort_ledger(rows, sort)
-    view = f"sort={sort};status={status};engine={engine or ''};q={q or ''}"
+    clauses = applied_filter(filter)
+    view = f"sort={sort};status={status};engine={engine or ''};q={q or ''}" + (f";filter={clauses}" if clauses else "")
     offset = decode_cursor(cursor, view)
     page = rows[offset:offset + limit]
     after = offset + limit
     return LedgerPage(rows=[LedgerRow(**r) for r in page], next_cursor=encode_cursor(after, view) if after < len(rows) else None,
-                      total=len(rows), total_is_estimate=False, applied={"sort": sort, "filter": f"status={status}" + (f";engine={engine}" if engine else ""), "q": q or ""})
+                      total=len(rows), total_is_estimate=False,
+                      applied={"sort": sort, "filter": f"status={status}" + (f";engine={engine}" if engine else "") + (f";{clauses}" if clauses else ""), "q": q or ""})
 
 
 def _row(plan_id: str, name: str) -> Dict[str, Any]:

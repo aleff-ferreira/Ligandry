@@ -1,0 +1,213 @@
+{
+ "ligand": "Compound_1",
+ "smiles": "O=c1c([O-])c(-c2ccc(O)c([O-])c2)oc2cc(O)cc(O)c12",
+ "heavy_atoms": 22,
+ "formal_charge": -2,
+ "protonation": {
+  "parent": "Compound 1",
+  "label": "3-O (-H), 3′-O (-H)",
+  "probability": 0.01064002262289617,
+  "ph": 7.5
+ },
+ "chemotype": {
+  "cluster_id": 1,
+  "cluster_size": 1,
+  "is_rep": true,
+  "representative": "Compound_1",
+  "similarity_to_rep": 1.0,
+  "cutoff_tanimoto": 0.65,
+  "protomer_count": 1,
+  "skeleton_count": 1,
+  "is_protomer_group": false
+ },
+ "medchem": {
+  "heavy_atoms": 22,
+  "mw": 300.22,
+  "logp": -1.94,
+  "tpsa": 137.02,
+  "hbd": 3,
+  "hba": 7,
+  "rotatable_bonds": 1,
+  "aromatic_rings": 3,
+  "fsp3": 0.0,
+  "lipinski_passes": 4,
+  "veber_ok": true,
+  "qed_estimate": 0.717,
+  "alerts": [],
+  "qed_figure": {
+   "basis": "derived:smiles_qed",
+   "state": "value",
+   "value": 0.717,
+   "direction": "higher_better",
+   "evidence": "estimate"
+  }
+ },
+ "sar_neighbors": [],
+ "rank": {
+  "position": 1,
+  "of": 1,
+  "top_pct": 100.0
+ },
+ "control": null,
+ "flags": [],
+ "flex": {
+  "mode": "flexible",
+  "free_bonds": 4,
+  "engine_confirmed": {
+   "boltz2": {
+    "value": 4,
+    "basis": "estimated",
+    "reason": "boltz2 does not report this"
+   }
+  },
+  "rdkit": 1,
+  "frozen_by_user": 0,
+  "torsional_term_kcal": null,
+  "penalty_per_free_bond": 0.2983,
+  "options_hash": "5b753c82d2faa6ce76fa3bede09155c72cc78b15164910254c1d5c773e7ca788",
+  "flags": [],
+  "valid": true,
+  "basis": "audit"
+ },
+ "status": "done",
+ "problems": 0,
+ "engines": {
+  "boltz2": {
+   "status": "done",
+   "score": {
+    "basis": "engine",
+    "state": "value",
+    "value": 0.8842936754226685,
+    "unit": "confidence",
+    "direction": "higher_better"
+   },
+   "score_value": 0.8842936754226685,
+   "direction": "higher_better",
+   "unit": "confidence",
+   "extras": {
+    "confidence_score": {
+     "basis": "engine",
+     "state": "value",
+     "value": 0.8842936754226685,
+     "unit": "0 to 1",
+     "direction": "higher_better"
+    },
+    "ptm": {
+     "basis": "engine",
+     "state": "value",
+     "value": 0.9646009206771851
+    },
+    "iptm": {
+     "basis": "engine",
+     "state": "value",
+     "value": 0.9317487478256226
+    },
+    "ligand_iptm": {
+     "basis": "engine",
+     "state": "value",
+     "value": 0.9317487478256226
+    },
+    "protein_iptm": {
+     "basis": "engine",
+     "state": "zero",
+     "value": 0.0
+    },
+    "complex_plddt": {
+     "basis": "engine",
+     "state": "value",
+     "value": 0.8724299073219299
+    },
+    "complex_iplddt": {
+     "basis": "engine",
+     "state": "value",
+     "value": 0.7125078439712524
+    },
+    "complex_pde": {
+     "basis": "engine",
+     "state": "value",
+     "value": 0.3660770356655121
+    },
+    "complex_ipde": {
+     "basis": "engine",
+     "state": "value",
+     "value": 0.6833908557891846
+    }
+   },
+   "ligand_efficiency": null,
+   "lle": null,
+   "error": null,
+   "code": null,
+   "notices": [],
+   "flex": {
+    "mode": "flexible",
+    "free_bonds": 4,
+    "engine_confirmed": {
+     "value": 4,
+     "basis": "estimated",
+     "reason": "boltz2 does not report this"
+    },
+    "rdkit": 1,
+    "frozen_by_user": 0,
+    "torsional_term_kcal": null,
+    "penalty_per_free_bond": 0.2983,
+    "options_hash": "5b753c82d2faa6ce76fa3bede09155c72cc78b15164910254c1d5c773e7ca788",
+    "flags": [],
+    "valid": true,
+    "basis": "audit"
+   },
+   "stop": null,
+   "engine_version": null,
+   "seeds": null,
+   "key": "82df4bac846b8a2d",
+   "batch": 0,
+   "has_pose": true,
+   "pose_id": "82df4bac846b8a2d-1",
+   "receptor_mode": "sequence_only",
+   "cofactors_excluded": false,
+   "excluded_cofactors": [],
+   "waters_excluded": false,
+   "na_tz": null
+  }
+ },
+ "provenance": {
+  "versions": {
+   "tools": {
+    "meeko": "0.8.0",
+    "rdkit": "2026.09.1"
+   },
+   "boltz2": "Boltz 2.2.1"
+  },
+  "seeds": {
+   "boltz2": {
+    "value": 173,
+    "source": "given",
+    "planned": [
+     173
+    ]
+   }
+  },
+  "box": null,
+  "plan_id": "82ecd5e792d0"
+ },
+ "urls": {
+  "poses": "/api/runs/78242e512564/results/Compound_1/poses",
+  "flex": "/api/runs/78242e512564/results/Compound_1/flex",
+  "energy": "/api/runs/78242e512564/results/Compound_1/energy",
+  "contacts": "/api/runs/78242e512564/results/Compound_1/contacts",
+  "log": "/api/runs/78242e512564/log"
+ },
+ "hit_gated": false,
+ "hit_gate": {
+  "gated": false,
+  "reason_code": null,
+  "reason": null,
+  "auc": null,
+  "auc_threshold": 0.5,
+  "raw_hits": 1,
+  "raw_hit_names": [
+   "Compound_1"
+  ],
+  "failed_controls": []
+ },
+ "is_hit": true
+}

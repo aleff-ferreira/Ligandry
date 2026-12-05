@@ -3,13 +3,14 @@
 // control says why in words, and no edit reaches the draft; a draft that was not started is editable.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { enginesQuery, type Draft, type Plan } from '../../shared/api';
 import type * as PlanModule from '../../shared/plan';
 import { ToastProvider, TooltipProvider } from '../../shared/ui';
 import type * as ShellModule from '../../shared/shell';
+import * as api from './api';
 import type * as Api from './api';
 import { FlexibilityPage } from './FlexibilityPage';
 
@@ -187,6 +188,38 @@ describe('FlexibilityPage', () => {
     fireEvent.click(within(line).getByRole('button', { name: 'Undo' }));
     expect(undo).toHaveBeenCalledTimes(1);
     expect(document.querySelector('[data-undo]')).toBeNull();
+  });
+
+  describe('F166 the free-bond brush', () => {
+    // A server that answers as the contract says: the view it served is repeated in `applied.filter`; or one that drops the filter.
+    const serve = (honours: boolean) =>
+      vi.mocked(api.fetchLedgerPage).mockImplementation(async (_plan, query) => ({
+        rows: [],
+        total: 0,
+        total_is_estimate: false,
+        next_cursor: null,
+        applied: { sort: '', filter: `status=all${honours && query.filter ? `;${query.filter}` : ''}`, q: '' },
+      }));
+
+    it('asks the server for the range of the bar that was clicked, says so, and has nothing to retract', async () => {
+      setWizard(draft());
+      serve(true);
+      await renderPage();
+      fireEvent.click(document.querySelector('[data-bin="5-9"]') as Element);
+      await waitFor(() => expect(api.fetchLedgerPage).toHaveBeenCalledWith('pln-1', expect.objectContaining({ filter: 'free:5..9' }), undefined, expect.anything()));
+      expect(screen.getByText(/Showing the molecules with 5 to 9 free bonds\./)).toBeTruthy();
+      await waitFor(() => expect(document.querySelector('[data-ledger-count]')?.textContent).toContain('0 molecules'));
+      expect(document.querySelector('[data-ledger-filter-ignored]')).toBeNull();
+    });
+
+    it('does not leave the sentence standing over a list the server did not narrow', async () => {
+      setWizard(draft());
+      serve(false);
+      await renderPage();
+      fireEvent.click(document.querySelector('[data-bin="5-9"]') as Element);
+      const alert = await screen.findByRole('alert');
+      expect(alert.hasAttribute('data-ledger-filter-ignored')).toBe(true);
+    });
   });
 
   it('does not offer the line Undo when another edit has come after the reset', async () => {
