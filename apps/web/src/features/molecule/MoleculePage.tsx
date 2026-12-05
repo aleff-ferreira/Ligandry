@@ -21,7 +21,7 @@ import {
   PocketDiagram2D,
   type FlexAudit,
 } from "../../shared/chem";
-import { controlKindWord, formatCount, formatDecimal } from "../../shared/lib";
+import { formatCount, formatDecimal } from "../../shared/lib";
 import { PoseLandscape } from "./PoseLandscape";
 import { poseLandscape } from "./poseLandscape";
 import { copy, copyCode, hasCopy } from "../../shared/messages";
@@ -36,6 +36,7 @@ import {
   Skeleton,
   Tabs,
   Tag,
+  controlKindWord,
   type FigureProps,
 } from "../../shared/ui";
 import { ViewerShell, type ViewerPoseOverlay } from "../../shared/viewer";
