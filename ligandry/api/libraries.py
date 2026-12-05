@@ -30,6 +30,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
@@ -38,6 +39,7 @@ from typing import Any, Dict, Iterator, List, Literal, Optional, Sequence, Tuple
 from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from .. import settings
 from ..engines import REGISTRY
@@ -502,7 +504,6 @@ def _iso(ts: float) -> str:
 
 
 def _new_dir() -> Path:
-    import uuid
     d = _root() / uuid.uuid4().hex[:12]
     d.mkdir(parents=True)
     return d
@@ -678,9 +679,16 @@ def _export(d: Path, store: LibStore) -> None:
            "ligands": [{"name": name, "smiles": (largest if salt_choice == "largest" and largest else smiles), "sequence": sequence,
                         "files": json.loads(files) if files else {}, "is_3d": None if is_3d is None else bool(is_3d)}
                        for name, smiles, sequence, files, is_3d, largest, salt_choice in rows]}
-    tmp = d / "library.json.tmp"
-    tmp.write_text(json.dumps(doc))
-    tmp.replace(d / "library.json")
+    tmp = d / f"library.json.{uuid.uuid4().hex[:8]}.tmp"               # a name of its own: two writers never meet on one temp file
+    try:
+        with tmp.open("w", encoding="utf-8") as fh:
+            fh.write(json.dumps(doc))
+            fh.flush()
+            os.fsync(fh.fileno())                                      # on disk before it replaces the old export
+        os.replace(tmp, d / "library.json")
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _sha256(d: Path, store: LibStore) -> str:
@@ -1406,31 +1414,32 @@ def problems(library_id: str, cursor: Optional[str] = None, limit: int = Query(P
 @router.post("/{library_id}/mapping", response_model=LibrarySummary)
 def set_mapping(library_id: str, body: List[MappingIn]) -> Dict[str, Any]:
     """Name the structure (and name) column of a CSV that intake could not read on its own; its rows are ingested now."""
-    d = _dir(library_id)
-    store = _store(d)
-    needs = {m["file"]: m for m in (store.get_meta("needs_mapping") or [])}
-    for item in body:
-        if item.file not in needs:
-            raise api_error(422, "E_VALIDATION", f"'{item.file}' is not waiting for a column mapping.",
-                            fields=[{"type": "value_error", "loc": ["body", "file"], "msg": "unknown file", "input": item.file}])
-        path = d / "uploads" / item.file
-        if not path.is_file():
-            path = next((p for p in (d / "uploads").rglob("*") if p.name == item.file), None) if (d / "uploads").is_dir() else None
-        if path is None:
-            raise api_error(422, "E_VALIDATION", f"The uploaded file '{item.file}' is no longer on disk.")
-        columns, _ = csv_columns(path)
-        for col in (item.smiles_column, item.name_column):
-            if col and col not in columns:
-                raise api_error(422, "E_VALIDATION", f"'{item.file}' has no column '{col}'.", cause=f"Its columns are {', '.join(columns)}.",
-                                fields=[{"type": "value_error", "loc": ["body", "smiles_column" if col == item.smiles_column else "name_column"],
-                                         "msg": "unknown column", "input": col}])
-        _append_files(d, store, [path], mapping={item.file: {"smiles_column": item.smiles_column, "name_column": item.name_column}},
-                      source_names={path: item.file})
-        needs.pop(item.file, None)
-        store.set_file(item.file, needs_mapping=None)
-    store.set_meta("needs_mapping", list(needs.values()))
-    _seal(d, store)
-    return _summary(d, store)
+    with _set_lock(library_id):
+        d = _dir(library_id)
+        store = _store(d)
+        needs = {m["file"]: m for m in (store.get_meta("needs_mapping") or [])}
+        for item in body:
+            if item.file not in needs:
+                raise api_error(422, "E_VALIDATION", f"'{item.file}' is not waiting for a column mapping.",
+                                fields=[{"type": "value_error", "loc": ["body", "file"], "msg": "unknown file", "input": item.file}])
+            path = d / "uploads" / item.file
+            if not path.is_file():
+                path = next((p for p in (d / "uploads").rglob("*") if p.name == item.file), None) if (d / "uploads").is_dir() else None
+            if path is None:
+                raise api_error(422, "E_VALIDATION", f"The uploaded file '{item.file}' is no longer on disk.")
+            columns, _ = csv_columns(path)
+            for col in (item.smiles_column, item.name_column):
+                if col and col not in columns:
+                    raise api_error(422, "E_VALIDATION", f"'{item.file}' has no column '{col}'.", cause=f"Its columns are {', '.join(columns)}.",
+                                    fields=[{"type": "value_error", "loc": ["body", "smiles_column" if col == item.smiles_column else "name_column"],
+                                             "msg": "unknown column", "input": col}])
+            _append_files(d, store, [path], mapping={item.file: {"smiles_column": item.smiles_column, "name_column": item.name_column}},
+                          source_names={path: item.file})
+            needs.pop(item.file, None)
+            store.set_file(item.file, needs_mapping=None)
+        store.set_meta("needs_mapping", list(needs.values()))
+        _seal(d, store)
+        return _summary(d, store)
 
 
 @router.post("/{library_id}/validate", response_model=LibrarySummary,
@@ -1499,18 +1508,23 @@ def _refuse_if_referenced(library_id: str, what: str) -> None:
 @router.post("/{library_id}/files", response_model=LibrarySummary)
 async def append_files(library_id: str, files: List[UploadFile] = File(...), mapping: Optional[str] = Form(None)) -> Dict[str, Any]:
     """Add more files to an existing set (the second part of a large upload)."""
-    d = _dir(library_id)
-    _refuse_if_referenced(library_id, "Adding molecules")
-    store = _store(d)
-    saved, renamed = _save_parts(d / "uploads", files)
-    try:
-        parsed = _mapping_for_renamed(_parse_mapping(mapping), renamed)
-    except BaseException:
-        for path in saved:
-            path.unlink(missing_ok=True)
-        raise
-    _append_files(d, store, saved, mapping=parsed, forget=saved)
-    return _summary(d, store)
+    return await run_in_threadpool(_append_request, library_id, files, mapping)        # it waits for the set's lock: not on the event loop
+
+
+def _append_request(library_id: str, files: List[UploadFile], mapping: Optional[str]) -> Dict[str, Any]:
+    with _set_lock(library_id):
+        d = _dir(library_id)
+        _refuse_if_referenced(library_id, "Adding molecules")
+        store = _store(d)
+        saved, renamed = _save_parts(d / "uploads", files)
+        try:
+            parsed = _mapping_for_renamed(_parse_mapping(mapping), renamed)
+        except BaseException:
+            for path in saved:
+                path.unlink(missing_ok=True)
+            raise
+        _append_files(d, store, saved, mapping=parsed, forget=saved)
+        return _summary(d, store)
 
 
 @router.post("/{library_id}/depictions", response_model=DepictionsOut)
@@ -1576,6 +1590,11 @@ def depictions(library_id: str, body: DepictionsIn) -> Dict[str, Any]:
 def subset(library_id: str, body: SubsetIn) -> Dict[str, Any]:
     """A new set from a random sample (seed shown and recorded), a list of names or a query; never 'the first N'.
     A rejected salt is never drawn at random; one that a name or a query asks for is copied, unselected."""
+    with _set_lock(library_id):                                           # the parent does not change while it is copied
+        return _make_subset(library_id, body)
+
+
+def _make_subset(library_id: str, body: SubsetIn) -> Dict[str, Any]:
     d = _dir(library_id)
     store = _store(d)
     pool = store.names("duplicate_of IS NULL")
@@ -1647,25 +1666,26 @@ def subset(library_id: str, body: SubsetIn) -> Dict[str, Any]:
 @router.post("/{library_id}/selection", response_model=SelectionDoc)
 def set_selection(library_id: str, body: SelectionIn) -> Dict[str, Any]:
     """What a Plan will use: everything, named molecules, a query, or a random sample with a recorded seed."""
-    d = _dir(library_id)
-    store = _store(d)
-    sel = body.model_dump()
-    if body.kind == "random":
-        if not body.n:
-            raise api_error(422, "E_VALIDATION", "A random selection needs `n`.")
-        sel["seed"] = random.SystemRandom().randrange(1, 1_000_000) if body.seed is None else body.seed
-    if body.kind == "names":
-        unknown = [n for n in (body.names or []) if not store.exists(n)]
-        if unknown:
-            raise api_error(422, "E_VALIDATION", f"Not in this set: {', '.join(unknown[:5])}.")
-    if body.kind == "query":
-        try:
-            store.count_filtered(body.filter, body.q)
-        except StoreError as exc:
-            raise api_error(422, exc.code, str(exc))
-    doc = _apply_selection(store, sel)
-    _export(d, store)
-    return doc
+    with _set_lock(library_id):
+        d = _dir(library_id)
+        store = _store(d)
+        sel = body.model_dump()
+        if body.kind == "random":
+            if not body.n:
+                raise api_error(422, "E_VALIDATION", "A random selection needs `n`.")
+            sel["seed"] = random.SystemRandom().randrange(1, 1_000_000) if body.seed is None else body.seed
+        if body.kind == "names":
+            unknown = [n for n in (body.names or []) if not store.exists(n)]
+            if unknown:
+                raise api_error(422, "E_VALIDATION", f"Not in this set: {', '.join(unknown[:5])}.")
+        if body.kind == "query":
+            try:
+                store.count_filtered(body.filter, body.q)
+            except StoreError as exc:
+                raise api_error(422, exc.code, str(exc))
+        doc = _apply_selection(store, sel)
+        _export(d, store)
+        return doc
 
 
 STRUCTURE_FORMATS = ("sdf", "mol2", "pdb")             # the structure files the preparation builds from (`prep.ligands.BUILDABLE`)
@@ -1721,38 +1741,40 @@ def _largest_fields(d: Path, row: Dict[str, Any]) -> Dict[str, Any]:
 @router.patch("/{library_id}/ligands/{name}", response_model=LigandRow)
 def patch_ligand(library_id: str, name: str, body: LigandPatch) -> Dict[str, Any]:
     """Mark a control (known binder or non-binder), tag, rename, or choose what to do with a salt."""
-    d = _dir(library_id)
-    store = _store(d)
-    row = store.get(name)
-    if row is None:
-        raise api_error(404, "E_NOT_FOUND", f"No molecule named '{name}' in this set.", subject=Subject(kind="ligand", id=name))
-    if body.rename or body.salt_choice:
-        _refuse_if_referenced(library_id, "Renaming or changing a molecule")
-    fields: Dict[str, Any] = {}
-    if body.clear_role:
-        fields["role"] = None
-    elif body.role is not None:
-        fields["role"] = body.role
-    if body.tags is not None:
-        fields["tags"] = sorted({t.strip() for t in body.tags if t.strip()})
-    if body.salt_choice is not None:
-        if (row.get("fragments") or 1) <= 1:
-            raise api_error(422, "E_VALIDATION", f"'{name}' is one piece: there is no salt choice to make.")
-        if body.salt_choice == "largest":
-            fields.update(_largest_fields(d, row))
-        fields["salt_choice"] = body.salt_choice
-        fields["selected"] = 0 if body.salt_choice == "reject" else (0 if row.get("duplicate_of") else 1)
-    if fields:
-        store.update(name, **fields)
-    if body.rename and body.rename != name:
-        if store.exists(body.rename):
-            raise api_error(422, "E_VALIDATION", f"A molecule named '{body.rename}' already exists in this set.",
-                            fields=[{"type": "value_error", "loc": ["body", "rename"], "msg": "duplicate name", "input": body.rename}])
-        store.rename(name, body.rename)
-        name = body.rename
-        store.set_meta("name_collisions", _name_collisions(store))
-    _seal(d, store)
-    return _row_out(store.get(name), set(store.depictions([name])))
+    with _set_lock(library_id):                                           # two edits of one set take turns
+        d = _dir(library_id)
+        store = _store(d)
+        row = store.get(name)
+        if row is None:
+            raise api_error(404, "E_NOT_FOUND", f"No molecule named '{name}' in this set.", subject=Subject(kind="ligand", id=name))
+        if body.rename or body.salt_choice:
+            _refuse_if_referenced(library_id, "Renaming or changing a molecule")
+        fields: Dict[str, Any] = {}
+        if body.clear_role:
+            fields["role"] = None
+        elif body.role is not None:
+            fields["role"] = body.role
+        if body.tags is not None:
+            fields["tags"] = sorted({t.strip() for t in body.tags if t.strip()})
+        if body.salt_choice is not None:
+            if (row.get("fragments") or 1) <= 1:
+                raise api_error(422, "E_VALIDATION", f"'{name}' is one piece: there is no salt choice to make.")
+            if body.salt_choice == "largest":
+                fields.update(_largest_fields(d, row))
+            fields["salt_choice"] = body.salt_choice
+            fields["selected"] = 0 if body.salt_choice == "reject" else (0 if row.get("duplicate_of") else 1)
+        if fields:
+            store.update(name, **fields)
+        if body.rename and body.rename != name:
+            if store.exists(body.rename):
+                raise api_error(422, "E_VALIDATION", f"A molecule named '{body.rename}' already exists in this set.",
+                                fields=[{"type": "value_error", "loc": ["body", "rename"], "msg": "duplicate name", "input": body.rename}])
+            store.rename(name, body.rename)
+            name = body.rename
+            store.set_meta("name_collisions", _name_collisions(store))
+        if body.rename or body.salt_choice is not None:                   # a role or a tag is in neither the set's identity nor its export
+            _seal(d, store)
+        return _row_out(store.get(name), set(store.depictions([name])))
 
 
 @router.post("/{library_id}/filters/preview", response_model=FilterPreviewOut)
@@ -1790,10 +1812,13 @@ def flex_sample(library_id: str, body: Optional[FlexSampleIn] = None) -> Any:
 @router.delete("/{library_id}", response_model=Deleted)
 def delete_library(library_id: str) -> Dict[str, Any]:
     """Delete a set; refused (409 `REFERENCED`, naming the screens) while a stored screen uses it."""
-    d = _dir(library_id)
-    _refuse_if_referenced(library_id, "Deleting the set")
-    _close(d)
-    shutil.rmtree(d)
+    with _set_lock(library_id):
+        d = _dir(library_id)
+        _refuse_if_referenced(library_id, "Deleting the set")
+        _close(d)
+        shutil.rmtree(d)
+    with _LOCK:
+        _SET_LOCKS.pop(library_id, None)
     return {"ok": True}
 
 
