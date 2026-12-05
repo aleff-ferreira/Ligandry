@@ -25,6 +25,7 @@ import { copy } from '../../../shared/messages';
 import { DecisionInbox, StepFrame, planField, useDecisionActions, useEngineNames, useWizard, applyReceptorChoices } from '../../../shared/plan';
 import type { MarginNotes } from '../../../shared/shell';
 import { Button, ChoiceCardGroup, ErrorPanel, FileDrop, Select, Skeleton, Tag, TextField } from '../../../shared/ui';
+import { heteroDecisionFor } from './heteroDecision';
 import { TargetReport } from './TargetReport';
 import { normalizeReceptor, targetDecisionsOf } from './model';
 
@@ -324,12 +325,7 @@ export function NewTargetPage() {
     choice: "keep" | "remove",
     decisionId: string | null,
   ) => {
-    const match = stepDecisions.find(
-      (d) =>
-        d.id === decisionId ||
-        d.id.includes(heteroKey) ||
-        d.question.includes(heteroKey),
-    );
+    const match = heteroDecisionFor(stepDecisions, heteroKey, decisionId);
     if (!match) return;
     const opt = match.options.find((o) => o.id.toLowerCase().includes(choice));
     if (opt && !opt.needs_ack) {

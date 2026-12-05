@@ -3,10 +3,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AppError, api, keys, type ReceptorDoc } from '../../../shared/api';
+import { AppError, api, keys, type Decision, type Draft, type ReceptorDoc } from '../../../shared/api';
 import { planFixtures as f, unexplainedDisabledControls, wizard, type DraftTransport } from '../../../shared/plan';
 import { CapabilitiesProvider } from '../../../shared/shell';
 import { ToastProvider, TooltipProvider } from '../../../shared/ui';
+import { heteroDecisionFor } from './heteroDecision';
 import { NewTargetPage } from './NewTargetPage';
 import { TargetReport } from './TargetReport';
 import { normalizeReceptor } from './model';
@@ -215,5 +216,158 @@ describe('NEW.TARGET page prepare job polling & error surface', () => {
     // Triggering a PATCH failure surfaces ErrorPanel
     fireEvent.click(screen.getByRole('switch', { name: /Keep crystallographic waters/ }));
     await waitFor(() => expect(screen.getByText('This protein changed in another tab.')).toBeTruthy());
+  });
+});
+
+// ---- F157: Keep and Remove on a cofactor or an ion answer that group's Decision, and no other -------------------------------------------------------------
+
+/** What the server asks about one group (ligandry/plan/decisions.py `hetero_group`): the id names the group, and every question holds the word "Keep". */
+function heteroDecision(group: string, count: number, role: string | null): Decision {
+  return {
+    id: `hetero_group:${group}`,
+    kind: 'hetero_group',
+    question: `${group} x${count}${role ? ` (${role})` : ''} found. Cofactors shape many pockets. Keep them as part of the protein?`,
+    required: true,
+    options: [
+      { id: 'keep', label: 'Keep as part of the protein', consequence: 'Part of the receptor for AutoDock-GPU, GNINA and Vina-GPU.', recommended: false, patch: [{ op: 'add', path: `/target/hetero/${group}`, value: 'keep' }], needs_ack: false, policy_answerable: false },
+      { id: 'remove', label: 'Remove', consequence: 'Taken out of the protein before docking.', recommended: false, patch: [{ op: 'add', path: `/target/hetero/${group}`, value: 'remove' }], needs_ack: false, policy_answerable: false },
+    ],
+    affects: { ligands: 0, engines: [] },
+    step: 'target',
+    answered_by: null,
+  } as unknown as Decision;
+}
+
+describe('heteroDecisionFor (F157)', () => {
+  const decisions = [heteroDecision('NAD', 2, 'cofactor'), heteroDecision('NA', 1, 'sodium'), heteroDecision('K', 1, 'potassium'), heteroDecision('FAD', 2, 'cofactor')];
+
+  it('finds the Decision of a group by its id, never by a part of its id or of its words: NA is not NAD, and K is not every question that says Keep', () => {
+    expect(heteroDecisionFor(decisions, 'NA', 'hetero_group:NA')?.id).toBe('hetero_group:NA');
+    expect(heteroDecisionFor(decisions, 'K', 'hetero_group:K')?.id).toBe('hetero_group:K');
+    expect(heteroDecisionFor(decisions, 'FAD', 'hetero_group:FAD')?.id).toBe('hetero_group:FAD');
+  });
+
+  it('still finds it once it is answered, when the receptor no longer names the Decision (decision_id is null)', () => {
+    expect(heteroDecisionFor(decisions, 'NA', null)?.id).toBe('hetero_group:NA');
+    expect(heteroDecisionFor(decisions, 'K', null)?.id).toBe('hetero_group:K');
+  });
+
+  it('answers nothing for a group that has no Decision', () => {
+    expect(heteroDecisionFor(decisions, 'ZN', null)).toBeUndefined();
+    expect(heteroDecisionFor(decisions, 'N', null)).toBeUndefined();
+    expect(heteroDecisionFor([], 'NA', 'hetero_group:NA')).toBeUndefined();
+  });
+});
+
+describe('NEW.TARGET Keep and Remove on a cofactor or an ion (F157)', () => {
+  beforeEach(() => {
+    wizard.reset();
+    window.scrollTo = (() => undefined) as typeof window.scrollTo;
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    wizard.reset();
+  });
+
+  const IONS_DOC = {
+    ...COFACTOR_DOC,
+    id: 'tgt-ions',
+    etag: '"v1"',
+    hetero: [
+      { key: 'NAD', resname: 'NAD', count: 2, atoms: 88, category: 'cofactor', role_label: 'NAD', default: null, choice: null, decision_id: 'hetero_group:NAD', per_engine: [] },
+      { key: 'NA', resname: 'NA', count: 1, atoms: 1, category: 'ion', role_label: 'sodium', default: null, choice: null, decision_id: 'hetero_group:NA', per_engine: [] },
+      { key: 'K', resname: 'K', count: 1, atoms: 1, category: 'ion', role_label: 'potassium', default: null, choice: null, decision_id: 'hetero_group:K', per_engine: [] },
+    ],
+    choices: { chains: ['A'], waters: 'remove', ph: 7.4, hetero: {}, histidines: {} },
+  } as unknown as ReceptorDoc;
+
+  async function mountIons() {
+    // A stored draft carries `target.hetero` (the answers by group): an answer's patch adds to it.
+    let draft = f.draftDoc({ target: { receptor_id: 'tgt-ions', hetero: {} } as never });
+    // The server's list order: NAD comes before NA and K, so a test of the words of the questions would answer NAD for both.
+    const plan = f.planDoc({ draft_id: draft.id, draft_hash: draft.draft_hash, decisions: [heteroDecision('NAD', 2, 'cofactor'), heteroDecision('NA', 1, 'sodium'), heteroDecision('K', 1, 'potassium')] });
+    wizard.bind({
+      transport: {
+        listDrafts: async () => [draft],
+        createDraft: async () => draft,
+        // The server keeps what is saved: the answers stay in the draft after the save.
+        patchDraft: async (_id, _etag, body) => {
+          const change = body as Partial<Draft>;
+          draft = { ...draft, ...change, target: { ...draft.target, ...change.target }, decisions: { ...draft.decisions, ...change.decisions } };
+          return draft;
+        },
+        computePlan: async () => plan,
+        getPlan: async () => plan,
+      },
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } });
+    client.setQueryData(keys.receptors(), [IONS_DOC]);
+    client.setQueryData(keys.receptor('tgt-ions'), IONS_DOC);
+    client.setQueryData(keys.engines(), []);
+    client.setQueryData(keys.defaults(), f.defaultsDoc());
+    client.setQueryData(keys.settings(), { storage: { upload_roots: [] }, network: { work_offline: false }, privacy: { pdb_fetch: true } });
+    client.setQueryData(keys.network(), { online: true });
+    client.setQueryData(['receptor-structure', 'tgt-ions', 'original'], 'END\n');
+    vi.spyOn(api, 'GET').mockImplementation((async () => ({ data: {}, error: undefined, response: new Response(null, { status: 200 }) })) as never);
+    const answered = (group: string, choice: string) => ({
+      ...IONS_DOC,
+      etag: '"v2"',
+      hetero: (IONS_DOC as unknown as { hetero: Record<string, unknown>[] }).hetero.map((h) => (h.key === group ? { ...h, choice, decision_id: null } : h)),
+    });
+    vi.spyOn(api, 'PATCH').mockImplementation((async (_path: string, init: { body: { hetero?: Record<string, string> } }) => {
+      const [group, choice] = Object.entries(init.body.hetero ?? {})[0] ?? ['NA', 'keep'];
+      return { data: answered(group!, choice!), error: undefined, response: new Response(null, { status: 200 }) };
+    }) as never);
+
+    const root = createRootRoute({ component: () => <Outlet /> });
+    const route = createRoute({ getParentRoute: () => root, path: '$', component: () => <NewTargetPage /> });
+    const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: ['/screens/new/target'] }) });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <CapabilitiesProvider flags={{}} loaded={true}>
+          <TooltipProvider>
+            <ToastProvider>
+              <RouterProvider router={router} />
+            </ToastProvider>
+          </TooltipProvider>
+        </CapabilitiesProvider>
+      </QueryClientProvider>,
+    );
+    await router.load();
+    return view;
+  }
+  const answers = () => Object.keys(wizard.getState().effective?.decisions ?? {}).sort();
+  const optionOf = (id: string) => (wizard.getState().effective?.decisions ?? {})[id]?.option;
+  /** The cards and the Plan's Decisions are both there: the Plan is computed after the draft is found. */
+  const ready = async (container: HTMLElement) => {
+    await waitFor(() => expect(screen.getAllByText(/found\. Cofactors shape many pockets/).length).toBeGreaterThanOrEqual(3));
+    return (action: string) => container.querySelector(`[data-hetero-action="${action}"]`) as HTMLElement;
+  };
+
+  it('Keep on sodium answers the sodium Decision and leaves the NAD Decision open; Keep on potassium answers potassium only', async () => {
+    const { container } = await mountIons();
+    const button = await ready(container);
+
+    fireEvent.click(button('NA:keep'));
+    await waitFor(() => expect(answers()).toEqual(['hetero_group:NA']));
+    expect(optionOf('hetero_group:NA')).toBe('keep');
+
+    fireEvent.click(button('K:keep'));
+    await waitFor(() => expect(answers()).toEqual(['hetero_group:K', 'hetero_group:NA']));
+    expect(answers()).not.toContain('hetero_group:NAD');
+  });
+
+  it('a second click on the same ion, when the receptor no longer names the Decision, changes that Decision and no other', async () => {
+    const { container } = await mountIons();
+    const button = await ready(container);
+
+    fireEvent.click(button('NA:keep'));
+    await waitFor(() => expect(optionOf('hetero_group:NA')).toBe('keep'));
+    await waitFor(() => expect(container.querySelector('[data-hetero-group="NA"] [aria-pressed="true"]')?.getAttribute('data-hetero-action')).toBe('NA:keep'));
+
+    fireEvent.click(button('NA:remove'));
+    await waitFor(() => expect(optionOf('hetero_group:NA')).toBe('remove'));
+    expect(answers()).toEqual(['hetero_group:NA']);
   });
 });
