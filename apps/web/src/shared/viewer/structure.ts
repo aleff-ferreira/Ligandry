@@ -1,6 +1,7 @@
 // The viewer's structure reader: PDB, PDBQT (AutoDock atom types) and V2000 SDF text to typed arrays with elements,
 // residues and any bonds the file states. It reads text and never executes or injects anything (CSP-clean, no HTML).
-// The first model only; waters are counted and dropped; alternate positions keep the first one (A).
+// The first model only (its CONECT records may come after the last ENDMDL, where the PDB format puts them); waters are counted
+// and dropped; alternate positions keep the first one (A).
 import { atomicNumber, elementFromAutoDockType, elementFromPdb, isHydrogen } from './elements';
 import type { Vec3 } from './types';
 
@@ -131,7 +132,9 @@ export function parseStructure(raw: string | null | undefined): Structure {
       if (sawPdb) sawModelEnd = true;
       continue;
     }
-    if (sawModelEnd) continue;
+    // After the first model only the CONECT records are read: the PDB format puts them after the last model's ENDMDL, and they name
+    // atoms by serial number, which the first model's atoms carry. The atoms of the later models are not read.
+    if (sawModelEnd && !line.startsWith('CONECT')) continue;
     const isAtom = line.startsWith('ATOM  ');
     const isHet = line.startsWith('HETATM');
     if (!isAtom && !isHet) {

@@ -137,6 +137,36 @@ describe('parseStructure', () => {
     expect(byPair.get('0-2')).toBe(1);
   });
 
+  it('reads the CONECT records that follow the last ENDMDL, where the PDB format puts them, and still only the first model\'s atoms (F224)', () => {
+    const wrapped = [
+      'MODEL        1',
+      pdb(1, 'C1', 'LIG', 'A', 1, 0, 0, 0, 'C', 'HETATM'),
+      pdb(2, 'O1', 'LIG', 'A', 1, 1.21, 0, 0, 'O', 'HETATM'),
+      'ENDMDL',
+      'MODEL        2',
+      pdb(1, 'C1', 'LIG', 'A', 1, 0.1, 0, 0, 'C', 'HETATM'),
+      pdb(2, 'O1', 'LIG', 'A', 1, 1.3, 0, 0, 'O', 'HETATM'),
+      'ENDMDL',
+      'CONECT    1    2    2',
+      'CONECT    2    1    1',
+      'END',
+    ].join('\n');
+    const s = parseStructure(wrapped);
+    expect(s.count).toBe(2); // the second model's atoms are not read
+    expect(s.xyz[3]).toBeCloseTo(1.21, 3);
+    expect(Array.from(s.statedBonds ?? [])).toEqual([0, 1]);
+    expect(Array.from(s.bondOrders ?? [])).toEqual([2]); // the double bond that was stated, not a single one
+    // The same file without the wrapper says the same.
+    const plain = parseStructure(wrapped.split('\n').filter((l) => !/^(MODEL|ENDMDL)/.test(l) && !l.includes('0.100') && !l.includes('1.300')).join('\n'));
+    expect(Array.from(plain.statedBonds ?? [])).toEqual(Array.from(s.statedBonds ?? []));
+    expect(Array.from(plain.bondOrders ?? [])).toEqual(Array.from(s.bondOrders ?? []));
+  });
+
+  it('ignores a CONECT record after the last ENDMDL that names an atom the first model does not have', () => {
+    const text = [pdb(1, 'C1', 'LIG', 'A', 1, 0, 0, 0, 'C', 'HETATM'), pdb(2, 'O1', 'LIG', 'A', 1, 1.21, 0, 0, 'O', 'HETATM'), 'ENDMDL', 'CONECT    1   99', 'END'].join('\n');
+    expect(parseStructure(text).statedBonds).toBeNull();
+  });
+
   it('returns an empty structure for nothing, for text it cannot read, and for V3000', () => {
     expect(parseStructure(null).count).toBe(0);
     expect(parseStructure('').count).toBe(0);
