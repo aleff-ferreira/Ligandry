@@ -169,13 +169,19 @@ def test_status_counts_screens_decisions_and_attention(client, tmp_path, monkeyp
     finally:
         runstate.active().pop(running, None)
         runstate.active().pop(paused, None)
-    drafts = tmp_path / "data" / "drafts"
-    drafts.mkdir(parents=True)
-    (drafts / "ab12ab12ab12.json").write_text(json.dumps({"id": "ab12ab12ab12", "decisions": [
+    # A draft keeps only the person's answers: the Decisions are those of the Plan last computed for it (F060). This test used to put
+    # whole Decision documents inside the draft, a shape no draft ever has, which is why the pill counted nothing in real use.
+    plan = tmp_path / "data" / "plans" / "cd34cd34cd34"
+    plan.mkdir(parents=True)
+    (plan / "plan.json").write_text(json.dumps({"plan_id": "cd34cd34cd34", "decisions": [
         {"id": "d1", "kind": "hetero_group", "question": "Keep FAD?", "required": True, "options": [], "answered_by": None},
         {"id": "d2", "kind": "salts", "question": "Strip salts?", "required": True, "options": [],
          "answered_by": {"option": "strip", "at": "2026-10-25T00:00:00Z"}},
         {"id": "d3", "kind": "msa_server", "question": "Use the server?", "required": False, "options": [], "answered_by": None}]}))
+    drafts = tmp_path / "data" / "drafts"
+    drafts.mkdir(parents=True)
+    (drafts / "ab12ab12ab12.json").write_text(json.dumps({"id": "ab12ab12ab12", "name": "t", "status": "draft",
+                                                          "plan": {"plan_id": "cd34cd34cd34", "plan_hash": "h" * 64, "at": "2026-10-25T00:00:00+00:00"}}))
     assert client.get("/api/status").json()["needs_you"] == 1
     write_record("gnina", "selftest", {"ok": False, "finished_at": record_now(), "error": {"title": "no"}}, tmp_path / "data")
     prefix = Prefix(tmp_path / "prefix")

@@ -201,6 +201,6 @@ describe('format: bytes chosen on the rounded number', () => {
   it('guards what it was guarding', () => {
     expect(formatBytes(Number.NaN)).toBe(`0${NBSP}bytes`);
     expect(formatBytes(-5)).toBe(`0${NBSP}bytes`);
-    expect(formatDuration(Number.NaN)).toBe(`0${NBSP}s`);
+    expect(formatDuration(Number.NaN)).toBe('—'); // no duration is not 0 s (F209, above)
   });
 });
