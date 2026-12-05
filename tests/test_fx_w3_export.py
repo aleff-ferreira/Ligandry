@@ -19,8 +19,8 @@ from ligandry.api.app import app
 from ligandry.api.runstate import data_dir
 from ligandry.api.session import make_client
 from ligandry.export import generate_bash_script, generate_run_script
-from test_fx_b7_scripts import (ADG, GNINA, Tools, home, run_doc, run_script, runner_adg_argv, stage_inputs, tools,   # noqa: F401  (home and tools are fixtures)
-                                written)
+from test_fx_b7_scripts import (ADG, GNINA, PEPTIDES, Tools, build_zip, home, make_screen, run_doc, run_script, runner_adg_argv,   # noqa: F401  (home, tools: fixtures)
+                                stage_inputs, tools, unpack, written)
 
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="the exported scripts are bash")
 
@@ -187,3 +187,56 @@ def test_the_results_file_of_the_script_does_not_run_a_molecule_name(home, tools
     assert rows[0][0] == "ligand" and sorted(r[0] for r in rows[1:]) == ["'-2_3", "a-b", "plain"]          # the leading `-` is quoted; the others are not
     assert all(float(r[1]) < 0 for r in rows[1:])                                                           # the energy is still a number
     assert "-2_3" in proc.stdout and "'-2_3" not in proc.stdout                                              # what the person reads on the screen is the name
+
+
+# ---- N002: the thesis script reads the receptor the zip carries ---------------------------------------------------------------------------
+def thesis_zip(home, receptor_name):
+    rid = make_screen(home, [ADG], receptor_name=receptor_name, ligands=PEPTIDES)
+    return unpack(build_zip(rid, home, {"format": "bash", "flavor": "thesis"}), home / "unzipped")
+
+
+def pythonsh_calls(tools):
+    return [(Path(c["argv"][0]).name, c["argv"]) for c in tools.calls("pythonsh")]
+
+
+def test_the_thesis_script_uses_the_prepared_receptor_the_zip_carries(home, tools):
+    """A screen of Ligandry docks against its prepared receptor, a PDBQT, and that is the file the zip carries: MGLTools prepares a PDB, so the
+    script takes the PDBQT as it is (its own receptor stage was run on the file it was given, and named its output after a `.pdb`)."""
+    folder = thesis_zip(home, "3shi_h.pdbqt")
+    assert (folder / "inputs" / "3shi_h.pdbqt").is_file() and (folder / "inputs" / "library.fasta").is_file()
+    assert assignment((folder / "run.sh").read_text(), "RECEPTOR") == "inputs/3shi_h.pdbqt"
+    proc = run_script(folder / "run.sh", folder, tools)
+    assert proc.returncode == 0, proc.stdout[-1500:] + proc.stderr[-1500:]
+    names = [name for name, _ in pythonsh_calls(tools)]
+    assert "prepare_receptor4.py" not in names and names.count("prepare_gpf4.py") == 1 and names.count("prepare_ligand4.py") == 2
+    (gpf,) = [argv for name, argv in pythonsh_calls(tools) if name == "prepare_gpf4.py"]
+    given = gpf[gpf.index("-r") + 1]
+    assert given == "3shi_h.pdbqt" and (folder / "ligandry_run" / "receptor" / given).is_file()                # the file the grid step is given is there
+    listed = (folder / "ligandry_run" / "ligands" / "vslist.txt").read_text().split()
+    assert listed[0] == "3shi_h.maps.fld" and "3shi_h.pdbqt" not in listed[1:] and len(listed) == 3          # the receptor is not docked as a molecule
+
+
+def test_the_thesis_script_still_prepares_a_pdb_receptor_with_mgltools(home, tools):
+    folder = thesis_zip(home, "3shi.pdb")
+    proc = run_script(folder / "run.sh", folder, tools)
+    assert proc.returncode == 0, proc.stdout[-1500:] + proc.stderr[-1500:]
+    calls = pythonsh_calls(tools)
+    (prepare,) = [argv for name, argv in calls if name == "prepare_receptor4.py"]
+    assert prepare[prepare.index("-r") + 1].endswith("inputs/3shi.pdb")
+    (gpf,) = [argv for name, argv in calls if name == "prepare_gpf4.py"]
+    assert gpf[gpf.index("-r") + 1] == "3shi.pdbqt"
+
+
+def test_every_file_the_scripts_of_a_zip_read_is_in_the_zip(home, tools):
+    """The inputs a script names are the zip's own, for both flavours and both receptor kinds (a receptor that is gone is said in a file, not left out)."""
+    import zipfile
+
+    for flavor, receptor in (("thesis", "3shi_h.pdbqt"), ("thesis", "3shi.pdb"), ("ligandry", "3shi_h.pdbqt"), ("ligandry", "3shi.pdb")):
+        rid = make_screen(home, [ADG], receptor_name=receptor, ligands=PEPTIDES)
+        out = build_zip(rid, home, {"format": "bash", "flavor": flavor})
+        with zipfile.ZipFile(out) as zf:
+            names = set(zf.namelist())
+            script = zf.read(next(n for n in names if n.endswith("/run.sh"))).decode()
+            top = next(iter(names)).split("/")[0]
+        for variable in ("RECEPTOR", "LIBRARY") if flavor == "ligandry" else ("RECEPTOR", "FASTA_PEPTIDES"):
+            assert f"{top}/{assignment(script, variable)}" in names, (flavor, receptor, variable)
