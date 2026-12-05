@@ -82,6 +82,33 @@ def test_listing_sets_and_targets_reads_the_run_store_once_and_never_constructs_
     assert all(u["status"] == "queued" for u in one["used_by"])
 
 
+def test_the_usage_is_the_same_where_this_sqlite_has_no_json_functions(client, monkeypatch):
+    """The four configuration keys are taken by SQLite (`json_extract`); a SQLite built without its JSON functions answers "no such
+    function", and the same rows are then made by parsing the configuration here."""
+    lib_ids, tgt_ids = _make_sets(client, 3), _make_targets(client, 3)
+    want_t, want_l = _fill_store(Path(targets.get_data()), tgt_ids, lib_ids, n_runs=30)
+    real_connect, refused = sqlite3.connect, []
+
+    class WithoutJson:
+        def __init__(self, con):
+            self._con = con
+
+        def execute(self, sql, *args):
+            if "json_" in sql:
+                refused.append(sql)
+                raise sqlite3.OperationalError("no such function: json_valid")
+            return self._con.execute(sql, *args)
+
+        def close(self):
+            self._con.close()
+
+    monkeypatch.setattr(targets.sqlite3, "connect", lambda *a, **k: WithoutJson(real_connect(*a, **k)))
+    usage = targets.run_usage()
+    assert refused, "the JSON functions were never asked for: the fallback was not the path taken"
+    assert {t: [u["id"] for u in usage.of_target(t)] for t in tgt_ids} == want_t
+    assert {l: [u["id"] for u in usage.of_library(l)] for l in lib_ids} == want_l
+
+
 def test_a_target_or_set_that_a_screen_uses_cannot_be_deleted_and_the_screens_are_named(client):
     lib_ids, tgt_ids = _make_sets(client, 2), _make_targets(client, 2)
     want_t, want_l = _fill_store(Path(targets.get_data()), tgt_ids, lib_ids, n_runs=10)
