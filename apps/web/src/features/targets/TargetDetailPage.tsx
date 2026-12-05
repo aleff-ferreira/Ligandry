@@ -3,11 +3,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
-import { api, asAppError, fetchText, keys, receptorQuery, unwrap } from '../../shared/api';
-import { formatCount, formatDecimal, formatHash } from '../../shared/lib';
+import { api, asAppError, draftsQuery, fetchText, keys, receptorQuery, unwrap } from '../../shared/api';
+import { formatBytes, formatCount, formatDecimal, formatHash } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { useBreadcrumb } from '../../shared/shell';
-import { Button, CopyField, ErrorPanel, Skeleton, Tag, useToast } from '../../shared/ui';
+import { Button, CopyField, Dialog, ErrorPanel, Skeleton, Tag, useToast } from '../../shared/ui';
 import { ViewerShell } from '../../shared/viewer';
 
 export function TargetDetailPage() {
@@ -16,6 +16,9 @@ export function TargetDetailPage() {
   const queryClient = useQueryClient();
   const toast = useToast();
   const { data, error, isPending, refetch } = useQuery(receptorQuery(id));
+  // The drafts that use this target, for the confirmation: a delete leaves them pointing at nothing, and the dialog says so.
+  const drafts = useQuery(draftsQuery());
+  const [confirming, setConfirming] = useState(false);
   const [pdbText, setPdbText] = useState<string | null>(null);
   const [pdbLoading, setPdbLoading] = useState(false);
   const [selectedPocketIdx, setSelectedPocketIdx] = useState(0);
@@ -49,6 +52,8 @@ export function TargetDetailPage() {
       toast(copy('plan.target.detail.deleted'));
       void navigate({ to: '/targets' });
     },
+    // A refusal (a screen started with this target meanwhile) is shown on the page, not behind the dialog.
+    onError: () => setConfirming(false),
   });
 
   if (isPending) {
@@ -77,9 +82,12 @@ export function TargetDetailPage() {
   }
 
   const usedCount = data.used_by?.length ?? 0;
+  const draftsUsing = (drafts.data ?? []).filter((d) => d.status === 'draft' && d.target?.receptor_id === data.id);
   const heteroGroups = data.hetero ?? [];
-  const rawWaters = data.waters as typeof data.waters | number | undefined;
+  const rawWaters = data.waters as (Omit<typeof data.waters, 'choice'> & { choice?: 'remove' | 'keep' | 'selected' }) | number | undefined;
   const waterCount = typeof rawWaters === 'number' ? rawWaters : (rawWaters?.count ?? 0);
+  // What was done to the waters is the saved choice (the server also says `selected`, which the committed contract does not list yet); a document that gives only a count reads as removed, as it always did.
+  const waterChoice = typeof rawWaters === 'object' && rawWaters !== null ? (rawWaters.choice ?? 'remove') : 'remove';
   const preparedActions = data.prepared?.actions ?? [];
   const pockets = data.pockets ?? [];
   const activePocket = pockets[selectedPocketIdx] ?? pockets[0];
@@ -113,16 +121,49 @@ export function TargetDetailPage() {
           <Button
             variant="danger"
             size="sm"
-            onClick={() => remove.mutate()}
-            loading={remove.isPending}
+            onClick={() => setConfirming(true)}
             disabledReason={usedCount > 0 ? copy('plan.target.detail.in_use_reason', { count: formatCount(usedCount) }) : undefined}
+            disabledFix={usedCount > 0 ? { label: copy('plan.target.detail.open_screens'), onClick: () => void navigate({ to: '/screens' }) } : undefined}
           >
-            {remove.isPending ? copy('plan.target.detail.deleting') : copy('plan.target.detail.delete')}
+            {copy('plan.target.detail.delete')}
           </Button>
         </div>
       </div>
 
       {remove.error ? <ErrorPanel error={asAppError(remove.error)} /> : null}
+
+      <Dialog
+        open={confirming}
+        onOpenChange={(open) => {
+          if (!remove.isPending) setConfirming(open);
+        }}
+        title={copy('plan.target.detail.delete_title', { name: data.name })}
+        description={copy('plan.target.detail.delete_body', { size: formatBytes(data.size_bytes) })}
+        actions={
+          <>
+            <Button onClick={() => setConfirming(false)}>{copy('ui.action.cancel')}</Button>
+            <Button variant="danger" onClick={() => remove.mutate()} loading={remove.isPending}>
+              {remove.isPending ? copy('plan.target.detail.deleting') : copy('plan.target.detail.delete_confirm')}
+            </Button>
+          </>
+        }
+      >
+        {pockets.length > 0 || draftsUsing.length > 0 ? (
+          <div className="space-y-2 text-sm text-ink-2">
+            {pockets.length > 0 ? <p>{copy('plan.target.detail.delete_pockets', { count: pockets.length })}</p> : null}
+            {draftsUsing.length > 0 ? (
+              <div className="space-y-1">
+                <p>{copy('plan.target.detail.delete_drafts', { count: draftsUsing.length })}</p>
+                <ul className="max-h-32 list-inside list-disc overflow-auto">
+                  {draftsUsing.map((d) => (
+                    <li key={d.id}>{d.name}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </Dialog>
 
       <ViewerShell structureText={pdbText} loading={pdbLoading} box={selectedBox} />
 
@@ -146,21 +187,37 @@ export function TargetDetailPage() {
         <section className="space-y-2 panel p-5 text-sm">
           <h2 className="text-base font-[600] text-ink">{copy('ui.targets.what_changed')}</h2>
           {waterCount > 0 ? (
-            <p className="text-ink-2">{copy('plan.target.report.waters_remove', { count: formatCount(waterCount) })}</p>
+            <p className="text-ink-2">
+              {waterChoice === 'keep'
+                ? copy('plan.target.report.waters_keep', { count: formatCount(waterCount) })
+                : waterChoice === 'selected'
+                  ? copy('plan.target.detail.waters_selected')
+                  : copy('plan.target.report.waters_remove', { count: formatCount(waterCount) })}
+            </p>
           ) : null}
           {heteroGroups.length > 0 ? (
-            <div className="flex flex-wrap gap-1.5 pt-1">
+            <ul className="flex flex-wrap gap-1.5 pt-1">
               {heteroGroups.map((g, idx) => {
                 const code = (g as { code?: string }).code;
                 const tagKey = g.key ?? code ?? String(idx);
                 const label = g.resname || code || g.key;
+                // What was decided for the group: kept as part of the protein, removed, or not decided yet (`null`); a server that sends no decision gets no verb rather than a wrong one.
+                const decision = g.choice === 'keep' ? copy('plan.target.detail.hetero_kept') : g.choice === 'remove' ? copy('plan.target.detail.hetero_removed') : g.choice === null ? copy('plan.target.detail.hetero_open') : null;
                 return (
-                  <Tag key={tagKey}>
-                    <span className="mono">{label}</span>
-                  </Tag>
+                  <li key={tagKey} data-hetero={tagKey}>
+                    <Tag>
+                      <span className="mono">{label}</span>
+                      {decision ? (
+                        <>
+                          {' '}
+                          <span className="ml-1">{decision}</span>
+                        </>
+                      ) : null}
+                    </Tag>
+                  </li>
                 );
               })}
-            </div>
+            </ul>
           ) : null}
           {preparedActions.length > 0 ? (
             <p className="text-xs text-ink-3">

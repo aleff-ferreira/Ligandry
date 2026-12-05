@@ -126,7 +126,12 @@ export function DoctorPage() {
           </ul>
 
           <div className="flex flex-wrap items-center gap-3">
-            <Button onClick={() => doctor.run({ include_test_screen: true })} loading={doctor.running}>
+            {/* The end-to-end test screen is not in this version (the server answers it with a note, `test_screen`), so the button says so up front instead of
+                re-running every check to end on that note; the Example, which is a real run, is on the Examples page. */}
+            <Button
+              disabledReason={copy('ui.doctor.test_screen_gated')}
+              disabledFix={{ label: copy('ui.doctor.open_examples'), onClick: () => void navigate({ to: '/examples' }) }}
+            >
               {copy('ui.doctor.run_test_screen')}
             </Button>
             <Button onClick={() => setReportOpen(true)} disabledReason={report ? undefined : copy('ui.doctor.no_report')}>
