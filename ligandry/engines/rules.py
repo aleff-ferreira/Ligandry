@@ -40,7 +40,7 @@ class Context:
     """What a rule may look at. Everything optional: a rule that lacks its inputs stays silent."""
     params: Dict[str, Any] = field(default_factory=dict)
     free_bonds: Sequence[int] = ()                 # written torsions per molecule, from the audit
-    ligand_atoms: Sequence[int] = ()               # atoms per molecule (hydrogens included), for Boltz-2
+    ligand_atoms: Sequence[int] = ()               # HEAVY atoms per molecule, for Boltz-2: it removes the hydrogens before it counts (schema.py)
     n_molecules: Optional[int] = None
     box_size: Optional[Sequence[float]] = None     # angstrom
     has_reference: bool = False                    # a reference molecule exists for autobox / flexdist
@@ -305,9 +305,16 @@ CARD_NOTICE_CODES = ("ADG-LS-HEUR", "ADG-LS-NOT-DOCKING", "GN-FLEX-PAIR", "GN-CN
                      "DB-NO-RELAX", "DB-SCORE-DIR", "GN-RANK")
 
 
+def _applied(rule: Rule, ctx: Context) -> Optional[Dict[str, Any]]:
+    try:
+        return rule(ctx)
+    except (TypeError, ValueError, ArithmeticError):
+        return None                          # a value the rule cannot read (a word where it needs a number): the parameter check reports it
+
+
 def check(engine_id: str, ctx: Context) -> List[Dict[str, Any]]:
     """Every notice the engine's rules raise for this context, blockers first, in a stable order."""
-    found = [n for rule in RULES.get(engine_id, ()) for n in [rule(ctx)] if n]
+    found = [n for rule in RULES.get(engine_id, ()) for n in [_applied(rule, ctx)] if n]
     order = {"blocker": 0, "decision": 1, "failure": 2, "invalid": 3, "heads_up": 4, "info": 5}
     return sorted(found, key=lambda n: order.get(n["severity"], 9))
 

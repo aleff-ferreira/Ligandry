@@ -114,7 +114,10 @@ def test_engine_health_not_installed_and_installed(tmp_path):
 def test_dynamicbind_probes_its_env_python_not_the_script(tmp_path):
     script_path = tmp_path / "components" / "dynamicbind" / "DynamicBind" / "run_single_protein_inference.py"
     cmd = REGISTRY["dynamicbind"].probe_command(script_path)
-    assert cmd == [str(tmp_path / "envs" / "dynamicbind" / "bin" / "python"), "--version"]
+    # The interpreter of the environment is what is started. It used to run `--version`, so the version a card and a record
+    # carried was `Python 3.12.3` (F081); it prints the engine's own version line now (tests/test_fx_b5_engine_facts.py).
+    assert cmd[0] == str(tmp_path / "envs" / "dynamicbind" / "bin" / "python") and cmd[1] == "-c"
+    assert str(script_path) not in cmd
 
 
 def test_doctor_flags_engine_that_cannot_start_and_names_the_missing_dependency(tmp_path, capsys):

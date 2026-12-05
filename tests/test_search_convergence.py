@@ -142,16 +142,18 @@ def test_what_the_planner_runs_is_what_the_card_describes_for_every_bucket():
                 assert engine_presets.match("autodock-gpu", run, defaults) == "fast_triage", i
 
 
-def test_fast_triage_runs_the_evaluation_cap_it_is_described_with(tmp_path):
-    """Measured (0.33 s per molecule, +0.20 kcal/mol against Max accuracy) and described with a cap of 1,000,000 evaluations (`nev`, the automatic
-    budget on); the planner ran `heurmax 1000000`, which only lowers the ceiling of the automatic budget."""
+def test_fast_triage_caps_the_evaluations_with_heurmax_while_the_automatic_budget_is_on(tmp_path):
+    """Measured (0.33 s per molecule, +0.20 kcal/mol against Max accuracy) with the automatic budget on. While the heuristics are on AutoDock-GPU
+    computes the number of evaluations itself and only softly limits it by `--heurmax` (host/src/performdocking.cpp: num_of_energy_evals =
+    ceil(heur_evals * heurmax / (heurmax + heur_evals))), so `heurmax` is the cap and a `--nev` would be overwritten: the card, the plan and the
+    command must all say heurmax."""
     params = plan_presets.effective_params("autodock-gpu", "fast_triage", {"seed": 173}, 173, [3, 5])[0]
-    assert params == {"nrun": 10, "nev": 1_000_000, "lsit": 100, "seed": 173}
+    assert params == {"nrun": 10, "heurmax": 1_000_000, "lsit": 100, "seed": 173}
     cmd = AutoDockGPU().build_batch_command(BatchSpec(Path("rec.pdbqt"), [Ligand("a", path=tmp_path / "a.pdbqt")], tmp_path, params=params),
                                             Path("autodock_gpu"))
     pairs = {cmd[i]: cmd[i + 1] for i, token in enumerate(cmd[:-1]) if token.startswith("--")}
-    assert pairs["--heuristics"] == "1" and pairs["--nev"] == "1000000" and pairs["--nrun"] == "10" and pairs["--lsit"] == "100"
-    assert "--heurmax" not in pairs and pairs["--autostop"] == "1" and pairs["--seed"] == "173"
+    assert pairs["--heuristics"] == "1" and pairs["--heurmax"] == "1000000" and pairs["--nrun"] == "10" and pairs["--lsit"] == "100"
+    assert pairs["--autostop"] == "1" and pairs["--seed"] == "173"
 
 
 def test_the_converged_command_is_what_the_audit_ran(tmp_path):

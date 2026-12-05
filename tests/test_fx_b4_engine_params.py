@@ -67,17 +67,19 @@ def problems(plan):
 
 def test_a_parameter_the_schema_forbids_is_a_blocker_that_names_the_field_and_the_range(home, tmp_path):
     """`--nrun 0 ... --seed -5`, `--nrun abc` and `--nrun 1000000000` were planned and sealed, and failed in the engine."""
-    assert problems(adg(home, tmp_path / "0", nrun=0)) == {"E_PARAM_INVALID:autodock-gpu:nrun": "nrun must be a whole number from 1 to 8192, not 0."}
-    assert problems(adg(home, tmp_path / "1", nrun=10 ** 9)) == {"E_PARAM_INVALID:autodock-gpu:nrun": "nrun must be a whole number from 1 to 8192, not 1000000000."}
-    assert problems(adg(home, tmp_path / "2", nrun="abc")) == {"E_PARAM_INVALID:autodock-gpu:nrun": "nrun must be a whole number from 1 to 8192, not 'abc'."}
-    assert problems(adg(home, tmp_path / "3", nrun=True)) == {"E_PARAM_INVALID:autodock-gpu:nrun": "nrun must be a whole number from 1 to 8192, not True."}      # a switch is not a count
-    assert problems(adg(home, tmp_path / "4", lsmet="xx")) == {"E_PARAM_INVALID:autodock-gpu:lsmet": "lsmet must be one of ad, sw, sd, fire, not 'xx'."}
+    # Where the engine's own schema check (ligandry.engines.params, cluster B5) knows the parameter it speaks, in the engine's words and with the range in the title;
+    # the plan's own check (cluster B4) says the rest, such as a switch that is neither on nor off.
+    assert problems(adg(home, tmp_path / "0", nrun=0)) == {"E_PARAM_INVALID:autodock-gpu:nrun": "AutoDock-GPU was given 0 for nrun."}
+    assert problems(adg(home, tmp_path / "1", nrun=10 ** 9)) == {"E_PARAM_INVALID:autodock-gpu:nrun": "AutoDock-GPU was given 1000000000 for nrun."}
+    assert problems(adg(home, tmp_path / "2", nrun="abc")) == {"E_PARAM_INVALID:autodock-gpu:nrun": "AutoDock-GPU was given abc for nrun."}
+    assert problems(adg(home, tmp_path / "3", nrun=True)) == {"E_PARAM_INVALID:autodock-gpu:nrun": "AutoDock-GPU was given True for nrun."}      # a switch is not a count
+    assert problems(adg(home, tmp_path / "4", lsmet="xx")) == {"E_PARAM_INVALID:autodock-gpu:lsmet": "AutoDock-GPU was given xx for lsmet."}
     assert problems(adg(home, tmp_path / "5", heuristics="yes")) == {"E_PARAM_INVALID:autodock-gpu:heuristics": "heuristics must be on or off, not 'yes'."}
-    assert problems(adg(home, tmp_path / "6", stopstd="x", device=0)) == {"E_PARAM_INVALID:autodock-gpu:stopstd": "stopstd must be a number, not 'x'.",
-                                                                          "E_PARAM_INVALID:autodock-gpu:device": "device must be a whole number from 1, not 0."}
+    assert problems(adg(home, tmp_path / "6", stopstd="x", device=0)) == {"E_PARAM_INVALID:autodock-gpu:stopstd": "AutoDock-GPU was given x for stopstd.",
+                                                                          "E_PARAM_INVALID:autodock-gpu:device": "AutoDock-GPU was given 0 for device."}
     plan = adg(home, tmp_path / "7", nrun=0)
     [blocker] = [b for b in plan.blockers if b.code == "E_PARAM_INVALID"]
-    assert blocker.subject.id == "autodock-gpu" and blocker.title == "AutoDock-GPU: nrun is not valid." and blocker.fixes[0].to == "engines"
+    assert blocker.subject.id == "autodock-gpu" and blocker.title == "Search repetitions must be a whole number from 1 to 8,192" and blocker.fixes[0].to == "engines"
     assert not plan.can_start and plan.engines[0].status == "blocked" and plan.engines[0].reason == blocker.title
 
 

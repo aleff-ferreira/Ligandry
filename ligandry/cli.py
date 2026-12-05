@@ -9,7 +9,11 @@ when stdout is not a terminal.
 from __future__ import annotations
 
 import argparse
+import asyncio
+import atexit
+import contextlib
 import getpass
+import importlib
 import json
 import os
 import platform
@@ -631,6 +635,52 @@ def _quit_soon() -> None:
     threading.Timer(0.3, stop).start()
 
 
+def _engines_first_server(uvicorn):
+    """uvicorn's server with one change: before it closes anything it ends what this server runs (every screen, every engine process
+    group). uvicorn's own shutdown waits for each open connection to finish before it stops the application, and the page keeps
+    an event stream open for as long as a screen runs, so a stop (`ligandry stop`, Quit, SIGTERM) used to end the server and leave the
+    engines running, still writing into the screen's folder (F289, F138)."""
+    class EnginesFirstServer(uvicorn.Server):
+        async def shutdown(self, sockets=None):
+            from .api import runstate
+
+            await asyncio.to_thread(runstate.shutdown)
+            await super().shutdown(sockets)
+
+    return EnginesFirstServer
+
+
+@contextlib.contextmanager
+def _engines_first(uvicorn):
+    """Make `uvicorn.run` build the server above for as long as the block lasts. `run` takes no server class, so the name it looks the
+    class up by (`uvicorn.main.Server`) is swapped and put back; everything else about `uvicorn.run` stays as it was."""
+    main = importlib.import_module("uvicorn.main")          # `uvicorn.main` the attribute is the function of that name
+    base = getattr(main, "Server", None)
+    if base is None:                                         # a uvicorn without that name: serve as before, and say what is lost
+        print("[!!] Stopping Ligandry will not end running engines: this uvicorn does not build its server where Ligandry expects.", file=sys.stderr)
+        yield
+        return
+    main.Server = _engines_first_server(uvicorn)
+    try:
+        yield
+    finally:
+        main.Server = base
+
+
+def _end_orphaned_engines() -> None:
+    """Engines that an earlier server left running when it died without ending them (SIGKILL, a crash) are ended before this one
+    answers anything, so Continue never starts a second engine on the folder of the first. The account is a folder of small files in
+    the data folder, one per engine group, kept by `ligandry.backends.local`."""
+    from .backends.local import PROCESSES
+
+    PROCESSES.attach(get_data() / "engine-processes")
+    for entry in PROCESSES.reconcile():
+        owner = f" for screen {entry['owner']}" if entry.get("owner") else ""
+        print(f"Ended {Path(str(entry.get('cmd') or '?')).name} (process {entry.get('pid')}), which an earlier Ligandry left running{owner}.",
+              file=sys.stderr)
+    atexit.register(PROCESSES.terminate_all)         # a normal exit of this process leaves no engine behind either
+
+
 def cmd_serve(args) -> int:
     import uvicorn
 
@@ -657,7 +707,9 @@ def cmd_serve(args) -> int:
     session.on_quit = _quit_soon
     if web_state(web_dir()) != "built":
         print(f"[!!] Web interface   {NO_INTERFACE} (the API is served, the page is not)", file=sys.stderr)
-    uvicorn.run("ligandry.api.app:app", host=host, port=args.port, reload=False)
+    _end_orphaned_engines()
+    with _engines_first(uvicorn):
+        uvicorn.run("ligandry.api.app:app", host=host, port=args.port, reload=False)
     return 0
 
 

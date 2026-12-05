@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..consensus import Term
-from ..plan.presets import ADG_BUCKETS as _PLAN_ADG_BUCKETS, BUCKET_WARNINGS as _PLAN_BUCKET_WARNINGS
+from ..plan import presets as _run_table
 from .evidence import ESTIMATE, NOTES_HOST, UNVERIFIED
 
 PRESET_IDS = ("fast_triage", "balanced", "max_accuracy")
@@ -60,32 +60,34 @@ class Preset:
 
 # Free-bond buckets follow the quality bands of engine-params 3.1: drug-like up to 8, 9 to 15, 16 to 24 (the search
 # gets under half of what it asks for), 25 or more (under 7 percent). Values for 16 or more are inferences [I].
-# The values, edges, warnings and evidence of every bucket are the planner's own table (plan/presets.py ADG_BUCKETS): what is described
-# here is what runs, because it is read from the table that runs.
-def _adg_buckets(preset_id: str) -> Tuple[Bucket, ...]:
+_QUALITY_WARN = {2: ("ADG-TORS-QUALITY",), 3: ("ADG-TORS-UNRELIABLE",)}
+
+
+def _adg(preset_id: str) -> Tuple[Dict[str, Any], Tuple[Bucket, ...]]:
+    """AutoDock-GPU's values for a preset, read from the planner's table (`plan/presets.py`): the card shows what the planner expands
+    into the command and the runner runs, never a second copy of it (F077). The bands are that table's upper bounds and its evidence;
+    the headline is the 9 to 15 free-bond band's values (what holds for a drug-like molecule; a stopstd that only the smallest band
+    gets is in that band's row)."""
+    rows = _run_table.ADG_BUCKETS[preset_id]
     buckets, lower = [], 0
-    for i, (upper, values, evidence) in enumerate(_PLAN_ADG_BUCKETS[preset_id]):
-        warning = _PLAN_BUCKET_WARNINGS[i]
-        buckets.append(Bucket(lower, upper, dict(values), (warning,) if warning else (), evidence))
+    for i, (upper, values, evidence) in enumerate(rows):
+        buckets.append(Bucket(lower, upper, dict(values), _QUALITY_WARN.get(i, ()), evidence))
         lower = (upper or 0) + 1
-    return tuple(buckets)
+    return dict(rows[1][1]), tuple(buckets)
 
 
-_FAST_ADG = dict(_PLAN_ADG_BUCKETS["fast_triage"][0][1])
+_FAST_ADG, _BALANCED_ADG, _MAX_ADG = _adg("fast_triage"), _adg("balanced"), _adg("max_accuracy")
 PRESETS: Dict[str, Tuple[Preset, ...]] = {
     "autodock-gpu": (
-        Preset("fast_triage", "autodock-gpu", dict(_FAST_ADG), (0.33, 0.36), ESTIMATE,
+        Preset("fast_triage", "autodock-gpu", _FAST_ADG[0], (0.33, 0.36), ESTIMATE,
                f"0.33 to 0.36 s per molecule over three seeds, 31 drug-like molecules on the TR protein ({NOTES_HOST})",
-               _adg_buckets("fast_triage"),
-               ("engines.adg.preset.fast_triage.note",), "engines.adg.preset.fast_triage.accuracy"),
-        Preset("balanced", "autodock-gpu", {"nrun": 50}, (1.38, 1.50), ESTIMATE,
+               _FAST_ADG[1], ("engines.adg.preset.fast_triage.note",), "engines.adg.preset.fast_triage.accuracy"),
+        Preset("balanced", "autodock-gpu", _BALANCED_ADG[0], (1.38, 1.50), ESTIMATE,
                f"1.38 to 1.50 s per molecule over three seeds, 31 drug-like molecules on the TR protein ({NOTES_HOST})",
-               _adg_buckets("balanced"),
-               ("engines.adg.preset.balanced.note",), "engines.adg.preset.balanced.accuracy"),
-        Preset("max_accuracy", "autodock-gpu", {"nrun": 200, "heurmax": 50_000_000, "stopstd": 0.05}, (2.17, 2.17), ESTIMATE,
+               _BALANCED_ADG[1], ("engines.adg.preset.balanced.note",), "engines.adg.preset.balanced.accuracy"),
+        Preset("max_accuracy", "autodock-gpu", _MAX_ADG[0], (2.17, 2.17), ESTIMATE,
                f"2.17 s per molecule, one seed, 31 drug-like molecules on the TR protein ({NOTES_HOST})",
-               _adg_buckets("max_accuracy"),                                                              # up to 8 free bonds runs to AutoStop (plan/presets.py)
-               ("engines.adg.preset.max_accuracy.note",), "engines.adg.preset.max_accuracy.accuracy"),
+               _MAX_ADG[1], ("engines.adg.preset.max_accuracy.note",), "engines.adg.preset.max_accuracy.accuracy"),
     ),
     "gnina": (
         Preset("fast_triage", "gnina", {"exhaustiveness": 4, "num_modes": 3, "cnn_scoring": "rescore"}, (5.2, 5.2), ESTIMATE,
