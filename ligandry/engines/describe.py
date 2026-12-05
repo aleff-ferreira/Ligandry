@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from ..messages import load
+from ..timestamps import iso_z
 from . import presets as _presets
 from . import rules as _rules
 from .base import limits_from_plan, unknown_limits
@@ -262,7 +263,7 @@ def smoke_test(engine: "Engine", rec: Optional[dict]) -> Optional[Dict[str, Any]
     cat = load()
     error = rec.get("error") or {}
     if error.get("code") == "E_SELFTEST_UNAVAILABLE" and not has_selftest(engine.id):
-        return {**not_run_smoke_test(engine), "detail": rec.get("sentence") or error.get("title") or "", "at": rec.get("finished_at")}
+        return {**not_run_smoke_test(engine), "detail": rec.get("sentence") or error.get("title") or "", "at": iso_z(rec.get("finished_at"))}
     decoded = None
     if error.get("code") in _rules_codes():
         health = rec.get("health") or {}
@@ -274,7 +275,7 @@ def smoke_test(engine: "Engine", rec: Optional[dict]) -> Optional[Dict[str, Any]
             "seconds": ((rec.get("docking") or {}).get("seconds") if rec.get("docking") else rec.get("seconds")),
             "detail": rec.get("sentence") or error.get("title") or "",
             "limits": limits_from_plan(rec.get("limits")) if rec.get("limits") else None,
-            "decoded": decoded, "log_tail": list(rec.get("log_tail") or []), "at": rec.get("finished_at"),
+            "decoded": decoded, "log_tail": list(rec.get("log_tail") or []), "at": iso_z(rec.get("finished_at")),      # the record keeps its own form
             "gpu": _gpu_name(rec)}
 
 

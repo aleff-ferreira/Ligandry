@@ -15,6 +15,7 @@ from pydantic import BaseModel, ValidationError
 from ..plan.models import Draft, DraftPage, FlexibilityDraft, OkOut, RIGID_ACK_TEXT_VERSION, non_finite_numbers
 from ..plan.plan import draft_hash
 from ..plan.store import Conflict, DraftStore, NotFound, data_dir, etag_of, open_decision_count
+from ..timestamps import iso_z, parse_iso
 from . import answers, capabilities, serverpaths
 from .errors import LigandryError, Subject, validation_error
 from .jobs import decode_cursor, encode_cursor
@@ -83,8 +84,8 @@ def present(doc: Dict[str, Any], etag: str) -> Dict[str, Any]:
     here, never stored: the open Decisions of the Plan last computed for the draft (a draft keeps only its answers)."""
     draft = Draft(**{k: v for k, v in doc.items() if k in Draft.model_fields})
     out = draft.model_dump()
-    out.update(id=doc["id"], created=doc.get("created"), updated=doc.get("updated"), created_at=doc.get("created"),
-               updated_at=doc.get("updated"), version=doc.get("version", 0), etag=etag, draft_hash=draft_hash(draft),
+    out.update(id=doc["id"], created=doc.get("created"), updated=doc.get("updated"), created_at=iso_z(doc.get("created")),
+               updated_at=iso_z(doc.get("updated")), version=doc.get("version", 0), etag=etag, draft_hash=draft_hash(draft),
                needs_you=open_decision_count(doc, data_dir()))
     return out
 
@@ -174,11 +175,8 @@ def list_drafts(status: Optional[str] = Query(None, pattern="^(draft|started)$")
 
 
 def _ts(value: Optional[str]) -> float:
-    from datetime import datetime
-    try:
-        return datetime.fromisoformat(value).timestamp() if value else 0.0
-    except ValueError:
-        return 0.0
+    moment = parse_iso(value)                                              # any form a draft was stored or is sent in
+    return moment.timestamp() if moment else 0.0
 
 
 @router.get("/{draft_id}", response_model=Draft)

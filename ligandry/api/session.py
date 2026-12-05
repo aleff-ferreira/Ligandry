@@ -31,7 +31,6 @@ import socket
 import subprocess
 import threading
 import time
-from datetime import datetime, timezone
 from http.cookies import CookieError, SimpleCookie
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
@@ -45,6 +44,7 @@ from .. import __version__
 from .. import settings as _settings
 from ..messages import text as _text
 from ..paths import read_private_json, write_private_json
+from ..timestamps import iso_z
 from . import capabilities
 from .errors import ApiError, Command, Fix, LigandryError, error_response
 
@@ -480,7 +480,7 @@ class LinkOut(BaseModel):
 
 
 def _iso(ts: float) -> str:
-    return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="seconds")
+    return iso_z(ts) or ""                                                  # the contract's Timestamp: UTC, milliseconds, Z
 
 
 def link_for(port: int, token: str) -> str:

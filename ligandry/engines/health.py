@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from ..messages import notice
 from ..runtime import LoaderProblem, cudart_probe, decode_loader_output, probe_report
+from ..timestamps import iso_z
 from .records import now, write_record
 
 if TYPE_CHECKING:                                     # pragma: no cover
@@ -62,8 +63,10 @@ class EngineHealth:
         return asdict(self)
 
     def public(self) -> Dict[str, Any]:
-        """Exactly the contract's fields (nothing undocumented is sent)."""
-        return {k: getattr(self, k) for k in PUBLIC_FIELDS}
+        """Exactly the contract's fields (nothing undocumented is sent); the time of the check in the contract's form (the record keeps its own)."""
+        out = {k: getattr(self, k) for k in PUBLIC_FIELDS}
+        out["checked_at"] = iso_z(out["checked_at"]) or out["checked_at"]
+        return out
 
 
 def installed_glibc() -> Optional[str]:
