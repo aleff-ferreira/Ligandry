@@ -34,7 +34,9 @@ export interface PoseRolesInput {
 }
 
 export interface ViewerPoseOverlay {
+  /** An opaque key: what the viewer tells poses apart by, never what it says. */
   id: string;
+  /** What the pose is called, in the legend and in every sentence about its atoms (the tooltip, the live region). */
   label: string;
   structureText: string;
   /** The engine that produced the pose (`autodock-gpu` or `ad`). Tints the ligand's carbons so two engines can be told apart (6.5). */
@@ -105,7 +107,10 @@ export interface PickInfo {
   chain: string;
   seq: number;
   xyz: Vec3;
-  /** The pose the atom belongs to, when it is a ligand atom. */
+  /**
+   * The id of the pose the atom belongs to, when it is a ligand atom. An opaque key (the server's hash and the pose number), not a
+   * name: a sentence says the pose by its label (`poseNames`), which the controller looks up when it writes the sentence.
+   */
   pose: string | null;
 }
 

@@ -1234,6 +1234,8 @@
   "ui.viewer.pick_atom": "{element} {atom} · {residue} {chain} · {x}, {y}, {z} Å",
   "ui.viewer.pick_pose_atom": "{pose} · {element} {atom} · {x}, {y}, {z} Å",
   "ui.viewer.pick_residue": "{residue} {chain} · backbone · {x}, {y}, {z} Å",
+  "ui.viewer.pose_name_engine": "{label} ({engine})",
+  "ui.viewer.pose_name_nth": "{label} ({n})",
   "ui.viewer.selected": "Selected {what}.",
   "ui.viewer.measured": "Distance {value} Å between {a} and {b}.",
   "ui.viewer.measured_angle": "Angle {value} degrees at {b}, between {a} and {c}.",
