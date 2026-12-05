@@ -8,6 +8,7 @@ Python can do (a syntax check of SMILES) and say so in the funnel (`validator: "
 from __future__ import annotations
 
 import json
+import queue
 import subprocess
 import threading
 from pathlib import Path
@@ -25,10 +26,15 @@ class WorkerError(RuntimeError):
     """The worker could not answer (crashed twice, or refused the request)."""
 
 
+class WorkerTimeout(WorkerError):
+    """The worker did not answer within its time (it hung on a structure): it was stopped, and the batch is not sent again."""
+
+
 class Worker:
     def __init__(self, python: Path, script: Path = WORKER, timeout: float = 600.0):
         self.python, self.script, self.timeout = Path(python), Path(script), timeout
         self._proc: Optional[subprocess.Popen] = None
+        self._answers: "queue.Queue[Optional[str]]" = queue.Queue()
         self._lock = threading.Lock()
         self._seq = 0
         self.restarts = 0
@@ -36,19 +42,36 @@ class Worker:
     def _start(self) -> None:
         self._proc = subprocess.Popen([str(self.python), str(self.script)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=subprocess.DEVNULL, text=True, bufsize=1)
+        self._answers = queue.Queue()                              # this process' answers only: a dead one cannot leave a stale line behind
+        threading.Thread(target=self._pump, args=(self._proc.stdout, self._answers), daemon=True, name="depict-worker-reader").start()
+
+    @staticmethod
+    def _pump(stream: Any, answers: "queue.Queue[Optional[str]]") -> None:
+        """Hand over each line the worker prints (so a request can wait for one with a deadline); None says the process is gone."""
+        try:
+            for line in stream:
+                answers.put(line)
+        except (OSError, ValueError):                             # the pipe was closed under us
+            pass
+        finally:
+            answers.put(None)
 
     def _request(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         if self._proc is None or self._proc.poll() is not None:
             self._start()
         assert self._proc and self._proc.stdin and self._proc.stdout
+        answers = self._answers
         self._seq += 1
         payload = {"id": self._seq, **payload}
         try:
             self._proc.stdin.write(json.dumps(payload) + "\n")
             self._proc.stdin.flush()
-            line = self._proc.stdout.readline()
         except (BrokenPipeError, OSError) as exc:
             raise WorkerError(f"worker pipe broke: {exc}") from None
+        try:
+            line = answers.get(timeout=self.timeout)
+        except queue.Empty:
+            raise WorkerTimeout(f"the worker did not answer within {self.timeout:g} s") from None
         if not line:
             raise WorkerError("worker exited without answering")
         answer = json.loads(line)
@@ -71,6 +94,12 @@ class Worker:
         for attempt in range(2):
             try:
                 answer = self._request(payload)
+            except WorkerTimeout as exc:                            # a structure that hangs would hang again: stop the worker, say where
+                self.close()
+                self.restarts += 1
+                items = payload.get("items") or []
+                where = f"{payload.get('op')}, {len(items)} items" + (f" from '{items[0].get('key')}'" if items and isinstance(items[0], dict) else "")
+                raise WorkerTimeout(f"{exc} ({where})") from None
             except WorkerError:
                 self.close()
                 self.restarts += 1
