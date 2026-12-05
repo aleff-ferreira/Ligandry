@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { normalizePresets } from '../../../shared/form';
 import { planFixtures as f } from '../../../shared/plan';
-import { applyCustom, applyPreset, blockedOf, cardText, catalogueKey, editAllEngines, editEngine, effectiveValues, isReady, isUsed, presetState, readDevices, seedOf, shellJoin, sortEngines } from './engineModel';
+import { applyCustom, applyPreset, blockedOf, cardText, catalogueKey, editAllEngines, editEngine, effectiveValues, isReady, isUsed, presetState, readDevices, seedOf, shellJoin, sortEngines, readyEnginesChange } from './engineModel';
 
 const presets = normalizePresets(f.AD_PRESETS);
 
@@ -111,6 +111,24 @@ describe('edits of the draft', () => {
     const list = change.engines as { id: string; preset: string; use: boolean }[];
     expect(list.map((e) => e.id)).toEqual(['autodock-gpu', 'gnina']);
     expect(list[1]).toMatchObject({ preset: 'balanced', use: true });
+  });
+
+  it('F161: Use this puts the draft on the ready engines even when it lists none yet, by adding an entry for each', () => {
+    const blank = f.draftDoc({ engines: [] });
+    const change = readyEnginesChange(blank, ['autodock-gpu', 'gnina'], (id) => normalizePresets(id === 'gnina' ? f.GN_PRESETS : f.AD_PRESETS));
+    const list = change.engines as { id: string; use: boolean; preset: string }[];
+    expect(list.map((e) => [e.id, e.use])).toEqual([['autodock-gpu', true], ['gnina', true]]);
+    // The same entries that switching each card on would make: the preset the engine's own list starts with.
+    expect(list.map((e) => e.preset)).toEqual(['fast_triage', 'fast_triage']);
+  });
+
+  it('F161: Use this switches the entries the draft has, turns off the engines that are not ready, and adds only the ready ones it lacks', () => {
+    const draft = f.draftDoc({ engines: [f.draftEngine('autodock-gpu', { use: false, preset: 'balanced' }), f.draftEngine('boltz2', { use: true })] });
+    const change = readyEnginesChange(draft, ['autodock-gpu', 'gnina'], (id) => normalizePresets(id === 'gnina' ? f.GN_PRESETS : f.AD_PRESETS));
+    const list = change.engines as { id: string; use: boolean; preset: string }[];
+    expect(list.map((e) => [e.id, e.use])).toEqual([['autodock-gpu', true], ['boltz2', false], ['gnina', true]]);
+    expect(list[0]?.preset).toBe('balanced');
+    expect(list[2]?.preset).toBe('balanced');
   });
 
   it('writes one thing to every engine entry that qualifies', () => {

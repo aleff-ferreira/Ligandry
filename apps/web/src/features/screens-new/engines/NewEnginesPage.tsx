@@ -2,7 +2,7 @@
 // effort presets, Fine-tuning generated from each engine's schema, a concrete seed, the hardware and, with two or more engines,
 // how to combine their results. Engine facts, limits, presets and forms come from `GET /api/engines`, `GET
 // /api/engines/{id}/schema` and the Plan; the page holds none of them (L2). Owner: W6.
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { asAppError, consensusPresetsQuery, engineSchemaQuery, enginesQuery, type EngineDoc } from '../../../shared/api';
 import { normalizePresets, normalizeSchema } from '../../../shared/form';
@@ -12,7 +12,7 @@ import { DecisionInbox, SoftLink, StepFrame, focusPlanField, openDecisions, useD
 import { useFeature, useFixRunner, type MarginNotes } from '../../../shared/shell';
 import { Button, EmptyState, ErrorPanel, Skeleton } from '../../../shared/ui';
 import { EngineCard } from './EngineCard';
-import { devicesQuery, editEngine, isReady, isUsed, readDevices, sortEngines, type DraftEngine } from './engineModel';
+import { devicesQuery, editEngine, isReady, isUsed, readDevices, readyEnginesChange, sortEngines, type DraftEngine } from './engineModel';
 import { CombineEngines, Hardware, Repeatability } from './Sections';
 
 function EngineCardContainer({ engine, recommended }: { engine: EngineDoc; recommended: boolean }) {
@@ -60,6 +60,14 @@ export function NewEnginesPage() {
   // With no draft yet, the recommendation is what is shown: the engines that are ready (4.4). It is written only by the first edit.
   const shownUsed = draft ? usedIds : readyIds;
   const stepDecisions = (plan?.decisions ?? []).filter((d) => d.step === 'engines');
+  // The presets an engine offers: its own list, else its schema's (the card reads them the same way).
+  const queryClient = useQueryClient();
+  const presetsOf = (id: string) => {
+    const own = normalizePresets(list.find((e) => e.id === id)?.presets);
+    if (own.length > 0) return own;
+    const schema = queryClient.getQueryData(engineSchemaQuery(id).queryKey);
+    return schema ? normalizeSchema(schema).presets : [];
+  };
 
   const notes = useMemo<MarginNotes>(() => {
     const noticed = (plan?.engines ?? []).flatMap((pe) =>
@@ -75,12 +83,13 @@ export function NewEnginesPage() {
         draft && differs
           ? {
               text: copy('plan.engines.unsure', { engines: formatList(readyIds.map(nameOf)) }),
-              onUseThis: () => patch((d) => ({ engines: (d.engines ?? []).map((e) => ({ ...e, use: readyIds.includes(e.id) })) })),
+              // A new draft lists no engine: the ready ones are added, not only switched (F161).
+              onUseThis: () => patch((d) => readyEnginesChange(d, readyIds, presetsOf)),
             }
           : null,
     };
     // `nameOf` and `patch` are stable for a render; the notes change when the Plan or the choice does.
-  }, [plan, readyIds.join('|'), usedIds.join('|'), draft?.id]);
+  }, [plan, list, readyIds.join('|'), usedIds.join('|'), draft?.id]);
 
   return (
     <StepFrame
