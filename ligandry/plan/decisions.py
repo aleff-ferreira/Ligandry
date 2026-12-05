@@ -7,7 +7,7 @@ Policy; an answer that opens the rigid path needs the acknowledgement record (I4
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import copy
 from .metals import COORDINATION_REACH
@@ -241,24 +241,24 @@ CARRIED_BY_THE_DRAFT = {("metal_model", "leave_engine_out"): "the engine is swit
                         ("rigid_ack", "keep_free"): "the flexibility mode is flexible"}
 
 
-def apply_answers(decisions: List[Decision], answers: Dict[str, DecisionAnswer], ack: Optional[Ack]) -> List[str]:
-    """Record the draft's answers on the Decisions. Returns problems (an unknown option, a rigid answer without the
-    acknowledgement, an option the draft can only carry out) as sentences; such a Decision stays open."""
-    problems = []
+def apply_answers(decisions: List[Decision], answers: Dict[str, DecisionAnswer], ack: Optional[Ack]) -> List[Tuple[str, str]]:
+    """Record the draft's answers on the Decisions. Returns the problems (an unknown option, a rigid answer without the
+    acknowledgement, an option the draft can only carry out) as (decision id, sentence); such a Decision stays open."""
+    problems: List[Tuple[str, str]] = []
     for decision in decisions:
         answer = answers.get(decision.id)
         if answer is None:
             continue
         option = next((o for o in decision.options if o.id == answer.option), None)
         if option is None or not option.available:
-            problems.append(f"{decision.id}: '{answer.option}' is not one of its options")
+            problems.append((decision.id, f"{decision.id}: '{answer.option}' is not one of its options"))
             continue
         carried_by = CARRIED_BY_THE_DRAFT.get((decision.kind, option.id))
         if carried_by:
-            problems.append(f"{decision.id}: '{answer.option}' is not recorded as an answer; it takes effect when {carried_by}")
+            problems.append((decision.id, f"{decision.id}: '{answer.option}' is not recorded as an answer; it takes effect when {carried_by}"))
             continue
         if option.needs_ack and not (ack and ack.ack == "user" and ack.text_version == RIGID_ACK_TEXT_VERSION):
-            problems.append(f"{decision.id}: '{answer.option}' needs the rigid-body acknowledgement")
+            problems.append((decision.id, f"{decision.id}: '{answer.option}' needs the rigid-body acknowledgement"))
             continue
         if option.id in NON_RESOLVING:
             continue

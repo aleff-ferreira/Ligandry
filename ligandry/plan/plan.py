@@ -1036,8 +1036,9 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
 
     # ---- answers and Policies ---------------------------------------------------------------------
     problems = D.apply_answers(decisions, answers, ack)
-    for problem in problems:
-        notices.append(_notice("E_DECISION_ANSWER", "blocker", "An answer does not match its Decision.", cause=problem))
+    for decision_id, problem in problems:                          # one notice per answer, told apart by the Decision (API_CONTRACT 2.3: the id is the instance)
+        notices.append(_notice("E_DECISION_ANSWER", "blocker", "An answer does not match its Decision.", cause=problem,
+                               id=f"E_DECISION_ANSWER:{decision_id}"))
     policies = PolicyStore(ctx.data_dir).load()
     policies_applied = apply_policies(decisions, policies, draft.policies)
     for pid in draft.policies:
