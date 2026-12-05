@@ -113,7 +113,7 @@ def limits_from_plan(doc: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any
 class Engine(ABC):
     id: str = ""
     name: str = ""
-    short: str = ""                       # two-letter id used in catalogue ids and notice codes (adg, gn, vg, b2, db)
+    short: str = ""                       # two-letter id used in catalogue ids and notice codes (adg, gn, vg, b2, db, cg)
     component: str = ""                   # installer component that provides this engine
     capabilities: frozenset = frozenset() # needs_box, needs_pdbqt, returns_pose, co_folds, ...
     ligand_formats: Tuple[str, ...] = ()  # structure files the engine reads, best first; () = SMILES only

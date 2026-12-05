@@ -1,6 +1,6 @@
 """The CellGemma worker: loads the model once and writes a predicted response for every molecule of a batch.
 
-    python cellgemma_worker.py --request <workdir>/request.json --workdir <workdir>
+    python cellgemma_worker.py --request <workdir>/request.json --workdir <workdir> [--model-dir <model folder>]
 
 It runs under the engine's own Python (`envs/cellgemma/bin/python`), where torch, transformers and bitsandbytes live and where
 `ligandry` is not installed: the plain logic is loaded from `ligandry/cellgemma.py` by its path. torch and transformers are
