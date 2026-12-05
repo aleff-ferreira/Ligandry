@@ -7,7 +7,7 @@ Policy; an answer that opens the rigid path needs the acknowledgement record (I4
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Collection, Dict, List, Optional, Sequence, Tuple
 
 from . import copy
 from .metals import COORDINATION_REACH
@@ -247,16 +247,24 @@ def metal_model(engine_id: str, engine_name: str, engine_index: int, n: int, map
 # the draft has to say. Recording such an option under `decisions` would close the Decision and change nothing (the engine would stay in the
 # plan and dock the zinc as a plain ion, the molecules would stay rigid), so it does not answer the Decision: the draft carries the change.
 CARRIED_BY_THE_DRAFT = {("metal_model", "leave_engine_out"): "the engine is switched off in the draft (engines[].use is false)",
-                        ("rigid_ack", "keep_free"): "the flexibility mode is flexible"}
+                        ("rigid_ack", "keep_free"): "the flexibility mode is flexible",
+                        # a group of a protein that has no Decisions of its own: the option's patch is `/target/hetero/<group>`, and an answer under `decisions` would
+                        # close the Decision with the group neither kept nor removed in what is prepared (N041)
+                        ("hetero_group", "keep"): "the draft names the group (target.hetero)",
+                        ("hetero_group", "remove"): "the draft names the group (target.hetero)"}
 
 
-def apply_answers(decisions: List[Decision], answers: Dict[str, DecisionAnswer], ack: Optional[Ack]) -> List[Tuple[str, str]]:
+def apply_answers(decisions: List[Decision], answers: Dict[str, DecisionAnswer], ack: Optional[Ack],
+                  receptor_owned: Collection[str] = ()) -> List[Tuple[str, str]]:
     """Record the draft's answers on the Decisions. Returns the problems (an unknown option, a rigid answer without the
-    acknowledgement, an option the draft can only carry out) as (decision id, sentence); such a Decision stays open."""
+    acknowledgement, an option the draft can only carry out) as (decision id, sentence); such a Decision stays open.
+
+    `receptor_owned`: the Decisions of the target's own document. The target keeps their answers with its choices (`PATCH /api/receptors/{id}`), so what it
+    says is what the Decision says, and an answer left in the draft neither closes such a Decision nor replaces the choice (N058)."""
     problems: List[Tuple[str, str]] = []
     for decision in decisions:
         answer = answers.get(decision.id)
-        if answer is None:
+        if answer is None or decision.id in receptor_owned:
             continue
         option = next((o for o in decision.options if o.id == answer.option), None)
         if option is None or not option.available:
