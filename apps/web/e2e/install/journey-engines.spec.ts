@@ -273,7 +273,8 @@ test.describe('DOCTOR', () => {
     await expect(page.getByRole('button', { name: 'Run a test screen', exact: true })).toBeDisabled();
     await expect(page.getByText('Not available yet in this version: the Example runs from the Examples page.')).toBeVisible();
     expect(mock.find('POST', '/api/doctor').length).toBe(2);
-    await expect(page.locator('[data-check]')).toHaveCount(6);
+    // Six rows from the job, and the browser's own check of the 3D view, which "Check everything" starts too: seven.
+    await expect(page.locator('[data-check]')).toHaveCount(7);
   });
 
   test('before any check there is one sentence and one action, and the report cannot be copied yet', async ({ page }) => {

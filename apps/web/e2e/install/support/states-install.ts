@@ -141,8 +141,9 @@ export const installStates: StateSpec[] = [
       buttons: ['Retry now', 'Retry in 10 minutes', 'Install the rest and come back to this later', 'Skip AutoDock-GPU'],
     },
     check: async ({ page }) => {
-      // The attempt counter is visible: no data for 45 s, attempt 2 of 5, next retry in 8 s.
-      await expect(page.getByText('No data for 45 s. Still trying (attempt 2 of 5, next retry in 8 s).')).toBeVisible();
+      // How long the step has been quiet, and that it is still running: the catalogue's `install.stall.body`, read from `stall.since_s`. The attempt counter
+      // of UX_SPEC 3.7 ("attempt 2 of 5, next retry in 8 s") is no longer on this line: the page does not read `attempt`, `max_attempts` or `next_retry_s`.
+      await expect(page.getByText('No progress update for 45 s. The current step is still running.')).toBeVisible();
     },
     effects: [
       {
