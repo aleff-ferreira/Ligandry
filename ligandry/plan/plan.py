@@ -1458,6 +1458,8 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     private = {"receptor_path": str(receptor.path) if receptor else None,
                "receptor_path_sha256": file_sha(receptor.path) if receptor and Path(receptor.path).is_file() else None,
                "prepared_receptor_path": str(receptor.prepared_path) if receptor and receptor.prepared_path else None,
+               "prepared_receptor_sha256": (file_sha(receptor.prepared_path) if receptor and receptor.prepared_path and Path(receptor.prepared_path).is_file()
+                                            else None),            # the file the engines read: the gate compares it when the run starts
                "receptor_id": receptor.id if receptor else None, "library_id": draft.molecules.library_id,
                "ligands": [{"name": l.name, "smiles": l.smiles, "sequence": l.sequence, "path": str(l.path) if l.path else None,
                             "files": {f: str(p) for f, p in l.files.items()}} for l in ligands],
