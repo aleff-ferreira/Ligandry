@@ -1175,6 +1175,10 @@ async def upload_library(request: Request, files: List[UploadFile] = File(...), 
     if sum(up.size or 0 for up in files) > MAX_UPLOAD_BYTES:                 # a body that did not declare its length: the size the parser counted
         raise api_error(413, "E_UPLOAD_TOO_LARGE", f"This upload is larger than the {MAX_UPLOAD_BYTES >> 30} GB limit.",
                         effect="Nothing was uploaded.", fixes=[Fix(id="split", label="Upload the set in parts", kind="navigate", to="molecules")])
+    return await run_in_threadpool(_upload_request, files, name, mapping)           # saving, reading and checking the molecules: not on the event loop
+
+
+def _upload_request(files: List[UploadFile], name: Optional[str], mapping: Optional[str]) -> Dict[str, Any]:
     d = _new_dir()
     try:
         saved, renamed = _save_parts(d / "uploads", files)
