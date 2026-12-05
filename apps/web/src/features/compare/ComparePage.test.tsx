@@ -1,7 +1,7 @@
 // Unit tests for COMPARE (UX_SPEC 6.8): which screens it opens with (F214) and what it says about a screen that is not over (F203).
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, runsQuery } from '../../shared/api';
 import type * as ShellModule from '../../shared/shell';
@@ -71,6 +71,37 @@ async function mountCompare(runs: unknown[], search = '') {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe('ComparePage and which screens it opens with (F214)', () => {
+  it('opens on the first two screens of the list, not on demo ids, and asks the server for exactly those', async () => {
+    const { container, compareCalls } = await mountCompare([row('real-1', 'First'), row('real-2', 'Second'), row('real-3', 'Third')]);
+    await waitFor(() => expect(compareCalls.length).toBeGreaterThan(0));
+    expect(compareCalls[0]).toMatchObject({ a: 'real-1', b: 'real-2', mode: 'screens' });
+    expect(container.querySelector('[data-error-code]')).toBeNull();
+    expect(window.location.search).toContain('a=real-1');
+  });
+
+  it('keeps the screens a link names', async () => {
+    const { compareCalls } = await mountCompare([row('real-1', 'First'), row('real-2', 'Second'), row('real-3', 'Third')], '?a=real-3&b=real-1');
+    await waitFor(() => expect(compareCalls.length).toBeGreaterThan(0));
+    expect(compareCalls[0]).toMatchObject({ a: 'real-3', b: 'real-1' });
+  });
+
+  it('with one screen, says Compare needs two and asks the server nothing (no 404 for a demo id)', async () => {
+    const { container, compareCalls } = await mountCompare([row('only-1', 'Only')]);
+    expect(await screen.findByText(/Compare needs two screens, and there is only 1 so far/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'New screen' })).toBeTruthy();
+    expect(compareCalls).toEqual([]);
+    expect(container.querySelector('[data-error-code]')).toBeNull();
+  });
+
+  it('with no screen, says so the same way', async () => {
+    const { container, compareCalls } = await mountCompare([]);
+    expect(await screen.findByText(/Compare needs two screens, and there are 0 so far/)).toBeTruthy();
+    expect(compareCalls).toEqual([]);
+    expect(container.querySelector('[data-error-code]')).toBeNull();
+  });
 });
 
 describe('ComparePage and a screen that is not over (F203)', () => {

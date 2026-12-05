@@ -298,6 +298,10 @@
   "results.compare.not_comparable_default": "Different search regions or molecule flexibility settings mean raw ranks answer different questions.",
   "results.compare.replicate_badge": "Replicate pair (same plan, different seeds)",
   "results.compare.same_run": "Choose two different screens to compare their rankings.",
+  "results.compare.too_few": {
+    "one": "Compare needs two screens, and there is only {count} so far. Run another screen, then compare them here.",
+    "other": "Compare needs two screens, and there are {count} so far. Run another screen, then compare them here."
+  },
   "results.record.commands": "Executed commands",
   "results.record.decisions": "Decisions and acknowledgements",
   "results.record.no_decisions": "No human decisions were required in this screen.",
