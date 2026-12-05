@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { StrictMode, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
@@ -207,6 +207,64 @@ describe('NumberField and a comma in the number', () => {
     act(() => set(0.5));
     expect(input().value).toBe('0.500');
     expect(screen.queryByText(/^Read as/)).toBeNull();
+  });
+});
+
+// F245: the steppers added a binary float to a decimal one, so 0.7 + 0.1 became 0.7999999999999999 in the draft, the record and the engine file while the
+// field showed 0.8; and an empty field started from 0 whatever the scale of the data.
+describe('NumberField steppers', () => {
+  const press = async (name: 'Increase' | 'Decrease', props: Partial<Parameters<typeof NumberField>[0]>) => {
+    const onChange = vi.fn();
+    render(<NumberField label="Value" value={0} onChange={onChange} {...props} />);
+    await userEvent.click(screen.getByRole('button', { name }));
+    return onChange;
+  };
+
+  it.each([
+    [0.7, 0.1, 'Increase', 0.8],
+    [0.3, 0.1, 'Decrease', 0.2],
+    [0.2, 0.1, 'Increase', 0.3],
+    [1.1, 0.1, 'Increase', 1.2],
+    [0.375, 0.375, 'Increase', 0.75],
+    [4.35, 0.05, 'Increase', 4.4],
+    [0.6, 0.2, 'Decrease', 0.4],
+    [-8.1, 0.1, 'Increase', -8],
+    [5, 1, 'Increase', 6],
+    [100, 25, 'Decrease', 75],
+  ] as const)('writes the exact decimal: %s %s %s is %s, not a float with a tail', async (value, step, name, expected) => {
+    const onChange = await press(name, { value, step });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange.mock.calls[0]?.[0]).toBe(expected);
+  });
+
+  it('keeps the decimals the value already has when they are more than the step has', async () => {
+    const onChange = await press('Increase', { value: 0.123456, step: 0.1, decimals: 6 });
+    expect(onChange.mock.calls[0]?.[0]).toBe(0.223456);
+  });
+
+  it('does not write minus zero', async () => {
+    const onChange = await press('Increase', { value: -0.1, step: 0.1 });
+    expect(Object.is(onChange.mock.calls[0]?.[0], 0)).toBe(true);
+  });
+
+  it('stops at the bounds', async () => {
+    expect((await press('Increase', { value: 0.95, step: 0.1, max: 1 })).mock.calls[0]?.[0]).toBe(1);
+    cleanup();
+    expect((await press('Decrease', { value: 0.05, step: 0.1, min: 0 })).mock.calls[0]?.[0]).toBe(0);
+  });
+
+  it('starts an empty field at the origin it is given, else at its minimum, else at zero', async () => {
+    expect((await press('Increase', { value: null, step: 0.5, origin: -8.2 })).mock.calls[0]?.[0]).toBe(-7.7);
+    cleanup();
+    expect((await press('Decrease', { value: null, step: 0.5, origin: -8.2 })).mock.calls[0]?.[0]).toBe(-8.7);
+    cleanup();
+    expect((await press('Increase', { value: null, step: 0.5, min: 3 })).mock.calls[0]?.[0]).toBe(3.5);
+    cleanup();
+    expect((await press('Increase', { value: null, step: 0.5 })).mock.calls[0]?.[0]).toBe(0.5);
+  });
+
+  it('starts from the value when there is one, whatever the origin', async () => {
+    expect((await press('Increase', { value: 2, step: 0.5, origin: -8.2 })).mock.calls[0]?.[0]).toBe(2.5);
   });
 });
 

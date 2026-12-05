@@ -93,6 +93,17 @@ describe('ScoreLandscape', () => {
     expect(onApply).toHaveBeenCalledWith(-8.5, -6.5);
   });
 
+  it('starts an empty Min or Max field at that end of the data, not at zero (scores sit around -8, and zero is nowhere near)', () => {
+    render(<ScoreLandscape series={[AD]} onApplyRange={vi.fn()} />);
+    const min = screen.getByLabelText('Min score') as HTMLInputElement;
+    const max = screen.getByLabelText('Max score') as HTMLInputElement;
+    // The Min field steps up from the lowest edge (-9) by one bin, the Max field steps down from the highest (-6).
+    fireEvent.click(screen.getAllByRole('button', { name: 'Increase' })[0]!);
+    expect(min.value).toBe('−8.0');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Decrease' })[1]!);
+    expect(max.value).toBe('−7.0');
+  });
+
   it('moves a handle one bin per arrow key (five with Shift) and applies after a pause', () => {
     const onApply = vi.fn();
     render(<ScoreLandscape series={[AD]} onApplyRange={onApply} />);

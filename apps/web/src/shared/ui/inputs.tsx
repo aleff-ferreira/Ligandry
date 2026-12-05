@@ -113,6 +113,8 @@ export interface NumberFieldProps extends FieldProps {
   min?: number;
   max?: number;
   step?: number;
+  /** Where Increase and Decrease start while the field is empty: the data's own end (a score near -8 does not start at 0). Without it, `min`, else 0. */
+  origin?: number;
   decimals?: number;
   id?: string;
   disabledReason?: string;
@@ -122,7 +124,14 @@ export interface NumberFieldProps extends FieldProps {
 
 export { parseNumberText } from './numberText';
 
-export function NumberField({ label, help, error, mark, required, className, labelHidden, term, value, onChange, unit, min, max, step = 1, decimals, id: explicitId, disabledReason, boundsFromServer = true }: NumberFieldProps) {
+/** How many decimals a number is written with: 0.375 has three, 1e-7 seven, 12 none. */
+function decimalPlaces(n: number): number {
+  if (!Number.isFinite(n)) return 0;
+  const [mantissa = '', exponent = '0'] = n.toString().split('e');
+  return Math.max(0, (mantissa.split('.')[1]?.length ?? 0) - Number(exponent));
+}
+
+export function NumberField({ label, help, error, mark, required, className, labelHidden, term, value, onChange, unit, min, max, step = 1, origin, decimals, id: explicitId, disabledReason, boundsFromServer = true }: NumberFieldProps) {
   const field = { label, help, error, mark, required, className, labelHidden, term };
   const f = useField(field, explicitId);
   const fmt = (v: number) => (decimals === undefined ? (Number.isInteger(v) ? formatInteger(v) : formatDecimal(v, 2)) : formatDecimal(v, decimals));
@@ -168,8 +177,11 @@ export function NumberField({ label, help, error, mark, required, className, lab
     // Text that is not a number, or that could be two: nothing is written; the message under the field says why.
   };
   const nudge = (dir: 1 | -1) => {
-    const base = value ?? min ?? 0;
-    let next = base + dir * step;
+    // An empty field starts from the origin it was given (the data's own end), else from its minimum, else from zero.
+    const base = value ?? origin ?? min ?? 0;
+    // Binary floats do not add decimals exactly (0.7 + 0.1 = 0.7999999999999999): the step is taken in the decimals the base and the step are written with.
+    const scale = 10 ** Math.min(12, Math.max(decimalPlaces(base), decimalPlaces(step)));
+    let next = Math.round((base + dir * step) * scale) / scale + 0;
     if (min !== undefined) next = Math.max(min, next);
     if (max !== undefined) next = Math.min(max, next);
     onChange(next);

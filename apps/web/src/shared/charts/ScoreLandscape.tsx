@@ -550,8 +550,8 @@ export function ScoreLandscape({ series, range, onApplyRange, countInRange }: Sc
     >
       <p className="text-sm text-ink-3">{copy('results.chart.range_help', { unit })}</p>
       <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
-        <NumberField label={copy('results.chart.range_min')} value={draft.min} onChange={(v) => setDraft((d) => ({ ...d, min: v }))} unit={unit} step={Math.abs((primary.bins.edges[1] as number) - (primary.bins.edges[0] as number))} decimals={decimals} boundsFromServer={false} className="w-56" />
-        <NumberField label={copy('results.chart.range_max')} value={draft.max} onChange={(v) => setDraft((d) => ({ ...d, max: v }))} unit={unit} step={Math.abs((primary.bins.edges[1] as number) - (primary.bins.edges[0] as number))} decimals={decimals} boundsFromServer={false} className="w-56" error={invalid ? copy('results.chart.range_swapped') : undefined} />
+        <NumberField label={copy('results.chart.range_min')} value={draft.min} onChange={(v) => setDraft((d) => ({ ...d, min: v }))} unit={unit} step={Math.abs((primary.bins.edges[1] as number) - (primary.bins.edges[0] as number))} origin={d0} decimals={decimals} boundsFromServer={false} className="w-56" />
+        <NumberField label={copy('results.chart.range_max')} value={draft.max} onChange={(v) => setDraft((d) => ({ ...d, max: v }))} unit={unit} step={Math.abs((primary.bins.edges[1] as number) - (primary.bins.edges[0] as number))} origin={d1} decimals={decimals} boundsFromServer={false} className="w-56" error={invalid ? copy('results.chart.range_swapped') : undefined} />
         <div className="mt-6 flex flex-wrap items-center gap-2">
           <Button type="submit" size="md" disabledReason={invalid ? copy('results.chart.range_fix_first') : undefined} disabledFix={invalid ? { label: copy('results.chart.range_swap'), onClick: swap } : undefined}>
             {copy('results.chart.apply_range')}
