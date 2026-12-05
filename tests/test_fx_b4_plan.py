@@ -283,3 +283,33 @@ def test_the_last_run_of_a_sample_does_not_show_a_negative_duration(monkeypatch)
     assert samples._last_run("s1")["seconds"] == 0.0
     monkeypatch.setattr(targets, "run_configs", lambda: [{**run, "started": 990.0}])
     assert samples._last_run("s1")["seconds"] == 10.0
+
+
+# ---- plan ids and hashes do not move for a draft whose inputs did not change -----------------------------------------------------------
+GOLDEN = {
+    # (draft_hash, plan_id, the engine's seeds), from the baseline of this review (release 0.3.7 and the NA-TZ guard); a change to what enters a hash is a
+    # change to the identity of every plan, so it is made on purpose, versioned, and this table is then regenerated with it
+    "plain": ({}, "898e9b2b5ab179646ed9d03bd10f0db46cea5b167046359a9ab08c2365502b64", "c63d34859968", [59914]),
+    "sampled audit with a remainder": ({"over_limit_remainder": "fail_visibly", "audit": {"mode": "sample", "sample_size": 10, "seed": 7}},
+                                       "87872f6c707ece9954018074f10bbda09b6241be1072503465e1ab911c491781", "67d712a7cca4", [46582]),
+    "a chosen seed and a shape seed": ({"engines": [{"id": "fakesmiles", "seeds": [11], "replicates": 3}], "molecules": {"shape_seed": 9}},
+                                       "4991949e6ce6c75195254316ba26254c523b6549c30f67077ce848c7ce18d93c", "b9914d0f0c09", [11, 12, 13]),
+}
+
+
+def test_the_identity_of_a_plan_is_the_one_it_had_before_this_review(home, tmp_path, monkeypatch):
+    """The plan id (the first twelve hex of the plan hash), the draft hash and the managed seed of a draft whose inputs did not change are what the
+    baseline computed: the changes of this review to drafts, decisions, seeds and presets moved none of them."""
+    from ligandry.plan.plan import ReceptorInfo, draft_hash
+
+    monkeypatch.delenv("LIGANDRY_MEEKO_PYTHON", raising=False)
+    ligands = [{"name": "ethanol", "smiles": "CCO"}, {"name": "propanol", "smiles": "CCCO"}]
+    for tag, (change, dhash, plan_id, seeds) in GOLDEN.items():
+        doc = {"name": "golden", "molecules": {"ligands": ligands}, "engines": [{"id": "fakesmiles"}], "target": {}}
+        for key, value in change.items():
+            doc[key] = {**doc[key], **value} if isinstance(value, dict) and isinstance(doc.get(key), dict) else value
+        draft = Draft(**doc)
+        ctx = PlanContext(prefix=home, data_dir=home, wait=True, engines={"fakesmiles": FakeSmiles()},
+                          resolve_receptor=lambda target: ReceptorInfo(tmp_path / "rec.pdb", "rec.pdb", "ab" * 32))
+        plan = compute_plan(draft, ctx)[0]
+        assert (draft_hash(draft), plan.plan_id, plan.engines[0].seeds) == (dhash, plan_id, seeds), tag
