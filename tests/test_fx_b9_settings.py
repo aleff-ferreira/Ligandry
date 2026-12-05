@@ -279,6 +279,13 @@ def test_only_the_invalid_leaves_are_dropped_and_the_valid_ones_stay(client):
     assert doc["network"]["mirrors"]["pypi"] is None
 
 
+def test_a_byte_order_mark_from_an_editor_is_not_damage(client):
+    path = put_file(chr(0xFEFF) + json.dumps({"appearance": {"theme": "dark"}}))
+    assert client.get("/api/settings").json()["appearance"]["theme"] == "dark"
+    client.put("/api/settings", json={"appearance": {"density": "compact"}})
+    assert not list(path.parent.glob("settings.json.bad-*"))                          # nothing was kept aside: nothing was lost
+
+
 def test_the_leaves_that_were_dropped_are_named_once_in_the_log(client, caplog):
     caplog.set_level(logging.WARNING, logger="ligandry.settings")
     put_file('{"advanced": {"port": "abc"}, "appearance": {"text_size_pct": 9999}}')
@@ -328,6 +335,20 @@ def test_unknown_settings_of_a_newer_version_are_kept_when_this_one_writes(clien
     assert client.put("/api/settings", json={"advanced": {"expert_controls": True}}).status_code == 200
     on_disk = json.loads(store.settings_path().read_text())
     assert on_disk["appearance"] == {"theme": "dark", "future_option": 3} and on_disk["future_section"] == {"x": 1}
+
+
+def test_the_settings_module_still_needs_nothing_but_the_standard_library(tmp_path):
+    """`ligandry install`, `doctor` and `stop` read the settings before the server extra (pydantic, FastAPI) exists, so the reader
+    and its rules must not import either."""
+    import subprocess
+    import sys
+
+    code = ("import sys; sys.modules['pydantic'] = None; sys.modules['fastapi'] = None; "
+            "import ligandry.settings as s; assert s.effective()['advanced']['lan_access'] is False; "
+            "s.apply({'appearance': {'theme': 'dark'}}); assert s.stored() == {'appearance': {'theme': 'dark'}}; print('ok')")
+    env = {**os.environ, "LIGANDRY_DATA": str(tmp_path / "data"), "LIGANDRY_HOME": str(tmp_path / "home"), "PYTHONPATH": str(ROOT)}
+    done = subprocess.run([sys.executable, "-c", code], env=env, cwd=str(tmp_path), capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and done.stdout.strip() == "ok", done.stderr[-800:]
 
 
 def test_the_stored_rules_and_the_patch_models_accept_and_refuse_the_same_values():

@@ -38,6 +38,9 @@ only look like ids (event type names such as `install.started`) says `@copy-doma
   web script refuse anything shorter.
 - A notice or error is built from the fields `title`, `cause`, `effect` and `fixes` of one code with
   `ligandry.messages.notice(code, severity, ...)`; no module concatenates sentence fragments of its own.
+- A code whose words differ by cause keeps its generic words under `errors.E_OFFLINE.*` and each variant's under
+  `errors.E_OFFLINE.<variant>.*` (`errors.E_OFFLINE.pdb_fetch.title`, `errors.E_OFFLINE.work_offline.cause`): the variant is part of
+  the id's code, the field is still the last segment, and `Catalog.fields("errors", "E_OFFLINE")` lists only the generic ones.
 - Placeholders are `{name}`; a value that is not supplied is left in place, so partial rendering never raises.
 - Plurals are explicit objects: `{"one": "{count} decision", "other": "{count} decisions"}`; `text(id, n=1)` picks.
 - English only; no exclamation marks, no exception names, no jargon (9.4). Every character must be in the shipped

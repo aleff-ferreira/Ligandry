@@ -307,6 +307,11 @@ def not_signed_in() -> ApiError:
                     effect="Nothing was changed.", fixes=[_fresh_link_fix()], detail=NOT_SIGNED_IN)
 
 
+def _shown(header_value: str) -> str:
+    """A header the refusal quotes back, cut: the answer to a request must not be larger than the request's own name for itself."""
+    return header_value if len(header_value) <= 80 else header_value[:80] + "..."
+
+
 def host_refusal(scope: dict) -> Optional[Tuple[int, ApiError]]:
     """403 ``E_ORIGIN`` when the ``Host`` is not one of this server's own names (contract 1.1), else None. This answer is
     given before any cookie is looked at, to whoever asked: it says what the request named and nothing about what the
@@ -317,10 +322,9 @@ def host_refusal(scope: dict) -> Optional[Tuple[int, ApiError]]:
         return None
     log.debug("refused the Host %r; Ligandry answers to %s", host[:200], ", ".join(sorted(hosts)))
     port = server_port(scope)
-    shown = host if len(host) <= 80 else host[:80] + "..."
     return 403, ApiError(
         code="E_ORIGIN", severity="blocker", title=_text("errors.E_ORIGIN.title"),
-        cause=_text("errors.E_ORIGIN.host.cause", host=shown), effect=_text("errors.E_ORIGIN.effect"),
+        cause=_text("errors.E_ORIGIN.host.cause", host=_shown(host)), effect=_text("errors.E_ORIGIN.effect"),
         fixes=[Fix(id="own_address", label="Open Ligandry at its own address", kind="link", to=f"http://127.0.0.1:{port}/")],
         detail="Host not allowed")
 
@@ -339,7 +343,7 @@ def refuse(scope: dict) -> Optional[Tuple[int, ApiError]]:
         if origin is not None and not _origin_ok(origin, host):
             return 403, ApiError(code="E_ORIGIN", severity="blocker",
                                  title="Another web page tried to change something in Ligandry.",
-                                 cause=f"The request came from '{origin}', not from Ligandry's own page.",
+                                 cause=f"The request came from '{_shown(origin)}', not from Ligandry's own page.",
                                  effect="Nothing was changed.", detail="Origin not allowed")
         content_type = (_header(scope, "content-type") or "").lower()
         if content_type.startswith("multipart/form-data"):
