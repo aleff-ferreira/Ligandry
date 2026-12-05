@@ -12,6 +12,7 @@ import { FlexBadge, type FlexSummary } from '../../shared/chem';
 import { additionalUnit, controlKindWord, decodeFilters, decodeSearch, encodeFilters, encodeSearch, formatCount, formatDecimal } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { useBreadcrumb, usePageShortcut, useRunBanner, useSearchFocus } from '../../shared/shell';
+import { flagLabel } from './flagLabel';
 import { flexSummaryOf, type RawFlex } from './flexSummary';
 import { searchBudgetSummary, searchOutcomesOf, type SearchOutcome } from './searchBudget';
 import {
@@ -1347,11 +1348,14 @@ export function ResultsPage() {
                       })}
                       <td className="py-2 pr-3">
                         <span className="inline-flex flex-wrap gap-1">
-                          {row.flags.map((f: string) => (
-                            <Tag key={f}>
-                              {f === "SUPPLIED_FILE_UNAUDITED" ? copy("results.flag.supplied_torsions") : <span className="mono">{f}</span>}
-                            </Tag>
-                          ))}
+                          {row.flags.map((f: string) => {
+                            const label = flagLabel(f);
+                            return (
+                              <Tag key={f}>
+                                {label ? <span title={f}>{label}</span> : <span className="mono">{f}</span>}
+                              </Tag>
+                            );
+                          })}
                         </span>
                       </td>
                     </tr>

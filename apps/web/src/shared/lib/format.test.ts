@@ -58,6 +58,12 @@ describe('format (UX_SPEC 8.11)', () => {
     expect(formatDuration(200)).toBe(`3${NBSP}min 20${NBSP}s`);
     expect(formatDurationRange({ low: 28 * 60, high: 41 * 60 })).toBe(`28 to 41${NBSP}min`);
   });
+  it('prints an em dash for a value that is no duration, never 0 s (F209)', () => {
+    expect(formatDuration(0)).toBe(`0${NBSP}s`);
+    for (const invalid of [Number.NaN, -1, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(formatDuration(invalid)).toBe('—');
+    }
+  });
   it('prints the box in angstrom and points together', () => {
     expect(formatBox([30, 26.25, 26.25], [81, 71, 71], 0.375)).toBe(
       `30.00 × 26.25 × 26.25${NBSP}${ANGSTROM} (80 × 70 × 70 intervals = 81 × 71 × 71 points at 0.375${NBSP}${ANGSTROM})`,
