@@ -78,7 +78,9 @@ def test_the_plan_document_lists_every_na_atom_and_what_the_grid_says(home, tmp_
 
 
 def test_without_tz_atoms_in_the_maps_there_is_nothing_to_say(home, tmp_path):
-    plan, private, _ = plan_for(home, tmp_path, tz=False)
+    # Nothing to say about NA-TZ. The catalytic zinc that the receptor beside these maps holds is another matter: they leave it a plain ion, which is
+    # a Decision of its own (tests/test_fx_b4_metals.py), answered here so that the plan can start. Before F057 the plan said nothing about it.
+    plan, private, _ = plan_for(home, tmp_path, tz=False, decisions={"metal_model:fakeadg": {"option": "dock_plain_ion"}})
     assert plan.na_tz is None and "ADG-NA-TZ" not in codes(plan) and private["retype"] == {} and plan.can_start
     no_maps = draft_doc(tmp_path, [{"name": "x", "path": str(stage_ligand(tmp_path / "other"))}], ("fakeadg",),
                         decisions={"supplied_pdbqt": {"option": "dock_as_is"}}, pocket=dict(BOX))

@@ -77,6 +77,22 @@ def zinc_exposure(box: Box, pdbqt: Optional[Path] = None, ions: Sequence[Dict[st
     return ZincExposure(near, has_tz, source) if near else None
 
 
+def zinc_in_supplied_maps(box: Box, fld: Path, pdbqt: Optional[Path] = None, ions: Sequence[Dict[str, Any]] = (),
+                          choices: Optional[Dict[str, str]] = None) -> Optional[ZincExposure]:
+    """The zinc ions within reach of `box` that a plain-ion engine would score from the supplied AutoGrid maps `fld`, or None.
+
+    Supplied maps are the person's own preparation, so they are only asked about when they say they carry no AutoDock4Zn model: a parameter
+    file that lists no TZ among the receptor types, or a receptor beside them without TZ atoms (`natz.zinc_model_of_maps`). Maps that say
+    nothing either way (no parameter file, no receptor next to them, no PDBQT target to assume) are not guessed about. The engine scores the
+    maps, so the zinc that counts is the one in the receptor they were built from when that file is beside them; otherwise the prepared
+    receptor of the plan, and before that the target's analysis, stand in as they do when Ligandry builds the maps (`zinc_exposure`).
+    """
+    model = natz.zinc_model_of_maps(Path(str(fld)), pdbqt)
+    if model is None or model.has_tz or model.source == "unknown":
+        return None
+    return zinc_exposure(box, model.receptor_path or pdbqt, ions, choices)
+
+
 # ---- the NA-TZ artefact (ligandry/natz.py) --------------------------------------------------------------------------------------
 # AutoDock4Zn rewards an atom typed NA that sits on a TZ pseudo-atom about six times more than an oxygen that coordinates the zinc, and
 # Meeko types tertiary-amine and sulfonamide nitrogens NA as well as aromatic ring nitrogens. When supplied maps carry the TZ atoms, the plan
