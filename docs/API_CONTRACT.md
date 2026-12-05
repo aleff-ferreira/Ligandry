@@ -1220,16 +1220,22 @@ environment has no chemistry toolkit **[N]**.
 
 Two request forms:
 
-1. `multipart/form-data` with field `file` (one file: `.pdb`, `.ent`, `.cif`, `.mmcif`, `.pdbqt`, each optionally `.gz`)
-   and optional field `name`; header `X-Ligandry-Upload: 1` required (1.1). Limit 64 MB (**413** `T-TOO-BIG`).
-2. `application/json` `{ pdb_id: string; name?: string }` (4 characters, case-insensitive). Needs the internet and
-   `privacy.pdb_fetch`; otherwise **409** `E_OFFLINE` with the fix 'Upload the file instead'. The fetch sends exactly the
-   4-character id to `https://files.rcsb.org/download/{ID}.cif` **[I: URL to confirm]** and nothing else.
+1. `multipart/form-data` with field `file` (one file: `.pdb`, `.ent`, `.cif`, `.mmcif`, `.pdbqt`, each optionally `.gz`, whatever
+   the file is named) and optional field `name`; header `X-Ligandry-Upload: 1` required (1.1). Limit 64 MB (**413** `T-TOO-BIG`):
+   refused before the file is parsed when the request declares more than 64 MB plus 1 MB, and when a gzip unpacks to more than
+   512 MB; a file is read one byte past the limit and no further.
+2. `application/json` `{ pdb_id: string; name?: string }`: a 4-character PDB id (case-insensitive), or an AlphaFold DB id or UniProt
+   accession (`P28593`, `AF-P28593-F1`, `AF-P28593-F1-model_v4`; 4 to 28 characters). Needs the internet, `privacy.pdb_fetch` on and
+   Work offline off; otherwise **409** `E_OFFLINE` with the fix 'Upload the file instead' (the server refuses, not only the page, and the
+   fetch uses the proxy and CA file of Settings, 4.23). A PDB id sends exactly the 4-character id to
+   `https://files.rcsb.org/download/{ID}.pdb` (the entry's `.cif` only when it has no PDB file) and an AlphaFold id its canonical
+   `AF-<accession>-F<n>` to `https://alphafold.ebi.ac.uk/files/AF-<accession>-F<n>-model_v4.pdb`; nothing else goes out **[code]**.
+   **404** `E_NOT_FOUND` when the source has no such entry.
 
 Response **201**: `ReceptorDoc` (5.2). Analysis is synchronous (gemmi parses the 15,000-atom Example protein well under a
 second **[I]**); the response is complete.
 
-Errors (all `T-*` codes, blockers unless noted): **415** `T-UNREADABLE` (`cause` carries `line {n}: {reason}`),
+Errors (all `T-*` codes, blockers unless noted): **415** `T-UNREADABLE` (`cause` carries `line {n}: {reason}`; also a coordinate that is NaN or infinite, and a damaged gzip),
 **422** `T-EMPTY`, **422** `T-NOT-PROTEIN` (small molecule: `fixes` navigates to the Molecules step), **422** `T-NO-PROTEIN`
 (nucleic acid and hetero groups only), **422** `T-CA-ONLY`, **503** `E_WORKER_UNAVAILABLE` (`rdkit-meeko` not installed;
 `fixes` installs it). `T-NOH-ADDED` is an info notice, not an error.
@@ -1237,8 +1243,10 @@ Files: new `ligandry/prep/receptor_worker.py`, new `ligandry/targets.py`, `ligan
 
 ### 5.2 `GET /api/receptors`, `GET /api/receptors/{id}`
 
-`GET /api/receptors` → `Page<ReceptorSummary>` (query 1.4; `ReceptorSummary` = `ReceptorDoc` without `chains[].sequence`,
-`hetero[].centroid`, `notices`, `decisions`). `GET /api/receptors/{id}` → `ReceptorDoc`; **404** unknown.
+`GET /api/receptors` → `Page<ReceptorSummary>` (newest first; query `cursor`, `limit` (1..1000, default 200), `q`, `sort`, default
+`-created_at`; `ReceptorSummary` = the identity, `source`, atom counts, `chains` and `hetero` (without sequences and centroids),
+`prepared`, `prepared_state`, `pockets`, `used_by`, `status`, `open_decisions` and `residues` of a `ReceptorDoc`).
+`GET /api/receptors/{id}` → `ReceptorDoc`; **404** unknown.
 
 ```ts
 interface ReceptorDoc {
@@ -1249,13 +1257,16 @@ interface ReceptorDoc {
   atoms: number; heavy_atoms: number; hydrogens: number; hydrogens_state: 'present' | 'absent' | 'partial'   // 'present' at >= 20 % of ATOM records [code: prep/receptor.py MIN_H_FRACTION]
   models: number; model_chosen: number
   chains: {
-    id: string; kind: 'protein' | 'nucleic' | 'other'; residues: number; first_resnum: number; last_resnum: number
+    id: string; kind: 'protein' | 'nucleic' | 'other'; residues: number; first_resnum: number | null; last_resnum: number | null
     sequence: string                              // one-letter, observed residues (seq.pdb_chain_sequences); 'X' for unknown
-    gaps: { after: number; before: number; missing: number }[]
-    keep: boolean                                 // the current choice (default: every protein chain)
+    gaps: { after: number; before: number; missing: number; source?: 'numbering' | 'chain_break'; ca_distance_angstrom?: number | null }[]
+    keep: boolean                                 // the current choice (default: every protein chain, and every chain that holds no polymer: an ion, a cofactor or the waters in a chain id of their own)
+    atoms: number; heavy_atoms: number; ca_only: boolean
+    peptide?: boolean                             // a protein chain of 30 residues or fewer
+    seqres_residues?: number | null; unmodelled?: number | null
   }[]
-  altlocs: { atoms: number; policy: 'highest_occupancy' | 'A' | 'B'; near_pocket: number | null }
-  waters: { count: number; choice: 'remove' | 'keep' }
+  altlocs: { atoms: number; policy: string; near_pocket: number | null; labels: string[] }   // policy: 'highest_occupancy' or one of `labels` (the alternate-location letters of the file)
+  waters: { count: number; choice: 'remove' | 'keep' | 'selected' }   // count: the waters of the file; 'selected': the ones named in choices.selected_waters
   hetero: {
     key: string                                   // '{resname}' or '{resname}:{chain}:{resnum}' when choices differ per instance
     resname: string; chain: string | null; count: number; atoms: number; centroid: Vec3 | null
@@ -1267,19 +1278,28 @@ interface ReceptorDoc {
     per_engine: { engine: EngineId; treatment: 'part_of_receptor' | 'removed_by_engine' | 'ignored_sequence_only'; text: string }[]
   }[]
   nonstandard_residues: { resname: string; count: number; mapping: string | null; choice: 'map' | 'remove' | null; decision_id: string | null }[]
-  disulfides: { a: string; b: string }[]           // 'A:CYS52'
+  disulfides: { a: string; b: string; distance_angstrom?: number | null; source?: string | null }[]   // 'A:CYS52'
   ph: number                                       // 7.4
   ph_used: boolean                                 // false when hydrogens are present
+  ph_recommended: number[]                         // the band the interface recommends
   histidines: { id: string; near_pocket: boolean | null; from_file: 'HID' | 'HIE' | 'HIP' | null; propka: 'HID' | 'HIE' | 'HIP' | null; choice: 'HID' | 'HIE' | 'HIP' | null }[]
   bounding_box: { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }
   center_of_mass: Vec3
   flexibility: { treatment: 'rigid'; text: string; available: false; reason: string }   // X-REC-RIGID; a control appears only with features.receptor_flex (U14)
-  notices: Notice[]                                // T-NOH-ADDED, X-REC-NONPROTEIN, X-REC-CHAINS, X-REC-GAPS, X-REC-HYDROGENS
-  decisions: Decision[]                            // hetero_group, nonstandard_residue (unanswered ones block Start through the Plan)
+  notices: Notice[]                                // T-NOH-ADDED, X-REC-NONPROTEIN, X-REC-CHAINS, X-REC-GAPS, X-REC-HYDROGENS, T-WATER (counts only the waters of kept chains), T-HIS-METAL-OVERRIDE (heads_up: a histidine form you chose puts a hydrogen on the ring nitrogen a kept metal binds; the choice is kept and reported)
+  decisions: Decision[]                            // hetero_group, nonstandard_residue (unanswered ones block Start through the Plan); their patches are rooted at the choices (2.3)
   prepared: PreparedReceptor | null
+  prepared_state: { state: 'none' | 'running' | 'done' | 'failed' | 'stale'; text: string | null; error: string | null; job_id: Id | null }   // 'stale': the choices changed after the preparation (`prepared` is then null)
   pockets: SavedPocket[]
-  used_by: { run_id: Id; name: string }[]
+  references: { reference_file_id: Id; atoms: number; extent: Vec3; centroid: Vec3; format: string; filename: string; sha256: string }[]   // 5.6
+  redock?: RedockResult | null                     // the last trust check (5.9)
+  used_by: { run_id: Id; name: string; status: string | null }[]
   prepare_job: JobRef | null                       // while preparation runs
+  status: 'analysing' | 'ready' | 'needs_you' | 'blocked' | 'error'; open_decisions: number; residues: number
+  analysis?: object | null                         // the full analysis report the fields above are derived from; analysis.waters.by_chain counts the waters of each chain
+  choices?: object | null                          // the stored choices (the shape of 5.3, plus answered_at)
+  analysis_backend?: string | null; gzipped?: boolean
+  created: number                                  // epoch seconds, the legacy sibling of created_at
 }
 interface PreparedReceptor {
   at: Timestamp; sha256: string; options_hash: string           // choices + pH + tool versions
@@ -1289,6 +1309,9 @@ interface PreparedReceptor {
   files: { pdbqt: string; pdb: string; pdb_h: string | null }   // URLs under /api/receptors/{id}/structure?view=...
   kept_hetero_verified: boolean                                 // features.receptor_keep_hetero; false shows the 'Not verified' chip
   log_tail: string[]
+  text: string                                                  // the 'What we changed' sentence: what was removed and kept, non-standard residues treated as another ('treated SEP x1 as SER (dropped 4 extra atoms)'), chains renamed or renumbered to fit the PDB format, hydrogens added or kept, the histidine forms set and the ones that could not be
+  polar_hydrogens?: number; histidines_applied?: Record<string, 'HID' | 'HIE' | 'HIP'>   // the forms that took effect
+  seconds?: number | null; evidence?: Evidence                  // evidence defaults to 'measured_here'
 }
 interface SavedPocket { id: Id; name: string; box: BoxDoc; created_at: Timestamp }
 ```
@@ -1299,37 +1322,46 @@ Choices (JSON merge patch; `If-Match: <etag>` required, **412** on mismatch with
 ```ts
 interface ReceptorChoices {
   name?: string
-  chains?: string[]                            // ids to keep; at least one protein chain (422 otherwise)
-  model?: number
-  altloc?: 'highest_occupancy' | 'A' | 'B'
-  waters?: 'remove' | 'keep'
-  hetero?: Record<string, 'keep' | 'remove'>   // by hetero key; answers the hetero_group Decision for that group
-  nonstandard?: Record<string, 'map' | 'remove'>
-  ph?: number                                  // 0..14 accepted (422 outside); recommended band comes from the engine description, not from here
-  histidines?: Record<string, 'HID' | 'HIE' | 'HIP'>
+  chains?: string[]                            // ids to keep; at least one protein chain (422 `T-CHAINS-NONE` otherwise; `T-CHAIN-UNKNOWN` for an id the file lacks)
+  model?: number                               // 1 to the file's model count (422 `T-MODEL`)
+  altloc?: string                              // 'highest_occupancy' or one of altlocs.labels (422 `T-ALTLOC-UNKNOWN`)
+  waters?: 'remove' | 'keep' | 'selected'      // 422 `T-WATER-CHOICE` for another word
+  selected_waters?: string[]                   // the waters kept when waters is 'selected', as 'HOH:A:70' or 'A:70' (422 `T-WATER-UNKNOWN` for one the file lacks; checked only when the analysis lists every water)
+  additives?: Record<string, 'keep' | 'remove'>   // the Keep switch of an additive group (default remove)
+  hetero?: Record<string, 'keep' | 'remove'>   // by hetero key; answers the hetero_group Decision for that group (422 `T-GROUP-UNKNOWN`, `T-GROUP-CHOICE`)
+  nonstandard?: Record<string, string>         // 'map' (or the residue name it maps to) or 'remove' (422 `T-RESIDUE-UNKNOWN`, `T-RESIDUE-CHOICE`)
+  ph?: number                                  // 0..14 accepted (422 `T-PH` outside); recommended band comes from the engine description, not from here
+  histidines?: Record<string, 'HID' | 'HIE' | 'HIP' | null>   // null forgets the choice (422 `T-HIS-UNKNOWN`, `T-HIS-STATE`)
 }
 ```
-Response **200** `ReceptorDoc` (choices applied; `prepared` becomes `null` when a choice changed the preparation input;
-decisions re-evaluated). Errors: 404; 412; 422 (`fields` names the key); 409 `REFERENCED` when the receptor is used by a
-started run and the patch would change the prepared file (reuse requires a new target: `fixes` offers 'Duplicate target').
+Response **200** `ReceptorDoc` (choices applied; `prepared` becomes `null` and `prepared_state.state` `'stale'` when a choice changed the
+preparation input; decisions re-evaluated). Errors: 404; 412; 422 (`fields` names the key; the `T-*` codes above); 409 `REFERENCED` when
+the receptor is used by a started run and the patch would change the prepared file (reuse requires a new target: `fixes` offers
+'Duplicate target'). The answer to a receptor Decision is this patch (2.3). A patch may keep more than 62 chains, but the PDB text format
+names a chain with one of 62 characters, so any step that cleans the structure (the cleaned view of 5.4, 5.5, 5.12) then answers
+**422** `T-CHAINS-TOO-MANY` until chains are deselected.
 Files: `ligandry/targets.py`.
 
 ### 5.4 `GET /api/receptors/{id}/structure`
 
 Query: `view=original|cleaned|prepared` (default `cleaned`: the chosen model and chains, waters and removed groups
 dropped, altlocs resolved; `prepared` = the Meeko PDBQT or the prepared PDB), `format=pdb|cif|pdbqt` (default `pdb`;
-`pdbqt` only for `view=prepared`), `download=1` for an attachment. Response **200** `chemical/x-pdb`, `chemical/x-mmcif`
+`pdbqt` only for `view=prepared`), `download=1` for an attachment (`which=` is the legacy name of `view=`). Response **200** `chemical/x-pdb`, `chemical/x-mmcif`
 or `chemical/x-pdbqt` with headers `X-Ligandry-Sha256`, `X-Ligandry-View`. Errors: 404; 409 `NOT_PREPARED` for
-`view=prepared` before preparation (`fixes`: prepare). The cleaned structure is what the viewer loads (Mol* reads PDB and mmCIF; PDBQT only behind 'Show raw file' **[V in UX_SPEC 6.5]**).
+`view=prepared` before preparation (`fixes`: prepare), `E_TARGET_NOT_ANALYSED`; 422 `T-CHAINS-TOO-MANY` (5.3); 503 `E_WORKER_UNAVAILABLE`
+(mmCIF output needs the `rdkit-meeko` environment). The cleaned structure is what the viewer loads (Mol* reads PDB and mmCIF; PDBQT only behind 'Show raw file' **[V in UX_SPEC 6.5]**).
 
 ### 5.5 `POST /api/receptors/{id}/prepare`
 
-Body `{ force?: boolean }` → **202** `JobRef` (`kind: 'receptor.prepare'`), or **200** `ReceptorDoc` when `prepared` is
-current for the choices (`options_hash` equal) and `force` is false. The job runs the cleaning worker, then
+Body `{ force?: boolean }` (optional) → **202** `JobRef` (`kind: 'receptor.prepare'`), or **200** `ReceptorDoc` when `prepared` is
+current for the choices (`options_hash` equal) and `force` is false, or when `?wait=1` ran the preparation inside the request. The job runs the cleaning worker, then
 PDB2PQR/PROPKA only when `hydrogens_state` is not `present` (`prep/receptor.py` rule), then Meeko
 (`mk_prepare_receptor.py` with `--default_altloc`, `-d` for deleted residues, `-n` for histidine templates **[N: options exist]**).
 Errors: 404; 409 `DECISIONS_OPEN` (a hetero group or non-standard residue has no choice; `error.subject` lists the
-decision ids: preparation never applies a default); 503 `E_WORKER_UNAVAILABLE`.
+decision ids and `current.decisions` the Decisions: preparation never applies a default), or the blocker the analysis found;
+409 `REFERENCED` for `force: true` while a started screen uses the prepared protein (`current.used_by` names the screens: its files are what
+those screens recorded); 422 `T-CHAINS-TOO-MANY` (5.3); 503 `E_WORKER_UNAVAILABLE`. A preparation that finishes after the choices changed again is
+stored `stale`, never as current.
 Result: the job's `result_ref` is the receptor; `ReceptorDoc.prepared` is filled. Failure: `job.error` with the tool's tail in `raw`.
 Files: `ligandry/prep/receptor.py` (`prepare_receptor` extended with the choices), `ligandry/prep/tools.py`.
 
@@ -1341,18 +1373,24 @@ interface BoxSuggestIn {
   mode: 'ligand' | 'residues' | 'pocket' | 'reference_file' | 'blind'
   hetero_key?: string                           // mode ligand
   residues?: string[]                           // mode residues: 'A:461', 'B:466' (chain:resnum[icode])
-  pocket_id?: Id                                // mode pocket (from 5.8)
+  pocket_id?: Id                                // mode pocket (from 5.8, or a `p2rank-...` id from 5.8a)
   reference_file_id?: Id                        // mode reference_file: an uploaded SDF/PDB/MOL2 (POST /api/receptors/{id}/reference)
-  padding?: number                              // default 4.0 Å (GNINA autobox_add default [N])
+  padding?: number                              // default 4.0 Å (GNINA autobox_add default [N]); 0 to 20
   cube?: boolean                                // default false
-  spacing?: number                              // default 0.375 Å, for the snapped size and points
+  spacing?: number                              // default 0.375 Å, for the snapped size and points; above 0.05, at most 2.0
+  engines?: EngineId[]                          // the engines the returned check is made for
 }
 ```
-Response **200**: `{ box: BoxDoc; rationale: string; residues_inside: { count: number; names: string[] }; reference: { kind: string; atoms: number; extent: Vec3 } | null; check: BoxCheckDoc }`.
-Errors: 404; 422 unknown hetero key, residue or pocket; 422 `BOX-NO-WAY` (mode needs an item the structure lacks).
+`mode` also accepts `reference` as a legacy spelling of `reference_file`, and the request still takes the legacy names `group` (for
+`hetero_key`), `chain`, `resseq`, `pocket_rank` (a pocket's rank instead of its id) and `reference` (the file inline).
+Response **200**: `{ box: BoxDoc; rationale: string; residues_inside: { count: number; names: string[] }; reference: { kind: string; atoms: number; extent: Vec3; reference_file_id?: Id } | null; check: BoxCheckDoc; mode: string; selection?: string[]; selection_atoms?: number; evidence: string; pocket?: object | null }`
+(`selection`: the residues or group the box was built around).
+Errors: 404; 422 with the code of what was wrong: `BOX-GROUP` (no molecule named, or none by that name in the structure), `BOX-PICK-TEXT`,
+`BOX-PICK-EMPTY`, `BOX-PICK-MISSING` (the residues), `BOX-NO-POCKET` (no such pocket, or the scan found none), `BOX-REF-EMPTY`,
+`BOX-REF-UNREADABLE` (the reference), `BOX-PADDING`, `BOX-MODE`, `BOX-NO-PROTEIN` **[code]**.
 `POST /api/receptors/{id}/reference` (multipart `file`, `X-Ligandry-Upload: 1`) stores a reference molecule file in the
-target's frame and returns `{ reference_file_id: Id; atoms: number; extent: Vec3; centroid: Vec3; format: string }`
-(**415** unreadable). It also serves as GNINA's `autobox_ligand` and the redock reference.
+target's frame and returns `{ reference_file_id: Id; atoms: number; extent: Vec3; centroid: Vec3; format: string; filename: string; sha256: string }`
+(**415** unreadable; **413** `E_TOO_LARGE` above 16 MB, before the file is read). It also serves as GNINA's `autobox_ligand` and the redock reference.
 Files: `ligandry/targets.py`, `ligandry/prep/receptor_worker.py`, `ligandry/prep/grid.py` (`GridSpec.from_box`).
 
 ### 5.7 `POST /api/receptors/{id}/box/check`
@@ -1360,9 +1398,12 @@ Files: `ligandry/targets.py`, `ligandry/prep/receptor_worker.py`, `ligandry/prep
 Validates a box against the structure, the selected engines and, optionally, a molecule set. Pure; the server's
 thresholds come from the engine descriptions (L2).
 ```ts
-interface BoxCheckIn { box: BoxIn; spacing?: number; engines?: EngineId[]; library_id?: Id; reference_file_id?: Id; residues?: string[] }
+interface BoxCheckIn { box: BoxIn; spacing?: number; engines?: EngineId[]; library_id?: Id; reference_file_id?: Id; residues?: string[]
+                       picked_group?: string; longest_molecule_angstrom?: number }   // box may be sent as the legacy `center` and `size`, residues as the text `picked_residues`, the reference inline as `reference`
 interface BoxCheckDoc {
   box: BoxDoc
+  readout: string; valid: boolean                          // the sentence the page prints, and whether no check blocks
+  histidines_inside?: string[]; picked_inside_fraction?: number | null; reference_inside_fraction?: number | null; blocked_engines?: string[]
   checks: Notice[]                 // BOX-REF-IN, BOX-BURIED, BOX-CENTRE, ADG-BOX-SMALL (needs library_id), ADG-BOX-BIG, ADG-BOX-MAX, VG-BOX, ADG-SPACING, each with severity and the limit values in `values`
   residues_inside: { count: number; names: string[] }     // names capped at 400
   buried_fraction: number | null                           // fraction of box volume within 4 Å of protein atoms [I: threshold 15 % proposed, to be calibrated]
@@ -1372,18 +1413,36 @@ interface BoxCheckDoc {
 }
 ```
 Errors: 404; 422 (`size` not three positive numbers: the API accepted `[-5, 0, 1e6]` today **[N]**; this endpoint and
-`POST /api/plan` refuse it with `fields`). Files: `ligandry/prep/grid.py`, `ligandry/engines/base.py` (`limits`, `describe`), `ligandry/prep/receptor_worker.py`.
+`POST /api/plan` refuse it with `fields`, `BOX-SIZE`; so is a number that is not finite, or a centre beyond 100,000 Å, `E_VALIDATION`).
+Files: `ligandry/prep/grid.py`, `ligandry/engines/base.py` (`limits`, `describe`), `ligandry/prep/receptor_worker.py`.
 
 ### 5.8 `POST /api/receptors/{id}/pockets`, `GET /api/receptors/{id}/pockets`
 
 Geometric cavity scan (feature `pocket_scan`, P1; labelled `Not verified` in the response until a validation exists).
-Body `{ max_pockets?: number }` → **202** `JobRef` (`kind: 'receptor.pockets'`). Result (`GET /api/receptors/{id}/pockets`):
+Body `{ max_pockets?: number }` (1 to 20, default 5; optional) → **202** `JobRef` (`kind: 'receptor.pockets'`), or **200** with the same document as `GET`
+when `?wait=1` ran the scan inside the request. Result (`GET /api/receptors/{id}/pockets`; before any scan: no pockets, `scanned: false`, `at: null`):
 ```ts
-{ pockets: { id: Id; rank: number; center: Vec3; size: Vec3; volume_A3: number; residues: string[]; score: number; method: string; verified: false; note: string }[]; method: string; seconds: number; at: Timestamp }
+{ pockets: { id: Id; rank: number; center: Vec3; size: Vec3; volume_A3: number; residues: string[]; score: number; method: string; verified: false; note: string; extent: Vec3; profile?: object | null }[]; method: string; seconds: number; at: Timestamp | null
+  scanned: boolean; evidence?: 'unverified'; note?: string }
 ```
 While the feature is false: **501** `E_NOT_AVAILABLE`. Files: new `ligandry/prep/pockets.py` (a grid-based buriedness scan in the chem worker; method name recorded in `method`).
 
-### 5.9 `POST /api/receptors/{id}/redock`
+### 5.8a `GET /api/receptors/{id}/pockets/p2rank`, `POST /api/receptors/{id}/pockets/p2rank`
+
+The optional local P2Rank predictor (component `p2rank`, a CPU program) run on the protein coordinates of the cleaned structure only. Synchronous:
+`POST` runs it (at most five minutes; a prediction for the same choices is returned from the cache) and `GET` reports availability and what was
+predicted for this exact preparation of the target. Both answer **200**:
+```ts
+{ available: boolean; scanned: boolean; method: string; pockets: { id: string; rank: number; center: Vec3; residues: string[]; surface_atoms: number; probability: number; method: string }[] }
+```
+(`available`: the component is installed; `id` is `p2rank-<key>-<rank>` and can be sent as `pocket_id` to 5.6; `residues` carry the file's own chain ids and numbers;
+`probability` is P2Rank's, 0 to 1; `method` is 'P2Rank 2.5.1'). Errors: 404; 422 `P2RANK-PREDICTION` (the component is not installed, the structure
+has no protein coordinates, the predictor failed or exceeded five minutes). The predictions are forgotten when a cleaning choice changes.
+
+### 5.9 `POST /api/receptors/{id}/redock`, `GET /api/receptors/{id}/redock`
+
+`GET /api/receptors/{id}/redock` answers **200** the latest result of the check below (the same `RedockResult` the job produced, also in
+`ReceptorDoc.redock`), or **404** `E_NOT_FOUND` when none has run on this target yet.
 
 The trust check (feature `redock_check`, P1): re-dock a molecule already in the structure and report the RMSD.
 Body `{ hetero_key?: string; reference_file_id?: Id; box: BoxIn; engine?: 'autodock-gpu'; preset?: 'balanced' | 'fast_triage'; maps_fld?: string; retype_na?: boolean }` →
@@ -1447,8 +1506,24 @@ Response **200** `{ ok: true; freed_bytes: number }`. Errors: 404; **409** `REFE
 
 ### 5.11 `POST /api/receptors/{id}/pockets/save`, `DELETE /api/receptors/{id}/pockets/{pocket_id}`
 
-Save a named box for reuse: body `{ name: string; box: BoxIn; spacing?: number }` → **201** `SavedPocket`. Delete → `{ ok: true }`.
-Errors: 404; 422 duplicate name.
+Save a named box for reuse: body `{ name: string; box: BoxIn; spacing?: number; source?: BoxDoc['source']['way']; note?: string }` (`name` 1 to 80 characters)
+→ **201** `SavedPocket`. Delete → `{ ok: true }`.
+Errors: 404; 422 duplicate name; 422 `BOX-SIZE` when an edge is outside 8 to 120 Å (a saved box must be one a screen can use).
+
+### 5.12 `POST /api/receptors/{id}/variants`
+
+Materialises and caches a water-treatment variant of the protein, which is what a campaign docks against once per treatment (8.16).
+Body `{ waters?: 'remove' | 'keep' | 'selected'; selected_waters?: string[]; prepare_pdbqt?: boolean }` (defaults: `remove`, `[]`, true).
+Response **200**:
+```ts
+{ target_id: Id; variant_id: string; waters: 'remove' | 'keep' | 'selected'; selected_waters?: string[]; waters_kept: number; waters_removed: number; has_pdbqt: boolean; cached: boolean }
+```
+A variant is keyed on the file, the cleaning choices with the water treatment and, for a protein that is prepared, the pH and the histidine forms:
+changing either makes a new variant (`variant_id` changes), and a variant that is asked for again is `cached`. With `prepare_pdbqt` the protein
+must be preparable the way 5.5 needs it. Errors: 404; 409 `DECISIONS_OPEN` (`prepare_pdbqt` is true and a group has no Keep or Remove answer yet;
+`current.decisions` names them) or the blocker the analysis found; 422; 422 `T-CHAINS-TOO-MANY` (5.3); 500 `E_PREPARE_FAILED` (the preparation tools failed, their words in `error.cause`;
+no variant without its PDBQT is made); 503 `E_WORKER_UNAVAILABLE` (`prepare_pdbqt` is true and `rdkit-meeko` is not installed; `fixes` installs it).
+Files: `ligandry/targets.py`.
 
 ---
 
