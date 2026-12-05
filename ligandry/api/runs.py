@@ -715,6 +715,8 @@ def _config_from_plan(plan: Dict[str, Any], private: Dict[str, Any], ledger: Lis
                               "conformer_seed": conformer_seed, "tags": body.tags}
     if remainder == "skip_and_list":                                # the molecules the plan checked keep the answers of its own Decisions
         config["audited_by_plan"] = checked_by_plan(ledger)
+    if private.get("receptor_path") and private["receptor_path"] != receptor:      # the engines read the prepared file: the cleaned structure it was made from is kept too
+        config["cleaned_receptor_path"] = private["receptor_path"]
     box = plan.get("box")
     if box and box.get("center") and box.get("size"):
         config["box"] = {"center": list(box["center"]), "size": list(box["size"])}
@@ -975,6 +977,66 @@ def _launch_ligands(config: Dict[str, Any], run_id: Optional[str] = None) -> Lis
     return [by_name[name] for name in planned]
 
 
+PROTEIN_FILES = ("receptor", "prepared_receptor_path", "cleaned_receptor_path")       # what a configuration names of the protein
+REFERENCE_PARAMS = ("autobox_ligand", "flexdist_ligand")                              # files of the target's folder an engine's parameters can name
+
+
+def _keep_the_receptor(run_id: str, config: Dict[str, Any]) -> Dict[str, Any]:
+    """Copy the protein files a screen reads into its own folder (`<run>/receptor/`) and point `config` at the copies (N121).
+
+    The configuration names the target's files (the cleaned structure, the prepared PDBQT, a reference molecule of GNINA's box): preparing the target
+    again after a change of its choices replaces them, deleting the target removes them, and the finished screen then read another protein or none. The
+    copies keep the file names; a file named twice is copied once and two different files of one name both stay. A file that is not there is left as it
+    is (the launch says what is missing). `target_id` stays: it names where the protein came from. `receptor_kept` says the screen has its own."""
+    folder = run_dir(run_id) / "receptor"
+    copies: Dict[str, str] = {}                                          # source file -> its copy
+    taken: Dict[str, str] = {}                                           # copy -> the source it holds, so two sources of one name keep both
+
+    def keep(raw: Any, under: Path) -> Optional[str]:
+        source = Path(str(raw)) if raw else None
+        if source is None or not source.is_file():
+            return None
+        if str(source) in copies:
+            return copies[str(source)]
+        copy, n = under / source.name, 1
+        while str(copy) in taken and taken[str(copy)] != str(source):
+            n += 1
+            copy = under / f"{source.stem}.{n}{source.suffix}"
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        partial = copy.with_name(copy.name + ".part")
+        shutil.copyfile(source, partial)
+        os.replace(partial, copy)
+        taken[str(copy)] = str(source)
+        copies[str(source)] = str(copy)
+        return str(copy)
+
+    for key in PROTEIN_FILES:
+        kept = keep(config.get(key), folder)
+        if kept:
+            config[key] = kept
+            if key == "receptor":
+                config["receptor_kept"] = True
+    for engine in config.get("engines") or []:
+        params = engine.get("params") if isinstance(engine, dict) else None
+        for key in REFERENCE_PARAMS:
+            kept = keep(params.get(key), folder / "reference") if isinstance(params, dict) else None
+            if kept:
+                params[key] = kept
+    return config
+
+
+def _start_with_its_own_protein(run_id: str, config: Dict[str, Any]) -> None:
+    """At the first launch of a screen: copy its protein (`_keep_the_receptor`), store the configuration that points at the copies and write
+    `receptor_cleaned`, the cleaned structure the run document and the results read the protein's atoms and cofactors from."""
+    _keep_the_receptor(run_id, config)
+    if not config.get("receptor_kept"):
+        return
+    store().set_config(run_id, config)
+    cleaned = config.get("cleaned_receptor_path") or (config["receptor"] if Path(config["receptor"]).suffix.lower() != ".pdbqt" else None)
+    if cleaned:
+        store().update_meta(run_id, receptor_cleaned=cleaned)
+
+
 def _claim(run_id: str) -> None:
     """Make room for a launch of `run_id`, under LAUNCH_LOCK. A screen whose campaign is still running is refused. A
     campaign that wrote its terminal status is only cleaning up its thread (its last events, the flush): the relaunch waits
@@ -1014,6 +1076,9 @@ def _launch(run_id: str, config: Dict[str, Any], audits: Optional[Dict[str, Any]
                                 effect="The screen cannot restart.", subject=Subject(kind="run", id=run_id),
                                 fixes=[{"id": "duplicate", "label": "Duplicate with a new protein file", "kind": "navigate",
                                         "to": f"/screens/{run_id}/record"}])
+        if epoch_reason == "start":                                      # a screen that starts keeps its protein; one that starts again reads what it has
+            _start_with_its_own_protein(run_id, config)
+            receptor = Path(config["receptor"])
         if before_start is not None:
             before_start()
         epoch = int(time.time() * 1000)

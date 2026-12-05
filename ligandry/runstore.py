@@ -158,6 +158,10 @@ class RunStore:
                     replicate_group))
         return run_id
 
+    def set_config(self, run_id: str, config: Dict[str, Any]) -> None:
+        """Replace a run's stored configuration (a screen that has copied the files it reads into its own folder points at the copies)."""
+        self._exec("UPDATE runs SET config=?, updated=? WHERE id=?", (json.dumps(config, default=str), time.time(), run_id))
+
     def set_status(self, run_id: str, status: str, when: Optional[float] = None) -> None:
         """`finished` is the end of the session that just ended: set at a terminal status and cleared when the screen runs
         (or waits to run) again, so a continued screen never keeps the finish time of an earlier session. `started` is the
