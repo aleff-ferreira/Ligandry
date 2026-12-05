@@ -608,6 +608,7 @@ class Installer:
         self._current_step, self._current_fraction = (comp.id, index), None
         started = time.monotonic()
         attempt = 0
+        paused_s = 0.0                            # how long the user kept this step waiting (the disk was full): not its work (F133)
         bytes_seen = {"n": 0, "activity": time.monotonic(), "attempt": 1, "stalled": False, "stop": False}
         batcher = _LogBatcher(lambda stream, offset, lines: self._emit("step.log", component=comp.id, step=index, stream=stream, lines=lines, offset=offset))
 
@@ -668,8 +669,11 @@ class Installer:
                         self._emit_error(comp, index, error_object(err.code, component=comp.display_title, raw=err.raw_tail, subject={"kind": "component", "id": comp.id},
                                                                    fixes=[fix("continue", "Continue", "apply"), fix("stop", "Stop", "apply")], **err.data))
                         self.control.pause()
-                        if not self.control.wait(lambda: self._emit("install.paused", reason=err.code, component=comp.id, step=index, at={"component": comp.id, "step": index}),
-                                                 lambda: self._emit("install.resumed", component=comp.id, step=index)):
+                        waiting_since = time.monotonic()
+                        resumed = self.control.wait(lambda: self._emit("install.paused", reason=err.code, component=comp.id, step=index, at={"component": comp.id, "step": index}),
+                                                    lambda: self._emit("install.resumed", component=comp.id, step=index))
+                        paused_s += time.monotonic() - waiting_since
+                        if not resumed:
                             raise InstallError("cancelled", "E_CANCELLED")
                         continue
                     if err.retryable and attempt < 3 and not self.control.cancel.is_set():
@@ -677,7 +681,7 @@ class Installer:
                         on_retry({"attempt": attempt + 1, "of": 3, "delay_s": delay, "code": err.code, "error": str(err)})
                         time.sleep(delay)
                         continue
-                    duration = time.monotonic() - started
+                    duration = time.monotonic() - started - paused_s
                     batcher.flush()
                     status = "cancelled" if err.code in ("E_CANCELLED", "E_SKIPPED") else "failed"
                     self._emit("step.finished", component=comp.id, step=index, status=status, duration_s=round(duration, 1), bytes=bytes_seen["n"],
@@ -687,12 +691,12 @@ class Installer:
         finally:
             bytes_seen["stop"] = True
         batcher.flush()
-        duration = time.monotonic() - started
+        duration = time.monotonic() - started - paused_s
         self._emit("step.finished", component=comp.id, step=index, status="ok", duration_s=round(duration, 1), bytes=bytes_seen["n"],
                    bytes_transferred=bytes_seen["n"] or None, sha256=step.get("sha256"), signature=step_signature(step))
         self._done_weight += self._weights.pop((comp.id, index), 0.0)
         self._current_step, self._current_fraction = None, None
-        if not self.dry_run:
+        if not self.dry_run and attempt == 1:     # a step that was paused or tried again is not a measurement of how long this machine takes (F133)
             self.prefix.remember_duration(f"{comp.id}:{index}:{step['type']}", duration, {"title": title, "targets": self.system.cuda_targets})
         return {"index": index, "type": step["type"], "title": title, "duration_s": round(duration, 1), "sha256": step.get("sha256"),
                 "url": step.get("url"), "commit": step.get("commit"), "tag": step.get("tag"), "asset": step.get("asset"),
