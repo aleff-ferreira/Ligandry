@@ -1141,7 +1141,10 @@ class Campaign:
         message = None
         if status == "stopped" and self.stopped_batch and self.stopped_batch["engine"] == er.engine_id:
             sb = self.stopped_batch
-            if sb.get("batch") is None:
+            if sb.get("seeds_planned"):
+                message = (f"{sb['discarded']} molecule(s) had not run all {sb['seeds_planned']} seeds yet and will be redone, "
+                           "with every seed, on resume")
+            elif sb.get("batch") is None:
                 message = f"{sb['discarded']} molecule(s) were in progress and will be redone on resume"
             else:
                 message = (f"kept {sb['kept']} finished molecule(s) of the batch in progress; "
@@ -1199,10 +1202,14 @@ class Campaign:
 
             control_spread: Dict[str, float] = {}
             by_lig_summary: Dict[str, Dict[str, Any]] = {}
+            saved = 0
             for lig in subset:
                 entries = per_lig.get(lig.name) or []
                 original = self.back.get(lig.name, lig.name)
-                if not entries:
+                if len(entries) < len(seed_list):
+                    # A stop ended the seed loop before every planned seed had run for this molecule. Statistics over the seeds
+                    # that did run are not the replicate result the record claims (`seeds` is the whole plan), so nothing is
+                    # saved: the molecule stays unsettled and Continue docks it again with every seed.
                     continue
                 samples = []
                 pose_lists = []
@@ -1258,9 +1265,13 @@ class Campaign:
                 extras["_details"] = details
                 final_res = replace(rep_res, extras=extras)
                 self._save(final_res, batch=rep_batch)
+                saved += 1
                 meter.add(1)
                 self._progress(er.engine_id, meter, "batch" if isinstance(engine, BatchEngine) else "per_ligand")
 
+            if saved < len(subset) and self._cancel.is_set():
+                self.stopped_batch = {"engine": er.engine_id, "batch": None, "kept": saved, "discarded": len(subset) - saved,
+                                      "keep_partial": self._keep_partial, "seeds_planned": len(seed_list)}
             existing_run = self.store.get_run(self.run_id) or {}
             existing_meta = existing_run.get("meta") or {}
             existing_rep = (existing_meta.get("replicates") or {}).get(er.engine_id) or {}
