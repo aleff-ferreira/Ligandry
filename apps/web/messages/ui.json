@@ -416,6 +416,7 @@
   "ui.home.bridge.storage": "Storage",
   "ui.home.bridge.install": "Install",
   "ui.home.bridge.nothing_running": "Nothing is running.",
+  "ui.home.bridge.run": "{name}: {done} of {total}",
   "ui.home.bridge.no_install": "No installation in progress.",
   "ui.home.bridge.limits": "Limits {torsions} free bonds, {atoms} atoms (checked {date})",
   "ui.home.bridge.limits_none": "Limits not probed yet",

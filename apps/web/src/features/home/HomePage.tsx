@@ -3,14 +3,32 @@
 // no dashboard tile (AC-HOME-04); the Workbench Bridge is a Settings choice and shows the fixed panels of 2.5.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { api, asAppError, homeQuery, keys, type HomeDoc } from '../../shared/api';
-import { formatAbsolute, formatRelative } from '../../shared/lib';
+import { api, asAppError, homeQuery, keys, unwrap, type HomeDoc } from '../../shared/api';
+import { formatBytes, formatCount, formatPercent, formatRelative, formatAbsolute } from '../../shared/lib';
 import { copy, copyCode } from '../../shared/messages';
 import { useBreadcrumb, useFixRunner, useUiStore } from '../../shared/shell';
-import { Button, ContourField, EngineChip, ErrorPanel, Legend, Skeleton, SpectrumRule, StatusPill, Tag, type StateKind } from '../../shared/ui';
+import { Banner, Button, ContourField, EngineChip, ErrorPanel, Legend, Skeleton, SpectrumRule, StatusPill, Tag, type StateKind } from '../../shared/ui';
 
 type Attention = HomeDoc['attention'][number];
 type Fix = Attention['fix'];
+
+/** The committed schema types a screen row and the storage panel of the Bridge as empty records (the server sends these fields: F259); read them through this shape. */
+interface BridgeRun {
+  id: string;
+  name: string;
+  status: string;
+  paused: boolean;
+  engine: string | null;
+  done: number;
+  total: number;
+}
+interface BridgeStorage {
+  data_free_bytes: number;
+  data_total_bytes: number;
+  warning: string | null;
+  path: string;
+}
+type BridgeDoc = Omit<NonNullable<HomeDoc['bridge']>, 'running' | 'storage'> & { running: BridgeRun[]; storage: BridgeStorage };
 
 /** Run statuses (API_CONTRACT 8.2) mapped to the shapes of 8.4; the word is the catalogue's, never the raw status. */
 const RUN_STATE: Record<string, StateKind> = {
@@ -44,19 +62,21 @@ function FixButton({ fix, variant = 'secondary' }: { fix: Fix; variant?: 'primar
   );
 }
 
-/** The Needs-attention strip: at most three items, then "and N more". A blocking item has no snooze control. */
+/** The Needs-attention strip: at most three items, then "and N more". A blocking item has no snooze control; a snoozed one is not here until its date. */
 function AttentionStrip({ items, more }: { items: Attention[]; more: number }) {
   const queryClient = useQueryClient();
   const snooze = useMutation({
-    mutationFn: (id: string) => api.POST('/api/home/attention/{id}/snooze', { params: { path: { id } }, body: { days: 7 } }),
+    mutationFn: async (id: string) => unwrap(await api.POST('/api/home/attention/{id}/snooze', { params: { path: { id } }, body: { days: 7 } })),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: keys.home() }),
   });
-  if (items.length === 0) return null;
+  const shown = items.filter((item) => !item.snoozed_until || Date.parse(item.snoozed_until) <= Date.now()).slice(0, 3);
+  if (shown.length === 0) return null;
+  const failure = snooze.isError ? asAppError(snooze.error) : null;
   return (
-    <section aria-label={copy('ui.home.attention', { count: items.length + more })} className="space-y-2" data-attention={items.length + more}>
-      <h2 className="legend">{copy('ui.home.attention', { count: items.length + more })}</h2>
+    <section aria-label={copy('ui.home.attention', { count: shown.length + more })} className="space-y-2" data-attention={shown.length + more}>
+      <h2 className="legend">{copy('ui.home.attention', { count: shown.length + more })}</h2>
       <ul className="space-y-2">
-        {items.slice(0, 3).map((item) => (
+        {shown.map((item) => (
           <li key={item.id} className="flex flex-wrap items-center gap-3 rounded-2 border border-line-2 bg-surface-1 px-4 py-3" data-notice={item.code}>
             <StatusPill kind={item.blocking ? 'blocker' : 'heads_up'} />
             <span className="min-w-0 flex-1 text-ink">{item.text}</span>
@@ -67,12 +87,7 @@ function AttentionStrip({ items, more }: { items: Attention[]; more: number }) {
             {item.blocking ? (
               <span className="text-xs text-ink-3">{copy('ui.notices.blocking')}</span>
             ) : (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => snooze.mutate(item.id)}
-                title={item.snoozed_until ? copy('ui.notices.snoozed', { until: formatAbsolute(item.snoozed_until) }) : undefined}
-              >
+              <Button variant="ghost" size="sm" onClick={() => snooze.mutate(item.id)} loading={snooze.isPending && snooze.variables === item.id}>
                 {copy('ui.action.snooze')}
               </Button>
             )}
@@ -80,6 +95,11 @@ function AttentionStrip({ items, more }: { items: Attention[]; more: number }) {
         ))}
       </ul>
       {more > 0 ? <p className="text-sm text-ink-2">{copy('ui.home.and_more', { count: more })}</p> : null}
+      {failure ? (
+        <Banner kind="failure" live="alert" title={copy('ui.notices.snooze_failed')} onDismiss={() => snooze.reset()}>
+          {[failure.title, failure.cause_text].filter(Boolean).join(' ')}
+        </Banner>
+      ) : null}
     </section>
   );
 }
@@ -181,17 +201,33 @@ function Engines({ home }: { home: HomeDoc }) {
   );
 }
 
-/** The Workbench Bridge (2.5): fixed panels, no rearranging. Shown only when Settings, Appearance says so. */
+/** The Workbench Bridge (2.5): fixed panels, no rearranging, every one read from the server's `bridge`. Shown only when Settings, Appearance says so. */
 function Bridge({ home }: { home: HomeDoc }) {
+  const bridge = home.bridge as unknown as BridgeDoc | null;
+  const needsYou = bridge ? bridge.needs_you.length : home.drafts.reduce((n, d) => n + d.needs_you, 0);
+  const install = bridge?.install ?? null;
+  const percent = install && typeof install.progress.fraction === 'number' ? formatPercent(install.progress.fraction) : null;
   return (
     <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3" data-bridge="">
       <section className="panel p-4">
         <h2 className="legend mb-2">{copy('ui.home.bridge.needs_you')}</h2>
-        <p className="text-sm text-ink-2">{copy('ui.topbar.needs_you', { count: home.drafts.reduce((n, d) => n + d.needs_you, 0) })}</p>
+        <p className="text-sm text-ink-2">{copy('ui.topbar.needs_you', { count: needsYou })}</p>
       </section>
       <section className="panel p-4">
         <h2 className="legend mb-2">{copy('ui.home.bridge.running')}</h2>
-        <p className="text-sm text-ink-2">{copy('ui.home.bridge.nothing_running')}</p>
+        {bridge && bridge.running.length > 0 ? (
+          <ul className="space-y-1 text-sm text-ink-2">
+            {bridge.running.map((run) => (
+              <li key={run.id}>
+                <Link to="/screens/$id" params={{ id: run.id }} className="no-underline hover:underline">
+                  {copy('ui.home.bridge.run', { name: run.name, done: formatCount(run.done), total: formatCount(run.total) })}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-ink-2">{copy('ui.home.bridge.nothing_running')}</p>
+        )}
       </section>
       <section className="panel p-4">
         <h2 className="legend mb-2">{copy('ui.home.bridge.recent')}</h2>
@@ -202,12 +238,53 @@ function Bridge({ home }: { home: HomeDoc }) {
         <Engines home={home} />
       </section>
       <section className="panel p-4">
-        <h2 className="legend mb-2">{copy('ui.home.bridge.install')}</h2>
-        <p className="text-sm text-ink-2">{copy('ui.home.bridge.no_install')}</p>
+        <h2 className="legend mb-2">{copy('ui.home.bridge.devices')}</h2>
+        {!bridge ? (
+          <p className="text-sm text-ink-2">{home.computer.line}</p>
+        ) : bridge.devices.length > 0 ? (
+          <ul className="space-y-1 text-sm text-ink-2">
+            {bridge.devices.map((gpu) => (
+              <li key={gpu.id}>
+                <span className="text-ink">{gpu.name}</span>
+                {gpu.memory_free_mb !== null && gpu.memory_free_mb !== undefined ? (
+                  <span> · {copy('ui.home.bridge.vram', { free: formatBytes(gpu.memory_free_mb * 1024 ** 2), total: formatBytes(gpu.memory_mb * 1024 ** 2) })}</span>
+                ) : null}
+                {gpu.utilisation_pct !== null && gpu.utilisation_pct !== undefined ? (
+                  <span> · {copy('ui.home.bridge.util', { percent: formatPercent(gpu.utilisation_pct / 100) })}</span>
+                ) : null}
+                {gpu.unavailable_reason ? <span className="block text-xs text-ink-3">{gpu.unavailable_reason}</span> : null}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-ink-2">{copy('ui.topbar.gpu_none')}</p>
+        )}
       </section>
       <section className="panel p-4">
         <h2 className="legend mb-2">{copy('ui.home.bridge.storage')}</h2>
-        <p className="text-sm text-ink-2">{home.computer.line}</p>
+        {bridge ? (
+          <>
+            <p className="text-sm text-ink-2">
+              {copy('ui.home.bridge.disk', { free: formatBytes(bridge.storage.data_free_bytes), total: formatBytes(bridge.storage.data_total_bytes), path: bridge.storage.path })}
+            </p>
+            {bridge.storage.warning ? <p className="mt-1 text-xs text-ink-3">{bridge.storage.warning}</p> : null}
+          </>
+        ) : (
+          <p className="text-sm text-ink-2">{home.computer.line}</p>
+        )}
+      </section>
+      <section className="panel p-4">
+        <h2 className="legend mb-2">{copy('ui.home.bridge.install')}</h2>
+        {install ? (
+          <p className="text-sm text-ink-2">
+            <Link to="/setup/install/$installId" params={{ installId: install.id }} className="no-underline hover:underline">
+              {install.progress.label}
+            </Link>
+            {percent ? <span> · {percent}</span> : null}
+          </p>
+        ) : (
+          <p className="text-sm text-ink-2">{copy('ui.home.bridge.no_install')}</p>
+        )}
       </section>
     </div>
   );
