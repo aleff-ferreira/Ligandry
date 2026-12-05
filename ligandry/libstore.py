@@ -19,8 +19,9 @@ import json
 import re
 import sqlite3
 import threading
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -58,6 +59,9 @@ TEXT = {"name", "smiles", "canonical", "sequence", "format", "role", "source_fil
 BOOLS = {"selected", "is_3d", "duplicate", "described"}
 LISTS = {"tag": "tags", "tags": "tags", "flag": "flags", "flags": "flags", "precheck": "flags", "prechecks": "flags"}
 NULL_LAST = 1e300
+# What a selection may contain: a repeat never enters it, and neither does a salt the user rejected. One predicate, so no kind of
+# selection and no copy of a set can bring a rejected mixture back to the planner.
+SELECTABLE = "duplicate_of IS NULL AND (salt_choice IS NULL OR salt_choice != 'reject')"
 # The rule that marked a set's repeats, kept in the set's `duplicates_rule`: 1 = every entry by its canonical structure (a set
 # made before rule 2 carries no mark), 2 = a supplied PDBQT by its content.
 DUPLICATES_RULE = 2
@@ -217,12 +221,28 @@ def filter_sql(text: Optional[str], q: Optional[str] = None) -> Tuple[List[str],
 class LibStore:
     def __init__(self, path: Path):
         self.path = Path(path)
-        self._db = sqlite3.connect(self.path, check_same_thread=False)
-        self._db.row_factory = sqlite3.Row
         self._lock = threading.RLock()
+        self._conn: Optional[sqlite3.Connection] = None
+        self._tx = 0                                    # above 0 while a `transaction()` is open
         with self._lock:
-            self._db.executescript("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;" + SCHEMA)
+            self._open(create=True)
+
+    def _open(self, create: bool = False) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        if create:
+            conn.executescript("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;" + SCHEMA)
+        else:
+            conn.execute("PRAGMA synchronous=NORMAL")           # the journal mode is kept in the file; this one is per connection
+        self._conn = conn
+        if create:
             self._migrate()
+        return conn
+
+    @property
+    def _db(self) -> sqlite3.Connection:
+        """The connection. Every caller holds `_lock`; a store whose connection was released by `close()` opens it again here."""
+        return self._conn or self._open()
 
     def _migrate(self) -> None:
         """A set written by the first store lacks the newer columns; add them so it still opens."""
@@ -233,19 +253,62 @@ class LibStore:
         self._db.commit()
 
     def close(self) -> None:
+        """Release the file handles (the database and its two WAL files). The store stays usable: the next call reopens it."""
         with self._lock:
-            self._db.close()
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
+
+    def close_if_idle(self) -> bool:
+        """`close()` unless another thread is inside this store or a transaction is open; True when it closed."""
+        if not self._lock.acquire(blocking=False):
+            return False
+        try:
+            if self._tx:
+                return False
+            self.close()
+            return True
+        finally:
+            self._lock.release()
+
+    @contextmanager
+    def _write(self) -> Iterator[sqlite3.Connection]:
+        """One write: committed when it ends, rolled back when it fails, so that no later commit can keep half of it.
+        Inside a `transaction()` the commit or the rollback is the transaction's."""
+        with self._lock:
+            try:
+                yield self._db
+            except BaseException:
+                if not self._tx:
+                    self._db.rollback()
+                raise
+            if not self._tx:
+                self._db.commit()
+
+    @contextmanager
+    def transaction(self) -> Iterator["LibStore"]:
+        """Everything written inside commits together or not at all (a nested use joins the outer one)."""
+        with self._lock:
+            self._tx += 1
+            try:
+                yield self
+            except BaseException:
+                self._tx -= 1
+                if not self._tx:
+                    self._db.rollback()
+                raise
+            self._tx -= 1
+            if not self._tx:
+                self._db.commit()
 
     # ---- meta ---------------------------------------------------------------------------------------
     def set_meta(self, key: str, value: Any) -> None:
-        with self._lock:
-            self._db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, json.dumps(value)))
-            self._db.commit()
+        with self._write() as db:
+            db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, json.dumps(value)))
 
     def set_meta_many(self, values: Dict[str, Any]) -> None:
-        with self._lock:
-            self._db.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", [(k, json.dumps(v)) for k, v in values.items()])
-            self._db.commit()
+        with self._write() as db:
+            db.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", [(k, json.dumps(v)) for k, v in values.items()])
 
     def get_meta(self, key: str, default: Any = None) -> Any:
         with self._lock:
@@ -284,9 +347,8 @@ class LibStore:
         cols = self._INSERT_COLUMNS
         sql = f"INSERT INTO ligands ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})"
         encoded = [self._encode(r) for r in rows]
-        with self._lock:
-            self._db.executemany(sql, encoded)
-            self._db.commit()
+        with self._write() as db:
+            db.executemany(sql, encoded)
         return len(encoded)
 
     def update(self, name: str, **fields: Any) -> None:
@@ -298,30 +360,26 @@ class LibStore:
             enc = {k: (json.dumps(v) if k in JSON_COLUMNS and not isinstance(v, str) else v) for k, v in fields.items()}
             keys = tuple(sorted(enc))
             groups.setdefault(keys, []).append(tuple(enc[k] for k in keys) + (name,))
-        with self._lock:
+        with self._write() as db:
             for keys, params in groups.items():
-                self._db.executemany(f"UPDATE ligands SET {', '.join(f'{k}=?' for k in keys)} WHERE name=?", params)
-            self._db.commit()
+                db.executemany(f"UPDATE ligands SET {', '.join(f'{k}=?' for k in keys)} WHERE name=?", params)
 
     def update_where(self, where: str, params: Sequence[Any], **fields: Any) -> int:
         enc = {k: (json.dumps(v) if k in JSON_COLUMNS and not isinstance(v, str) else v) for k, v in fields.items()}
-        with self._lock:
-            cur = self._db.execute(f"UPDATE ligands SET {', '.join(f'{k}=?' for k in enc)} {('WHERE ' + where) if where else ''}",
-                                   tuple(enc.values()) + tuple(params))
-            self._db.commit()
+        with self._write() as db:
+            cur = db.execute(f"UPDATE ligands SET {', '.join(f'{k}=?' for k in enc)} {('WHERE ' + where) if where else ''}",
+                             tuple(enc.values()) + tuple(params))
             return cur.rowcount
 
     def delete(self, names: Iterable[str]) -> None:
-        with self._lock:
-            self._db.executemany("DELETE FROM ligands WHERE name=?", [(n,) for n in names])
-            self._db.commit()
+        with self._write() as db:
+            db.executemany("DELETE FROM ligands WHERE name=?", [(n,) for n in names])
 
     def rename(self, old: str, new: str) -> None:
-        with self._lock:
-            self._db.execute("UPDATE ligands SET name=? WHERE name=?", (new, old))
-            self._db.execute("UPDATE ligands SET duplicate_of=? WHERE duplicate_of=?", (new, old))
-            self._db.execute("UPDATE depictions SET name=? WHERE name=?", (new, old))
-            self._db.commit()
+        with self._write() as db:
+            db.execute("UPDATE ligands SET name=? WHERE name=?", (new, old))
+            db.execute("UPDATE ligands SET duplicate_of=? WHERE duplicate_of=?", (new, old))
+            db.execute("UPDATE depictions SET name=? WHERE name=?", (new, old))
 
     def get(self, name: str) -> Optional[Dict[str, Any]]:
         with self._lock:
@@ -353,6 +411,13 @@ class LibStore:
     def exists(self, name: str) -> bool:
         with self._lock:
             return self._db.execute("SELECT 1 FROM ligands WHERE name=?", (name,)).fetchone() is not None
+
+    def distinct(self, column: str) -> List[Any]:
+        """The different values one column holds (a column of `COLUMNS`), without reading the rows."""
+        if column not in COLUMNS:
+            raise StoreError(f"Unknown column '{column}'.")
+        with self._lock:
+            return [r[0] for r in self._db.execute(f"SELECT DISTINCT {column} FROM ligands").fetchall()]
 
     # ---- paging ------------------------------------------------------------------------------------------
     @staticmethod
@@ -424,11 +489,10 @@ class LibStore:
 
     # ---- problems and files -------------------------------------------------------------------------------
     def add_problems(self, problems: Iterable[Dict[str, Any]]) -> None:
-        with self._lock:
-            self._db.executemany("INSERT INTO problems (source_file, line, name, text, reason, code, raw) VALUES (?,?,?,?,?,?,?)",
-                                 [(p.get("file"), p.get("line"), p.get("name"), (p.get("text") or "")[:500], p.get("reason"),
-                                   p.get("code"), (p.get("raw") or "")[:1000]) for p in problems])
-            self._db.commit()
+        with self._write() as db:
+            db.executemany("INSERT INTO problems (source_file, line, name, text, reason, code, raw) VALUES (?,?,?,?,?,?,?)",
+                           [(p.get("file"), p.get("line"), p.get("name"), (p.get("text") or "")[:500], p.get("reason"),
+                             p.get("code"), (p.get("raw") or "")[:1000]) for p in problems])
 
     def problems(self, limit: Optional[int] = None, offset: int = 0) -> List[Dict[str, Any]]:
         with self._lock:
@@ -466,16 +530,15 @@ class LibStore:
             return {r[0] or "": r[1] for r in self._db.execute("SELECT code, COUNT(*) FROM problems GROUP BY code").fetchall()}
 
     def set_file(self, name: str, **fields: Any) -> None:
-        with self._lock:
-            row = self._db.execute("SELECT name FROM files WHERE name=?", (name,)).fetchone()
+        with self._write() as db:
+            row = db.execute("SELECT name FROM files WHERE name=?", (name,)).fetchone()
             if fields.get("needs_mapping") is not None and not isinstance(fields["needs_mapping"], str):
                 fields["needs_mapping"] = json.dumps(fields["needs_mapping"])
             if row:
-                self._db.execute(f"UPDATE files SET {', '.join(f'{k}=?' for k in fields)} WHERE name=?", tuple(fields.values()) + (name,))
+                db.execute(f"UPDATE files SET {', '.join(f'{k}=?' for k in fields)} WHERE name=?", tuple(fields.values()) + (name,))
             else:
                 cols = ["name"] + list(fields)
-                self._db.execute(f"INSERT INTO files ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", (name,) + tuple(fields.values()))
-            self._db.commit()
+                db.execute(f"INSERT INTO files ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", (name,) + tuple(fields.values()))
 
     def files(self) -> List[Dict[str, Any]]:
         with self._lock:
@@ -495,10 +558,9 @@ class LibStore:
         return {r[0]: (json.loads(r[1]) if r[1] else None) for r in rows}
 
     def set_depictions(self, drawings: Dict[str, Any]) -> None:
-        with self._lock:
-            self._db.executemany("INSERT OR REPLACE INTO depictions VALUES (?, ?)",
-                                 [(n, json.dumps(d) if d is not None else None) for n, d in drawings.items()])
-            self._db.commit()
+        with self._write() as db:
+            db.executemany("INSERT OR REPLACE INTO depictions VALUES (?, ?)",
+                           [(n, json.dumps(d) if d is not None else None) for n, d in drawings.items()])
 
     # ---- the funnel --------------------------------------------------------------------------------------------
     def funnel(self) -> Dict[str, Any]:
@@ -537,8 +599,8 @@ class LibStore:
         with self._lock:
             rows = self._db.execute(self._KEY_ROWS).fetchall()
         fingerprints = {r["name"]: self._file_fingerprint(r) for r in rows if r["format"] == "pdbqt"}      # file reads: no lock held
-        with self._lock:
-            rows = self._db.execute(self._KEY_ROWS).fetchall()                    # read again: a row added meanwhile is not missed
+        with self._write() as db:
+            rows = db.execute(self._KEY_ROWS).fetchall()                          # read again: a row added meanwhile is not missed
             first: Dict[str, str] = {}
             dupes = []
             for r in rows:
@@ -553,8 +615,9 @@ class LibStore:
                     dupes.append((first[key], r["name"]))
                 else:
                     first[key] = r["name"]
-            self._db.execute("UPDATE ligands SET duplicate_of=NULL, selected=1 WHERE duplicate_of IS NOT NULL")
-            self._db.executemany("UPDATE ligands SET duplicate_of=?, selected=0 WHERE name=?", dupes)
-            self._db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", ("duplicates_rule", json.dumps(DUPLICATES_RULE)))
-            self._db.commit()
+            # a row that stops being a repeat is selected again, unless the user rejected its salt: that choice stays
+            db.execute("UPDATE ligands SET duplicate_of=NULL, selected=CASE WHEN salt_choice='reject' THEN 0 ELSE 1 END "
+                       "WHERE duplicate_of IS NOT NULL")
+            db.executemany("UPDATE ligands SET duplicate_of=?, selected=0 WHERE name=?", dupes)
+            db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", ("duplicates_rule", json.dumps(DUPLICATES_RULE)))
         return len(dupes)

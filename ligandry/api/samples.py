@@ -407,7 +407,7 @@ def open_sample(sample_id: str, body: Optional[OpenIn] = None) -> Dict[str, Any]
     for name, role in sample["controls"].items():
         if store.exists(name):
             store.update(name, role=role)
-    libraries._finish(d, store, (store.get_meta("validation") or {}).get("validator", "syntax"))
+    libraries._seal(d, store)                                              # the controls changed nothing the check reads
     # the draft
     draft_doc = {"name": label, "is_example": True, "derived_from": {"sample_id": sample_id},
                  "target": {"receptor_id": target_doc["id"]},
