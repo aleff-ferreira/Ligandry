@@ -640,6 +640,20 @@ def _engine_param_lines(engine_id: str, params: Dict[str, Any], command: Optiona
     return "\n".join(lines) + "\n"
 
 
+def _band_lines(engine_id: str, engine: Dict[str, Any]) -> str:
+    """What the screen ran in each band of free bonds when the Plan had different values per band (`engines[].bucket_params`): the lines that say it, and
+    that the stage below runs one set of values for every molecule, which is not the screen's own."""
+    bounds = [int(b) for b in engine.get("bucket_bounds") or []]
+    lines = [f"#   {engine_id} ran different values for each band of free bonds; the stage below runs the values listed above for every molecule,",
+             "#   so it does not reproduce those bands (run the molecules of each band with its own values to do so):"]
+    for key, values in sorted((engine.get("bucket_params") or {}).items(), key=lambda item: int(item[0])):
+        i = int(key)
+        band = f"up to {bounds[0]} free bonds" if i == 0 and bounds else (f"{bounds[i - 1] + 1} to {bounds[i]}" if 0 < i < len(bounds)
+                                                                           else f"{bounds[-1] + 1} or more" if bounds else f"band {i}")
+        lines.append(f"#     {band}: " + ", ".join(f"{k} = {values[k]!r}" for k in sorted(values)))
+    return "\n".join(lines) + "\n"
+
+
 # Parameters that name a file on the server: a script cannot carry it, so it would run another screen than the one it claims to reproduce.
 _NOT_CARRIED = (
     ("maps_fld", None, "This screen used supplied AutoGrid maps. Export the grid maps and raw engine outputs for its audit."),
@@ -713,6 +727,8 @@ def run_script_config(run: Dict[str, Any], library: str, workdir: str, receptor:
     commands = meta.get("commands") or {}
     for eid, e in engines.items():
         header.append(_engine_param_lines(eid, e.get("params") or {}, commands.get(eid), e.get("seeds")).rstrip("\n"))
+        if e.get("bucket_params"):
+            header.append(_band_lines(eid, e).rstrip("\n"))
     extra_stages = ""
     if "gnina" in engines:
         extra_stages += _gnina_stage(engines["gnina"], box, seeds, (config.get("reads_file") or {}).get("gnina") == "pdbqt")

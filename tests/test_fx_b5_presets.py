@@ -59,4 +59,6 @@ def test_the_unmeasured_classes_say_so_on_the_card():
     """The planner marks the values for 16 or more free bonds `unverified` (inferences); the card used to call every band `estimate`."""
     shown = {b.min_free_bonds: b.evidence for b in card("balanced").buckets}
     assert shown == {0: "estimate", 9: "estimate", 16: "unverified", 25: "unverified"}
-    assert {b["evidence"] for b in presets.describe_presets("autodock-gpu")[0]["by_free_bonds"]} == {"estimate"}
+    # Fast triage was never run on molecules of 16 or more free bonds either (N042): its two last bands are no more measured than the other presets'
+    assert [b["evidence"] for b in presets.describe_presets("autodock-gpu")[0]["by_free_bonds"]] == ["estimate", "estimate", "unverified", "unverified"]
+    assert {b.min_free_bonds: b.evidence for b in card("fast_triage").buckets} == {0: "estimate", 9: "estimate", 16: "unverified", 25: "unverified"}

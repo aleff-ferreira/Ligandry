@@ -172,6 +172,13 @@ def _limits(engine: Engine, prefix: Path, data_dir: Path, workdir: Path) -> Dict
     return limits_from_plan(found.to_dict())
 
 
+def engine_seconds(run_time_s: Optional[float]) -> Optional[float]:
+    """The time the engine says its job took, or None when that is not a duration. AutoDock-GPU times a job with the wall clock, which a WSL2 host steps back by
+    seconds: a job a step lands in is written as `Run time -0.034 sec` (dlg.py). A negative number is no time at all, so none is reported; `seconds` beside it
+    is Ligandry's own measure of the same docking, taken with a monotonic clock."""
+    return run_time_s if run_time_s is not None and run_time_s >= 0 else None
+
+
 def device_params(engine: Engine, device: Optional[str]) -> Dict[str, Any]:
     """The engine's device parameter for a device id the interface stores (`gpu-<index>`), in the engine's own base."""
     if not device or engine.device_param is None or engine.device_index_base is None:
@@ -219,7 +226,7 @@ def _autodock(engine: Engine, prefix: Path, data_dir: Path, exe: Path, doc: Dict
                          step="docking the test molecule")
         written = written_free_bonds(LIGAND_PDBQT)
         confirmed = parsed.rotatable_bonds
-        doc["docking"] = {"ligand": LIGAND, "seconds": docking_seconds, "engine_seconds": parsed.run_time_s,
+        doc["docking"] = {"ligand": LIGAND, "seconds": docking_seconds, "engine_seconds": engine_seconds(parsed.run_time_s),
                           "score": parsed.best_energy, "unit": "kcal/mol", "direction": "lower_better", "runs": parsed.n_runs,
                           "free_bonds": {"written": written, "engine_confirmed": confirmed,
                                          "verdict": "confirmed" if confirmed == written else "differs"},

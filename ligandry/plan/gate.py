@@ -21,7 +21,7 @@ from ..prep.grid import supplied_grid_hash
 from ..prep.tools import PrepError
 from .audit import read_audit
 from .models import DiffChange, Plan, PlanDiff, Verdict, REMAINDER_ANSWERS, RIGID_ACK_TEXT_VERSION
-from .plan import PlanContext, file_sha
+from .plan import PlanContext, file_sha, library_control_roles
 from .planner import plan_from_legacy, reads_a_file, run_config
 from .store import NotFound, PlanStore
 from .store import data_dir as store_data_dir
@@ -96,6 +96,27 @@ def _receptor_changes(receptor: Dict[str, Any], private: Dict[str, Any]) -> List
     return []
 
 
+def _control_changes(private: Optional[Dict[str, Any]]) -> List[DiffChange]:
+    """The flags (binder or not) of the plan's controls, as the plan saw them and as the molecule set has them now (N023). The plan lists its controls by
+    name and keeps the flags it read; the run reads them from the set when it starts, so a control flagged the other way, or un-flagged, in between would
+    start with roles the plan was not made with, and the hit gate and the ROC AUC would rest on them. A plan stored before it kept them has nothing to
+    compare, and a set that cannot be read is refused by the start itself (`api.runs._control_roles`)."""
+    planned = (private or {}).get("control_roles")
+    library_id, names = (private or {}).get("library_id"), (private or {}).get("controls") or []
+    if planned is None or not library_id or not names:
+        return []
+    try:
+        now = library_control_roles(library_id, names)
+    except Exception:                                              # noqa: BLE001  not readable: the start says so
+        return []
+    changed = sorted(name for name in set(planned) | set(now) if planned.get(name) != now.get(name))
+    if not changed:
+        return []
+    shown = ", ".join(changed[:5]) + (f" and {len(changed) - 5} more" if len(changed) > 5 else "")
+    return [DiffChange(path="molecules.controls", label="control flags", before={n: planned[n] for n in changed if n in planned},
+                       after={n: now[n] for n in changed if n in now}, text=f"Changed since you looked: the control flags of {shown}")]
+
+
 def stale_inputs(plan: Dict[str, Any], prefix: Optional[Path], private: Optional[Dict[str, Any]],
                  library_doc: Optional[Path]) -> PlanDiff:
     """What changed on disk since the plan was computed: the receptor file, the molecule set document, an engine."""
@@ -104,6 +125,7 @@ def stale_inputs(plan: Dict[str, Any], prefix: Optional[Path], private: Optional
     receptor = inputs.get("receptor") or {}
     if private and private.get("receptor_path") and receptor.get("sha256"):
         changes.extend(_receptor_changes(receptor, private))
+    changes.extend(_control_changes(private))
     molecules = inputs.get("molecules") or {}
     if library_doc is not None and molecules.get("sha256"):
         now = file_sha(library_doc) if library_doc.is_file() else None

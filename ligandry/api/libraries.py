@@ -51,7 +51,7 @@ from ..engines.base import Ligand
 from ..installer import get_home
 from ..paths import get_data
 from ..timestamps import iso_z
-from ..libstore import SELECTABLE, LibStore, StoreError
+from ..libstore import SELECTABLE, LibStore, StoreError, parse_filter
 from ..library import Library, LibraryError, NeedsMapping, UnsafeArchive, csv_columns, ingest, read_csv, smiles_syntax_problem, with_selection_coverage
 from ..peptides import generate_kmers
 from ..prep import depict
@@ -1739,12 +1739,38 @@ def _make_subset(library_id: str, body: SubsetIn) -> Dict[str, Any]:
         raise
 
 
+NEEDS_THE_CHECK = {"mw", "heavy_atoms", "atoms", "rotatable_bonds", "hbd", "hba", "logp", "charge", "longest_a", "formula", "fragments", "described",
+                   "flag", "flags", "precheck", "prechecks"}       # the fields a filter reads that the check of the set fills (the others are known from the intake)
+
+
+def _require_the_check(store: LibStore, filter_text: Optional[str]) -> None:
+    """Refuse a filter on properties the set does not have yet (N066). While its check runs, or did not finish, a row has no molecular weight, no atom count
+    and no flag, and a missing value fails every clause: "would remove all of them" and a selection of none were computed from nothing. A filter on what the
+    intake knows (name, role, tags, format, file) is as good as ever."""
+    needs = sorted({field for field, _, _ in parse_filter(filter_text) if field.lower() in NEEDS_THE_CHECK})
+    if not needs:
+        return
+    _, state, _ = _validation_state(store)
+    waiting = store.count("descriptors_state = 'pending'")
+    if state == "done" and not waiting:
+        return
+    raise api_error(409, "E_DESCRIPTORS_PENDING", "The properties of this molecule set are not ready",
+                    cause=f"The check of the set is {state} and {waiting:,} of its molecules have no properties yet (pending), so a filter on {', '.join(needs)} "
+                          "would count them as failing it.",
+                    effect="Nothing was counted or selected.", current={"state": state, "pending": waiting, "fields": needs})
+
+
 @router.post("/{library_id}/selection", response_model=SelectionDoc)
 def set_selection(library_id: str, body: SelectionIn) -> Dict[str, Any]:
     """What a Plan will use: everything, named molecules, a query, or a random sample with a recorded seed."""
     with _set_lock(library_id):
         d = _dir(library_id)
         store = _store(d)
+        if body.kind == "query":
+            try:
+                _require_the_check(store, body.filter)
+            except StoreError as exc:
+                raise api_error(422, exc.code, str(exc))
         sel = body.model_dump()
         if body.kind == "random":
             if not body.n:
@@ -1770,6 +1796,66 @@ def _rename_in_selection(store: LibStore, old: str, new: str) -> None:
     selection = store.get_meta("selection")
     if selection and old in (selection.get("names") or []):
         store.set_meta("selection", {**selection, "names": [new if n == old else n for n in selection["names"]]})
+
+
+def _renamed_in_draft(doc: Dict[str, Any], old: str, new: str) -> Optional[Dict[str, Any]]:
+    """`doc` (a stored draft) with the molecule `old` called `new` wherever the draft names it, or None when it does not name it: the molecules it selects
+    (`molecules.selection.names`) or leaves out (`exclude`, `selection.exclude`), its controls and its retype answers, the answer about the molecule's own
+    rigid-body Decision and its flexibility overrides."""
+    out = json.loads(json.dumps(doc))
+    touched = False
+
+    def swap(names: Any) -> Any:
+        nonlocal touched
+        if isinstance(names, list) and old in names:
+            touched = True
+            return [new if n == old else n for n in names]
+        return names
+
+    def rekey(mapping: Any) -> Any:
+        nonlocal touched
+        if isinstance(mapping, dict) and old in mapping:
+            touched = True
+            return {(new if k == old else k): v for k, v in mapping.items()}
+        return mapping
+
+    molecules = out.get("molecules") or {}
+    for key in ("exclude", "controls"):
+        if key in molecules:
+            molecules[key] = swap(molecules[key])
+    if isinstance(molecules.get("selection"), dict):
+        for key in ("names", "exclude"):
+            if key in molecules["selection"]:
+                molecules["selection"][key] = swap(molecules["selection"][key])
+    if "retype" in molecules:
+        molecules["retype"] = rekey(molecules["retype"])
+    flexibility = out.get("flexibility") or {}
+    for key in ("ligands", "per_ligand"):
+        if key in flexibility:
+            flexibility[key] = rekey(flexibility[key])
+    decisions, own = out.get("decisions"), f"rigid_body_found:{old}"
+    if isinstance(decisions, dict) and own in decisions:
+        out["decisions"] = {(f"rigid_body_found:{new}" if key == own else key): value for key, value in decisions.items()}
+        touched = True
+    return out if touched else None
+
+
+def _rename_in_drafts(library_id: str, old: str, new: str) -> None:
+    """The drafts that use this set name its molecules too: follow a rename, or the plan of such a draft no longer finds the molecule and leaves it out
+    without a word (N074). A draft that started a screen keeps what that screen was sealed with. A draft that is open in a tab meets the change as any other
+    edit made elsewhere: its ETag moved."""
+    from ..plan.store import DraftStore, NotFound, data_dir as drafts_dir
+    store = DraftStore(drafts_dir())
+    for summary in store.list():
+        try:
+            doc, _ = store.get(summary["id"])
+        except NotFound:
+            continue
+        if doc.get("status") == "started" or (doc.get("molecules") or {}).get("library_id") != library_id:
+            continue
+        renamed = _renamed_in_draft(doc, old, new)
+        if renamed is not None:
+            store.replace(summary["id"], renamed, None)
 
 
 STRUCTURE_FORMATS = ("sdf", "mol2", "pdb")             # the structure files the preparation builds from (`prep.ligands.BUILDABLE`)
@@ -1851,6 +1937,7 @@ def patch_ligand(library_id: str, name: str, body: LigandPatch) -> Dict[str, Any
                 fields.update(_largest_fields(d, row))
             fields["salt_choice"] = body.salt_choice
             fields["selected"] = 0 if body.salt_choice == "reject" else (0 if row.get("duplicate_of") else 1)
+        renamed_from = name
         with store.transaction():                                         # the fields, the new name and the records that name it: all or none
             if fields:
                 store.update(name, **fields)
@@ -1859,6 +1946,8 @@ def patch_ligand(library_id: str, name: str, body: LigandPatch) -> Dict[str, Any
                 _rename_in_selection(store, name, new_name)
                 name = new_name
                 store.set_meta("name_collisions", _name_collisions(store))
+        if new_name:
+            _rename_in_drafts(library_id, renamed_from, new_name)         # the drafts that name the molecule follow it (N074)
         if new_name or body.salt_choice is not None:                      # a role or a tag is in neither the set's identity nor its export
             _seal(d, store)
         return _row_out(store.get(name), set(store.depictions([name])))
@@ -1870,6 +1959,7 @@ def filter_preview(library_id: str, body: FilterPreviewIn) -> Dict[str, Any]:
     d = _dir(library_id)
     store = _store(d)
     try:
+        _require_the_check(store, body.filter)
         keep = set(store.names_filtered(body.filter, body.q, selection="selected"))
     except StoreError as exc:
         raise api_error(422, exc.code, str(exc))

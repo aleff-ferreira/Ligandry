@@ -3429,7 +3429,7 @@ export type components = {
             reason?: string | null;
         };
         /** @enum {string} */
-        DecisionKind: "over_limit" | "rigid_ack" | "rigid_body_found" | "supplied_pdbqt" | "engine_cannot_honour" | "hetero_group" | "nonstandard_residue" | "msa_server" | "box_conflict" | "over_limit_remainder" | "prep_failed" | "metal_model";
+        DecisionKind: "over_limit" | "rigid_ack" | "rigid_body_found" | "supplied_pdbqt" | "engine_cannot_honour" | "hetero_group" | "nonstandard_residue" | "msa_server" | "box_conflict" | "over_limit_remainder" | "prep_failed" | "metal_model" | "salts";
         DecisionOption: {
             consequence: string;
             id: string;
@@ -6205,6 +6205,7 @@ export type components = {
             batch_rule: string;
             batch_size: number;
             buckets: {
+                command?: string[] | null;
                 /** @enum {string} */
                 evidence?: "measured_here" | "your_history" | "engine_docs" | "estimate" | "unverified";
                 heurmax: number | null;

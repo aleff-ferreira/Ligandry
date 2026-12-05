@@ -52,7 +52,8 @@ FLAGS = {                                     # flag -> (severity, final text)
     "FREEZE_NOOP": ("warn", "Your freeze rule matched no bond in this molecule."),
     "FREEZE_NOOP/already_frozen": ("warn", "These bonds were already frozen."),
     "HIGH_TORSIONS": ("warn", "More than {caution} free bonds: scores can move more than 1 kcal/mol between seeds."),
-    "ADG-TORS-UNRELIABLE": ("warn", "Expect 20 to 100 s per molecule; the search gets under 7% of the evaluations it asks for."),
+    # measured at 20 runs on single peptides (engine-params.md 3.1.3): what a preset that runs another number of runs does there is not (`cause` says so)
+    "ADG-TORS-UNRELIABLE": ("warn", "At 20 runs a molecule this size took 20 to 100 s and the search got under 7% of the evaluations it asks for."),
     "PENALTY": ("info", "AutoDock adds +{total} kcal/mol for these {n} free bonds."),
     "UNEXPLAINED_FREEZE": ("fail", "A rotatable bond was left fixed and no rule explains it. This molecule was not prepared, "
                            "rather than prepared with a hidden constraint."),

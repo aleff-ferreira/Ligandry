@@ -79,13 +79,13 @@ def test_the_alignment_decision_cannot_be_answered_with_the_server_while_working
         return next(d for d in plan.decisions if d.kind == "msa_server")
 
     options = {o.id: o for o in decision_of(planned(home, tmp_path, {})).options}
-    assert [o.available for o in options.values()] == [True, True, True]          # online: all three are the person's to choose
+    assert [o.available for o in options.values()] == [True, False, True]         # online: the server and skip are his to choose; an own file is the engine's msa setting (an answer has no room for it)
     work_offline()
     plan = planned(home, tmp_path, {})
     options = {o.id: o for o in decision_of(plan).options}
     assert list(options) == ["colabfold", "own_file", "skip"] and not any(o.recommended for o in options.values())
     assert options["colabfold"].available is False and "Work offline" in options["colabfold"].why_not
-    assert options["own_file"].available and options["skip"].available and options["own_file"].why_not is None
+    assert options["skip"].available and options["own_file"].available is False and "MSA setting" in options["own_file"].why_not
     assert "B2-MSA-OFFLINE" in codes(plan.blockers)                                # the default alignment is the server: the engine would send the sequence
     refused = planned(home, tmp_path, {}, decisions={"msa_server:boltz2": {"option": "colabfold"}})
     assert decision_of(refused).answered_by is None and any(b.code == "E_DECISION_ANSWER" for b in refused.blockers)
