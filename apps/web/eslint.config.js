@@ -7,6 +7,10 @@ import ligandry from './eslint-rules/index.js';
 
 // Layering (UX_SPEC 10.4): shared imports nothing from features; entities import only shared/lib; features import
 // entities and shared; routes import features; features never import features (10.3 rule 4).
+//
+// The plugin prints deprecation warnings for this shape, and the shape stays on purpose: moving it to `policies` is not mechanical (PINS.md). The new
+// `partialMatch: false` is not the old `mode: 'full'`: it matches folders, so one file can belong to several elements (`src/shared/api/errors.ts` became a
+// `root`), and a first attempt made eight of the nine layering fixtures of test/lint-rules.test.ts fail. Port it with those in front of you.
 const elements = [
   { type: 'routes', pattern: 'src/routes/**/*', mode: 'full' },
   { type: 'app', pattern: 'src/app/**/*', mode: 'full' },
@@ -50,6 +54,9 @@ export default tseslint.config(
     plugins: { ligandry, boundaries },
     languageOptions: { globals: { ...globals.browser, __GALLERY__: 'readonly', __APP_VERSION__: 'readonly' } },
     settings: {
+      // Every import under src is extensionless ('../run'). The plugin classifies an import only when it can resolve it to a file, so
+      // without a resolver `boundaries/element-types` stayed silent on the whole tree (F304); test/lint-rules.test.ts keeps it honest.
+      'import/resolver': { node: { extensions: ['.ts', '.tsx', '.js', '.mjs', '.json'] } },
       'boundaries/elements': elements,
       'boundaries/include': ['src/**/*', 'gallery/**/*', 'messages/**/*'],
       'boundaries/ignore': ['**/*.test.{ts,tsx}'],

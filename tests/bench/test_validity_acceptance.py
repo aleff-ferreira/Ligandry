@@ -2,7 +2,9 @@
 
     bash docs/design/upgrade-validity/fetch_reference_data.sh /path/to/bench        # Zenodo 8278563 (CC BY 4.0), checksum-verified
     pip install --target /tmp/pbsite posebusters==0.6.5                              # Python 3.12
-    LIGANDRY_BENCH_DATA=/path/to/bench LIGANDRY_TEST_POSEBUSTERS_SITE=/tmp/pbsite .venv/bin/python -m pytest tests/bench -q
+    LIGANDRY_BENCH_DATA=/path/to/bench LIGANDRY_TEST_POSEBUSTERS_SITE=/tmp/pbsite LIGANDRY_TEST_REAL=1 .venv/bin/python -m pytest tests/bench -q
+
+(`LIGANDRY_TEST_REAL=1` lets AC-2 read the owner's rdkit-meeko environment, tests/real_env.py; AC-1 needs only the other two.)
 
 AC-1  the checker reproduces the published per-check booleans of the 513 crystal ligands: no miss on the 393 complexes the paper reports on
       (Astex Diverse set 85 + PoseBusters Benchmark 308); on the other 120 only the one recorded borderline result (energy ratio of 7T0U_E3I).
@@ -23,6 +25,7 @@ from pathlib import Path
 
 import pytest
 
+import real_env
 from ligandry import validity, validity_worker
 from test_poses import REAL_ENVS
 
@@ -108,6 +111,7 @@ def test_ac1_the_checker_reproduces_the_published_crystal_results(ac1, complexes
 
 
 def test_ac2_ligandrys_own_conversion_keeps_the_molecule_itself_and_valid(ac1, complexes, checker_python, tmp_path_factory):
+    real_env.require()                                    # AC-2 reads the owner's rdkit-meeko environment (LIGANDRY_TEST_REAL=1, tests/real_env.py)
     prefix = REAL_ENVS.parent
     python_meeko = prefix / "envs" / "rdkit-meeko" / "bin" / "python"
     if not python_meeko.is_file():
