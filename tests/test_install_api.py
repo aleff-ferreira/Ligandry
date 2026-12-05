@@ -685,6 +685,36 @@ def test_storage_lists_categories_cleans_only_ligandry_caches_and_sandboxes_the_
     assert r.status_code == 404
 
 
+def test_storage_does_not_offer_what_a_running_install_or_screen_is_using(host, tmp_path, monkeypatch):
+    """F126 through the API: the list of actions follows what runs now, and a request for a busy one is a 422 that says why."""
+    from ligandry.api import runstate
+
+    c = host("HF01", time_scale="0.05")
+    prefix = Prefix(tmp_path / "prefix")
+    prefix.downloads_dir.mkdir(parents=True, exist_ok=True)
+    (prefix.downloads_dir / "gnina.tar.gz.part").write_bytes(b"partial")
+    old = tmp_path / "data" / "cache" / "grids" / "oldmap"
+    old.mkdir(parents=True)
+    (old / "meta.json").write_text("{}")
+    os.utime(old, (time.time() - 40 * 86400, time.time() - 40 * 86400))
+
+    def offered():
+        return {a["id"] for cat in c.get("/api/storage").json()["categories"] for a in cat["actions"]}
+
+    assert {"caches.downloads", "maps.unused"} <= offered()
+    ref, _ = start(c)                                                                      # an installation runs
+    assert "caches.downloads" not in offered() and "maps.unused" in offered()
+    r = c.post("/api/storage/clean", json={"actions": ["caches.downloads"], "preview": True})
+    assert r.status_code == 422 and "while an installation runs" in r.json()["error"]["cause"]
+    c.post(f"/api/install/{ref['install_id']}/cancel", json={"mode": "stop_and_clean"})
+    wait_status(c, ref["install_id"], {"finished"})
+    assert "caches.downloads" in offered()
+    monkeypatch.setitem(runstate._ACTIVE, "aaaaaaaaaaaa", object())                         # a screen runs
+    assert "maps.unused" not in offered() and "caches.downloads" in offered()
+    r = c.post("/api/storage/clean", json={"actions": ["maps.unused"], "preview": True})
+    assert r.status_code == 422 and "while a screen runs" in r.json()["error"]["cause"]
+
+
 # ---- doctor (4.14) -----------------------------------------------------------------------------------------------------------------
 def test_doctor_runs_as_a_job_and_reports(host):
     c = host("HF01")
