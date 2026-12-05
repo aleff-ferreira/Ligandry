@@ -229,6 +229,7 @@
   "ui.error.details_label": "Details to copy",
   "ui.toast.copied": "Copied",
   "ui.toast.copy_failed": "Could not copy it. Select it here and copy it yourself: {text}",
+  "ui.toast.appearance_not_saved": "Your choice applies here but was not saved: {title}",
   "ui.toast.draft_saved": "Draft saved",
   "ui.toast.label": "Notifications",
   "ui.figure.not_available": "not available: {reason}",
@@ -676,7 +677,13 @@
   "ui.settings.advanced.log_detail": "Log detail",
   "ui.settings.advanced.log_normal": "Normal",
   "ui.settings.advanced.log_verbose": "Verbose",
-  "ui.settings.advanced.reset_hints": "Reset hints",
+  "ui.settings.advanced.reset_notices": "Reset snoozed notices",
+  "ui.settings.advanced.reset_notices_help": "Notices you snoozed for 7 days are listed again.",
+  "ui.settings.advanced.reset_notices_done": {
+    "one": "{count} snoozed notice is back.",
+    "other": "{count} snoozed notices are back."
+  },
+  "ui.settings.advanced.reset_notices_none": "No notice was snoozed.",
   "ui.settings.advanced.quit": "Quit and sign out",
   "ui.settings.advanced.quit_question": "Quit Ligandry?",
   "ui.settings.advanced.quit_body": "This window signs out and the server stops. Screens that are running are stopped and can be resumed later.",
@@ -1134,7 +1141,6 @@
   "ui.setup.install.cancel_after": "Cancel after this part",
   "ui.setup.install.cancelling": "Stopping after this part...",
   "ui.setup.install.pausing": "Pausing after {component}...",
-  "ui.setup.install.needs_input_pause": "Not available while a part waits for the system step below.",
   "ui.setup.install.background": "Run in the background",
   "ui.setup.install.show_details": "Show details (live log, command, copy, save)",
   "ui.setup.install.bar_label": "Installing",
@@ -1535,5 +1541,13 @@
   "ui.chart.download_png": "PNG",
   "ui.chart.download_svg_label": "Download {title} as SVG",
   "ui.chart.download_png_label": "Download {title} as PNG",
-  "ui.campaigns_page.new_from_screen": "New campaign matrix"
+  "ui.campaigns_page.new_from_screen": "New campaign matrix",
+  "ui.settings.not_applied.computer_cpu_thread_limit": "This version does not use it yet: Ligandry chooses how many threads to use.",
+  "ui.settings.not_applied.network_mirrors_github": "This version does not use it yet: downloads come from the original hosts.",
+  "ui.settings.not_applied.network_mirrors_pypi": "This version does not use it yet: downloads come from the original hosts.",
+  "ui.settings.not_applied.network_mirrors_conda": "This version does not use it yet: downloads come from the original hosts.",
+  "ui.settings.not_applied.network_mirrors_python": "This version does not use it yet: downloads come from the original hosts.",
+  "ui.settings.not_applied.privacy_msa_server": "This version does not use it yet: each screen asks before it sends a protein sequence.",
+  "ui.settings.not_applied.privacy_model_downloads": "This version does not use it yet: a download does not wait for this switch.",
+  "ui.settings.not_applied.advanced_background_at_login": "This version does not use it yet: it installs no background service."
 }

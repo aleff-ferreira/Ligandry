@@ -467,6 +467,23 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/home/attention": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** every Needs-attention item that is not snoozed: the list of the notices bell (7.10) */
+        get: operations["getAttention"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/home/attention/{id}/snooze": {
         parameters: {
             query?: never;
@@ -479,6 +496,23 @@ export type paths = {
         /** snooze a non-blocking item for 7 days (7.10) */
         post: operations["snoozeAttention"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/home/attention/snoozes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** bring every snoozed notice back: Settings, Advanced, Reset snoozed notices (7.10) */
+        delete: operations["clearAttentionSnoozes"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2735,6 +2769,20 @@ export type components = {
             /** @enum {string} */
             theme: "auto" | "dark" | "light";
         };
+        /** @description one Needs-attention item: an unresolved notice with a stable id (`<code>:<subject>`), its sentence and one fix */
+        AttentionItem: {
+            blocking: boolean;
+            code: string;
+            fix: components["schemas"]["Fix"];
+            id: string;
+            /** Format: date-time */
+            snoozed_until?: string | null;
+            text: string;
+        };
+        AttentionListOut: {
+            /** @description every Needs-attention item that is not snoozed, most pressing first: the list the notices bell shows and `GET /api/status` `attention` counts, whatever the Home card is about */
+            items: components["schemas"]["AttentionItem"][];
+        };
         AuditBond: {
             a: number;
             atoms: string;
@@ -3417,6 +3465,10 @@ export type components = {
             } | null;
             id: string;
             kind: components["schemas"]["DecisionKind"];
+            /** @description the first names of the molecules the Decision is about (at most fifty); `affects.ligands` is how many there are */
+            ligands?: string[];
+            /** @description where the person goes for what the card cannot do itself (`Change engines`; for `salts`, `Choose on the Molecules step`) */
+            link?: components["schemas"]["Fix"] | null;
             options: components["schemas"]["DecisionOption"][];
             question: string;
             required: boolean;
@@ -3431,6 +3483,8 @@ export type components = {
         /** @enum {string} */
         DecisionKind: "over_limit" | "rigid_ack" | "rigid_body_found" | "supplied_pdbqt" | "engine_cannot_honour" | "hetero_group" | "nonstandard_residue" | "msa_server" | "box_conflict" | "over_limit_remainder" | "prep_failed" | "metal_model" | "salts";
         DecisionOption: {
+            /** @description false: the option is listed and cannot be chosen now (`why_not` says why); the server refuses it as an answer. Absent means true. */
+            available?: boolean;
             consequence: string;
             id: string;
             label: string;
@@ -3438,6 +3492,8 @@ export type components = {
             patch: components["schemas"]["JsonPatch"][];
             policy_answerable: boolean;
             recommended: boolean;
+            /** @description why the option cannot be chosen now, in words, when `available` is false */
+            why_not?: string | null;
         };
         /** DefaultsDoc */
         DefaultsDoc: {
@@ -8315,6 +8371,10 @@ export type components = {
             /** @description returned once when lan_access was just enabled */
             lan_token?: string;
             network: components["schemas"]["NetworkSettings"];
+            /** @description the settings that are stored and shown but that nothing in this version reads, by dotted path (`privacy.model_downloads`), each with one plain sentence saying so: the page keeps their controls disabled and prints the sentence beside them (UX_SPEC 0.6) */
+            not_applied: {
+                [key: string]: string;
+            };
             privacy: {
                 model_downloads: boolean;
                 msa_server: boolean;
@@ -8486,6 +8546,11 @@ export type components = {
              * @description ISO-8601 UTC, millisecond precision, Z suffix
              */
             snoozed_until: string;
+        };
+        SnoozesClearedOut: {
+            /** @description how many notices were snoozed and are listed again (a snooze that had run out hid nothing and is not counted) */
+            cleared: number;
+            ok: boolean;
         };
         SourcedString: {
             source: string;
@@ -12036,6 +12101,98 @@ export interface operations {
             };
         };
     };
+    getAttention: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttentionListOut"];
+                };
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description host, origin or upload header refused */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unknown id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description state conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description If-Match mismatch; `current` holds the document */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description validation (fields) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description E_INTERNAL */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description E_WORKER_UNAVAILABLE */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     snoozeAttention: {
         parameters: {
             query?: never;
@@ -12058,6 +12215,98 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SnoozeOut"];
+                };
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description host, origin or upload header refused */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unknown id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description state conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description If-Match mismatch; `current` holds the document */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description validation (fields) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description E_INTERNAL */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description E_WORKER_UNAVAILABLE */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    clearAttentionSnoozes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnoozesClearedOut"];
                 };
             };
             /** @description not signed in */

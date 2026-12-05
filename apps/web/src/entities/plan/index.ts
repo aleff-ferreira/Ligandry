@@ -48,7 +48,10 @@ export type DecisionKind =
   | 'nonstandard_residue'
   | 'msa_server'
   | 'box_conflict'
-  | 'metal_model';
+  | 'metal_model'
+  | 'over_limit_remainder'
+  | 'prep_failed'
+  | 'salts';
 
 export interface DecisionOption {
   id: string;

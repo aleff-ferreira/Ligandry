@@ -158,7 +158,7 @@ export function SetupInstallPage() {
 
   const togglePause = useCallback(() => {
     if (!install) return;
-    if (install.status === 'running') act.mutate({ kind: 'pause' });
+    if (install.status === 'running' || install.status === 'needs_input') act.mutate({ kind: 'pause' });
     else if (install.status === 'paused') act.mutate({ kind: 'resume' });
   }, [install, act]);
   const toggleLog = useCallback(() => setLogOpen((v) => !v), []);
@@ -353,8 +353,9 @@ export function SetupInstallPage() {
                       size="sm"
                       onClick={() => act.mutate({ kind: 'pause' })}
                       loading={act.isPending}
-                      // Pause is offered while the install runs. While a part waits for the system step the page has no Resume to match (the server reports `needs_input` before `paused`), so it says that, in words that are true; it is stopping only in `cancelling`.
-                      disabledReason={stage === 'running' ? undefined : stage === 'needs_input' ? copy('ui.setup.install.needs_input_pause') : (statusText ?? copy('ui.setup.install.cancelling'))}
+                      // Pause is offered while the install runs and while a part waits for the system step: the server accepts a pause in `needs_input` and then reports `paused` (the install state
+                      // is `cancelling`, then `paused`, then `needs_input`), which the page answers with Resume while the open step stays below. It is disabled only while stopping (`cancelling`).
+                      disabledReason={stage === 'running' || stage === 'needs_input' ? undefined : (statusText ?? copy('ui.setup.install.cancelling'))}
                     >
                       {copy('ui.setup.install.pause')}
                     </Button>

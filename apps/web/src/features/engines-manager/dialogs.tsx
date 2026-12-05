@@ -208,7 +208,7 @@ export function PlanDialog({ component, onClose }: { component: ComponentDoc; on
   const data = plan.data;
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()} title={copy('engines.manage.plan.title', { title })} description={copy('engines.manage.plan.body')} actions={<Button onClick={onClose}>{copy('ui.action.close')}</Button>}>
-      {plan.error ? <p className="text-sm text-crit-text" role="alert">{plan.error.title}</p> : null}
+      {plan.error ? <ErrorPanel className="mb-3" error={plan.error} alert /> : null}
       {!data && !plan.error ? <Skeleton lines={3} label={copy('ui.state.loading')} /> : null}
       {data ? (
         <div className="space-y-3 text-sm" data-plan-preview="">

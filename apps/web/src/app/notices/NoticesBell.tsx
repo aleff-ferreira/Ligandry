@@ -1,17 +1,18 @@
-// The notices centre (UX_SPEC 7.3): the bell collects what needs attention and outlives a page. Items come from the
-// attention list of GET /api/home; each has a code, text and a fix; blocking items have no snooze; a snoozed item
-// hides until its date; everything resolves itself when the underlying check passes (the list is server-computed, and
-// the bell asks for it again whenever the status strip's count of notices changes).
+// The notices centre (UX_SPEC 7.3): the bell collects what needs attention and outlives a page. Items come from
+// GET /api/home/attention, the whole list of notices that are not snoozed (Home lists three and counts the rest, so the
+// bell does not read Home's: its number and its list must be the same); each has a code, text and a fix; blocking items
+// have no snooze; a snoozed item hides until its date; everything resolves itself when the underlying check passes (the
+// list is server-computed, and the bell asks for it again whenever the status strip's count of notices changes).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bell } from 'lucide-react';
 import { useEffect, useRef } from 'react';
-import { api, asAppError, homeQuery, keys, statusQuery, unwrap } from '../../shared/api';
+import { api, asAppError, attentionQuery, keys, statusQuery, unwrap } from '../../shared/api';
 import { copy } from '../../shared/messages';
 import { useFixRunner } from '../../shared/shell';
 import { Banner, Button, IconButton, Popover, StatusPill, Tag } from '../../shared/ui';
 
 export function NoticesBell({ enabled }: { enabled: boolean }) {
-  const { data } = useQuery({ ...homeQuery(), enabled });
+  const { data } = useQuery({ ...attentionQuery(), enabled });
   const status = useQuery({ ...statusQuery(false), enabled });          // the strip polls this; the bell only listens
   const queryClient = useQueryClient();
   const runFix = useFixRunner();
@@ -27,12 +28,14 @@ export function NoticesBell({ enabled }: { enabled: boolean }) {
     if (lastCount.current !== undefined && lastCount.current !== counted) void queryClient.invalidateQueries({ queryKey: keys.home() });
     lastCount.current = counted;
   }, [counted, queryClient]);
-  const items = (data?.attention ?? []).filter((a) => !a.snoozed_until || Date.parse(a.snoozed_until) <= Date.now());
-  const count = items.length + (data?.attention_more ?? 0);
+  const items = (data?.items ?? []).filter((a) => !a.snoozed_until || Date.parse(a.snoozed_until) <= Date.now());
+  const count = items.length;
   const failure = snooze.isError ? asAppError(snooze.error) : null;
   return (
     <Popover
       label={copy('ui.notices.title')}
+      // The whole list can be long: the popover keeps to the room the window has and scrolls inside it.
+      className="max-h-[min(32rem,var(--radix-popover-content-available-height))] overflow-y-auto"
       trigger={
         <IconButton label={count ? copy('ui.topbar.notices_count', { count }) : copy('ui.topbar.notices')} variant="ghost" className="relative">
           <Bell size={18} />

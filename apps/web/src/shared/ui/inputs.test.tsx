@@ -2,7 +2,7 @@ import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { StrictMode, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { NumberField, ResidueInput, SeedInput, TermHelp, parseResidues } from './inputs';
+import { NumberField, ResidueInput, SeedInput, TermHelp, TextField, parseResidues } from './inputs';
 
 // A field that shows a number follows the value when it changes from outside (a Reset, an Undo, a fix), and leaves the typed text alone while the value does not.
 // A development build renders every component twice (StrictMode): the field must not depend on anything written while rendering.
@@ -357,5 +357,41 @@ describe('TermHelp', () => {
       </div>,
     );
     expect(screen.getAllByRole('button', { name: 'Explain Padding' })).toHaveLength(1);
+  });
+});
+
+// A control whose backend is not in this version stays disabled with its reason beside it (UX_SPEC 0.6, 2.8 Why-not); every input says so the same way.
+describe('a field with a reason it cannot be edited', () => {
+  it('is disabled, prints the reason under the field and links it, and typing changes nothing', async () => {
+    const onChange = vi.fn();
+    render(<TextField label="GitHub downloads" value="https://mirror.example" onChange={onChange} disabledReason="This version does not use it yet." />);
+    const box = screen.getByRole('textbox', { name: 'GitHub downloads' }) as HTMLInputElement;
+    expect(box.disabled).toBe(true);
+    const why = screen.getByText('This version does not use it yet.');
+    expect(box.getAttribute('aria-describedby')).toContain(why.id);
+    await userEvent.type(box, 'x');
+    expect(onChange).not.toHaveBeenCalled();
+    expect(box.value).toBe('https://mirror.example');
+  });
+
+  it('says it once for a number field too: the field and its two steppers are disabled and described by that one sentence', () => {
+    render(<NumberField label="Threads" value={8} onChange={vi.fn()} decimals={0} disabledReason="This version does not use it yet." />);
+    expect((screen.getByRole('textbox', { name: 'Threads' }) as HTMLInputElement).disabled).toBe(true);
+    const why = screen.getAllByText('This version does not use it yet.');
+    expect(why).toHaveLength(1);
+    for (const name of ['Decrease', 'Increase']) {
+      const step = screen.getByRole('button', { name }) as HTMLButtonElement;
+      expect(step.disabled).toBe(true);
+      expect(step.getAttribute('aria-describedby')).toBe(why[0]?.id);
+    }
+  });
+
+  it('is an ordinary field when it has no reason', async () => {
+    const onChange = vi.fn();
+    render(<TextField label="Proxy" value="" onChange={onChange} />);
+    const box = screen.getByRole('textbox', { name: 'Proxy' }) as HTMLInputElement;
+    expect(box.disabled).toBe(false);
+    await userEvent.type(box, 'x');
+    expect(onChange).toHaveBeenCalled();
   });
 });

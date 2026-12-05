@@ -4,9 +4,9 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useCallback, useState, type ReactNode } from 'react';
-import { api, keys, unwrap, type ComponentDoc, type EngineDoc, type StatusDoc, type SystemDoc } from '../../shared/api';
+import { api, keys, unwrap, type AppError, type ComponentDoc, type EngineDoc, type StatusDoc, type SystemDoc } from '../../shared/api';
 import { copy } from '../../shared/messages';
-import { SupportReportDialog, installText, supportReport, updateSelection, useJobRun, type CardAction, type ComponentState } from '../../shared/system';
+import { SupportReportDialog, installText, jobFailure, supportReport, updateSelection, useJobRun, type CardAction, type ComponentState } from '../../shared/system';
 import { RemoveDialog, RepairDialog, PlanDialog } from './dialogs';
 import { causeOf, titleOf, updateVersion } from './model';
 
@@ -18,7 +18,8 @@ export interface ComponentActions {
   busy: (component: ComponentDoc) => CardAction | null;
   skipped: ReadonlySet<string>;
   dialogs: ReactNode;
-  error: string | null;
+  /** Why the last job of a card did not finish, as an error of four parts: one that could not be started or followed, or one that failed on the server (H6). */
+  error: AppError | null;
 }
 
 export function useComponentActions(options: { system?: SystemDoc | null; status?: StatusDoc; titles: Record<string, string> }): ComponentActions {
@@ -29,6 +30,8 @@ export function useComponentActions(options: { system?: SystemDoc | null; status
   const [report, setReport] = useState<string | null>(null);
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(() => new Set());
   const [running, setRunning] = useState<{ id: string; action: CardAction } | null>(null);
+  // What the job is, in words, for the error of one that failed ("The self-test of GNINA did not finish").
+  const [jobWhat, setJobWhat] = useState('');
 
   const refresh = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: keys.components() });
@@ -55,6 +58,7 @@ export function useComponentActions(options: { system?: SystemDoc | null; status
     const out: Partial<Record<CardAction, () => void>> = {
       selftest: () => {
         setRunning({ id: c.id, action: 'selftest' });
+        setJobWhat(c.engine_id ? copy('engines.manage.selftest.job', { title }) : copy('engines.manage.check.job', { title }));
         job.start(async () => (c.engine_id ? unwrap(await api.POST('/api/engines/{id}/selftest', { params: { path: { id: c.engine_id } }, body: {} })) : unwrap(await api.POST('/api/doctor', { body: {} }))));
       },
       repair: () => setDialog({ kind: 'repair', component: c }),
@@ -112,6 +116,6 @@ export function useComponentActions(options: { system?: SystemDoc | null; status
     busy: (c) => (running && running.id === c.id ? running.action : null),
     skipped,
     dialogs,
-    error: job.error ? job.error.title : null,
+    error: jobFailure(job, jobWhat),
   };
 }

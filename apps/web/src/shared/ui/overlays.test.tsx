@@ -2,10 +2,10 @@
 // Esc and a click on the scrim close an overlay too, which hid for a long time that the X itself did nothing (F238).
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { Button } from './Button';
-import { Dialog, Sheet } from './overlays';
+import { Dialog, Sheet, useReturnFocusOnClose } from './overlays';
 
 /** A page with a button that opens the overlay, controlled by state as every real use is. */
 function Page({ kind, onOpenChange, dismissable }: { kind: 'dialog' | 'sheet'; onOpenChange?: (open: boolean) => void; dismissable?: boolean }) {
@@ -222,6 +222,83 @@ describe('focus when an overlay closes (N101)', () => {
     const { unmount } = render(<Dialog open onOpenChange={() => undefined} title="Shortcuts" actions={null} />);
     unmount();
     await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(document.activeElement).toBe(document.body);
+  });
+});
+
+// H7 (e): an overlay Radix cannot hand the focus back from (the command palette is cmdk's dialog, which has no onCloseAutoFocus) uses the same rule by its  alone.
+describe('useReturnFocusOnClose', () => {
+  function Own({ moveTo }: { moveTo?: () => HTMLElement | null }) {
+    const [open, setOpen] = useState(false);
+    const input = useRef<HTMLInputElement>(null);
+    useReturnFocusOnClose(open);
+    // The focus moves into the overlay in an effect, as the palette does and as Radix's focus scope does (not with autoFocus, which acts in the same commit, before layout effects).
+    useEffect(() => {
+      if (open) input.current?.focus();
+    }, [open]);
+    return (
+      <div>
+        <Button onClick={() => setOpen(true)}>Open it</Button>
+        <Button>Somewhere else</Button>
+        {open ? (
+          <div role="dialog" aria-label="Own">
+            <input ref={input} aria-label="Search" />
+            <Button
+              onClick={() => {
+                setOpen(false);
+                if (moveTo) window.setTimeout(() => moveTo()?.focus(), 0);
+              }}
+            >
+              Done
+            </Button>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  it('gives the focus back to the element that had it when the overlay opened', async () => {
+    const user = userEvent.setup();
+    render(<Own />);
+    const opener = screen.getByRole('button', { name: 'Open it' });
+    await user.click(opener);
+    expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Search' }));
+    await user.click(screen.getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+  });
+
+  it('leaves the focus where the chosen action put it', async () => {
+    const user = userEvent.setup();
+    render(<Own moveTo={() => screen.getByRole('button', { name: 'Somewhere else' })} />);
+    await user.click(screen.getByRole('button', { name: 'Open it' }));
+    await user.click(screen.getByRole('button', { name: 'Done' }));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Somewhere else' }));
+  });
+
+  it('does not invent a place when nothing had the focus, or when the opener left the page', async () => {
+    const { unmount } = render(<Own />);
+    unmount();
+    function Vanishes() {
+      const [open, setOpen] = useState(false);
+      const input = useRef<HTMLInputElement>(null);
+      useReturnFocusOnClose(open);
+      useEffect(() => {
+        if (open) input.current?.focus();
+      }, [open]);
+      return (
+        <div>
+          {open ? <input ref={input} aria-label="Search" /> : <Button onClick={() => setOpen(true)}>Open it</Button>}
+          {open ? <Button onClick={() => setOpen(false)}>Done</Button> : null}
+        </div>
+      );
+    }
+    const user = userEvent.setup();
+    render(<Vanishes />);
+    await user.click(screen.getByRole('button', { name: 'Open it' }));                  // the opener leaves the page while the overlay is open
+    await user.click(screen.getByRole('button', { name: 'Done' }));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(screen.queryByRole('textbox', { name: 'Search' })).toBeNull();
     expect(document.activeElement).toBe(document.body);
   });
 });

@@ -22,7 +22,7 @@ export {
   type ErrorPanelProps,
   type Illustration,
 } from './feedback';
-export { Dialog, Sheet, Popover, HoverCard, Tooltip, TooltipProvider, type DialogProps, type SheetProps, type PopoverProps, type HoverCardProps } from './overlays';
+export { Dialog, Sheet, Popover, HoverCard, Tooltip, TooltipProvider, useReturnFocusOnClose, type DialogProps, type SheetProps, type PopoverProps, type HoverCardProps } from './overlays';
 export {
   TextField,
   TextArea,

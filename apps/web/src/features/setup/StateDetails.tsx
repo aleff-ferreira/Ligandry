@@ -35,9 +35,9 @@ export interface StateDetailsProps {
 export function StateDetails({ check, wsl, gpus, selection, onChoice }: StateDetailsProps): ReactNode {
   const params = paramsFrom(check.measured);
   const hasCommandFix = check.fixes.some((f) => f.kind === 'command' && f.command);
+  // S03 and S19 add nothing here: the offline bundle has no command in this version, so none is printed for it; the Setup check offers its button disabled, with the reason
+  // (UX_SPEC 0.6). tests/test_fx_w4_honesty.py reads every command the interface prints against the real parser.
   switch (check.state_id) {
-    case 'S03':
-      return <p className="text-sm text-ink-2">{installText('S03', 'bundle', { file: 'ligandry-bundle.tar.xz' })}</p>;
     case 'S06':
       return (
         <div className="space-y-1">
@@ -126,14 +126,6 @@ export function StateDetails({ check, wsl, gpus, selection, onChoice }: StateDet
       );
     case 'S15':
       return params.engine ? <p className="text-sm text-ink-2">{installText('S15', 'too_little', params)}</p> : undefined;
-    case 'S19':
-      return (
-        <div className="space-y-1">
-          <CommandBlock lines={[installText('S19', 'cli_offline', { file: 'ligandry-bundle.tar.xz' }) ?? '']} prompt label={installText('S19', 'cli_offline', { file: 'ligandry-bundle.tar.xz' }) ?? undefined} />
-          <p className="text-sm text-ink-2">{installText('S19', 'cli_hint')}</p>
-          <CommandBlock lines={[installText('S19', 'cli_bundle') ?? '']} prompt />
-        </div>
-      );
     default:
       return undefined;
   }

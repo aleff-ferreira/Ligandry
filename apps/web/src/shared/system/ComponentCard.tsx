@@ -17,13 +17,20 @@ export interface CardPlan {
   secondary: CardAction[];
 }
 
+/** What the card knows besides the state. `noSelfTest`: the engine has no self-test at all (the status document's `has_selftest` is false). */
+export interface CardPlanOptions {
+  noSelfTest?: boolean;
+}
+
 /** The state table of UX_SPEC 7.1, row by row. */
-export function cardPlan(state: ComponentState): CardPlan {
+export function cardPlan(state: ComponentState, options: CardPlanOptions = {}): CardPlan {
   switch (state) {
     case 'installed':
       return { kind: 'ok', word: 'ready', primary: 'selftest', secondary: ['update', 'repair', 'remove'] };
     case 'check_stale':
-      return { kind: 'heads_up', word: 'check_again', primary: 'selftest', secondary: [] };
+      // An engine with no self-test stays here for ever (the server's rule: it starts, and there is nothing to check it with). The state is the server's, but there is nothing
+      // to run again and nothing pending, so the card is neutral and offers nothing instead of reading as a check that waits (H8).
+      return options.noSelfTest ? { kind: 'info', word: 'no_selftest', primary: null, secondary: [] } : { kind: 'heads_up', word: 'check_again', primary: 'selftest', secondary: [] };
     case 'needs_repair':
     case 'installed_not_working':
       return { kind: 'failure', word: 'needs_repair', primary: 'repair', secondary: ['remove', 'copy_report'] };
@@ -41,8 +48,8 @@ export function cardPlan(state: ComponentState): CardPlan {
   }
 }
 
-export function cardWord(state: ComponentState): string {
-  const word = cardPlan(state).word;
+export function cardWord(state: ComponentState, options: CardPlanOptions = {}): string {
+  const word = cardPlan(state, options).word;
   return copyCode('engines', 'state', word, undefined, word);
 }
 
@@ -56,6 +63,8 @@ export interface ComponentCardProps {
   version?: string | null;
   sizeText?: ReactNode;
   selfTestText?: string | null;
+  /** The engine has no self-test at all: its card does not read "Check again" and offers none (H8). */
+  noSelfTest?: boolean;
   needsText?: string | null;
   neededByText?: string | null;
   limitsText?: ReactNode;
@@ -81,8 +90,8 @@ function label(action: CardAction, override?: string): string {
 }
 
 export function ComponentCard(props: ComponentCardProps) {
-  const { id, title, state, why, engine, version, sizeText, selfTestText, needsText, neededByText, limitsText, cause, reason, updateText, progress, onAction, busy, disabledReasons = {}, actionLabels = {}, children, headingLevel = 3, className } = props;
-  const plan = cardPlan(state);
+  const { id, title, state, why, engine, version, sizeText, selfTestText, noSelfTest, needsText, neededByText, limitsText, cause, reason, updateText, progress, onAction, busy, disabledReasons = {}, actionLabels = {}, children, headingLevel = 3, className } = props;
+  const plan = cardPlan(state, { noSelfTest });
   const Heading = `h${headingLevel}` as 'h2' | 'h3';
   const headingId = `component-${id}`;
   const actions = [plan.primary, ...plan.secondary].filter((a): a is CardAction => a !== null);
@@ -119,7 +128,7 @@ export function ComponentCard(props: ComponentCardProps) {
             </Tag>
           ) : null}
         </div>
-        <StatusPill kind={plan.kind} word={cardWord(state)} />
+        <StatusPill kind={plan.kind} word={cardWord(state, { noSelfTest })} />
       </div>
 
       {why ? <p className="text-sm text-ink-2">{why}</p> : null}

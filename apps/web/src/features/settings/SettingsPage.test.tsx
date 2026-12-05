@@ -249,10 +249,64 @@ describe('Advanced', () => {
     await waitFor(() => expect(screen.queryByText('0f3a9c71b24d4ef8a0c5d6e7f8a9b0c1')).toBeNull());
   });
 
-  it('keeps the control for the hints disabled with its reason in words, never hidden', async () => {
-    await open('advanced', doc());
-    const button = screen.getByRole('button', { name: /hints/i }) as HTMLButtonElement;
-    expect(button.disabled || button.getAttribute('aria-disabled') === 'true').toBe(true);
+  // H2: the button read `Reset hints` and was disabled "until the server can clear the snoozes"; the server can (DELETE /api/home/attention/snoozes), and there are no hints to reset (1.5).
+  describe('Reset snoozed notices', () => {
+    const button = () => screen.getByRole('button', { name: 'Reset snoozed notices' }) as HTMLButtonElement;
+
+    it('is a live button named for what it does, with a line saying what it brings back', async () => {
+      await open('advanced', doc());
+      expect(button().disabled).toBe(false);
+      expect(screen.queryByRole('button', { name: /hints/i })).toBeNull();
+      expect(screen.getByText('Notices you snoozed for 7 days are listed again.')).not.toBeNull();
+    });
+
+    it('asks the server to forget every snooze, says how many came back, and asks again for the notices and the count', async () => {
+      const del = vi.spyOn(api, 'DELETE').mockResolvedValue(answer({ ok: true, cleared: 2 }));
+      const { client } = await open('advanced', doc());
+      const invalidate = vi.spyOn(client, 'invalidateQueries');
+      await userEvent.click(button());
+      await waitFor(() => expect(del).toHaveBeenCalledWith('/api/home/attention/snoozes'));
+      expect(await screen.findByText('2 snoozed notices are back.')).not.toBeNull();
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: keys.home() });
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: keys.status() });
+    });
+
+    it('says so in the singular, and says when nothing was snoozed', async () => {
+      const del = vi.spyOn(api, 'DELETE').mockResolvedValueOnce(answer({ ok: true, cleared: 1 })).mockResolvedValueOnce(answer({ ok: true, cleared: 0 }));
+      await open('advanced', doc());
+      await userEvent.click(button());
+      expect(await screen.findByText('1 snoozed notice is back.')).not.toBeNull();
+      await userEvent.click(button());
+      await waitFor(() => expect(del).toHaveBeenCalledTimes(2));
+      expect(await screen.findByText('No notice was snoozed.')).not.toBeNull();
+    });
+
+    it('writes no setting: it is not a `PUT /api/settings`', async () => {
+      const put = vi.spyOn(api, 'PUT').mockResolvedValue(answer(doc()));
+      vi.spyOn(api, 'DELETE').mockResolvedValue(answer({ ok: true, cleared: 0 }));
+      await open('advanced', doc());
+      await userEvent.click(button());
+      await screen.findByText('No notice was snoozed.');
+      expect(put).not.toHaveBeenCalled();
+    });
+
+    it('says why in an error panel when the server refuses, with no toast of success, and the next try that works takes the message away', async () => {
+      const refused = new AppError({ code: 'E_ORIGIN', status: 403, title: 'Another web page tried to change something in Ligandry.', cause: 'The request did not come from Ligandry.' });
+      const del = vi.spyOn(api, 'DELETE').mockRejectedValueOnce(refused).mockResolvedValueOnce(answer({ ok: true, cleared: 3 }));
+      await open('advanced', doc());
+      await userEvent.click(button());
+      const panel = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>('[data-error-code="E_ORIGIN"]');
+        expect(found).not.toBeNull();
+        return found as HTMLElement;
+      });
+      expect(within(panel).getByText('Another web page tried to change something in Ligandry.')).not.toBeNull();
+      expect(screen.queryByText(/snoozed notices? (is|are) back/)).toBeNull();
+      await userEvent.click(button());
+      await waitFor(() => expect(del).toHaveBeenCalledTimes(2));
+      expect(await screen.findByText('3 snoozed notices are back.')).not.toBeNull();
+      expect(document.querySelector('[data-error-code="E_ORIGIN"]')).toBeNull();
+    });
   });
 });
 
@@ -396,6 +450,101 @@ describe('a save the server refused', () => {
     await userEvent.click(within(document.querySelector('[data-setting="density"]') as HTMLElement).getByRole('button', { name: /^Reset/ }));
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
     expect(errorPanel()).toBeNull();
+  });
+});
+
+// H1 (UX_SPEC 0.6, 7.4): "a control whose backend is not in this version stays disabled with its reason". The server lists those settings in `not_applied`, a sentence each; the page
+// keeps their controls disabled, prints the sentence beside them, counts them among nothing, and never sends a write for them.
+describe('what this version does not use', () => {
+  const REASON = {
+    'computer.cpu_thread_limit': 'This version does not use it yet: Ligandry chooses how many threads to use.',
+    'network.mirrors.github': 'This version does not use it yet: downloads come from the original hosts.',
+    'network.mirrors.pypi': 'This version does not use it yet: downloads come from the original hosts (packages).',
+    'network.mirrors.conda': 'This version does not use it yet: downloads come from the original hosts (channel).',
+    'network.mirrors.python': 'This version does not use it yet: downloads come from the original hosts (python).',
+    'privacy.msa_server': 'This version does not use it yet: each screen asks before it sends a protein sequence.',
+    'privacy.model_downloads': 'This version does not use it yet: a download does not wait for this switch.',
+    'advanced.background_at_login': 'This version does not use it yet: it installs no background service.',
+  };
+  const served = (over: Record<string, Record<string, unknown>> = {}) => ({ ...(doc(over) as unknown as Record<string, unknown>), not_applied: REASON }) as never;
+  const row = (id: string) => document.querySelector(`[data-setting="${id}"]`) as HTMLElement;
+  const isDisabled = (el: HTMLElement) => (el as HTMLInputElement | HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true' || el.hasAttribute('data-disabled');
+
+  it('keeps the CPU thread limit disabled with the sentence beside it, and nothing typed or stepped is written', async () => {
+    const put = vi.spyOn(api, 'PUT').mockResolvedValue(answer(doc()));
+    await open('computer', served());
+    const threads = row('threads');
+    const input = within(threads).getByRole('textbox', { name: /CPU thread limit/ }) as HTMLInputElement;
+    expect(input.disabled).toBe(true);
+    expect(within(threads).getByText(REASON['computer.cpu_thread_limit'])).not.toBeNull();
+    await userEvent.type(input, '5');
+    for (const name of ['Increase', 'Decrease']) expect(isDisabled(within(threads).getByRole('button', { name }))).toBe(true);
+    expect(put).not.toHaveBeenCalled();
+    // The row prints no default and no Changed: nothing about it can be changed here.
+    expect(threads.querySelector('[data-setting-default]')).toBeNull();
+  });
+
+  it('does not count a stored value of it among the settings that differ, and offers no Reset for it', async () => {
+    await open('computer', served({ computer: { cpu_thread_limit: 8 } }));
+    expect(screen.getByText('Every setting on this page is at its default.')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: /^Reset/ })).toBeNull();
+  });
+
+  it('shows the mirrors as disabled fields with what is stored and the sentence beside each, and writes nothing', async () => {
+    const put = vi.spyOn(api, 'PUT').mockResolvedValue(answer(doc()));
+    await open('network', served({ network: { mirrors: { github: 'https://mirror.example/gh', pypi: null, conda: null } } }));
+    const github = screen.getByRole('textbox', { name: 'GitHub downloads' }) as HTMLInputElement;
+    expect(github.disabled).toBe(true);
+    expect(github.value).toBe('https://mirror.example/gh');
+    expect(screen.getByText(REASON['network.mirrors.github'])).not.toBeNull();
+    for (const name of ['Python packages', 'conda channel']) expect((screen.getByRole('textbox', { name }) as HTMLInputElement).disabled).toBe(true);
+    await userEvent.type(github, 'x');
+    fireEvent.blur(github);
+    expect(put).not.toHaveBeenCalled();
+    // A mirror that is stored is not "a change" the person can undo here.
+    expect(screen.getByText('Every setting on this page is at its default.')).not.toBeNull();
+  });
+
+  it('keeps the alignment-server and model-download switches disabled with their sentences, and a click writes nothing', async () => {
+    const put = vi.spyOn(api, 'PUT').mockResolvedValue(answer(doc()));
+    await open('privacy', served());
+    for (const [id, leaf] of [['msa_server', 'privacy.msa_server'], ['model_downloads', 'privacy.model_downloads']] as const) {
+      const toggle = within(row(id)).getByRole('switch');
+      expect(isDisabled(toggle)).toBe(true);
+      expect(within(row(id)).getByText(REASON[leaf])).not.toBeNull();
+      await userEvent.click(toggle);
+    }
+    expect(put).not.toHaveBeenCalled();
+    // ... and the switches that do something stay live and keep their default line.
+    expect(isDisabled(within(row('pdb_fetch')).getByRole('switch'))).toBe(false);
+    expect(row('pdb_fetch').querySelector('[data-setting-default]')).not.toBeNull();
+  });
+
+  it('keeps the background switch disabled with its sentence and the other Advanced controls live', async () => {
+    const put = vi.spyOn(api, 'PUT').mockResolvedValue(answer(doc()));
+    await open('advanced', served());
+    const background = within(row('background')).getByRole('switch');
+    expect(isDisabled(background)).toBe(true);
+    expect(within(row('background')).getByText(REASON['advanced.background_at_login'])).not.toBeNull();
+    await userEvent.click(background);
+    expect(put).not.toHaveBeenCalled();
+    expect(isDisabled(within(row('expert')).getByRole('switch'))).toBe(false);
+    expect(isDisabled(within(row('lan')).getByRole('switch'))).toBe(false);
+  });
+
+  it('resets the live settings of a page with one request that leaves out the ones nothing reads', async () => {
+    const put = vi.spyOn(api, 'PUT').mockResolvedValue(answer(doc()));
+    await open('privacy', served({ privacy: { pdb_fetch: false, msa_server: true, model_downloads: false } }));
+    expect(screen.getByText('1 setting differs from the defaults.')).not.toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Reset these settings to the defaults' }));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(body(put)).toEqual({ privacy: { pdb_fetch: null } });
+  });
+
+  it('leaves every control live when the server sends no list (an older server)', async () => {
+    await open('privacy', doc());
+    expect(isDisabled(within(row('msa_server')).getByRole('switch'))).toBe(false);
+    expect(isDisabled(within(row('model_downloads')).getByRole('switch'))).toBe(false);
   });
 });
 

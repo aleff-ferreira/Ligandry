@@ -80,14 +80,31 @@ function Frame({ field, id, helpId, errorId, children }: { field: FieldProps; id
 export interface TextFieldProps extends FieldProps, Omit<InputHTMLAttributes<HTMLInputElement>, 'className' | 'required'> {
   mono?: boolean;
   inputClassName?: string;
+  /** Why the field cannot be edited (2.8 Why-not): it is disabled and the reason is printed under it, linked by `aria-describedby`, as every other input does. */
+  disabledReason?: string;
 }
 
-export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function TextField({ label, help, error, mark, required, className, labelHidden, term, mono, inputClassName, id: explicitId, ...rest }, ref) {
+export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function TextField({ label, help, error, mark, required, className, labelHidden, term, mono, inputClassName, id: explicitId, disabledReason, disabled, ...rest }, ref) {
   const field = { label, help, error, mark, required, className, labelHidden, term };
   const f = useField(field, explicitId);
+  const whyId = disabledReason ? `${f.id}-why` : undefined;
   return (
     <Frame field={field} id={f.id} helpId={f.helpId} errorId={f.errorId}>
-      <input ref={ref} id={f.id} className={cn('control w-full', mono && 'mono', inputClassName)} aria-invalid={error ? 'true' : undefined} aria-describedby={f.describedBy} aria-required={required || undefined} {...rest} />
+      <input
+        ref={ref}
+        id={f.id}
+        className={cn('control w-full', mono && 'mono', disabledReason && 'text-ink-disabled', inputClassName)}
+        aria-invalid={error ? 'true' : undefined}
+        aria-describedby={describedBy(f.helpId, f.errorId, whyId)}
+        aria-required={required || undefined}
+        disabled={Boolean(disabledReason) || disabled}
+        {...rest}
+      />
+      {disabledReason ? (
+        <p id={whyId} className="text-sm text-ink-2">
+          {disabledReason}
+        </p>
+      ) : null}
     </Frame>
   );
 });
@@ -212,10 +229,11 @@ export function NumberField({ label, help, error, mark, required, className, lab
           />
           {unit ? <span className="unit text-sm">{unit}</span> : null}
         </div>
-        <IconButton label={copy('ui.number.decrease')} className="rounded-none border-l-0" onClick={() => nudge(-1)} disabledReason={disabledReason} size="md">
+        {/* The field says why once (below); its two steppers are disabled and described by that text, not by a copy each. */}
+        <IconButton label={copy('ui.number.decrease')} className="rounded-none border-l-0" onClick={() => nudge(-1)} disabledReason={disabledReason} reasonElsewhere={whyId} size="md">
           <Minus size={16} />
         </IconButton>
-        <IconButton label={copy('ui.number.increase')} className="rounded-l-none border-l-0" onClick={() => nudge(1)} disabledReason={disabledReason} size="md">
+        <IconButton label={copy('ui.number.increase')} className="rounded-l-none border-l-0" onClick={() => nudge(1)} disabledReason={disabledReason} reasonElsewhere={whyId} size="md">
           <Plus size={16} />
         </IconButton>
       </div>

@@ -410,6 +410,29 @@ describe('RUN.LIVE elapsed time and run notices (F005, F209, F329)', () => {
   });
 });
 
+// H7 (b): the page drew "Paused for your decision" from `decisions_open`. Since `pause_and_ask` was removed no Decision opens while a screen runs (API_CONTRACT 8.6): the server
+// sends the field as `[]` for every screen, and every Decision is answered before Start, so the banner could not be seen and promised a question that is never asked.
+describe('RUN.LIVE and Decisions', () => {
+  it('draws no banner about a Decision for a paused screen: none opens while a screen runs, so the page does not look for one', async () => {
+    const { container } = await mountRunLive({
+      status: 'running',
+      paused: true,
+      decisions_open: [{ id: 'over_limit:autodock-gpu', kind: 'over_limit', question: 'Three molecules have more free bonds than AutoDock-GPU can take.', options: [] }],
+    });
+    await waitFor(() => {
+      expect(container.querySelector('h1')?.textContent).toBe('Multi-engine live run');
+    });
+    expect(container.textContent).not.toContain('Paused for your decision');
+    expect(container.textContent).not.toContain('Three molecules have more free bonds');
+    expect(container.querySelector('[data-kind="decision"]')).toBeNull();
+  });
+
+  it('keeps the words for it out of the catalogue', async () => {
+    const results = (await import('../../../messages/results.json')) as unknown as { default: Record<string, unknown> };
+    expect(Object.keys(results.default)).not.toContain('results.live.decisions_open');
+  });
+});
+
 // ---- F198, F206: the buttons say what the server will do, and what it answered ------------------------------------------------
 const post = () => api.POST as unknown as Mock;
 const posted = (path: string) => post().mock.calls.filter((call) => call[0] === path);
