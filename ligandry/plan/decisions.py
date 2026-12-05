@@ -28,7 +28,14 @@ def _option(decision_id: str, option_id: str, label: str, consequence: str, **kw
 
 
 def _names(names: Sequence[str]) -> List[str]:
+    """The names a Decision lists for display: the first MAX_NAMES. The answer is about every molecule (`_about`), never only about these."""
     return list(names)[:MAX_NAMES]
+
+
+def _about(names: Sequence[str]) -> dict:
+    """The keyword arguments that tie a Decision to its molecules: the short list for display and the complete list the answer is applied to
+    (`Decision.affected`). With 60 molecules over a limit and "skip them for the engine" answered, all 60 are skipped, not the 50 that are named."""
+    return {"ligands": _names(names), "affected": list(names)}
 
 
 def _affects(names: Sequence[str], engines: Optional[List[str]] = None) -> Affects:
@@ -68,7 +75,7 @@ def supplied_pdbqt(names: Sequence[str], zero_free: int, without_structure: int,
                 question += f" Their structures have {ranges} rotatable bonds."
             question += " They would be docked as rigid pieces."
     return Decision(
-        id=did, kind="supplied_pdbqt", question=question, affects=_affects(names), ligands=_names(names),
+        id=did, kind="supplied_pdbqt", question=question, affects=_affects(names), **_about(names),
         options=[
             _option(did, "re_prepare", "Re-prepare from the structure", "Ligandry builds and audits each file itself.",
                     recommended=True, available=without_structure == 0,
@@ -88,7 +95,7 @@ def over_limit(engine_id: str, engine_name: str, names: Sequence[str], what: str
                 else f"1 molecule has more {unit} than {engine_name} can take.")
     question += f" The limit here is {limit} ({source}, checked {checked_at[:10]})."
     return Decision(
-        id=did, kind="over_limit", question=question, affects=_affects(names, [engine_id]), ligands=_names(names),
+        id=did, kind="over_limit", question=question, affects=_affects(names, [engine_id]), **_about(names),
         options=[
             _option(did, "skip_engine", f"Skip them only for {engine_name}", "The other engines still dock them."),
             _option(did, "skip_all", "Skip them everywhere", "No engine docks them; they stay listed as skipped."),
@@ -102,7 +109,7 @@ def engine_cannot_honour_rings(engine_id: str, engine_name: str, names: Sequence
     n = len(names)
     did = f"engine_cannot_honour:{engine_id}"
     return Decision(
-        id=did, kind="engine_cannot_honour", affects=_affects(names, [engine_id]), ligands=_names(names),
+        id=did, kind="engine_cannot_honour", affects=_affects(names, [engine_id]), **_about(names),
         question=f"{engine_name} cannot bend large rings. {n:,} molecule{'s have' if n != 1 else ' has'} one.",
         options=[
             _option(did, "run_with_change", f"Run {engine_name} with these rings fixed (marked in results)",
@@ -115,7 +122,7 @@ def engine_cannot_honour_internal(engine_id: str, engine_name: str, names: Seque
     n = len(names)
     did = f"engine_cannot_honour:{engine_id}"
     return Decision(
-        id=did, kind="engine_cannot_honour", affects=_affects(names, [engine_id]), ligands=_names(names),
+        id=did, kind="engine_cannot_honour", affects=_affects(names, [engine_id]), **_about(names),
         question=f"{engine_name} decides how the molecule moves; a rigid body or frozen bonds cannot be requested.",
         options=[
             _option(did, "run_with_change", "Run it anyway (the engine decides)", "Your flexibility settings do not apply in this engine."),
