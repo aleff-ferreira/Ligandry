@@ -11,6 +11,7 @@ import io
 import json
 import shlex
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -240,3 +241,52 @@ def test_every_file_the_scripts_of_a_zip_read_is_in_the_zip(home, tools):
             top = next(iter(names)).split("/")[0]
         for variable in ("RECEPTOR", "LIBRARY") if flavor == "ligandry" else ("RECEPTOR", "FASTA_PEPTIDES"):
             assert f"{top}/{assignment(script, variable)}" in names, (flavor, receptor, variable)
+
+
+# ---- N003: the config door does not paste what it is given into a script ------------------------------------------------------------------
+HOSTILE_LINES = ["echo a\nrm -rf ~", "echo a\rrm -rf ~", "echo 'x'", 'echo "x"', "echo `id`", "echo $HOME", "echo $(id)", "echo a; rm -rf ~", "echo a && id",
+                 "echo a | sh", "echo a > /etc/passwd", "cat < /etc/passwd", "echo a\\", "echo a # b", "ls *", "ls ?", "echo {a,b}", "echo [a]", "echo !!", "echo ~",
+                 "echo a\tb", "echo \x00", "x" * 201, "", "   ", "écho"]
+
+
+@pytest.mark.parametrize("line", HOSTILE_LINES, ids=[repr(l)[:30] for l in HOSTILE_LINES])
+def test_a_stage_that_is_not_one_plain_command_is_refused_with_a_422(line):
+    client = make_client(app)
+    refused = client.post("/api/export/script", json={"config": {**CONFIG, "extra_stages": [line]}})
+    assert refused.status_code == 422, repr(line)
+    assert refused.json()["code"] == "E_VALIDATION" and "extra_stages" in refused.json()["title"]
+    assert line.strip() == "" or line.strip()[:20] not in refused.text            # what was refused is not sent back
+    with pytest.raises(ValueError, match="extra_stages"):
+        generate_bash_script({**CONFIG, "extra_stages": [line]})                  # the generator refuses it too (both flavours)
+    with pytest.raises(ValueError, match="extra_stages"):
+        generate_bash_script({**CONFIG, "extra_stages": [line]}, "thesis")
+
+
+def test_extra_stages_is_a_short_list_and_not_a_piece_of_script():
+    client = make_client(app)
+    for bad in ("echo done", {"a": "echo done"}, 7, ["echo ok"] * 21, ["echo ok", 7], [["echo ok"]]):
+        refused = client.post("/api/export/script", json={"config": {**CONFIG, "extra_stages": bad}})
+        assert refused.status_code == 422 and refused.json()["code"] == "E_VALIDATION", repr(bad)
+
+
+def test_plain_stages_are_added_to_the_script_one_line_each(tmp_path):
+    client = make_client(app)
+    stages = ["echo extra stage one", "ls -l ./docking/gnina", "python3 postprocess.py --top=10 --out results/top.csv", "echo 100%"]
+    ok = client.post("/api/export/script", json={"config": {**CONFIG, "extra_stages": stages}})
+    assert ok.status_code == 200, ok.text
+    script = ok.text
+    lines = script.splitlines()
+    assert all(stage in lines for stage in stages) and lines.index(stages[0]) < lines.index(stages[3])
+    assert lines.index(stages[0]) > next(i for i, l in enumerate(lines) if l.startswith("echo \"[5/5] Results\""))            # after the stages the script has of its own
+    (tmp_path / "script.sh").write_text(script)
+    assert subprocess.run(["bash", "-n", str(tmp_path / "script.sh")], capture_output=True).returncode == 0
+    assert generate_bash_script({**CONFIG, "extra_stages": []}) == generate_bash_script(CONFIG) == generate_bash_script({**CONFIG, "extra_stages": None})
+
+
+def test_a_screens_own_stages_still_reach_its_script(home, tools):
+    """The code the server generates for a screen (GNINA's stage) does not come through `extra_stages`: it is not the caller's to give."""
+    run = run_doc([ADG, GNINA], "rec.pdbqt")
+    script = generate_run_script(run, library="/x/l.smi", workdir="/x/w", receptor="/x/rec.pdbqt")
+    assert "[6] GNINA" in script and '"$GNINA"' in script
+    asked_for = generate_bash_script({**CONFIG, "stage_code": "echo smuggled"})                 # a key of the generator's own is not read from a config
+    assert "smuggled" not in asked_for
