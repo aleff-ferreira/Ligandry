@@ -73,9 +73,9 @@ describe('AC-NEW.REVIEW-06: a sampled audit asks what to do with the molecules n
     expect(screen.getByText('We checked a stratified sample of 500 of 16,212 molecules (seed 7). The rest are checked as they are prepared.')).not.toBeNull();
     const group = screen.getByRole('group', { name: "Molecules that turn out to exceed AutoDock-GPU's limit of 57 free bonds:" });
     const radios = within(group).getAllByRole('radio') as HTMLInputElement[];
-    expect(radios.map((r) => r.closest('label')?.textContent)).toEqual(['skip them and list them', 'fail them visibly', 'pause the screen and ask me']);
+    expect(radios.map((r) => r.closest('label')?.textContent)).toEqual(['skip them and list them', 'fail them visibly']);     // no screen waits for a Decision, so no third answer (F257)
     expect(radios.some((r) => r.checked)).toBe(false);
-    expect(screen.getByText('Choose one of the three before you can start.')).not.toBeNull();
+    expect(screen.getByText('Choose one of the two before you can start.')).not.toBeNull();
     // Nothing here is disabled: the radios are open, and the line says why Start waits (AC-NEW-04).
     expect(unexplainedDisabledControls(document.body)).toEqual([]);
     expect(document.querySelectorAll('[disabled], [aria-disabled="true"]')).toHaveLength(0);
@@ -84,10 +84,10 @@ describe('AC-NEW.REVIEW-06: a sampled audit asks what to do with the molecules n
   it('writes the answer it is given, and stops asking once one is chosen', async () => {
     const onChange = vi.fn();
     const { rerender } = wrap(<RemainderRadio plan={sampled()} value={null} onChange={onChange} />);
-    await userEvent.click(screen.getByRole('radio', { name: 'pause the screen and ask me' }));
-    expect(onChange).toHaveBeenCalledWith('pause_and_ask');
-    rerender(<TooltipProvider><RemainderRadio plan={sampled()} value="pause_and_ask" onChange={onChange} /></TooltipProvider>);
-    expect(screen.queryByText('Choose one of the three before you can start.')).toBeNull();
+    await userEvent.click(screen.getByRole('radio', { name: 'fail them visibly' }));
+    expect(onChange).toHaveBeenCalledWith('fail_visibly');
+    rerender(<TooltipProvider><RemainderRadio plan={sampled()} value="fail_visibly" onChange={onChange} /></TooltipProvider>);
+    expect(screen.queryByText('Choose one of the two before you can start.')).toBeNull();
   });
 
   it('says a named Policy answered it, and shows no radio, when one did', () => {
