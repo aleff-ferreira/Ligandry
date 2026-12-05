@@ -156,6 +156,21 @@ def prep_failed(name: str, error: str, code: str) -> Decision:
         ])
 
 
+def salts(names: Sequence[str]) -> Decision:
+    """UX_SPEC 4.3: a salt (an entry of several separate pieces) raises a visible choice, never a silent cut. The choice is the molecule set's, not the
+    draft's: it is made on the entry (`PATCH /api/libraries/{id}/ligands/{name}` with `salt_choice`), so there is no draft patch, a draft cannot answer it
+    (`CARRIED_BY_THE_DRAFT`) and no Policy can; the Decision is open for as long as a selected entry has none."""
+    n = len(names)
+    what = f"{n:,} molecules are salts or mixtures of separate pieces and nobody chose" if n != 1 else "1 molecule is a salt or a mixture of separate pieces and nobody chose"
+    return Decision(
+        id="salts", kind="salts", affects=_affects(names), **_about(names), step="molecules",
+        question=f"{what} what to do with {'them' if n != 1 else 'it'}. Docked as they are, each would be docked as the whole mixture. What should happen?",
+        options=[DecisionOption(id="keep_largest", label="Keep the largest piece of each", consequence="Each is docked as its largest piece; the original file stays in the set.",
+                                patch=[]),
+                 DecisionOption(id="reject", label="Reject them", consequence="Not docked by any engine; they stay in the set, unselected.", patch=[])],
+        link=Fix(id="molecules", label="Choose on the Molecules step", kind="navigate", to="molecules"))
+
+
 def over_limit_remainder(engine_names: str, limit: str) -> Decision:
     """What happens to the molecules a sampled audit did not check, when they turn out to exceed an engine's limit once the run prepares them.
     Two answers, and the run does what each one says (`runner.Campaign._run_engine`): there is no third that waits for the person."""
@@ -251,7 +266,10 @@ CARRIED_BY_THE_DRAFT = {("metal_model", "leave_engine_out"): "the engine is swit
                         # a group of a protein that has no Decisions of its own: the option's patch is `/target/hetero/<group>`, and an answer under `decisions` would
                         # close the Decision with the group neither kept nor removed in what is prepared (N041)
                         ("hetero_group", "keep"): "the draft names the group (target.hetero)",
-                        ("hetero_group", "remove"): "the draft names the group (target.hetero)"}
+                        ("hetero_group", "remove"): "the draft names the group (target.hetero)",
+                        # the choice of a salt is the molecule set's, made on its entry (N063)
+                        ("salts", "keep_largest"): "the entries of the molecule set carry the choice (the Molecules step; `salt_choice` of each entry)",
+                        ("salts", "reject"): "the entries of the molecule set carry the choice (the Molecules step; `salt_choice` of each entry)"}
 
 
 def apply_answers(decisions: List[Decision], answers: Dict[str, DecisionAnswer], ack: Optional[Ack],

@@ -412,6 +412,40 @@ def _library_repeats(draft: Draft, ctx: PlanContext) -> Tuple[int, List[Dict[str
             return 0, [], DUPLICATES_RULE
 
 
+CHECK_STATES = {"pending": "has not run", "failed": "did not finish", "cancelled": "was stopped", "interrupted": "was interrupted",
+                "running": "is still running"}
+
+
+def _library_checks(draft: Draft, ctx: PlanContext) -> Tuple[Optional[str], List[str]]:
+    """(the state of the molecule set's check, the names of the entries that are salts nobody chose a treatment for), read from the set itself.
+
+    The state is `done` for a set that was checked and the words of `libraries._validation_state` for one that was not; None when the set cannot be
+    read here (a mocked loader, no set): nothing is claimed either way. The salts are the entries with several pieces (`fragments` > 1) that are selected
+    and have no `salt_choice`."""
+    lib_id = draft.molecules.library_id
+    if not lib_id:
+        return None, []
+
+    def read(store: Any, state: str) -> Tuple[Optional[str], List[str]]:
+        return state, store.names("selected=1 AND fragments > 1 AND salt_choice IS NULL")
+
+    try:
+        from ..api.libraries import _dir, _store, _validation_state
+        store = _store(_dir(lib_id))
+        return read(store, _validation_state(store)[1])
+    except Exception:                                          # noqa: BLE001  a mocked load_library, or a set that cannot be opened: nothing is claimed
+        return None, []
+
+
+def _unchecked_notice(library_id: str, state: str) -> Notice:
+    """`X-LIB-NOT-CHECKED`: the check of the set (syntax, properties, flags) did not finish, so nothing the plan reads from it was ever known to be valid."""
+    cat = _catalogue()
+    return _notice("X-LIB-NOT-CHECKED", "heads_up", cat.text("plan.X-LIB-NOT-CHECKED.title"),
+                   cause=cat.text("plan.X-LIB-NOT-CHECKED.cause", state=CHECK_STATES.get(state, "did not finish")),
+                   effect=cat.text("plan.X-LIB-NOT-CHECKED.effect"), subject=Subject(kind="library", id=library_id),
+                   fixes=[Fix(id="molecules", label="Open the Molecules step", kind="navigate", to="molecules")])
+
+
 def _repeats_notice(library_id: str, count: int, first: List[Dict[str, Any]], rule: int = DUPLICATES_RULE) -> Notice:
     """`X-LIG-DUPLICATES`: the entries of the set that the plan never sees because they repeat another, named, and why.
 
@@ -826,6 +860,13 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     repeats, repeats_first, repeats_rule = _library_repeats(draft, ctx)
     if repeats and draft.molecules.library_id:
         notices.append(_repeats_notice(draft.molecules.library_id, repeats, repeats_first, repeats_rule))
+    check_state, salt_names = _library_checks(draft, ctx)
+    if draft.molecules.library_id and check_state not in (None, "done"):         # the set's own check did not finish: the plan says so (N072)
+        notices.append(_unchecked_notice(draft.molecules.library_id, check_state))
+    in_the_plan = {l.name for l in ligands}
+    unresolved = [name for name in salt_names if name in in_the_plan]           # a salt nobody chose a treatment for is a Decision, never a silent cut (N063)
+    if unresolved:
+        decisions.append(D.salts(unresolved))
     left_out: Dict[str, str] = {}                                  # name -> decision that left it out
     supplied_all = [l for l in ligands if "pdbqt" in l.files]
     supplied_answer = answers.get("supplied_pdbqt")

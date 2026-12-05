@@ -27,7 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from .models import AnsweredBy, Decision
 
 PolicyClass = Literal["over_limit", "supplied_pdbqt", "engine_cannot_honour"]
-FORBIDDEN_CLASSES = ("rigid_ack", "hetero_group", "msa_server", "box_conflict", "nonstandard_residue", "metal_model")
+FORBIDDEN_CLASSES = ("rigid_ack", "hetero_group", "msa_server", "box_conflict", "nonstandard_residue", "metal_model", "salts")
 ANSWERS: Dict[str, List[str]] = {
     "over_limit": ["skip_and_list", "fail_visibly"],
     "supplied_pdbqt": ["re_prepare_when_structure_else_ask"],

@@ -49,7 +49,7 @@ from ..engines import REGISTRY
 from ..engines.base import Ligand
 from ..installer import get_home
 from ..paths import get_data
-from ..libstore import SELECTABLE, LibStore, StoreError
+from ..libstore import SELECTABLE, LibStore, StoreError, parse_filter
 from ..library import Library, LibraryError, NeedsMapping, UnsafeArchive, csv_columns, ingest, read_csv, smiles_syntax_problem, with_selection_coverage
 from ..peptides import generate_kmers
 from ..prep import depict
@@ -1717,12 +1717,38 @@ def _make_subset(library_id: str, body: SubsetIn) -> Dict[str, Any]:
         raise
 
 
+NEEDS_THE_CHECK = {"mw", "heavy_atoms", "atoms", "rotatable_bonds", "hbd", "hba", "logp", "charge", "longest_a", "formula", "fragments", "described",
+                   "flag", "flags", "precheck", "prechecks"}       # the fields a filter reads that the check of the set fills (the others are known from the intake)
+
+
+def _require_the_check(store: LibStore, filter_text: Optional[str]) -> None:
+    """Refuse a filter on properties the set does not have yet (N066). While its check runs, or did not finish, a row has no molecular weight, no atom count
+    and no flag, and a missing value fails every clause: "would remove all of them" and a selection of none were computed from nothing. A filter on what the
+    intake knows (name, role, tags, format, file) is as good as ever."""
+    needs = sorted({field for field, _, _ in parse_filter(filter_text) if field.lower() in NEEDS_THE_CHECK})
+    if not needs:
+        return
+    _, state, _ = _validation_state(store)
+    waiting = store.count("descriptors_state = 'pending'")
+    if state == "done" and not waiting:
+        return
+    raise api_error(409, "E_DESCRIPTORS_PENDING", "The properties of this molecule set are not ready",
+                    cause=f"The check of the set is {state} and {waiting:,} of its molecules have no properties yet (pending), so a filter on {', '.join(needs)} "
+                          "would count them as failing it.",
+                    effect="Nothing was counted or selected.", current={"state": state, "pending": waiting, "fields": needs})
+
+
 @router.post("/{library_id}/selection", response_model=SelectionDoc)
 def set_selection(library_id: str, body: SelectionIn) -> Dict[str, Any]:
     """What a Plan will use: everything, named molecules, a query, or a random sample with a recorded seed."""
     with _set_lock(library_id):
         d = _dir(library_id)
         store = _store(d)
+        if body.kind == "query":
+            try:
+                _require_the_check(store, body.filter)
+            except StoreError as exc:
+                raise api_error(422, exc.code, str(exc))
         sel = body.model_dump()
         if body.kind == "random":
             if not body.n:
@@ -1848,6 +1874,7 @@ def filter_preview(library_id: str, body: FilterPreviewIn) -> Dict[str, Any]:
     d = _dir(library_id)
     store = _store(d)
     try:
+        _require_the_check(store, body.filter)
         keep = set(store.names_filtered(body.filter, body.q, selection="selected"))
     except StoreError as exc:
         raise api_error(422, exc.code, str(exc))
