@@ -7,8 +7,8 @@ import pytest
 
 from ligandry.engines import REGISTRY, Result, register
 from ligandry.engines.base import Ligand
-from ligandry.runner import EngineRun
-from test_runner import FakeBatch, make
+from ligandry.runner import Campaign, EngineRun
+from test_runner import FakeBatch, Gated, make, run_in_thread, types, wait_until
 
 
 def _dying_command(batch, executable, finished, rc):
@@ -108,3 +108,92 @@ def test_batches_that_worked_still_grow_the_next_batch(tmp_path):
     c.run()
     batches = [r["batch"] for r in store.results(rid)]
     assert batches.count(0) == 10 and batches.count(1) == 30                      # a pilot of 10, then the rest in one batch
+
+
+# ---- F005, F209: how long a screen worked, measured by Ligandry with a monotonic clock ---------------------------------------------
+class Clock:
+    """A monotonic clock the test moves by hand."""
+
+    def __init__(self, t):
+        self.t = float(t)
+
+    def __call__(self):
+        return self.t
+
+
+@pytest.fixture
+def gated(tmp_path):
+    register(Gated())
+    Gated.gates = tmp_path / "gates"
+    Gated.gates.mkdir()
+    yield Gated.gates
+    REGISTRY.pop("gated", None)
+
+
+def _again(store, rid, tmp_path, ligs, **kw):
+    events = []
+    camp = Campaign(store, rid, tmp_path / "rec.pdb", ligs, [EngineRun("gated")], tmp_path, tmp_path / "work", on_event=events.append, **kw)
+    return camp, events
+
+
+def test_active_time_leaves_out_a_pause_and_does_not_follow_the_wall_clock(tmp_path, gated):
+    store, rid, c, events = make(tmp_path, ligands(2), [EngineRun("gated")])
+    clock = Clock(100.0)
+    c._clock = clock
+    thread, status = run_in_thread(c)
+    wait_until("a molecule in flight", lambda: c.discarding() is not None)
+    clock.t = 110.0                                                            # ten seconds of work so far
+    c.pause()
+    (gated / "m0").touch()
+    wait_until("the pause to be reached", lambda: store.get_run(rid)["paused"] and "run.paused" in types(events))
+    clock.t = 170.0                                                            # a minute paused
+    assert c.active_seconds() == 10.0                                          # a paused screen does not run on
+    c.resume()
+    clock.t = 175.0
+    (gated / "m1").touch()
+    thread.join(timeout=10)
+    assert status == ["done"]
+    assert store.get_run(rid)["meta"]["active_s"] == 15.0                      # 75 s on the clock, 60 of them paused
+    wall = store.get_run(rid)
+    assert wall["finished"] - wall["started"] < 30                             # the wall clock saw a short run; the figure is not its difference
+
+
+def test_a_continued_screen_adds_its_new_work_to_the_old_and_not_the_downtime(tmp_path, gated):
+    ligs = ligands(2)
+    store, rid, c, events = make(tmp_path, ligs, [EngineRun("gated")])
+    (gated / "m0").touch()
+    (gated / "m1").touch()
+    c._clock = Clock(100.0)
+    assert c.run() == "done"
+    assert store.get_run(rid)["meta"]["active_s"] == 0.0
+    store.update_meta(rid, active_s=15.0)                                      # what the first session measured
+    second, _events = _again(store, rid, tmp_path, ligs)
+    second._clock = Clock(900000.0)                                            # two days later
+    assert second.run() == "done"
+    assert store.get_run(rid)["meta"]["active_s"] == 15.0                      # nothing new was docked: no new work, and no downtime
+    assert store.get_run(rid)["finished"] > store.get_run(rid)["started"]
+
+
+def test_a_screen_from_before_active_time_was_measured_starts_from_its_own_timestamps(tmp_path, gated):
+    ligs = ligands(1)
+    store, rid, c, _events = make(tmp_path, ligs, [EngineRun("gated")])
+    (gated / "m0").touch()
+    store.set_status(rid, "running", when=1000.0)
+    store.set_status(rid, "stopped", when=1100.0)                              # a first session of 100 s, before `active_s` existed
+    second, _ = _again(store, rid, tmp_path, ligs)
+    second._clock = Clock(5.0)
+    assert second.run() == "done"
+    assert store.get_run(rid)["meta"]["active_s"] == 100.0
+
+
+def test_active_time_is_live_while_the_campaign_runs_and_stored_when_it_ends(tmp_path, gated):
+    store, rid, c, events = make(tmp_path, ligands(1), [EngineRun("gated")])
+    clock = Clock(50.0)
+    c._clock = clock
+    thread, status = run_in_thread(c)
+    wait_until("a molecule in flight", lambda: c.discarding() is not None)
+    clock.t = 62.5
+    assert c.active_seconds() == 12.5
+    (gated / "m0").touch()
+    thread.join(timeout=10)
+    assert store.get_run(rid)["meta"]["active_s"] == 12.5
