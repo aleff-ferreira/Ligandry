@@ -128,6 +128,21 @@ describe('ScreensPage: drafts and screens (UX_SPEC 7.5)', () => {
     expect(container.querySelector('tr[data-run="r9"] [data-status="queued"]')?.textContent?.trim()).toBe('Queued');
   });
 
+  // H7 (a): the row of a draft said Draft twice, as a tag beside the name and as the status pill. It is said once, in the status column, whether or not Decisions wait.
+  it('says Draft once in the row of a draft, in the status column and not also beside the name, with its Decisions beside it', async () => {
+    serve([{ ...draft('d1', 'Unfinished idea', 'draft'), needs_you: 0 } as Draft, { ...draft('d4', 'Waiting on you', 'draft'), needs_you: 2 } as Draft], []);
+    const { container } = await mount();
+    await waitFor(() => expect(container.querySelectorAll('tr[data-draft]')).toHaveLength(2));
+    for (const id of ['d1', 'd4']) {
+      const row = container.querySelector(`tr[data-draft="${id}"]`) as HTMLElement;
+      const said = Array.from(row.querySelectorAll('*')).filter((el) => el.children.length === 0 && el.textContent?.trim() === 'Draft');
+      expect(said, id).toHaveLength(1);
+      expect(said[0]?.closest('th'), `${id}: not beside the name`).toBeNull();
+      expect(row.querySelector('td [data-status]')?.textContent?.trim(), id).toBe('Draft');
+    }
+    expect(container.querySelector('tr[data-draft="d4"] td [data-status="decision"]')?.textContent).toContain('2');
+  });
+
   it('says it holds part of the drafts when the server has more than the page holds', async () => {
     serve([], []);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchOnMount: false } } });
