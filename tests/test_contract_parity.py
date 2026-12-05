@@ -119,6 +119,57 @@ def test_the_guard_sees_drift_put_into_the_real_documents(served, written):
     edited = copy.deepcopy(written)
     del edited["paths"]["/api/health"]
     assert drift.compare(served, edited).operations == ["GET /api/health: only in app"]
+    # and the other way round: a field a route's model gains is a difference at once
+    grown = copy.deepcopy(served)
+    model = grown["paths"]["/api/health"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["$ref"].rsplit("/", 1)[-1]
+    grown["components"]["schemas"][model]["properties"]["gained"] = {"type": "string"}
+    assert f"schema {health} gained: only in app" in drift.compare(grown, written).drift
+    grown["paths"]["/api/health"]["post"] = grown["paths"]["/api/health"]["get"]
+    assert drift.compare(grown, written).operations == ["POST /api/health: only in app"]
+
+
+def restyle(document):
+    """The same document as another version of FastAPI and Pydantic could write it: every schema under another name, a `$ref` with an
+    `allOf` around it, `enum` where there was `const`, `nullable` for a null branch, a title on everything."""
+    doc = copy.deepcopy(document)
+    names = {name: f"ligandry__restyled__{name}" for name in doc["components"]["schemas"]}
+    verbatim = ("enum", "default", "example", "examples", "required")
+
+    def walk(node):
+        if isinstance(node, list):
+            return [walk(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+        if set(node) == {"$ref"}:
+            return {"allOf": [{"$ref": "#/components/schemas/" + names[node["$ref"].rsplit("/", 1)[-1]]}]}
+        branches = node.get("anyOf")
+        if isinstance(branches, list) and len(branches) == 2 and {"type": "null"} in branches:
+            other = next(b for b in branches if b != {"type": "null"})
+            if isinstance(other, dict) and set(other) == {"type"} and other["type"] in ("string", "integer", "number", "boolean"):
+                return {**{k: walk(v) for k, v in node.items() if k != "anyOf"}, "type": other["type"], "nullable": True}
+        out = {}
+        for key, value in node.items():
+            if key == "properties":
+                out[key] = {name: walk(schema) for name, schema in value.items()}
+            elif key in verbatim:
+                out[key] = value
+            elif key == "const":
+                out["enum"] = [value]
+            else:
+                out[key] = walk(value)
+        if "type" in out and "title" not in out:
+            out["title"] = "Restyled"
+        return out
+
+    doc["components"]["schemas"] = {names[name]: walk(schema) for name, schema in doc["components"]["schemas"].items()}
+    doc["paths"] = walk(doc["paths"])
+    return doc
+
+
+def test_the_comparison_does_not_depend_on_how_a_version_of_pydantic_spells_the_same_structure(served, written, result):
+    again = drift.compare(restyle(served), written)
+    assert again.operations == result.operations and again.drift == result.drift, (
+        sorted(set(again.drift) ^ set(result.drift))[:20])
 
 
 # ---- the comparison on small documents ------------------------------------------------------------------------------------------------
