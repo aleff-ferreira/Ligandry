@@ -113,6 +113,8 @@ def test_gnina_parses_real_output(tmp_path, receptor):
     shutil.copy(Path(__file__).parent / "data" / "gnina_benznidazole_out.sdf.gz", tmp_path / "benznidazole.sdf.gz")
     res = REGISTRY["gnina"].parse(JobSpec(receptor, Ligand("benznidazole", path=Path("b.sdf")), tmp_path, BOX), "")
     assert res.score == pytest.approx(-7.37788)                       # best Vina pose is mode 4, not GNINA's first
+    details = res.extras.pop("_details")                              # the non-numeric facts: since F088 the result says which pose it scored
+    assert details == {"best_run": 4}
     assert res.extras == pytest.approx({"cnn_score": 0.6196968555, "cnn_affinity": 5.2275657654,
                                         "cnn_vs": 3.2395060062, "cnn_variance": 0.1268140823, "n_poses": 9.0})
 
