@@ -282,6 +282,9 @@ class LegacyLibraryPage(LibrarySummary):
     offset: int
     limit: int
     ligands: List[LigandRow]
+    next_cursor: Optional[str] = Field(description="continues after this window: `?cursor=<next_cursor>&limit=…` answers the next page "
+                                                   "(`Page<LigandRow>`, by `seq`); null when the window reaches the end of the set")
+    applied: Applied = Field(description="the view `next_cursor` belongs to: the plain one, by `seq`, with no filter or search")
 
 
 class LibraryPage(BaseModel):
@@ -1394,7 +1397,8 @@ def get_library(library_id: str, offset: int = 0, limit: Optional[int] = None, c
                 sort: Optional[str] = None, filter: Optional[str] = None, q: Optional[str] = None, fields: Optional[str] = None,
                 selection: Optional[str] = None) -> Any:
     """The set with a page of its molecules. `offset`/`limit` keep the first API's envelope; `cursor`, `sort`, `filter`
-    (UX_SPEC 2.4 DSL), `q`, `fields` or `selection` answer a `Page<LigandRow>` (cursor paging, contract 1.4)."""
+    (UX_SPEC 2.4 DSL), `q`, `fields` or `selection` answer a `Page<LigandRow>` (cursor paging, contract 1.4). The envelope also
+    says where to continue (`next_cursor`, with the `applied` view it belongs to), so `limit` alone pages a set of any size."""
     d = _dir(library_id)
     store = _store(d)
     paged = any(v is not None for v in (cursor, sort, filter, q, fields, selection))
@@ -1409,8 +1413,10 @@ def get_library(library_id: str, offset: int = 0, limit: Optional[int] = None, c
                 "total": page["total"], "total_is_estimate": False, "applied": page["applied"]}
     rows = store.rows(limit=size, offset=max(0, offset))
     thumbs = set(store.depictions([r["name"] for r in rows]))
-    return {**{k: v for k, v in _summary(d, store, preview=0).items() if k != "preview"}, "offset": offset, "limit": size,
-            "ligands": [_row_out(r, thumbs) for r in rows]}
+    summary = {k: v for k, v in _summary(d, store, preview=0).items() if k != "preview"}
+    more = bool(rows) and max(0, offset) + len(rows) < summary["total"]          # `total` counts every row of the set
+    return {**summary, "offset": offset, "limit": size, "ligands": [_row_out(r, thumbs) for r in rows],
+            "next_cursor": store.cursor_after(rows[-1]["seq"]) if more else None, "applied": {"sort": "seq", "filter": "", "q": ""}}
 
 
 @router.get("/{library_id}/funnel", response_model=FunnelDoc)

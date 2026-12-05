@@ -437,6 +437,17 @@ class LibStore:
             raise StoreError(f"Unknown selection '{selection}'. Selections: all, selected, controls, problems.")
         return clauses, params
 
+    @staticmethod
+    def _view(sort: str, filter_text: Optional[str], q: Optional[str], selection: Optional[str]) -> str:
+        """What a cursor is bound to: the sort, the filter, the search and the selection it was handed out for."""
+        return json.dumps([sort, filter_text or "", q or "", selection or ""])
+
+    @classmethod
+    def cursor_after(cls, seq: int) -> str:
+        """The `next_cursor` of the plain view (by `seq`, no filter, search or selection) that continues after the row with this `seq`:
+        what `page()` hands out at the end of a page of that view, for a caller that paged it by `offset` and `limit`."""
+        return encode_cursor([cls._view("seq", None, None, None), seq, seq])
+
     def page(self, cursor: Optional[str] = None, limit: int = 200, sort: str = "seq", filter_text: Optional[str] = None,
              q: Optional[str] = None, selection: Optional[str] = None, filters: Sequence[str] = ()) -> Dict[str, Any]:
         """One page: `rows`, `next_cursor` (None at the end), `total` of the filtered set, `total_is_estimate` False.
@@ -450,7 +461,7 @@ class LibStore:
             raise StoreError(f"Unknown sort '{key}'. Sorts: {', '.join(SORTS)}.")
         col = SORTS[key]
         clauses, params = self._where(filter_text, q, selection)
-        view = json.dumps([sort, filter_text or "", q or "", selection or ""])
+        view = self._view(sort, filter_text, q, selection)
         sort_expr = "seq" if col == "seq" else f"COALESCE({col}, {NULL_LAST})" if col != "name" else "name"
         order = "DESC" if desc else "ASC"
         if cursor:
