@@ -11,7 +11,9 @@ molecule with a cell per engine.
 from __future__ import annotations
 
 import json
+import statistics
 import threading
+from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
@@ -147,6 +149,7 @@ class LigandResultRow(BaseModel):
     complete: Optional[bool] = None
     thumbnail_url: Optional[str] = None
     control: Optional[Control] = None
+    is_hit: Optional[bool] = Field(None, description="a hit under the summary's default hit rule (the whole list, whatever its length; false while hit calls are withheld)")
     flags: List[str] = Field(default_factory=list)
     flex: Optional[Dict[str, Any]] = None
     smiles: Optional[str] = None
@@ -182,6 +185,8 @@ class PageOfLigandResultRow(BaseModel):
     unfiltered: Optional[int] = None
     hidden: Optional[int] = None
     applied: Dict[str, str]
+    ranking: Optional[Dict[str, Any]] = Field(None, description="present when the rows are ranked by a recipe: `{source: 'weights' | 'preset' | 'saved', method, terms}`; "
+                                                                "`rank` is then the position in it (null for a molecule that lacks a term) and `combined` its score")
 
 
 class Comparable(BaseModel):
@@ -203,6 +208,7 @@ class HitGateDoc(BaseModel):
     auc_threshold: float = 0.5
     raw_hits: int = 0
     raw_hit_names: List[str] = Field(default_factory=list)
+    raw_hit_names_truncated: bool = Field(False, description="`raw_hit_names` is a preview: `raw_hits` is the count")
     failed_controls: List[str] = Field(default_factory=list)
 
 
@@ -212,7 +218,8 @@ class SummaryFound(BaseModel):
     text: str
     hits: int
     rule: Dict[str, Any]
-    hit_names: List[str] = Field(default_factory=list)
+    hit_names: List[str] = Field(default_factory=list, description="a preview: the first hits, at most 200; `hits` is the count")
+    hit_names_truncated: bool = Field(False, description="`hit_names` lists fewer molecules than `hits` counts; whether one molecule is a hit is `is_hit` of its row or its page")
     hit_gated: bool = False
     hit_gate: Optional[HitGateDoc] = None
     comparable: Comparable
@@ -272,6 +279,7 @@ class ResultsSummary(BaseModel):
     rule: Optional[Dict[str, Any]] = None
     hits: Optional[int] = None
     hit_names: Optional[List[str]] = None
+    hit_names_truncated: Optional[bool] = None
     hit_gated: Optional[bool] = None
     hit_gate: Optional[HitGateDoc] = None
     engine: Optional[str] = None
@@ -493,7 +501,9 @@ def _json_errors(*statuses: int) -> Dict[int, Dict[str, Any]]:
                      "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorBody"}}}} for status in statuses}
 
 _CACHE_LOCK = threading.Lock()
-_CACHE: Dict[str, Tuple[tuple, shaped.ResultsTable]] = {}
+_CACHE: "OrderedDict[str, Tuple[tuple, shaped.ResultsTable]]" = OrderedDict()      # least recently used first
+CACHE_MAX_TABLES = 4              # shaped tables kept: the screens being looked at, not every screen the server ever opened
+CACHE_MAX_ROWS = 80_000           # ... and in all (a table is 3 to 5 kB a row), so a few huge screens cannot fill a long-running server
 
 
 # ---- shared helpers ----------------------------------------------------------------------------
@@ -587,17 +597,25 @@ def _ligand_info(run: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
 
 
 def table_for(run_id: str) -> shaped.ResultsTable:
-    """The shaped table of a run, rebuilt only when its results changed (count and newest update)."""
+    """The shaped table of a run, rebuilt only when what it is made of changed: its results (count, newest update and their sum, so that
+    a result replaced within the same clock second still counts), its notices, its status and the run's own update stamp (meta, roles).
+
+    The tables are shared by every request, so nothing may change one (`ResultsTable.with_recipe` copies), and only the
+    `CACHE_MAX_TABLES` most recently used (`CACHE_MAX_ROWS` rows in all) are kept."""
     run = get_run(run_id)
     st = store()
-    version = st.results_version(run_id) + (run["status"],)
+    version = st.results_version(run_id) + (run["status"], run.get("updated"), st.notices_version(run_id))
     with _CACHE_LOCK:
         hit = _CACHE.get(run_id)
         if hit and hit[0] == version:
+            _CACHE.move_to_end(run_id)
             return hit[1]
     table = shaped.ResultsTable(run, st.results(run_id), st.notices(run_id), _ligand_info(run))
     with _CACHE_LOCK:
         _CACHE[run_id] = (version, table)
+        _CACHE.move_to_end(run_id)
+        while len(_CACHE) > CACHE_MAX_TABLES or (len(_CACHE) > 1 and sum(len(t.rows) for _, t in _CACHE.values()) > CACHE_MAX_ROWS):
+            _CACHE.popitem(last=False)
     return table
 
 
@@ -613,11 +631,41 @@ def _check_method(method: str) -> None:
         raise _invalid("E_METHOD", "method must be 'minmax', 'rank', or 'rrf'", cause=f"Got '{method}'.")
 
 
-def _parse_weights(text: str) -> List[Term]:
+def _direction_of(source: str, table: shaped.ResultsTable) -> Optional[str]:
+    """The direction the server itself knows for a source `<engine>.<field>`: what the engine's results of this screen say of its score
+    (else its catalogue entry), the adapters' extras (`cnn_affinity` is higher-is-better, `ki_uM` lower), the efficiencies; None when
+    nothing says (a count such as `n_poses` is neither)."""
+    engine, _, field = source.partition(".")
+    if field == "score":
+        for row in table.rows:
+            cell = row["engines"].get(engine)
+            if cell and cell.get("direction"):
+                return cell["direction"]
+        return table.metrics.get(engine, {}).get("direction")
+    if field in ("ligand_efficiency", "lle"):
+        return "higher_better"
+    return (shaped.EXTRA_META.get(field) or {}).get("direction")
+
+
+def _term(source: Any, weight: Any, direction: Any, table: shaped.ResultsTable) -> Term:
+    """One term of a recipe. A direction that is not given is the server's own knowledge of the source: a term never silently
+    reads lower-is-better, which would invert CNNaffinity, pKd and every probability. A source the server cannot place needs one."""
+    if not isinstance(source, str) or not source:
+        raise TypeError("source")
+    if direction is None:
+        direction = _direction_of(source, table)
+        if direction is None:
+            raise _invalid("E_WEIGHTS", f"The direction of '{source}' is not known.",
+                           cause="Say whether lower or higher is better with direction: 'lower_better' or 'higher_better'.")
+    if direction not in ("lower_better", "higher_better"):
+        raise _invalid("E_WEIGHTS", f"'{direction}' is not a direction.", cause="direction is 'lower_better' or 'higher_better'.")
+    return Term(source, float(weight), direction == "higher_better")
+
+
+def _parse_weights(text: str, table: shaped.ResultsTable) -> List[Term]:
     try:
         doc = json.loads(text)
-        terms = [Term(t["source"], float(t["weight"]), t.get("direction", "lower_better") == "higher_better")
-                 for t in (doc["terms"] if isinstance(doc, dict) else doc)]
+        terms = [_term(t["source"], t["weight"], t.get("direction"), table) for t in (doc["terms"] if isinstance(doc, dict) else doc)]
     except (ValueError, KeyError, TypeError):
         raise _invalid("E_WEIGHTS", "weights must be JSON: [{source, weight, direction}, ...]")
     _check_terms(terms)
@@ -633,12 +681,33 @@ def _check_terms(terms: List[Term]) -> None:
         raise _invalid("E_WEIGHTS", "At least one weight must be above zero.")
 
 
-def _terms_for(preset: Optional[str], weights: Optional[str], run_id: str) -> Optional[List[Term]]:
+def _ranking_in_force(run: Dict[str, Any], table: shaped.ResultsTable, preset: Optional[str], method: Optional[str],
+                      weights: Optional[str]) -> Optional[Tuple[List[Term], str, str]]:
+    """(terms, method, source) of the ranking a request is made under, or None for the engines' own ranking.
+
+    What the request names wins, `weights` before `preset` (the method is `minmax` unless it names one). A request that names neither is
+    ranked by the recipe saved for the screen (`POST /ranking`, API_CONTRACT 8.13), with the method it was saved with: saving is what
+    makes a recipe the ranking of its screen, so the table, the CSV, the export and the report all follow it (UX_SPEC 6.6: the server
+    recomputes, so exports match exactly)."""
+    if method is not None:
+        _check_method(method)
     if weights:
-        return _parse_weights(weights)
+        return _parse_weights(weights, table), method or "minmax", "weights"
     if preset:
-        return _preset_terms(preset)
+        return _preset_terms(preset), method or "minmax", "preset"
+    saved = store().get_ranking(run["id"])
+    if saved and saved.get("terms"):
+        return _terms_of(saved), method or saved.get("method") or "minmax", "saved"
     return None
+
+
+def ranked_table_for(run_id: str, preset: Optional[str] = None, method: Optional[str] = None,
+                     weights: Optional[str] = None) -> shaped.ResultsTable:
+    """The shaped table under the ranking in force (`_ranking_in_force`): a copy whose ranks are the recipe's (`ResultsTable.with_recipe`),
+    or the cached table itself when the screen is ranked by its engines alone."""
+    table = table_for(run_id)
+    rank = _ranking_in_force(get_run(run_id), table, preset, method, weights)
+    return table.with_recipe(*rank) if rank else table
 
 
 def _decorate(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -667,7 +736,7 @@ def _decorate(row: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def _page_row(row: Dict[str, Any], ranked: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+def _page_row(row: Dict[str, Any], ranked: Dict[str, Dict[str, Any]], hits: frozenset = frozenset()) -> Dict[str, Any]:
     entry = ranked.get(row["ligand"])
     engines: Dict[str, Dict[str, Any]] = {}
     for e, c in row["engines"].items():
@@ -688,12 +757,15 @@ def _page_row(row: Dict[str, Any], ranked: Dict[str, Dict[str, Any]]) -> Dict[st
             cell_out["ligand_efficiency"] = c["ligand_efficiency"]
         if c.get("lle") is not None:
             cell_out["lle"] = c["lle"]
+        if c.get("na_tz") is not None:
+            cell_out["na_tz"] = c["na_tz"]                        # why ADG-NA-TZ-CAPTURE is on the row, without a request per molecule
         engines[e] = cell_out
     out: Dict[str, Any] = {
         "ligand": row["ligand"], "rank": row["rank"],
         "combined": shaped.figure(entry["combined_score"], "consensus") if entry and entry["combined_score"] is not None
         else (None if not entry else shaped.missing("a term of this ranking is missing", basis="consensus")),
         "complete": entry["complete"] if entry else None, "control": row["control"],
+        "is_hit": row["ligand"] in hits,
         "flags": row["flags"], "flex": row["flex"] or None, "smiles": row.get("smiles"), "status": row["status"],
         "problems": row["problems"], "thumbnail_url": None,
         "engines": engines,
@@ -707,60 +779,58 @@ def _page_row(row: Dict[str, Any], ranked: Dict[str, Dict[str, Any]]) -> Dict[st
 # ---- GET /runs/{id}/results --------------------------------------------------------------------
 @router.get("/runs/{run_id}/results", response_model=Union[ResultsEnvelope, PageOfLigandResultRow],
             response_model_exclude_unset=True, responses=_errors(404, 422))
-def results(run_id: str, preset: Optional[str] = None, method: str = "minmax", weights: Optional[str] = None,
-            cursor: Optional[str] = None, limit: Optional[int] = Query(None, ge=1, le=MAX_LIMIT),
+def results(run_id: str, preset: Optional[str] = None, method: Optional[str] = Query(None, description="`minmax`, `rank` or `rrf`: how a ranking normalises its terms (default `minmax`, or the method the screen's saved ranking was saved with)"),
+            weights: Optional[str] = None, cursor: Optional[str] = None, limit: Optional[int] = Query(None, ge=1, le=MAX_LIMIT),
             sort: Optional[str] = None, filter: List[str] = Query(default_factory=list), q: Optional[str] = None,
             engine: Optional[str] = None, include_failed: int = 1) -> Dict[str, Any]:
-    run = get_run(run_id)
-    _check_method(method)
-    terms = _terms_for(preset, weights, run_id)
+    """Every result row (without `cursor` and `limit`) or a page of one row per molecule. A ranking applies to both: the one the request
+    names (`weights`, `preset`), else the one saved for the screen (`POST /ranking`), else the engines' own order."""
+    get_run(run_id)
+    if method is not None:
+        _check_method(method)
     st = store()
-    score_table = st.score_table(run_id)
-    ranking = consensus.combine(score_table, terms, method) if terms else None
     if cursor is None and limit is None:
         rows = [_decorate(r) for r in st.results(run_id, engine=engine)
                 if include_failed or r["status"] == "done"]
         out: Dict[str, Any] = {"results": rows}
-        if ranking is not None:
-            out["ranking"] = ranking
+        if weights or preset or st.get_ranking(run_id):                 # the shaped table is built only for a ranking to combine
+            ranked = ranked_table_for(run_id, preset, method, weights)
+            if ranked.recipe is not None:
+                out["ranking"] = ranked.ranking
         return out
-    table = table_for(run_id)
+    table = ranked_table_for(run_id, preset, method, weights)
     clauses = shaped.split_filters(filter)
     try:
-        page = table.page(sort, clauses, q, cursor, limit or DEFAULT_LIMIT)
+        page = table.page(sort, clauses, q, cursor, limit or DEFAULT_LIMIT, include_failed=bool(include_failed))
     except ValueError as exc:
         code = "E_CURSOR" if "cursor" in str(exc) else "E_FILTER"
         raise _invalid(code, str(exc))
-    ranked = {r["ligand"]: r for r in ranking or []}
-    if ranking:                       # rank by the chosen recipe instead of the main engine alone
-        for position, entry in enumerate((r for r in ranking if r["complete"]), 1):
-            if entry["ligand"] in {r["ligand"] for r in page["rows"]}:
-                next(r for r in page["rows"] if r["ligand"] == entry["ligand"])["rank"] = position
-    rows = [_page_row(r, ranked) for r in page["rows"] if include_failed or r["status"] != "failed"]
+    hits = table.hit_set()
+    rows = [_page_row(r, table.combined, hits) for r in page["rows"]]
     columns = [ResultScoreColumn(id=engine_id, engine=engine_id, label=metric.get("label", engine_id),
                                  unit=metric.get("unit"), direction=metric.get("direction"),
                                  description=metric.get("what"), primary=engine_id == table.main_engine)
                for engine_id, metric in table.metrics.items()]
-    return {"rows": rows, "columns": columns, "next_cursor": page["next_cursor"], "total": page["total"],
-            "total_is_estimate": page["total_is_estimate"], "unfiltered": page["unfiltered"], "hidden": page["hidden"],
-            "applied": {"sort": sort or "", "filter": ";".join(clauses), "q": q or ""}}
+    out = {"rows": rows, "columns": columns, "next_cursor": page["next_cursor"], "total": page["total"],
+           "total_is_estimate": page["total_is_estimate"], "unfiltered": page["unfiltered"], "hidden": page["hidden"],
+           "applied": {"sort": sort or "", "filter": ";".join(clauses), "q": q or ""}}
+    if table.recipe is not None:
+        out["ranking"] = {k: table.recipe[k] for k in ("source", "method", "terms")}
+    return out
 
 
 # ---- GET /runs/{id}/results.csv ----------------------------------------------------------------
-@router.get("/runs/{run_id}/results.csv", response_class=CsvResponse,
-            responses={200: {"description": "The table as CSV, one row per molecule, with `Content-Disposition: attachment`.",
-                             "content": {"text/csv": {"schema": {"type": "string"}}}}, **_json_errors(404, 422)})
-def results_csv(run_id: str, preset: Optional[str] = None, method: str = "minmax", weights: Optional[str] = None,
-                header: int = Query(0, ge=0, le=1, description="1: `#` comment lines with the Sentence and provenance first"),
-                bom: bool = Query(False, description="Prepend UTF-8 BOM for Excel compatibility"),
-                filter: List[str] = Query(default_factory=list), q: Optional[str] = None, sort: Optional[str] = None) -> Response:
-    """The results as CSV (API_CONTRACT 8.10): the existing columns first, then `status`, `error`, `code`, `state`, the
-    flexibility columns, `torsional_term_kcal`, `seed`, `stop_reason`, `control_role`, `formal_charge`, protonation,
-    receptor/water/validity metadata and `record_hash`. The paging filters export exactly what is shown."""
-    run = get_run(run_id)
-    _check_method(method)
-    terms = _terms_for(preset, weights, run_id)
+def _export_view(run: Dict[str, Any], run_id: str, preset: Optional[str], method: Optional[str], weights: Optional[str],
+                 filter: List[str], q: Optional[str], sort: Optional[str]) -> Tuple[shaped.ResultsTable, Optional[List[Term]], str, Optional[List[str]]]:
+    """What the CSV and the workbook are made of: the table under the ranking in force, that ranking's terms and method (None and
+    `minmax` when the engines rank alone), and the molecules of the filtered, sorted view (None for all of them)."""
+    if method is not None:
+        _check_method(method)
     table = table_for(run_id)
+    rank = _ranking_in_force(run, table, preset, method, weights)
+    terms, how = (rank[0], rank[1]) if rank else (None, "minmax")
+    if rank:
+        table = table.with_recipe(*rank)
     names = None
     clauses = shaped.split_filters(filter)
     if clauses or q or sort:
@@ -769,7 +839,23 @@ def results_csv(run_id: str, preset: Optional[str] = None, method: str = "minmax
         except ValueError as exc:
             raise _invalid("E_FILTER", str(exc))
         names = [r["ligand"] for r in rows]
-    text = shaped.csv_text(run, table, store().score_table(run_id), terms, method, names=names, header_comments=bool(header), bom=bool(bom))
+    return table, terms, how, names
+
+
+@router.get("/runs/{run_id}/results.csv", response_class=CsvResponse,
+            responses={200: {"description": "The table as CSV, one row per molecule, with `Content-Disposition: attachment`.",
+                             "content": {"text/csv": {"schema": {"type": "string"}}}}, **_json_errors(404, 422)})
+def results_csv(run_id: str, preset: Optional[str] = None, method: Optional[str] = None, weights: Optional[str] = None,
+                header: int = Query(0, ge=0, le=1, description="1: `#` comment lines with the Sentence and provenance first"),
+                bom: bool = Query(False, description="Prepend UTF-8 BOM for Excel compatibility"),
+                filter: List[str] = Query(default_factory=list), q: Optional[str] = None, sort: Optional[str] = None) -> Response:
+    """The results as CSV (API_CONTRACT 8.10): the existing columns first, then `status`, `error`, `code`, `state`, the
+    flexibility columns, `torsional_term_kcal`, `seed`, `stop_reason`, `control_role`, `formal_charge`, protonation,
+    receptor/water/validity metadata and `record_hash`. The paging filters export exactly what is shown. Under a ranking
+    (the request's `preset` or `weights`, else the one saved for the screen) the columns are `ligand,combined_score,complete,<terms>`."""
+    run = get_run(run_id)
+    table, terms, how, names = _export_view(run, run_id, preset, method, weights, filter, q, sort)
+    text = shaped.csv_text(run, table, table.score_table(derived=bool(terms)), terms, how, names=names, header_comments=bool(header), bom=bool(bom))
     return Response(text, media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="ligandry_{run_id}.csv"'})
 
@@ -778,23 +864,13 @@ def results_csv(run_id: str, preset: Optional[str] = None, method: str = "minmax
             responses={200: {"description": "Multi-sheet Excel workbook (`Results` and `Units & Metadata`).",
                              "content": {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {"schema": {"type": "string", "format": "binary"}}}},
                        **_json_errors(404, 422)})
-def results_xlsx(run_id: str, preset: Optional[str] = None, method: str = "minmax", weights: Optional[str] = None,
+def results_xlsx(run_id: str, preset: Optional[str] = None, method: Optional[str] = None, weights: Optional[str] = None,
                  filter: List[str] = Query(default_factory=list), q: Optional[str] = None, sort: Optional[str] = None) -> Response:
-    """Publication Excel workbook (`Results` with units in headers + `Units & Metadata` sheet)."""
+    """Publication Excel workbook (`Results` with units in headers + `Units & Metadata` sheet), ranked like the CSV."""
     from ..xlsx import results_xlsx_bytes
     run = get_run(run_id)
-    _check_method(method)
-    terms = _terms_for(preset, weights, run_id)
-    table = table_for(run_id)
-    names = None
-    clauses = shaped.split_filters(filter)
-    if clauses or q or sort:
-        try:
-            rows = table.sort(table.filter(table.rows, clauses, q), sort)
-        except ValueError as exc:
-            raise _invalid("E_FILTER", str(exc))
-        names = [r["ligand"] for r in rows]
-    payload = results_xlsx_bytes(run, table, store().score_table(run_id), terms, method, names=names)
+    table, terms, how, names = _export_view(run, run_id, preset, method, weights, filter, q, sort)
+    payload = results_xlsx_bytes(run, table, table.score_table(derived=bool(terms)), terms, how, names=names)
     return Response(payload,
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="ligandry_{run_id}.xlsx"'})
@@ -839,7 +915,7 @@ def results_summary(run_id: str, hit_rule: Optional[str] = Query(None, descripti
         if values:
             best, worst = (values[0], values[-1]) if table.metrics.get(e, {}).get("direction", "lower_better") == "lower_better" else (values[-1], values[0])
             per_engine[e] = {"docked": len(values), "best": shaped.figure(best, "results", unit=table.metrics.get(e, {}).get("unit")),
-                             "median": shaped.figure(values[len(values) // 2], "results", unit=table.metrics.get(e, {}).get("unit")),
+                             "median": shaped.figure(statistics.median(values), "results", unit=table.metrics.get(e, {}).get("unit")),
                              "worst": shaped.figure(worst, "results", unit=table.metrics.get(e, {}).get("unit")),
                              **rec_prov}
         else:
@@ -859,6 +935,7 @@ def results_summary(run_id: str, hit_rule: Optional[str] = Query(None, descripti
         text = (f"{n} of {out['counts']['scored']} molecules {'is' if n == 1 else 'are'} {rule.get('text', 'hits')}."
                 if rule.get("applicable", True) else rule.get("text", ""))
     out["found"] = {"text": text, "hits": n, "rule": rule, "hit_names": out.get("hit_names", []),
+                    "hit_names_truncated": bool(out.get("hit_names_truncated", False)),
                     "hit_gated": hit_gated, "hit_gate": hit_gate,
                     "comparable": {"protein": True, "box": True, "flexibility": True, "engine_versions": True, "seeds": True,
                                    "text": ["same protein", "same box", "same flexibility settings"] + (
@@ -882,8 +959,9 @@ def results_aggregates(run_id: str, top_n: int = Query(20, ge=1, le=1000), bins:
 
 
 # ---- one molecule ------------------------------------------------------------------------------
-def _row_or_404(run_id: str, ligand: str) -> Tuple[shaped.ResultsTable, Dict[str, Any]]:
-    table = table_for(run_id)
+def _row_or_404(run_id: str, ligand: str, ranked: bool = False) -> Tuple[shaped.ResultsTable, Dict[str, Any]]:
+    """The table (under the screen's ranking when `ranked`) and the row of a molecule, or 404."""
+    table = ranked_table_for(run_id) if ranked else table_for(run_id)
     row = next((r for r in table.rows if r["ligand"] == ligand), None)
     if row is None:                               # never answer with another molecule (HT22)
         raise LigandryError(404, "E_NOT_FOUND", "That molecule is not in this screen.",
@@ -895,19 +973,19 @@ def _row_or_404(run_id: str, ligand: str) -> Tuple[shaped.ResultsTable, Dict[str
 @router.get("/runs/{run_id}/results/{ligand}", response_model=LigandDetail, response_model_exclude_unset=True,
             responses=_errors(404))
 def result_detail(run_id: str, ligand: str) -> Dict[str, Any]:
-    table, row = _row_or_404(run_id, ligand)
+    table, row = _row_or_404(run_id, ligand, ranked=True)             # the rank here is the one the table shows
     run = table.run
     base = f"/api/runs/{run_id}/results/{ligand}"
     scored = len(table.ranked_names)
     rank = ({"position": row["rank"], "of": scored, "top_pct": round(100.0 * row["rank"] / scored, 2)}
             if row["rank"] else None)
     meta = run.get("meta") or {}
-    sum_doc = shaped.summary(table)
+    sum_doc = shaped.summary(table.base or table)
     out: Dict[str, Any] = {
         "ligand": ligand, "smiles": row.get("smiles"), "rank": rank, "control": row["control"],
         "hit_gated": bool(sum_doc.get("hit_gated", False)),
         "hit_gate": sum_doc.get("hit_gate"),
-        "is_hit": False if sum_doc.get("hit_gated") else (ligand in set(sum_doc.get("hit_names") or [])),
+        "is_hit": ligand in table.hit_set(),                         # the whole list: the summary's `hit_names` is only a preview
         "flags": row["flags"], "flex": row["flex"] or None, "status": row["status"], "problems": row["problems"],
         "engines": row["engines"],
         "provenance": {"versions": meta.get("versions", {}), "seeds": meta.get("seeds", {}), "box": meta.get("box"),
@@ -1001,7 +1079,8 @@ def result_explain(run_id: str, ligand: str, field: str = Query(..., description
 class TermIn(BaseModel):
     source: str
     weight: float
-    direction: str = Field("lower_better", pattern="^(lower_better|higher_better)$")
+    direction: Optional[str] = Field(None, pattern="^(lower_better|higher_better)$",
+                                     description="omitted: the direction the server knows for the source (422 `E_WEIGHTS` when it knows none)")
 
 
 class RankingIn(BaseModel):
@@ -1013,11 +1092,15 @@ def _terms_of(spec: Dict[str, Any]) -> List[Term]:
     return [Term(t["source"], float(t["weight"]), t.get("direction") == "higher_better") for t in spec.get("terms", [])]
 
 
+EFFICIENCY_UNITS = {"ligand_efficiency": "kcal/(mol·atom)", "lle": "pKd − logP"}      # the derived columns a recipe may name (LE and LLE)
+
+
 def _ranking_doc(run_id: str) -> Dict[str, Any]:
     st = store()
     run = st.get_run(run_id)
     saved = st.get_ranking(run_id)
-    table = st.score_table(run_id)
+    shaped_table = table_for(run_id)
+    table = shaped_table.score_table(derived=True)
     available: Dict[str, Dict[str, Any]] = {}
     for r in st.results(run_id):
         if r["status"] != "done":
@@ -1029,6 +1112,12 @@ def _ranking_doc(run_id: str) -> Dict[str, Any]:
                                           "unit": meta.get("unit"),
                                           "direction": r.get("direction") if key == "score" and r.get("direction")
                                           else meta.get("direction")})
+    for row in shaped_table.rows:                          # the efficiencies are derived by the table, not stored: a recipe can still rank on them
+        for engine, cell in row["engines"].items():
+            for key, unit in EFFICIENCY_UNITS.items():
+                if isinstance(cell.get(key), dict) and cell[key].get("value") is not None:
+                    available.setdefault(f"{engine}.{key}", {"source": f"{engine}.{key}", "label": f"{engine}.{key}", "engine": engine,
+                                                             "unit": unit, "direction": "higher_better"})
     terms = _terms_of(saved) if saved else []
     method = (saved or {}).get("method", "minmax")
     normalised = consensus.normalised_columns(table, terms, method) if terms else {"ligands": [], "columns": {}, "pareto": []}
@@ -1063,10 +1152,17 @@ def get_ranking(run_id: str) -> Dict[str, Any]:
 @router.post("/runs/{run_id}/ranking", response_model=RankingDoc, response_model_exclude_unset=True,
              responses=_errors(404, 422))
 def save_ranking(run_id: str, body: RankingIn) -> Dict[str, Any]:
+    """Save a recipe as the ranking of the screen: from now on the table, the CSV and workbook, the export and the report are ranked by it
+    (a request that names its own `preset` or `weights` still gets that one). A term without a `direction` takes the server's own
+    knowledge of its source and is stored with it (422 `E_WEIGHTS` when the server cannot place the source)."""
     get_run(run_id)
     _check_method(body.method)
-    _check_terms([Term(t.source, t.weight, t.direction == "higher_better") for t in body.terms])
-    store().set_ranking(run_id, {"terms": [t.model_dump() for t in body.terms], "method": body.method})
+    table = table_for(run_id)
+    terms = [_term(t.source, t.weight, t.direction, table) for t in body.terms]
+    _check_terms(terms)
+    store().set_ranking(run_id, {"terms": [{"source": t.source, "weight": t.weight,
+                                            "direction": "higher_better" if t.higher_better else "lower_better"} for t in terms],
+                                 "method": body.method})
     return _ranking_doc(run_id)
 
 

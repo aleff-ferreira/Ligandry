@@ -44,8 +44,9 @@ PRESETS: Dict[str, List[Term]] = {
     "tri_paradigm": [Term("autodock-gpu.score", 0.34, higher_better=False),
                      Term("gnina.cnn_affinity", 0.33, higher_better=True),
                      Term("boltz2.binder_probability", 0.33, higher_better=True)],
+    # Ligand efficiency is -score / heavy atoms: higher is better, like in every table (`ResultsTable.score_table(derived=True)` holds the column).
     "efficiency_consensus": [Term("autodock-gpu.score", 0.4, higher_better=False),
-                             Term("autodock-gpu.ligand_efficiency", 0.3, higher_better=False),
+                             Term("autodock-gpu.ligand_efficiency", 0.3, higher_better=True),
                              Term("gnina.cnn_affinity", 0.3, higher_better=True)],
 }
 LEGACY_IDS = {"vina+cnn": "vina_cnn", "dbsa-legacy": "dbsa_legacy"}

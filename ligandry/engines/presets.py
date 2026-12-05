@@ -237,7 +237,7 @@ RECIPES: Tuple[Recipe, ...] = (
            method="rrf"),
     Recipe("efficiency_consensus", "Potency + ligand efficiency (AutoDock-GPU + GNINA)",
            (Term("autodock-gpu.score", 0.4, higher_better=False),
-            Term("autodock-gpu.ligand_efficiency", 0.3, higher_better=False),
+            Term("autodock-gpu.ligand_efficiency", 0.3, higher_better=True),
             Term("gnina.cnn_affinity", 0.3, higher_better=True))),
     Recipe("dbsa", "DynamicBind affinity + pose score",
            (Term("dynamicbind.score", 0.5, higher_better=True), Term("dynamicbind.lddt", 0.5, higher_better=True)),
