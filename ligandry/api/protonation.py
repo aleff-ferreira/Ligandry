@@ -186,7 +186,8 @@ def _source(body):
     if not row:
         raise api_error(422, "E_PROTONATION_INPUT", "Choose a molecule from this set.")
     source = {"library_id": body.library_id, "ligand": row["name"]}
-    value = row.get("smiles_as_written") or row.get("smiles") or row.get("canonical")
+    kept = row["largest"] if row.get("salt_choice") == "largest" and row.get("largest") else None     # the piece the user chose to keep
+    value = kept or row.get("smiles_as_written") or row.get("smiles") or row.get("canonical")
     if value:
         return value, "smiles", row["name"], source
     files = row.get("files") or {}
