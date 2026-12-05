@@ -884,6 +884,7 @@
   "plan.target.report.additive_chain": "{resname} (Chain {chain}, ×{count})",
   "plan.target.report.hetero": "Other non-protein groups",
   "plan.target.report.hetero_chain": "{resname} (Chain {chain}) ×{count}",
+  "plan.target.report.hetero_chains": "{resname} ×{count} (chains {chains})",
   "plan.target.report.hetero_none": "Nothing found (no cofactors, ligands or metals requiring a decision).",
   "plan.target.report.hetero_guess": "guess",
   "plan.target.report.hetero_keep": "Keep as part of the protein",

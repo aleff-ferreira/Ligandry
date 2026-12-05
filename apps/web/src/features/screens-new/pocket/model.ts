@@ -56,18 +56,27 @@ export function readDraftBox(box: { center?: number[]; size?: number[] } | null 
   return { center, size };
 }
 
+/**
+ * The groups a box can be fitted around, one option for each group in each chain. The receptor lists one entry per name and chain under the same `key`,
+ * so a group found in two chains would give two options with one value, and the second could never be chosen; the value then names the chain too
+ * (`ZN:B`, which the server reads as that group in chain B). A group found once keeps its plain `key`.
+ */
 export function extractHeteroOptions(doc: ReceptorDoc | null | undefined): NormalizedHeteroOption[] {
   if (!doc) return [];
   const rawList = Array.isArray((doc as Record<string, unknown>).hetero) ? ((doc as Record<string, unknown>).hetero as Record<string, unknown>[]) : [];
+  const keyOf = (item: Record<string, unknown>) => String(item.key ?? item.resname ?? item.code ?? '').trim();
+  const times = new Map<string, number>();
+  for (const item of rawList) times.set(keyOf(item), (times.get(keyOf(item)) ?? 0) + 1);
   const out: NormalizedHeteroOption[] = [];
   for (const item of rawList) {
     const resname = String(item.resname ?? item.code ?? '').trim();
     if (!resname || resname === 'HOH' || resname === 'WAT') continue;
     const key = String(item.key ?? resname);
-    const chain = typeof item.chain === 'string' && item.chain ? ` (chain ${item.chain})` : '';
+    const chainId = typeof item.chain === 'string' && item.chain ? item.chain : null;
+    const chain = chainId ? ` (chain ${chainId})` : '';
     const role = typeof item.role_label === 'string' && item.role_label ? ` — ${item.role_label}` : '';
     const category = typeof item.category === 'string' ? item.category : undefined;
-    out.push({ key, label: `${resname}${chain}${role}`, category });
+    out.push({ key: chainId && (times.get(keyOf(item)) ?? 0) > 1 ? `${key}:${chainId}` : key, label: `${resname}${chain}${role}`, category });
   }
   return out;
 }

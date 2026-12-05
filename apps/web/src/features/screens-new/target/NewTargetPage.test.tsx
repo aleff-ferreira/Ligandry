@@ -71,37 +71,60 @@ describe('NEW.TARGET TargetReport', () => {
     expect(unexplainedDisabledControls(container)).toEqual([]);
   });
 
-  it('renders chain labels on metal cards with unique keys across chains and defaults unset histidines to auto instead of HIE', () => {
-    const metalDoc = {
-      ...COFACTOR_DOC,
-      chains: [
-        { id: 'A', residues: 200, keep: true, kind: 'protein', gaps: [] },
-        { id: 'M', residues: 200, keep: true, kind: 'protein', gaps: [] },
-      ],
-      hetero: [
-        { key: 'ZN', resname: 'ZN', chain: 'A', count: 2, atoms: 2, category: 'metal', role_label: 'zinc', default: null, choice: null, per_engine: [] },
-        { key: 'ZN', resname: 'ZN', chain: 'M', count: 2, atoms: 2, category: 'metal', role_label: 'zinc', default: null, choice: null, per_engine: [] },
-      ],
-      histidines: [
-        { id: 'M:222', near_pocket: null, from_file: null, propka: null, choice: null },
-        { id: 'M:218', near_pocket: null, from_file: null, propka: 'HID', choice: null },
-      ],
-    } as unknown as ReceptorDoc;
+  const metalDoc = {
+    ...COFACTOR_DOC,
+    chains: [
+      { id: 'A', residues: 200, keep: true, kind: 'protein', gaps: [] },
+      { id: 'M', residues: 200, keep: true, kind: 'protein', gaps: [] },
+    ],
+    hetero: [
+      { key: 'ZN', resname: 'ZN', chain: 'A', count: 2, atoms: 2, category: 'metal', role_label: 'zinc', default: null, choice: null, decision_id: 'hetero_group:ZN', per_engine: [] },
+      { key: 'ZN', resname: 'ZN', chain: 'M', count: 2, atoms: 2, category: 'metal', role_label: 'zinc', default: null, choice: null, decision_id: 'hetero_group:ZN', per_engine: [] },
+      { key: 'FE', resname: 'FE', chain: 'A', count: 1, atoms: 1, category: 'metal', role_label: 'iron', default: null, choice: null, decision_id: 'hetero_group:FE', per_engine: [] },
+    ],
+    histidines: [
+      { id: 'M:222', near_pocket: null, from_file: null, propka: null, choice: null },
+      { id: 'M:218', near_pocket: null, from_file: null, propka: 'HID', choice: null },
+    ],
+  } as unknown as ReceptorDoc;
+  const renderReport = (props: Partial<Parameters<typeof TargetReport>[0]> = {}) => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
+    return render(
       <QueryClientProvider client={qc}>
         <TooltipProvider>
-          <TargetReport receptor={normalizeReceptor(metalDoc)} onPatchChoices={vi.fn()} onPrepare={vi.fn()} preparing={false} />
+          <TargetReport receptor={normalizeReceptor(metalDoc)} onPatchChoices={vi.fn()} onPrepare={vi.fn()} preparing={false} {...props} />
         </TooltipProvider>
       </QueryClientProvider>,
     );
-    expect(screen.getAllByText('ZN (Chain A) ×2').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('ZN (Chain M) ×2').length).toBeGreaterThan(0);
+  };
+
+  it('defaults unset histidines to auto instead of HIE and names the chains of a metal without repeating a key', () => {
+    renderReport();
+    // A name found in one chain reads with its chain; one found in several is one card that lists them (F162).
+    expect(screen.getAllByText('FE (Chain A) ×1').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('ZN ×4 (chains A, M)').length).toBeGreaterThan(0);
     const s222 = screen.getByLabelText('M:222') as HTMLSelectElement;
     const s218 = screen.getByLabelText('M:218') as HTMLSelectElement;
     expect(s222.value).toBe('auto');
     expect(s218.value).toBe('HID');
     expect(screen.getByText('PROPKA: HID')).toBeTruthy();
+  });
+
+  it('F162: Keep and Remove are one choice for a residue name, so a metal in two chains is one card and its Keep answers once', () => {
+    const onPatchChoices = vi.fn();
+    const onHeteroDecision = vi.fn();
+    const { container } = renderReport({ onPatchChoices, onHeteroDecision });
+
+    expect(container.querySelectorAll('[data-hetero-group="ZN"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-hetero-action="ZN:keep"]')).toHaveLength(1);
+    expect(screen.queryByText('ZN (Chain A) ×2')).toBeNull();
+    expect(screen.queryByText('ZN (Chain M) ×2')).toBeNull();
+
+    fireEvent.click(container.querySelector('[data-hetero-action="ZN:keep"]') as HTMLElement);
+    expect(onPatchChoices).toHaveBeenCalledTimes(1);
+    expect(onPatchChoices.mock.calls[0]?.[0]).toEqual({ hetero: { ZN: 'keep' } });
+    expect(onHeteroDecision).toHaveBeenCalledTimes(1);
+    expect(onHeteroDecision).toHaveBeenCalledWith('ZN', 'keep', 'hetero_group:ZN');
   });
 });
 
