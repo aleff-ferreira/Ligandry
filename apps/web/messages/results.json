@@ -239,6 +239,7 @@
   "results.molecule.tab_energy": "Energy breakdown",
   "results.molecule.tab_contacts": "Contacts",
   "results.molecule.tab_flex": "Flexibility audit",
+  "results.molecule.flex_unaudited": "Ligandry has no audit of this molecule: it came as a PDBQT file from you, so there is no record of which of its bonds were free, or its audit is no longer on this computer. What is known is the number of free bonds each engine reported.",
   "results.molecule.pose_select": "Show pose in 3D",
   "results.molecule.pose_loading": "Loading saved poses…",
   "results.molecule.pose_unavailable": "3D coordinates for this pose are not available.",
