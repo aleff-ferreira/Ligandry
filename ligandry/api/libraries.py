@@ -31,6 +31,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections import OrderedDict
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
@@ -73,7 +74,9 @@ PUBCHEM_NAME_URL = (
     "/property/IsomericSMILES,CanonicalSMILES,ConnectivitySMILES,InChIKey,MolecularFormula,MolecularWeight,Title/JSON"
 )
 _LOCK = threading.Lock()
-_STORES: Dict[Path, LibStore] = {}
+_STORES: Dict[Path, LibStore] = {}                     # one object per set; it holds its files open only while it is among the recent ones
+_OPEN: "OrderedDict[Path, LibStore]" = OrderedDict()   # the sets that were used last, oldest first: the ones that may hold a connection
+MAX_OPEN_STORES = 24                                   # a connection is three file handles (database, -wal, -shm): 72 at most
 _SET_LOCKS: Dict[str, "threading.RLock"] = {}          # one per molecule set: the edits, the check's start and its end take turns
 PRECHECK_TEXT = {
     "SALT": "This entry has {fragments} separate pieces (a salt or a mixture). Keep the largest, or reject it.",
@@ -445,6 +448,9 @@ def _dir(library_id: str) -> Path:
 
 
 def _store(d: Path) -> LibStore:
+    """The set's store. Its object is kept, but only the most recently used `MAX_OPEN_STORES` hold their files open: the connection of
+    an older one is released (idle ones only) and opens again by itself when the set is used. A server with hundreds of sets
+    would otherwise run out of file handles on a listing."""
     path = d / "set.sqlite"
     with _LOCK:
         store = _STORES.get(path)
@@ -454,7 +460,16 @@ def _store(d: Path) -> LibStore:
             else:
                 store = LibStore(path)
             _STORES[path] = store
-        return store
+        _OPEN[path] = store
+        _OPEN.move_to_end(path)
+        excess = len(_OPEN) - MAX_OPEN_STORES
+        stale = [(p, s) for p, s in _OPEN.items() if p != path][:excess] if excess > 0 else []
+    for p, s in stale:
+        if s.close_if_idle():
+            with _LOCK:
+                if _OPEN.get(p) is s:
+                    del _OPEN[p]
+    return store
 
 
 def _set_lock(library_id: str) -> "threading.RLock":
@@ -470,6 +485,7 @@ def _set_lock(library_id: str) -> "threading.RLock":
 def _close(d: Path) -> None:
     with _LOCK:
         store = _STORES.pop(d / "set.sqlite", None)
+        _OPEN.pop(d / "set.sqlite", None)
     if store is not None:
         store.close()
 
@@ -1329,32 +1345,45 @@ def lookup_compound(body: LookupIn) -> Dict[str, Any]:
 
 
 # ---- listing and paging --------------------------------------------------------------------------------------
-def _all_summaries() -> List[Dict[str, Any]]:
-    out = []
+def _set_dirs() -> List[Path]:
+    """The folders of the sets, the most recently changed first."""
     root = _root()
     if not root.is_dir():
-        return out
+        return []
+
+    def changed(folder: Path) -> float:
+        """When the export was last written (a set is exported when it is made and when an edit changes it). The database file is not
+        a clock: closing a connection checkpoints its WAL into it, which would move a set to the top of the list."""
+        for name in ("library.json", "set.sqlite"):
+            try:
+                return (folder / name).stat().st_mtime
+            except OSError:                                               # absent, or gone between the listing and now
+                continue
+        return 0.0
+
     dirs = [p for p in root.iterdir() if p.is_dir() and ((p / "set.sqlite").is_file() or (p / "library.json").is_file())]
-    for d in sorted(dirs, key=lambda p: max((p / f).stat().st_mtime for f in ("set.sqlite", "library.json") if (p / f).exists()), reverse=True):
-        out.append({k: v for k, v in _summary(d, _store(d), preview=0).items() if k != "preview"})
-    return out
+    return sorted(dirs, key=changed, reverse=True)
+
+
+def _summaries(dirs: Sequence[Path]) -> List[Dict[str, Any]]:
+    return [{k: v for k, v in _summary(d, _store(d), preview=0).items() if k != "preview"} for d in dirs]
 
 
 @router.get("", response_model=Union[List[LibrarySummary], LibraryPage],
             responses=answers.errors(422, s422="`E_CURSOR`: the cursor belongs to another view; `E_VALIDATION` for a limit outside 1..1000"))
 def list_libraries(cursor: Optional[str] = None, limit: Optional[int] = Query(None, ge=1, le=PAGE_LIMIT), q: Optional[str] = None) -> Any:
-    """The sets, newest first, without previews. With `cursor` or `limit`: a `Page`."""
-    rows = _all_summaries()
+    """The sets, newest first, without previews. With `cursor` or `limit`: a `Page`, and only the sets on that page are summarised."""
+    dirs = _set_dirs()
     if q:
         needle = q.lower()
-        rows = [r for r in rows if needle in r["name"].lower() or needle in r["id"]]
+        dirs = [d for d in dirs if needle in d.name or needle in str(_store(d).get_meta("name") or d.name).lower()]
     if cursor is None and limit is None:
-        return rows
+        return _summaries(dirs)
     size = limit or PAGE_DEFAULT
     offset = jobs.decode_cursor(cursor, "libraries") if cursor else 0
-    page = rows[offset:offset + size]
-    return {"rows": page, "next_cursor": jobs.encode_cursor(offset + size, "libraries") if offset + size < len(rows) else None,
-            "total": len(rows), "total_is_estimate": False, "applied": {"sort": "-created_at", "filter": "", "q": q or ""}}
+    return {"rows": _summaries(dirs[offset:offset + size]),
+            "next_cursor": jobs.encode_cursor(offset + size, "libraries") if offset + size < len(dirs) else None,
+            "total": len(dirs), "total_is_estimate": False, "applied": {"sort": "-created_at", "filter": "", "q": q or ""}}
 
 
 def _project(row: Dict[str, Any], fields: Optional[str]) -> Dict[str, Any]:
