@@ -4,6 +4,9 @@
 // numbers are illustrative test data (the specification's own examples); no page reads them as rules (L2).
 import type { ConsensusPresetsDoc, Decision, DefaultsDoc, Draft, EngineDoc, Notice, Plan, SettingDefault } from '../api';
 
+/** A real receptor document of a live server (API_CONTRACT 5.2), for the pages that read one. */
+export { receptorDoc } from './receptorFixture';
+
 type Preset = NonNullable<EngineDoc['presets']>[number];
 export type PlanEngineDoc = Plan['engines'][number];
 export type DraftEngineDoc = Draft['engines'][number];

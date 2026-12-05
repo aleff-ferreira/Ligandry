@@ -22,6 +22,22 @@ export interface TargetReportProps {
   preparing: boolean;
 }
 
+/** A policy for atoms with alternate positions in words: the server holds `highest_occupancy` or the label of one position. */
+function altlocWords(value: string): string {
+  if (value === 'highest_occupancy') return copy('plan.target.report.altloc_occ');
+  if (value === 'A') return copy('plan.target.report.altloc_a');
+  if (value === 'B') return copy('plan.target.report.altloc_b');
+  return copy('plan.target.report.altloc_other', { label: value });
+}
+
+/** The choices for the alternate positions: the server's default, then every position it found in the file (A and B when it names none), and the policy it holds now. */
+function altlocOptions(receptor: NormalizedReceptor): { value: string; label: string }[] {
+  const labels = receptor.altlocLabels.length > 0 ? receptor.altlocLabels : ['A', 'B'];
+  const held = receptor.altlocChoice;
+  const all = held === 'highest_occupancy' || labels.includes(held) ? labels : [...labels, held];
+  return [{ value: 'highest_occupancy', label: altlocWords('highest_occupancy') }, ...all.map((label) => ({ value: label, label: altlocWords(label) }))];
+}
+
 export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPrepare, preparing }: TargetReportProps) {
   const [viewMode, setViewMode] = useState<'original' | 'prepared'>('original');
   const edits = useReceptorEdits(receptor.id);
@@ -126,19 +142,15 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
         </div>
       ) : null}
 
-      {/* Alternate positions */}
+      {/* Alternate positions: the server lists the positions that are in the file; the choice is the policy it holds. */}
       <div className="border-b border-line pb-4" {...planField('target', 'altloc')}>
         {receptor.altlocCount > 0 ? (
           <Select
             label={copy('plan.target.report.altlocs')}
-            help={copy('plan.target.report.altlocs_some', { count: formatCount(receptor.altlocCount), choice: receptor.altlocChoice })}
+            help={copy('plan.target.report.altlocs_some', { count: formatCount(receptor.altlocCount), choice: altlocWords(receptor.altlocChoice) })}
             value={receptor.altlocChoice}
-            options={[
-              { value: 'highest_occupancy', label: copy('plan.target.report.altloc_occ') },
-              { value: 'A', label: copy('plan.target.report.altloc_a') },
-              { value: 'B', label: copy('plan.target.report.altloc_b') },
-            ]}
-            onChange={(v) => onPatchChoices({ altloc: v as 'highest_occupancy' | 'A' | 'B' })}
+            options={altlocOptions(receptor)}
+            onChange={(v) => onPatchChoices({ altloc: v as ReceptorChoices['altloc'] })}
           />
         ) : (
           <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">

@@ -864,6 +864,7 @@
   "plan.target.report.altloc_occ": "Highest occupancy (A when equal)",
   "plan.target.report.altloc_a": "Conformer A",
   "plan.target.report.altloc_b": "Conformer B",
+  "plan.target.report.altloc_other": "Conformer {label}",
   "plan.target.report.hydrogens": "Hydrogens",
   "plan.target.report.hydrogens_auto": "Automatic",
   "plan.target.report.hydrogens_keep": "Keep the file's",
