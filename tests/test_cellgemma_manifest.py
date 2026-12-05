@@ -5,13 +5,18 @@ import importlib.util
 import json
 import math
 import re
-import tomllib
+import sys
 from pathlib import Path
 
 import pytest
 
 from ligandry import cellgemma as cg
 from ligandry.components import MANIFEST_DIR, Catalog, validate_component
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:  # pragma: no cover      the package declares Python 3.10 and CI tests it: `tomli` is its dependency there (pyproject.toml), as in ligandry/components.py
+    import tomli as tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "gen_cellgemma_manifest.py"
