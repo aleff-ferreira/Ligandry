@@ -67,6 +67,6 @@ describe('PoseRescorePage: the pose is the engine\'s pose number (N048)', () => 
     fireEvent.click(screen.getByRole('button', { name: 'Run fixed-pose rescore' }));
     await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
     expect(post.mock.calls[0]?.[0]).toBe('/api/runs/{id}/rescore');
-    expect((post.mock.calls[0]?.[1] as { body: { pose_rank: number; source_engine: string } }).body).toMatchObject({ pose_rank: 92, source_engine: 'autodock-gpu' });
+    expect((post.mock.calls[0]?.[1] as unknown as { body: { pose_rank: number; source_engine: string } }).body).toMatchObject({ pose_rank: 92, source_engine: 'autodock-gpu' });
   });
 });
