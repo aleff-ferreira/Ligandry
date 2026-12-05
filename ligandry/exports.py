@@ -455,9 +455,17 @@ def build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path,
             library_file, library_text = _library_file(run, names)
             if library_text is not None:
                 add_text(zf, f"inputs/{library_file}", library_text, count=len(names))
+            receptor_file, receptor_source = _receptor_input(run)
+            if receptor_source is not None:                          # the script reads the receptor from the zip, never from this server
+                add_file(zf, f"inputs/{receptor_file}", receptor_source)
+            else:
+                add_text(zf, "inputs/RECEPTOR_NOT_BUNDLED.txt",
+                         f"The receptor of this screen is no longer on disk, so it could not be added to this archive.\n"
+                         f"Put the prepared receptor at inputs/{receptor_file} before you run the script.\nplan_hash {plan_hash}\n")
             name = f"run.{'sbatch' if fmt == 'slurm' else 'sh'}"
             try:
-                add_text(zf, name, generate_run_script(run, fmt=fmt, flavor=flavor, library=f"inputs/{library_file}", workdir="./ligandry_run"))
+                add_text(zf, name, generate_run_script(run, fmt=fmt, flavor=flavor, library=f"inputs/{library_file}", workdir="./ligandry_run",
+                                                       receptor=f"inputs/{receptor_file}"))
             except (ValueError, KeyError) as exc:                    # said in the zip, never silently dropped
                 add_text(zf, f"{name}.NOT_GENERATED.txt", f"The script could not be generated from this screen: {exc}\nplan_hash {plan_hash}\n")
         if include.get("flex_audit_json", True):
@@ -503,6 +511,16 @@ def _result_row(run_id: str, ligand: str, engine: str) -> Optional[Dict[str, Any
     from .api.runstate import store
     rows = store().results(run_id, engine=engine, ligand=ligand)
     return rows[0] if rows else None
+
+
+def _receptor_input(run: Dict[str, Any]) -> Tuple[str, Optional[Path]]:
+    """The receptor the exported script reads: its file name inside the zip (`inputs/<name>`, the screen's own receptor file name made
+    safe, its suffix kept because the script treats `.pdbqt` and PDB receptors differently) and the file on this server, None when it is gone."""
+    raw = (run.get("config") or {}).get("receptor")
+    source = Path(str(raw)) if raw else None
+    stem = re.sub(r"[^A-Za-z0-9_.-]", "_", source.stem).strip("._") if source else ""
+    suffix = re.sub(r"[^A-Za-z0-9.]", "", source.suffix.lower()) if source else ""
+    return f"{stem or 'receptor'}{suffix or '.pdb'}", (source if source is not None and source.is_file() else None)
 
 
 def _library_file(run: Dict[str, Any], names: Sequence[str]) -> tuple:
