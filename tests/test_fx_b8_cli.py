@@ -18,7 +18,9 @@ from pathlib import Path
 
 import pytest
 
-from ligandry import cli
+from ligandry import cli, settings, updater
+from ligandry.installer import Prefix
+from ligandry.runstore import RunStore
 
 
 @pytest.fixture
@@ -64,11 +66,7 @@ def fake_server():
     proc.wait()
 
 
-from ligandry import settings, updater                                   # noqa: E402
-from ligandry.installer import Prefix                                    # noqa: E402
-from ligandry.runstore import RunStore                                   # noqa: E402
-
-RELEASE = {"current_version": "0.0.1", "latest_version": "9.9.9", "tag_name": "v9.9.9", "update_available": True, "published_at": None,
+RELEASE ={"current_version": "0.0.1", "latest_version": "9.9.9", "tag_name": "v9.9.9", "update_available": True, "published_at": None,
            "html_url": "https://example.test/releases/v9.9.9", "wheel_url": "https://example.test/ligandry-9.9.9-py3-none-any.whl",
            "sha256_url": "https://example.test/ligandry-9.9.9-py3-none-any.whl.sha256", "checked_at": "2026-12-05T00:00:00.000Z", "note": None}
 
