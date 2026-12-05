@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -86,6 +87,88 @@ def prepared_at(home: Path) -> "updater.PreparedUpdate":
     wheel.write_bytes(b"wheel")
     return updater.PreparedUpdate(launcher_py=home / "prefix" / "envs" / "launcher" / "bin" / "python", uv_cmd="uv", wheel_path=wheel,
                                   sha256="0" * 64, target_version="9.9.9", tmp_dir=work)
+
+
+# ---- F150: server.log ------------------------------------------------------------------------------------------------------------------
+def test_the_server_log_is_private_and_rotated_at_start_instead_of_growing_for_ever(home, monkeypatch):
+    """The detached server's output went to an append-only, world-readable file (mode 0644, 11 MB and 162,000 lines on a real install)."""
+    monkeypatch.setattr(cli, "SERVER_LOG_BYTES", 1000)
+    path = home / "data" / "logs" / "server.log"
+    path.parent.mkdir(parents=True)
+    path.write_text("an old line\n" * 200)                                    # 2,400 bytes, over the 1,000 of this test
+    path.chmod(0o644)
+    with cli._open_server_log(path) as fh:                                    # past the limit: the old file is kept as .1, a new one starts
+        fh.write(b"new line\n")
+    assert (path.with_name("server.log.1")).read_text().startswith("an old line") and path.read_bytes() == b"new line\n"
+    assert path.stat().st_mode & 0o777 == 0o600
+    for generation in range(2, 7):                                            # only the newest few are kept
+        path.write_text("x" * 2000)
+        with cli._open_server_log(path):
+            pass
+    assert sorted(p.name for p in path.parent.iterdir()) == ["server.log", "server.log.1", "server.log.2", "server.log.3"]
+    path.write_text("small")                                                  # under the limit: appended to, mode fixed
+    path.chmod(0o666)
+    with cli._open_server_log(path) as fh:
+        fh.write(b" more")
+    assert path.read_bytes() == b"small more" and path.stat().st_mode & 0o777 == 0o600
+
+
+def test_the_access_log_keeps_failed_requests_and_drops_the_polling_unless_log_detail_is_debug():
+    import logging
+
+    def record(status):
+        return logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d', ("127.0.0.1:1", "GET", "/api/status", "1.1", status), None)
+
+    quiet = cli._server_log_config("info")
+    keep = quiet["filters"]["failed_requests_only"]["()"]()
+    assert keep.filter(record(200)) is False and keep.filter(record(304)) is False
+    assert keep.filter(record(404)) is True and keep.filter(record(500)) is True
+    assert keep.filter(logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, "odd line", None, None)) is True       # never lose what it cannot read
+    assert quiet["loggers"]["uvicorn.access"]["filters"] == ["failed_requests_only"]
+    assert "filters" not in cli._server_log_config("debug")["loggers"]["uvicorn.access"]                                      # Log detail: debug logs everything
+
+
+def test_a_real_detached_server_writes_a_private_log_without_the_polling(home, capsys, monkeypatch):
+    from tests.test_web_hosting import built_site, free_port, http
+
+    built_site(home / "web")
+    monkeypatch.setenv("LIGANDRY_WEB_DIR", str(home / "web"))
+    port = free_port()
+    try:
+        assert cli.main(["setup", "--no-browser", "--no-wait", "--port", str(port)]) == 0
+        for _ in range(3):
+            http(f"http://127.0.0.1:{port}/api/health")                                     # polling
+        with pytest.raises(urllib.error.HTTPError):
+            http(f"http://127.0.0.1:{port}/api/no-such-route")                              # a failure someone may want to find
+        log = home / "data" / "logs" / "server.log"
+        deadline = time.monotonic() + 10
+        while "no-such-route" not in log.read_text(errors="replace") and time.monotonic() < deadline:
+            time.sleep(0.1)
+        text = log.read_text(errors="replace")
+        assert "/api/no-such-route" in text and "401" in text                               # signed out: refused, and the refusal is on record
+        assert "GET /api/health" not in text
+        assert log.stat().st_mode & 0o777 == 0o600
+    finally:
+        cli.main(["stop"])
+
+
+def test_log_detail_debug_makes_the_server_log_every_request(home, capsys, monkeypatch):
+    from tests.test_web_hosting import built_site, free_port, http
+
+    built_site(home / "web")
+    monkeypatch.setenv("LIGANDRY_WEB_DIR", str(home / "web"))
+    settings.apply({"advanced": {"log_level": "debug"}})
+    port = free_port()
+    try:
+        assert cli.main(["setup", "--no-browser", "--no-wait", "--port", str(port)]) == 0
+        http(f"http://127.0.0.1:{port}/api/health")
+        log = home / "data" / "logs" / "server.log"
+        deadline = time.monotonic() + 10
+        while "GET /api/health" not in log.read_text(errors="replace") and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert "GET /api/health" in log.read_text(errors="replace")
+    finally:
+        cli.main(["stop"])
 
 
 # ---- F136: `ligandry install` is the installer's own terminal face --------------------------------------------------------------------
