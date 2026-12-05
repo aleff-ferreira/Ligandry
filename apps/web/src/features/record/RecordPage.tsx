@@ -4,14 +4,33 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { api, asAppError, keys, recordQuery, runQuery, unwrap } from '../../shared/api';
-import { formatCount, formatHash, formatRelative } from '../../shared/lib';
+import { formatHash, formatRelative } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { useBreadcrumb } from '../../shared/shell';
-import { Banner, Button, CodeBlock, CopyField, EngineChip, ErrorPanel, Skeleton, Tag, TextArea, useCopy, useToast } from '../../shared/ui';
+import { Banner, Button, CodeBlock, CopyField, EngineChip, ErrorPanel, Skeleton, StatusPill, Tag, TextArea, useCopy, useToast, type StateKind } from '../../shared/ui';
+import { hostLine, type RecordHost } from './host';
 import { bibtexOf, methodsNeedsChoice } from './methods';
+import { seedList, seedRowsOf, verifyOutcome, verifyRowsOf, type Verdict, type VerifyDocLike } from './verification';
 
+const VERDICT_KIND: Record<Verdict, StateKind> = { matches: 'ok', differs: 'heads_up', missing: 'heads_up', not_recorded: 'not_available' };
+const VERDICT_WORD: Record<Verdict, () => string> = {
+  matches: () => copy('results.record.verify_match'),
+  differs: () => copy('results.record.verify_differs'),
+  missing: () => copy('results.record.verify_missing'),
+  not_recorded: () => copy('results.record.verify_not_recorded'),
+};
+
+/**
+ * The route component. The notes box keeps what was typed (and fills itself only from a Record that has notes), so the page is
+ * keyed by the screen: the command palette's "find screen" moves /screens/A/record to /screens/B/record without remounting the
+ * route, and B must not show, or save, A's notes (F205).
+ */
 export function RecordPage() {
   const { id = 'run-finished' } = useParams({ strict: false }) as { id?: string };
+  return <RecordView key={id} id={id} />;
+}
+
+function RecordView({ id }: { id: string }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -91,7 +110,7 @@ export function RecordPage() {
     observed?: {
       versions?: Record<string, unknown> & { tools?: Record<string, unknown> };
     } | null;
-    host?: { arch?: string; gpus?: string[]; driver?: string | null; distro_version?: string | null };
+    host?: RecordHost;
     policies_applied?: Array<{ name?: string; decision?: string }>;
     inputs: typeof record.data.inputs & {
       target?: { name: string; sha256: string };
@@ -99,13 +118,7 @@ export function RecordPage() {
   };
   const targetName = data.inputs.target?.name ?? data.inputs.receptor?.filename ?? '';
   const targetSha = data.inputs.target?.sha256 ?? data.inputs.receptor?.sha256 ?? '';
-  const seedRows: Array<{ engine: string; value: number; source: string }> = Array.isArray(data.seeds)
-    ? (data.seeds as Array<{ engine: string; value: number; source: string }>)
-    : Object.entries(data.seeds ?? {}).map(([engine, list]) => ({
-        engine,
-        value: list[0] ?? 0,
-        source: 'plan',
-      }));
+  const seedRows = seedRowsOf(data.seeds, (data as { effective_seeds?: unknown }).effective_seeds);
   const isStaleBoltzTorch = (key: string, val: string) =>
     key === 'boltz2' && val.trim().toLowerCase().startsWith('torch ');
   const versionMap = (() => {
@@ -138,8 +151,13 @@ export function RecordPage() {
   const commandLines = (data.commands ?? []).map((cmd) => cmd.argv.join(' '));
   const decisions = data.decisions ?? [];
   const acks = data.acks ?? [];
-  const verifyResult = verifyHashes.data;
-  const allVerified = Boolean(verifyResult && verifyResult.library.matches && verifyResult.receptor.matches);
+  const verifyRows = verifyHashes.data
+    ? verifyRowsOf(
+        { targetName, targetSha, libraryName: data.inputs.library?.name, librarySha: data.inputs.library?.sha256 },
+        verifyHashes.data as VerifyDocLike,
+      )
+    : null;
+  const verifyVerdict = verifyRows ? verifyOutcome(verifyRows) : null;
 
   return (
     <div className="content-gutter mx-auto w-full max-w-[var(--layout-wizard-column)] space-y-6 py-6" data-record-page={id}>
@@ -171,11 +189,41 @@ export function RecordPage() {
         </div>
       </div>
 
-      {verifyResult ? (
-        <Banner
-          kind={allVerified ? 'ok' : 'heads_up'}
-          title={allVerified ? copy('results.record.verified_ok') : copy('results.record.verified_diff')}
-        />
+      {verifyRows ? (
+        <div className="space-y-3" data-record-verify="">
+          <Banner
+            kind={verifyVerdict === 'ok' ? 'ok' : verifyVerdict === 'differs' ? 'heads_up' : 'info'}
+            title={verifyVerdict === 'ok' ? copy('results.record.verified_ok') : verifyVerdict === 'differs' ? copy('results.record.verified_diff') : copy('results.record.verified_none')}
+          />
+          <div className="panel-scroll">
+            <table className="w-full border-collapse text-sm">
+              <caption className="sr-only">{copy('results.record.verify')}</caption>
+              <thead>
+                <tr className="border-b border-line-2 text-left legend">
+                  <th scope="col" className="py-2 pr-3">{copy('ui.record_page.inputs')}</th>
+                  <th scope="col" className="py-2 pr-3">{copy('results.record.verify_col_recorded')}</th>
+                  <th scope="col" className="py-2 pr-3">{copy('results.record.verify_col_now')}</th>
+                  <th scope="col" className="py-2">{copy('ui.run.problems.col.status')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {verifyRows.map((row) => (
+                  <tr key={row.id} className="border-b border-line last:border-0" data-verify-row={row.id} data-verdict={row.verdict}>
+                    <th scope="row" className="py-2 pr-3 text-left font-[500]">
+                      {row.id === 'target' ? copy('ui.targets.title') : copy('ui.molsets.title')}
+                      {row.name ? <span className="ml-2 font-[400] text-ink-2">{row.name}</span> : null}
+                    </th>
+                    <td className="mono py-2 pr-3 text-xs text-ink-2">{formatHash(row.recorded)}</td>
+                    <td className="mono py-2 pr-3 text-xs text-ink-2">{formatHash(row.now)}</td>
+                    <td className="py-2">
+                      <StatusPill kind={VERDICT_KIND[row.verdict]} word={VERDICT_WORD[row.verdict]()} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
       ) : null}
       {verifyHashes.error ? <ErrorPanel error={asAppError(verifyHashes.error)} /> : null}
 
@@ -292,10 +340,17 @@ export function RecordPage() {
         <h2 className="text-base font-[600] text-ink">{copy('ui.record_page.seeds')}</h2>
         <ul className="space-y-1">
           {seedRows.map((s) => (
-            <li key={s.engine} className="flex items-center justify-between">
+            <li key={s.engine} className="flex items-center justify-between gap-3" data-record-seed={s.engine}>
               <EngineChip engine={s.engine} full />
-              <span className="mono text-ink-2">
-                {formatCount(s.value)} ({s.source})
+              <span className="mono text-right text-ink-2">
+                {s.planned.length === 0 && s.reported.length === 0
+                  ? copy('results.record.seed_none')
+                  : [
+                      s.planned.length > 0 ? copy('results.record.seed_planned', { seeds: seedList(s.planned) }) : null,
+                      s.reported.length > 0 ? copy('results.record.seed_reported', { seeds: seedList(s.reported) }) : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
               </span>
             </li>
           ))}
@@ -322,10 +377,8 @@ export function RecordPage() {
       {hostInfo ? (
         <section className="space-y-2 panel p-5 text-sm">
           <h2 className="text-base font-[600] text-ink">{copy('ui.record_page.host')}</h2>
-          <p className="mono text-xs text-ink-2">
-            {[hostInfo.arch, hostInfo.distro_version, ...(hostInfo.gpus ?? []), hostInfo.driver ? `driver ${hostInfo.driver}` : null]
-              .filter(Boolean)
-              .join(' · ')}
+          <p className="mono text-xs text-ink-2" data-record-host="">
+            {hostLine(hostInfo as RecordHost)}
           </p>
         </section>
       ) : null}

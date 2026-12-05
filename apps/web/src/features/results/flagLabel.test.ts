@@ -9,7 +9,8 @@ describe('flagLabel (F329)', () => {
       expect(label, code).toBeTruthy();
       expect(label).not.toBe(code);
     }
-    expect(flagLabel('ADG-NA-TZ-CAPTURE')).toBe('NA atom on a zinc pseudo-atom');
+    // The same words as the flag's own button (NaTzCaptureFlag), whose popover says what the capture means.
+    expect(flagLabel('ADG-NA-TZ-CAPTURE')).toBe('NA-TZ capture');
   });
 
   it('leaves a code it has no words for to be shown as the code', () => {

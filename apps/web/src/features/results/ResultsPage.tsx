@@ -1,20 +1,23 @@
 // RESULTS (UX_SPEC 6.3, route /screens/$id/results): virtualised result grid (AC-RESULTS-02), URL-synced search/filter/sort
 // with active filter chip (AC-RESULTS-04), ScoreHistogram with table twin (AC-RESULTS-06), all eight Figure states (HT01),
 // FlexBadge, RigidStamp, and struck-through invalid scores (AC-RESULTS-05). Owner: W8, milestone M1.
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
-import { asAppError, capNote, resultSummaryQuery, resultsQuery, runQuery, type Figure as FigureDoc } from '../../shared/api';
+import { asAppError, capNote, resultSummaryQuery, resultsQuery, type Figure as FigureDoc } from '../../shared/api';
 import { EnrichmentCurve, ScatterChart, ScoreLandscape, resultAggregatesQuery, seriesFromStarts, type EnrichmentData, type LandscapeSeries, type ScatterPoint } from '../../shared/charts';
 import { FlexBadge, type FlexSummary } from '../../shared/chem';
 import { additionalUnit, controlKindWord, decodeFilters, decodeSearch, encodeFilters, encodeSearch, formatCount, formatDecimal } from '../../shared/lib';
 import { copy } from '../../shared/messages';
+import { RunStateNotice, useWatchedRun } from '../../shared/run-state';
 import { useBreadcrumb, usePageShortcut, useRunBanner, useSearchFocus } from '../../shared/shell';
 import { flagLabel } from './flagLabel';
 import { flexSummaryOf, type RawFlex } from './flexSummary';
+import { NA_TZ_CAPTURE_FLAG, NaTzCaptureFlag, type NaTzStat } from './NaTzFlag';
 import { searchBudgetSummary, searchOutcomesOf, type SearchOutcome } from './searchBudget';
+import { useDebouncedValue } from './useDebouncedValue';
 import {
   Banner,
   Button,
@@ -36,6 +39,9 @@ import {
 
 /** A scatter of fewer dots than this says nothing a table does not. */
 const MIN_SCATTER_POINTS = 3;
+
+/** How long the search box is still before the server is asked (UX_SPEC 6.3). */
+const SEARCH_DEBOUNCE_MS = 150;
 
 interface ResultCol {
   id: string;
@@ -93,6 +99,8 @@ interface RawRowInput {
       status?: string;
       /** "CODE:ligand" strings; the server's heads-ups about how this search ended (searchBudget.ts). */
       notices?: unknown;
+      /** The AutoDock4Zn NA-TZ reading of this result's poses, when its maps carry TZ pseudo-atoms (NaTzFlag.tsx). */
+      na_tz?: NaTzStat | null;
     }
   >;
   flags?: string[];
@@ -118,6 +126,8 @@ interface NormalizedResultRow {
   flags: string[];
   /** Which finished searches the engine's evaluation limit ended (searchBudget.ts). */
   searches: SearchOutcome[];
+  /** The NA-TZ reading of the engine cell whose top pose is captured, else of the first cell that has one. */
+  naTz: NaTzStat | null;
 }
 
 const ResultsUrlSchema = z.object({
@@ -217,13 +227,32 @@ function normalizeRow(raw: RawRowInput): NormalizedResultRow {
     scores,
     flags: raw.flags ?? [],
     searches: searchOutcomesOf(raw.engines),
+    naTz: naTzOf(raw.engines),
   };
 }
 
+function naTzOf(engines: RawRowInput["engines"]): NaTzStat | null {
+  let found: NaTzStat | null = null;
+  for (const cell of Object.values(engines ?? {})) {
+    const stat = cell.na_tz;
+    if (stat && (found === null || (stat.top?.captured && !found.top?.captured))) found = stat;
+  }
+  return found;
+}
+
+/**
+ * The route component. The page keeps its search, filters, picked row and cursor, so it is keyed by the screen: the command
+ * palette's "find screen" moves /screens/A/results to /screens/B/results without remounting the route, and B starts from its own
+ * view (F205).
+ */
 export function ResultsPage() {
   const { id = "run-finished" } = useParams({ strict: false }) as {
     id?: string;
   };
+  return <Results key={id} id={id} />;
+}
+
+function Results({ id }: { id: string }) {
   const navigate = useNavigate();
   const initial = useMemo(() => readInitialUrlState(), []);
   const [q, setQ] = useState(initial.q);
@@ -276,9 +305,17 @@ export function ResultsPage() {
     }
   }, [q, statusFilter, diverseMode, sortBy, scoreRange]);
 
-  const run = useQuery(runQuery(id));
-  const summary = useQuery(resultSummaryQuery(id));
-  const results = useQuery(resultsQuery(id, { q: q.trim() || undefined }));
+  // While the screen runs, the page follows it (5 s); it says so, and says what a stopped or interrupted one holds (F203).
+  const { run, pollMs } = useWatchedRun(id);
+  const summary = useQuery({ ...resultSummaryQuery(id), refetchInterval: pollMs });
+  // The search is the server's (name, SMILES or tag; the table below does not filter it again). It asks when the typing stops, and
+  // the table stays on screen while it does (F213, UX_SPEC 6.3: 150 ms debounce).
+  const serverQ = useDebouncedValue(q.trim(), SEARCH_DEBOUNCE_MS);
+  const results = useQuery({
+    ...resultsQuery(id, { q: serverQ || undefined }),
+    refetchInterval: pollMs,
+    placeholderData: keepPreviousData,
+  });
 
   useBreadcrumb([
     { label: copy("ui.screens.title"), href: "/screens" },
@@ -372,9 +409,7 @@ export function ResultsPage() {
   );
 
   const visibleRows = useMemo(() => {
-    const needle = q.trim().toLowerCase();
     const filtered = normalizedRows.filter((row) => {
-      if (needle && !row.ligand.toLowerCase().includes(needle)) return false;
       if (
         statusFilter === "done" &&
         (row.status !== "done" || row.invalid !== null)
@@ -424,7 +459,6 @@ export function ResultsPage() {
     return filtered;
   }, [
     normalizedRows,
-    q,
     statusFilter,
     diverseMode,
     hasChemotypes,
@@ -478,6 +512,8 @@ export function ResultsPage() {
         histogram?: { bins: number[]; counts: number[] };
         enrichment?: EnrichmentData | null;
         diversity?: { clusters?: number; clustered?: number } | null;
+        /** The AutoDock4Zn NA-TZ check of the run, present only when its maps carry TZ pseudo-atoms and a result was measured. */
+        na_tz?: { top_captured?: number; retyped_molecules?: number; text?: string } | null;
         per_engine?: Record<string, {
           receptor_mode?: string | null;
           cofactors_excluded?: boolean | null;
@@ -586,7 +622,7 @@ export function ResultsPage() {
 
   // The chart numbers of the whole run (server-computed bins, one lane per engine). A server without them leaves the one
   // lane the summary's histogram gives, exactly as before.
-  const aggregates = useQuery(resultAggregatesQuery(id));
+  const aggregates = useQuery({ ...resultAggregatesQuery(id), refetchInterval: pollMs });
   const primaryEngine = primaryCol ? engineKey(primaryCol.engine) : null;
   const landscapeSeries = useMemo<LandscapeSeries[]>(() => {
     const colOf = (engine: string): ResultCol | undefined => {
@@ -850,6 +886,8 @@ export function ResultsPage() {
         </div>
       </div>
 
+      <RunStateNotice id={id} run={run.data} />
+
       {isHitGated ? (
         <div data-testid="hit-gated-banner" data-hit-gated="true">
           <Banner kind="heads_up" title={copy("results.grid.hit_gated_title")}>
@@ -903,6 +941,19 @@ export function ResultsPage() {
                 })
                 .join("; "),
             })}
+          </Banner>
+        </div>
+      ) : null}
+
+      {summaryDoc?.na_tz?.text ? (
+        <div data-na-tz-summary="">
+          <Banner kind={(summaryDoc.na_tz.top_captured ?? 0) > 0 ? "heads_up" : "info"} title={summaryDoc.na_tz.text}>
+            {(summaryDoc.na_tz.retyped_molecules ?? 0) > 0
+              ? copy("results.summary.na_tz_retyped", {
+                  count: summaryDoc.na_tz.retyped_molecules,
+                  n: formatCount(summaryDoc.na_tz.retyped_molecules ?? 0),
+                })
+              : null}
           </Banner>
         </div>
       ) : null}
@@ -1095,6 +1146,7 @@ export function ResultsPage() {
             tabIndex={0}
             role="region"
             aria-label={copy('ui.results_page.title')}
+            aria-busy={results.isPlaceholderData || undefined}
             className="relative max-h-[68vh] overflow-auto rounded-2 border border-line"
           >
             <table className="w-full border-collapse text-sm">
@@ -1355,14 +1407,15 @@ export function ResultsPage() {
                       })}
                       <td className="py-2 pr-3">
                         <span className="inline-flex flex-wrap gap-1">
-                          {row.flags.map((f: string) => {
-                            const label = flagLabel(f);
-                            return (
-                              <Tag key={f}>
-                                {label ? <span title={f}>{label}</span> : <span className="mono">{f}</span>}
-                              </Tag>
-                            );
-                          })}
+                            {row.flags.map((f: string) => {
+                              if (f === NA_TZ_CAPTURE_FLAG) return <NaTzCaptureFlag key={f} ligand={row.ligand} stat={row.naTz} />;
+                              const label = flagLabel(f);
+                              return (
+                                <Tag key={f}>
+                                  {label ? <span title={f}>{label}</span> : <span className="mono">{f}</span>}
+                                </Tag>
+                              );
+                            })}
                         </span>
                       </td>
                     </tr>

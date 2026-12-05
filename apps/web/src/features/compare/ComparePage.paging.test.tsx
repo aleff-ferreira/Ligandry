@@ -17,6 +17,8 @@ vi.mock('../../shared/shell', async (importOriginal) => ({
 
 const ok = (data: unknown) => ({ data, error: undefined, response: new Response(null, { status: 200 }) }) as never;
 const applied = { sort: 'rank_a', filter: '', q: '' };
+/** The two screens a link names: Compare needs two screens in the list before it asks the server about a pair (F214). */
+const screensAB = [{ id: 'r1', name: 'Screen A', status: 'done', engines: ['gnina'] }, { id: 'r2', name: 'Screen B', status: 'done', engines: ['gnina'] }];
 const row = (i: number, cls: string) => ({ ligand: `m${String(i).padStart(3, '0')}`, rank_a: i, rank_b: 251 - i, rank_change: i - (251 - i), selectivity_class: cls, score_a: { state: 'value', value: -7, unit: 'kcal/mol', basis: 'x' }, score_b: { state: 'value', value: -6, unit: 'kcal/mol', basis: 'x' }, delta: null });
 /** 250 molecules: 50 selective for A, 20 for B, 10 shared top leads, the rest neutral: the counts the server's summary carries. */
 const rows250 = Array.from({ length: 250 }, (_, i) => row(i + 1, i < 50 ? 'selective_a' : i < 70 ? 'selective_b' : i < 80 ? 'shared_top' : 'neutral'));
@@ -51,7 +53,7 @@ afterEach(() => vi.restoreAllMocks());
 describe('ComparePage: every row, and the counts of the whole comparison', () => {
   it('shows all 250 rows read through the cursor, and the filter buttons carry the server\'s counts', async () => {
     const get = vi.spyOn(api, 'GET').mockImplementation((async (path: string, init?: { params?: { query?: Record<string, unknown> } }) => {
-      if (path === '/api/runs') return ok([{ id: 'r1', name: 'Screen A', status: 'done', engines: ['gnina'] }, { id: 'r2', name: 'Screen B', status: 'done', engines: ['gnina'] }]);
+      if (path === '/api/runs') return ok(screensAB);
       const query = init?.params?.query ?? {};
       const offset = typeof query.cursor === 'string' ? Number(query.cursor.slice(1)) : 0;
       const take = Math.min(Number(query.limit ?? 200), 100);
@@ -68,7 +70,7 @@ describe('ComparePage: every row, and the counts of the whole comparison', () =>
   });
 
   it('when the table holds only part of the rows, the buttons still carry the counts of all of them, and the page says how many it holds', async () => {
-    vi.spyOn(api, 'GET').mockImplementation((async (path: string) => (path === '/api/runs' ? ok([]) : ok({}))) as never);
+    vi.spyOn(api, 'GET').mockImplementation((async (path: string) => (path === '/api/runs' ? ok(screensAB) : ok({}))) as never);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchOnMount: false } } });
     // What the reading leaves at the cap: the first rows, the cursor that is left and the server's count and summary over all 250.
     client.setQueryData(compareQuery('r1', 'r2').queryKey, compareDoc({ rows: rows250.slice(0, 40), next_cursor: 'c40', total: 250, total_is_estimate: false, applied }) as never);
