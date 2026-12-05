@@ -225,6 +225,27 @@ describe('how a docked atom is named in the tooltip and the live region (F217)',
   });
 });
 
+describe('the keyboard walk reaches the hetero groups of the receptor (N009)', () => {
+  it('ends on the zinc: the walk is the pose, the pocket residues, then the cofactors, metals and ions, and Previous from nowhere starts there', () => {
+    const forward = makeStage();
+    forward.viewer.update(input([{ id: OPAQUE_ID, label: 'rank 1', structureText: LIGAND }]));
+    frames(400);
+    press(forward.host, ']');
+    const total = Number(/^Atom 1 of (\d+):/.exec(forward.said().at(-1) ?? '')?.[1]);
+    expect(total).toBeGreaterThan(LIGAND_ATOMS_OF_DEMO);
+    for (let i = 1; i < total; i += 1) press(forward.host, ']');
+    expect(forward.said().at(-1)).toMatch(new RegExp(`^Atom ${total} of ${total}: .*ZN`));
+    const back = makeStage();
+    back.viewer.update(input([{ id: OPAQUE_ID, label: 'rank 1', structureText: LIGAND }]));
+    frames(400);
+    press(back.host, '[');
+    expect(back.said().at(-1)).toMatch(new RegExp(`^Atom ${total} of ${total}: .*ZN`));
+  });
+});
+
+/** The demo ligand draws eleven atoms (the four hydrogens on carbon are left out). */
+const LIGAND_ATOMS_OF_DEMO = 11;
+
 describe('a pose that is taken away and shown again while it fades out (F219)', () => {
   const KEY = `pose:${OPAQUE_ID}`;
   const POSE: ViewerPoseOverlay = { id: OPAQUE_ID, label: 'rank 1', structureText: LIGAND };
