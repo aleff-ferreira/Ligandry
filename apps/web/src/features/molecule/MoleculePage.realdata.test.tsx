@@ -295,9 +295,25 @@ describe('F172: a top pose held by a TZ pseudo-atom is visible where the pose is
     return m;
   }
 
-  it('shows the flag among the badges of the molecule', async () => {
+  it('shows the flag among the badges of the molecule, in the words the Results table uses (N031)', async () => {
     const { container } = await openHeld();
-    expect(container.querySelector('[data-molecule-flag="ADG-NA-TZ-CAPTURE"]')?.textContent).toBe('NA–TZ capture');
+    expect(container.querySelector('[data-molecule-flag="ADG-NA-TZ-CAPTURE"]')?.textContent).toBe('NA-TZ capture');
+  });
+
+  it('N031: explains the flag in a popover, with the numbers of this molecule, as the Results table does', async () => {
+    const { container } = await openHeld();
+    const trigger = container.querySelector('[data-molecule-flag="ADG-NA-TZ-CAPTURE"] button') as HTMLElement;
+    expect(trigger.getAttribute('aria-label')).toBe(`NA-TZ capture of ${LIGAND}: what it means`);
+    const user = userEvent.setup();
+    await user.click(trigger);
+    const notice = await waitFor(() => {
+      const found = document.querySelector('[data-na-tz-notice]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    expect(notice.textContent).toContain('0.62 Å');
+    expect(notice.textContent).toContain('atom 7');
+    expect(notice.textContent).toContain('ADG-NA-TZ-CAPTURE');
   });
 
   it('shows the reading, and the notice that says what to make of it, with the numbers of this molecule', async () => {
@@ -320,6 +336,23 @@ describe('F172: a top pose held by a TZ pseudo-atom is visible where the pose is
     expect(marks).toContainEqual(['near', 'near, 2.10 Å']);
     expect(marks).toContainEqual(['far', '5.40 Å']);
     expect(container.querySelectorAll('[data-pose-tag="outside_box"]')).toHaveLength(1);
+  });
+});
+
+describe('N031: the flags of a molecule say what they mean, in the words of the Results table', () => {
+  it('words a flag it has words for, keeps its code as the tooltip, and shows a code it has none for as the code', async () => {
+    const doc = clone(adgMolecule) as unknown as Record<string, unknown>;
+    doc.flags = ['OVER_LIMIT', 'PREP_FAILED', 'RIGID_BODY', 'A_CODE_NOBODY_WORDED'];
+    const m = mount({ id: ADG_RUN, run: adgRun, molecule: doc, poses: adgPoses });
+    await m.router.load();
+    await screen.findByRole('heading', { name: LIGAND });
+    const flag = (code: string) => m.container.querySelector(`[data-molecule-flag="${code}"]`) as HTMLElement;
+    expect(flag('OVER_LIMIT').textContent).toBe('More free bonds than the engine accepts');
+    expect(flag('OVER_LIMIT').querySelector('[title="OVER_LIMIT"]')).toBeTruthy();
+    expect(flag('PREP_FAILED').textContent).toBe('Not prepared');
+    expect(flag('RIGID_BODY').textContent).toBe('Docked as one rigid piece');
+    expect(flag('A_CODE_NOBODY_WORDED').textContent).toBe('A_CODE_NOBODY_WORDED');
+    expect(flag('A_CODE_NOBODY_WORDED').querySelector('.mono')).toBeTruthy();
   });
 });
 

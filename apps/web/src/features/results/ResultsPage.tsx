@@ -10,12 +10,11 @@ import { asAppError, capNote, resultSummaryQuery, resultsQuery, type Figure as F
 import { EnrichmentCurve, ScatterChart, ScoreLandscape, resultAggregatesQuery, seriesFromStarts, type EnrichmentData, type LandscapeSeries, type ScatterPoint } from '../../shared/charts';
 import { FlexBadge, type FlexSummary } from '../../shared/chem';
 import { additionalUnit, controlKindWord, decodeFilters, decodeSearch, encodeFilters, encodeSearch, formatCount, formatDecimal } from '../../shared/lib';
+import { FlagTag, naTzOfEngines, type NaTzStat } from '../../shared/flags';
 import { copy } from '../../shared/messages';
 import { RunStateNotice, ScreenRoute, useWatchedRun } from '../../shared/run-state';
 import { useBreadcrumb, usePageShortcut, useRunBanner, useSearchFocus } from '../../shared/shell';
-import { flagLabel } from './flagLabel';
 import { flexSummaryOf, type RawFlex } from './flexSummary';
-import { NA_TZ_CAPTURE_FLAG, NaTzCaptureFlag, type NaTzStat } from './NaTzFlag';
 import { searchBudgetSummary, searchOutcomesOf, type SearchOutcome } from './searchBudget';
 import { useDebouncedValue } from './useDebouncedValue';
 import {
@@ -232,17 +231,8 @@ function normalizeRow(raw: RawRowInput): NormalizedResultRow {
     scores,
     flags: raw.flags ?? [],
     searches: searchOutcomesOf(raw.engines),
-    naTz: naTzOf(raw.engines),
+    naTz: naTzOfEngines(raw.engines),
   };
-}
-
-function naTzOf(engines: RawRowInput["engines"]): NaTzStat | null {
-  let found: NaTzStat | null = null;
-  for (const cell of Object.values(engines ?? {})) {
-    const stat = cell.na_tz;
-    if (stat && (found === null || (stat.top?.captured && !found.top?.captured))) found = stat;
-  }
-  return found;
 }
 
 /**
@@ -1409,15 +1399,9 @@ function Results({ id }: { id: string }) {
                       })}
                       <td className="py-2 pr-3">
                         <span className="inline-flex flex-wrap gap-1">
-                            {row.flags.map((f: string) => {
-                              if (f === NA_TZ_CAPTURE_FLAG) return <NaTzCaptureFlag key={f} ligand={row.ligand} stat={row.naTz} />;
-                              const label = flagLabel(f);
-                              return (
-                                <Tag key={f}>
-                                  {label ? <span title={f}>{label}</span> : <span className="mono">{f}</span>}
-                                </Tag>
-                              );
-                            })}
+                            {row.flags.map((f: string) => (
+                              <FlagTag key={f} code={f} ligand={row.ligand} naTz={row.naTz} />
+                            ))}
                         </span>
                       </td>
                     </tr>
