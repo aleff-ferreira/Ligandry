@@ -1495,6 +1495,12 @@ nitrogens `NA`. Three places carry the guard, none of which retypes anything the
   `GET /api/runs/{id}/results/{ligand}/poses` an `na_tz` on every pose with an NA atom and on the engine entry. A run made before this check is measured on the fly when it has at most 100 results.
 - **Redock.** 5.9: top-ranked and best-sampled recovery, the first passing rank, the metal criterion and the capture share, with `cause`.
 
+Apart from the retype, an AutoDock engine that would score a kept zinc as a plain ion (it has no term for how a metal is coordinated) raises the Decision `metal_model:<engine>` when a
+zinc lies in or within 3 Å of the box and no TZ atoms are in play: when Ligandry builds the maps, and also when the person supplied maps built without the AutoDock4Zn model (the question
+says which). Its options are `leave_engine_out` (recommended; its patch switches the engine off in the draft, `replace /engines/<i>/use` with `false`, and it is **not** recorded as an answer:
+it takes effect when the draft says so) and `dock_plain_ion` (recorded, and named in the Methods text and in a standing notice). No Policy can answer it (7.9). A receptor that carries
+TZ atoms with no supplied maps is the blocker `E_ZINC_MAPS_REQUIRED`.
+
 `plan.na_tz`: `{ engines: EngineId[]; zinc_model: { source; receptor; gpf; tz_atoms; na_tz: { r_A; epsilon_kcal_mol; well_kcal_mol } | null; oxygen_zn: ... | null }; checked; total; with_na; atoms;
 molecules: { ligand: string; atoms: { serial; name; kind: 'sulfonamide' | 'tertiary_amine' | 'aromatic_ring' | 'imine_like' | 'nitrile' | 'other'; label; neighbours: string[]; recommended: boolean; retype: boolean }[] }[];
 truncated: boolean; maps_have_n: boolean | null; retype: { molecules; atoms; rule: 'recommended' | null; sha256: string | null; entries: { ligand: string; atoms: number[] }[] } }`, present only when the check applies.
@@ -2097,21 +2103,28 @@ Files: `ligandry/prep/audit.py`, `ligandry/runstore.py` (`ligands` table), `liga
 
 Two bodies are accepted; both go through the same audit and Decision gate (FX-7, MD18).
 
-**New body** `{ plan_id: Id; name?: string }` → **201** `{ id: Id; plan_id: Id; record_url: string; events_url: string }`.
+**New body** `{ plan_id: Id; name?: string }` (the legacy fields below are also read; `tags?: string[]` and `notes?: string` are kept on the screen) → **201** `{ id: Id; plan_id: Id; record_url: string; events_url: string; status: 'running'; gate: object }`
+(`events_url` is the v2 stream, `/api/runs/{id}/events?v=2`; `status` and `gate`, the verdict of the audit and Decision gate, are the legacy extras).
 The server re-verifies the Plan before starting: input hashes unchanged (receptor file, prepared receptor, library),
 engines healthy, no open Decision, `over_limit_remainder` answered when the audit was sampled, an `Ack` present when
-`mode` is `rigid`. The Plan is sealed into the Record and the draft becomes `started`.
+`mode` is `rigid`. The roles of the controls are read from the molecule set at Start (the Plan holds the control names only). The Plan is sealed into
+the Record (with the controls and their roles, 7.11) and the draft becomes `started`.
 
 Errors: **409** `PLAN_STALE` with `current: { plan: Plan; diff: PlanDiff }` (the fresh Plan and what changed, so the
-Review shows 'Changed since you looked'); **409** `DECISIONS_OPEN` with `current: { decisions: Decision[] }`; **409**
-`RIGID_ACK_REQUIRED`; **409** `ENGINE_UNHEALTHY` (`fixes`: repair); **404** unknown plan; **422**.
+Review shows 'Changed since you looked'; the diff can name the prepared protein, and a set whose control flags cannot be read is
+also `PLAN_STALE`); **409** `PLAN_STARTED` (the same `plan_id` already runs as a screen that has not ended: no second screen is
+made; `fixes` opens the running screen; `current: { run_id, plan_id }`; a plan whose screen ended starts again as it always did);
+**409** `DECISIONS_OPEN` with `current: { decisions: Decision[] }`; **409** `PLAN_INVALID` (the Plan has blockers, or its audit failed) and
+`AUDIT_PENDING` (the molecules are still being checked); **409** `RIGID_ACK_REQUIRED`; **409** `ENGINE_UNHEALTHY` (`fixes`: repair);
+**503** `E_SHUTTING_DOWN` (the server was asked to stop; a refused start leaves no screen behind); **403** `E_SERVER_PATHS_OFF`; **404** unknown plan; **422**.
 ```ts
 interface PlanDiff { changes: { path: string; label: string; before: unknown; after: unknown; text: string }[]; comparable: boolean }
 ```
 
 **Legacy body** (`RunIn` **[code]**: `name`, `receptor` path, `ligands[]` or `library_id`, `engines[]` with
 `engine_id`, `params`, `workers`, `batch_size`, `timeout`, `box`, `ph`, `grid_spacing`) stays accepted with these
-additive fields: `flexibility?: Partial<FlexibilityOptions>`, `receptor_id?: Id` (alternative to the path), `seeds?: Record<EngineId, number[]>`.
+additive fields: `flexibility?: Partial<FlexibilityOptions>`, `receptor_id?: Id` (alternative to the path; `target_id` is the same thing under its older name), `seeds?: Record<EngineId, number[]>`,
+`controls?: string[]`, `controls_first?: boolean` and `decisions?: Record<DecisionKind, Record<string, string>>` (the answers of a legacy caller: Decision kind, molecule name, option id).
 The server builds an implicit draft and Plan (`Plan.legacy = true`), runs the gate and answers **201** `{ id, plan_id }`
 as before, or **409** `DECISIONS_OPEN` / `RIGID_ACK_REQUIRED` with the Plan so the CLI can resolve them
 (a CLI flag such as `ligandry run --answer over_limit=skip_and_list` **[D]**; today's CLI has no `run` command **[code]**). The gate is a no-op when no selected engine reads a prepared ligand
@@ -2128,18 +2141,27 @@ engine: a ligand without an audit record is failed with `AUDIT_MISSING`, never d
 
 Without paging parameters: the existing list (`id`, `name`, `status`, `created`, `finished`, newest first) **[code]**,
 each row gaining `created_at`, `finished_at`, `stage`, `paused`, `target: { id, name } | null`, `molecules: number`,
-`engines: EngineId[]`, `duration_s`, `flags: number`, `record_hash`, `is_example`, `tags`, `starred`. With `cursor` or
-`limit`: `Page<RunRow>` with query 1.4 plus `status=`, `tag=`, `starred=1`.
+`engines: EngineId[]`, `duration_s`, `flags: number`, `record_hash`, `is_example`, `tags`, `starred`, `plan_id`, `counts`, `total`. With `cursor` or
+`limit`: `Page<RunRow>` (the rows are also under `runs`, the legacy alias) with query 1.4 plus `status=`, `tag=`, `starred=1`, `q=` and
+`sort=created|-created|name|-name|status` (default `-created`).
+
+`duration_s` is the time the screen worked, measured by the server with a monotonic clock, pauses and the days between sessions left out; it is null while the screen
+runs, and for a screen from before this was measured it is finished minus started when the screen ended (that figure counts pauses). `target.name` is what the target
+was called when the screen started: a later rename does not rewrite it. `flags` is failed plus skipped results.
 
 ### 8.3 `GET /api/runs/{id}` (changed, additive)
 
-Existing fields stay: `id`, `name`, `status` (`queued|running|done|failed|stopped`), `config`, `created`, `finished`,
+Existing fields stay: `id`, `name`, `status` (`queued|running|done|failed|stopped`, and `interrupted` for a screen found running after a restart), `config`, `created`, `finished`,
 `counts` (`done`, `failed` over result rows), `active` **[code]**. `counts` gains `skipped`. Added:
 
 ```ts
 interface RunDoc {
   // existing: id, name, status, config, created, finished, counts, active
-  created_at: Timestamp; started_at: Timestamp | null; finished_at: Timestamp | null; updated_at: Timestamp
+  created_at: Timestamp; started_at: Timestamp | null; finished_at: Timestamp | null; updated_at: Timestamp   // finished_at: when the screen last ended; null while it is queued or running (a continued screen has no stale finish time); `finished` follows it
+  elapsed_s: number | null              // the seconds the screen has worked, measured by the server on a monotonic clock, pauses and the days between sessions left out; live while it runs
+  interrupted: boolean; resumable: boolean   // resumable: it stopped, failed or was interrupted and is not running, so it can be continued (POST .../restart)
+  record_sealed: boolean; capabilities: Record<string, boolean>; starred: boolean; tags: string[]; notes: string | null
+  script_unavailable_reason: string | null   // why no reproduction script can be made for this screen, in words; null when one can
   plan_id: Id | null; plan_hash: string | null; record_hash: string | null; draft_id: Id | null
   is_example: boolean; is_trust_check: boolean; replicate_group: Id | null
   stage: 'queued' | 'prep' | 'engine' | 'rank' | 'finished'; current_engine: EngineId | null
@@ -2158,12 +2180,15 @@ interface RunDoc {
   banner: { protein: string; molecules: string; seed: string; skipped: string | null; policies: string[]; plan_short: string; stamp: 'rigid_body' | null; engine_changes: string[] }
   flexibility: { mode: 'flexible' | 'custom' | 'rigid'; ack: Ack | null; headline_plain: string; options_hash: string } | null
   versions: Record<string, string>; host: HostFingerprint | null; device: { id: string; name: string } | null
-  notices: Notice[]                     // run-level notices (X-STOCHASTIC, engine warnings parsed so far, decision.opened)
-  decisions_open: Decision[]            // a run paused by 'pause and ask me'
-  problems: number
+  notices: Notice[]                     // run-level notices (X-STOCHASTIC, engine warnings parsed so far): the newest 200
+  notices_total: number                 // how many there are
+  decisions_open: Decision[]            // always empty in this version: no Decision opens while a screen runs (8.6)
+  problems: number                      // failed + skipped + invalid results + the pairs the screen never reached: the number the Problems page lists (8.7 counts.problems)
   last_event_seq: number; epoch: number; events_persisted: boolean
   urls: { events: string; results: string; ledger: string; log: string; record: string; receipts: string; report: string }
   summary: string | null                // the finished summary line: 'Finished: 1,193 of 1,198 molecules docked by AutoDock-GPU ... 7 have problems.'
+  engines_by_id: Record<EngineId, object>; host_facts: object; devices: object; commands: Record<EngineId, string[]>   // legacy and detail: the lanes by engine id, the full detection document, the devices and the (redacted) commands
+  seeds: object; effective_seeds: Record<EngineId, number[]>; gate: object; decisions: object; stopped_batch: object | null; prep: object; total: number | null; controls_first: object | null
 }
 ```
 Errors: 404. Files: `ligandry/runstore.py`, `ligandry/runner.py` (per-ligand progress parsed from AutoDock-GPU `Job #N took`
@@ -2171,55 +2196,80 @@ lines **[N]**; reconcile on startup), `ligandry/plan/sentence.py`.
 
 ### 8.4 `PATCH /api/runs/{id}`, `DELETE /api/runs/{id}`
 
-`PATCH` body `{ name?: string; tags?: string[]; starred?: boolean }` → **200** `RunDoc`. `DELETE` query `preview=1` →
-`{ frees_bytes: number; keeps: string[] }` ('Molecule sets and targets they used are kept'); otherwise **200**
-`{ ok: true; freed_bytes: number }`. Errors: 404; 409 `RUN_ACTIVE` (stop it first).
+`PATCH` body `{ name?: string; notes?: string; tags?: string[]; starred?: boolean }` (`name` 1 to 200 characters, `notes` at most 20,000) → **200** `RunDoc`. `DELETE` answers one document in both forms:
+```ts
+{ ok: boolean; id: Id; deleted: boolean; frees_bytes: number; freed_bytes: number; keeps: string[]; files: number; bytes: number; results: number; message: string }
+```
+With `?preview=1` (or the legacy `confirm=0`) nothing is deleted: `deleted` is false, `freed_bytes` 0, `frees_bytes` what deleting would free, `keeps` what stays ('Molecule sets and targets they
+used are kept', and the map cache), `files`, `bytes` and `results` what goes, `message` the sentence. Otherwise the screen, its results and its files are deleted (`deleted: true`,
+`freed_bytes` = `frees_bytes`). Errors: 404; 409 `RUN_ACTIVE` (stop it first).
 
 ### 8.5 `POST /api/runs/{id}/duplicate`, `POST /api/runs/{id}/followup`
 
-`duplicate` body `{ changes?: JsonPatch[] }` → **201** `Draft` built from the stored Plan (`derived_from.kind = 'duplicate'`;
+`duplicate` body `{ name?: string; changes?: JsonPatch[] }` (optional; RFC 6902 patches applied to the draft before it is stored) → **201** `DraftAnswer` built from the stored Plan (`draft.derived_from.kind = 'duplicate'`;
 flexibility settings are editable again there: FX-11). `followup` body
-`{ action: 'redock_max_accuracy' | 'repeat_3_seeds' | 'rescore_gnina_refinement' | 'check_boltz2' | 'save_molecule_set'; selection: { kind: 'names' | 'query'; names?: string[]; filter?: string; q?: string } }`
-→ **201** `Draft` (or `LibrarySummary` for `save_molecule_set`) prefilled from the finished plan. Errors: 404; 409 `NO_PLAN`.
+`{ action: 'redock_max_accuracy' | 'repeat_3_seeds' | 'rescore_gnina_refinement' | 'check_boltz2' | 'save_molecule_set'; selection: { kind: 'names' | 'query'; names?: string[]; filter?: string; q?: string; top?: number }; replicates?: number; name?: string }`
+(`replicates` 1 to 9, default 3, for `repeat_3_seeds`; the legacy spellings `repeat_seeds`, `rescore_gnina`, `save_set` and `duplicate` are still read, and so are `ligands` for `selection.names` and `top` for the top N of the main ranking)
+→ **201** `DraftAnswer` prefilled from the finished plan:
+```ts
+interface DraftAnswer { draft_id: Id | null; stored: boolean; draft: Draft | object; library_id: Id | null; message: string; etag: string | null }
+```
+(`draft` is the Draft with its `id` when it was stored; for `save_molecule_set` nothing is drafted: `draft_id` is null, `stored` false, `library_id` names the new molecule set and `draft` is `{ library_id, ligands }`.)
+Errors: 404; **422** `E_EMPTY_SELECTION` (the selection names no molecule). A screen from before plans existed is duplicated from its stored configuration; there is no error for it.
 
-### 8.6 Control: `POST /api/runs/{id}/stop`, `POST /api/runs/{id}/pause`, `POST /api/runs/{id}/resume`, `POST /api/runs/{id}/restart` (changed semantics, same paths), `PATCH /api/runs/{id}/decisions`
+### 8.6 Control: `POST /api/runs/{id}/stop`, `POST /api/runs/{id}/pause`, `POST /api/runs/{id}/resume`, `POST /api/runs/{id}/restart` (changed semantics, same paths)
+
+The three control answers share one document; `restart` answers like 8.1:
+```ts
+interface ControlDoc {
+  ok: true; state: 'pausing' | 'paused' | 'running' | 'stopping'    // what the screen is doing now
+  status: string; paused: boolean; stage: string | null; message: string      // the snapshot's, and a sentence for the page
+  waiting_for?: string | null; eta_s?: number | null                          // pause: what it waits for
+  discarding?: { engine: EngineId; batch: number | null; ligands: number } | null; keep_partial?: boolean | null   // stop
+}
+```
 
 | Path | Body | Response | Semantics (binding; the interface prints these from `features`) |
 |---|---|---|---|
-| `/pause` | `{}` | 200 `{ ok: true, state: 'pausing', waiting_for: string, eta_s: number \| null }` | finish the molecule or batch in progress, then wait (today's `_gate` **[code]**); `paused` becomes true in `RunDoc` when the gate is reached |
-| `/resume` | `{}` | 200 `{ ok: true }` | continue; also answers a run paused by 'pause and ask me' once its Decision is answered (`PATCH /api/runs/{id}/decisions`, below) |
-| `/stop` | `{ keep_partial?: boolean }` | 200 `{ ok: true, state: 'stopping', discarding: { engine, batch, ligands: number } \| null }` | ends now; the in-flight batch is discarded unless `features.stop_keeps_partial` and `keep_partial` (then finished DLGs of the batch are parsed and saved) |
-| `/restart` | `{}` | 202 `{ id, plan_id }` | continue from the **stored Plan** (not the receptor path **[N]**), skipping `done` pairs; check-then-launch is atomic (one lock per run id); the event `epoch` increments |
+| `/pause` | `{}` | 200 `ControlDoc` (`state: 'pausing'`, `waiting_for`, `eta_s`) | finish the molecule or batch in progress, then wait (today's `_gate` **[code]**); `paused` becomes true in `RunDoc` when the gate is reached; a screen that is ending answers `state: 'stopping'` |
+| `/resume` | `{}` | 200 `ControlDoc` (`state: 'running'`) | continue; a screen that is ending answers `state: 'stopping'` and asks for a restart afterwards |
+| `/stop` | `{ keep_partial?: boolean }` (default true) | 200 `ControlDoc` (`state: 'stopping'`, `discarding`, `keep_partial`) | ends now; the in-flight batch is discarded unless `features.stop_keeps_partial` and `keep_partial` (then finished DLGs of the batch are parsed and saved); `keep_partial` in the answer is what the stop does, not what this request asked: a second stop keeps the first one's choice |
+| `/restart` | `{}` | 202 `{ id, plan_id, record_url, events_url, status, gate }` as 8.1 | continue from the **stored Plan** (not the receptor path **[N]**), skipping `done` and skipped pairs; check-then-launch is atomic (one lock per run id); the event `epoch` increments; a screen of a campaign is restarted the same way |
 
-Errors: 404; 409 `RUN_NOT_ACTIVE` for pause/resume/stop on a finished run (unchanged); 409 `RUN_ACTIVE` for restart;
-409 `PLAN_STALE` for restart when the inputs changed (the receptor file moved or changed: restart refuses instead of
-re-preparing silently; `fixes`: duplicate); 409 `OPTIONS_CHANGED` when flexibility options differ from the prepared
-files' `options_hash` (I8; `fixes`: re-prepare `n` molecules, with the diff in `current`).
+Errors: 404; 409 `RUN_NOT_ACTIVE` for pause/resume/stop on a finished run (unchanged); 409 `RUN_ACTIVE` for restart, also when the previous run of
+the same screen has ended but its thread has not finished within 5 seconds; 409 `PLAN_STALE` for restart when the protein file is gone (restart refuses
+instead of re-preparing silently; `fixes`: duplicate); 422 `E_RUN_NO_CONFIG` (nothing is stored to restart from) and `E_RUN_CONFIG_INVALID` (the stored settings cannot
+be read: `cause` names the field; `fixes`: duplicate with the same choices; also for retry and the follow-up of 8.5); 503 `E_SHUTTING_DOWN` (the server is stopping).
 
-`PATCH /api/runs/{id}/decisions` body `{ decision_id: string; option: string; reason?: string }` → **200** `RunDoc`
-(answers a Decision opened during the run, for example the over-limit remainder; recorded in the Record).
+No Decision opens while a screen runs in this version: there is no route that answers one, and `RunDoc.decisions_open` (8.3) is always empty. Every Decision is answered before
+Start (7.1).
 
 ### 8.7 `GET /api/runs/{id}/ledger`, `POST /api/runs/{id}/retry`
 
-The Problems page. `GET` query 1.4 plus `status=`, `engine=`, `code=`, `group=1` (grouped view).
+The Problems page: every molecule-engine pair that did not produce a valid score, grouped by reason with the engine's own message kept, plus the pairs a screen that ended never reached
+(no result row, and not skipped by choice): no failure is a count only. `GET` query 1.4 plus `status=`, `engine=`, `code=`, `q=` (a part of a name or of a message), `group=1` (grouped view).
 ```ts
 interface LedgerDoc {
-  counts: RunDoc['funnel'] & { by_engine: Record<EngineId, RunDoc['funnel']> }
-  groups: { code: string; title: string; engine: EngineId | null; count: number; raw: string | null; action: Fix; ligands_url: string }[]   // 'Could not build the molecule' / "invalid SMILES" / 4
-  rows: Page<{ ligand: string; engine: EngineId; status: 'failed' | 'skipped' | 'not_attempted' | 'prep_failed'; scope: 'ligand' | 'engine' | 'run'; code: string | null; message: string; raw: string | null; flag: AuditFlagCode | null; retryable: boolean; decision_id: string | null }>
+  counts: RunDoc['funnel'] & { by_engine: Record<EngineId, RunDoc['funnel']>; per_engine: Record<EngineId, { done: number; failed: number; skipped: number }>; funnel: RunDoc['funnel']
+                               problems: number }   // problems: the rows of this ledger: the same number as RunDoc.problems
+  groups: { code: string | null; title: string; engine: EngineId | null; count: number; raw: string | null; action: Fix; ligands_url: string; reason: string; ligands: string[] }[]   // 'Could not build the molecule' / "invalid SMILES" / 4
+  rows: Page<{ ligand: string; engine: EngineId; status: 'failed' | 'skipped' | 'not_attempted' | 'prep_failed' | 'invalid'; scope: 'ligand' | 'engine' | 'run'; code: string | null; message: string; raw: string | null; flag: AuditFlagCode | null; retryable: boolean; decision_id: string | null }>
+  total_rows: number
 }
 ```
-`POST /api/runs/{id}/retry` body `{ items: { ligand: string; engine: EngineId }[] | { group: string } | { all_retryable: true }; re_prepare?: boolean }` → **202** `{ id, retrying: number }`
-(the run re-enters `running` for those pairs; events continue in a new epoch). Errors: 404; 409 `RUN_ACTIVE`.
+`POST /api/runs/{id}/retry` body `{ items: { ligand: string; engine: EngineId }[] | { group: string } | { all_retryable: true }; re_prepare?: boolean }` (the legacy `all_failed: true` and `codes: string[]`
+are also read) → **202** `{ id: Id; retrying: number; retried: number; launched: boolean; message: string }` (`retrying` = `retried` = the pairs forgotten; `launched` is false when there was nothing to redo; the screen re-enters `running`
+for those pairs and for the molecules never attempted; events continue in a new epoch). The failures are forgotten only once the relaunch is accepted: a retry that is refused leaves them, and their diagnosis, where
+they were. Errors: 404; 409 `RUN_ACTIVE` (also when the previous run's thread has not finished within 5 seconds); 422 `E_RUN_CONFIG_INVALID` (8.6); 503 `E_SHUTTING_DOWN`.
 Files: `ligandry/runstore.py` (`results.code`, `results.raw` columns; `status` gains `skipped`), `ligandry/runner.py`,
 `ligandry/engines/autodock_gpu.py` (captures `Error:` lines per job **[N]**).
 
 ### 8.8 `GET /api/runs/{id}/log`
 
 The persisted log (today logs vanish with the buffer **[N]**). Query: `offset` (line offset, default from the end),
-`limit` (1..5000), `engine=`, `ligand=` (original or safe name), `stream=stdout|stderr|all`, `q=`, `download=1`.
-Response `{ lines: { n: number; ts: Timestamp; engine: string; ligand: string | null; stream: 'stdout' | 'stderr' | 'prep'; text: string }[]; offset: number; next_offset: number | null; total: number }`
-or a `text/plain` attachment. Errors: 404. Files: `ligandry/runner.py` (`<data>/runs/<id>/log.jsonl`), `ligandry/runstore.py`.
+`limit` (1..5000, default 500), `engine=`, `ligand=` (original or safe name), `stream=stdout|stderr|prep|all`, `q=`, `download=1`.
+Response `{ lines: { n: number; ts: Timestamp; engine: string; ligand: string | null; stream: 'stdout' | 'stderr' | 'prep'; text: string; offset: number; line: string }[]; offset: number; next_offset: number | null; total: number; next: number; start: number }`
+(`line` repeats `text`, `start` repeats `offset` and `next` is `next_offset` without the null: the legacy names, `start` is also read as a query) or a `text/plain` attachment of the filtered lines. Errors: 404. Files: `ligandry/runner.py` (`<data>/runs/<id>/log.jsonl`), `ligandry/runstore.py`.
 
 ### 8.9 `GET /api/runs/{id}/events` (changed)
 
@@ -2227,15 +2277,15 @@ Query: `v=1|2` (default 1 until M3 ends, then 2), `after`, `epoch`. v1 is today'
 events, integer ids, legacy type names and payloads **[code]**) with two fixes that are compatible with it: a request
 for an id at or past the last event of a finished run gets `event: end` and a close (the hang **[N]**), and a
 `: keepalive` comment every 15 s. v2 uses the envelope of 1.6 and the event types of section 11.2. After a server
-restart, v2 replays non-log events from the persisted journal (`<data>/runs/<id>/events.jsonl`) so a finished run's
+restart, v2 replays non-log events from the persisted journal (`<data>/runs/<id>/events.jsonl`), in the order of their `seq`, so a finished run's
 stream is complete; v1 keeps answering `end` when nothing is in memory **[code]**. Errors: 404.
 
-### 8.10 Results: `GET /api/runs/{id}/results` (changed), `GET /api/runs/{id}/results.csv` (changed), `GET /api/runs/{id}/results/summary`, `GET /api/runs/{id}/results/aggregates`
+### 8.10 Results: `GET /api/runs/{id}/results` (changed), `GET /api/runs/{id}/results.csv` (changed), `GET /api/runs/{id}/results.xlsx`, `GET /api/runs/{id}/results/summary`, `GET /api/runs/{id}/results/aggregates`
 
 `GET /api/runs/{id}/results`: without `cursor`/`limit` the existing envelope `{ results: Row[], ranking?: Ranked[] }`
-with `preset` and `method` query parameters **[code]** (unpaged, for compatibility). Every row keeps `run_id`, `ligand`,
+with `preset` and `method` query parameters **[code]** (unpaged, for compatibility; `include_failed=0` leaves out the rows that are not `done`). Every row keeps `run_id`, `ligand`,
 `engine`, `status`, `score`, `direction`, `extras`, `pose_path`, `error`, `updated` **[code]** (`pose_path` stays but is
-**deprecated**: it is a server path; use `poses_url`) and gains:
+**deprecated**: it carries a placeholder, never a server path; use `poses_url`) and gains:
 ```ts
 interface ResultRow {
   // existing: run_id, ligand, engine, status ('done' | 'failed' | 'skipped'), score (number | null), direction, extras (Record<string, number | null>), pose_path, error, updated
@@ -2253,39 +2303,70 @@ interface ResultRow {
 }
 ```
 With `cursor` or `limit`: `Page<LigandResultRow>` keyed by **ligand** (one row per molecule with one cell per engine),
-query 1.4 plus `engine=`, `preset=`, `method=`, `view=by_ligand|by_pair` (default `by_ligand`), `include_failed=1`
-(default 1), `fields=`:
+query 1.4 plus `engine=`, `preset=`, `method=`, `weights=`, `include_failed=1` (default 1; `0` leaves out, inside the paging, the molecules
+with no finished result, and counts them in `hidden`):
 ```ts
 interface LigandResultRow {
   ligand: string; rank: number | null; combined: Figure | null; complete: boolean | null
-  thumbnail_url: string; control: 'binder' | 'nonbinder' | null; flags: AuditFlagCode[]; flex: FlexSummary | null
-  engines: Record<EngineId, { status: ResultRow['status']; score: Figure; extras: Record<string, Figure>; code: string | null; message: string | null; invalid: ResultRow['invalid']; best_pose_id: string | null; in_box: boolean | null; seeds: number[] | null; spread: Range | null; notices: string[] }>
-  problems: number
+  thumbnail_url: string; control: 'binder' | 'nonbinder' | null; flags: ResultFlagCode[]; flex: FlexSummary | null
+  is_hit: boolean | null                                          // a hit under the default hit rule of the summary (8.10 below), for the whole list; false while hit calls are withheld
+  engines: Record<EngineId, { status: ResultRow['status']; score: Figure; extras: Record<string, Figure>; code: string | null; message: string | null; invalid: ResultRow['invalid']; best_pose_id: string | null; in_box: boolean | null; seeds: number[] | null; spread: Range | null; notices: string[]
+                              ligand_efficiency?: Figure | null; lle?: Figure | null; receptor_mode?: string | null; cofactors_excluded?: boolean | null; excluded_cofactors?: string[] | null; waters_excluded?: boolean | null
+                              na_tz?: object | null }>             // na_tz (5.9a): the AutoDock4Zn reading of a result whose maps carry TZ pseudo-atoms: `top`, `pool`, `pool_near`, `retyped`
+  problems: number; status: string
+  smiles?: string | null; heavy_atoms?: number | null; formal_charge?: number | null; protonation?: object | null
+  ligand_efficiency?: Figure | null; lle?: Figure | null; chemotype?: object | null
 }
 ```
+The page also carries `columns` (one per engine: `{ id, engine, label, unit, direction, description, primary }`), `unfiltered` (the rows before the filters and `include_failed`) and `hidden` (what the
+filters and `include_failed` took out together), and, **only when a ranking recipe is in force**, `ranking: { source: 'weights' | 'preset' | 'saved'; method; terms }`: `rank` is then the position in that
+ranking (null for a molecule that lacks a term) and `combined` its score. Query `filter` may repeat and takes the clauses of 1.4; `sort` and `q` as in 1.4. The route has no `view` or `fields` parameter.
+Ligand efficiency and LLE of a molecule are `ligand_efficiency` and `lle` (a `Figure` each, with the formula in 8.12); a ranking can use them as terms `<engine>.ligand_efficiency` and `<engine>.lle` (8.13).
 `preset` accepts the existing ids (`dbsa`, `dbsa-legacy`, `vina+cnn` **[code]**, with `+` encoded) and the URL-safe ids
-of `GET /api/consensus/presets` (`dbsa_legacy`, `vina_cnn`, `adg_gnina`, `boltz_docking`); `weights=<json>` with
-`method` gives a custom ranking. Errors: 404; 422 unknown preset or method (unchanged messages); 422 `E_CURSOR`.
+of `GET /api/consensus/presets` (`dbsa_legacy`, `vina_cnn`, `adg_gnina`, `boltz2_docking`, `efficiency_consensus`, ...); `weights=<json>` with
+`method` (`minmax`, `rank` or `rrf`; **no default**: omitted, the method of the saved ranking, else `minmax`) gives a custom ranking. A request that names no `preset` and no `weights` is ranked by the ranking saved for
+the screen (8.13), else by the engines' own order. Errors: 404; 422 unknown preset or method (unchanged messages); 422 `E_CURSOR` (a cursor is opaque and bound to its view: sort, filters, search, failed rows and
+ranking; a cursor of another view, or of a molecule that left the view, is refused); 422 `E_FILTER` (a filter the server cannot read).
 
 `GET /api/runs/{id}/results.csv`: the existing columns and order stay (`ligand`, then `<engine>.score` and
-`<engine>.<extra>` sorted; with a preset `ligand,combined_score,complete,...`) **[code]**; added columns, after the
+`<engine>.<extra>` sorted) **[code]**; under a ranking (the request's `preset` or `weights`, else the one saved for the screen, 8.13) the columns are
+`ligand,combined_score,complete`, one column per term of the recipe (`<engine>.<field>`, and `<engine>.ligand_efficiency` and `<engine>.lle`), and then the added columns. The added columns, after the
 existing ones in this order: `status`, `error`, `code`, `state` (per row: `value|missing|not_applicable|nonfinite|failed|skipped`),
 `flex_mode`, `flex_free_bonds`, `flex_rdkit`, `flex_frozen_by_user`, `flex_flags`, `flex_options_hash`,
-`flex_engine_confirmed`, `flex_basis`, `torsional_term_kcal`, `seed`, `record_hash`. Booleans are written lower-case
-(today `True`/`False` **[N]**: a deliberate break, section 12), NaN as `NaN`, missing as empty. Query adds `header=1`
-(`#` comment lines with the Sentence and provenance) and the paging filters so a filtered view exports exactly what is shown.
+`flex_engine_confirmed`, `flex_basis`, `torsional_term_kcal`, `seed`, `stop_reason`, `control_role`, `formal_charge`, `protonation_label`, `protonation_ph`,
+`protonation_probability`, `receptor_mode`, `waters_excluded`, `validity_outcome`, `non_donor_metal_clash`, `record_hash`. Booleans are written lower-case
+(today `True`/`False` **[N]**: a deliberate break, section 12), NaN as `NaN`, missing as empty. A text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a
+leading quote (a spreadsheet would run it as a formula; numbers are never touched, so `-8.0` stays a number). Query adds `header=1`
+(`#` comment lines with the Sentence and provenance), `bom=1` (a UTF-8 byte-order mark for Excel) and the paging filters (`filter`, `q`, `sort`) so a filtered view exports exactly what is shown.
+The answer is an attachment, `ligandry_<run id>.csv`.
+
+`GET /api/runs/{id}/results.xlsx` is the publication workbook of the same view: a sheet `Results` with the units in its headers and a sheet `Units & Metadata`, ranked like the CSV
+(query `preset`, `method`, `weights`, `filter`, `q`, `sort`; attachment `ligandry_<run id>.xlsx`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`). Text cells of a workbook are not
+quoted: a workbook never reads them as formulas.
 
 `GET /api/runs/{id}/results/summary` →
 ```ts
-{ found: { text: string; hits: number; rule: HitRule; comparable: { protein: boolean; box: boolean; flexibility: boolean; engine_versions: boolean; seeds: boolean; text: string[] } }
-  control: { name: string; values: Record<EngineId, Figure>; spread: Record<EngineId, Range | null>; runs: number } | null
-  how_sure: { text: string; replicates: number; suggestion: Fix | null }
-  counts: RunDoc['funnel']; per_engine: Record<EngineId, { docked: number; best: Figure; median: Figure; worst: Figure }>
-  na_tz?: { measured: number; with_na: number; top_captured: number; captured: string[]; pool_poses: number; pool_near: number; retyped_molecules: number; capture_A: number; near_A: number; text: string } /* 5.9a */ }
-type HitRule = { kind: 'beats_control_by_spread' } | { kind: 'top_pct'; pct: number } | { kind: 'top_n'; n: number } | { kind: 'score_below'; engine: EngineId; value: number }
+{ found: { text: string; hits: number; rule: HitRule; hit_names: string[]; hit_names_truncated: boolean; hit_gated: boolean; hit_gate: HitGate
+           comparable: { protein: boolean; box: boolean; flexibility: boolean; engine_versions: boolean; seeds: boolean; text: string[]; not_comparable: string[] } }   // comparable is computed from the results: a flag is false only where the data show a difference
+  control: { ligand: string; score: Figure; spread: Figure; kind: 'binder' | 'nonbinder'; chosen_by: string; n_binders: number; n_nonbinders: number } | null
+  how_sure: { text: string; replicates: number; suggestion?: Fix | null }
+  counts: { input: number; scored: number; with_problems: number; invalid: number; per_engine: Record<EngineId, { done: number; failed: number; skipped: number; pending: number; missing: number }> }
+  per_engine: Record<EngineId, { docked: number; best: Figure; median: Figure; worst: Figure; receptor_mode: string | null; cofactors_excluded: boolean; excluded_cofactors: string[]; waters_excluded: boolean }>   // median: the statistical median of the engine's valid scores
+  na_tz?: { measured: number; with_na: number; top_captured: number; captured: string[]; pool_poses: number; pool_near: number; retyped_molecules: number; capture_A: number; near_A: number; text: string } /* 5.9a */
+  cofactor_warnings: { engine: EngineId; receptor_mode: string | null; cofactors_excluded: boolean; excluded_cofactors: string[]; waters_excluded: boolean }[]
+  enrichment?: object | null; diversity?: object | null }
+interface HitGate { gated: boolean; reason_code: string | null; reason: string | null; auc: number | null; auc_threshold: number
+                    raw_hits: number; raw_hit_names: string[]; raw_hit_names_truncated: boolean   // what the rule would have called: raw_hit_names is a preview, raw_hits the count
+                    failed_controls: string[]; failed_control_codes: Record<string, string> }       // control -> the code its engine gave for the failure (for example ADG-DLG-TRUNCATED)
+type HitRule = { kind: 'beats_control'; text: string; applicable: boolean; margin?: Figure } | { kind: 'top_fraction'; fraction: number; n: number; small_set: boolean; effective_fraction: number; text: string; applicable: boolean }
+             | { kind: 'top_n'; n: number; text: string; applicable: boolean } | { kind: 'score_threshold'; threshold: number; text: string; applicable: boolean }
 ```
-`?hit_rule=<json>` chooses the rule; the default is server-computed (with a control: beats it by its measured spread;
-without: top 5 % by the main ranking) and returned in `rule`; no threshold lives in the page (AC-RESULTS-03).
+The flat keys of the first API stay beside `found`: `rule`, `hits`, `hit_names`, `hit_names_truncated`, `hit_gated`, `hit_gate`, `not_comparable`, `engine`, `direction`, `unit`, `seeds`.
+`?hit_rule=<kind[:arg]>` chooses the rule: `beats_control`, `top_fraction[:<fraction>]` (default 0.05), `top_n[:<n>]` (default 10) or `score_threshold:<number>`; `?control=<name>` names the control to compare with. The
+default is server-computed (with a control that has a score: better than it by more than its spread between seeds, the weakest binder when several controls are binders; without: top 5 % by the main ranking) and
+returned in `rule`; no threshold lives in the page (AC-RESULTS-03). The rule ranks by the main engine whatever ranking a request shows. A rule the server does not know is **422** `E_HIT_RULE`. Hit calls are **withheld**
+(`hit_gated`; `hits` 0 and `hit_names` empty) when a designated positive control did not score, or when the controls' ROC AUC is at most 0.5 (`hit_gate.reason_code` `HIT_GATED_CONTROL_FAILED` or
+`HIT_GATED_LOW_AUC`). `hit_names` lists at most 200 hits and `hit_names_truncated` says when there are more: whether one molecule is a hit is `is_hit` of its row or its page (the whole list).
 
 `GET /api/runs/{id}/results/aggregates` query `charts=distribution,size,agreement,matrix,overlap,profile,stability&top_n=20&bins=30` (a section that `charts` did not
 name is absent; no `charts` means all; an unknown name is **422** `E_CHARTS`) → one shape (settled 2026-11-21 after the service and this text had drifted apart; the service
@@ -2311,45 +2392,61 @@ Files: `ligandry/results.py` (`aggregates`, `histogram`, `histogram2d`), `ligand
 The molecule page's data (all engines). **404** for a name not in the run (never another molecule, HT22).
 ```ts
 interface LigandDetail {
-  ligand: string; safe_name: string; smiles: string | null; sequence: string | null; rank: { position: number; of: number; top_pct: number } | null
-  control: 'binder' | 'nonbinder' | null; flags: AuditFlagCode[]; flex: FlexSummary | null; drawing: Drawing | null
-  engines: Record<EngineId, {
-    status: ResultRow['status']; score: Figure; extras: Record<string, Figure>; spread: Range | null; replicates: { seed: number; score: Figure }[]
-    convergence: { stop_reason: string | null; budget_pct: number | null; top_cluster_size: number | null; n_runs: number | null; badge: string | null }
-    pose_choice: { shown: string | null; engine_top: string | null; text: string | null }      // GN-RANK
-    notices: Notice[]; invalid: ResultRow['invalid']; code: string | null; message: string | null; raw: string | null
-    reads_file: ReadsFile; command: string[] | null
-  }>
-  prep: { source: FlexAudit['source']; seconds: number | null; ok: boolean; error: string | null; files: { pdbqt: string | null; sdf: string | null }; warnings: string[] }
-  provenance: { versions: Record<string, string>; seeds: Record<EngineId, number[]>; hashes: { receptor: string; library: string; options: string }; box: BoxDoc | null; host: HostFingerprint | null; device: string | null }
+  ligand: string; smiles: string | null; rank: { position: number; of: number; top_pct: number } | null
+  control: 'binder' | 'nonbinder' | null; flags: ResultFlagCode[]; flex: FlexSummary | null; status: string; problems: number
+  is_hit: boolean; hit_gated: boolean; hit_gate: HitGate                                  // is_hit: under the default hit rule of 8.10, for the whole list
+  engines: Record<EngineId, {                                                           // what the server sends of each engine (the cell of the results table)
+    status: ResultRow['status']; score: Figure; score_value: number | null; direction: Direction | null; unit: string | null
+    extras: Record<string, Figure>; ligand_efficiency: Figure | null; lle: Figure | null
+    error: string | null; code: string | null; notices: string[]                         // notices: instance ids, '<code>:<ligand>', read from the results table
+    flex: object; stop: { text: string; [k: string]: unknown } | null                    // stop: how the search ended, as the engine printed it (HT11)
+    engine_version: string | null; seeds: unknown[] | null; key: string | null; batch: string | null
+    has_pose: boolean; pose_id: string | null                                            // the pose the interface shows first (9.1)
+    receptor_mode: string | null; cofactors_excluded: boolean; excluded_cofactors: string[]; waters_excluded: boolean
+    na_tz: object | null                                                                // 5.9a
+  }>                                                                                    // an invalid score is the Figure with `invalid: true` and its reason ('ENGINE_DISAGREES: ...'), and flex.valid false; there is no cell field for it
+  provenance: { versions: Record<string, string>; seeds: object; box: BoxDoc | null; plan_id: Id | null }
   urls: { poses: string; flex: string; energy: string; contacts: string; log: string }
+  heavy_atoms?: number; formal_charge?: number; protonation?: object; ligand_efficiency?: Figure; lle?: Figure; chemotype?: object   // when known
+  medchem?: object                                                                      // estimates from the SMILES (not RDKit descriptors): MW, H-bond donors and acceptors, TPSA, logP labelled 'logP (estimate)', QED estimate
+  sar_neighbors?: { ligand: string; smiles: string | null; rank: number | null; score: number | null; engine: EngineId; score_figure: Figure; delta_score?: number | null; delta_figure: Figure | null }[]
 }
 ```
+Not sent today, although earlier versions of this contract listed them: `safe_name`, `sequence`, `drawing`, `prep`, and per engine `spread`, `replicates`, `convergence`, `pose_choice`, `message`,
+`raw`, `reads_file`, `command`, and a per-engine `invalid`. The molecule's drawing comes from the audit (7.5, 7.13) and its poses from 9.1; the range of the run energies of one docking is
+`score.uncertainty` (`{ low, high, kind: 'run energies (same seed)' }`).
 Files: `ligandry/runstore.py`, `ligandry/dlg.py`, `ligandry/prep/audit.py`.
 
 ### 8.12 `GET /api/runs/{id}/results/{ligand}/explain`
 
-Query: `field=<engine>.<key>` (for example `autodock-gpu.score`, `gnina.cnn_affinity`, `autodock-gpu.ki_uM`, `combined`).
+Query: `field=<engine>.<key>` (for example `autodock-gpu.score`, `gnina.cnn_affinity`, `autodock-gpu.ki_uM`, `autodock-gpu.ligand_efficiency`, `autodock-gpu.lle`).
 Response **200**:
 ```ts
-{ field: string; figure: Figure; what: string; how: string; how_sure: string; compare_with: string; source: { text: string; file: string | null; line: number | null; seed: number | null; plan: string; engine_confirmed: number | null }; formula: { text: string; constants: Record<string, number> } | null }
+{ field: string; figure: Figure; what: string; how: string; how_sure: string; compare_with: string; source: string }
 ```
-Derived figures state their formula and constants (`Ki = exp(ΔG / RT)`, `R = 1.98719e-3`, `T = 298.15` **[code: dlg.estimate_ki]**).
-Errors: 404; 422 unknown field.
+`source` is one sentence: the engine and its version, the seed, the plan, and what the engine confirmed of the free-bond count ('autodock-gpu <version>, seed 42, plan <plan id>, engine confirmed 14 free bonds').
+Derived figures state their formula and constants in `how` (`Ki = exp(ΔG / RT)`, `R = 1.98719e-3`, `T = 298.15` **[code: dlg.estimate_ki]**); the `how_sure` of a Ki says what a ±2 kcal/mol score error does to it
+(each end is a factor of about 29 from the middle, the two ends about 850-fold apart). A figure with no value has `state: 'missing'` and says that the engine did not report it.
+Errors: 404; 422 `E_FIELD` (not `<engine>.<key>`, or an engine that did not score this molecule).
 
 ### 8.13 Ranking: `GET /api/runs/{id}/ranking`, `POST /api/runs/{id}/ranking`, `GET /api/consensus/presets`
 
 `GET /api/consensus/presets` →
 ```ts
-{ presets: { id: string; legacy_id: string | null; title: string; formula: string; terms: { source: string; weight: number; direction: Direction; label: string; unit: string }[]; method: 'minmax' | 'rank'; compatibility: boolean; warning: string | null; engines: EngineId[] }[] }
+{ presets: { id: string; legacy_id: string | null; title: string; formula: string; terms: { source: string; weight: number; direction: Direction; label: string; unit: string }[]; method: 'minmax' | 'rank' | 'rrf'; compatibility: boolean; warning: string | null; engines: EngineId[] }[] }
 ```
-with ids `adg_gnina`, `vina_cnn` (legacy `vina+cnn`), `boltz_docking`, `dbsa`, `dbsa_legacy` (legacy `dbsa-legacy`,
-`compatibility: true`, warning `DB-SCORE-DIR`).
+with ids `adg_gnina`, `vina_cnn` (legacy `vina+cnn`), `boltz2_docking`, `cofold_induced_fit` and `tri_paradigm` (both `rrf`), `efficiency_consensus` (potency plus ligand efficiency: the AutoDock-GPU
+score, the AutoDock-GPU `ligand_efficiency`, higher is better, and the GNINA `cnn_affinity`), `dbsa`, `dbsa_legacy` (legacy `dbsa-legacy`, `compatibility: true`, warning `DB-SCORE-DIR`).
 
-`GET /api/runs/{id}/ranking` → `{ saved: { terms: ConsensusTerm[]; method; saved_at } | null; terms_available: { source, label, unit, direction, engine }[]; normalised: { ligands: string[]; columns: Record<string, (number | null)[]> }; ranking: { ligand: string; combined: number | null; complete: boolean; rank: number | null }[]; fingerprints: { groups: number; text: string | null } }`
-(the normalised columns are what the browser's preview multiplies; the server's ranking is what exports use; AC-CONSENSUS-01).
-`POST /api/runs/{id}/ranking` body `{ terms: ConsensusTerm[]; method: 'minmax' | 'rank' }` → **200** the same document
-(saved). Errors: 404; 422 weights negative or all zero.
+`GET /api/runs/{id}/ranking` → `{ saved: { terms: ConsensusTerm[]; method; saved_at } | null; terms_available: { source, label, unit, direction, engine }[]; normalised: { ligands: string[]; columns: Record<string, (number | null)[]>; pareto: string[] | null }; ranking: { ligand: string; combined: number | null; complete: boolean; rank: number | null; pareto: boolean | null }[]; fingerprints: { groups: number; text: string | null } }`
+(the normalised columns are what the browser's preview multiplies; the server's ranking is what exports use; AC-CONSENSUS-01). `terms_available` also lists `<engine>.ligand_efficiency`
+(`kcal/(mol·atom)`) and `<engine>.lle` (`pKd − logP`, both higher is better) for the engines whose results have them.
+`POST /api/runs/{id}/ranking` body `{ terms: { source: string; weight: number; direction?: Direction }[]; method: 'minmax' | 'rank' | 'rrf' }` (`method` defaults to `minmax`; a `direction` that is
+left out is the one the server knows for the source) → **200** the same document (saved). Errors: 404; 422 `E_WEIGHTS` (no term, a weight negative or all zero, a `direction` that is not one of the two, or a source the server cannot place).
+
+**The saved ranking is the screen's ranking.** Once a recipe is saved, a request that names no `preset` and no `weights` is ranked by it: the results table (rank, `combined`, `complete`, the default order),
+the unpaged `ranking`, `results.csv` and `results.xlsx`, the top-n of an export, the molecule page's rank and the report's note. An explicit `preset` or `weights` still wins. The hit rule, enrichment and the
+hit gating stay on the main engine, so a table's hit badges can differ from its rank column.
 Files: `ligandry/consensus.py` (`PRESETS` keyed by the new ids with legacy aliases; `combine`), `ligandry/runstore.py` (`rankings` table).
 
 ### 8.14 `GET /api/compare`
@@ -2357,44 +2454,149 @@ Files: `ligandry/consensus.py` (`PRESETS` keyed by the new ids with legacy alias
 Query: `a=<run id>&b=<run id>&mode=screens|engines|poses|replicates|molecules&x=<engine>&y=<engine>&ligands=<names>&cursor&limit`.
 ```ts
 interface CompareDoc {
-  a: { id: Id; name: string }; b: { id: Id; name: string }
+  a: { id: Id; name: string; engine: EngineId | null }; b: { id: Id; name: string; engine: EngineId | null }; mode: string
+  available_engines: { a: EngineId[]; b: EngineId[] }
   plan_diff: PlanDiff
   comparable: { protein: boolean; box: boolean; flexibility: boolean; engine_versions: boolean; seeds: boolean; verdict: 'scores' | 'ranks_only'; banner: string | null }
   replicates: boolean                                   // same plan, different seeds
-  rows: Page<{ ligand: string; score_a: Figure; score_b: Figure; delta: Figure | null; rank_a: number | null; rank_b: number | null; rank_change: number | null }>
-  summary: { spearman: number | null; n: number; top20_overlap: number; only_a: number; only_b: number; control: { name: string; a: Figure; b: Figure } | null }
-  movers: { ligand: string; rank_change: number }[]
+  rows: Page<{ ligand: string; score_a: Figure; score_b: Figure; delta: Figure | null; rank_a: number | null; rank_b: number | null; rank_change: number | null
+               percentile_a: number | null; percentile_b: number | null; selectivity_class: string; pose_a: string | null; pose_b: string | null }>   // sorted by rank_a; rank_change = rank_b − rank_a: positive means the molecule ranks lower (a larger number) in b
+  summary: { spearman: number | null; kendall_tau: number | null; n: number; top20_overlap: number; top20_jaccard: number | null; selective_a_count: number; selective_b_count: number; shared_top_count: number
+             only_a: number; only_b: number; control: { name: string; a: Figure; b: Figure } | null }
+  movers: { ligand: string; rank_change: number }[]    // the ten largest moves
 }
 ```
 Errors: 404; 422 (same id twice, unknown mode).
 
-### 8.15 Exports: `POST /api/runs/{id}/exports`, `GET /api/exports/{id}`, `GET /api/exports/{id}/download`, `GET /api/runs/{id}/report`, `POST /api/export/script` (changed)
+### 8.15 Exports: `POST /api/runs/{id}/exports`, `POST /api/runs/{id}/exports/preview`, `GET /api/exports/{id}`, `GET /api/exports/{id}/download`, `GET /api/runs/{id}/report`, `POST /api/export/script` (changed)
 
 `POST /api/runs/{id}/exports`:
 ```ts
 interface ExportIn {
-  what: { kind: 'all' } | { kind: 'filter'; filter: string; q?: string } | { kind: 'selected'; names: string[] } | { kind: 'top'; n: number }
-  include: { table_csv: boolean; table_parquet: boolean; best_pose_sdf: boolean; all_poses: { max: number } | null; pdbqt_poses: boolean; complexes_pdb: boolean; viewer_script: 'pymol' | 'chimerax' | null; figures: boolean; report_html: boolean; record_json: boolean; script: { format: 'bash' | 'slurm'; flavor: 'ligandry' | 'thesis' } | null; flex_audit_json: boolean; citations_bibtex: boolean; engine_outputs: boolean; maps: boolean }
-  csv: { header_comments: boolean }
+  what: { kind: 'all' } | { kind: 'filter'; filter: string; q?: string } | { kind: 'selected'; names: string[] } | { kind: 'top'; n: number }   // 'top' follows the saved ranking (8.13)
+  include: { table_csv: boolean; table_xlsx: boolean; table_parquet: boolean; best_pose_sdf: boolean; all_poses: { max: number } | null; pdbqt_poses: boolean; complexes_pdb: boolean; viewer_script: 'pymol' | 'chimerax' | null; figures: boolean; report_html: boolean; record_json: boolean; script: { format: 'bash' | 'slurm'; flavor: 'ligandry' | 'thesis' } | null; flex_audit_json: boolean; citations_bibtex: boolean; engine_outputs: boolean; maps: boolean }
+  csv: { header_comments: boolean; bom: boolean }
 }
 ```
-Response **202** `{ export_id: Id; job: JobRef; preview: { files: { path: string; bytes_estimate: number; count: number | null }[]; total_bytes_estimate: number; caps: { item: string; cap: number; of: number; text: string }[] } }`
-(caps are shown before anything is produced: never silent). `GET /api/exports/{id}` → `{ export_id; job: Job; files; bytes; ready: boolean; download_url }`.
+The body is optional and every field has a default: `table_csv`, `table_xlsx`, `best_pose_sdf`, `complexes_pdb`, `report_html`, `record_json` and `flex_audit_json` are on; `table_parquet`,
+`pdbqt_poses`, `figures`, `citations_bibtex`, `engine_outputs` and `maps` are off.
+Response **202** `{ export_id: Id; job: JobRef; preview: ExportPreview; status_url: string }` with
+```ts
+interface ExportPreview { files: { path: string; bytes_estimate: number; count: number | null }[]; total_bytes_estimate: number; caps: { item: string; cap: number; of: number; text: string }[]; molecules: number }
+```
+(caps are shown before anything is produced: never silent). `POST /api/runs/{id}/exports/preview` takes the same body and answers **200** `ExportPreview` alone: nothing is written and no job starts.
+`GET /api/exports/{id}` → `{ export_id: Id; run_id: Id; status: string; job: Job | null; files; bytes: number; ready: boolean; download_url: string | null; error: string | null; request: object }`;
+an export that was cancelled reports `status: 'failed'` with an `error` text, and its download is 409 `NOT_READY`.
 `GET /api/exports/{id}/download` → `application/zip` streamed, `Content-Disposition: attachment; filename="ligandry_<run name>_<short hash>.zip"`;
 every non-CSV file embeds the plan hash and `record.json` is included whenever `record_json` is true (default true).
-Errors: 404; 409 `NOT_READY`; 422 (`table_parquet` without the component: `fixes` installs it). Feature `export_jobs`.
+Errors: 404; 409 `NOT_READY` (the zip is still being built, or has no file; `error.cause` says which); 422 (`table_parquet` without the component: `fixes` installs it). Feature `export_jobs`.
+
+The files of a zip, besides those named by `include`: `inputs/` (the molecules the script reads and the screen's own receptor file as `inputs/<receptor file name>`; when the receptor cannot be bundled, `inputs/RECEPTOR_NOT_BUNDLED.txt` says where
+to put it), `engine_outputs/<engine>/<molecule>/...` (with `engine_outputs`), `ro-crate-metadata.json` and `MANIFEST.json` (the plan hash, the record hash, the run id, the time and the files); the preview lists them all. Poses of molecules whose names collapse to one file name
+get a hash suffix, so none overwrites another. `figures/enrichment_roc.svg` is the ROC curve of the controls. The `record.json` of a zip is the sealed Record with the folders of the server replaced (UX_SPEC 11.1) and carries `export`:
+```ts
+interface ExportedRecord { exported_at: Timestamp; export: { hashes: { recipe: string; record_hash: string | null; content_hash: string; redacted: boolean; redacted_fields: string[] } } }
+```
+`recipe` says in words how a record hash is computed (7.11), `record_hash` is the sealed Record's hash (the one the Record page shows), `content_hash` the hash of the file as shipped by the same recipe (without `exported_at` and `export`),
+and `redacted` is true, with the JSON pointers in `redacted_fields` (at most 100), when the export replaced folders the sealed Record still names: then the two hashes differ by design. `python -m ligandry.record record.json` prints whether a shipped file still matches its own
+`content_hash` and whether it also matches the sealed `record_hash`.
 
 `GET /api/runs/{id}/report` → `text/html` (print stylesheet; the Sentence, funnel, charts as inline SVG, top molecules
-with pose images rendered server-side when available else their 2D drawings, flexibility summary, Methods, provenance).
-Query: `top=<n>`. Errors: 404.
+with pose images rendered server-side when available else their 2D drawings, flexibility summary, Methods, provenance; the top molecules follow the saved ranking and the report says so).
+Query: `top=<n>` (1 to 500, default 20). Errors: 404.
 
 `POST /api/export/script` (changed, `exports.py`): the existing body (`flavor`, `format`, `config`) keeps working
-**[code]**; the body may instead carry `{ run_id: Id }` or `{ plan_id: Id }` (`flavor` and `format` optional), in which
+**[code]**; the body may instead carry `{ run_id: Id }` or `{ plan_id: Id }` (`flavor` and `format` optional; `library` names the molecule file the script reads, default `library.smi`, and `workdir` where it works,
+default `./ligandry_run`), in which
 case the script is generated from the stored Plan for **every** selected engine (not only AutoDock-GPU **[code]**) with
 every effective parameter (I15, HT12), the flexibility options passed to the embedded worker, and the limits re-checked
-in the script. Response `text/plain` as today. Errors: existing 422s; 404 unknown run or plan.
+in the script. The `RECEPTOR=` of a script is a file name inside the work folder. The AutoGrid and AutoDock stages are written only for a screen with AutoDock-GPU, with the flags the adapter uses, and each ligand is run with `--xmloutput 1`
+as the runner does. Response `text/plain` as today. Errors: existing 422s, and 422 for a screen with flexible residues, for a GNINA run whose box comes from a reference ligand, and for a screen with no engine; 404 unknown run or plan. A screen for which no script
+can be made says why in `RunDoc.script_unavailable_reason` (8.3).
 Files: new `ligandry/exports.py` (zip builder, CSV with the new columns, SDF properties), new `ligandry/report.py`,
 `ligandry/export.py` (per-engine sections; `flexibility` in the embedded job), `ligandry/prep/meeko_worker.py` (shared with the export).
+
+### 8.16 Campaigns: `GET /api/campaigns`, `POST /api/campaigns`, `POST /api/campaigns/preflight`, `GET /api/campaigns/{id}`, `DELETE /api/campaigns/{id}`
+
+A campaign docks one molecule set against one target under several water treatments, with several engines and replicate seeds: a matrix of cells, each cell a set of screens (one per seed). Owner:
+`ligandry/api/campaigns.py`. The campaign's screens are ordinary screens (8.1 to 8.15).
+```ts
+interface TreatmentIn { id: string; label?: string | null; waters?: 'remove' | 'keep' | 'selected'; selected_waters?: string[] }     // id 1 to 64 characters; the water treatment of 5.12
+interface CampaignIn {
+  name: string                                                    // 1 to 120 characters
+  base_receptor_id: Id; library_id: Id
+  treatments: TreatmentIn[]; engines: EngineId[]                  // at least one of each
+  replicates?: 1 | 3 | 5                                          // default 3
+  seed_base?: number                                              // default 42
+  pocket?: { center: Vec3; size: Vec3 } | null                    // default: the target's first saved pocket, else its bounding box
+  control_group?: string[]; controls_first?: boolean; notes?: string | null
+  launch?: boolean                                                // default true: start the screens now
+  decisions?: Record<DecisionKind, Record<string, string>>        // the answers of the start gate, as POST /api/runs takes them: Decision kind, molecule name, option id
+}
+interface CampaignPreflight {
+  n_treatments: number; n_engines: number; replicates: number; n_ligands: number
+  n_total_cells: number; n_active_cells: number; n_deduplicated_cells: number; n_runs_to_launch: number   // treatments that give the same protein collapse into one cell
+  applicability?: object[]; warnings?: string[]
+}
+interface Campaign {
+  id: Id; name: string; status: 'queued' | 'running' | 'done' | 'failed' | 'stopped' | 'interrupted' | 'partial'
+  base_receptor_id: Id; library_id: Id; replicates: number; seed_base: number
+  treatments: object[]; engines: object[]
+  cells: { cell_id: string; treatment_id: string; engine_id: EngineId; active: boolean; deduplicated_to: string | null; run_ids: Id[]; status: string; n_runs: number
+           summary: object; seed_runs: object[]; per_ligand: ReplicateStats[] }[]              // a deduplicated cell repeats the statistics of the cell it collapsed into; its status reads 'deduplicated (<status>)'
+  matrix_rows: { treatment_id: string; treatment_label: string; waters: string | null; ligand: string
+                 engines: Record<EngineId, { cell_id: string; active: boolean; deduplicated_to: string | null; status: string; unit: string; direction: Direction; stats: ReplicateStats | null }> }[]   // one engine's scale is never mixed with another's
+  scale_warning?: string | null; created_at?: string | null; preflight?: CampaignPreflight | null
+}
+interface ReplicateStats {                                        // per molecule, over the seeds of a cell
+  ligand: string; n_seeds: number; n_planned: number; n_succeeded: number; n_converged: number; n_convergence_unknown: number; convergence_rate: number | null
+  mean: number | null; sd: number | null; median: number | null; min: number | null; max: number | null; iqr: number | null     // plus the cross-seed pose stability
+}
+```
+A seed is converged only when the engine said its own convergence test ended the search; one that stopped at a limit is not, and one whose engine said nothing (every engine but AutoDock-GPU) is counted apart in
+`n_convergence_unknown`, never as converged. `convergence_rate` is the converged seeds over the seeds that were planned (`n_planned`, else those observed), and null when no seed's stop was explained at all: a screen of
+engines that say nothing never reads 100 %. The campaign's `status` is one word for its cells: `done` or `failed` when all are, `running` while any runs or waits next to others, the shared word when all share one
+(`stopped`, `interrupted`, `queued`), else `partial`.
+
+| Method and path | Request | Response | Errors |
+|---|---|---|---|
+| `GET /api/campaigns` | | `{ rows: { id, name, status, base_receptor_id, library_id, replicates, n_treatments, n_engines, n_active_cells, n_deduplicated_cells, n_runs, created_at }[] }` | |
+| `POST /api/campaigns/preflight` | `{ base_receptor_id, library_id, treatments, engines, replicates? }` | 200 `CampaignPreflight`: the matrix before anything is created | 404 `E_NOT_FOUND` (set); the target's own errors; 422 `E_NO_LIGANDS` (empty set), `E_ENGINE_UNKNOWN` |
+| `POST /api/campaigns` | `CampaignIn` | **201** `Campaign` (with `preflight`) | as the preflight; the start gate runs first, as for `POST /api/runs`: 409 `DECISIONS_OPEN` for a supplied PDBQT that would be docked as one rigid piece without a recorded answer in `decisions`; nothing is created when it refuses |
+| `GET /api/campaigns/{id}` | | 200 `Campaign` | 404 `E_NOT_FOUND` |
+| `DELETE /api/campaigns/{id}` | | 200 `{ ok: true; id: Id }`: removes the campaign's record; its screens stay | 404 `E_NOT_FOUND` |
+
+Creation is atomic: when it fails after some screens were made, the screens already launched are stopped and waited for, then every screen row, its folder and the campaign are removed (a screen that does not stop in time keeps its
+row and then its campaign too, so no screen is left without its campaign). A treatment's water choice, the pH and the histidine forms of the target pass through to each cell's variant (5.12), and the run configurations carry the
+`histidines`. Screens a restart leaves `running` or `queued` read as `interrupted` once their process is gone (8.3).
+
+### 8.17 Rescoring a saved pose: `POST /api/runs/{id}/rescore`, `GET /api/runs/{id}/rescores`
+
+Fixed-geometry rescoring of a docked pose across receptor and water treatments, without re-docking: GNINA `--score_only` (or `--minimize` when asked) on the pose's own coordinates, once per treatment. Owner:
+`ligandry/api/rescore.py`; records are kept in `<data>/runs/<id>/rescore/<rescore id>.json`.
+```ts
+interface RescoreIn {
+  ligand: string; source_engine: EngineId; pose_rank?: number          // pose_rank default 1
+  rescore_engine?: 'gnina'; cnn_scoring?: string                       // defaults 'gnina' and 'rescore'; any of the GNINA modes of 4.17
+  minimize?: boolean                                                   // default false: the geometry stays fixed
+  treatments: { id: string; label?: string | null; receptor_id?: Id | null; waters?: 'remove' | 'keep' | 'selected'; selected_waters?: string[] }[]   // at least one; id 1 to 64 characters
+}
+interface RescoreRecord {
+  rescore_id: string; run_id: Id; ligand: string; source_engine: EngineId; rescore_engine: EngineId; pose_rank: number; pose_id: string; cnn_scoring: string; minimize: boolean; fixed_geometry: boolean; created_at: Timestamp
+  treatments: { id: string; label: string | null; waters: string; selected_waters: string[]; status: 'done' | 'failed'; error: string | null
+                vina_affinity: Figure; cnn_score: Figure; cnn_affinity: Figure; cnn_vs: Figure; delta_vina_kcal: number | null; delta_cnn_score: number | null; delta_cnn_affinity: number | null   // deltas from the first treatment
+                water_contacts: WaterContacts; variant: object }[]
+}
+interface WaterContacts {
+  water_count: number; min_water_dist_A: number | null; nearest_water_id: string | null; clash_count: number; hbond_candidate_count: number     // every count is of waters
+  clash_cutoff_A: 2.4; clash_overlap_A: 0.4; hbond_window_A: [2.4, 3.5]; hbond_elements: ['N', 'O']
+}
+```
+`POST` → **200** `RescoreRecord` (the record is stored); `GET` (query `ligand`) → `{ run_id: Id; rows: RescoreRecord[] }`, newest first. A water is a **clash** when a ligand heavy atom is closer than that atom allows: a ligand N or O closer than 2.4 Å (nearer than any
+hydrogen bond), any other atom closer than the sum of its van der Waals radius and the water oxygen's (1.52 Å) minus 0.4 Å. A water is a **hydrogen-bond candidate** when the nearest ligand N or O (never a carbon) lies 2.4 to 3.5 Å from it;
+`min_water_dist_A` and `nearest_water_id` still come from the nearest heavy atom of any element. Errors: 404 `E_NOT_FOUND` (no result of that molecule with that engine in the screen); 422 `E_NO_POSE` (the result has no saved pose),
+`E_RESCORE_UNSUPPORTED` (an engine other than GNINA: AutoDock-GPU, Vina-GPU, Boltz-2 and DynamicBind have no fixed-pose rescoring, and `cause` says why), `E_VALIDATION` (a `cnn_scoring` that is not a GNINA mode, or no treatment); 503
+`ENGINE_NOT_INSTALLED` (GNINA is not installed).
 
 ---
 
@@ -2679,10 +2881,8 @@ sanitised names **[N]**); `safe_name` is added where a file name matters.
 | `engine.progress` | `engine; done; total; failed; skipped; batch: { index: number; count: number; started_at: Timestamp } \| null; rate_per_s: number \| null; eta_s: number \| null; source: 'engine_log' \| 'batch' \| 'per_ligand'` (at most 4 per second) |
 | `result` | `engine; ligand; status: 'done' \| 'failed' \| 'skipped'; score: number \| null; score_figure: Figure; error: string \| null; code: string \| null; flex: { free_bonds: number \| null; engine_confirmed: number \| null; basis: 'engine' \| 'estimated' \| 'n/a' } \| null; invalid: ResultRow['invalid']` |
 | `notice` | `notice: Notice` (parsed engine warnings: ADG-BUDGET-CAP, ADG-NO-POSE, ADG-NOT-CONVERGED, GN-INIT-POSE is suppressed, ...) |
-| `log.batch` | `engine: string; ligand: string \| null; stream: 'stdout' \| 'stderr' \| 'prep'; offset: number; lines: string[]` (batched per 100 ms; the full log is persisted) |
-| `decision.opened` | `decision: Decision` (the run pauses when the decision is required) |
-| `decision.answered` | `decision_id: string; option: string` |
-| `run.pausing` | `reason: 'user' \| 'decision'; waiting_for: { engine: EngineId; batch: number \| null; ligand: string \| null }; eta_s: number \| null` |
+| `log.batch` | `engine: string; ligand: string \| null; stream: 'stdout' \| 'stderr' \| 'prep'; offset: number; lines: string[]` (batched per 100 ms; `offset` is the log offset of the group's first line; the full log is persisted) |
+| `run.pausing` | `reason: 'user'; waiting_for: { engine: EngineId; batch: number \| null; ligand: string \| null }; eta_s: number \| null` (no Decision pauses a screen in this version: 8.6) |
 | `run.paused` | `{}` |
 | `run.resumed` | `{}` |
 | `run.stopping` | `discarding: { engine: EngineId; batch: number \| null; ligands: number } \| null; keep_partial: boolean` |
