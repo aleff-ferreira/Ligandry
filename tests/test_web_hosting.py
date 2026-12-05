@@ -48,7 +48,7 @@ def test_the_committed_placeholder_is_marked_and_never_served():
     health = c.get("/api/health").json()
     assert {k: health[k] for k in ("status", "version", "web")} == {"status": "ok", "version": __version__, "web": "placeholder"}
     assert health["uptime_s"] >= 0 and health["features_url"] == "/api/system"          # contract 12
-    assert c.get("/docs").status_code == 200
+    assert c.get("/docs").status_code == 503 and "swagger" not in c.get("/docs").text.lower()      # no docs page loading scripts from a CDN (F142)
 
 
 def test_a_built_interface_is_served_with_spa_fallback_and_cache_rules(tmp_path):
@@ -64,7 +64,8 @@ def test_a_built_interface_is_served_with_spa_fallback_and_cache_rules(tmp_path)
     assert c.get("/api/health").json()["web"] == "built"       # the API is not shadowed by the fallback
     r = c.get("/api/nope")
     assert r.status_code == 404 and r.json()["code"] == "E_NOT_FOUND"
-    assert c.get("/docs").status_code == 200
+    assert c.get("/docs").text == home.text and c.get("/redoc").text == home.text                  # no docs pages (F142): a route of the page like any other
+    assert c.get("/assets/old-hash.js").status_code == 404                                         # a bundle that is gone is not the shell (F147)
 
 
 def test_a_missing_build_is_reported_not_served(tmp_path):
