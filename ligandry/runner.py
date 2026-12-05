@@ -246,7 +246,7 @@ class Campaign:
         self.store, self.run_id, self.receptor = store, run_id, Path(receptor)
         self.ligands, self.back = sanitize_ligand_names(ligands)
         self.engines, self.prefix, self.workdir, self.box = engines, Path(prefix), Path(workdir), box
-        self.backend = backend or LocalBackend()
+        self.backend = backend or LocalBackend(owner=run_id)       # the engine groups it starts are recorded as this screen's (F289)
         self.on_event = on_event or (lambda e: None)
         self.plan_id = plan_id
         self.plan = plan

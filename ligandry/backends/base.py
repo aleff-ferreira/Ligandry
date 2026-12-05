@@ -14,6 +14,10 @@ class CancelledError(RuntimeError):
     pass
 
 
+class BackendError(RuntimeError):
+    """The command could not be run or its run could not be followed (not the command's own failure: that is its exit code)."""
+
+
 class Backend(ABC):
     name: str = ""
     local: bool = False          # True when commands run on this host, i.e. against this host's install prefix

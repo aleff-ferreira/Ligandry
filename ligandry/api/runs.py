@@ -40,7 +40,7 @@ from .errors import ErrorBody, Fix, LigandryError, Subject
 from .events import LogStore, frame_v1, frame_v2, iso, parse_position
 from .libraries import load_ligands
 from . import results as results_api
-from .runstate import (LAUNCH_LOCK, active, campaign, data_dir, events_for, forget, get_run, journal_for, log_for,
+from .runstate import (LAUNCH_LOCK, active, campaign, closing, data_dir, events_for, forget, get_run, journal_for, log_for,
                        new_events, prefix_dir, public_commands, redact, run_dir, store)
 
 router = APIRouter(prefix="/api", tags=["runs"])
@@ -833,6 +833,13 @@ def _plain_sentence(config: Dict[str, Any], past: bool, n: Optional[int] = None)
 
 
 # ---- launching -----------------------------------------------------------------------------------
+def _refuse_while_stopping(subject_id: str) -> None:
+    """A server that was asked to stop is ending its screens and engines: nothing new may start behind that (F289)."""
+    if closing():
+        raise LigandryError(503, "E_SHUTTING_DOWN", "Ligandry is stopping.", cause="The server was asked to stop and is ending its screens.",
+                            effect="Nothing started. Start Ligandry again, then continue.", subject=Subject(kind="run", id=subject_id))
+
+
 class _Fanout:
     """Routes campaign events: log lines to the persisted log (batched into `log.batch`), everything else to the ring
     and the journal."""
@@ -910,6 +917,7 @@ def _launch(run_id: str, config: Dict[str, Any], audits: Optional[Dict[str, Any]
             plan: Optional[Dict[str, Any]] = None, ligands: Optional[List[Ligand]] = None) -> None:
     """Start the campaign thread. Atomic: a second launch of the same run is refused under the lock (11.2 restart)."""
     with LAUNCH_LOCK:
+        _refuse_while_stopping(run_id)
         if run_id in active():
             current = store().get_run(run_id) or {}
             if current.get("status") in TERMINAL:                   # the campaign wrote its terminal status; its thread is only cleaning up
@@ -1147,6 +1155,7 @@ def start_run(body: RunIn) -> RunCreated:
     """Start a screen from a plan (`{plan_id}`), or from the legacy body; both pass the audit and Decision gate.
     409 `PLAN_STALE`, `DECISIONS_OPEN`, `RIGID_ACK_REQUIRED` or `ENGINE_UNHEALTHY` when the gate refuses (the fresh
     plan and diff, or the open decisions, ride along under `current`)."""
+    _refuse_while_stopping(body.plan_id or "")                     # before any screen exists: a refused start leaves no row behind
     passed = _through_gate(body)
     config = passed["config"]
     plan = passed["plan"]

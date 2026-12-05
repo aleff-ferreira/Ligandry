@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from ..backends.local import PROCESSES
 from ..paths import get_data, get_home
 from ..runner import Campaign
 from ..runstore import RunStore
@@ -26,6 +28,9 @@ _EVENTS: Dict[str, EventBuffer] = {}
 _LOGS: Dict[str, LogStore] = {}
 _JOURNALS: Dict[str, EventJournal] = {}
 LAUNCH_LOCK = threading.RLock()              # check-then-launch is atomic under it (11.2 restart)
+_SHUTDOWN_LOCK = threading.Lock()
+SHUTDOWN_WAIT_S = 6.0                        # how long the screens get to stop and write what they kept; `ligandry stop` kills the server after 10 s
+ENGINE_TERM_GRACE_S = 2.0                    # then each engine group that is left gets SIGTERM and, after this long, SIGKILL
 _RUN_ID = re.compile(r"[0-9a-f]{12}")
 
 
@@ -85,6 +90,32 @@ def get_run(run_id: str) -> Dict[str, Any]:
 
 def active() -> Dict[str, Campaign]:
     return _ACTIVE
+
+
+def closing() -> bool:
+    """The server is shutting down (`shutdown()` was called): no screen may start."""
+    return PROCESSES.closed
+
+
+def shutdown(wait: float = SHUTDOWN_WAIT_S) -> Dict[str, Any]:
+    """The server is going down (SIGTERM from `ligandry stop`, Quit, a service manager, Ctrl+C): stop every screen it runs and
+    end every engine process group it started. A screen is stopped the way the Stop button stops it, so the molecules the engine
+    finished are kept and the others are redone on Continue, and its status is written (`stopped`); only then are the groups that
+    are still running ended. The engines used to outlive the server, still writing into the screen's folder, and Continue started
+    a second one beside them (F289, F138). Safe to call again: a second call finds nothing left to do."""
+    with _SHUTDOWN_LOCK:
+        PROCESSES.close()                                   # nothing new starts from here on
+        screens = list(_ACTIVE.items())
+        for run_id, camp in screens:
+            try:
+                camp.stop(keep_partial=True)
+            except Exception:                                # noqa: BLE001  one screen that cannot stop must not keep the others running
+                pass
+        deadline = time.monotonic() + wait
+        while _ACTIVE and time.monotonic() < deadline:
+            time.sleep(0.05)                                 # `work()` removes its screen once the status is written
+        ended = PROCESSES.terminate_all(ENGINE_TERM_GRACE_S)
+        return {"stopped": [run_id for run_id, _ in screens], "still_running": sorted(_ACTIVE), "processes_ended": ended}
 
 
 def campaign(run_id: str) -> Optional[Campaign]:
