@@ -7,7 +7,7 @@ export { wizard, WizardStore, apiTransport, WIZARD_TIMING, type DraftChange, typ
 export { Sentence, type SentenceProps } from './Sentence';
 export { DecisionCard, type DecisionCardProps } from './DecisionCard';
 export { DecisionInbox, focusFirstDecision, INBOX_EXPANDED, type DecisionInboxProps } from './DecisionInbox';
-export { NoticeRow, type NoticeRowProps } from './NoticeRow';
+export { NoticeRow, type NoticeRowProps } from '../notices';
 export { NaTzReview, type NaTzReviewProps } from './NaTzReview';
 export { NaTzPanel } from './NaTzPanel';
 export { RETYPE_UNDO, hasRetypeAnswer, retypeState, retypeText, type RetypeState } from './natz';
