@@ -7,7 +7,10 @@ instance `id` and its stable `code`. No engine limit is written here as a litera
 """
 
 import json
+import os
 import re
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -376,7 +379,7 @@ def install_stub(prefix: Path, body: str) -> Path:
 
 def test_state_follows_health_and_the_recorded_selftest(scratch):
     gnina = REGISTRY["gnina"]
-    install_stub(scratch.prefix, "echo 'gnina v9.9 master:abc'")
+    exe = install_stub(scratch.prefix, "echo 'gnina v9.9 master:abc'")
     doc = build_doc(gnina, scratch.prefix, fake_system(), scratch.data)
     assert doc["installed"] is True and doc["state"] == "check_again" and doc["version"] == "v9.9"
     assert doc["health"]["ok"] is True and doc["health"]["code"] is None and doc["health"]["version"] == "gnina v9.9 master:abc"
@@ -386,7 +389,12 @@ def test_state_follows_health_and_the_recorded_selftest(scratch):
     assert doc["state"] == "ready" and doc["selftest"]["status"] == "ok" and doc["selftest"]["seconds"] == 3.9
     assert doc["selftest"]["id"] == "gnina-dock" and doc["selftest"]["gpu"] == "Fake GPU 0" and doc["selftest_stale"] is False
     api_engines.SmokeTestOut.model_validate(doc["selftest"])
-    write_record("gnina", "selftest", {"engine": "gnina", "ok": True, "finished_at": "2020-01-01T00:00:00+00:00", "seconds": 4.1,
+    # A week-old test of a program that has not changed since is stale. (This record used to be dated 2020 while the program was
+    # written today; a record older than its program is not read at all since F075, so the program is made older than the record.)
+    long_ago = time.time() - 30 * 86400
+    os.utime(exe, (long_ago, long_ago))
+    eight_days = (datetime.now(timezone.utc) - timedelta(days=8)).replace(microsecond=0).isoformat()
+    write_record("gnina", "selftest", {"engine": "gnina", "ok": True, "finished_at": eight_days, "seconds": 4.1,
                                        "sentence": "Docked.", "device": {"name": "Fake GPU 0"}}, scratch.data)
     doc = build_doc(gnina, scratch.prefix, fake_system(), scratch.data)
     assert doc["state"] == "check_again" and doc["selftest_stale"] is True
