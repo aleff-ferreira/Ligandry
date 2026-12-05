@@ -16,6 +16,7 @@ import asyncio
 import hashlib
 import json
 import math
+import os
 import shutil
 import threading
 import time
@@ -28,6 +29,8 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Str
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..engines import REGISTRY, Box, Ligand
+from ..engines import params as engine_params
+from ..engines import rules as engine_rules
 from ..engines.autodock_gpu import count_branches
 from ..results import score_metadata, sha256_of
 from ..runner import Campaign, EngineRun, host_fingerprint
@@ -518,6 +521,14 @@ def legacy_gate(body: RunIn, ligands: List[Ligand]) -> Dict[str, Any]:
     if (body.flexibility or {}).get("mode") == "rigid" and not (body.flexibility or {}).get("ack"):
         raise _refused("RIGID_ACK_REQUIRED", "Docking every molecule as a rigid body needs your acknowledgement.",
                        "`flexibility.mode` is `rigid` and `flexibility.ack` is missing (UX_SPEC 5.4).")
+    for entry in body.engines:                      # what the engine itself would stop at (F076, F079): the planner's blockers, for a body that has no plan
+        context = engine_rules.Context(params=dict(entry.params), workers=entry.workers, cpu_count=os.cpu_count(),
+                                       box_size=body.box.size if body.box else None)
+        by_rule = engine_rules.blockers(entry.engine_id, context)
+        stops = [*engine_params.beyond_the_rules(engine_params.problems(REGISTRY[entry.engine_id], entry.params,
+                                                                        entry.seeds or body.seeds.get(entry.engine_id, [])), by_rule), *by_rule]
+        if stops:
+            raise _refused("PLAN_INVALID", stops[0]["title"], " ".join(f"{s['title']}. {s['cause'] or ''}".strip() for s in stops))
     answered = body.decisions.get("rigid_body_found", {})
     suspects, open_names, skipped = [], [], {}
     for lig in ligands:

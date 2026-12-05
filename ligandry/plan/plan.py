@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..engines import REGISTRY, BatchEngine, BatchSpec, Box, Engine, JobSpec, Ligand
+from ..engines import params as _engine_params
 from ..engines import rules as _rules
 from ..engines.base import known_version
 from ..library import protonation_receipt
@@ -549,12 +550,15 @@ def _in_draft(fix: Dict[str, Any], index: int) -> Fix:
     return Fix(**{**fix, "patch": patch})
 
 
-def _rule_notices(engine: Engine, ctx: _rules.Context, draft_index: int) -> List[Notice]:
-    """The engine's setting rules (`ligandry.engines.rules`) on this plan's effective parameters, as the plan's notices: the
-    blockers stop the start, the heads-ups reach Review and the Methods. The notices that hold whatever the settings are
-    (the protein is held rigid, GNINA's ranking) belong to the engine's card, not to the plan."""
+def _rule_notices(engine: Engine, ctx: _rules.Context, draft_index: int, seeds: Sequence[int] = ()) -> List[Notice]:
+    """The engine's setting rules (`ligandry.engines.rules`) on this plan's effective parameters, and its parameters against its
+    own schema (`ligandry.engines.params`), as the plan's notices: the blockers stop the start, the heads-ups reach Review and the
+    Methods. The notices that hold whatever the settings are (the protein is held rigid, GNINA's ranking) belong to the engine's
+    card, not to the plan."""
     out: List[Notice] = []
-    for found in _rules.check(engine.id, ctx):
+    by_rule = _rules.check(engine.id, ctx)
+    wanted = [*_engine_params.beyond_the_rules(_engine_params.problems(engine, ctx.params, seeds), by_rule), *by_rule]
+    for found in sorted(wanted, key=lambda n: n["severity"] != "blocker"):                  # blockers first, the rest in the rules' order
         if found["code"] in _rules.ALWAYS.get(engine.id, ()):
             continue
         out.append(Notice(id=found["id"], code=found["code"], severity=found["severity"], title=found["title"], cause=found["cause"],
@@ -1136,7 +1140,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
             receptor_chains=len(receptor.chains) if receptor is not None and receptor.chains else 1,
             receptor_chain_used=receptor.chains[0] if receptor is not None and receptor.chains else None,
             workers=ed.workers or 1, cpu_count=os.cpu_count())
-        engine_rules = _rule_notices(engine, rule_ctx, next(i for i, e in enumerate(draft.engines) if e.id == engine.id))
+        engine_rules = _rule_notices(engine, rule_ctx, next(i for i, e in enumerate(draft.engines) if e.id == engine.id), seeds[engine.id])
         notices.extend(engine_rules)                                  # blockers end up in `plan.blockers`, heads-ups in `plan.notices`
         formats = reads[engine.id]
         reads_file = formats[0] if formats else "smiles"
