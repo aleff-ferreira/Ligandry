@@ -7,18 +7,20 @@ Policy; an answer that opens the rigid path needs the acknowledgement record (I4
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import copy
 from .metals import COORDINATION_REACH
-from .models import Ack, Affects, AnsweredBy, Decision, DecisionAnswer, DecisionOption, Fix, RIGID_ACK_TEXT_VERSION
+from .models import Ack, Affects, AnsweredBy, Decision, DecisionAnswer, DecisionOption, Fix, RIGID_ACK_TEXT_VERSION, pointer_token
 
 NON_RESOLVING = {"freeze_to_fit"}               # an answer that opens the assistant; the Decision stays open until the molecules fit
 MAX_NAMES = 50
 
 
 def _patch(decision_id: str, option_id: str) -> List[dict]:
-    return [{"op": "add", "path": f"/decisions/{decision_id}", "value": {"option": option_id}}]
+    """The answer as a JSON Patch. The id of some Decisions holds a molecule's name (`rigid_body_found:<name>`), so it is escaped as one segment of the
+    path (RFC 6901): a name with a `/` or a `~` was read as several segments and the browser skipped the operation."""
+    return [{"op": "add", "path": f"/decisions/{pointer_token(decision_id)}", "value": {"option": option_id}}]
 
 
 def _option(decision_id: str, option_id: str, label: str, consequence: str, **kw) -> DecisionOption:
@@ -204,8 +206,9 @@ def box_conflict(engine_id: str, engine_name: str) -> Decision:
                  _option(did, "reference", "The reference molecule (autobox)", "The box from the Pocket step is ignored.")])
 
 
-def metal_model(engine_id: str, engine_name: str, engine_index: int, n: int) -> Decision:
-    """A kept zinc that `engine_name` would score as a plain ion (plan/metals.py).
+def metal_model(engine_id: str, engine_name: str, engine_index: int, n: int, maps: bool = False) -> Decision:
+    """A kept zinc that `engine_name` would score as a plain ion (plan/metals.py); `maps` when the person supplied AutoGrid maps built without
+    the AutoDock4Zn model.
 
     Leaving the engine out is the recommended answer and the only one that changes the draft (the option's patch switches the engine off,
     so the Decision disappears with it and comes back if the engine is switched on again). Docking anyway is recorded as an answer and
@@ -213,11 +216,14 @@ def metal_model(engine_id: str, engine_name: str, engine_index: int, n: int) -> 
     """
     did = f"metal_model:{engine_id}"
     what = "A zinc ion lies" if n == 1 else f"{n:,} zinc ions lie"
+    zinc_model = ("The maps you supplied were built without the zinc model made for AutoDock (AutoDock4Zn: TZ pseudo-atoms on the zinc, with their own maps). "
+                  "To use it, supply maps built with it on the Engines step. What should happen?") if maps else (
+        "The zinc model made for AutoDock (AutoDock4Zn: TZ pseudo-atoms on the zinc, with their own maps) is not part of this preparation. "
+        "To use it, supply a PDBQT that has the TZ atoms on the Target step and its maps on the Engines step. What should happen?")
     return Decision(
         id=did, kind="metal_model", affects=Affects(ligands=0, engines=[engine_id]), step="engines",
         question=(f"{what} in or within {COORDINATION_REACH:g} Å of the box, and {engine_name} would score {'it' if n == 1 else 'them'} as a plain ion. "
-                  "The zinc model made for AutoDock (AutoDock4Zn: TZ pseudo-atoms on the zinc, with their own maps) is not part of this preparation. "
-                  "To use it, supply a PDBQT that has the TZ atoms on the Target step and its maps on the Engines step. What should happen?"),
+                  + zinc_model),
         options=[
             DecisionOption(id="leave_engine_out", label=f"Leave {engine_name} out of this screen", recommended=True,
                            consequence="Nothing is scored with a zinc model that is missing. The other engines in the plan still run.",
@@ -228,20 +234,31 @@ def metal_model(engine_id: str, engine_name: str, engine_index: int, n: int) -> 
         ])
 
 
-def apply_answers(decisions: List[Decision], answers: Dict[str, DecisionAnswer], ack: Optional[Ack]) -> List[str]:
-    """Record the draft's answers on the Decisions. Returns problems (an unknown option, a rigid answer without the
-    acknowledgement) as sentences; such a Decision stays open."""
-    problems = []
+# Options whose whole effect is the change their `patch` names in the draft, and that write no answer of their own: (decision kind, option) -> what
+# the draft has to say. Recording such an option under `decisions` would close the Decision and change nothing (the engine would stay in the
+# plan and dock the zinc as a plain ion, the molecules would stay rigid), so it does not answer the Decision: the draft carries the change.
+CARRIED_BY_THE_DRAFT = {("metal_model", "leave_engine_out"): "the engine is switched off in the draft (engines[].use is false)",
+                        ("rigid_ack", "keep_free"): "the flexibility mode is flexible"}
+
+
+def apply_answers(decisions: List[Decision], answers: Dict[str, DecisionAnswer], ack: Optional[Ack]) -> List[Tuple[str, str]]:
+    """Record the draft's answers on the Decisions. Returns the problems (an unknown option, a rigid answer without the
+    acknowledgement, an option the draft can only carry out) as (decision id, sentence); such a Decision stays open."""
+    problems: List[Tuple[str, str]] = []
     for decision in decisions:
         answer = answers.get(decision.id)
         if answer is None:
             continue
         option = next((o for o in decision.options if o.id == answer.option), None)
         if option is None or not option.available:
-            problems.append(f"{decision.id}: '{answer.option}' is not one of its options")
+            problems.append((decision.id, f"{decision.id}: '{answer.option}' is not one of its options"))
+            continue
+        carried_by = CARRIED_BY_THE_DRAFT.get((decision.kind, option.id))
+        if carried_by:
+            problems.append((decision.id, f"{decision.id}: '{answer.option}' is not recorded as an answer; it takes effect when {carried_by}"))
             continue
         if option.needs_ack and not (ack and ack.ack == "user" and ack.text_version == RIGID_ACK_TEXT_VERSION):
-            problems.append(f"{decision.id}: '{answer.option}' needs the rigid-body acknowledgement")
+            problems.append((decision.id, f"{decision.id}: '{answer.option}' needs the rigid-body acknowledgement"))
             continue
         if option.id in NON_RESOLVING:
             continue

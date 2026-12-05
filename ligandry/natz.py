@@ -304,6 +304,7 @@ class ZincModel:
     na_tz: Optional[Tuple[float, float]] = None      # (Rij, epsilon) of `nbp_r_eps ... NA TZ` in the parameter file
     oxygen_zn: Optional[Tuple[float, float]] = None  # (Rij, epsilon) of `nbp_r_eps ... OA Zn`
     map_types: Optional[Tuple[str, ...]] = None      # the ligand types that have an affinity map (None when there is no field file)
+    receptor_path: Optional[Path] = None             # the PDBQT the field names, when it sits next to the maps (what they were built from)
 
     @property
     def draws_na(self) -> bool:
@@ -385,7 +386,7 @@ def zinc_model_of_maps(fld: Path, receptor_pdbqt: Optional[Path] = None) -> Opti
     rec_name = named.get("MACROMOLECULE", f"{stem}.pdbqt")
     rec_path = _sibling(fld, rec_name)
     model = ZincModel(False, (), "unknown", rec_name if "MACROMOLECULE" in named else None, gpf_path.name if gpf_path else None,
-                      map_types=types or None)
+                      map_types=types or None, receptor_path=rec_path)
     if gpf_path is not None:
         try:
             for line in gpf_path.read_text(errors="ignore").splitlines():

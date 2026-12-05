@@ -8,7 +8,7 @@ error object (1.2). The legacy names of the first planner (UX_SPEC 11.4: `pocket
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
@@ -31,6 +31,24 @@ _PRESET_ALIASES = {"fast": "fast_triage", "max": "max_accuracy", "fast_triage": 
 class Range(BaseModel):
     low: float
     high: float
+
+
+def non_finite_numbers(doc: Any, path: Tuple[Any, ...] = ()) -> List[Tuple[Any, ...]]:
+    """The paths of the numbers in `doc` that are NaN or infinite. JSON has neither, Python's reader accepts the words `NaN` and `Infinity`
+    anyway, and a draft that holds one writes a file that strict readers cannot read and answers `null` for a number it requires."""
+    if isinstance(doc, float):
+        return [path] if doc != doc or doc in (float("inf"), float("-inf")) else []
+    if isinstance(doc, dict):
+        return [p for key, value in doc.items() for p in non_finite_numbers(value, path + (key,))]
+    if isinstance(doc, (list, tuple)):
+        return [p for index, value in enumerate(doc) for p in non_finite_numbers(value, path + (index,))]
+    return []
+
+
+def pointer_token(name: str) -> str:
+    """One segment of a JSON Pointer (RFC 6901) for a name: `~` is written `~0` and `/` is written `~1`, so that a molecule called
+    `(+/-)-warfarin` is one segment of the path of a patch and not three."""
+    return name.replace("~", "~0").replace("/", "~1")
 
 
 class Fix(BaseModel):
@@ -249,6 +267,10 @@ class MoleculesDraft(BaseModel):
 
     @model_validator(mode="after")
     def _shape_and_conformer_agree(self) -> "MoleculesDraft":
+        # `shape_seed` (the contract's field) and `conformer.seed` are one setting. A seed given only as `conformer.seed` is the seed, whatever the method;
+        # a request that gives both and differs keeps the shape seed (api/drafts.py clears the stored twin of the one a patch writes).
+        if "seed" in self.conformer.model_fields_set and "shape_seed" not in self.model_fields_set:
+            self.shape_seed = self.conformer.seed
         if self.shape == "rebuild_all":
             self.conformer = ConformerDraft(method="rebuild", seed=self.shape_seed, optimize=self.conformer.optimize)
         elif self.conformer.method == "rebuild":
@@ -443,10 +465,14 @@ class Draft(BaseModel):
             self.flexibility.ack = self.acks[-1]
         if self.flexibility.ack is not None and not self.acks:
             self.acks = [self.flexibility.ack]
-        if self.over_limit_remainder and "over_limit_remainder" not in self.decisions:
-            self.decisions["over_limit_remainder"] = DecisionAnswer(option=self.over_limit_remainder)
+        # The remainder policy is kept twice: as the field the radio writes and as the answer to the Decision, which is what the Plan, the
+        # gate and the Record read. They never disagree here: a request that writes one of them clears the other first (api/drafts.py),
+        # and a draft that already holds two different values (stored before that) reads as the answer says, as the Plan did.
         answer = self.decisions.get("over_limit_remainder")
-        if answer is not None and self.over_limit_remainder is None and answer.option in ("skip_and_list", "fail_visibly", "pause_and_ask"):
+        if answer is None:
+            if self.over_limit_remainder:
+                self.decisions["over_limit_remainder"] = DecisionAnswer(option=self.over_limit_remainder)
+        elif answer.option in ("skip_and_list", "fail_visibly", "pause_and_ask"):
             self.over_limit_remainder = answer.option                     # type: ignore[assignment]
         return self
 
@@ -1042,9 +1068,19 @@ class ReceiptsPage(Page):
     summary: Dict[str, int]
 
 
+class RecordIntegrity(BaseModel):
+    """The Record's own check (API_CONTRACT 7.11): `stored` is the hash it was sealed with when its screen finished, `recomputed` the hash of the
+    Record as the stored results and the screen's meta make it now. They differ when something a hash covers changed after the seal. All
+    three are null while the screen is not over."""
+    stored: Optional[str] = None
+    recomputed: Optional[str] = None
+    matches: Optional[bool] = None
+
+
 class RecordVerifyOut(BaseModel):
     receptor: Dict[str, Any]
     library: Dict[str, Any]
+    record: RecordIntegrity = Field(default_factory=RecordIntegrity)
 
 
 class RecordNotesIn(BaseModel):
@@ -1058,6 +1094,7 @@ class RecordOut(BaseModel):
     plan_id: Optional[str] = None
     plan_hash: Optional[str] = None
     record_hash: Optional[str] = None
+    integrity: Optional[RecordIntegrity] = None
     sealed_at: str
     finished_at: Optional[str] = None
     sentence: List[SentenceToken] = Field(default_factory=list)

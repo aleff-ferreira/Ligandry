@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Header, Query, Response
 from pydantic import BaseModel, ValidationError
 
-from ..plan.models import Draft, DraftPage, FlexibilityDraft, OkOut, RIGID_ACK_TEXT_VERSION
+from ..plan.models import Draft, DraftPage, FlexibilityDraft, OkOut, RIGID_ACK_TEXT_VERSION, non_finite_numbers
 from ..plan.plan import draft_hash
 from ..plan.store import Conflict, DraftStore, NotFound, data_dir, etag_of
 from . import answers, capabilities, serverpaths
@@ -37,13 +37,26 @@ def store() -> DraftStore:
     return DraftStore(data_dir())
 
 
+def _invalid(errors: List[Dict[str, Any]]) -> LigandryError:
+    error = validation_error(errors, title="The draft is not valid.")
+    return LigandryError(422, error.code, error.title, cause=error.cause, effect=error.effect, raw=error.raw,
+                         fields=[f.model_dump() for f in error.fields or []])
+
+
+def reject_non_finite(doc: Any) -> None:
+    """422 when the draft a client sent holds NaN or Infinity anywhere (a box edge, a timeout, an engine parameter): they are not JSON, they would
+    be written to the draft's file as the words `NaN` and `Infinity`, and a required number would read back as `null`."""
+    paths = non_finite_numbers(doc)
+    if paths:
+        raise _invalid([{"loc": path, "msg": "a number must be finite, not NaN or Infinity", "type": "finite_number"} for path in paths[:20]])
+
+
 def _validate(doc: Dict[str, Any]) -> Draft:
+    reject_non_finite(doc)
     try:
         return Draft(**doc)
     except ValidationError as exc:
-        error = validation_error(exc.errors(), title="The draft is not valid.")
-        raise LigandryError(422, error.code, error.title, cause=error.cause, effect=error.effect, raw=error.raw,
-                            fields=[f.model_dump() for f in error.fields or []])
+        raise _invalid(exc.errors())
 
 
 def _ack_ok(draft: Draft) -> bool:
@@ -88,6 +101,28 @@ def _writable(doc: Dict[str, Any], draft_id: str) -> None:
                             cause="A started draft keeps the Plan its screen was sealed with (FX-11).",
                             effect="Nothing was changed. Duplicate the screen to change its settings.",
                             subject=Subject(kind="draft", id=draft_id))
+
+
+def _release_the_stale_twins(editable: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    """A few settings live twice in a draft, and `Draft` derives whichever twin is missing from the other: a merge patch that writes one of
+    them must not meet the old value of the other, which would stand in the way (the second change of the radio, or a `null`, was ignored).
+    The twin the patch does not name is dropped from the document it is merged into.
+
+    - the remainder policy: `over_limit_remainder` (what the radio writes) and the answer `decisions.over_limit_remainder` (what the Plan reads);
+    - the seed of the molecules' shapes: `molecules.shape_seed` (the contract's field) and `molecules.conformer.seed`.
+    """
+    decisions = body.get("decisions")
+    writes_field = "over_limit_remainder" in body
+    writes_answer = "decisions" in body and (decisions is None or (isinstance(decisions, dict) and "over_limit_remainder" in decisions))
+    if writes_field and not writes_answer and isinstance(editable.get("decisions"), dict):
+        editable["decisions"] = {k: v for k, v in editable["decisions"].items() if k != "over_limit_remainder"}
+    elif writes_answer and not writes_field:
+        editable.pop("over_limit_remainder", None)
+    molecules = body.get("molecules")
+    conformer = molecules.get("conformer") if isinstance(molecules, dict) else None
+    if isinstance(conformer, dict) and "seed" in conformer and "shape_seed" not in molecules and isinstance(editable.get("molecules"), dict):
+        editable["molecules"] = {k: v for k, v in editable["molecules"].items() if k != "shape_seed"}
+    return editable
 
 
 def _storable(draft: Draft, keep: Dict[str, Any]) -> Dict[str, Any]:
@@ -188,7 +223,8 @@ def patch_draft(draft_id: str, body: Dict[str, Any], response: Response, if_matc
     editable = {k: v for k, v in current.items() if k not in DUPLICATE_RESPONSE_FIELDS}
     if current.get("from_run") and isinstance(current.get("flexibility"), dict):
         editable["flexibility"] = draft_flexibility(current["flexibility"])
-    merged = merge_patch(editable, {k: v for k, v in body.items() if k not in READ_ONLY})
+    changes = {k: v for k, v in body.items() if k not in READ_ONLY}
+    merged = merge_patch(_release_the_stale_twins(editable, changes), changes)
     return _write(draft_id, merged, if_match, False, response)
 
 

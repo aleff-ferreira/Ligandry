@@ -28,8 +28,8 @@ from ..plan import copy as plan_copy, gate
 from ..plan.audit import read_audit, start_audit
 from ..plan.limits import engine_limits
 from ..plan.models import (AuditOut, Draft, LedgerPage, LedgerRow, OkOut, Plan, PlanRequest, PoliciesOut, PolicyDoc,
-                           ReceiptDoc, ReceiptsPage, RecordNotesIn, RecordOut, RecordVerifyOut, RulePreviewOut, RulePreviewRequest,
-                           WhatIfOut, WhatIfRequest)
+                           ReceiptDoc, ReceiptsPage, RecordIntegrity, RecordNotesIn, RecordOut, RecordVerifyOut, RulePreviewOut,
+                           RulePreviewRequest, WhatIfOut, WhatIfRequest)
 from ..plan.plan import PlanContext, compute_plan
 from ..plan.policies import ANSWERS, FORBIDDEN_CLASSES, Policy, PolicyStore, slug
 from ..plan.store import DraftStore, NotFound, PlanStore, data_dir
@@ -37,17 +37,30 @@ from ..prep.ligands import prepare_ligands
 from ..prep.meeko_worker import DEFAULT_FLEXIBILITY, RULE_SETTING, effective_flexibility, safe_name
 from ..prep.tools import PrepError
 from . import answers, capabilities, jobs, serverpaths
+from .drafts import reject_non_finite
 from .errors import LigandryError, Subject, validation_error
 from .jobs import (EndEvent, JobEvent, JobFinishedEvent, JobLogEvent, JobProgressEvent, JobRef, JobStartedEvent, ResetEvent, decode_cursor,
                    encode_cursor)
 
 router = APIRouter(prefix="/api", tags=["plan"])
 LEDGER_STATUSES = ("all", "needs_you", "rigid", "frozen_by_you", "flags", "failed")
-SORTABLE = {"name": lambda r: r["name"].lower(), "free": lambda r: (r.get("free") is None, r.get("free") or 0),
-            "rdkit_strict": lambda r: (r.get("rdkit_strict") is None, r.get("rdkit_strict") or 0),
-            "atoms": lambda r: (r.get("atoms") is None, r.get("atoms") or 0),
-            "prep_seconds": lambda r: ((r.get("prep") or {}).get("seconds") is None, (r.get("prep") or {}).get("seconds") or 0)}
-WHATIF_CLASSES = (("polar_h", "polar_h_rotors", "OH and NH hydrogens (polar-H)"), ("symmetric_top", "symmetric_tops", "Symmetric groups"),
+# What a ledger row sorts by; None when the row has no such figure yet (not audited, outside the sample, preparation failed).
+SORTABLE = {"name": lambda r: r["name"].lower(), "free": lambda r: r.get("free"), "rdkit_strict": lambda r: r.get("rdkit_strict"),
+            "atoms": lambda r: r.get("atoms"), "prep_seconds": lambda r: (r.get("prep") or {}).get("seconds")}
+
+
+def sort_ledger(rows: List[Dict[str, Any]], sort: str) -> List[Dict[str, Any]]:
+    """`sort` is a key of `SORTABLE`, with `-` in front for descending. The rows that have no figure for a numeric key come after the
+    rows that have one in both directions (a descending sort that put them first buried the highest counts behind them), in the order the
+    ledger holds them; ties keep that order too."""
+    key, descending = sort.lstrip("-"), sort.startswith("-")
+    value = SORTABLE[key]
+    if key == "name":
+        return sorted(rows, key=value, reverse=descending)
+    return sorted((r for r in rows if value(r) is not None), key=value, reverse=descending) + [r for r in rows if value(r) is None]
+
+
+WHATIF_CLASSES =(("polar_h", "polar_h_rotors", "OH and NH hydrogens (polar-H)"), ("symmetric_top", "symmetric_tops", "Symmetric groups"),
                   ("ester", "esters", "Esters"))
 
 
@@ -144,6 +157,7 @@ def post_plan(body: PlanRequest) -> Dict[str, Any]:
         draft.id = body.draft_id
     elif body.draft is not None:
         draft = body.draft
+        reject_non_finite(draft.model_dump())              # NaN and Infinity are not numbers of a box, a timeout or a parameter; 422 before anything is computed
     else:
         raise LigandryError(422, "E_VALIDATION", "Give `draft_id` or an inline `draft`.", effect="Nothing was computed.", severity="invalid")
     serverpaths.require_for_draft(draft)                  # SEC-8: the planner reads `target.path` and `molecules.ligands[].path`
@@ -196,7 +210,7 @@ def plan_ligands(plan_id: str, status: str = Query("all"), engine: Optional[str]
     rows = plans().ledger(plan_id)
     needle = (q or "").lower()
     rows = [r for r in rows if _row_matches(r, status, engine) and (not needle or needle in r["name"].lower())]
-    rows.sort(key=SORTABLE[key], reverse=sort.startswith("-"))
+    rows = sort_ledger(rows, sort)
     view = f"sort={sort};status={status};engine={engine or ''};q={q or ''}"
     offset = decode_cursor(cursor, view)
     page = rows[offset:offset + limit]
@@ -673,7 +687,12 @@ def _results(run_id: str) -> List[Dict[str, Any]]:
 
 
 def _record(run: Dict[str, Any]) -> Dict[str, Any]:
-    """The run's Record, grown with what the run observed; sealed with its hash once the run is over."""
+    """The run's Record, grown with what the run observed.
+
+    Its hash is the one it was sealed with when the run finished (`runstore.finalize_record`); a read never replaces it. `integrity`
+    compares it with the hash of the Record as the results and the run's meta make it now (`stored`, `recomputed`, `matches`), so what
+    changed after the seal shows instead of becoming the new seal. A Record that was never hashed (a run from before records were
+    hashed) is sealed here, by the first read, once. While the run is not over there is no hash and no verdict."""
     from .runstate import store as run_store
     record = run.get("record")
     if not record or record.get("sealed_by") != "ligandry.record.seal":
@@ -681,9 +700,15 @@ def _record(run: Dict[str, Any]) -> Dict[str, Any]:
                                     run["id"], run.get("config") or {})
         if isinstance((run.get("record") or {}).get("notes"), dict):
             record["notes"] = run["record"]["notes"]
-    record = record_module.finish(record, run, _results(run["id"]))
-    if record.get("record_hash") and run.get("record_hash") != record["record_hash"]:
-        run_store().set_record(run["id"], record, record_hash=record["record_hash"])
+    stored = run.get("record_hash") or record.get("record_hash")
+    record = record_module.finish({k: v for k, v in record.items() if k != "integrity"}, run, _results(run["id"]))
+    recomputed = record.get("record_hash")
+    if recomputed and not stored:
+        run_store().set_record(run["id"], record, record_hash=recomputed)
+        stored = recomputed
+    if stored:
+        record["record_hash"] = stored
+    record["integrity"] = ({"stored": stored, "recomputed": recomputed, "matches": stored == recomputed} if stored and recomputed else None)
     return record
 
 
@@ -694,7 +719,8 @@ def get_record(run_id: str) -> Dict[str, Any]:
 
 @router.post("/runs/{run_id}/record/verify", response_model=RecordVerifyOut)
 def verify_record(run_id: str) -> RecordVerifyOut:
-    """'Verify: the protein file on disk still matches' (UX_SPEC 6.8)."""
+    """'Verify: the protein file on disk still matches' (UX_SPEC 6.8), and the Record itself: its sealed hash against the hash of the Record
+    as the stored results make it now (`record.matches` is null while the run is not over)."""
     run = _run(run_id)
     record = _record(run)
     import hashlib
@@ -710,7 +736,7 @@ def verify_record(run_id: str) -> RecordVerifyOut:
         except Exception:                                          # noqa: BLE001  the set is gone
             lib_matches = False
     return RecordVerifyOut(receptor={"matches": bool(sha_now and receptor.get("sha256") == sha_now), "sha256_now": sha_now},
-                           library={"matches": lib_matches})
+                           library={"matches": lib_matches}, record=RecordIntegrity(**(record.get("integrity") or {})))
 
 
 @router.patch("/runs/{run_id}/record", response_model=RecordOut)
@@ -726,7 +752,10 @@ def patch_record(run_id: str, body: RecordNotesIn) -> Dict[str, Any]:
     notes = body.notes or {}
     record["notes"] = {"text": str(notes.get("text", record["notes"].get("text", ""))), "tags": list(notes.get("tags", record["notes"].get("tags", []))),
                        "updated_at": record_module._iso()}
-    run_store().set_record(run_id, record, record_hash=record.get("record_hash"))
+    sealed = dict(run_store().get_run(run_id).get("record") or record)          # the notes are all that changes in what is stored: never the live reading
+    sealed["notes"] = record["notes"]
+    sealed.pop("integrity", None)
+    run_store().set_record(run_id, sealed, record_hash=record.get("record_hash"))
     return record
 
 

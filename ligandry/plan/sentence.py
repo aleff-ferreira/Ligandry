@@ -177,7 +177,9 @@ def methods(facts: Dict[str, Any]) -> str:
         if facts.get("prep_ph") is not None:
             parts.append(f"Hydrogens were added at pH {facts['prep_ph']:g} with PDB2PQR and PROPKA.")
         if facts.get("kept"):
-            parts.append(f"Kept as part of the receptor: {join_names(facts['kept'])}.")
+            waters = ", ".join(facts.get("selected_waters") or [])
+            kept = [f"selected waters ({waters})" if waters and k == "selected waters" else k for k in facts["kept"]]      # which ones, so that a reader can find them
+            parts.append(f"Kept as part of the receptor: {join_names(kept)}.")
         if facts.get("removed"):
             parts.append(f"Removed before docking: {join_names(facts['removed'])}.")
         if facts.get("histidine_overrides"):

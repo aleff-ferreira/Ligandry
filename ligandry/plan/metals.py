@@ -26,7 +26,7 @@ from ..engines.base import Box
 from ..messages import text as copy_text
 from ..prep.grid import pdbqt_atom_positions
 from ..prep.meeko_worker import safe_name
-from .models import Fix, NaTzAtom, NaTzDoc, NaTzMolecule, NaTzRetype, Notice, Subject
+from .models import Fix, NaTzAtom, NaTzDoc, NaTzMolecule, NaTzRetype, Notice, Subject, pointer_token
 
 Point = Tuple[float, float, float]
 
@@ -77,6 +77,22 @@ def zinc_exposure(box: Box, pdbqt: Optional[Path] = None, ions: Sequence[Dict[st
     return ZincExposure(near, has_tz, source) if near else None
 
 
+def zinc_in_supplied_maps(box: Box, fld: Path, pdbqt: Optional[Path] = None, ions: Sequence[Dict[str, Any]] = (),
+                          choices: Optional[Dict[str, str]] = None) -> Optional[ZincExposure]:
+    """The zinc ions within reach of `box` that a plain-ion engine would score from the supplied AutoGrid maps `fld`, or None.
+
+    Supplied maps are the person's own preparation, so they are only asked about when they say they carry no AutoDock4Zn model: a parameter
+    file that lists no TZ among the receptor types, or a receptor beside them without TZ atoms (`natz.zinc_model_of_maps`). Maps that say
+    nothing either way (no parameter file, no receptor next to them, no PDBQT target to assume) are not guessed about. The engine scores the
+    maps, so the zinc that counts is the one in the receptor they were built from when that file is beside them; otherwise the prepared
+    receptor of the plan, and before that the target's analysis, stand in as they do when Ligandry builds the maps (`zinc_exposure`).
+    """
+    model = natz.zinc_model_of_maps(Path(str(fld)), pdbqt)
+    if model is None or model.has_tz or model.source == "unknown":
+        return None
+    return zinc_exposure(box, model.receptor_path or pdbqt, ions, choices)
+
+
 # ---- the NA-TZ artefact (ligandry/natz.py) --------------------------------------------------------------------------------------
 # AutoDock4Zn rewards an atom typed NA that sits on a TZ pseudo-atom about six times more than an oxygen that coordinates the zinc, and
 # Meeko types tertiary-amine and sulfonamide nitrogens NA as well as aromatic ring nitrogens. When supplied maps carry the TZ atoms, the plan
@@ -113,6 +129,23 @@ def _term_text(model: natz.ZincModel) -> str:
 def _kinds_text(counts: Mapping[str, int]) -> str:
     parts = [f"{n} {natz.KIND_LABELS[kind]}{'s' if n != 1 else ''}" for kind, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
     return (", ".join(parts[:-1]) + (" and " if len(parts) > 1 else "") + parts[-1]) if parts else ""
+
+
+def _answer_patch(path: str, value: Any) -> Dict[str, Any]:
+    return {"op": "replace", "path": path, "value": value}
+
+
+def _take_the_retype_out(explicit: Mapping[str, Sequence[int]], rule: Optional[str]) -> List[Dict[str, Any]]:
+    """The patch that takes the person's retype answer out of the draft: each molecule's answer is set to no atoms and the rule to null.
+
+    Not a JSON Patch `remove`: a browser applies a patch to the draft and sends the whole top-level part it touched as a merge patch
+    (apps/web/src/shared/plan/patch.ts), and a merge patch deletes by `null` or by an empty answer, never by absence. The draft drops an
+    answer with no atoms (`MoleculesDraft.retype`) and a null rule is no rule, so the effect is the same for a client that reads the
+    patch as RFC 6902."""
+    ops = [_answer_patch(f"/molecules/retype/{pointer_token(name)}", []) for name, serials in explicit.items() if serials]
+    if rule:
+        ops.append(_answer_patch("/molecules/retype_rule", None))
+    return ops
 
 
 def na_tz_check(engine: Any, params: Mapping[str, Any], receptor_pdbqt: Optional[Path], ligands: Sequence[Any], prepared_dir: Path,
@@ -164,6 +197,9 @@ def na_tz_check(engine: Any, params: Mapping[str, Any], receptor_pdbqt: Optional
             if rec:
                 retype[name] = sorted(set(retype.get(name, [])) | set(rec))
     retype = dict(sorted(retype.items()))
+    # the answer as the draft holds it, without the atoms that no longer match their molecule: what a fix sends back, so that it never
+    # re-sends a stale atom (a molecule that is not in the plan, or not prepared yet, keeps its answer)
+    answers = {name: kept for name, serials in explicit.items() if (kept := sorted({int(s) for s in serials} - set(stale.get(name, ()))))}
 
     # ---- the document -----------------------------------------------------------------------------------------------------------
     molecules = [NaTzMolecule(ligand=name, atoms=[NaTzAtom(**{**a.as_doc(), "retype": a.serial in set(retype.get(name, []))}) for a in atoms])
@@ -192,7 +228,6 @@ def na_tz_check(engine: Any, params: Mapping[str, Any], receptor_pdbqt: Optional
             fixes.append(Fix(id="retype_na", label=copy_text("plan.ADG-NA-TZ.fix.rule", atoms=sum(len(s) for s in offered.values()),
                                                              molecules=len(offered)),
                              kind="apply", patch=[{"op": "add", "path": "/molecules/retype_rule", "value": "recommended"}]))
-            answers = {name: sorted(int(s) for s in serials) for name, serials in explicit.items() if serials}
             for name, serials in list(offered.items())[:MAX_FIXES]:
                 value = {**answers, name: sorted(set(answers.get(name, [])) | set(serials))}      # the whole answer: a draft with no answer yet has no `retype` to add to
                 fixes.append(Fix(id=f"retype_na:{name}", kind="apply", patch=[{"op": "add", "path": "/molecules/retype", "value": value}],
@@ -214,16 +249,22 @@ def na_tz_check(engine: Any, params: Mapping[str, Any], receptor_pdbqt: Optional
         check.notices.append(notice(
             "ADG-NA-TZ-RETYPED", "info", copy_text("plan.ADG-NA-TZ-RETYPED.title", atoms=n_retyped, molecules=len(retype)),
             cause=copy_text("plan.ADG-NA-TZ-RETYPED.cause", term=_term_text(model)), effect=copy_text("plan.ADG-NA-TZ-RETYPED.effect"),
-            count=len(retype), ligands=list(retype)[:MAX_LISTED]))
+            count=len(retype), ligands=list(retype)[:MAX_LISTED],
+            fixes=[Fix(id="retype_clear", label=copy_text("plan.ADG-NA-TZ-RETYPED.fix.clear"), kind="apply", patch=_take_the_retype_out(explicit, rule))]))
         check.facts = {"engine": engine.name, "molecules": len(retype), "atoms": n_retyped, "kinds": _kinds_text(kinds), "rule": rule,
                        "sha256": doc.retype.sha256, "checked": len(read), "total": len(ligands)}
         if maps_have_n is False:
             check.notices.append(notice("E_NA_RETYPE_NO_MAP", "blocker", copy_text("plan.E_NA_RETYPE_NO_MAP.title"),
                                         cause=copy_text("plan.E_NA_RETYPE_NO_MAP.cause", types=", ".join(model.map_types or ())),
-                                        fixes=[Fix(id="maps", label="Open engine settings", kind="navigate", to="engines")]))
+                                        fixes=[Fix(id="retype_clear", label=copy_text("plan.E_NA_RETYPE_NO_MAP.fix.clear"), kind="apply",
+                                                   patch=_take_the_retype_out(explicit, rule)),
+                                               Fix(id="maps", label="Open engine settings", kind="navigate", to="/screens/new/engines")]))
     if stale:
         shown = "; ".join(f"{name}: atom{'s' if len(s) != 1 else ''} {', '.join(str(x) for x in s)}" for name, s in list(stale.items())[:5])
         check.notices.append(notice("E_NA_RETYPE_STALE", "blocker", copy_text("plan.E_NA_RETYPE_STALE.title"),
                                     cause=copy_text("plan.E_NA_RETYPE_STALE.cause", names=shown),
-                                    effect=copy_text("plan.E_NA_RETYPE_STALE.effect"), count=len(stale), ligands=list(stale)[:MAX_LISTED]))
+                                    effect=copy_text("plan.E_NA_RETYPE_STALE.effect"), count=len(stale), ligands=list(stale)[:MAX_LISTED],
+                                    fixes=[Fix(id=f"retype_stale:{name}", kind="apply", label=copy_text("plan.E_NA_RETYPE_STALE.fix.molecule", ligand=name),
+                                               patch=[_answer_patch(f"/molecules/retype/{pointer_token(name)}", answers.get(name, []))])
+                                           for name in list(stale)[:MAX_FIXES]]))
     return check
