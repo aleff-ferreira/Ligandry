@@ -41,13 +41,13 @@ $$$$
 
 
 def test_compute_water_contacts_detects_clash_and_hbond_window():
-    # O at (2.4, 0, 0) vs HOH A 70 at (2.5, 0, 0) -> dist 0.10 Å (clash < 2.2 Å)
-    # O at (2.4, 0, 0) vs HOH A 268 at (5.1, 0, 0) -> dist 2.70 Å (H-bond window 2.4-3.5 Å)
+    # O at (2.4, 0, 0) vs HOH A 70 at (2.5, 0, 0) -> dist 0.10 Å (clash); C at (1.0, 0, 0) is 1.5 Å from it too
+    # O at (2.4, 0, 0) vs HOH A 268 at (5.1, 0, 0) -> dist 2.70 Å (H-bond window 2.4-3.5 Å of a ligand O)
     wc = compute_water_contacts(POSE_SDF, REC_PDB)
     assert wc["water_count"] == 2
     assert wc["nearest_water_id"] == "HOH:A:70"
     assert wc["min_water_dist_A"] == 0.1
-    assert wc["clash_count"] >= 2
+    assert wc["clash_count"] == 1            # one water, however many ligand atoms it overlaps (this asserted `>= 2`: atom pairs)
     assert wc["hbond_candidate_count"] == 1
 
 
@@ -140,7 +140,7 @@ def test_saved_pose_rescore_endpoint_runs_score_only_and_rejects_unsupported_eng
     assert doc["treatments"][1]["vina_affinity"]["value"] == -5.4
     assert doc["treatments"][1]["delta_vina_kcal"] == 2.1
     assert doc["treatments"][1]["water_contacts"]["nearest_water_id"] == "HOH:A:70"
-    assert doc["treatments"][1]["water_contacts"]["clash_count"] >= 2
+    assert doc["treatments"][1]["water_contacts"]["clash_count"] == 1       # HOH 70 overlaps two ligand atoms: still one water
 
     listed = client.get(f"/api/runs/{rid}/rescores?ligand=quercetin")
     assert listed.status_code == 200

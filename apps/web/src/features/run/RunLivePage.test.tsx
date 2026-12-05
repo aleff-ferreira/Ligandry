@@ -125,9 +125,16 @@ async function mountRunLive(runOverride?: Record<string, unknown>) {
     </TooltipProvider>,
   );
 
-  await waitFor(() => {
-    expect(lastStreamOpts?.onEvents).toBeTypeOf('function');
-  });
+  if (runData.status === 'running' || runData.status === 'queued') {
+    await waitFor(() => {
+      expect(lastStreamOpts?.onEvents).toBeTypeOf('function');
+    });
+  } else {
+    // a screen that has ended opens no stream: wait for the page itself
+    await waitFor(() => {
+      expect(utils.container.querySelector('h1')).not.toBeNull();
+    });
+  }
 
   return utils;
 }
@@ -316,5 +323,69 @@ describe('RUN.LIVE multi-engine O3 & controls_first O7', () => {
       expect(banner.getAttribute('data-controls-passed')).toBe('false');
       expect(banner.textContent).toContain('pos_ctrl');
     });
+  });
+});
+
+describe('RUN.LIVE elapsed time and run notices (F005, F209, F329)', () => {
+  it('shows the elapsed time the server measured, not the difference of the timestamps it also sends', async () => {
+    const { container } = await mountRunLive({
+      status: 'stopped',
+      started_at: '2026-11-01T10:00:00Z',
+      finished_at: '2026-11-03T10:00:00Z', // two days apart: a screen that was stopped and continued two days later
+      elapsed_s: 125,
+    });
+    await waitFor(() => {
+      expect(container.textContent).toContain('Elapsed 2 min 5 s');
+    });
+    expect(container.textContent).not.toContain('Elapsed 2 d');
+  });
+
+  it('shows no elapsed tag when the server has no figure', async () => {
+    const { container } = await mountRunLive({ status: 'queued', elapsed_s: null });
+    await waitFor(() => {
+      expect(container.querySelector('h1')?.textContent).toBe('Multi-engine live run');
+    });
+    expect(container.textContent).not.toContain('Elapsed');
+  });
+
+  it('says the heads-ups the engines raised, grouped by cause, beside a Problems count that does not include them', async () => {
+    const capture = (ligand: string, distance: string) => ({
+      id: `ADG-NA-TZ-CAPTURE:${ligand}`,
+      code: 'ADG-NA-TZ-CAPTURE',
+      severity: 'heads_up',
+      title: `The top pose holds a nitrogen typed NA ${distance} Å from a TZ pseudo-atom.`,
+      cause: 'The maps reward an NA atom on a TZ pseudo-atom.',
+      effect: 'Read this pose as a possible artefact of the grid.',
+      raw: null,
+      subject: { kind: 'ligand', id: ligand },
+      fixes: [],
+      evidence: 'measured_here',
+      persistent: true,
+      group: 'ADG-NA-TZ-CAPTURE',
+      engine: 'autodock-gpu',
+    });
+    const { container } = await mountRunLive({
+      status: 'done',
+      problems: 0,
+      notices: [capture('lig-a', '1.20'), capture('lig-b', '1.45'), capture('lig-c', '1.60')],
+      notices_total: 250,
+    });
+    await waitFor(() => {
+      expect(container.querySelector('[data-run-notices]')).not.toBeNull();
+    });
+    const section = container.querySelector('[data-run-notices]')!;
+    expect(section.querySelectorAll('li[data-notice="ADG-NA-TZ-CAPTURE"]')).toHaveLength(1); // one row for the cause
+    expect(section.textContent).toContain('The top pose holds a nitrogen typed NA 1.20');
+    expect(section.textContent).toContain('3 items'); // the row says how many notices it stands for
+    expect(section.textContent).toContain('Showing the latest 3 of 250.');
+    expect(container.textContent).toContain('Problems (0)'); // the chip keeps its meaning
+  });
+
+  it('shows no notices section when the screen raised none', async () => {
+    const { container } = await mountRunLive({ status: 'done', notices: [], notices_total: 0 });
+    await waitFor(() => {
+      expect(container.querySelector('h1')?.textContent).toBe('Multi-engine live run');
+    });
+    expect(container.querySelector('[data-run-notices]')).toBeNull();
   });
 });
