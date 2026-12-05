@@ -15,7 +15,7 @@ import shutil
 import time
 import zipfile
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import poses as pose_layer
 from .poses import PoseError
@@ -63,6 +63,21 @@ POSE_BYTES, COMPLEX_BYTES, FLEX_BYTES, ROW_BYTES = 6_000, 60_000, 4_000, 400
 
 def _safe(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]", "_", name).strip("._") or "molecule"
+
+
+def _stem_map(names: Iterable[str]) -> Dict[str, str]:
+    """The file stem of every molecule name of a screen. `_safe(name)` is lossy (`A/B` and `A_B` both give `A_B`), so a name that
+    shares its stem with another one, compared without case because a zip is often unpacked on a case-insensitive disk, also carries
+    a short hash of its own name; a name with no twin keeps the plain stem. Worked out over the whole screen, not the selection, so a
+    molecule's file has the same name in every export of the screen."""
+    groups: Dict[str, List[str]] = {}
+    for name in dict.fromkeys(names):
+        groups.setdefault(_safe(name).lower(), []).append(name)
+    stems: Dict[str, str] = {}
+    for members in groups.values():
+        for name in members:
+            stems[name] = _safe(name) if len(members) == 1 else f"{_safe(name)}-{hashlib.sha256(name.encode('utf-8')).hexdigest()[:6]}"
+    return stems
 
 
 def selected_names(table: ResultsTable, what: Dict[str, Any]) -> List[str]:
@@ -132,6 +147,9 @@ def preview(run: Dict[str, Any], table: ResultsTable, names: Sequence[str], requ
     if include.get("script"):
         fmt = (include.get("script") or {}).get("format", "bash")
         files.append({"path": f"{folder}/run.{'sbatch' if fmt == 'slurm' else 'sh'}", "bytes_estimate": 60_000, "count": None})
+        _, receptor_source = _receptor_input(run)               # the script reads the molecules and the receptor from inputs/
+        files.append({"path": f"{folder}/inputs/", "bytes_estimate": ROW_BYTES * max(1, len(names)) + (receptor_source.stat().st_size if receptor_source else 300),
+                      "count": 2})
     if include.get("flex_audit_json", True):
         audited = _audit_files(run, names)
         files.append({"path": f"{folder}/flexibility/", "bytes_estimate": FLEX_BYTES * len(audited), "count": len(audited)})
@@ -150,6 +168,9 @@ def preview(run: Dict[str, Any], table: ResultsTable, names: Sequence[str], requ
         if len(table.engines) >= 2:
             fig_count += 1
         files.append({"path": f"{folder}/figures/", "bytes_estimate": 15_000 * fig_count, "count": fig_count})
+    # The build ends with the crate descriptor and the manifest of everything above (and of the descriptor itself), whatever was chosen.
+    files.append({"path": f"{folder}/ro-crate-metadata.json", "bytes_estimate": 1_500 + 300 * (len(files) + 1), "count": None})
+    files.append({"path": f"{folder}/MANIFEST.json", "bytes_estimate": 600 + 250 * (len(files) + 1), "count": None})
     return {"files": files, "total_bytes_estimate": sum(f["bytes_estimate"] for f in files), "caps": caps, "molecules": len(names),
             "what": what.get("kind", "all")}
 
@@ -290,9 +311,25 @@ def _ro_crate(run: Dict[str, Any], folder: str, plan_hash: str, files: Sequence[
 
 
 def build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path, ctx: Any = None) -> Dict[str, Any]:
-    """Write the zip at `out`. `ctx` (a job context) gets progress and one `export.file` event per file."""
+    """Write the zip at `out`. `ctx` (a job context) gets progress and one `export.file` event per file.
+
+    The zip is written to `<out>.part` and moved into place when it is whole: a build that is cancelled (`JobCancelled`) or fails
+    leaves no `.part` behind, and the exception goes on."""
+    tmp = out.with_suffix(".part")
+    try:
+        return _build(run_id, request, names, out, tmp, ctx)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:                                              # not written yet, or already gone
+            pass
+        raise
+
+
+def _build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path, tmp: Path, ctx: Any) -> Dict[str, Any]:
     from .api import results as results_api
     from .api.runstate import get_run, prefix_dir, run_dir
+    from . import record as record_module
     from . import report as report_module
 
     run = get_run(run_id)
@@ -300,18 +337,25 @@ def build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path,
     include, csv_opts = request.get("include", {}), request.get("csv", {})
     folder = _folder(run)
     plan_hash = _plan_hash(run)
+    stems = _stem_map(r["ligand"] for r in table.rows)
     files: List[Dict[str, Any]] = []
+    seen: set = set()
     out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_suffix(".part")
-    steps = 0
 
     def progress(phase: str, done: int, total: int) -> None:
         if ctx is not None:
             ctx.progress(phase, done, total, label=phase)
 
+    def claim(path: str) -> str:
+        """A name the zip has not used: two files under one name would leave the reader the last one (F111)."""
+        if path in seen:
+            raise ValueError(f"the export would write {path} twice")
+        seen.add(path)
+        return path
+
     def add_bytes(zf: zipfile.ZipFile, path: str, data: bytes, count: Optional[int] = None) -> None:
         sha = hashlib.sha256(data).hexdigest()
-        zf.writestr(f"{folder}/{path}", data)
+        zf.writestr(claim(f"{folder}/{path}"), data)
         files.append({"path": f"{folder}/{path}", "bytes": len(data), "sha256": sha, "count": count})
         if ctx is not None:
             ctx.emit("export.file", path=f"{folder}/{path}", bytes=len(data), sha256=sha, count=count)
@@ -320,7 +364,7 @@ def build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path,
         add_bytes(zf, path, text.encode("utf-8"), count=count)
 
     def add_file(zf: zipfile.ZipFile, path: str, source: Path) -> None:
-        zf.write(source, f"{folder}/{path}")
+        zf.write(source, claim(f"{folder}/{path}"))
         size = source.stat().st_size
         h = hashlib.sha256()
         with source.open("rb") as fh:
@@ -350,9 +394,13 @@ def build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path,
             )
         if include.get("record_json", True):
             record = run.get("record") if isinstance(run.get("record"), dict) else {"run_id": run_id, "legacy": True}
-            record = {**record, "record_hash": run.get("record_hash"), "plan_hash": plan_hash or record.get("plan_hash"),
-                      "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "export": {"what": request.get("what"), "molecules": len(names)}}
-            add_text(zf, "record.json", json.dumps(_public(record), indent=2, default=str))
+            sealed = {**record, "record_hash": run.get("record_hash"), "plan_hash": plan_hash or record.get("plan_hash")}
+            shipped = _public(sealed)                                # the server's folders replaced by <ligandry> and <home>
+            # `exported_at` and `export` are outside the hash recipe (record.EXPORT_KEYS): the record is verified without them, and
+            # `export.hashes` states the recipe and both hashes, the sealed one and the one of this redacted file (record.verify_shipped).
+            shipped["exported_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            shipped["export"] = {"what": request.get("what"), "molecules": len(names), "hashes": record_module.export_hashes(sealed, shipped)}
+            add_text(zf, "record.json", json.dumps(shipped, indent=2, default=str))
         if include.get("table_xlsx", True):
             add_bytes(zf, "table.xlsx", results_xlsx_bytes(run, table, names=names), count=len(names))
         cells = _done_cells(table, names)
@@ -393,7 +441,7 @@ def build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path,
                 "seed": ",".join(str(s) for s in ((row.get("meta") or {}).get("seeds") or [])) or None,
                 "plan_hash": plan_hash,
             }
-            stem = f"{_safe(ligand)}_{engine}"
+            stem = f"{stems.get(ligand) or _safe(ligand)}_{engine}"
             if want_best:
                 try:
                     text, _ = pose_layer.pose_file(row, best, "sdf", prefix_dir(), properties=props, receptor_text=receptor_text)
@@ -475,7 +523,7 @@ def build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path,
                     doc = json.loads(path.read_text())
                 except ValueError:
                     continue
-                add_text(zf, f"flexibility/{_safe(name)}.flex.json", json.dumps({**doc, "plan_hash": plan_hash}, indent=1), count=1)
+                add_text(zf, f"flexibility/{stems.get(name) or _safe(name)}.flex.json", json.dumps({**doc, "plan_hash": plan_hash}, indent=1), count=1)
         if include.get("citations_bibtex"):
             add_text(zf, "citations.bib", f"% Ligandry export, plan_hash {plan_hash}\n" + _citations(table.engines, (run.get("meta") or {}).get("versions")))
         if include.get("engine_outputs"):

@@ -3,7 +3,8 @@
 Start seals the Plan into the Record (`seal`): the Plan exactly as approved, the environment, the inputs with their
 hashes, the planned commands and seeds, every Decision, acknowledgement and Policy with its time. The Record grows with
 observations (`finish` adds the timeline, the effective seeds and the engine-confirmed counts) and gets its
-`record_hash` when the run finishes: the sha256 of the canonical JSON of everything but the editable notes.
+`record_hash` when the run finishes: the sha256 of the canonical JSON of everything but the editable notes and the hash itself
+(`HASH_RECIPE` says it in words; `verify_shipped` checks the record.json of an export zip against it).
 
 Receipts answer "can I trust this run?": each is a claim the Plan made, the observation from the engine's own output and
 a verdict (`confirmed`, `differs`, `not_verifiable` with the reason, `not_applicable`, `pending`). The free-bond receipt
@@ -456,6 +457,54 @@ def hash_of(record: Dict[str, Any]) -> str:
     """The record hash: everything but the editable notes and the hash itself (canonical JSON)."""
     body = {k: v for k, v in record.items() if k not in ("notes", "record_hash")}
     return content_hash(body)
+
+
+EXPORT_KEYS = ("exported_at", "export")          # what an export adds to the record.json it ships: never part of a record's hash
+HASH_RECIPE = ("record_hash is the sha256 of the canonical JSON (keys sorted, separators ',' and ':', non-ASCII escaped, UTF-8) of the "
+               "record without 'notes' and 'record_hash'. A record.json taken from an export zip is first stripped of what the export added "
+               f"({', '.join(repr(k) for k in EXPORT_KEYS)}).")
+
+
+def _without_export(doc: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: v for k, v in doc.items() if k not in EXPORT_KEYS}
+
+
+def export_hashes(sealed: Dict[str, Any], shipped: Dict[str, Any]) -> Dict[str, Any]:
+    """What an export says about the hash of the record.json it ships (`export.hashes` in that file): the recipe, the sealed record's hash
+    (the one the Record page shows), the hash of the file as shipped by the same recipe, and whether the two differ. They differ when the
+    export replaced the server's folders (`<ligandry>`, `<home>`, UX_SPEC 11.1), which the sealed record on the machine that made it still names."""
+    content = hash_of(_without_export(shipped))
+    return {"recipe": HASH_RECIPE, "record_hash": sealed.get("record_hash"), "content_hash": content,
+            "redacted": content != hash_of(_without_export(sealed))}
+
+
+def verify_shipped(doc: Dict[str, Any]) -> Dict[str, Any]:
+    """Check a record.json taken out of an export zip (`python -m ligandry.record record.json` prints this).
+
+    `matches_declared`: the file still is what the export wrote (its content re-hashes to `export.hashes.content_hash`).
+    `matches_record_hash`: it also re-hashes to `record_hash`, so it is the sealed record itself; it is false when the export replaced
+    folders of the server, and `export.hashes.redacted` says so."""
+    recomputed = hash_of(_without_export(doc))
+    export = doc.get("export") if isinstance(doc.get("export"), dict) else {}
+    declared = (export.get("hashes") or {}).get("content_hash")
+    return {"recipe": HASH_RECIPE, "record_hash": doc.get("record_hash"), "recomputed": recomputed, "declared": declared,
+            "matches_declared": declared is not None and recomputed == declared, "matches_record_hash": recomputed == doc.get("record_hash")}
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    import sys
+
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) != 1:
+        print("usage: python -m ligandry.record <record.json from an export zip>", file=sys.stderr)
+        return 2
+    verdict = verify_shipped(json.loads(Path(args[0]).read_text(encoding="utf-8")))
+    print(json.dumps(verdict, indent=2))
+    return 0 if verdict["matches_declared"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
 
 
 def finish(record: Dict[str, Any], run: Dict[str, Any], results: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
