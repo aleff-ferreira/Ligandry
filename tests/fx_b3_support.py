@@ -58,8 +58,10 @@ class FakeWorker:
     """What `depict.get_worker` returns in the tests that must not need RDKit: every SMILES is valid and gets plain descriptors.
     `gate` (a threading.Event) makes each batch wait until it is set, so a test can act while a validation job is mid-way."""
 
-    def __init__(self, gate: Optional[threading.Event] = None, reached: Optional[threading.Event] = None, fail_after: Optional[int] = None):
+    def __init__(self, gate: Optional[threading.Event] = None, reached: Optional[threading.Event] = None, fail_after: Optional[int] = None,
+                 invalid: Optional[set] = None):
         self.gate, self.reached, self.fail_after = gate, reached, fail_after
+        self.invalid = set(invalid or ())                          # SMILES RDKit would refuse
         self.batches = 0
         self.calls: List[str] = []
 
@@ -75,7 +77,9 @@ class FakeWorker:
             self.reached.set()
         if self.gate is not None:
             self.gate.wait(30)
-        return [self._one(op, item) for item in items or []]
+        return [self._one(op, item) if item.get("smiles") not in self.invalid else
+                {"key": item["key"], "ok": False, "reason": "an atom has more bonds than it can carry (valence)", "raw": "Explicit valence"}
+                for item in items or []]
 
     @staticmethod
     def _one(op: str, item: Dict[str, Any]) -> Dict[str, Any]:

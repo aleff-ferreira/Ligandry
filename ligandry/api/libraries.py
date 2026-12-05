@@ -1049,7 +1049,15 @@ def _ingest_into(d: Path, files: List[Path], name: str, mapping: Optional[Dict[s
         _discard(d)
         raise
     save_library(lib, name, d, source=source)
-    return _summary(d, _store(d))
+    store = _store(d)
+    if store.count() == 0 and not store.get_meta("needs_mapping") and _validation_state(store)[1] == "done":
+        # intake only checked the syntax; the check by RDKit then refused every row. That is the same answer as a file whose
+        # SMILES are plainly broken: no set, and the reasons, not an empty set that can never be screened.
+        problems = store.problems(limit=10)
+        _discard(d)
+        raise api_error(422, "E_NO_MOLECULES", "No ligands found: " + "; ".join(_problem_sentence(p) for p in problems[:3]),
+                        effect="The set was not created.", raw="\n".join(_problem_sentence(p) for p in problems) or None)
+    return _summary(d, store)
 
 
 UPLOAD_NAME_MAX = 200                                  # bytes: a file system takes 255, and `__N` and an extension may follow

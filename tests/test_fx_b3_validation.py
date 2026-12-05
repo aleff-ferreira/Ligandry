@@ -130,6 +130,28 @@ def test_a_finished_check_stays_done(client, monkeypatch):
         assert got["validator"] == "rdkit" and got["funnel"]["valid"] == ROWS
 
 
+# ---- F054: a file whose every structure RDKit refuses makes no set -------------------------------------------------------------------
+def test_a_file_that_rdkit_refuses_whole_answers_no_molecules_and_leaves_no_set(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(depict, "get_worker", lambda prefix: FakeWorker(invalid={"C", "CC"}))
+    r = client.post("/api/libraries", files=[("files", ("bad.smi", b"C bad1\nCC bad2\n"))])
+    assert r.status_code == 422 and r.json()["code"] == "E_NO_MOLECULES"
+    assert "No ligands found" in r.json()["detail"] and "bad.smi line 1" in r.json()["detail"] and "valence" in r.json()["detail"]
+    assert "set was not created" in r.json()["effect"] and "bad.smi line 2" in r.json()["raw"]
+    assert client.get("/api/libraries").json() == [] and list((tmp_path / "data" / "libraries").iterdir()) == []
+
+
+def test_a_file_with_some_structures_rdkit_accepts_still_makes_a_set(client, monkeypatch):
+    monkeypatch.setattr(depict, "get_worker", lambda prefix: FakeWorker(invalid={"C"}))
+    r = client.post("/api/libraries", files=[("files", ("mixed.smi", b"C bad1\nCCO good\n"))])
+    assert r.status_code == 201 and r.json()["total"] == 1 and r.json()["funnel"]["problems"] == 1 and r.json()["validator"] == "rdkit"
+
+
+def test_a_csv_that_waits_for_its_column_mapping_is_not_an_empty_set(client, monkeypatch):
+    monkeypatch.setattr(depict, "get_worker", lambda prefix: FakeWorker(invalid={"C"}))
+    r = client.post("/api/libraries", files=[("files", ("odd.csv", b"a,b\n1,2\n"))])
+    assert r.status_code == 201 and r.json()["total"] == 0 and r.json()["needs_mapping"][0]["file"] == "odd.csv"
+
+
 # ---- F300: an edit does not declare an unfinished check done ---------------------------------------------------------------
 def test_an_unrelated_edit_does_not_release_the_counts_of_a_cancelled_check(client, monkeypatch):
     library_id, _ = start_and_cancel(client, monkeypatch)
