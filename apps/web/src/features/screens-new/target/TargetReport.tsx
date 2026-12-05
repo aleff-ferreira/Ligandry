@@ -10,6 +10,7 @@ import { copy } from '../../../shared/messages';
 import { planField, restoreLabel, useReceptorEdits } from '../../../shared/plan';
 import { Button, Checkbox, EvidenceChip, Select, SettingMeta, StatusPill, Tag, TermHelp } from '../../../shared/ui';
 import { ViewerShell } from '../../../shared/viewer';
+import { heteroCards } from './heteroCards';
 import type { NormalizedReceptor } from './model';
 import { AdditivesSetting, HydrogensDefault, PhSetting, WatersSetting } from './TargetSettings';
 
@@ -199,29 +200,32 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
           <p className="text-sm text-ink-2">{copy('plan.target.report.hetero_none')}</p>
         ) : (
           <ul className="space-y-3">
-            {receptor.otherHetero.map((h) => {
-              const previous = h.choice;
+            {heteroCards(receptor.otherHetero).map((card) => {
+              const h = card.item;
+              const previous = card.choice;
               const choose = (choice: 'keep' | 'remove') => {
-                onPatchChoices({ hetero: { [h.key]: choice } }, { afterRestore: () => (previous ? onHeteroDecision?.(h.key, previous, h.decisionId) : undefined) });
-                onHeteroDecision?.(h.key, choice, h.decisionId);
+                onPatchChoices({ hetero: { [card.key]: choice } }, { afterRestore: () => (previous ? onHeteroDecision?.(card.key, previous, card.decisionId) : undefined) });
+                onHeteroDecision?.(card.key, choice, card.decisionId);
               };
               return (
-                <li key={`${h.key}:${h.chain ?? ''}`} className="space-y-2 rounded-2 border border-line-2 bg-surface-2 p-3" data-hetero-group={h.resname}>
+                <li key={card.key} className="space-y-2 rounded-2 border border-line-2 bg-surface-2 p-3" data-hetero-group={h.resname}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="mono font-[600] text-ink">
-                        {h.chain
-                          ? copy('plan.target.report.hetero_chain', { resname: h.resname, chain: h.chain, count: formatCount(h.count) })
-                          : `${h.resname} ×${formatCount(h.count)}`}
+                        {card.chains.length === 0
+                          ? `${h.resname} ×${formatCount(card.count)}`
+                          : card.chains.length === 1
+                            ? copy('plan.target.report.hetero_chain', { resname: h.resname, chain: card.chains[0], count: formatCount(card.count) })
+                            : copy('plan.target.report.hetero_chains', { resname: h.resname, chains: card.chains.join(', '), count: formatCount(card.count) })}
                       </span>
                       {h.roleLabel ? <Tag>{h.roleLabel}</Tag> : null}
                       {h.roleGuess ? <Tag>{copy('plan.target.report.hetero_guess')}</Tag> : null}
                       {!receptor.prepared?.keptHeteroVerified ? <EvidenceChip evidence="unverified" showAll /> : null}
                     </div>
-                    {h.choice === null ? (
+                    {card.choice === null ? (
                       <StatusPill kind="decision" word={copy('plan.target.report.hetero_unanswered')} />
                     ) : (
-                      <StatusPill kind="done" word={h.choice === 'keep' ? copy('plan.target.report.hetero_keep') : copy('plan.target.report.hetero_remove')} />
+                      <StatusPill kind="done" word={card.choice === 'keep' ? copy('plan.target.report.hetero_keep') : copy('plan.target.report.hetero_remove')} />
                     )}
                   </div>
                   <p className="text-xs text-ink-2">{h.perEngineText ?? copy('plan.decision.hetero_group.per_engine')}</p>
@@ -231,8 +235,8 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
                   <div className="flex flex-wrap gap-2">
                     <Button
                       size="sm"
-                      variant={h.choice === 'keep' ? 'primary' : 'secondary'}
-                      pressed={h.choice === 'keep'}
+                      variant={card.choice === 'keep' ? 'primary' : 'secondary'}
+                      pressed={card.choice === 'keep'}
                       onClick={() => choose('keep')}
                       data-hetero-action={`${h.resname}:keep`}
                     >
@@ -240,8 +244,8 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
                     </Button>
                     <Button
                       size="sm"
-                      variant={h.choice === 'remove' ? 'primary' : 'secondary'}
-                      pressed={h.choice === 'remove'}
+                      variant={card.choice === 'remove' ? 'primary' : 'secondary'}
+                      pressed={card.choice === 'remove'}
                       onClick={() => choose('remove')}
                       data-hetero-action={`${h.resname}:remove`}
                     >
@@ -249,7 +253,7 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
                     </Button>
                   </div>
                   {(() => {
-                    const last = edits.find((e) => e.key === `hetero:${h.key}`);
+                    const last = edits.find((e) => e.key === `hetero:${card.key}`);
                     return last ? <SettingMeta changed={false} restore={{ label: restoreLabel(last.from), onClick: last.restore }} /> : null;
                   })()}
                 </li>
