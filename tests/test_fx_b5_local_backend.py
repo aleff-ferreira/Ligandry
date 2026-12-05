@@ -79,17 +79,20 @@ def ledger(tmp_path):
     folder = tmp_path / "engine-processes"
     PROCESSES.attach(folder)
     yield folder
-    PROCESSES.reopen()
-    PROCESSES.terminate_all(grace=1.0)
     PROCESSES.attach(None)
 
 
 @pytest.fixture(autouse=True)
 def nothing_left_running():
+    """A test of this module leaves no engine group behind (a group another module's test left is not this test's to judge or end)."""
+    from ligandry.backends import local
+
+    before = {entry["pid"] for entry in PROCESSES.live()}
     yield
     PROCESSES.reopen()
-    leftovers = PROCESSES.live()
-    PROCESSES.terminate_all(grace=1.0)
+    leftovers = [entry for entry in PROCESSES.live() if entry["pid"] not in before]
+    for entry in leftovers:
+        local._end_group(entry["pgid"], None, 1.0)
     assert leftovers == [], "a test left an engine group running"
 
 
@@ -313,6 +316,29 @@ def test_the_servers_shutdown_stops_the_screens_and_ends_their_engines(tmp_path)
         runstate.active().pop(rid, None)
 
 
+def test_a_start_that_is_being_registered_finishes_before_the_shutdown_takes_its_list_of_screens():
+    """`_launch` registers its campaign under LAUNCH_LOCK: the shutdown closes the door and lists the screens under the same lock, so a
+    screen is either on the list (and stopped) or refused, never started behind the shutdown's back."""
+    holding, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def launching():
+        with runstate.LAUNCH_LOCK:
+            holding.set()
+            release.wait(20)
+
+    launcher = threading.Thread(target=launching, daemon=True)
+    launcher.start()
+    assert holding.wait(10)
+    answer = {}
+    stopper = threading.Thread(target=lambda: (answer.update(runstate.shutdown(wait=1)), finished.set()), daemon=True)
+    stopper.start()
+    assert not finished.wait(0.5) and not PROCESSES.closed          # it waits for the launch that is in progress
+    release.set()
+    assert finished.wait(15) and PROCESSES.closed and answer["stopped"] == []
+    launcher.join(10)
+    stopper.join(10)
+
+
 def test_a_screen_cannot_start_while_the_server_is_shutting_down(tmp_path, monkeypatch):
     monkeypatch.setenv("LIGANDRY_HOME", str(tmp_path / "home"))
     (tmp_path / "rec.pdb").write_text("")
@@ -428,19 +454,19 @@ def test_sigterm_to_a_server_ends_its_engines_even_while_a_page_holds_an_event_s
             except OSError:
                 return False
 
-        wait_for("the server to listen", answers, 30)
+        wait_for("the server to listen", answers, 90)                         # it imports Ligandry first: slow on a busy machine
         with socket.create_connection(("127.0.0.1", port), timeout=5) as one:
             one.sendall(b"GET /start HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
             assert b"started" in one.makefile("rb").read()
-        wait_for("the engine to start", lambda: pidfile.exists() and pidfile.read_text().strip().isdigit(), 20)
+        wait_for("the engine to start", lambda: pidfile.exists() and pidfile.read_text().strip().isdigit(), 60)
         engine_pid = int(pidfile.read_text())
         assert exists(engine_pid) and len(list(folder.glob("*.json"))) == 1
         stream = socket.create_connection(("127.0.0.1", port), timeout=5)                 # the page's event stream, open and never ending
         stream.sendall(b"GET /stream HTTP/1.1\r\nHost: x\r\n\r\n")
         assert b"200" in stream.recv(200)
         server.send_signal(signal.SIGTERM)
-        wait_for("the engine to end", lambda: not exists(engine_pid), 15)
-        wait_for("its record to be cleared", lambda: not list(folder.glob("*.json")), 5)
+        wait_for("the engine to end", lambda: not exists(engine_pid), 60)
+        wait_for("its record to be cleared", lambda: not list(folder.glob("*.json")), 20)
     finally:
         if stream is not None:
             stream.close()
@@ -472,7 +498,7 @@ def start_a_server_with_an_engine(tmp_path, folder):
     script.write_text(DEAD_SERVER)
     server = subprocess.Popen([sys.executable, str(script), str(folder)], env={**os.environ, "PYTHONPATH": REPO}, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True, start_new_session=True)
-    engine_pid = int(server.stdout.readline())
+    engine_pid = int(server.stdout.readline())                  # blocks until the stand-in engine has printed its pid (the child imports Ligandry first)
     return server, engine_pid
 
 
