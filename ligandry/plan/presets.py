@@ -88,6 +88,12 @@ def preset_values(engine_id: str, preset: str, free_bond_counts: Optional[List[i
     return {}
 
 
+def _count(value: Any) -> Optional[int]:
+    """A whole number for a bucket's `nrun` and `heurmax`; None for anything else, which the Plan then reports as an invalid parameter (the bucket
+    document is typed, and a value such as `nrun: "abc"` must reach that report and not end the request in a validation error)."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 def effective_params(engine_id: str, preset: str, params: Dict[str, Any], seed: Optional[int],
                      free_bond_counts: List[int]) -> Tuple[Dict[str, Any], List[dict]]:
     """(effective parameters, buckets). User params override the preset; `custom` applies no preset values."""
@@ -102,7 +108,7 @@ def effective_params(engine_id: str, preset: str, params: Dict[str, Any], seed: 
         for i, (upper, values, evidence) in enumerate(rows):
             merged = {**values, **params}
             buckets.append({"label": BUCKET_LABELS[i], "max_free_bonds": upper, "ligands": counts[i], "molecules": counts[i],
-                            "nrun": merged.get("nrun"), "heurmax": merged.get("heurmax"), "warn": BUCKET_WARNINGS[i],
+                            "nrun": _count(merged.get("nrun")), "heurmax": _count(merged.get("heurmax")), "warn": BUCKET_WARNINGS[i],
                             "params": merged, "evidence": evidence})
     out.update(params)
     if seed is not None and "seed" not in params:

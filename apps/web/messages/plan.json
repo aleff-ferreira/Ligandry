@@ -212,6 +212,12 @@
       "component": "rdkit-meeko"
     }
   ],
+  "plan.E_SEED_RANGE.title": "{engine} cannot read the seed {seed}.",
+  "plan.E_SEED_RANGE.cause": "A seed is a whole number from 0 to {max}. Engines read it as an unsigned 32-bit number, so any other value would run with a different seed than the one the plan records.",
+  "plan.E_SEED_RANGE.effect": "The plan cannot start.",
+  "plan.E_PARAM_INVALID.title": "{engine}: {field} is not valid.",
+  "plan.E_PARAM_INVALID.cause": "{problem}",
+  "plan.E_PARAM_INVALID.effect": "The engine would refuse it or run with something other than what the plan records. The plan cannot start.",
   "plan.E_DECISION_ANSWER.title": "An answer does not match its Decision",
   "plan.E_DECISION_ANSWER.cause": "{cause}",
   "plan.E_DECISION_ANSWER.effect": "The plan cannot start.",
