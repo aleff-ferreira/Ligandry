@@ -2,7 +2,9 @@
 
 Status: binding contract for every endpoint and event the interface specified in `docs/UX_SPEC.md` needs and the
 current API does not provide or provides differently. Written 2026-10-14 against the uncommitted working tree of
-`/home/aleff/vs/Ligandry` (version 0.1.0). Owner review pending. Nothing in this document has been implemented.
+`/home/aleff/vs/Ligandry` (version 0.1.0). Owner review pending. The application (version 0.3.7) serves every operation
+below; the operations, status codes and response fields were reconciled with its OpenAPI document on 2026-12-05
+(section 0.1).
 
 The product is called **Ligandry**. No earlier working name is used anywhere in the contract, in field names or in copy.
 
@@ -10,8 +12,8 @@ The product is called **Ligandry**. No earlier working name is used anywhere in 
 
 ### 0.1 What was verified and what was not (honesty statement)
 
-- **Nothing was executed to produce this contract** except directory listings, line counts and `git status`. No server was
-  started, no engine was run, no endpoint was called.
+- **Nothing was executed to produce the first version of this contract** (2026-10-14) except directory listings, line
+  counts and `git status`. No server was started, no engine was run, no endpoint was called.
 - Every statement about **today's** API, data model and preparation layer comes from reading the working tree
   (`ligandry/api/*.py`, `ligandry/prep/*.py`, `ligandry/engines/*.py`, `runner.py`, `runstore.py`, `system.py`,
   `components.py`, `installer.py`, `runtime.py`, `dlg.py`, `library.py`, `peptides.py`, `consensus.py`, `export.py`,
@@ -22,8 +24,14 @@ The product is called **Ligandry**. No earlier working name is used anywhere in 
   defines the field the number travels in.
 - Shapes marked **[D]** are decisions of this contract where the specification left a detail open. Shapes marked **[I]**
   rest on an inference that must be checked during implementation.
-- The five routers `install`, `plan`, `poses`, `receptors`, `samples` are still 190 to 205-byte stubs **[code, 2026-10-14]**;
-  `runs.py`, `libraries.py`, `exports.py`, `events.py` and `app.py` hold the 23 operations the notes describe.
+- On 2026-10-14 the five routers `install`, `plan`, `poses`, `receptors`, `samples` were 190 to 205-byte stubs and `runs.py`,
+  `libraries.py`, `exports.py`, `events.py` and `app.py` held the 23 operations the notes describe **[code, 2026-10-14]**.
+  Every router is implemented now; Appendix A names the module that serves each operation.
+- **Reconciliation, 2026-12-05.** The application's own OpenAPI document (`app.openapi()`; no server was started and no
+  engine was run) and the route code were compared with this text: every operation of Appendix A is served, every served
+  operation is listed there (`GET /api/health` is in section 12), and status codes, error codes and the response fields the
+  response models declare were brought in line **[code]**. Fields that a model does not declare (the audit, the record and
+  the engine document carry more than their models list) were not compared with live payloads.
 
 ### 0.2 Scope
 
@@ -78,6 +86,12 @@ names one of them. Two facts of the working tree force explicit notes:
 A module may export more than one `APIRouter` (for example `install.py` exports `/api/install` and the machine routes);
 `app.py` includes every router a module exports. How many `APIRouter` objects a module uses is not part of the contract.
 
+The application has since spread the handlers over more modules than the six: `session`, `machine`, `preflight`,
+`engines`, `jobs`, `messages` and `settings` beside `install`; `drafts` beside `plan`; `results` and `rescore` beside
+`runs`; and `campaigns`, `protonation`, `defaults` and `validity`, which have a section of their own below. The section
+headings keep the specification's grouping; the "Owner module" column of Appendix A names the module that serves each
+operation **[code]**.
+
 ---
 
 ## 1. Conventions binding on every endpoint
@@ -87,9 +101,11 @@ A module may export more than one `APIRouter` (for example `install.py` exports 
 | Rule | Contract |
 |---|---|
 | Bind | The server binds `127.0.0.1` and `::1` only unless Settings, Advanced enables LAN access. |
-| Session | Every `/api/*` route except `GET /api/health`, `POST /api/session` and `GET /api/messages` requires the cookie `ligandry_sid` (HttpOnly, SameSite=Strict, Path=/, Max-Age 2592000 sliding). Missing or unknown cookie: **401** with error code `E_NOT_SIGNED_IN`. |
-| Host and Origin | Every mutating route (POST, PUT, PATCH, DELETE) requires `Host` in the allow-list (`127.0.0.1:{port}`, `localhost:{port}`, `[::1]:{port}`, plus the LAN name when enabled) **and**, when an `Origin` header is present, `Origin` equal to the server's own origin. Otherwise **403** `E_ORIGIN`. |
+| Session | Every `/api/*` route except `GET /api/health`, `/api/session` (`GET`, `POST` and `DELETE`; a `DELETE` without a session is answered 401 by the route itself), `POST /api/session/links` (it needs the launcher's control key instead) and `GET /api/messages` requires the cookie `ligandry_sid` (HttpOnly, SameSite=Strict, Path=/, Max-Age 2592000 sliding). Missing or unknown cookie: **401** with error code `E_NOT_SIGNED_IN`. |
+| Host and Origin | Every `/api/*` request except `GET /api/health`, and `GET /openapi.json`, requires `Host` in the allow-list (`127.0.0.1:{port}`, `localhost:{port}`, `[::1]:{port}`, plus this computer's own names when LAN access is enabled); a mutating route (POST, PUT, PATCH, DELETE) also requires, when an `Origin` header is present, `Origin` equal to the server's own origin. Otherwise **403** `E_ORIGIN`. The answer to a wrong `Host` quotes only that request's `Host` (cut at 80 characters), never the names the server answers to. |
 | Content types | JSON routes require `Content-Type: application/json` (**415** `E_CONTENT_TYPE` otherwise). Multipart upload routes require the header `X-Ligandry-Upload: 1` (**403** `E_UPLOAD_HEADER` otherwise). |
+| Body size | A request body that is not a multipart upload is limited to 32 MiB (the largest legitimate field is a proteome FASTA of about 13 MB): **413** `E_TOO_LARGE`, answered before the route reads it (a body without a length is counted as it arrives). A multipart upload keeps the limit of the route that takes it (64 MB for a target, 16 MB for a reference molecule, 2 GB for a molecule set). |
+| Documentation pages | `/docs` and `/redoc` are not served (they load third-party scripts inside the origin whose cookie authorises the whole API). The schema is `GET /openapi.json`; it answers to the `Host` check and needs no cookie, for the tooling that diffs it. |
 | CORS | No `Access-Control-Allow-*` header is ever sent. |
 | Paths | No endpoint in this contract accepts a server file path from the client. Files are uploaded, or chosen through the sandboxed chooser rooted in folders listed in Settings, Storage (`GET /api/storage/browse`, section 4.13). `POST /api/libraries/paths` and the path fields of the legacy `POST /api/runs` body are deprecated (section 12) and refused when `settings.advanced.allow_server_paths` is false (default false once the session model ships; true until then so the existing tests pass). |
 | Dev | `LIGANDRY_DEV=1` makes the server accept a fixed dev token on loopback (`POST /api/session` with `{token: "dev"}`). |
@@ -97,12 +113,14 @@ A module may export more than one `APIRouter` (for example `install.py` exports 
 ### 1.2 The error object
 
 Every non-2xx response has this body. The legacy `detail` field is kept **unchanged** so existing clients and tests
-keep working; the structured `error` object is added beside it.
+keep working; the structured `error` object is added beside it, and until every client reads `error` the same fields
+are also sent flattened at the top level (removed after M3). Every error response carries the header `X-Ligandry-Request-Id`.
 
 ```ts
-interface ErrorBody {
+interface ErrorBody extends LigandryError {        // the object's own fields, flattened at the top level
   detail: string | ValidationItem[]   // exactly what the API returns today: a string, or FastAPI's validation array
-  error: LigandryError
+  error: LigandryError                // the structured object (without `detail`)
+  current?: unknown                   // 409 and 412: the document as it is now
 }
 interface ValidationItem { type: string; loc: (string | number)[]; msg: string; input?: unknown }
 interface LigandryError {
@@ -115,27 +133,43 @@ interface LigandryError {
   raw: string | null                    // the engine's or tool's own words, verbatim, never rewritten
   subject: Subject | null
   request_id: string                    // 8 hex; also in the response header X-Ligandry-Request-Id and the server log
-  fields?: ValidationItem[]             // present when code is E_VALIDATION
+  fields?: ValidationItem[]             // present when code is E_VALIDATION: at most 50 items (below)
 }
 interface Subject { kind: 'engine' | 'ligand' | 'target' | 'box' | 'plan' | 'component' | 'run' | 'library' | 'draft' | 'install' | 'job'; id: string }
+                                        // an error object's `kind` may also be 'session', 'request' or 'notice' (BLOCKING); a Notice's never is
 interface Fix {
   id: string; label: string
   kind: 'apply' | 'navigate' | 'command' | 'link' | 'recheck' | 'install' | 'retry'
   patch?: JsonPatch[]                   // apply: RFC 6902 patch against the draft or the settings document
-  to?: string                           // navigate: an interface route; link: never an external URL
+  to?: string                           // navigate, link: an interface route (below)
   command?: { text: string; needs_root: boolean }
   check_ids?: string[]                  // recheck: preflight ids to re-run
   component?: string                    // install: component id
 }
 ```
 
+`to` is an absolute interface route (`/screens/new`, `/settings/network`) or a bare name the interface resolves: a wizard
+step (`overview`, `target`, `pocket`, `molecules`, `engines`, `flexibility`, `review`) or a section (`doctor`, `setup`,
+`targets`). The interface follows nothing else, so a file to download or an external address is not a route. Two fixes
+do not follow the rule today: the `own_address` link of `E_ORIGIN` (the absolute address `http://127.0.0.1:{port}/`, sent to
+a page that reached the server under a wrong name) and the `download_problems` link of a set's problem list (`problems.csv`)
+**[code]**.
+
+`fields` lists at most 50 invalid fields (`cause` says "and N more"). The `input` of an item is the rejected value only when
+it is short: a text is cut at 200 characters, a longer list or object is replaced by its size (`"[40 items]"`,
+`"{3 fields}"`), and nothing is quoted (`null`) for a field whose path names a token, secret, password, credential,
+authorisation, proxy address or API key. A `msg` is cut at 300 characters.
+
 Status codes used: **400** unreadable input (unsafe archive, unreadable file), **401** no session, **403** origin, host or
 upload-header failure, **404** unknown id (also for a malformed id: ids are never echoed back as "malformed"), **409**
-state conflict (`RUN_ACTIVE`, `RUN_NOT_ACTIVE`, `E_LOCKED`, `PLAN_STALE`, `DECISIONS_OPEN`, `REFERENCED`,
-`NOT_INSTALLED`), **412** `If-Match` mismatch (the response body carries the current document under `current`), **413**
-upload above the limit, **415** unsupported media type or file format, **422** validation (`E_VALIDATION`, with `fields`),
-**500** `E_INTERNAL`, **503** `E_WORKER_UNAVAILABLE` (the RDKit worker or a tool environment is missing; `fixes` names the
-component to install).
+state conflict (`RUN_ACTIVE`, `RUN_NOT_ACTIVE`, `E_LOCKED`, `E_RUN_ACTIVE`, `PLAN_STALE`, `PLAN_STARTED`, `DECISIONS_OPEN`,
+`REFERENCED`, `NOT_INSTALLED`, `NOT_READY`, `BLOCKING`, `E_OFFLINE`), **412** `If-Match` mismatch (the response body carries
+the current document under `current`), **413** upload or body above the limit (`T-TOO-BIG`, `E_UPLOAD_TOO_LARGE`, `E_TOO_LARGE`),
+**415** unsupported media type or file format, **422** validation (`E_VALIDATION`, with `fields`; `E_CURSOR` for a cursor of
+another view; `E_RUN_CONFIG_INVALID` for a stored screen whose settings cannot be read), **500** `E_INTERNAL`, **503**
+`E_WORKER_UNAVAILABLE` (the RDKit worker or a tool environment is missing; `fixes` names the component to install),
+`E_SHUTTING_DOWN` (the server was asked to stop: nothing new starts) and `E_DB_UNREADABLE` (the database of screens cannot
+be read: any route that opens it answers this, naming the file and with a `retry` fix; the file is never moved or repaired).
 
 Exception names (`ValueError: ...`) never appear in `title`, `cause` or `effect`; they may appear in `raw`.
 
@@ -165,7 +199,9 @@ Query: `cursor` (opaque string from a previous page), `limit` (1..1000, default 
 interface Page<T> { rows: T[]; next_cursor: string | null; total: number; total_is_estimate: boolean; applied: { sort: string; filter: string; q: string } }
 ```
 
-A cursor is valid only for the same `sort` and `filter`; a cursor from another view returns **422** `E_CURSOR`.
+A cursor is opaque and valid only for the view it was made for (the same `sort`, `filter`, search and, for results, the same
+ranking); a cursor from another view returns **422** `E_CURSOR`, and so does a cursor whose molecule is no longer in the
+view. A filter the server cannot read is **422** `E_VALIDATION` (`E_FILTER` for results).
 
 ### 1.5 Jobs
 
@@ -179,14 +215,19 @@ type JobKind = 'library.ingest' | 'library.validate' | 'plan.audit' | 'receptor.
              | 'engine.selftest' | 'engine.probe_limits' | 'doctor' | 'export' | 'bundle' | 'component.repair' | 'component.remove' | 'network.test' | 'storage.clean'
 type JobStatus = 'queued' | 'running' | 'finished' | 'failed' | 'cancelled'
 interface Job extends JobRef {
+  id: Id                                // legacy alias of job_id; removed after M3
+  title: string
   created_at: Timestamp; started_at: Timestamp | null; finished_at: Timestamp | null
   progress: { phase: string | null; done: number | null; total: number | null; indeterminate: boolean; elapsed_s: number }
   result_ref: Subject | null            // what the job produced (a receptor, an export, a report)
   error: LigandryError | null
-  last_event_seq: number; epoch: number
-  cancellable: boolean
+  last_event_seq: number; epoch: number // last_event_seq is -1 when the job has sent no event
+  cancellable: boolean; cancel_requested: boolean
 }
 ```
+
+`kind` travels as a plain string. `library.ingest` and `bundle` are reserved: no operation starts a job of those kinds today
+(a molecule set's check is `library.validate`, and the bundle endpoint answers 501, section 4.13) **[code]**.
 
 `GET /api/jobs/{id}`, `GET /api/jobs/{id}/events`, `POST /api/jobs/{id}/cancel` are in section 4.15. A job's result is
 also readable through the resource it produced (`result_ref`).
@@ -239,6 +280,13 @@ New stores (targets, drafts, plans, records, journals, exports, logs, settings) 
 (existing installs; state S39); otherwise `~/.local/share/ligandry` (UX_SPEC 3.14, OD6). Tests that set
 `LIGANDRY_HOME` to a temporary directory therefore keep everything in one place. `GET /api/system` reports both paths.
 
+What lives there, by the section that describes it: `ligandry.db` (the screens, 8), `runs/<id>/` (a screen's folder: record,
+log, journal, prepared files, 7.11, 8.8, 8.9), `libraries/` (molecule sets, 6), `targets/<id>/` (5), `drafts/<id>.json` and
+`plans/<id>.json` (7.1, 7.3), `policies.json` (7.9), `notices.json` (the Home notices the person snoozed, 7.10),
+`settings.json` (4.23), `sessions.json` (signed-in browsers, mode 0600, 4.1) and `engine-processes/` (a record of the
+engine processes a screen started, so that a server that was killed can end the engines it left behind at its next
+start). Jobs (4.15) are kept in memory only. A server that is asked to stop ends its screens' engines first.
+
 ---
 
 ## 2. Shared types
@@ -288,22 +336,34 @@ interface Notice {
   evidence: Evidence | null
   persistent: boolean           // true for flags attached to a molecule: never dismissed for good (I13)
   group: string | null          // heads-ups are grouped by this key in Review (UX_SPEC 4.6)
+  count?: number                // how many molecules (or items) this notice groups; default 1
+  ligands?: string[]            // the first few of their names, so the page can open them; default []
 }
 type DecisionKind = 'over_limit' | 'rigid_ack' | 'rigid_body_found' | 'supplied_pdbqt' | 'engine_cannot_honour'
                   | 'hetero_group' | 'nonstandard_residue' | 'msa_server' | 'box_conflict' | 'over_limit_remainder'
                   | 'prep_failed' | 'metal_model'
-interface DecisionOption { id: string; label: string; consequence: string; recommended: boolean; patch: JsonPatch[]; needs_ack: boolean; policy_answerable: boolean }
+interface DecisionOption { id: string; label: string; consequence: string; recommended: boolean; patch: JsonPatch[]; needs_ack: boolean; policy_answerable: boolean
+                           available?: boolean; why_not?: string | null }   // an option that cannot be chosen says why ('needs a structure or SMILES'); default true, null
 interface Decision {
   id: string; kind: DecisionKind; question: string; required: boolean
   options: DecisionOption[]     // 2 to 4; never a preselected risky option: the client renders no default
   affects: { ligands: number; engines: EngineId[]; ligand_names: string[] | null }   // names when 20 or fewer
   step: 'target' | 'pocket' | 'molecules' | 'engines' | 'flexibility' | 'review'
   answered_by: { option: string; at: Timestamp; policy: Id | null; reason: string | null } | null
+  ligands?: string[]            // names of the molecules the question is about, when the page should list them; default []
+  link?: Fix | null             // where to go instead of answering ('Change engines')
 }
 interface Ack { ack: 'user'; at: Timestamp; molecules: number; text_version: string; reason: string | null }
 interface SentenceToken { text: string; status: 'default' | 'chosen' | 'decision' | null; ref: { step: 'target' | 'pocket' | 'molecules' | 'engines' | 'flexibility'; field: string } | null }
 type JsonPatch = { op: 'add' | 'remove' | 'replace'; path: string; value?: unknown }
 ```
+
+The `patch` of an option is rooted where the answer is stored. A Decision of the **plan** (`over_limit`, `engine_cannot_honour`,
+`supplied_pdbqt`, ...) is answered on the draft: its patch adds `/decisions/<id>` (`{ option }`) to the draft (the id of a
+molecule's Decision holds the name, escaped as one path segment). A **receptor** Decision (`hetero_group`,
+`nonstandard_residue`: 5.2) carries paths rooted at the receptor's choices (`/hetero/ZN`, `/nonstandard/MSE`) and is answered
+through `PATCH /api/receptors/{id}` (5.3); the plan's own fallback Decisions for the same questions are rooted at the draft
+(`/target/hetero/ZN`).
 
 ### 2.4 Box and grid
 
@@ -318,6 +378,7 @@ interface BoxDoc {
   volume_A3: number
   padding: number | null                       // when derived from a molecule or residues
   source: { way: 'ligand' | 'residues' | 'pocket' | 'reference_file' | 'coordinates' | 'blind' | 'sample' | 'edited'; detail: string | null }
+  snapped_notes?: string[]                     // one sentence per edge that was snapped; default []
 }
 ```
 
@@ -332,6 +393,9 @@ interface Limits {
   engine_version: string | null
   checked_at: Timestamp | null
   evidence: Evidence
+  verified?: boolean                           // true for numbers an installed binary gave (a probe or its headers); default false
+  atom_types_source?: string | null            // the probe does not test atom types: where that number came from ('headers', 'table')
+  notes?: string[]                             // default []
 }
 interface QualityBands { caution_torsions: number; unreliable_torsions: number; source: string; evidence: Evidence }   // 15 and 25 today [N]
 ```
@@ -419,6 +483,7 @@ type BondReason = 'skeleton' | 'polar_h' | 'symmetric_top' | 'ester' | 'released
 interface AuditFlag { code: AuditFlagCode; severity: 'block' | 'warn' | 'info' | 'invalid' | 'fail'; engine: EngineId | null; text: string; values: Record<string, number | string>; decision_id: string | null }
 type AuditFlagCode = 'RIGID_BODY' | 'SUPPLIED_FILE_UNAUDITED' | 'OVER_LIMIT' | 'ENGINE_CANNOT_HONOUR' | 'MACRO_KEPT_RIGID' | 'TORSDOF_MISMATCH'
                    | 'AMIDES_FLEXIBLE' | 'FREEZE_NOOP' | 'HIGH_TORSIONS' | 'PENALTY' | 'UNEXPLAINED_FREEZE' | 'ENGINE_DISAGREES' | 'FROZEN_MOVED' | 'PREP_FAILED'
+type ResultFlagCode = AuditFlagCode | 'ADG-NA-TZ-CAPTURE'     // the flags of a result row: the audit's, plus the capture flag of 5.9a that only a result can raise
 interface Drawing {
   atoms: { i: number; el: string; x: number; y: number; charge: number; h: number }[]
   bonds: { a: number; b: number; order: 1 | 2 | 3 | 'aromatic'; state: 'free' | 'frozen' | 'cut' | 'plain'; reason: BondReason | null }[]
@@ -478,6 +543,9 @@ interface PreflightCheck {
 | `ligandry/api/runs.py` | `/api/runs` and `/api/runs/{id}/*` except the paths owned by plan.py and poses.py; `/api/exports/{id}*`; `/api/compare`; `/api/consensus/presets`; `/api/export/script` (changed, stays in `exports.py`) | `ligandry/runner.py` (`Campaign`, `EngineRun`; reconcile, persisted log, per-ligand progress, bucketed batches, audit gate), `ligandry/runstore.py` (new tables: `ligands`, `poses`, `events`, `notices`, `runs` columns), `ligandry/api/events.py` (`EventBuffer`, with epoch), `ligandry/consensus.py` (`PRESETS`, `combine`, custom terms), `ligandry/export.py` (per-engine scripts), `ligandry/engines/*` (adapters: error-line capture, progress parsing); new: `ligandry/exports.py` (zip builder), `ligandry/report.py` (HTML report) |
 | `ligandry/api/poses.py` | `/api/runs/{id}/poses/{pose_id}`, `/api/runs/{id}/receptor`, `/api/runs/{id}/results/{ligand}/poses`, `/energy`, `/contacts` | `ligandry/dlg.py` (`parse_dlg`, `extract_pose`, `estimate_ki`), `ligandry/engines/autodock_gpu.py` (`best_pose_pdbqt`), `ligandry/engines/gnina.py` (pose tags), `ligandry/runstore.py` (`poses` table); new: `ligandry/prep/chem_worker.py` (PDBQT to SDF with the template molecule; contacts by distance), `ligandry/poses.py` (pose ids, frames, superposition for Boltz-2) |
 | `ligandry/api/samples.py` | `/api/samples*` | `ligandry/library.py`, `ligandry/api/libraries.py` (`save_library`), `ligandry/targets.py`, `ligandry/plan/drafts.py`; the `sample-data` component (`ligandry/components/sample-data.toml`, gains real install steps); `tests/data/` for the rehearsal fixtures |
+
+The first column is the specification's grouping. The code has split several of these over further modules (0.4); Appendix A
+names the module that serves each operation, and the `Files:` lines below point at the modules as they were planned.
 
 ---
 
