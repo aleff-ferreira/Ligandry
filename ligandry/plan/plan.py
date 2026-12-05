@@ -110,6 +110,13 @@ def file_sha(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def audit_seconds(job: Any) -> Optional[float]:
+    """How long an audit job took, from its wall-clock start and finish: never negative, because the wall clock can step back during a job."""
+    if not job or not job.finished:
+        return None
+    return round(max(0.0, job.finished - job.started), 2)
+
+
 def default_receptor_resolver(target) -> Optional[ReceptorInfo]:
     """A target saved by the receptors API (B4's `ligandry.targets` store) or, for the legacy body, a file path."""
     if target.receptor_id:
@@ -1223,7 +1230,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     audit_doc = AuditDoc(status=audit_status, job_id=job.id if job else None, audited=len(audited_names), of=len(active),   # type: ignore[arg-type]
                          method="full" if audit_mode == "full" else SAMPLE_METHOD,                                       # type: ignore[arg-type]
                          seed=draft.audit.seed if audit_mode == "sample" else None, remaining_policy=remaining_policy,
-                         seconds=round((job.finished or 0) - job.started, 2) if job and job.finished else None, message=audit_message,
+                         seconds=audit_seconds(job), message=audit_message,
                          pending=len([r for r in rows if r.state == "pending"]), failed=len(failures))
     conformer_text = (f"your 3D file, or ETKDGv3 seed {seed} + {'MMFF94' if optimize else 'no minimisation'}" if conformer.method == "file_or_build"
                       else f"ETKDGv3 seed {seed} + {'MMFF94' if optimize else 'no minimisation'} for every molecule")
