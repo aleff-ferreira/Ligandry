@@ -1318,7 +1318,8 @@ def _convert_cif(doc: Dict[str, Any], src: Path) -> bytes:
              responses={200: {"model": ReceptorDoc, "description": "The prepared file is already current for these choices (and `force` is false), "
                                                                     "or `wait=1` ran the preparation inside the request: the document."},
                         **answers.errors(404, 409, 503, s409="`DECISIONS_OPEN` (a group has no Keep or Remove answer yet; `error.subject` and `current.decisions` "
-                                                              "name them) or the blocker the analysis found",
+                                                              "name them), the blocker the analysis found, or `REFERENCED` (`force` while a started screen "
+                                                              "uses the prepared protein; `current.used_by` names the screens)",
                                          s503="`E_WORKER_UNAVAILABLE`: the rdkit-meeko environment is not installed (`fixes` installs it)")})
 def prepare_target(target_id: str, body: Optional[PrepareIn] = None,
                    wait: bool = Query(False, description="block until preparation finished and answer 200 with the document")) -> Any:
@@ -2105,9 +2106,16 @@ def redock(target_id: str, body: RedockIn) -> Dict[str, Any]:
     return jobs.ref_of(job).model_dump()
 
 
-@router.post("/{target_id}/variants", response_model=ReceptorVariantOut, responses=answers.errors(404, 422))
+@router.post("/{target_id}/variants", response_model=ReceptorVariantOut,
+             responses=answers.errors(404, 409, 422, 500, 503,
+                                      s409="`DECISIONS_OPEN` (`prepare_pdbqt` is true and a group has no Keep or Remove answer yet; `current.decisions` names them) "
+                                           "or the blocker the analysis found",
+                                      s500="`E_PREPARE_FAILED`: the preparation tools failed (their words are in `error.cause`); no variant without its PDBQT is made",
+                                      s503="`E_WORKER_UNAVAILABLE`: `prepare_pdbqt` is true and the rdkit-meeko environment is not installed (`fixes` installs it)"))
 def create_variant(target_id: str, body: ReceptorVariantIn) -> Dict[str, Any]:
-    """Materialize and cache a receptor water-treatment variant (`remove`, `keep`, or `selected`)."""
+    """Materialize and cache a receptor water-treatment variant (`remove`, `keep`, or `selected`). A variant is keyed on the file, the
+    cleaning choices with the water treatment and, for a protein that is prepared, the pH and the histidine forms: changing either
+    makes a new variant. With `prepare_pdbqt` the protein must be preparable the way `POST /prepare` needs it."""
     try:
         info = targets.materialize_variant(
             target_id,
