@@ -13,9 +13,10 @@ known drift (`tests/data/contract_drift_allow.json`).
     python scripts/contract_drift.py --check             exit 1 when a difference is not on the list, or a listed one is gone
     python scripts/contract_drift.py --update            rewrite tests/data/contract_drift_allow.json from the current differences
 
-`--update` keeps the reason of every entry that is still a difference, gives a new one the default reason (`--reason "..."` gives it
-another) and drops the ones that are fixed. It refuses to write while the two documents serve different operations: that is fixed in
-openapi.json, never listed. The list is sorted, one entry per difference, `{id: reason}`.
+`--update` keeps the reason of every entry that is still a difference, gives a new one the reason of its category (`REASONS`, all of
+them "known drift (audit F259)" and what is known about the cause; `--reason "..."` gives it another) and drops the ones that are fixed.
+It refuses to write while the two documents serve different operations: that is fixed in openapi.json, never listed. The list is
+sorted, one entry per difference, `{id: reason}`.
 
 What is compared. Names are not: a schema's name, its `title`, `description`, `example`, `default`, `format`, its constraints
 (`pattern`, `minimum`, `maxLength` ...) and every `x-*` key are ignored, and so are the 4xx and 5xx responses and the tags.
@@ -82,6 +83,18 @@ ROOT = Path(__file__).resolve().parent.parent
 CONTRACT = ROOT / "packages" / "api-client" / "openapi.json"
 ALLOW_LIST = ROOT / "tests" / "data" / "contract_drift_allow.json"
 DEFAULT_REASON = "known drift (audit F259)"
+# What a new entry says on the list, by the category of the difference (`--update --reason` says something else; a reason written by hand is kept).
+REASONS = {
+    "untyped in app": DEFAULT_REASON + ": the route's model is a dict (or Any) where the file describes a record; type the model in the code",
+    "required only in file": DEFAULT_REASON + ": the file calls it always present (API_CONTRACT 0.3) and the model gives it a default, which its schema calls optional; "
+                             "make the model require it where the code always sets it, or relax the file",
+    "nullable only in app": DEFAULT_REASON + ": the application's model allows null, the interface reads it as never null",
+    "only in file": DEFAULT_REASON + ": the file promises something the application's model does not declare",
+    "only in app": DEFAULT_REASON + ": the model declares it and the file lacks it; the schema is paired with more than one model, so it is not added mechanically",
+    "required only in app": DEFAULT_REASON + ": the model requires it; the file keeps it optional because the interface builds this document partially (fixtures, the offline fallback)",
+    "media type only in app": DEFAULT_REASON + ": the route sets no response class, so FastAPI declares JSON besides the real media type (code)",
+    "body only in file": DEFAULT_REASON + ": the application takes no body on this route, the file still lists one",
+}
 HTTP_METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
 JSON = "application/json"
 MAX_DEPTH = 24                      # a schema nested deeper than this is not walked further
@@ -601,10 +614,21 @@ def load_allow_list(path: Path = ALLOW_LIST) -> Dict[str, str]:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
-def write_allow_list(drift: Dict[str, str], path: Path = ALLOW_LIST, reason: str = DEFAULT_REASON) -> Dict[str, str]:
-    """The list as it is after `--update`: the reason of an entry that survives is kept, a new entry gets `reason`."""
+def reason_for(category_name: str) -> str:
+    return REASONS.get(category_name, DEFAULT_REASON)
+
+
+def write_allow_list(drift: Dict[str, str], path: Path = ALLOW_LIST, reason: Optional[str] = None) -> Dict[str, str]:
+    """The list as it is after `--update`: the reason of an entry that survives is kept (one that is still the bare default is made the
+    reason of its category), a new entry gets `reason`, or the one of its category."""
     previous = load_allow_list(path)
-    fresh = {i: previous.get(i, reason) for i in sorted(drift)}
+    fresh = {}
+    for ident in sorted(drift):
+        kept = previous.get(ident)
+        if kept is None or (kept == DEFAULT_REASON and reason is None):
+            fresh[ident] = reason or reason_for(drift[ident])
+        else:
+            fresh[ident] = kept
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(fresh, indent=1, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
     return fresh
@@ -656,7 +680,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     mode.add_argument("--check", action="store_true", help="exit 1 when the differences and the list disagree")
     mode.add_argument("--update", action="store_true", help="rewrite the list of known drift from the current differences")
     parser.add_argument("--raw", action="store_true", help="with --report: only the ids")
-    parser.add_argument("--reason", default=DEFAULT_REASON, help=f"with --update: the reason given to new entries (default: {DEFAULT_REASON!r})")
+    parser.add_argument("--reason", default=None, help="with --update: the reason given to new entries (default: the one of their category)")
     args = parser.parse_args(argv)
     _isolate_home()
     result = compare(served_document(), contract_document())

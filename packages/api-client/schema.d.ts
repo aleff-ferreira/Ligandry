@@ -2696,6 +2696,29 @@ export type components = {
             structure?: string;
             upper?: number;
         };
+        ApiError: {
+            /** @description why, with the evidence */
+            cause?: string | null;
+            /** @description stable id such as E_NOT_SIGNED_IN; the message catalogue holds the sentences */
+            code: string;
+            /** @description legacy: the former FastAPI payload; removed after M3 */
+            detail?: unknown;
+            /** @description what it affects */
+            effect?: string | null;
+            /** @description E_VALIDATION: which fields and why */
+            fields?: components["schemas"]["ValidationItem"][] | null;
+            /** @description what to do */
+            fixes?: components["schemas"]["Fix"][];
+            /** @description the program's own words, quoted, never rewritten */
+            raw?: string | null;
+            /** @description 8 hex; also the X-Ligandry-Request-Id header */
+            request_id?: string;
+            /** @enum {string} */
+            severity: "info" | "heads_up" | "decision" | "blocker" | "failure" | "invalid";
+            subject?: components["schemas"]["Subject"] | null;
+            /** @description what happened, one sentence */
+            title: string;
+        };
         AppearanceSettings: {
             /** @enum {string} */
             density: "comfortable" | "compact";
@@ -2748,6 +2771,12 @@ export type components = {
             strict_not_written: number;
             symmetric_top: number;
             torsdof: number | null;
+        };
+        AuditDraft: {
+            /** @enum {string} */
+            mode?: "auto" | "full" | "sample";
+            sample_size?: number;
+            seed?: number;
         };
         AuditFlag: {
             code: components["schemas"]["AuditFlagCode"];
@@ -2830,12 +2859,21 @@ export type components = {
         };
         BoxCheckIn: {
             box: components["schemas"]["BoxIn"];
+            /** @description legacy alias of box.center */
+            center?: number[] | null;
             engines?: components["schemas"]["EngineId"][];
             /** @description 12 lowercase hex characters */
             library_id?: string;
+            longest_molecule_angstrom?: number | null;
+            picked_group?: string | null;
+            /** @description legacy alias of residues (text) */
+            picked_residues?: string | null;
+            reference?: components["schemas"]["ReferenceIn"] | null;
             /** @description 12 lowercase hex characters */
             reference_file_id?: string;
             residues?: string[];
+            /** @description legacy alias of box.size */
+            size?: number[] | null;
             spacing?: number;
         };
         BoxDoc: {
@@ -2853,27 +2891,45 @@ export type components = {
             center: components["schemas"]["Vec3"];
             size: components["schemas"]["Vec3"];
         };
+        "BoxIn-Output": {
+            center: number[];
+            size: number[];
+        };
         BoxSource: {
             detail: string | null;
             /** @enum {string} */
             way: "ligand" | "residues" | "pocket" | "reference_file" | "coordinates" | "blind" | "sample" | "edited";
         };
         BoxSuggestIn: {
+            chain?: string | null;
             cube?: boolean;
+            engines?: string[];
+            /** @description legacy alias of hetero_key */
+            group?: string | null;
             hetero_key?: string;
             /** @enum {string} */
-            mode: "ligand" | "residues" | "pocket" | "reference_file" | "blind";
+            mode: "ligand" | "residues" | "pocket" | "reference_file" | "blind" | "reference";
             padding?: number;
-            /** @description 12 lowercase hex characters */
+            /** @description a pocket id: `pk_` and 8 hex characters for a saved or scanned pocket, `p2rank-<key>-<rank>` for a P2Rank prediction */
             pocket_id?: string;
+            /** @description legacy: the pocket's rank instead of its id */
+            pocket_rank?: number | null;
+            /** @description legacy: the reference file inline */
+            reference?: components["schemas"]["ReferenceIn"] | null;
             /** @description 12 lowercase hex characters */
             reference_file_id?: string;
             residues?: string[];
+            resseq?: number | null;
             spacing?: number;
         };
         BoxSuggestOut: {
             box: components["schemas"]["BoxDoc"];
             check: components["schemas"]["BoxCheckDoc"];
+            evidence: string;
+            mode: string;
+            pocket?: {
+                [key: string]: unknown;
+            } | null;
             rationale: string;
             reference: {
                 atoms: number;
@@ -2883,7 +2939,11 @@ export type components = {
             residues_inside: {
                 count: number;
                 names: string[];
+                truncated?: boolean;
             };
+            /** @description the residues or group the box was built around */
+            selection?: string[];
+            selection_atoms?: number;
         };
         BundleIn: {
             for: {
@@ -2960,6 +3020,12 @@ export type components = {
              * @default false
              */
             controls_first: boolean;
+            /** @description answered decisions of the start gate, as at `POST /api/runs`: kind -> molecule name -> option id */
+            decisions?: {
+                [key: string]: {
+                    [key: string]: string;
+                };
+            };
             /** Engines */
             engines: string[];
             /**
@@ -3073,6 +3139,7 @@ export type components = {
             mode: "stop_and_clean" | "after_component";
         };
         CancelJobOut: {
+            job: components["schemas"]["JobOut"];
             ok: boolean;
             /** @enum {string} */
             status: "cancelling";
@@ -3115,6 +3182,7 @@ export type components = {
                 /** @enum {string} */
                 verdict: "scores" | "ranks_only";
             };
+            mode: string;
             movers: {
                 ligand: string;
                 rank_change: number;
@@ -3268,6 +3336,12 @@ export type components = {
         };
         /** @enum {string} */
         ComponentState: "not_installed" | "installing" | "installed" | "needs_repair" | "needs_rebuild" | "not_available" | "update_available" | "installed_not_working" | "check_stale";
+        ConformerDraft: {
+            /** @enum {string} */
+            method?: "file_or_build" | "rebuild";
+            optimize?: boolean;
+            seed?: number;
+        };
         ConsensusPreset: {
             compatibility: boolean;
             engines: components["schemas"]["EngineId"][];
@@ -3295,6 +3369,9 @@ export type components = {
             weight: number;
         };
         ContactsDoc: {
+            checks?: {
+                [key: string]: unknown;
+            } | null;
             cutoff_A: number;
             /** @enum {string} */
             method: "distance_only" | "typed";
@@ -3346,6 +3423,11 @@ export type components = {
             /** @enum {string} */
             step: "target" | "pocket" | "molecules" | "engines" | "flexibility" | "review";
         };
+        DecisionAnswer: {
+            at?: string | null;
+            option: string;
+            reason?: string | null;
+        };
         /** @enum {string} */
         DecisionKind: "over_limit" | "rigid_ack" | "rigid_body_found" | "supplied_pdbqt" | "engine_cannot_honour" | "hetero_group" | "nonstandard_residue" | "msa_server" | "box_conflict" | "over_limit_remainder" | "prep_failed" | "metal_model";
         DecisionOption: {
@@ -3390,6 +3472,9 @@ export type components = {
         DepictionsOut: {
             depictions: {
                 [key: string]: components["schemas"]["Drawing"] | null;
+            };
+            worker?: {
+                [key: string]: unknown;
             };
         };
         DevicesDoc: {
@@ -3530,6 +3615,7 @@ export type components = {
             pocket: {
                 box: components["schemas"]["BoxIn"] | null;
                 padding: number | null;
+                /** @description a pocket id: `pk_` and 8 hex characters for a saved or scanned pocket, `p2rank-<key>-<rank>` for a P2Rank prediction */
                 pocket_id: string | null;
                 reference_file_id: string | null;
                 source: components["schemas"]["BoxSource"] | null;
@@ -3555,6 +3641,44 @@ export type components = {
              */
             updated_at: string;
         };
+        "Draft-Input": {
+            acks?: components["schemas"]["Ack"][];
+            audit?: components["schemas"]["AuditDraft"];
+            consensus?: {
+                [key: string]: unknown;
+            } | null;
+            created?: string | null;
+            created_at?: string | null;
+            decisions?: {
+                [key: string]: components["schemas"]["DecisionAnswer"];
+            };
+            derived_from?: {
+                [key: string]: unknown;
+            } | null;
+            draft_hash?: string | null;
+            engines?: components["schemas"]["EngineDraft"][];
+            etag?: string | null;
+            flexibility?: components["schemas"]["FlexibilityDraft"];
+            id?: string | null;
+            is_example?: boolean;
+            molecules?: components["schemas"]["MoleculesDraft-Input"];
+            name?: string;
+            needs_you?: number;
+            over_limit_remainder?: ("skip_and_list" | "fail_visibly") | null;
+            plan?: {
+                [key: string]: unknown;
+            } | null;
+            pocket?: components["schemas"]["PocketDraft"];
+            policies?: string[];
+            run_id?: string | null;
+            /** @enum {string} */
+            status?: "draft" | "started";
+            target?: components["schemas"]["TargetDraft"];
+            trust_checks?: components["schemas"]["TrustChecks"];
+            updated?: string | null;
+            updated_at?: string | null;
+            version?: number;
+        };
         DraftEngine: {
             batch_size: number | null;
             device: string | null;
@@ -3564,8 +3688,10 @@ export type components = {
             };
             /** @enum {string} */
             preset: "fast_triage" | "balanced" | "max_accuracy" | "custom";
+            reads_file?: ("pdbqt" | "sdf") | null;
             /** @enum {integer} */
             replicates: 1 | 3 | 5;
+            seed?: number | null;
             seeds: number[];
             timeout_s: number | null;
             use: boolean;
@@ -3636,6 +3762,7 @@ export type components = {
             pocket?: {
                 box: components["schemas"]["BoxIn"] | null;
                 padding: number | null;
+                /** @description a pocket id: `pk_` and 8 hex characters for a saved or scanned pocket, `p2rank-<key>-<rank>` for a P2Rank prediction */
                 pocket_id: string | null;
                 reference_file_id: string | null;
                 source: components["schemas"]["BoxSource"] | null;
@@ -3677,13 +3804,16 @@ export type components = {
                 b: number;
                 order: (1 | 2 | 3) | "aromatic";
                 reason: components["schemas"]["BondReason"] | null;
+                ring?: boolean;
                 /** @enum {string} */
                 state: "free" | "frozen" | "cut" | "plain";
+                wedge?: string | null;
             }[];
             viewBox: string;
         };
         DuplicateIn: {
             changes?: components["schemas"]["JsonPatch"][];
+            name?: string | null;
         };
         EffectiveParam: {
             label: string;
@@ -3737,6 +3867,8 @@ export type components = {
             in_box: boolean | null;
             /** @enum {string|null} */
             invalid: "ENGINE_DISAGREES" | "FROZEN_MOVED" | "POSE_OUTSIDE_BOX" | null;
+            ligand_efficiency?: components["schemas"]["Figure"] | null;
+            lle?: components["schemas"]["Figure"] | null;
             message: string | null;
             /**
              * Na Tz
@@ -3835,6 +3967,24 @@ export type components = {
             verified?: boolean;
             version?: string | null;
         };
+        EngineDraft: {
+            batch_size?: number | null;
+            device?: string | null;
+            id: string;
+            params?: {
+                [key: string]: unknown;
+            };
+            /** @enum {string} */
+            preset?: "fast_triage" | "balanced" | "max_accuracy" | "custom";
+            reads_file?: ("pdbqt" | "sdf") | null;
+            /** @enum {integer} */
+            replicates?: 1 | 3 | 5;
+            seed?: number | null;
+            seeds?: number[];
+            timeout_s?: number | null;
+            use?: boolean;
+            workers?: number | null;
+        };
         EngineHealth: {
             /**
              * Format: date-time
@@ -3869,7 +4019,8 @@ export type components = {
         EngineSchema: {
             properties: {
                 [key: string]: {
-                    "x-ligandry"?: components["schemas"]["XLigandryProperty"];
+                    type: string;
+                    "x-ligandry": components["schemas"]["XLigandryProperty"];
                 } & {
                     [key: string]: unknown;
                 };
@@ -3877,7 +4028,7 @@ export type components = {
             required?: string[];
             title?: string;
             type: string;
-            "x-ligandry"?: components["schemas"]["XLigandryRoot"];
+            "x-ligandry": components["schemas"]["XLigandryRoot"];
         } & {
             [key: string]: unknown;
         };
@@ -3940,10 +4091,12 @@ export type components = {
             export_id: string;
             job: components["schemas"]["JobRef"];
             preview: components["schemas"]["ExportPreview"];
+            status_url: string;
         };
         ExportDoc: {
             bytes: number;
             download_url: string;
+            error?: string | null;
             /** @description 12 lowercase hex characters */
             export_id: string;
             files: {
@@ -3953,6 +4106,11 @@ export type components = {
             }[];
             job: components["schemas"]["Job"];
             ready: boolean;
+            request: {
+                [key: string]: unknown;
+            };
+            run_id: string;
+            status: string;
         };
         ExportIn: {
             csv: {
@@ -4039,6 +4197,7 @@ export type components = {
         FigureState: "value" | "zero" | "estimated" | "missing" | "not_applicable" | "nonfinite" | "pending" | "failed";
         FilterPreviewIn: {
             filter: string;
+            q?: string | null;
         };
         FilterPreviewOut: {
             sample: string[];
@@ -4055,6 +4214,13 @@ export type components = {
             label: string;
             patch?: components["schemas"]["JsonPatch"][];
             to?: string;
+        };
+        FixOut: {
+            id: string;
+            kind: string;
+            label: string;
+        } & {
+            [key: string]: unknown;
         };
         FlexAudit: {
             bonds: components["schemas"]["AuditBond"][];
@@ -4141,6 +4307,11 @@ export type components = {
                 warnings: string[];
                 worker: string;
             };
+            reasons?: {
+                [key: string]: {
+                    [key: string]: string;
+                };
+            };
             requested: {
                 freeze_applied: components["schemas"]["FreezeRule"][];
                 freeze_ignored: {
@@ -4149,6 +4320,7 @@ export type components = {
                     rule: components["schemas"]["FreezeRule"];
                 }[];
             };
+            row?: components["schemas"]["LedgerRow"];
             safe_name: string;
             /** @enum {integer} */
             schema: 1;
@@ -4158,6 +4330,39 @@ export type components = {
                 input_sha: string;
                 kind: components["schemas"]["AuditSourceKind"];
             };
+        };
+        /** @description Contract 2.6 `FlexibilityOptions` as the draft carries it (only what the user changed is required). */
+        FlexibilityDraft: {
+            ack?: components["schemas"]["Ack"] | null;
+            /** @enum {string} */
+            amides?: "frozen" | "flexible";
+            /** @enum {string} */
+            esters?: "flexible" | "frozen";
+            freeze?: {
+                [key: string]: unknown;
+            }[];
+            /** @enum {string} */
+            gnina_input?: "auto" | "pdbqt" | "sdf";
+            ligands?: {
+                [key: string]: components["schemas"]["LigandFlexOverride"];
+            };
+            macrocycle_allow_aromatic_cut?: boolean;
+            /** @enum {string} */
+            macrocycles?: "open" | "rigid";
+            /** @enum {string} */
+            mode?: "flexible" | "custom" | "rigid";
+            per_ligand?: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
+            /** @enum {string} */
+            polar_h_rotors?: "flexible" | "frozen";
+            ring_opening?: {
+                [key: string]: number;
+            } | null;
+            /** @enum {string} */
+            symmetric_tops?: "flexible" | "frozen";
         };
         FlexibilityOptions: {
             ack: components["schemas"]["Ack"] | null;
@@ -4233,14 +4438,21 @@ export type components = {
         };
         FollowupIn: {
             /** @enum {string} */
-            action: "redock_max_accuracy" | "repeat_3_seeds" | "rescore_gnina_refinement" | "check_boltz2" | "save_molecule_set";
+            action: "redock_max_accuracy" | "repeat_3_seeds" | "rescore_gnina_refinement" | "check_boltz2" | "save_molecule_set" | "duplicate" | "repeat_seeds" | "rescore_gnina" | "save_set";
+            /** @description legacy: `selection.names` */
+            ligands?: string[];
+            name?: string | null;
+            replicates?: number;
             selection: {
                 filter?: string;
                 /** @enum {string} */
                 kind: "names" | "query";
                 names?: string[];
                 q?: string;
+                top?: number | null;
             };
+            /** @description legacy: take the top N of the main ranking */
+            top?: number | null;
         };
         FreezeRule: {
             /** @enum {string} */
@@ -4324,6 +4536,7 @@ export type components = {
             }[];
             funnel: components["schemas"]["Funnel"];
             selection: components["schemas"]["SelectionDoc"];
+            validator: string;
         };
         GpuInfo: {
             compute_cap: string | null;
@@ -4344,10 +4557,10 @@ export type components = {
             features_url?: string;
             /** @enum {string} */
             status: "ok";
-            uptime_s?: number;
+            uptime_s: number;
             version: string;
             /** @enum {string} */
-            web?: "placeholder" | "built" | "missing";
+            web: "placeholder" | "built" | "missing";
         };
         HeteroGroup: {
             atoms: number;
@@ -4489,6 +4702,14 @@ export type components = {
             gpus: string[];
             prefix: string;
         };
+        HostFingerprintOut: {
+            arch: string;
+            distro_version?: string | null;
+            driver?: string | null;
+            glibc?: string | null;
+            gpus: string[];
+            prefix: string;
+        };
         HostProbe: {
             /** @enum {string|null} */
             code: "E_NET_HOST" | "E_TLS" | "E_LOCALHOST_PROXIED" | "E_NET_UNREACHABLE" | null;
@@ -4571,7 +4792,13 @@ export type components = {
                 host: string;
                 purpose: string;
             }[];
-            lock: Record<string, never>;
+            lock: {
+                components?: components["schemas"]["LockEntry"][];
+                created_at?: string;
+                host?: components["schemas"]["HostFingerprintOut"];
+                ligandry?: string;
+                version?: number;
+            };
             network_speed: components["schemas"]["NetworkSpeed"] | null;
             notices: components["schemas"]["Notice"][];
             plan_hash: string;
@@ -4581,12 +4808,16 @@ export type components = {
                 notes: components["schemas"]["PreflightCheck"][];
                 system_step: components["schemas"]["SystemStep"] | null;
             };
+            selection?: {
+                [key: string]: unknown;
+            };
             sites_offline: boolean;
             slow_network: {
                 component: string;
                 fixes: components["schemas"]["Fix"][];
                 seconds: number;
             } | null;
+            states?: string[];
             totals: {
                 disk_bytes: number;
                 download_bytes: number;
@@ -4625,6 +4856,10 @@ export type components = {
             defer: string[];
             options: {
                 app_menu: boolean;
+                /** @description the user chose 'Continue without a GPU' (S06, S07, S09, S12): plan the processor path */
+                assume_no_gpu?: boolean;
+                /** @description S13: the compute capabilities to build for (all when null) */
+                gpu_targets?: string[] | null;
                 link_command: boolean;
                 use_own_micromamba: boolean;
             };
@@ -4656,6 +4891,8 @@ export type components = {
             events_url: string;
             /** @description 12 lowercase hex characters */
             install_id: string;
+            /** @description a stale lock that was cleared (S33) */
+            notices?: components["schemas"]["NoticeOut"][];
             state_url: string;
         };
         InstallState: {
@@ -4712,6 +4949,7 @@ export type components = {
             rate_bps: number | null;
         };
         Job: {
+            cancel_requested?: boolean;
             cancellable: boolean;
             /**
              * Format: date-time
@@ -4723,6 +4961,8 @@ export type components = {
             events_url: string;
             /** Format: date-time */
             finished_at: string | null;
+            /** @description legacy alias of job_id; removed after M3 */
+            id: string;
             /** @description 12 lowercase hex characters */
             job_id: string;
             kind: components["schemas"]["JobKind"];
@@ -4739,9 +4979,36 @@ export type components = {
             /** Format: date-time */
             started_at: string | null;
             status: components["schemas"]["JobStatus"];
+            title: string;
         };
         /** @enum {string} */
         JobKind: "library.ingest" | "library.validate" | "plan.audit" | "receptor.prepare" | "receptor.pockets" | "receptor.redock" | "engine.selftest" | "engine.probe_limits" | "doctor" | "export" | "bundle" | "component.repair" | "component.remove" | "network.test" | "storage.clean";
+        JobOut: {
+            cancel_requested?: boolean;
+            cancellable: boolean;
+            created_at: string;
+            epoch: number;
+            error?: components["schemas"]["ApiError"] | null;
+            events_url: string;
+            finished_at?: string | null;
+            /** @description legacy alias of job_id; removed after M3 */
+            id: string;
+            /** @description 12 lowercase hex characters */
+            job_id: string;
+            /** @description library.ingest | receptor.prepare | plan.audit | doctor | export | ... (contract 1.5) */
+            kind: string;
+            /** @description sequence number of the newest event; -1 when there is none */
+            last_event_seq?: number;
+            progress: components["schemas"]["Progress"];
+            /** @description what the job produced (a receptor, an export, a report) */
+            result_ref?: components["schemas"]["Subject"] | null;
+            /** @description where the result is read once the job finished */
+            result_url?: string | null;
+            started_at?: string | null;
+            /** @enum {string} */
+            status: "queued" | "running" | "finished" | "failed" | "cancelled";
+            title: string;
+        };
         JobRef: {
             events_url: string;
             /** @description 12 lowercase hex characters */
@@ -4760,8 +5027,15 @@ export type components = {
         };
         /** @description the existing kmers body plus preview and source_names */
         KmersIn: {
+            /** @description FASTA text of the source proteins */
+            fasta: string;
+            max_len?: number;
+            min_len?: number;
+            name?: string | null;
             preview?: boolean;
+            remove_duplicates?: boolean;
             source_names?: boolean;
+            step?: number;
         } & {
             [key: string]: unknown;
         };
@@ -4824,17 +5098,22 @@ export type components = {
                 code: string;
                 count: number;
                 engine: components["schemas"]["EngineId"] | null;
+                ligands: string[];
                 ligands_url: string;
                 raw: string | null;
+                reason: string;
                 title: string;
             }[];
             rows: components["schemas"]["PageOfLedgerProblemRow"];
+            total_rows: number;
         };
         LedgerProblemRow: {
+            action: string;
             code: string | null;
             decision_id: string | null;
             engine: components["schemas"]["EngineId"];
             flag: components["schemas"]["AuditFlagCode"] | null;
+            flags?: string[];
             ligand: string;
             message: string;
             raw: string | null;
@@ -4848,12 +5127,15 @@ export type components = {
             atoms: number | null;
             audit_url: string;
             audited: boolean;
+            count_basis?: {
+                [key: string]: string;
+            };
             decision_ids: string[];
             engines: {
                 [key: string]: {
                     estimated: boolean;
                     /** @enum {string} */
-                    status: "ok" | "ok_caution" | "needs_you" | "changed" | "engine_decides" | "skipped" | "blocked" | "failed" | "excluded";
+                    status: "ok" | "ok_caution" | "needs_you" | "changed" | "engine_decides" | "skipped" | "blocked" | "failed" | "excluded" | "pending" | "rigid_body" | "supplied";
                     text: string;
                 };
             };
@@ -4869,7 +5151,9 @@ export type components = {
             } | null;
             heavy_atoms: number | null;
             name: string;
+            options_hash?: string | null;
             prep: {
+                code?: string | null;
                 error: string | null;
                 ok: boolean | null;
                 seconds: number | null;
@@ -4877,6 +5161,8 @@ export type components = {
             rdkit_strict: number | null;
             safe_name: string;
             source: components["schemas"]["AuditSourceKind"];
+            /** @enum {string} */
+            state?: "audited" | "pending" | "failed" | "supplied" | "left_out";
             torsdof: number | null;
         };
         LibraryEnvelope: components["schemas"]["LibrarySummary"] & {
@@ -4889,6 +5175,7 @@ export type components = {
             code: string;
             file: string;
             line: number | null;
+            name?: string | null;
             reason: string;
             text: string;
         };
@@ -5088,7 +5375,7 @@ export type components = {
             }[];
             sequence: string | null;
             smiles: string | null;
-            status?: string;
+            status: string;
             urls: {
                 contacts: string;
                 energy: string;
@@ -5096,6 +5383,12 @@ export type components = {
                 log: string;
                 poses: string;
             };
+        };
+        LigandDraft: {
+            name: string;
+            path?: string | null;
+            sequence?: string | null;
+            smiles?: string | null;
         };
         LigandFlexOverride: {
             engines: {
@@ -5109,6 +5402,7 @@ export type components = {
             } | null;
         };
         LigandPatchIn: {
+            clear_role?: boolean;
             rename?: string;
             /** @enum {string|null} */
             role?: "control_binder" | "control_nonbinder" | null;
@@ -5141,6 +5435,8 @@ export type components = {
             flex: components["schemas"]["FlexSummary"] | null;
             formal_charge?: number | null;
             heavy_atoms?: number | null;
+            /** @description a hit under the summary's default hit rule (the whole list, whatever its length; false while hit calls are withheld) */
+            is_hit?: boolean | null;
             ligand: string;
             ligand_efficiency?: components["schemas"]["Figure"] | null;
             lle?: components["schemas"]["Figure"] | null;
@@ -5155,7 +5451,7 @@ export type components = {
             }) | null;
             rank: number | null;
             smiles?: string | null;
-            status?: string;
+            status: string;
             thumbnail_url: string;
         };
         LigandRow: {
@@ -5172,11 +5468,13 @@ export type components = {
                 mw: number;
                 rotatable_bonds_rdkit: number;
             } | null;
+            duplicate_of?: string | null;
             files: {
                 [key: string]: string;
             };
             is_3d: boolean | null;
             name: string;
+            name_as_given?: string | null;
             prechecks?: {
                 /** @enum {string} */
                 code: "NO_STRUCTURE" | "SUPPLIED_PDBQT" | "TOO_MANY_ATOMS" | "ELEMENT" | "ATOMTYPE_NO_MAP" | "IONISABLE_DRAWN_NEUTRAL" | "SALT" | "NAME_COLLISION" | "INVALID";
@@ -5186,18 +5484,20 @@ export type components = {
                     [key: string]: string | number;
                 };
             }[];
+            provenance?: components["schemas"]["Provenance"] | null;
             /** @enum {string|null} */
             role?: "control_binder" | "control_nonbinder" | null;
+            salt_choice?: ("largest" | "reject") | null;
             selected?: boolean;
             sequence: string | null;
-            shape?: {
+            shape: {
                 /** @enum {string} */
-                kind: "3d_from_file" | "will_be_built";
+                kind: "3d_from_file" | "will_be_built" | "none" | "prepared_elsewhere";
                 method: string | null;
                 seed: number | null;
             };
             smiles: string | null;
-            source?: {
+            source: {
                 file: string;
                 format: string;
                 line: number | null;
@@ -5227,7 +5527,7 @@ export type components = {
             raw: string | null;
             request_id?: string;
             /** @enum {string} */
-            severity: "failure" | "blocker" | "invalid";
+            severity: "failure" | "blocker" | "invalid" | "decision" | "heads_up" | "info";
             subject: components["schemas"]["Subject"] | null;
             title: string;
         };
@@ -5249,6 +5549,13 @@ export type components = {
         LinkOut: {
             expires_at: string;
             url: string;
+        };
+        LockEntry: {
+            id: string;
+            sha256?: string | null;
+            source?: string | null;
+            variant?: string | null;
+            version?: string | null;
         };
         LogLines: {
             lines: string[];
@@ -5285,7 +5592,7 @@ export type components = {
             [key: string]: unknown;
         };
         MessagesOut: {
-            domains?: string[] | {
+            domains: string[] | {
                 [key: string]: {
                     [key: string]: components["schemas"]["MessageEntry"];
                 };
@@ -5294,6 +5601,24 @@ export type components = {
                 [key: string]: components["schemas"]["MessageEntry"];
             };
             version: string;
+        };
+        "MoleculesDraft-Input": {
+            conformer?: components["schemas"]["ConformerDraft"];
+            controls?: string[];
+            exclude?: string[];
+            library_id?: string | null;
+            ligands?: components["schemas"]["LigandDraft"][];
+            retype?: {
+                [key: string]: number[];
+            };
+            retype_rule?: "recommended" | null;
+            sample?: components["schemas"]["SampleDraft"] | null;
+            selection?: {
+                [key: string]: unknown;
+            } | null;
+            /** @enum {string} */
+            shape?: "keep_file_3d" | "rebuild_all";
+            shape_seed?: number;
         };
         /** @description A bond whose dihedral angle differs between the molecule the engine was handed and this pose by more than the tolerance: a free bond the engine turned (expected), or a frozen one it should not have (`declared: frozen`: the plan was not kept). */
         MovedBond: {
@@ -5498,6 +5823,26 @@ export type components = {
             subject: components["schemas"]["Subject"] | null;
             title: string;
         };
+        /** @description The Notice of API_CONTRACT 2.3: `id` is the instance, `code` the stable id. */
+        NoticeOut: {
+            cause?: string | null;
+            code: string;
+            effect?: string | null;
+            evidence?: ("measured_here" | "your_history" | "engine_docs" | "estimate" | "unverified") | null;
+            fixes?: components["schemas"]["FixOut"][];
+            group?: string | null;
+            id: string;
+            persistent?: boolean;
+            raw?: string | null;
+            /** @enum {string} */
+            severity: "info" | "heads_up" | "decision" | "blocker" | "failure" | "invalid";
+            subject?: {
+                [key: string]: unknown;
+            } | null;
+            title: string;
+        } & {
+            [key: string]: unknown;
+        };
         OkOut: {
             ok: boolean;
         };
@@ -5658,6 +6003,9 @@ export type components = {
         };
         /** @description deprecated (SEC-8) */
         PathsIn: {
+            name?: string | null;
+            paths: string[];
+        } & {
             [key: string]: unknown;
         };
         PauseOut: {
@@ -5670,10 +6018,18 @@ export type components = {
             };
         };
         PauseRunOut: {
+            discarding?: {
+                [key: string]: unknown;
+            } | null;
             eta_s?: number | null;
+            keep_partial?: boolean | null;
+            message: string;
             ok: boolean;
+            paused: boolean;
+            stage?: string | null;
             /** @enum {string} */
-            state?: "pausing";
+            state: "pausing" | "paused" | "running" | "stopping";
+            status: string;
             waiting_for?: string;
         };
         /** @enum {string} */
@@ -5811,7 +6167,7 @@ export type components = {
                     key: string;
                 }[];
                 /** @enum {string} */
-                hydrogens: "kept" | "added";
+                hydrogens: "kept" | "added" | "auto";
                 name: string;
                 ph: number | null;
                 prepared: components["schemas"]["PreparedReceptor"] | null;
@@ -5849,17 +6205,31 @@ export type components = {
             batch_rule: string;
             batch_size: number;
             buckets: {
+                /** @enum {string} */
+                evidence?: "measured_here" | "your_history" | "engine_docs" | "estimate" | "unverified";
                 heurmax: number | null;
+                label?: string;
                 ligands: number;
                 max_free_bonds: number | null;
+                molecules?: number;
                 nrun: number;
+                params?: {
+                    [key: string]: unknown;
+                };
                 warn: string | null;
             }[] | null;
             command: string[];
+            /** @enum {string} */
+            count_basis?: "engine" | "estimated" | "n/a";
             counts: {
+                blocked?: number;
+                caution?: number;
                 changed: number;
+                engine_decides?: number;
                 excluded: number;
+                failed?: number;
                 needs_decision: number;
+                pending?: number;
                 skipped: number;
                 will_dock: number;
             };
@@ -5877,6 +6247,8 @@ export type components = {
                 per_ligand_s: components["schemas"]["Range"] | null;
                 seconds: components["schemas"]["Range"] | null;
             };
+            /** @enum {string} */
+            evidence?: "measured_here" | "your_history" | "engine_docs" | "estimate" | "unverified";
             honours: {
                 free_bonds: components["schemas"]["Honour"];
                 frozen_bonds: components["schemas"]["Honour"];
@@ -5884,6 +6256,7 @@ export type components = {
                 rigid_body: components["schemas"]["Honour"];
             };
             id: components["schemas"]["EngineId"];
+            installed?: boolean;
             limits: components["schemas"]["Limits"];
             molecule: {
                 sentence: string;
@@ -5891,6 +6264,9 @@ export type components = {
                 treatment: "free_bonds_from_file" | "own_perception_or_file" | "generated";
             };
             name: string;
+            params?: {
+                [key: string]: unknown;
+            };
             preset: {
                 diff: {
                     key: string;
@@ -5899,17 +6275,21 @@ export type components = {
                 }[];
                 /** @enum {string} */
                 id: "fast_triage" | "balanced" | "max_accuracy" | "custom";
+                name?: string;
             };
             protein: {
                 sentence: string;
                 /** @enum {string} */
                 treatment: "rigid" | "rigid_unless_flexres" | "predicted" | "moves";
             };
+            quality_bands?: components["schemas"]["QualityBands"] | null;
             reads_file: components["schemas"]["ReadsFile"];
             reads_file_reason: string;
             reason: string | null;
             replicates: number;
             rules: components["schemas"]["Notice"][];
+            seconds_per_molecule?: components["schemas"]["Range"] | null;
+            seed?: number | null;
             seeds: number[];
             /** @enum {string} */
             status: "ready" | "needs_decision" | "unhealthy" | "not_installed" | "blocked";
@@ -5921,10 +6301,13 @@ export type components = {
             ack: components["schemas"]["Ack"] | null;
             audit: {
                 audited: number;
+                failed?: number;
                 job_id: string | null;
+                message?: string | null;
                 /** @enum {string} */
                 method: "full" | "stratified_sample";
                 of: number;
+                pending?: number;
                 /** @enum {string|null} */
                 remaining_policy: "skip_and_list" | "fail_visibly" | "pause_and_ask" | null;
                 seconds: number | null;
@@ -5934,7 +6317,9 @@ export type components = {
             };
             changed_from_defaults: string[];
             chemistry_rigid: number;
+            conformer?: string;
             flagged: number;
+            frozen_by_user?: number;
             gnina_input: {
                 /** @enum {string} */
                 effective: "pdbqt" | "sdf";
@@ -5956,6 +6341,7 @@ export type components = {
             needs_decision: number;
             not_sampled: string;
             options: components["schemas"]["FlexibilityOptions"];
+            per_bond_kcal?: number;
             per_engine: {
                 [key: string]: {
                     blocked: number;
@@ -5963,13 +6349,16 @@ export type components = {
                     changed: number;
                     engine_decides: number;
                     estimated: boolean;
+                    failed?: number;
                     needs_you: number;
                     ok: number;
+                    pending?: number;
                     skipped: number;
                 };
             };
             quality_bands: components["schemas"]["QualityBands"] | null;
             rigid_bodies: number;
+            rules_changed?: number;
             /** @enum {string|null} */
             stamp: "rigid_body" | null;
             supplied: number;
@@ -5985,9 +6374,26 @@ export type components = {
             /** @description compute only (what a Compare in the settings asks): nothing is stored, no job starts, no draft is linked; the answer's plan_id names nothing and it can never be started */
             preview?: boolean;
         };
+        PocketDraft: {
+            box?: components["schemas"]["BoxIn-Output"] | null;
+            center?: number[] | null;
+            name?: string | null;
+            padding?: number | null;
+            pocket_id?: string | null;
+            reference_file_id?: string | null;
+            size?: number[] | null;
+            source?: {
+                [key: string]: unknown;
+            } | null;
+            spacing?: number;
+            way?: string | null;
+        };
         PocketSaveIn: {
             box: components["schemas"]["BoxIn"];
             name: string;
+            note?: string | null;
+            /** @enum {string} */
+            source?: "ligand" | "residues" | "pocket" | "reference_file" | "coordinates" | "blind" | "sample" | "edited";
             spacing?: number;
         };
         PocketsDoc: {
@@ -5996,10 +6402,14 @@ export type components = {
              * @description ISO-8601 UTC, millisecond precision, Z suffix
              */
             at: string;
+            /** @enum {string} */
+            evidence?: "unverified";
             method: string;
+            note?: string;
             pockets: {
                 center: components["schemas"]["Vec3"];
-                /** @description 12 lowercase hex characters */
+                extent: number[];
+                /** @description a pocket id: `pk_` and 8 hex characters for a saved or scanned pocket, `p2rank-<key>-<rank>` for a P2Rank prediction */
                 id: string;
                 method: string;
                 note: string;
@@ -6021,6 +6431,7 @@ export type components = {
                 verified: false;
                 volume_A3: number;
             }[];
+            scanned: boolean;
             seconds: number;
         };
         PocketsIn: {
@@ -6053,6 +6464,7 @@ export type components = {
             /** @enum {string} */
             class: "over_limit" | "supplied_pdbqt" | "engine_cannot_honour";
             description?: string;
+            id?: string | null;
             name: string;
         };
         PoseListDoc: {
@@ -6187,6 +6599,7 @@ export type components = {
              */
             checked_at: string;
             checks: components["schemas"]["PreflightCheck"][];
+            for?: string[];
             network_speed: components["schemas"]["NetworkSpeed"] | null;
             prefix: {
                 ok: boolean;
@@ -6194,6 +6607,7 @@ export type components = {
                 problems: components["schemas"]["Notice"][];
             };
             seconds: number;
+            states?: string[];
             system_step: components["schemas"]["SystemStep"] | null;
             title: string;
             /** @enum {string} */
@@ -6202,6 +6616,7 @@ export type components = {
         PreflightRecheckIn: {
             check_ids: string[];
             for?: string[];
+            prefix?: string | null;
         };
         PreparedReceptor: {
             actions: string[];
@@ -6229,6 +6644,14 @@ export type components = {
                 pdb2pqr: string | null;
                 propka: string | null;
             };
+        };
+        /** @description Where preparation stands when `prepared` is null or stale (`running`, `failed`, `stale`), with the sentence. */
+        PreparedState: {
+            error?: string | null;
+            job_id?: string | null;
+            /** @enum {string} */
+            state: "none" | "running" | "done" | "failed" | "stale";
+            text?: string | null;
         };
         PrepareIn: {
             force?: boolean;
@@ -6290,6 +6713,15 @@ export type components = {
             };
             profiles: components["schemas"]["Profile"][];
         };
+        Progress: {
+            done?: number | null;
+            elapsed_s?: number;
+            /** @description no count to show: a spinner, not a bar */
+            indeterminate?: boolean;
+            phase?: string | null;
+            /** @description null while unknown */
+            total?: number | null;
+        };
         ProtonationState: {
             changes: {
                 [key: string]: unknown;
@@ -6306,6 +6738,12 @@ export type components = {
             available: boolean;
             component: string;
             version: string;
+        };
+        Provenance: {
+            end: number;
+            length: number;
+            source: string;
+            start: number;
         };
         ProxyDoc: {
             ca_file: string | null;
@@ -6384,7 +6822,7 @@ export type components = {
             text: string;
         };
         /** @enum {string} */
-        ReadsFile: "pdbqt" | "sdf" | "smiles" | "pdb";
+        ReadsFile: "pdbqt" | "sdf" | "smiles" | "pdb" | "mol2";
         Receipt: {
             /** @enum {string} */
             claim: "free_bonds" | "box" | "seed" | "engine_version" | "runs_and_stop_reason" | "search_budget" | "protein_used" | "command" | "frozen_bonds_held" | "pose_inside_box" | "files" | "device";
@@ -6468,10 +6906,16 @@ export type components = {
         ReceptorDoc: {
             altlocs: {
                 atoms: number;
+                labels?: string[];
                 near_pocket: number | null;
                 /** @enum {string} */
                 policy: "highest_occupancy" | "A" | "B";
             };
+            /** @description the full analysis report the fields above are derived from */
+            analysis?: {
+                [key: string]: unknown;
+            } | null;
+            analysis_backend?: string | null;
             atoms: number;
             bounding_box: {
                 center: components["schemas"]["Vec3"];
@@ -6481,6 +6925,11 @@ export type components = {
             };
             center_of_mass: components["schemas"]["Vec3"];
             chains: components["schemas"]["ReceptorChain"][];
+            /** @description the stored choices (the PATCH body's shape, plus answered_at) */
+            choices?: {
+                [key: string]: unknown;
+            } | null;
+            created: number;
             /**
              * Format: date-time
              * @description ISO-8601 UTC, millisecond precision, Z suffix
@@ -6490,6 +6939,8 @@ export type components = {
             disulfides: {
                 a: string;
                 b: string;
+                distance_angstrom?: number | null;
+                source?: string | null;
             }[];
             etag: string;
             filename: string;
@@ -6503,6 +6954,7 @@ export type components = {
             };
             /** @enum {string} */
             format: "pdb" | "cif" | "pdbqt";
+            gzipped?: boolean;
             heavy_atoms: number;
             hetero: components["schemas"]["HeteroGroup"][];
             histidines: {
@@ -6533,22 +6985,31 @@ export type components = {
                 resname: string;
             }[];
             notices: components["schemas"]["Notice"][];
+            open_decisions: number;
             ph: number;
+            ph_recommended: number[];
             ph_used: boolean;
             pockets: components["schemas"]["SavedPocket"][];
             prepare_job: components["schemas"]["JobRef"] | null;
             prepared: components["schemas"]["PreparedReceptor"] | null;
+            prepared_state: components["schemas"]["PreparedState"];
             /** Redock */
             redock?: {
                 [key: string]: unknown;
             } | null;
+            references: components["schemas"]["ReferenceOut"][];
+            residues: number;
             sha256: string;
             size_bytes: number;
             source: {
+                filename?: string | null;
                 /** @enum {string} */
                 kind: "upload" | "pdb_fetch" | "sample" | "picker";
                 pdb_id: string | null;
+                sample_id?: string | null;
             };
+            /** @enum {string} */
+            status: "analysing" | "ready" | "needs_you" | "blocked" | "error";
             /**
              * Format: date-time
              * @description ISO-8601 UTC, millisecond precision, Z suffix
@@ -6558,10 +7019,11 @@ export type components = {
                 name: string;
                 /** @description 12 lowercase hex characters */
                 run_id: string;
+                status?: string | null;
             }[];
             waters: {
                 /** @enum {string} */
-                choice: "remove" | "keep";
+                choice: "remove" | "keep" | "selected";
                 count: number;
             };
         };
@@ -6571,54 +7033,20 @@ export type components = {
             pdb_id?: string | null;
         };
         ReceptorSummary: {
-            altlocs: {
-                atoms: number;
-                near_pocket: number | null;
-                /** @enum {string} */
-                policy: "highest_occupancy" | "A" | "B";
-            };
             atoms: number;
-            bounding_box: {
-                center: components["schemas"]["Vec3"];
-                max: components["schemas"]["Vec3"];
-                min: components["schemas"]["Vec3"];
-                size: components["schemas"]["Vec3"];
-            };
-            center_of_mass: components["schemas"]["Vec3"];
             chains: components["schemas"]["ReceptorChain"][];
+            created: number;
             /**
              * Format: date-time
              * @description ISO-8601 UTC, millisecond precision, Z suffix
              */
             created_at: string;
-            disulfides: {
-                a: string;
-                b: string;
-            }[];
             etag: string;
             filename: string;
-            flexibility: {
-                /** @enum {boolean} */
-                available: false;
-                reason: string;
-                text: string;
-                /** @enum {string} */
-                treatment: "rigid";
-            };
             /** @enum {string} */
             format: "pdb" | "cif" | "pdbqt";
             heavy_atoms: number;
             hetero: components["schemas"]["HeteroGroup"][];
-            histidines: {
-                /** @enum {string|null} */
-                choice: "HID" | "HIE" | "HIP" | null;
-                /** @enum {string|null} */
-                from_file: "HID" | "HIE" | "HIP" | null;
-                id: string;
-                near_pocket: boolean | null;
-                /** @enum {string|null} */
-                propka: "HID" | "HIE" | "HIP" | null;
-            }[];
             hydrogens: number;
             /** @enum {string} */
             hydrogens_state: "present" | "absent" | "partial";
@@ -6628,26 +7056,21 @@ export type components = {
             model_chosen: number;
             models: number;
             name: string;
-            nonstandard_residues: {
-                /** @enum {string|null} */
-                choice: "map" | "remove" | null;
-                count: number;
-                decision_id: string | null;
-                mapping: string | null;
-                resname: string;
-            }[];
-            ph: number;
-            ph_used: boolean;
+            open_decisions: number;
             pockets: components["schemas"]["SavedPocket"][];
-            prepare_job: components["schemas"]["JobRef"] | null;
             prepared: components["schemas"]["PreparedReceptor"] | null;
+            prepared_state: components["schemas"]["PreparedState"];
+            residues: number;
             sha256: string;
             size_bytes: number;
             source: {
+                filename?: string | null;
                 /** @enum {string} */
                 kind: "upload" | "pdb_fetch" | "sample" | "picker";
                 pdb_id: string | null;
+                sample_id?: string | null;
             };
+            status: string;
             /**
              * Format: date-time
              * @description ISO-8601 UTC, millisecond precision, Z suffix
@@ -6657,12 +7080,8 @@ export type components = {
                 name: string;
                 /** @description 12 lowercase hex characters */
                 run_id: string;
+                status?: string | null;
             }[];
-            waters: {
-                /** @enum {string} */
-                choice: "remove" | "keep";
-                count: number;
-            };
         };
         /** ReceptorVariantIn */
         ReceptorVariantIn: {
@@ -6805,6 +7224,7 @@ export type components = {
                 };
                 selection: components["schemas"]["SelectionDoc"];
             };
+            integrity?: components["schemas"]["RecordIntegrity"] | null;
             is_example: boolean;
             is_trust_check: boolean;
             methods: string;
@@ -6853,6 +7273,16 @@ export type components = {
                 started_at: string;
             }[];
         };
+        /**
+         * @description The Record's own check (API_CONTRACT 7.11): `stored` is the hash it was sealed with when its screen finished, `recomputed` the hash of the
+         *     Record as the stored results and the screen's meta make it now. They differ when something a hash covers changed after the seal. All
+         *     three are null while the screen is not over.
+         */
+        RecordIntegrity: {
+            matches?: boolean | null;
+            recomputed?: string | null;
+            stored?: string | null;
+        };
         RecordNotesIn: {
             notes?: {
                 tags: string[];
@@ -6867,6 +7297,7 @@ export type components = {
                 matches: boolean;
                 sha256_now: string | null;
             };
+            record?: components["schemas"]["RecordIntegrity"];
         };
         RedockIn: {
             box: components["schemas"]["BoxIn"];
@@ -6965,13 +7396,19 @@ export type components = {
             /** Value */
             value: number;
         };
+        ReferenceIn: {
+            filename?: string;
+            text: string;
+        };
         ReferenceOut: {
             atoms: number;
             centroid: components["schemas"]["Vec3"];
             extent: components["schemas"]["Vec3"];
+            filename: string;
             format: string;
             /** @description 12 lowercase hex characters */
             reference_file_id: string;
+            sha256: string;
         };
         RemovePreview: {
             also_remove_offer: {
@@ -6990,6 +7427,8 @@ export type components = {
                 bytes: number;
                 path: string;
             }[];
+            /** @description screens running now that use this part: it cannot be removed under them (409 `E_RUN_ACTIVE`) */
+            running_screens?: components["schemas"]["RunningScreenOut"][];
         };
         RepairIn: {
             /** @enum {string} */
@@ -6999,6 +7438,8 @@ export type components = {
         RepairPreview: {
             environment_cause: string | null;
             needs_root: components["schemas"]["SystemStep"] | null;
+            /** @description screens running now that use this part: it cannot be repaired or rebuilt under them (409 `E_RUN_ACTIVE`) */
+            running_screens?: components["schemas"]["RunningScreenOut"][];
             steps: components["schemas"]["InstallPlanStep"][];
         };
         /** RescoreIn */
@@ -7082,9 +7523,15 @@ export type components = {
             waters: "remove" | "keep" | "selected";
         };
         RestartOut: {
+            events_url: string;
+            gate: {
+                [key: string]: unknown;
+            };
             /** @description 12 lowercase hex characters */
             id: string;
             plan_id?: string | null;
+            record_url: string;
+            status: string;
         };
         ResultRow: {
             code?: string | null;
@@ -7118,7 +7565,7 @@ export type components = {
             /** @description 12 lowercase hex characters */
             run_id: string;
             score: number | null;
-            score_figure?: components["schemas"]["Figure"];
+            score_figure: components["schemas"]["Figure"];
             seeds?: number[] | null;
             /** @enum {string} */
             status: "done" | "failed" | "skipped";
@@ -7131,9 +7578,14 @@ export type components = {
             updated_at?: string;
         };
         ResultsEnvelope: {
-            ranking?: {
+            ranking?: ({
+                combined_score?: number | null;
+                complete: boolean;
+                ligand: string;
+                missing?: string[];
+            } & {
                 [key: string]: unknown;
-            }[];
+            })[];
             results: components["schemas"]["ResultRow"][];
         };
         ResultsSummary: {
@@ -7151,15 +7603,30 @@ export type components = {
                 };
             } | null;
             counts: components["schemas"]["Funnel6"];
+            direction?: ("lower_better" | "higher_better") | null;
+            diversity?: {
+                [key: string]: unknown;
+            } | null;
+            engine?: string | null;
+            enrichment?: {
+                [key: string]: unknown;
+            } | null;
             found: {
                 comparable: {
                     box: boolean;
                     engine_versions: boolean;
                     flexibility: boolean;
+                    not_comparable?: string[];
                     protein: boolean;
                     seeds: boolean;
                     text: string[];
                 };
+                hit_gate?: components["schemas"]["HitGateDoc"] | null;
+                hit_gated?: boolean;
+                /** @description a preview: the first hits, at most 200; `hits` is the count */
+                hit_names?: string[];
+                /** @description `hit_names` lists fewer molecules than `hits` counts; whether one molecule is a hit is `is_hit` of its row or its page */
+                hit_names_truncated?: boolean;
                 hits: number;
                 rule: components["schemas"]["HitRule"];
                 text: string;
@@ -7167,12 +7634,17 @@ export type components = {
             hit_gate?: components["schemas"]["HitGateDoc"] | null;
             /** Hit Gated */
             hit_gated?: boolean | null;
+            hit_names?: string[] | null;
+            hit_names_truncated?: boolean | null;
+            hits?: number | null;
             how_sure: {
                 replicates: number;
                 suggestion: components["schemas"]["Fix"] | null;
                 text: string;
             };
             na_tz?: components["schemas"]["NaTzSummary"] | null;
+            /** @description where the results of the screen differ (the same list as `found.comparable.not_comparable`) */
+            not_comparable?: string[] | null;
             per_engine: {
                 [key: string]: {
                     best: components["schemas"]["Figure"];
@@ -7185,8 +7657,17 @@ export type components = {
                     worst: components["schemas"]["Figure"];
                 };
             };
+            rule?: {
+                [key: string]: unknown;
+            } | null;
+            seeds?: {
+                [key: string]: unknown;
+            } | null;
+            unit?: string | null;
         };
         RetryIn: {
+            all_failed?: boolean;
+            codes?: string[];
             items: {
                 engine: components["schemas"]["EngineId"];
                 ligand: string;
@@ -7201,6 +7682,9 @@ export type components = {
         RetryOut: {
             /** @description 12 lowercase hex characters */
             id: string;
+            launched: boolean;
+            message: string;
+            retried: number;
             retrying: number;
         };
         RetryStepIn: {
@@ -7209,6 +7693,8 @@ export type components = {
             step?: number;
         };
         RulePreviewIn: {
+            draft?: components["schemas"]["Draft-Input"] | null;
+            draft_id?: string | null;
             /** @description 12 lowercase hex characters */
             plan_id: string;
             rule: components["schemas"]["FreezeRule"] | {
@@ -7217,9 +7703,11 @@ export type components = {
                 option: string;
                 value: unknown;
             };
+            sample?: number;
         };
         RulePreviewOut: {
             error: string | null;
+            failures?: number;
             free_delta: {
                 by_molecule_max: number;
                 by_molecule_min: number;
@@ -7229,6 +7717,7 @@ export type components = {
                 bonds: number;
                 molecules: number;
             };
+            molecules?: number;
             noop_molecules: number;
             over_limit_change: {
                 [key: string]: {
@@ -7240,7 +7729,10 @@ export type components = {
                 delta_free: number;
                 name: string;
             }[];
+            sampled?: boolean;
             seconds: number;
+            seed?: number | null;
+            text?: string;
             valid_smarts: boolean;
         };
         RunBanner: {
@@ -7255,11 +7747,15 @@ export type components = {
             stamp: "rigid_body" | null;
         };
         RunCreated: {
-            events_url?: string;
+            events_url: string;
+            gate: {
+                [key: string]: unknown;
+            };
             /** @description 12 lowercase hex characters */
             id: string;
             plan_id?: string | null;
-            record_url?: string;
+            record_url: string;
+            status: string;
         };
         RunCreateIn: {
             name?: string;
@@ -7274,8 +7770,17 @@ export type components = {
         };
         RunDoc: {
             active: boolean;
-            banner?: components["schemas"]["RunBanner"];
+            banner: components["schemas"]["RunBanner"];
+            capabilities: {
+                [key: string]: boolean;
+            };
+            commands?: {
+                [key: string]: string[];
+            };
             config: Record<string, never>;
+            controls_first?: {
+                [key: string]: unknown;
+            } | null;
             counts: {
                 done: number;
                 failed: number;
@@ -7288,16 +7793,33 @@ export type components = {
              */
             created_at?: string;
             current_engine?: components["schemas"]["EngineId"] | null;
+            decisions?: {
+                [key: string]: unknown;
+            };
             decisions_open?: components["schemas"]["Decision"][];
             device?: {
                 id: string;
                 name: string;
             } | null;
+            devices?: {
+                [key: string]: unknown;
+            };
             draft_id?: string | null;
-            engines?: components["schemas"]["RunEngine"][];
-            epoch?: number;
-            events_persisted?: boolean;
-            expected?: {
+            effective_seeds?: {
+                [key: string]: number[];
+            };
+            /** @description seconds the screen has worked, measured by the server with a monotonic clock: pauses and the time between sessions are left out; live while it runs */
+            elapsed_s?: number | null;
+            engines: components["schemas"]["RunEngine"][];
+            /** @description legacy: the lanes keyed by engine id */
+            engines_by_id?: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
+            epoch: number;
+            events_persisted: boolean;
+            expected: {
                 ligands: number;
                 pairs: number;
                 per_engine: {
@@ -7314,23 +7836,36 @@ export type components = {
                 mode: "flexible" | "custom" | "rigid";
                 options_hash: string;
             } | null;
-            funnel?: components["schemas"]["Funnel6"];
+            funnel: components["schemas"]["Funnel6"];
+            gate?: {
+                [key: string]: unknown;
+            };
             host?: components["schemas"]["HostFingerprint"] | null;
+            /** @description legacy: the full detection document */
+            host_facts?: {
+                [key: string]: unknown;
+            };
             /** @description 12 lowercase hex characters */
             id: string;
+            interrupted: boolean;
             is_example?: boolean;
             is_trust_check?: boolean;
-            last_event_seq?: number;
+            last_event_seq: number;
             name: string;
+            notes?: string | null;
             notices?: components["schemas"]["Notice"][];
-            paused?: boolean;
+            notices_total?: number;
+            paused: boolean;
             pausing?: {
                 eta_s: number | null;
                 waiting_for: string;
             } | null;
             plan_hash?: string | null;
             plan_id?: string | null;
-            problems?: number;
+            prep?: {
+                [key: string]: unknown;
+            };
+            problems: number;
             reconciled?: {
                 /**
                  * Format: date-time
@@ -7344,23 +7879,34 @@ export type components = {
                 to: "stopped";
             } | null;
             record_hash?: string | null;
+            record_sealed: boolean;
             replicate_group?: string | null;
+            resumable: boolean;
             script_unavailable_reason?: string | null;
+            seeds?: {
+                [key: string]: unknown;
+            };
             sentence?: components["schemas"]["SentenceToken"][];
             sentence_plain?: string;
             /** @enum {string} */
             stage?: "queued" | "prep" | "engine" | "rank" | "finished";
+            starred?: boolean;
             /** Format: date-time */
             started_at?: string | null;
             status: components["schemas"]["RunStatus"];
+            stopped_batch?: {
+                [key: string]: unknown;
+            } | null;
             stopping?: boolean;
             summary?: string | null;
+            tags?: string[];
+            total?: number | null;
             /**
              * Format: date-time
              * @description ISO-8601 UTC, millisecond precision, Z suffix
              */
             updated_at?: string;
-            urls?: {
+            urls: {
                 events: string;
                 ledger: string;
                 log: string;
@@ -7389,11 +7935,18 @@ export type components = {
             id: components["schemas"]["EngineId"];
             message: string | null;
             pending: number;
+            progress?: {
+                [key: string]: unknown;
+            } | null;
             rate_per_s: number | null;
+            score_meta?: {
+                [key: string]: unknown;
+            } | null;
             seeds: number[];
             skipped: number;
             /** @enum {string} */
             source: "engine_log" | "batch" | "per_ligand" | "plan";
+            state: string;
             /** @enum {string} */
             status: "waiting" | "running" | "done" | "stopped" | "failed" | "skipped" | "not_installed" | "prep_failed" | "unhealthy";
             version: string | null;
@@ -7402,7 +7955,9 @@ export type components = {
             lines: {
                 engine: string;
                 ligand: string | null;
+                line: string;
                 n: number;
+                offset: number;
                 /** @enum {string} */
                 stream: "stdout" | "stderr" | "prep";
                 text: string;
@@ -7412,16 +7967,26 @@ export type components = {
                  */
                 ts: string;
             }[];
+            next: number;
             next_offset: number | null;
             offset: number;
+            start: number;
             total: number;
+        };
+        RunningScreenOut: {
+            id: string;
+            name: string;
         };
         RunPatchIn: {
             name?: string;
+            notes?: string | null;
             starred?: boolean;
             tags?: string[];
         };
         RunRow: {
+            counts: {
+                [key: string]: number;
+            };
             created: number;
             /**
              * Format: date-time
@@ -7439,7 +8004,8 @@ export type components = {
             is_example?: boolean;
             molecules?: number;
             name: string;
-            paused?: boolean;
+            paused: boolean;
+            plan_id?: string | null;
             record_hash?: string | null;
             stage?: string;
             starred?: boolean;
@@ -7450,6 +8016,7 @@ export type components = {
                 id: string;
                 name: string;
             } | null;
+            total?: number | null;
         };
         /** @enum {string} */
         RunStatus: "queued" | "running" | "done" | "failed" | "stopped" | "interrupted";
@@ -7464,6 +8031,7 @@ export type components = {
                 seconds: components["schemas"]["Range"];
             } | null;
             engines_optional: components["schemas"]["EngineId"][];
+            engines_ready: string[];
             engines_required: components["schemas"]["EngineId"][];
             /** @enum {string} */
             id: "example" | "rehearsal" | "cofactor_fixture";
@@ -7513,14 +8081,22 @@ export type components = {
             };
             title: string;
         };
+        SampleDraft: {
+            n: number;
+            seed: number;
+        };
         SampleOpened: {
             /** @description 12 lowercase hex characters */
             draft_id: string;
             draft_url: string;
+            engines: string[];
             /** @description 12 lowercase hex characters */
             library_id: string;
             plan_id: string | null;
+            /** @description why plan_id is null: no engine ready, or the planner's refusal */
+            plan_reason?: string | null;
             plan_url: string | null;
+            pocket_id: string | null;
             /** @description 12 lowercase hex characters */
             target_id: string;
         };
@@ -7567,10 +8143,14 @@ export type components = {
             config?: Record<string, never>;
             flavor?: string;
             format?: string;
+            /** @description with run_id / plan_id: the molecule file the script reads (default library.smi) */
+            library?: string | null;
             /** @description 12 lowercase hex characters */
             plan_id?: string;
             /** @description 12 lowercase hex characters */
             run_id?: string;
+            /** @description with run_id / plan_id: where the script works (default ./ligandry_run) */
+            workdir?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -7615,8 +8195,14 @@ export type components = {
             text: string;
         };
         SessionGone: {
+            /** @description ISO-8601; slides with every request */
+            expires_at?: string | null;
+            /** @description Settings, Advanced: other computers may connect (never in this version) */
+            lan_enabled?: boolean;
             ok: boolean;
+            signed_in: boolean;
             stopping: boolean;
+            version?: string;
         };
         SessionIn: {
             /** @description the value of the #t= URL fragment */
@@ -7627,7 +8213,7 @@ export type components = {
             expires_at: string | null;
             lan_enabled?: boolean;
             ok?: boolean;
-            signed_in?: boolean;
+            signed_in: boolean;
             stopping?: boolean;
             version?: string;
         };
@@ -7786,6 +8372,7 @@ export type components = {
             lan_token?: string;
             network?: components["schemas"]["NetworkSettings"];
             privacy?: {
+                compound_lookup?: boolean | null;
                 model_downloads: boolean;
                 msa_server: boolean;
                 pdb_fetch: boolean;
@@ -7923,6 +8510,7 @@ export type components = {
             }[];
             gpus: {
                 id: string;
+                index: number;
                 memory_total_mb: number;
                 memory_used_mb: number | null;
                 name: string;
@@ -7932,10 +8520,14 @@ export type components = {
                  * @description ISO-8601 UTC, millisecond precision, Z suffix
                  */
                 sampled_at: string;
+                source?: string;
                 temperature_c: number | null;
                 unavailable_reason: string | null;
                 utilisation_pct: number | null;
+                uuid?: string | null;
             }[];
+            /** @description why `gpus` is empty (no nvidia-smi, or it failed) */
+            gpus_unavailable_reason?: string | null;
             install: {
                 component: string | null;
                 fraction: number | null;
@@ -7965,9 +8557,16 @@ export type components = {
                 engine: components["schemas"]["EngineId"];
                 ligands: number;
             } | null;
+            eta_s?: number | null;
+            keep_partial?: boolean | null;
+            message: string;
             ok: boolean;
+            paused: boolean;
+            stage?: string | null;
             /** @enum {string} */
-            state?: "stopping";
+            state: "stopping" | "paused" | "pausing" | "running";
+            status: string;
+            waiting_for?: string | null;
         };
         StorageBrowse: {
             entries: {
@@ -8191,6 +8790,22 @@ export type components = {
             title: string;
             wsl: boolean;
         };
+        TargetDraft: {
+            /** @enum {string} */
+            additives?: "remove" | "keep";
+            chains?: string[] | null;
+            hetero?: {
+                [key: string]: "keep" | "remove";
+            };
+            /** @enum {string} */
+            hydrogens?: "auto" | "keep" | "add";
+            path?: string | null;
+            ph?: number;
+            receptor_id?: string | null;
+            selected_waters?: string[];
+            /** @enum {string} */
+            waters?: "remove" | "keep" | "selected";
+        };
         /** TreatmentIn */
         TreatmentIn: {
             /** Id */
@@ -8205,6 +8820,13 @@ export type components = {
              * @enum {string}
              */
             waters: "remove" | "keep" | "selected";
+        };
+        TrustChecks: {
+            controls_first?: boolean;
+            pilot?: {
+                [key: string]: number;
+            } | null;
+            redock?: boolean;
         };
         UpdateCheckDoc: {
             /** Format: date-time */
@@ -8361,6 +8983,7 @@ export type components = {
                 to: "free" | "frozen" | "cut";
             }[];
             delta_free: number;
+            error?: string | null;
             fits: {
                 [key: string]: {
                     after: boolean | null;
@@ -8370,6 +8993,12 @@ export type components = {
                 };
             };
             flags_after: components["schemas"]["AuditFlagCode"][];
+            ligand?: string;
+            limits?: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
             not_enough: {
                 engine: components["schemas"]["EngineId"];
                 next_class: string;
@@ -8394,6 +9023,9 @@ export type components = {
         };
         WhatIfIn: {
             changes: components["schemas"]["FlexibilityOptionsPatch"];
+            flexibility?: {
+                [key: string]: unknown;
+            };
             freeze?: components["schemas"]["FreezeRule"][];
             unfreeze?: {
                 a: number;
@@ -8407,6 +9039,7 @@ export type components = {
                 kind: "time" | "disk" | "vram" | "accuracy";
                 text: string;
             } | null;
+            decision?: string | null;
             engine_default: unknown;
             /** @enum {string} */
             group: "Inputs" | "Search region" | "Search effort" | "Scoring" | "Protein" | "Protein flexibility" | "Prediction" | "Affinity" | "Results" | "Hardware" | "Reproducibility" | "Mode" | "Algorithm";
@@ -8418,6 +9051,12 @@ export type components = {
             label: string;
             /** @enum {string} */
             level: "basic" | "advanced" | "managed" | "expert";
+            option_labels?: {
+                [key: string]: string;
+            } | null;
+            presets?: {
+                [key: string]: unknown;
+            };
             recommended: components["schemas"]["Range"] | null;
             requires: string[];
             unit: string | null;
@@ -9130,6 +9769,7 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ComponentsLock"];
+                    "application/toml": string;
                 };
             };
             /** @description not signed in */
@@ -9585,7 +10225,7 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "application/json": components["schemas"]["DoctorIn"];
             };
@@ -10448,7 +11088,9 @@ export interface operations {
     };
     getEngine: {
         parameters: {
-            query?: never;
+            query?: {
+                refresh?: boolean;
+            };
             header?: never;
             path: {
                 id: string;
@@ -10643,7 +11285,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "application/json": Record<string, never>;
             };
@@ -10835,7 +11477,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "application/json": components["schemas"]["SelftestIn"];
             };
@@ -11689,7 +12331,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "application/json": components["schemas"]["CancelIn"];
             };
@@ -11882,7 +12524,9 @@ export interface operations {
                 after?: number;
                 epoch?: number;
             };
-            header?: never;
+            header?: {
+                "Last-Event-ID"?: string;
+            };
             path: {
                 id: string;
             };
@@ -12951,7 +13595,9 @@ export interface operations {
                 after?: number;
                 epoch?: number;
             };
-            header?: never;
+            header?: {
+                "Last-Event-ID"?: string;
+            };
             path: {
                 id: string;
             };
@@ -13761,7 +14407,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "application/json": components["schemas"]["FlexSampleIn"];
             };
@@ -14988,7 +15634,7 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "application/json": components["schemas"]["NetworkTestIn"];
             };
@@ -15273,7 +15919,9 @@ export interface operations {
                 after?: number;
                 epoch?: number;
             };
-            header?: never;
+            header?: {
+                "Last-Event-ID"?: string;
+            };
             path: {
                 id: string;
             };
@@ -16901,7 +17549,7 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "application/json": components["schemas"]["ReceptorFetchIn"];
                 "multipart/form-data": {
@@ -17593,19 +18241,31 @@ export interface operations {
     };
     scanPockets: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description run the scan now and answer 200 with the result */
+                wait?: boolean;
+            };
             header?: never;
             path: {
                 id: string;
             };
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "application/json": components["schemas"]["PocketsIn"];
             };
         };
         responses: {
+            /** @description the scan ran inside the request (`?wait=1`): the same document as GET */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PocketsDoc"];
+                };
+            };
             /** @description job */
             202: {
                 headers: {
@@ -18045,14 +18705,17 @@ export interface operations {
     };
     prepareReceptor: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description block until preparation finished and answer 200 with the document */
+                wait?: boolean;
+            };
             header?: never;
             path: {
                 id: string;
             };
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "application/json": components["schemas"]["PrepareIn"];
             };
@@ -18288,7 +18951,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "multipart/form-data": {
                     /** Format: binary */
@@ -18297,8 +18960,8 @@ export interface operations {
             };
         };
         responses: {
-            /** @description ok */
-            200: {
+            /** @description created */
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18395,6 +19058,8 @@ export interface operations {
                 download?: number;
                 format?: "pdb" | "cif" | "pdbqt";
                 view?: "original" | "cleaned" | "prepared";
+                /** @description legacy alias of view */
+                which?: "original" | "cleaned" | "prepared";
             };
             header?: never;
             path: {
@@ -18410,7 +19075,9 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
+                    "chemical/x-mmcif": string;
                     "chemical/x-pdb": string;
+                    "chemical/x-pdbqt": string;
                 };
             };
             /** @description not signed in */
@@ -18826,6 +19493,8 @@ export interface operations {
     deleteRun: {
         parameters: {
             query?: {
+                /** @description legacy: `confirm=0` is a preview */
+                confirm?: boolean;
                 preview?: number;
             };
             header?: never;
@@ -19026,7 +19695,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "application/json": components["schemas"]["DuplicateIn"];
             };
@@ -19122,7 +19791,9 @@ export interface operations {
                 epoch?: number;
                 v?: number;
             };
-            header?: never;
+            header?: {
+                "Last-Event-ID"?: string;
+            };
             path: {
                 id: string;
             };
@@ -19222,7 +19893,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "application/json": components["schemas"]["ExportIn"];
             };
@@ -19576,6 +20247,8 @@ export interface operations {
                 limit?: number;
                 offset?: number;
                 q?: string;
+                /** @description legacy name of `offset` */
+                start?: number;
                 stream?: string;
             };
             header?: never;
@@ -19593,6 +20266,7 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunLogDoc"];
+                    "text/plain": string;
                 };
             };
             /** @description not signed in */
@@ -19774,6 +20448,7 @@ export interface operations {
                 format?: "sdf" | "pdb" | "pdbqt" | "cif";
                 hydrogens?: number;
                 meta?: number;
+                part?: string;
                 /** @description 1 adds the stored physical-check result to the SDF properties (only what was already computed) */
                 validity?: number;
             };
@@ -19794,6 +20469,8 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["PoseMeta"];
                     "chemical/x-mdl-sdfile": string;
+                    "chemical/x-pdb": string;
+                    "chemical/x-pdbqt": string;
                 };
             };
             /** @description not signed in */
@@ -20295,6 +20972,7 @@ export interface operations {
                 };
                 content: {
                     "chemical/x-pdb": string;
+                    "chemical/x-pdbqt": string;
                 };
             };
             /** @description not signed in */
@@ -21039,6 +21717,8 @@ export interface operations {
                 method?: string;
                 preset?: string;
                 q?: string;
+                sort?: string;
+                weights?: string;
             };
             header?: never;
             path: {
@@ -21279,6 +21959,7 @@ export interface operations {
                 cutoff_A?: number;
                 engine?: string;
                 pose_id?: string;
+                typed?: number;
             };
             header?: never;
             path: {
@@ -21472,9 +22153,9 @@ export interface operations {
     };
     explainFigure: {
         parameters: {
-            query?: {
+            query: {
                 /** @description <engine>.<key> or combined */
-                field?: string;
+                field: string;
             };
             header?: never;
             path: {
@@ -21976,6 +22657,7 @@ export interface operations {
     getResultsSummary: {
         parameters: {
             query?: {
+                control?: string;
                 hit_rule?: string;
             };
             header?: never;
@@ -22274,7 +22956,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "application/json": components["schemas"]["StopIn"];
             };
@@ -22464,7 +23146,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "application/json": components["schemas"]["SampleOpenIn"];
             };
@@ -22604,15 +23286,6 @@ export interface operations {
             };
         };
         responses: {
-            /** @description signed in (current server answers 200) */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionOut"];
-                };
-            };
             /** @description signed in */
             201: {
                 headers: {
@@ -23584,9 +24257,9 @@ export interface operations {
     };
     browseStorage: {
         parameters: {
-            query?: {
+            query: {
                 path?: string;
-                root?: string;
+                root: string;
             };
             header?: never;
             path?: never;
