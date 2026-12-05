@@ -366,7 +366,7 @@
   "results.molecule.flag.ADG-NA-TZ-CAPTURE.label": "NA–TZ capture",
   "results.molecule.flag.ENGINE_DISAGREES.label": "Score not valid",
   "results.molecule.flag.FROZEN_MOVED.label": "Frozen bond moved",
-  "results.molecule.flag.RIGID_BODY.label": "Rigid body",
+  "results.molecule.flag.RIGID_BODY.label": "No free bond in its file",
   "results.molecule.flag.SUPPLIED_FILE_UNAUDITED.label": "Supplied torsions",
   "results.molecule.landscape.title": "How decisive is rank 1?",
   "results.molecule.landscape.decisive_word": "Rank 1 stands apart",
