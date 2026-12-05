@@ -22,6 +22,7 @@ from .base import limits_from_plan, unknown_limits
 from .evidence import is_unverified
 from .health import EngineHealth, diagnose, from_record
 from .records import age_days, read_record
+from .selftest import has_selftest
 
 if TYPE_CHECKING:                                     # pragma: no cover
     from ..system import SystemInfo
@@ -109,14 +110,25 @@ def selftest_stale(selftest: Optional[dict], gpu_names: List[str]) -> bool:
     return bool(device and gpu_names and device not in gpu_names)
 
 
-def _state(installed: bool, avail: Dict[str, Any], health: EngineHealth, selftest: Optional[dict],
-           gpu_names: List[str]) -> str:
-    if avail["status"] == "blocked":
+def recorded_selftest(engine: "Engine", data_dir: Optional[Path]) -> Optional[dict]:
+    """The engine's recorded self-test. An engine that has no self-test has none on record either: the record older
+    versions wrote for it (`ok: false`, E_SELFTEST_UNAVAILABLE, the absence of a test stored as a failed one) is not read."""
+    record = read_record(engine.id, "selftest", data_dir)
+    if record and not has_selftest(engine.id) and (record.get("error") or {}).get("code") == "E_SELFTEST_UNAVAILABLE":
+        return None
+    return record
+
+
+def state_of(installed: bool, blocked: bool, health_ok: bool, health_code: Optional[str], selftest: Optional[dict],
+             gpu_names: List[str]) -> str:
+    """The one rule for an engine's state, from facts only. The engine card (`_state`) and the Home strip
+    (`api.machine.engine_state`, which reads the stored records and never probes) both call it, so they cannot disagree."""
+    if blocked:
         return "not_available"
     if not installed:
         return "not_installed"
-    if not health.ok:
-        return "needs_rebuild" if health.code in ("E_WRONG_ARCH", "E_EXEC_FORMAT") else "needs_repair"
+    if not health_ok:
+        return "needs_rebuild" if health_code in ("E_WRONG_ARCH", "E_EXEC_FORMAT") else "needs_repair"
     if selftest is None:
         return "check_again"
     if not selftest.get("ok"):
@@ -126,12 +138,19 @@ def _state(installed: bool, avail: Dict[str, Any], health: EngineHealth, selftes
     return "ready"
 
 
+def _state(installed: bool, avail: Dict[str, Any], health: EngineHealth, selftest: Optional[dict],
+           gpu_names: List[str]) -> str:
+    return state_of(installed, avail["status"] == "blocked", health.ok, health.code, selftest, gpu_names)
+
+
 def smoke_test(engine: "Engine", rec: Optional[dict]) -> Optional[Dict[str, Any]]:
     """The contract's `SmokeTest` from a recorded self-test document; None when the engine was never tested."""
     if not rec:
         return None
     cat = load()
     error = rec.get("error") or {}
+    if error.get("code") == "E_SELFTEST_UNAVAILABLE" and not has_selftest(engine.id):
+        return {**not_run_smoke_test(engine), "detail": rec.get("sentence") or error.get("title") or "", "at": rec.get("finished_at")}
     decoded = None
     if error.get("code") in _rules_codes():
         health = rec.get("health") or {}
@@ -219,7 +238,7 @@ def build_doc(engine: "Engine", prefix: Path, system: Optional["SystemInfo"] = N
     cat = load()
     prefix = Path(prefix)
     status = engine.detect(prefix)
-    selftest_rec = read_record(engine.id, "selftest", data_dir)
+    selftest_rec = recorded_selftest(engine, data_dir)
     health = health_of(engine, prefix, data_dir, refresh)
     avail = availability(engine, system, prefix)
     gpu_names = [g.name for g in system.gpus] if system is not None else []

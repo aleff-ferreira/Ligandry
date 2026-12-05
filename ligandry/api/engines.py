@@ -450,7 +450,7 @@ def _probe_job(engine, prefix: Path, data: Path):
 
     def run(ctx: jobs.JobContext):
         ctx.progress("probe", label=cat.text("engines.selftest.probe_title", engine=engine.name))
-        smoke = _describe.smoke_test(engine, _describe.read_record(engine.id, "selftest", data)) or _describe.not_run_smoke_test(engine)
+        smoke = _describe.smoke_test(engine, _describe.recorded_selftest(engine, data)) or _describe.not_run_smoke_test(engine)
         if engine.id != "autodock-gpu":
             limits = engine.limits(prefix, data)
             n = _notice("X-NO-LIMITS-PROBE", "info", subject={"kind": "engine", "id": engine.id}, engine=engine.name)
