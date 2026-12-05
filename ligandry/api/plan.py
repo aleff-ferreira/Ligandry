@@ -712,7 +712,9 @@ def _record(run: Dict[str, Any]) -> Dict[str, Any]:
 
 @router.get("/runs/{run_id}/record", response_model=RecordOut)
 def get_record(run_id: str) -> Dict[str, Any]:
-    return _record(_run(run_id))
+    """The Record with the server's folders replaced by `<ligandry>` and `<home>` (UX_SPEC 11.1 rule 3); `record_hash` and `integrity`
+    are those of the content as sealed (a Record stored before its observations were redacted still re-hashes to its seal here)."""
+    return record_module.public(_record(_run(run_id)))
 
 
 @router.post("/runs/{run_id}/record/verify", response_model=RecordVerifyOut)
@@ -754,7 +756,7 @@ def patch_record(run_id: str, body: RecordNotesIn) -> Dict[str, Any]:
     sealed["notes"] = record["notes"]
     sealed.pop("integrity", None)
     run_store().set_record(run_id, sealed, record_hash=record.get("record_hash"))
-    return record
+    return record_module.public(record)
 
 
 @router.get("/runs/{run_id}/receipts", response_model=ReceiptsPage)

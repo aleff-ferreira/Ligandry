@@ -129,10 +129,22 @@ def _redact(value: Any, roots: List[Tuple[str, str]]) -> Any:
     return value
 
 
+def _roots() -> List[Tuple[str, str]]:
+    return sorted({(str(get_data()), "<ligandry>"), (str(get_home()), "<ligandry>"), (str(Path.home()), "<home>")}, key=lambda pair: -len(pair[0]))
+
+
 def redact(value: Any) -> Any:
     """Server paths out of anything public (UX_SPEC 11.1 rule 3)."""
-    roots = sorted({(str(get_data()), "<ligandry>"), (str(get_home()), "<ligandry>"), (str(Path.home()), "<home>")}, key=lambda pair: -len(pair[0]))
-    return _redact(value, roots)
+    return _redact(value, _roots())
+
+
+def public(record: Dict[str, Any]) -> Dict[str, Any]:
+    """The Record as the API sends it: the server's folders (`<ligandry>`, `<home>`) in place of the real ones in every field but the
+    notes, which are the person's own words. What is stored is redacted when a screen ends (`runstore.finalize_record`), so for a new
+    Record this changes nothing; a Record stored before that still names them in `observed`, and the hash it was sealed with covers
+    them. The hash and the `integrity` verdict belong to the content as sealed: they are computed before this and left as they are."""
+    roots = _roots()
+    return {k: v if k == "notes" else _redact(v, roots) for k, v in record.items()}
 
 
 def past_tense(tokens: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
