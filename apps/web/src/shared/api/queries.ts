@@ -448,13 +448,21 @@ export interface EnergyDoc {
   score_without_term?: Figure;
 }
 
-/** The terms are their own route: the molecule document carries only the address (`urls.energy`). No retry: GNINA answers 200 with `available: false`. */
-export const energyQuery = (id: string, ligand: string) =>
+/**
+ * The terms are their own route: the molecule document carries only the address (`urls.energy`). No retry: GNINA answers 200 with `available: false`.
+ * Without `pose` the route answers for the best pose of AutoDock-GPU; a page that shows another pose asks for that pose (`pose_id`, and its `engine`), so the terms it
+ * prints belong to the pose on screen (F177).
+ */
+export const energyQuery = (id: string, ligand: string, pose?: { poseId?: string | null; engine?: string | null }) =>
   queryOptions({
-    queryKey: keys.energy(id, ligand),
+    queryKey: keys.energy(id, ligand, pose?.poseId ?? undefined, pose?.engine ?? undefined),
     queryFn: async (): Promise<EnergyDoc> => {
       const path = '/api/runs/' + encodeURIComponent(id) + '/results/' + encodeURIComponent(ligand) + '/energy';
-      return JSON.parse(await fetchText(path)) as EnergyDoc;
+      const query = new URLSearchParams();
+      if (pose?.engine) query.set('engine', pose.engine);
+      if (pose?.poseId) query.set('pose_id', pose.poseId);
+      const suffix = query.toString();
+      return JSON.parse(await fetchText(suffix ? `${path}?${suffix}` : path)) as EnergyDoc;
     },
     staleTime: STALE.live,
     retry: false,

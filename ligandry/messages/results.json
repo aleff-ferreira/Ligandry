@@ -235,6 +235,7 @@
   "results.molecule.energy_torsional": "Torsional term: {text}.",
   "results.molecule.energy_without_torsion": "The score without the torsional term is {value} kcal/mol.",
   "results.molecule.energy_source": "Read from the engine's own output for pose {pose}.",
+  "results.molecule.energy_source_run": "Read from the engine's own output for run {run}, the pose shown here.",
   "results.molecule.contacts_honesty": "Distances within {cutoff} Å of the selected pose.",
   "results.molecule.contacts_for_pose": "Contacts for pose {rank}",
   "results.molecule.reference_rank": "rank {rank}",

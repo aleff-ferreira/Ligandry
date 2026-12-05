@@ -273,7 +273,6 @@ export function MoleculePage() {
   const run = useQuery(runQuery(id));
   const mol = useQuery(resultQuery(id, ligand));
   const poses = useQuery(posesQuery(id, ligand));
-  const energy = useQuery(energyQuery(id, ligand));
   const resultsList = useQuery({ ...resultsQuery(id, {}), retry: false });
   const summary = useQuery({ ...resultSummaryQuery(id), retry: false });
 
@@ -421,6 +420,12 @@ export function MoleculePage() {
     poseList.find((p) => p.pose_id === selectedPoseId) ??
     poseList.find((p) => p.pose_id === defaultPoseId) ??
     poseList[0] ?? null;
+
+  // The energy terms are those of the pose on show, like every other tab (F177). They are asked for once the poses are known, so the best pose is not read first for nothing.
+  const energy = useQuery({
+    ...energyQuery(id, ligand, effectivePose ? { poseId: effectivePose.pose_id, engine: effectivePose.engine } : undefined),
+    enabled: !poses.isPending,
+  });
 
   const comparePose = useMemo(
     () =>
@@ -964,7 +969,9 @@ export function MoleculePage() {
               : ""}
           </p>
         ) : null}
-        {energyDoc?.pose_id ? (
+        {typeof energyDoc?.run === "number" ? (
+          <p className="text-xs text-ink-3">{copy("results.molecule.energy_source_run", { run: energyDoc.run })}</p>
+        ) : energyDoc?.pose_id ? (
           <p className="text-xs text-ink-3">{copy("results.molecule.energy_source", { pose: energyDoc.pose_id })}</p>
         ) : null}
       </section>
