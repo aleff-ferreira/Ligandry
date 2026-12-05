@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from ..components import Catalog
+from ..paths import get_data
 from ..system import SystemInfo, display_path
 from .errors import InstallError
 from .state import Prefix, now_iso, pid_alive, read_controls, read_journal, unique_install_id, write_control
@@ -417,7 +418,9 @@ class InstallJobs:
         return install_id, notices
 
     def _spawn(self, install_id: str, job_file: Path) -> None:
-        env = {**os.environ, "LIGANDRY_HOME": str(self.prefix.root), "PYTHONUNBUFFERED": "1"}
+        # The job reads Settings (proxy, certificate file, Work offline) from the data folder, and it finds that folder from its own environment: the
+        # prefix it installs into can be one the person chose, which is not the prefix this server holds its data in, so it is told which folder.
+        env = {**os.environ, "LIGANDRY_HOME": str(self.prefix.root), "LIGANDRY_DATA": str(get_data()), "PYTHONUNBUFFERED": "1"}
         out = open(self.prefix.output_file(install_id), "ab")
         try:
             proc = subprocess.Popen([sys.executable, "-m", "ligandry.installer", "--job", str(job_file), "--json"], stdin=subprocess.DEVNULL,

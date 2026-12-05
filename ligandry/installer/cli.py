@@ -27,7 +27,7 @@ from .render import EXIT_CODES, TerminalRenderer, exit_code, plan_text
 from .state import Prefix, absolute_path, get_home, read_journal, summarize_journal
 
 EXIT_BY_CODE = {"E_SUDO_NEEDED": "needs_package", "E_UNSUPPORTED_OS": "unsupported", "E_NET_UNREACHABLE": "network", "E_NET_HOST": "network",
-                "E_TLS": "network", "E_DISK_FULL": "disk", "E_CANCELLED": "cancelled", "E_LOCKED": "failed", "E_NO_FETCHER": "needs_package"}
+                "E_TLS": "network", "E_OFFLINE": "network", "E_DISK_FULL": "disk", "E_CANCELLED": "cancelled", "E_LOCKED": "failed", "E_NO_FETCHER": "needs_package"}
 
 
 def _executor(fixture: Optional[str]):
