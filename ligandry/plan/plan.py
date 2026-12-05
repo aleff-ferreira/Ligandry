@@ -1505,11 +1505,12 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     remainder = None
     if audit_mode == "sample":
         answer = next((d.answered_by for d in decisions if d.id == "over_limit_remainder" and d.answered_by), None)
-        # what the run does with each answer (`runner.Campaign._run_engine`), in the words of the answer and nothing the run does not do
+        # what the run does with each answer (`runner.Campaign._run_engine`), in the words of the answer and nothing the run does not do; the question
+        # is about free bonds (`copy.REMAINDER_QUESTION`), the one limit the run checks before it hands a molecule to the engine
         handling = {"skip_and_list": "skipped and listed for the engine whose limit they exceed",
                     "fail_visibly": "failed visibly, with the engine's own refusal"}.get(answer.option) if answer else None
         if handling:
-            remainder = "Molecules found over a limit while preparing: " + handling + "."
+            remainder = "Molecules found over an engine's free-bond limit while preparing: " + handling + "."
     protein_modes = {getattr(e, "protein_treatment", "rigid") for e, _, _, _ in engine_rows}
     if protein_modes == {"predicted"}:
         protein_treatment = "The protein is predicted together with each ligand."

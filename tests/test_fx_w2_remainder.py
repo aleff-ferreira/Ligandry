@@ -57,6 +57,8 @@ OLD_DRAFTS = {
                                  "decisions": {"over_limit_remainder": {"option": "pause_and_ask", "at": "2026-11-20T10:00:00+00:00"}}},
     "the radio alone": {"over_limit_remainder": "pause_and_ask"},
     "the answer alone": {"decisions": {"over_limit_remainder": {"option": "pause_and_ask"}}},
+    "a radio that is still offered beside the retired answer": {"over_limit_remainder": "skip_and_list",
+                                                                "decisions": {"over_limit_remainder": {"option": "pause_and_ask"}}},   # the answer is what the Plan read
 }
 
 
@@ -129,6 +131,8 @@ def test_the_plan_names_the_answer_a_policy_gave_and_words_it_as_the_run_carries
     client.post("/api/settings/policies", json={"name": "Triage", "class": "over_limit", "answer": "skip_and_list"})
     plan = plan_of(client, sampled(tmp_path, policies=["triage"]))
     assert plan["can_start"] and plan["audit"]["remaining_policy"] == "skip_and_list"      # it was null: the run never saw the Policy's answer
-    for option, words in (("skip_and_list", "skipped and listed"), ("fail_visibly", "failed visibly")):
+    for option, words in (("skip_and_list", "skipped and listed for the engine whose limit they exceed"),
+                          ("fail_visibly", "failed visibly, with the engine's own refusal")):
         plan = plan_of(client, sampled(tmp_path, over_limit_remainder=option))
-        assert words in plan["sentence_plain"] and "pause" not in plan["sentence_plain"].lower()
+        assert f"Molecules found over an engine's free-bond limit while preparing: {words}." in plan["sentence_plain"]
+        assert "pause" not in plan["sentence_plain"].lower()
