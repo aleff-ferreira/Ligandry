@@ -61,7 +61,7 @@ HONOURS: Dict[str, Dict[str, Dict[str, str]]] = {   # engine -> reads_file -> re
     "vina-gpu": {"pdbqt": {"free_bonds": "honoured", "opened_macrocycle": "changed", "frozen_bonds": "honoured", "rigid_body": "honoured"}},
 }
 INTERNAL = {k: "n/a" for k in HONOUR_KEYS}
-UNVERIFIED_ENGINES = {"vina-gpu", "boltz2", "dynamicbind"}
+UNVERIFIED_ENGINES = {"vina-gpu", "boltz2", "dynamicbind", "cellgemma"}
 PROTONATION_NOTE = ("Docking uses each molecule in the charge state supplied in the selected set. "
                     "The Protonation tool can calculate alternative states before docking.")
 # the words of the per-engine status cells (UX_SPEC 5.5): internal kind -> (CellStatus, final copy)
@@ -569,7 +569,7 @@ def _effective(engine: Engine, params: Dict[str, Any], chosen: Dict[str, Any], f
     return out
 
 
-def _target_doc(receptor: ReceptorInfo, draft: Draft) -> PlanTarget:
+def _target_doc(receptor: ReceptorInfo, draft: Draft, sentence: str = copy.PROTEIN_RIGID) -> PlanTarget:
     actions = []
     for key, choice in sorted(receptor.hetero_choices.items()):
         actions.append({"key": key, "action": choice, "by": "you"})
@@ -583,7 +583,7 @@ def _target_doc(receptor: ReceptorInfo, draft: Draft) -> PlanTarget:
     return PlanTarget(receptor_id=receptor.id, name=receptor.name, sha256=receptor.sha256,
                       prepared={"sha256": receptor.prepared_sha, "state": "done"} if receptor.prepared_sha else None,
                       chains=list(receptor.chains), hetero_actions=actions, hydrogens=hydrogens,     # type: ignore[arg-type]
-                      ph=receptor.ph if receptor.ph is not None else draft.target.ph, sentence=copy.PROTEIN_RIGID)
+                      ph=receptor.ph if receptor.ph is not None else draft.target.ph, sentence=sentence)
 
 
 def _target_decisions(receptor: ReceptorInfo) -> List[Decision]:
@@ -697,6 +697,8 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         notices.append(_notice("E_NO_ENGINES", "blocker", "No engine chosen yet.",
                                fixes=[Fix(id="engines", label="Choose an engine", kind="navigate", to="engines")]))
     engine_names = {e.id: e.name for e, _, _, _ in engine_rows}
+    cell_only = bool(engine_rows) and all("cell_response" in e.capabilities for e, _, _, _ in engine_rows)     # no engine here docks or reads the protein (CellGemma)
+    protein_unused = bool(engine_rows) and all(getattr(e, "protein_treatment", "rigid") == "not_used" for e, _, _, _ in engine_rows)
 
     # ---- box --------------------------------------------------------------------------------------
     box = _box(draft)
@@ -709,6 +711,10 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     needs_box_any = False
     for engine, ed, _, _ in engine_rows:
         caps = engine.capabilities
+        for n_problem, problem in enumerate(engine.check_params(ed.params)):            # settings an engine cannot run with (CellGemma: a signature without genes)
+            notices.append(_notice("E_ENGINE_PARAMS", "blocker", problem, id=f"E_ENGINE_PARAMS:{engine.id}:{n_problem}", subject=Subject(kind="engine", id=engine.id),
+                                   effect="This engine cannot start with these settings.",
+                                   fixes=[Fix(id="engines", label="Open engine settings", kind="navigate", to="engines")]))
         needs_box = "needs_box" in caps or "needs_grid_maps" in caps or ("needs_box_or_reference" in caps and not ed.params.get("autobox_ligand"))
         needs_box_any = needs_box_any or needs_box
         if needs_box and box is None:
@@ -1079,7 +1085,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         if engine.id in UNVERIFIED_ENGINES:
             notices.append(_notice("X-NOT-VERIFIED", "info", f"{engine.name} was never run on this computer: no time estimate "
                                    "and every claim about it is marked Not verified.", subject=Subject(kind="engine", id=engine.id), evidence="unverified"))
-    if receptor is not None:
+    if receptor is not None and not protein_unused:
         notices.append(_notice("X-REC-RIGID", "info", copy.PROTEIN_RIGID, subject=Subject(kind="target", id=receptor.id or receptor.name)))
     if audit_mode == "sample":
         notices.append(_notice("X-SAMPLED-AUDIT", "info", copy.SAMPLED_AUDIT.format(audited=len(audited_names), of=len(active), seed=draft.audit.seed)))
@@ -1090,6 +1096,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     seeds: Dict[str, List[int]] = {}
     facts_engines: List[Tuple[str, str]] = []
     engine_methods: List[Tuple[str, str]] = []
+    response_methods: List[Tuple[str, str]] = []                    # engines that predict a cell's response instead of docking
     commands: List[CommandDoc] = []
     any_chosen_engine = False
     per_engine_flex: Dict[str, PerEngineFlex] = {}
@@ -1198,7 +1205,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                                    sample_ligand=sample_name))
         role = PRESET_NAMES[pid] if engine.id != "gnina" else ("re-scoring" if ed.params.get("cnn_scoring", "rescore") == "rescore" else PRESET_NAMES[pid])
         facts_engines.append((engine.name, role))
-        engine_methods.append((engine.name, f"{PRESET_NAMES[pid]}: " + ", ".join(
+        (response_methods if "cell_response" in engine.capabilities else engine_methods).append((engine.name, f"{PRESET_NAMES[pid]}: " + ", ".join(
             f"{k} {'on' if v is True else 'off' if v is False else v}" for k, v in sorted(params.items()) if k not in ("maps_fld",))))
         any_chosen_engine = any_chosen_engine or pid != "balanced" or bool(chosen)
 
@@ -1335,8 +1342,11 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         if answer:
             remainder = "Molecules found over a limit while preparing: " + {"skip_and_list": "skipped and listed", "fail_visibly": "failed visibly",
                                                                             "pause_and_ask": "the screen pauses and asks you"}[answer.option] + "."
-    protein_modes = {getattr(e, "protein_treatment", "rigid") for e, _, _, _ in engine_rows}
-    if protein_modes == {"predicted"}:
+    # an engine that never reads the protein changes nothing for the others: only when every engine is like that is the protein "not used"
+    protein_modes = {getattr(e, "protein_treatment", "rigid") for e, _, _, _ in engine_rows} - {"not_used"}
+    if protein_unused:
+        protein_treatment = copy.PROTEIN_NOT_USED
+    elif protein_modes == {"predicted"}:
         protein_treatment = "The protein is predicted together with each ligand."
     elif protein_modes == {"moves"}:
         protein_treatment = "The protein can move during coordinate prediction."
@@ -1360,8 +1370,8 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
              "protein_prep": "prepared PDBQT used as supplied" if receptor and receptor.as_supplied else None,
              "prep_ph": prep_ph, "histidine_overrides": dict(receptor.histidines) if receptor else {},
              "supplied_ligands": len(supplied_all) if supplied_answer and supplied_answer.option == "dock_as_is" else 0,
-             "supplied_grids": supplied_grids, "engine_methods": engine_methods, "metal_treatments": metal_treatments,
-             "na_tz_retype": na_tz.facts if na_tz is not None else None}
+             "supplied_grids": supplied_grids, "engine_methods": engine_methods, "response_methods": response_methods, "cell_only": cell_only,
+             "metal_treatments": metal_treatments, "na_tz_retype": na_tz.facts if na_tz is not None else None}
     tokens, sentence_plain = sentence(facts, "future")
     _, sentence_past = sentence(facts, "past")
 
@@ -1416,7 +1426,8 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         plan_id=plan_id, plan_hash=plan_hash, draft_id=draft.id, draft_hash=dhash, created_at=now(), created=now(), valid=valid,
         can_start=can_start, start_label=label, blockers=blockers, notices=others, decisions=decisions, sentence=tokens,
         sentence_plain=sentence_plain, sentence_past=sentence_past, readiness=readiness,
-        target=_target_doc(receptor, draft) if receptor else None, box=_box_doc(box, draft) if box else None, box_check=None,
+        target=_target_doc(receptor, draft, copy.PROTEIN_NOT_USED if protein_unused else copy.PROTEIN_RIGID) if receptor else None,
+        box=_box_doc(box, draft) if box else None, box_check=None,
         molecules=PlanMolecules(library_id=draft.molecules.library_id, name=mol_ref.name, sha256=mol_ref.sha256, total=set_total,
                                 selected=len(active), selection=draft.molecules.selection or {"kind": "all", "count": len(active), "total": set_total,
                                                                                                "names": None, "filter": None, "q": None, "n": None, "seed": None, "recorded": True},
@@ -1476,6 +1487,8 @@ def _readiness(receptor, box, needs_box: bool, active, engine_rows, open_, block
         out["target"] = r("missing", "No protein chosen yet.")
     elif target_open:
         out["target"] = r("needs_you", f"{len(target_open)} decision{'s' if len(target_open) != 1 else ''} about the protein.")
+    elif engine_rows and all(getattr(e, "protein_treatment", "rigid") == "not_used" for e, _, _, _ in engine_rows):
+        out["target"] = r("ok", f"{receptor.name}: not used by the chosen engines.")
     else:
         out["target"] = r("ok", f"{receptor.name}: held rigid.")
     if any(b.code in ("ADG-BOX-MAX", "ADG-SPACING") for b in blockers):
