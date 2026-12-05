@@ -2,7 +2,7 @@
 // with active filter chip (AC-RESULTS-04), ScoreHistogram with table twin (AC-RESULTS-06), all eight Figure states (HT01),
 // FlexBadge, RigidStamp, and struck-through invalid scores (AC-RESULTS-05). Owner: W8, milestone M1.
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { Link, useNavigate, useParams } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
@@ -11,7 +11,7 @@ import { EnrichmentCurve, ScatterChart, ScoreLandscape, resultAggregatesQuery, s
 import { FlexBadge, type FlexSummary } from '../../shared/chem';
 import { additionalUnit, controlKindWord, decodeFilters, decodeSearch, encodeFilters, encodeSearch, formatCount, formatDecimal } from '../../shared/lib';
 import { copy } from '../../shared/messages';
-import { RunStateNotice, useWatchedRun } from '../../shared/run-state';
+import { RunStateNotice, ScreenRoute, useWatchedRun } from '../../shared/run-state';
 import { useBreadcrumb, usePageShortcut, useRunBanner, useSearchFocus } from '../../shared/shell';
 import { flagLabel } from './flagLabel';
 import { flexSummaryOf, type RawFlex } from './flexSummary';
@@ -79,6 +79,8 @@ interface RawRowInput {
   complete?: boolean | null;
   problems?: number;
   control?: "binder" | "nonbinder" | "non_binder" | null;
+  /** A hit under the screen's hit rule, whatever the length of the list (the summary's `hit_names` is a preview of 200). */
+  is_hit?: boolean | null;
   stamp?: string | null;
   invalid?: "ENGINE_DISAGREES" | "FROZEN_MOVED" | "POSE_OUTSIDE_BOX" | null;
   heavy_atoms?: number | null;
@@ -111,6 +113,8 @@ interface NormalizedResultRow {
   ligand: string;
   status: string;
   control: string | null;
+  /** What the row says about being a hit; null when it says nothing (an older server): the summary's names stand in. */
+  isHit: boolean | null;
   stamp: string | null;
   invalid: "ENGINE_DISAGREES" | "FROZEN_MOVED" | "POSE_OUTSIDE_BOX" | null;
   heavyAtoms: number | null;
@@ -210,6 +214,7 @@ function normalizeRow(raw: RawRowInput): NormalizedResultRow {
     ligand: raw.ligand,
     status: derivedStatus,
     control: raw.control ?? null,
+    isHit: typeof raw.is_hit === "boolean" ? raw.is_hit : null,
     stamp: raw.stamp ?? null,
     invalid: derivedInvalid,
     heavyAtoms: typeof raw.heavy_atoms === "number" ? raw.heavy_atoms : null,
@@ -246,10 +251,7 @@ function naTzOf(engines: RawRowInput["engines"]): NaTzStat | null {
  * view (F205).
  */
 export function ResultsPage() {
-  const { id = "run-finished" } = useParams({ strict: false }) as {
-    id?: string;
-  };
-  return <Results key={id} id={id} />;
+  return <ScreenRoute>{(id) => <Results key={id} id={id} />}</ScreenRoute>;
 }
 
 function Results({ id }: { id: string }) {
@@ -1273,7 +1275,7 @@ function Results({ id }: { id: string }) {
                               })}
                             </Tag>
                           ) : null}
-                          {!isHitGated && validatedHitSet.has(row.ligand) && !row.control ? (
+                          {!isHitGated && (row.isHit ?? validatedHitSet.has(row.ligand)) && !row.control ? (
                             <span data-hit-badge="">
                               <Tag tone="strong">{copy("results.grid.hit_badge")}</Tag>
                             </span>

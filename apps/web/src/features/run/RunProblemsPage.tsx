@@ -2,11 +2,12 @@
 // audited free bonds, engine confirmation, verbatim error text, CSV download, and retry action. Owner: W8, M2.
 // A ledger row is one molecule in one engine (a molecule two engines failed is two rows); the ledger is paged by cursor (F201).
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { STALE, api, asAppError, keys, runQuery, unwrap } from '../../shared/api';
 import { formatCount } from '../../shared/lib';
 import { copy } from '../../shared/messages';
+import { ScreenRoute } from '../../shared/run-state';
 import { useBreadcrumb, useSearchFocus } from '../../shared/shell';
 import { saveTextFile } from '../../shared/system';
 import {
@@ -51,8 +52,12 @@ interface RetryAnswer {
   launched?: boolean;
 }
 
+/** Keyed by the screen: the search and the filter of one screen's ledger do not carry over to another's (N088). */
 export function RunProblemsPage() {
-  const { id = 'run-finished' } = useParams({ strict: false }) as { id?: string };
+  return <ScreenRoute>{(id) => <RunProblems key={id} id={id} />}</ScreenRoute>;
+}
+
+function RunProblems({ id }: { id: string }) {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'problems'>('all');

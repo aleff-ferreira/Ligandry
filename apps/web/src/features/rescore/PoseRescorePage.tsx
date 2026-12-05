@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
 import {
   api,
@@ -15,6 +15,7 @@ import {
 } from '../../shared/api';
 import { formatCount, formatDecimal } from '../../shared/lib';
 import { copy } from '../../shared/messages';
+import { ScreenRoute } from '../../shared/run-state';
 import { useBreadcrumb } from '../../shared/shell';
 import { Banner, Button, Checkbox, ErrorPanel, Figure, Select, Skeleton, Tag } from '../../shared/ui';
 
@@ -54,8 +55,12 @@ interface TreatmentResultRow {
   };
 }
 
+/** Keyed by the screen: the molecule and the treatments chosen for one screen do not carry over to another's (N088). */
 export function PoseRescorePage({ search }: { search?: RescoreSearch }) {
-  const { id = 'run-finished' } = useParams({ strict: false }) as { id?: string };
+  return <ScreenRoute>{(id) => <PoseRescore key={id} id={id} search={search} />}</ScreenRoute>;
+}
+
+function PoseRescore({ id, search }: { id: string; search?: RescoreSearch }) {
   const run = useQuery(runQuery(id));
   const results = useQuery(resultsQuery(id, {}));
   const history = useQuery(rescoresQuery(id, search?.ligand));

@@ -2,12 +2,12 @@
 // default on, AC-EXPORT-01), RigidStamp notice (AC-EXPORT-02), desktop structure sessions (PyMOL/ChimeraX), SLURM/Bash
 // pipeline scripts, pre-build archive manifest preview, bundle polling, and zero host paths.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { api, asAppError, exportJobQuery, fetchText, openStream, unwrap, type ExportIn } from '../../shared/api';
 import { formatBytes, formatCount } from '../../shared/lib';
 import { copy } from '../../shared/messages';
-import { RunStateNotice, useWatchedRun } from '../../shared/run-state';
+import { RunStateNotice, ScreenRoute, useWatchedRun } from '../../shared/run-state';
 import { useBreadcrumb } from '../../shared/shell';
 import {
   Banner,
@@ -27,8 +27,12 @@ type ExportWhatMode = 'all' | 'filter' | 'top';
 type ViewerScriptMode = 'none' | 'pymol' | 'chimerax';
 type ScriptFormatMode = 'bash' | 'slurm';
 
+/** The page is keyed by the screen: moving from one screen's export to another's must not carry the choices of the first over (N088). */
 export function ExportPage() {
-  const { id = 'run-finished' } = useParams({ strict: false }) as { id?: string };
+  return <ScreenRoute>{(id) => <Export key={id} id={id} />}</ScreenRoute>;
+}
+
+function Export({ id }: { id: string }) {
   // The page reads the run while it runs, and says so: an export made now holds only what is finished (F203).
   const { run } = useWatchedRun(id);
 
