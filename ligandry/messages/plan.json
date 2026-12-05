@@ -1454,5 +1454,8 @@
   "plan.pocket.redock_pass": "Pass (within standard)",
   "plan.pocket.redock_fail": "Fail (above standard)",
   "plan.pocket.redock_inconclusive": "Inconclusive",
-  "plan.pocket.redock_threshold": "Standard: < {value} Å ({source})"
+  "plan.pocket.redock_threshold": "Standard: < {value} Å ({source})",
+  "plan.E_ENGINE_PARAMS.title": "An engine cannot run with its current settings",
+  "plan.E_ENGINE_PARAMS.cause": "The engine's own check of its settings found a problem; the notice names it.",
+  "plan.E_ENGINE_PARAMS.effect": "This engine stays blocked until the settings are changed."
 }

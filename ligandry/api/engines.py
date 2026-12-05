@@ -149,11 +149,11 @@ class Treatment(BaseModel):
 
 
 class ProteinTreatment(Treatment):
-    treatment: Literal["rigid", "rigid_unless_flexres", "predicted", "moves"]
+    treatment: Literal["rigid", "rigid_unless_flexres", "predicted", "moves", "not_used"]
 
 
 class MoleculeTreatment(Treatment):
-    treatment: Literal["free_bonds_from_file", "own_perception_or_file", "generated"]
+    treatment: Literal["free_bonds_from_file", "own_perception_or_file", "generated", "smiles_text"]
 
 
 class CardCopy(BaseModel):

@@ -22,7 +22,7 @@ from ligandry.engines.describe import ORDER, STATES, build_doc, smoke_test
 from ligandry.engines.records import now, write_record
 from ligandry.messages import load, notice
 
-ENGINE_IDS = ("autodock-gpu", "gnina", "vina-gpu", "boltz2", "dynamicbind")
+ENGINE_IDS = ("autodock-gpu", "gnina", "vina-gpu", "boltz2", "dynamicbind", "cellgemma")
 
 
 @pytest.fixture
@@ -53,7 +53,8 @@ def test_every_engine_document_validates_against_the_contract(scratch):
         assert model.health.fixes and model.health.fixes[0].kind == "install"
         assert model.selftest is None and model.selftest_stale is False
         assert model.score.primary.direction in ("lower_better", "higher_better") and model.score.primary.unit is not None
-        assert model.citation.url.startswith("https://doi.org/") and model.citation.bibtex.startswith("@article{")
+        assert model.citation.url.startswith("https://doi.org/") and model.citation.bibtex.startswith("@article{") or (
+            engine_id == "cellgemma" and model.citation.url == "https://huggingface.co/google/cellgemma-e4b" and model.citation.bibtex.startswith("@misc{"))
         for n in model.notices:
             assert n.id and n.code and n.title
 
@@ -89,7 +90,7 @@ def test_card_sentences_are_the_final_copy(scratch):
 
 
 def test_unverified_engines_carry_no_time_estimate(scratch):
-    for engine_id in ("vina-gpu", "boltz2", "dynamicbind"):
+    for engine_id in ("vina-gpu", "boltz2", "dynamicbind", "cellgemma"):
         doc = build_doc(REGISTRY[engine_id], scratch.prefix, None, scratch.data)
         assert doc["verified"] is False
         assert doc["timing"]["per_ligand_s"] is None and doc["timing"]["evidence"] == "unverified"
@@ -104,10 +105,12 @@ def test_unverified_engines_carry_no_time_estimate(scratch):
 
 def test_reads_file_needs_box_pose_and_runtime_model(scratch):
     docs = {e: build_doc(REGISTRY[e], scratch.prefix, None, scratch.data) for e in ENGINE_IDS}
-    assert [docs[e]["reads_file"] for e in ENGINE_IDS] == ["pdbqt", "sdf", "pdbqt", "smiles", "smiles"]
+    assert [docs[e]["reads_file"] for e in ENGINE_IDS] == ["pdbqt", "sdf", "pdbqt", "smiles", "smiles", "smiles"]
     assert docs["gnina"]["reads_file_rule"].startswith("auto: the SDF on plain defaults; the prepared PDBQT when the flexibility settings differ")
-    assert [docs[e]["needs_box"] for e in ENGINE_IDS] == ["required", "box_or_reference", "required", "optional_hint", "none"]
-    assert [docs[e]["runtime_model"] for e in ENGINE_IDS] == ["batch", "per_ligand", "per_ligand", "batch", "batch"]
+    assert [docs[e]["needs_box"] for e in ENGINE_IDS] == ["required", "box_or_reference", "required", "optional_hint", "none", "none"]
+    assert [docs[e]["runtime_model"] for e in ENGINE_IDS] == ["batch", "per_ligand", "per_ligand", "batch", "batch", "batch"]
+    assert docs["cellgemma"]["pose"] == {"format": "none", "collected": False, "frame": "receptor",
+                                         "note": "No pose: this engine predicts gene expression, not a position in the protein."}
     assert docs["dynamicbind"]["pose"] == {"format": "sdf", "collected": True, "frame": "prediction",
                                           "note": "The ligand pose and its predicted receptor are saved together."}
     assert docs["boltz2"]["pose"]["frame"] == "prediction" and docs["autodock-gpu"]["pose"] == {
@@ -115,6 +118,7 @@ def test_reads_file_needs_box_pose_and_runtime_model(scratch):
     assert {n["code"] for n in docs["dynamicbind"]["notices"]} >= {"DB-BLIND", "DB-NO-RELAX", "DB-SCORE-DIR"}
     assert {n["code"] for n in docs["gnina"]["notices"]} >= {"GN-RANK", "X-REC-RIGID"}
     assert {n["code"] for n in docs["boltz2"]["notices"]} == {"B2-NOT-DOCKING"}
+    assert {n["code"] for n in docs["cellgemma"]["notices"]} == {"CG-NOT-DOCKING", "CG-RESEARCH-ONLY"}
 
 
 def test_device_index_bases_and_device_list(scratch):
@@ -123,6 +127,7 @@ def test_device_index_bases_and_device_list(scratch):
     assert (docs["autodock-gpu"]["device_index_base"], docs["autodock-gpu"]["device_kind"]) == (1, "index")
     assert (docs["gnina"]["device_index_base"], docs["gnina"]["device_kind"]) == (0, "index")
     assert (docs["dynamicbind"]["device_index_base"], docs["dynamicbind"]["device_kind"]) == (0, "index")
+    assert (docs["cellgemma"]["device_index_base"], docs["cellgemma"]["device_kind"]) == (0, "index")
     assert (docs["boltz2"]["device_index_base"], docs["boltz2"]["device_kind"]) == (None, "count")
     assert (docs["vina-gpu"]["device_index_base"], docs["vina-gpu"]["device_kind"]) == (None, "none")
     assert docs["autodock-gpu"]["devices"] == [{"id": "gpu-0", "index_for_engine": 1}, {"id": "gpu-1", "index_for_engine": 2}]
@@ -224,7 +229,7 @@ def test_schema_annotations_are_complete_and_shaped_by_the_contract(scratch):
             if prop.get("enum"):
                 assert set(x["option_labels"]) == set(prop["enum"]), key
         root = body["x-ligandry"]
-        assert [p["id"] for p in root["presets"]] == ["fast_triage", "balanced", "max_accuracy"]
+        assert [p["id"] for p in root["presets"]] == (["balanced", "max_accuracy"] if engine_id == "cellgemma" else ["fast_triage", "balanced", "max_accuracy"])
         assert [g["order"] for g in root["groups"]] == sorted(g["order"] for g in root["groups"])
         assert set(root["managed"]) == {k for k, p in body["properties"].items() if p["x-ligandry"]["level"] == "managed"}
         assert all(r["id"] in rules.RULE_META and r["text"] for r in root["rules"])
@@ -297,6 +302,7 @@ def test_every_rule_notice_carries_an_id_and_a_code():
     take("vina-gpu", rules.Context(params={}, opencl_available=False, wsl=True, box_size=(100.0, 20.0, 20.0)))
     take("boltz2", rules.Context(params={}, receptor_chains=2, ligand_atoms=[20, 130]))
     take("dynamicbind", rules.Context(gpu_compute_capabilities=["12.0"]))
+    take("cellgemma", rules.Context(params={"readout": "signature"}, gpu_memory_gb=8.0))
     for code in rules.CARD_NOTICE_CODES:
         assert code in fired, f"{code} never fired"
         n = fired[code]
@@ -338,7 +344,7 @@ def test_honours_table_per_engine():
     assert REGISTRY["gnina"].honours("free_bonds", reads_file="pdbqt")["basis"] == "engine"
     assert REGISTRY["gnina"].honours("free_bonds", reads_file="sdf")["basis"] == "estimated"
     assert REGISTRY["vina-gpu"].honours("free_bonds")["evidence"] == "unverified"
-    for engine_id in ("boltz2", "dynamicbind"):
+    for engine_id in ("boltz2", "dynamicbind", "cellgemma"):
         assert all(REGISTRY[engine_id].honours(k)["status"] == "not_applicable"
                    for k in ("free_bonds", "opened_ring", "frozen_bonds", "rigid_body", "protein"))
     with pytest.raises(ValueError):

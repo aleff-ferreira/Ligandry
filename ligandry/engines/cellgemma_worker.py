@@ -229,6 +229,13 @@ class TorchGenerator:
 
 
 # ---- one molecule -----------------------------------------------------------------------------------------------------------------
+def write_atomic(path: Path, text: str) -> None:
+    """Write a file so that a reader (or a crash) sees all of it or none of it: a stopped batch keeps the molecules it finished."""
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(text, encoding="utf-8")
+    os.replace(temporary, path)
+
+
 def _csv_lines(genes: List[str], baseline: Any, predicted: Any, lfc: Any) -> str:
     rows = ["gene,baseline,predicted_expression,lfc"]
     rows += [f"{g},{b:.7g},{p:.7g},{l:.7g}" for g, b, p, l in zip(genes, baseline.tolist(), predicted.tolist(), lfc.tolist())]
@@ -276,9 +283,9 @@ def process_ligand(core: Any, settings: Dict[str, Any], bundle: Any, generator: 
                 "generation": {"temperature": settings["temperature"], "max_new_tokens": settings["max_new_tokens"], "do_sample": True},
                 "readout_lists": {"up_genes": up_wanted, "down_genes": down_wanted},
                 "samples": samples, "readouts": scores, "seconds": round(seconds, 2), "prompt_chars": len(prompt)}
-    (folder / core.RESPONSE_FILE).write_text(json.dumps(document, indent=1, allow_nan=False) + "\n", encoding="utf-8")
-    if settings.get("save_expression", True):
-        (folder / core.LFC_FILE).write_text(_csv_lines(bundle.genes, bundle.baseline.astype(np.float64), expression, mean_lfc), encoding="utf-8")
+    if settings.get("save_expression", True):                  # the table first: the response file is what says the molecule is done
+        write_atomic(folder / core.LFC_FILE, _csv_lines(bundle.genes, bundle.baseline.astype(np.float64), expression, mean_lfc))
+    write_atomic(folder / core.RESPONSE_FILE, json.dumps(document, indent=1, allow_nan=False) + "\n")
     return {"seconds": seconds, "n_up": scores["n_up"], "n_down": scores["n_down"], "readouts": scores}
 
 
@@ -355,9 +362,9 @@ def run(request: Dict[str, Any], workdir: Path, emit: Optional[Emit] = None, cor
             folder.mkdir(parents=True, exist_ok=True)
             code = getattr(exc, "code", "E_CELLGEMMA_MOLECULE")
             tail = traceback.format_exc().strip().splitlines()[-6:]
-            (folder / core.ERROR_FILE).write_text(json.dumps({"schema": core.RESPONSE_SCHEMA, "ligand": name, "code": code, "error": str(exc),
-                                                              "type": type(exc).__name__, "traceback_tail": tail,
-                                                              "seconds": round(time.monotonic() - t0, 2)}, indent=1) + "\n", encoding="utf-8")
+            write_atomic(folder / core.ERROR_FILE, json.dumps({"schema": core.RESPONSE_SCHEMA, "ligand": name, "code": code, "error": str(exc),
+                                                               "type": type(exc).__name__, "traceback_tail": tail,
+                                                               "seconds": round(time.monotonic() - t0, 2)}, indent=1) + "\n")
             emit("ligand_error", ligand=name, index=i, code=code, error=str(exc), seconds=round(time.monotonic() - t0, 2))
             generator.recover()
     emit("done", done=done, failed=failed, total=len(ligands))
@@ -368,6 +375,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--request", type=Path, required=True, help="request.json written by the adapter")
     parser.add_argument("--workdir", type=Path, required=True, help="folder that receives one subfolder per molecule")
+    parser.add_argument("--model-dir", type=Path, help="the model folder; overrides `model_dir` of the request")
     args = parser.parse_args(argv)
     emit = Events()
     try:
@@ -376,6 +384,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         emit("error", code="E_CELLGEMMA_REQUEST", message=f"the request cannot be read: {exc}")
         print(f"CellGemma worker stopped: the request cannot be read: {exc}", file=sys.stderr)
         return 2
+    if args.model_dir:
+        request["model_dir"] = str(args.model_dir)
     prepare_environment(request)
     args.workdir.mkdir(parents=True, exist_ok=True)
     try:

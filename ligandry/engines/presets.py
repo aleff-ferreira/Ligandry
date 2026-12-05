@@ -128,6 +128,14 @@ PRESETS: Dict[str, Tuple[Preset, ...]] = {
         Preset("max_accuracy", "dynamicbind", {"samples_per_complex": 40, "savings_per_complex": 10, "inference_steps": 20},
                None, UNVERIFIED, "for a shortlist; never run on a Ligandry computer"),
     ),
+    # CellGemma has no fast preset: one sampled answer is already the cheapest the model card describes.
+    "cellgemma": (
+        Preset("balanced", "cellgemma", {"n_samples": 1}, None, UNVERIFIED,
+               "the model card's own settings: one sampled answer at temperature 0.7; never run on a Ligandry computer"),
+        Preset("max_accuracy", "cellgemma", {"n_samples": 5}, None, UNVERIFIED,
+               "averages five sampled answers to smooth the sampling noise, at five times the time; whether it agrees better with real cells was not measured; "
+               "never run on a Ligandry computer"),
+    ),
 }
 
 
@@ -259,6 +267,11 @@ TERM_LABELS = {
     "boltz2.affinity_value": ("Boltz-2 affinity value (log10 IC50 in µM)", "log10 µM"),
     "dynamicbind.score": ("DynamicBind predicted affinity (pKd-like)", "pK"),
     "dynamicbind.lddt": ("DynamicBind pose confidence (lDDT)", ""),
+    # No recipe uses these: CellGemma predicts a cell's response, not binding, so no docking recipe may include it. A person who combines
+    # them on purpose (explicit weights) still gets the words.
+    "cellgemma.score": ("CellGemma readout (response strength or signature match)", "log-fold change"),
+    "cellgemma.response_strength": ("CellGemma response strength", "log-fold change"),
+    "cellgemma.signature_score": ("CellGemma signature match", "log-fold change"),
 }
 
 
