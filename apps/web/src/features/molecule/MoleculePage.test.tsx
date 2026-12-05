@@ -237,4 +237,43 @@ describe('MoleculePage', () => {
     expect(container.querySelector('[data-zinc-non-donors]')?.textContent).toContain('C9 2.42 Å');
     expect(container.querySelector('[data-zinc-donors]')?.textContent).toContain('O17 2.15 Å');
   });
+
+  // N032: a contact the server typed `metal_coordination` (B6) read as "Proximity" in the table and in the pocket diagram.
+  it('N032: says a metal coordination is a metal coordination, in the contacts table and in the pocket diagram', async () => {
+    window.scrollTo = (() => undefined) as typeof window.scrollTo;
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchOnMount: false, refetchOnWindowFocus: false } } });
+    qc.setQueryData(runQuery(RUN_ID).queryKey, { id: RUN_ID, name: 'Metal Run', status: 'finished' } as never);
+    qc.setQueryData(resultsQuery(RUN_ID, { q: undefined }).queryKey, { columns: [], rows: [{ ligand: 'lig_metal', rank: 1, status: 'done' }], total: 1 } as never);
+    qc.setQueryData(resultQuery(RUN_ID, 'lig_metal').queryKey, {
+      ligand: 'lig_metal',
+      status: 'done',
+      smiles: 'CCO',
+      scores: [],
+      contacts: [
+        { residue: 'M:ZN301', atoms: 'ZN — O17', distance_A: 2.15, interaction: 'metal_coordination' },
+        { residue: 'A:GLU18', atoms: 'OE1 — N3', distance_A: 3.1, interaction: 'proximity' },
+      ],
+    } as never);
+    const root = createRootRoute({ component: () => <Outlet /> });
+    const page = createRoute({ getParentRoute: () => root, path: '/screens/$id/results/$ligand', component: MoleculePage });
+    const stub = createRoute({ getParentRoute: () => root, path: '$', component: () => <div>stub</div> });
+    const router = createRouter({ routeTree: root.addChildren([page, stub]), history: createMemoryHistory({ initialEntries: [`/screens/${RUN_ID}/results/lig_metal`] }) });
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <TooltipProvider>
+          <ToastProvider>
+            <RouterProvider router={router} />
+          </ToastProvider>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    await router.load();
+    await screen.findByRole('heading', { name: 'lig_metal' });
+    await userEvent.setup().click(screen.getByRole('tab', { name: 'Contacts' }));
+    const rows = Array.from(container.querySelectorAll('tbody tr')).filter((tr) => tr.textContent?.includes('ZN301'));
+    expect(rows[0]?.textContent).toContain('Metal coordination');
+    expect(rows[0]?.textContent).not.toContain('Proximity');
+    expect(container.querySelector('[data-pocket-diagram-2d]')?.textContent).toContain('Metal coordination');
+    expect(container.querySelector('[data-diagram-spoke="M:ZN301"] [data-diagram-glyph="metal_coordination"]')).not.toBeNull();
+  });
 });

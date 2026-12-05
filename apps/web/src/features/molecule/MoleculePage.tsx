@@ -64,6 +64,11 @@ function describeInteraction(kind?: string | null): {
   tone: "strong" | "neutral";
 } {
   switch (kind) {
+    case "metal_coordination":
+      return {
+        label: copy("results.molecule.interaction.metal_coordination"),
+        tone: "strong",
+      };
     case "hbond":
       return {
         label: copy("results.molecule.interaction.hbond"),
