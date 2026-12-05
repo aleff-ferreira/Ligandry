@@ -31,7 +31,7 @@ from .dlg import DlgResult, extract_pose, parse_dlg
 from .messages import load as _catalogue
 from .prep.tools import PrepError, find_tool
 from .results import EXTRA_META, score_metadata, contacts as distance_contacts, figure, missing, not_applicable, parse_atoms
-from .validity_worker import METAL_BOND_FACTOR, METAL_DONORS, METAL_IONS, NON_DONOR_METAL_CLASH_A
+from .validity_worker import ALKALINE_EARTH_IONS, METAL_BOND_FACTOR, METAL_DONORS, METAL_IONS, NON_DONOR_METAL_CLASH_A
 
 WORKER = Path(__file__).parent / "pose_worker.py"
 _SDF_TAG = re.compile(r">\s*<([^>]+)>[^\n]*\n([^\n]*)")
@@ -855,7 +855,7 @@ _WATER_RESNAMES = frozenset({"HOH", "WAT", "H2O", "DOD", "TIP", "TIP3", "SOL", "
 _COVALENT_RADII_A: Dict[str, float] = {
     "H": 0.31, "B": 0.84, "C": 0.76, "N": 0.71, "O": 0.66, "F": 0.57,
     "SI": 1.11, "P": 1.07, "S": 1.05, "CL": 1.02, "AS": 1.19, "SE": 1.20, "BR": 1.20, "I": 1.39,
-    "ZN": 1.22, "FE": 1.32, "MN": 1.39, "CO": 1.26, "NI": 1.24, "CU": 1.32, "CD": 1.44,
+    "ZN": 1.22, "FE": 1.32, "MN": 1.39, "CO": 1.26, "NI": 1.24, "CU": 1.32, "CD": 1.44, "MG": 1.41, "CA": 1.76,
 }
 
 
@@ -1907,8 +1907,10 @@ _HYDROPHOBIC_REC_RES = {"ALA", "VAL", "LEU", "ILE", "MET", "PHE", "TRP", "PRO", 
 # METAL_DONOR_CLASH_FACTOR times their covalent sum is a clash (Zn-O below 1.69 A: coordination bonds are observed at 1.03 to 1.06 times that sum,
 # Zn-O 1.9 to 2.1 A, Zn-N 2.0 to 2.1 A, Zn-S 2.3 A), up to METAL_BOND_FACTOR times (RDKit's bonding distance, Zn-O 2.44 A) is coordinated. An atom that cannot
 # donate (carbon) is a clash below NON_DONOR_METAL_CLASH_A, the 2.8 A the validity check uses (the shortest carbon contact of the 966C crystal complex is 2.82 A).
+# Magnesium and calcium are metal ions to a donor (Mg-O 2.0 to 2.1 A is a bond, not a clash) and ordinary atoms to a carbon (`ALKALINE_EARTH_IONS`).
 METAL_DONOR_CLASH_FACTOR = 0.9
-_METAL_IONS_UPPER = frozenset(m.upper() for m in METAL_IONS)
+_ALKALINE_EARTH_UPPER = frozenset(m.upper() for m in ALKALINE_EARTH_IONS)
+_METAL_IONS_UPPER = frozenset(m.upper() for m in METAL_IONS) | _ALKALINE_EARTH_UPPER
 _METAL_DONORS_UPPER = frozenset(d.upper() for d in METAL_DONORS)
 _CLASH_A = 2.10                                                          # any other pair of heavy atoms closer than this is a clash
 
@@ -1924,6 +1926,8 @@ def _metal_pair(metal: str, ligand_element: str, distance: float) -> Optional[st
         if distance < METAL_DONOR_CLASH_FACTOR * reach:
             return "clash"
         return "coordination" if distance <= METAL_BOND_FACTOR * reach else None
+    if metal.upper() in _ALKALINE_EARTH_UPPER:                           # an atom that cannot donate: no rule is calibrated for these ions, so the flat cut-off
+        return "clash" if distance < _CLASH_A else None
     return "clash" if distance < NON_DONOR_METAL_CLASH_A else None
 
 
@@ -2036,14 +2040,39 @@ def _flat_ring_atoms(lig_heavy: Sequence[Dict[str, Any]], nbs: Dict[int, List[in
     return found
 
 
+def _closest_salt_pairs(rec_heavy: Sequence[Dict[str, Any]], lig_heavy: Sequence[Dict[str, Any]], lig_charge: Dict[int, str],
+                        lo: Sequence[float], hi: Sequence[float]) -> Dict[Tuple[str, str, str], Tuple[int, int]]:
+    """`{(chain, resnum, resname): (index in rec_heavy, index in lig_heavy)}` for the residues that hold a salt bridge: the closest pair of a charged
+    side-chain atom and an oppositely charged ligand atom, 2.4 to 4.0 A apart. Of two pairs at the same distance the first one met counts. The pair a salt bridge
+    reports is that one, not the first pair the loops came across (a residue with two charged atoms, an Arg, meets them in file order)."""
+    best: Dict[Tuple[str, str, str], Tuple[float, int, int]] = {}
+    for ri, r in enumerate(rec_heavy):
+        charge = _CHARGED_REC_ATOMS.get((r.get("resname", ""), r.get("name", "")))
+        if not charge or not (lo[0] <= r["x"] <= hi[0] and lo[1] <= r["y"] <= hi[1] and lo[2] <= r["z"] <= hi[2]):
+            continue
+        opposite = "pos" if charge == "neg" else "neg"
+        key = (r.get("chain", "A"), str(r.get("resnum", "")), r.get("resname", ""))
+        for li, l in enumerate(lig_heavy):
+            if lig_charge.get(li) != opposite:
+                continue
+            d2 = _dist_sq(r, l)
+            if d2 > 20.25:                                                   # the 4.5 A cut-off of every typed contact
+                continue
+            dist = round(math.sqrt(d2), 2)
+            if 2.40 <= dist <= 4.00 and (key not in best or dist < best[key][0]):
+                best[key] = (dist, ri, li)
+    return {key: (ri, li) for key, (_dist, ri, li) in best.items()}
+
+
 def typed_interactions(receptor_atoms: Sequence[Dict[str, Any]], ligand_atoms: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Geometry-aware non-covalent interaction classification (H-bond, salt bridge, halogen bond, pi-stacking,
     metal coordination, hydrophobic contact, and steric clash telemetry) between receptor and ligand heavy atoms.
 
     A receptor metal ion is judged on its own (`_metal_pair`): a donor within bonding distance coordinates it (`metal_coordination`), an atom
-    that is too close is a clash, whatever the flat cut-off says for other atoms. A salt bridge needs a ligand atom that is charged by its
-    structure (`_ligand_charges`) and pi-stacking a flat ring on the ligand (`_flat_ring_atoms`) and the ring of an aromatic side chain
-    (any histidine form); a contact that is neither falls through to the hydrogen bond."""
+    that is too close is a clash, whatever the flat cut-off says for other atoms (magnesium and calcium are judged so for a donor only). A salt
+    bridge needs a ligand atom that is charged by its structure (`_ligand_charges`), and it is reported with the closest such pair of its
+    residue; pi-stacking needs a flat ring on the ligand (`_flat_ring_atoms`) and the ring of an aromatic side chain (any histidine form); a
+    contact that is neither falls through to the hydrogen bond."""
     rec_heavy = [a for a in receptor_atoms if a.get("element") != "H"]
     lig_heavy = [a for a in ligand_atoms if a.get("element") != "H"]
     if not rec_heavy or not lig_heavy:
@@ -2064,8 +2093,9 @@ def typed_interactions(receptor_atoms: Sequence[Dict[str, Any]], ligand_atoms: S
 
     interactions: List[Dict[str, Any]] = []
     seen_res_kind: set[Tuple[str, str, str, str]] = set()
+    salt_pair = _closest_salt_pairs(rec_heavy, lig_heavy, lig_charge, lo, hi)
 
-    for r in rec_heavy:
+    for ri, r in enumerate(rec_heavy):
         if not (lo[0] <= r["x"] <= hi[0] and lo[1] <= r["y"] <= hi[1] and lo[2] <= r["z"] <= hi[2]):
             continue
         r_el = r.get("element", "")
@@ -2106,17 +2136,15 @@ def typed_interactions(receptor_atoms: Sequence[Dict[str, Any]], ligand_atoms: S
                 })
                 continue
 
-            # 2. Salt bridge (charged side chain <-> an oppositely charged ligand group, 2.4 - 4.0 A)
-            if r_charge and 2.40 <= dist <= 4.00 and lig_charge.get(li) == ("pos" if r_charge == "neg" else "neg"):
-                key = (r_chain, r_num, r_res, "salt_bridge")
-                if key not in seen_res_kind:
-                    seen_res_kind.add(key)
-                    interactions.append({
-                        "kind": "salt_bridge", "chain": r_chain, "resnum": r_num, "resname": r_res,
-                        "receptor_atom": r_name, "ligand_atom": l_name, "ligand_atom_index": l_idx,
-                        "distance_A": dist, "angle_deg": None,
-                    })
-                    continue
+            # 2. Salt bridge (charged side chain <-> an oppositely charged ligand group, 2.4 - 4.0 A): one per residue, with its closest such pair;
+            #    the other pairs of the residue are what they are besides (a hydrogen bond, usually)
+            if salt_pair.get((r_chain, r_num, r_res)) == (ri, li):
+                interactions.append({
+                    "kind": "salt_bridge", "chain": r_chain, "resnum": r_num, "resname": r_res,
+                    "receptor_atom": r_name, "ligand_atom": l_name, "ligand_atom_index": l_idx,
+                    "distance_A": dist, "angle_deg": None,
+                })
+                continue
 
             # 3. Halogen bond (C-X ... O/N/S, X in Cl/Br/I, 2.6 - 3.8 A, angle >= 135 deg)
             if l_el in ("Cl", "Br", "I") and r_el in ("O", "N", "S") and 2.50 <= dist <= 3.80 and lig_nbs[li]:
@@ -2225,7 +2253,8 @@ def pose_plausibility_checks(
     1. `bond_lengths_ok`: Covalent heavy-atom bond lengths are within [0.95 A, cutoff] and no heavy atom is isolated when N >= 2.
     2. `intramolecular_clash_free`: Non-1,2 and non-1,3 heavy-atom pairs maintain >= 1.85 A separation.
     3. `intermolecular_clash_free`: Receptor-ligand heavy-atom pairs maintain >= 2.10 A separation (when receptor is present). A metal ion of
-       the receptor is judged by `_metal_pair`: a donor may sit as close as coordination puts it, a carbon may not come within 2.8 A.
+       the receptor is judged by `_metal_pair`: a donor may sit as close as coordination puts it, a carbon may not come within 2.8 A of a
+       transition metal (beside magnesium and calcium a carbon keeps the 2.10 A cut-off).
     4. `in_box`: Centroid sits inside the docking search box (when applicable).
 
     `receptor_grid` is the receptor's `_ReceptorGrid` when the caller checks many poses against one receptor (it is built from `receptor_atoms`
