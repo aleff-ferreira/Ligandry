@@ -153,6 +153,25 @@ def test_a_reference_over_16_mb_is_refused_without_reading_it_whole(client, monk
     assert all(0 < n <= (16 << 20) + 1 for n in reads)
 
 
+def test_a_molecule_set_upload_that_does_not_declare_its_length_is_still_held_to_the_limit(client, monkeypatch):
+    """The set upload checked only Content-Length; a chunked body has none. The size the parser counted is checked before the files are
+    copied into the data folder (the limit is made small here; the real one is 2 GB)."""
+    from ligandry.api import libraries
+    monkeypatch.setattr(libraries, "MAX_UPLOAD_BYTES", 1 << 20)
+    boundary = "xBOUNDARYx"
+    body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"big.smi\"\r\nContent-Type: text/plain\r\n\r\n").encode() \
+        + b"CCO ethanol\n" * (200_000) + f"\r\n--{boundary}--\r\n".encode()
+
+    def chunks():
+        for start in range(0, len(body), 65536):
+            yield body[start:start + 65536]
+
+    r = client.post("/api/libraries", content=chunks(), headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    assert "content-length" not in r.request.headers                                  # the premise: no declared length
+    assert r.status_code == 413 and r.json()["code"] == "E_UPLOAD_TOO_LARGE", r.text
+    assert client.get("/api/libraries").json() == []                                  # no set was made
+
+
 # ---- F269: the privacy and network settings are the server's rule, not only the page's ---------------------------------
 class _Answer(io.BytesIO):
     def __enter__(self):
