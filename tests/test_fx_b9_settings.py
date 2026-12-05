@@ -106,8 +106,7 @@ OUTBOUND_CALLERS = {                       # every module that opens a connectio
     "ligandry/api/outbound.py": {"pdb_fetch", "compound_lookup"},    # the opener of the two typed lookups of the API
     "ligandry/updater.py": {"update_checks"},
     "ligandry/system.py": {"connectivity_check"},
-    "ligandry/installer/probes.py": {"connectivity_check"},
-    "ligandry/installer/download.py": {"model_downloads"},
+    "ligandry/installer/download.py": {"model_downloads", "connectivity_check"},   # the installer's one opener (`settings_opener`): the downloads and the GitHub quota probe
     "ligandry/cli.py": set(),              # the launcher talks to the server it started, on 127.0.0.1
 }
 LOOKUP_ROUTES = {"ligandry/api/receptors.py": "pdb_fetch", "ligandry/api/libraries.py": "compound_lookup"}

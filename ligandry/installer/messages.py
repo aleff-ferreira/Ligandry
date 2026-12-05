@@ -19,7 +19,7 @@ SEVERITIES = ("info", "heads_up", "decision", "blocker", "failure", "invalid")
 
 # Codes the installer may emit (errors.py CODES plus the API-side ones used by the install endpoints) and their severity.
 SEVERITY: Dict[str, str] = {
-    "E_NET_UNREACHABLE": "blocker", "E_NET_HOST": "failure", "E_TLS": "failure", "E_LOCALHOST_PROXIED": "heads_up",
+    "E_NET_UNREACHABLE": "blocker", "E_NET_HOST": "failure", "E_TLS": "failure", "E_OFFLINE": "blocker", "E_LOCALHOST_PROXIED": "heads_up",
     "E_CHECKSUM_MISMATCH": "failure", "E_DISK_FULL": "blocker", "E_BUILD_FAILED": "failure", "E_ENV_FAILED": "failure",
     "E_LIB_MISSING": "failure", "E_GLIBC_TOO_OLD": "failure", "E_GLIBCXX_TOO_OLD": "failure", "E_DRIVER_TOO_OLD": "blocker",
     "E_WRONG_ARCH": "failure", "E_STATE_CORRUPT": "heads_up", "E_LOCKED": "blocker", "E_SUDO_NEEDED": "blocker",
@@ -50,6 +50,9 @@ FALLBACK: Dict[str, Dict[str, str]] = {
     "E_NET_HOST": {"title": "{host} is not answering", "cause": "No answer after {attempts} tries.", "effect": "Everything before this step is kept."},
     "E_TLS": {"title": "A secure connection could not be verified", "cause": "The certificate presented by {host} is not trusted by this computer.",
               "effect": "Downloads from {host} stop until the proxy's certificate file is chosen."},
+    "E_OFFLINE": {"title": "Needs the internet. Working offline is turned on in Network settings.",
+                  "cause": "Installing {component} downloads from {host}. Work offline is enabled.",
+                  "effect": "Nothing was downloaded. Finished parts are kept."},
     "E_LOCALHOST_PROXIED": {"title": "Your proxy also catches local connections", "cause": "A proxy is set and no_proxy does not list 127.0.0.1.",
                             "effect": "The browser may fail to reach Ligandry on this computer."},
     "E_CHECKSUM_MISMATCH": {"title": "The downloaded file is damaged", "cause": "{file} does not match its published checksum.",

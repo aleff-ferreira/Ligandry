@@ -478,6 +478,28 @@ def network_handlers(url: str) -> List[Any]:
     return handlers
 
 
+def network_environment() -> Dict[str, str]:
+    """The standard variables Settings, Network asks for in the environment of a program that fetches things itself (uv, micromamba, git, curl):
+    the proxy with its stored credentials (``HTTP_PROXY``, ``HTTPS_PROXY`` and their lower-case spellings, which curl reads first), the no-proxy
+    list (``NO_PROXY``) and the certificate file (``SSL_CERT_FILE``, ``REQUESTS_CA_BUNDLE``, ``CURL_CA_BUNDLE``, ``GIT_SSL_CAINFO``). Empty when
+    nothing is set, so a program keeps what the environment gave it. The password is in the address a child process is given, as every one of these
+    programs reads it; no answer of the API and no log line carries this mapping."""
+    network = effective()["network"]
+    env: Dict[str, str] = {}
+    proxy = proxy_url(with_credentials=True)
+    if proxy:
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+            env[name] = proxy
+        no_proxy = ",".join(entry.strip() for entry in str(network.get("no_proxy") or "").split(",") if entry.strip())
+        if no_proxy:
+            env["NO_PROXY"] = env["no_proxy"] = no_proxy
+    ca_file = network.get("ca_file")
+    if ca_file and Path(ca_file).is_file():
+        for name in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO"):
+            env[name] = str(ca_file)
+    return env
+
+
 def document(detected: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The public SettingsDoc of API_CONTRACT 4.23. ``detected`` is the computer's detected GPUs and threads with their
     source (the API supplies it from the cached host detection; the store never detects anything itself)."""
