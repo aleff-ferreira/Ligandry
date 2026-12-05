@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import re
 import statistics
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -104,6 +105,7 @@ class ReceptorInfo:
     hydrogens_will_add: Optional[bool] = None
     has_reference: bool = False
     redock: Optional[Dict[str, Any]] = None
+    selected_waters: List[str] = field(default_factory=list)     # the waters kept when `water_choice` is `selected`: the Methods paragraph names them
 
 
 def file_sha(path: Path) -> str:
@@ -178,7 +180,8 @@ def default_receptor_resolver(target) -> Optional[ReceptorInfo]:
                             {k: v for k, v in (choices.get("hetero") or {}).items() if v},
                             as_supplied=as_supplied, water_choice="keep" if as_supplied else choices.get("waters", "remove"),
                             ions=ions, histidines=histidines, hydrogens_will_add=hydrogens_will_add,
-                            has_reference=has_reference, redock=doc.get("redock"))
+                            has_reference=has_reference, redock=doc.get("redock"),
+                            selected_waters=[] if as_supplied or choices.get("waters") != "selected" else list(choices.get("selected_waters") or []))
     if target.path and Path(target.path).is_file():
         return ReceptorInfo(Path(target.path), Path(target.path).name, file_sha(Path(target.path)))
     return None
@@ -567,6 +570,21 @@ def _effective(engine: Engine, params: Dict[str, Any], chosen: Dict[str, Any], f
         out[key] = EffectiveParam(value=value, provenance=provenance, label=prop.get("title") or key, unit=xl.get("unit"),
                                   level=xl.get("level"))
     return out
+
+
+def engine_label(engine: Any, version: Optional[str]) -> str:
+    """The engine as the Methods paragraph names it: its name and the version of the build (`AutoDock-GPU v1.6`), without the name twice
+    (a build can report `gnina v1.3.3`); just the name when the version is not known."""
+    version = known_version(version)
+    rest = re.sub(rf"^(?:{re.escape(engine.name)}|{re.escape(engine.id)})\s*", "", version, flags=re.IGNORECASE) if version else ""
+    return f"{engine.name} {rest}" if rest else engine.name
+
+
+def _search_defaults(engine: Engine) -> Dict[str, Any]:
+    """The schema's default of every parameter that sets how long and how hard the engine searches (the annotation group `search_effort`): what an
+    engine uses for a setting that neither the preset nor the person set, which the Methods paragraph prints beside the ones they did."""
+    return {key: prop["default"] for key, prop in _schema_labels(engine).items()
+            if "default" in prop and str((prop.get("x-ligandry") or {}).get("group") or "").lower().replace(" ", "_") == "search_effort"}
 
 
 def _target_doc(receptor: ReceptorInfo, draft: Draft) -> PlanTarget:
@@ -1216,8 +1234,9 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                                    sample_ligand=sample_name))
         role = PRESET_NAMES[pid] if engine.id != "gnina" else ("re-scoring" if ed.params.get("cnn_scoring", "rescore") == "rescore" else PRESET_NAMES[pid])
         facts_engines.append((engine.name, role))
-        engine_methods.append((engine.name, f"{PRESET_NAMES[pid]}: " + ", ".join(
-            f"{k} {'on' if v is True else 'off' if v is False else v}" for k, v in sorted(params.items()) if k not in ("maps_fld",))))
+        searched = {**_search_defaults(engine), **{k: v for k, v in params.items() if k != "maps_fld"}}      # what sets the search, not only what was chosen
+        engine_methods.append((engine_label(engine, engine_versions.get(f"engine:{engine.id}")), f"{PRESET_NAMES[pid]}: " + ", ".join(
+            f"{k} {'on' if v is True else 'off' if v is False else v}" for k, v in sorted(searched.items()))))
         any_chosen_engine = any_chosen_engine or pid != "balanced" or bool(chosen)
 
     # ---- flexibility summary ----------------------------------------------------------------------
@@ -1327,8 +1346,11 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     # ---- the Sentence -----------------------------------------------------------------------------
     removed_phrases: List[str] = []
     kept: List[str] = []
+    selected_waters: List[str] = []
     if receptor is not None:
         water_choice = receptor.water_choice if receptor.id else draft.target.waters
+        if water_choice == "selected":
+            selected_waters = list(receptor.selected_waters if receptor.id else draft.target.selected_waters)
         hetero_answers = receptor.hetero_choices if receptor.as_supplied else {**receptor.hetero_choices, **draft.target.hetero}
         removed_groups = [g for g, choice in sorted(hetero_answers.items()) if choice == "remove"]
         kept = [g for g, choice in sorted(hetero_answers.items()) if choice == "keep"]
@@ -1371,7 +1393,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     )
     facts = {"n": len(active), "flex_clause": clause, "needs_box": needs_box_any, "chains": f"chains {join_names(receptor.chains)}" if receptor and receptor.chains else None,
              "receptor": receptor.name if receptor else None, "box": (box.size, box.center) if box else None, "engines": facts_engines,
-             "protein": protein_treatment, "removed": removed_phrases, "kept": kept, "seed": shared_seed,
+             "protein": protein_treatment, "removed": removed_phrases, "kept": kept, "selected_waters": selected_waters, "seed": shared_seed,
              "seed_status": "chosen" if any(ed.seed is not None for ed in draft.engines) else "default",
              "estimate": (total_high, total_evidence) if total_known and engine_plans else None, "policies": policy_texts, "remainder": remainder,
              "engines_status": "chosen" if any_chosen_engine else "default", "rigid_ack": ack_ok and rigid_requested,
