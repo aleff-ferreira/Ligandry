@@ -46,7 +46,14 @@ VERIFIER_NAMES = {"autodock-gpu-dock": "autodock-gpu", "gnina-dock": "gnina"}   
 _RE_GNINA_VERSION = re.compile(r"gnina (v?[\d.]+)")
 _RE_DEVICE_ID = re.compile(r"^(?:gpu-)?(\d+)(?:-[0-9a-f]+)?$")                     # 'gpu-0', 'gpu-0-ab12cd34' or '0'
 _TORCH_ENV = {"boltz2": "boltz2", "dynamicbind": "dynamicbind"}
+SELFTEST_ENGINES = ("autodock-gpu", "gnina", *_TORCH_ENV)                          # the engines `run_selftest` has a test for
 Log = Callable[[str], None]
+
+
+def has_selftest(engine_id: str) -> bool:
+    """Whether a self-test exists for the engine. The others (Vina-GPU) answer E_SELFTEST_UNAVAILABLE: not a verdict on the
+    engine, so the answer is never recorded as its self-test and never makes it Needs repair."""
+    return engine_id in SELFTEST_ENGINES
 
 
 def centroid(pdbqt: Path) -> tuple:
@@ -339,6 +346,7 @@ def run_selftest(engine_id: str, prefix: Path, probe_limits: bool = True, record
     else:
         _fail(doc, "E_SELFTEST_UNAVAILABLE", engine=engine.name, component=engine.component,
               reason=load().text("engines.selftest.none_yet", engine=engine.name))
+        record = False                      # that no test exists is not a test that failed: the answer is given, never stored
     return _finish(doc, record, data_dir)
 
 
