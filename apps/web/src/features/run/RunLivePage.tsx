@@ -11,6 +11,7 @@ import {
   keys,
   openStream,
   runQuery,
+  type Notice,
   type StreamEvent,
   type StreamHandle,
   type StreamState,
@@ -18,6 +19,7 @@ import {
 import { Funnel, RunPipelineStrip, Sparkline, engineStyle } from '../../shared/charts';
 import { formatCount, formatDecimal, formatDuration } from '../../shared/lib';
 import { copy } from '../../shared/messages';
+import { NoticeRow, groupNotices } from '../../shared/plan';
 import { useBreadcrumb, useFeature, usePageShortcut, useRunBanner } from '../../shared/shell';
 import {
   AnimatedNumber,
@@ -37,6 +39,7 @@ import {
   type FigureProps,
   type StateKind,
 } from '../../shared/ui';
+import { elapsedSeconds } from './elapsed';
 
 type FigureLike = FigureProps['figure'];
 
@@ -95,7 +98,7 @@ export function RunLivePage() {
   const { id = 'run-finished' } = useParams({ strict: false }) as { id?: string };
   const queryClient = useQueryClient();
   const stopKeepsPartial = useFeature('stop_keeps_partial');
-  const { data, error, isPending, refetch } = useQuery(runQuery(id));
+  const { data, error, isPending, refetch, dataUpdatedAt } = useQuery(runQuery(id));
 
   const [streamState, setStreamState] = useState<StreamState>('closed');
   const [laneHints, setLaneHints] = useState<Record<string, LiveLaneHint>>({});
@@ -455,19 +458,23 @@ export function RunLivePage() {
   const vLogs = logVirtualizer.getVirtualItems();
 
   const rawTiming = data as typeof data & {
-    started_at?: string | null;
-    created_at?: string | null;
-    finished_at?: string | null;
+    elapsed_s?: number | null;
     stage?: string | null;
     record_hash?: string | null;
+    notices?: Notice[];
+    notices_total?: number;
   };
-  const startIso = rawTiming.started_at ?? rawTiming.created_at ?? null;
-  const endIso = rawTiming.finished_at ?? null;
-  const startMs = startIso ? Date.parse(startIso) : NaN;
-  const endMs = endIso ? Date.parse(endIso) : NaN;
-  const elapsedSec = Number.isFinite(startMs)
-    ? Math.max(0, Math.round(((Number.isFinite(endMs) ? endMs : nowMs) - startMs) / 1000))
-    : null;
+  // The server's figure for how long the screen has worked (see ./elapsed): not a difference of two timestamps on two clocks.
+  const elapsedSec = elapsedSeconds({
+    serverElapsed: rawTiming.elapsed_s,
+    live: data.status === 'running' && !data.paused,
+    snapshotAtMs: dataUpdatedAt,
+    nowMs,
+  });
+  // Heads-ups the engines raised while the screen ran (a capture on a zinc pseudo-atom, a search that ended at its limit):
+  // the Problems count does not include them, so they are said here, grouped by cause.
+  const runNotices = rawTiming.notices ?? [];
+  const noticesTotal = Math.max(rawTiming.notices_total ?? 0, runNotices.length);
 
   return (
     <div className="content-gutter mx-auto w-full max-w-[var(--layout-content-max)] space-y-6 py-6" data-run-live={data.id}>
@@ -519,6 +526,24 @@ export function RunLivePage() {
 
       {reconciled?.reason ? (
         <Banner kind="heads_up" title={copy('results.live.reconciled', { reason: reconciled.reason })} />
+      ) : null}
+
+      {runNotices.length > 0 ? (
+        <section className="space-y-2" data-run-notices="" aria-labelledby="run-notices-title">
+          <h2 id="run-notices-title" className="legend">
+            {copy('results.live.notices_title')}
+          </h2>
+          <ul className="space-y-2">
+            {groupNotices(runNotices).map((group) => (
+              <NoticeRow key={group.key} notice={group.notices[0]!} count={group.notices.length} />
+            ))}
+          </ul>
+          {noticesTotal > runNotices.length ? (
+            <p className="text-xs text-ink-3">
+              {copy('results.live.notices_more', { shown: formatCount(runNotices.length), total: formatCount(noticesTotal) })}
+            </p>
+          ) : null}
+        </section>
       ) : null}
 
       {openDecisionCount > 0 ? (

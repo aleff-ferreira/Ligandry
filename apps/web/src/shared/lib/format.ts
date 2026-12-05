@@ -150,9 +150,9 @@ export function formatKiBounds(low_nM: number, high_nM: number): string {
   return `${kiPart(low_nM)} to ${kiPart(high_nM)}`;
 }
 
-/** Durations: `41 min`, `2 h 5 min`, `12 s`, `3 min 20 s`; sub-minute values keep seconds. */
+/** Durations: `41 min`, `2 h 5 min`, `12 s`, `3 min 20 s`; sub-minute values keep seconds. A value that is no duration (missing, not a number, negative) is an em dash, never `0 s`. */
 export function formatDuration(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) seconds = 0;
+  if (!Number.isFinite(seconds) || seconds < 0) return '—';
   const s = Math.round(seconds);
   if (s < 60) return `${s}${NBSP}s`;
   const h = Math.floor(s / 3600);
