@@ -371,3 +371,91 @@ describe('NEW.TARGET Keep and Remove on a cofactor or an ion (F157)', () => {
     expect(answers()).toEqual(['hetero_group:NA']);
   });
 });
+
+// ---- F156: a refused upload says what the server said ----------------------------------------------------------------------------------------------------
+
+describe('NEW.TARGET a refused protein upload (F156)', () => {
+  beforeEach(() => {
+    wizard.reset();
+    window.scrollTo = (() => undefined) as typeof window.scrollTo;
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    wizard.reset();
+  });
+
+  /** The body the server sent for a small molecule uploaded as a protein (checked on a throwaway server). */
+  const NOT_PROTEIN = {
+    code: 'T-NOT-PROTEIN',
+    severity: 'invalid',
+    title: 'This file looks like a small molecule, not a protein. Add it in the Molecules step.',
+    cause: null,
+    effect: 'Nothing was stored.',
+    fixes: [{ id: 'molecules', label: 'Add it in the Molecules step', kind: 'navigate', patch: null, to: 'molecules', command: null, check_ids: null, component: null }],
+    raw: null,
+    subject: null,
+    request_id: '39ffe79e',
+  };
+
+  async function mountUpload() {
+    const draft = f.draftDoc({ target: { receptor_id: null } as never });
+    wizard.bind({ transport: { listDrafts: async () => [draft], createDraft: async () => draft, patchDraft: async () => draft, computePlan: async () => f.planDoc({ draft_id: draft.id }), getPlan: async () => f.planDoc({ draft_id: draft.id }) } });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } });
+    client.setQueryData(keys.receptors(), { rows: [], next_cursor: null, total: 0 });
+    client.setQueryData(keys.engines(), []);
+    client.setQueryData(keys.defaults(), f.defaultsDoc());
+    client.setQueryData(keys.settings(), { storage: { upload_roots: [] }, network: { work_offline: false }, privacy: { pdb_fetch: true } });
+    client.setQueryData(keys.network(), { online: true });
+    vi.spyOn(api, 'GET').mockImplementation((async () => ({ data: {}, error: undefined, response: new Response(null, { status: 200 }) })) as never);
+    const root = createRootRoute({ component: () => <Outlet /> });
+    const route = createRoute({ getParentRoute: () => root, path: '$', component: () => <NewTargetPage /> });
+    const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: ['/screens/new/target'] }) });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <CapabilitiesProvider flags={{}} loaded={true}>
+          <TooltipProvider>
+            <ToastProvider>
+              <RouterProvider router={router} />
+            </ToastProvider>
+          </TooltipProvider>
+        </CapabilitiesProvider>
+      </QueryClientProvider>,
+    );
+    await router.load();
+    return view;
+  }
+  const dropFile = async (container: HTMLElement) => {
+    const input = await waitFor(() => {
+      const el = container.querySelector('input[type="file"]');
+      if (!el) throw new Error('no file input yet');
+      return el as HTMLInputElement;
+    });
+    fireEvent.change(input, { target: { files: [new File(['HETATM    1  C1  LIG A   1       0.000   0.000   0.000  1.00  0.00           C\nEND\n'], 'lig.pdb', { type: 'chemical/x-pdb' })] } });
+  };
+
+  it('shows the server\'s own title, what it affected and its fix (a way to the Molecules step), not "Something went wrong" with an object as the cause, and offers no Try again for a refusal that repeats', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(NOT_PROTEIN), { status: 422, headers: { 'Content-Type': 'application/json' } })));
+    const { container } = await mountUpload();
+
+    await dropFile(container);
+
+    expect(await screen.findByText(NOT_PROTEIN.title)).toBeTruthy();
+    expect(screen.getByText('Nothing was stored.')).toBeTruthy();
+    expect(screen.queryByText('Something went wrong.')).toBeNull();
+    expect(container.textContent).not.toContain('[object Object]');
+    const fix = screen.getByRole('link', { name: 'Add it in the Molecules step' });
+    expect(fix.getAttribute('href')).toBe('/screens/new/molecules');
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  });
+
+  it('says that Ligandry did not answer, and offers Try again, when the request never got an answer', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+    const { container } = await mountUpload();
+
+    await dropFile(container);
+
+    expect(await screen.findByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(container.querySelector('[data-error-code="NETWORK"]')).toBeTruthy();
+  });
+});
