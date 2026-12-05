@@ -5,7 +5,7 @@ import * as RadixHoverCard from '@radix-ui/react-hover-card';
 import * as RadixPopover from '@radix-ui/react-popover';
 import * as RadixTooltip from '@radix-ui/react-tooltip';
 import { X } from 'lucide-react';
-import { forwardRef, useRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { forwardRef, useEffect, useLayoutEffect, useRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { copy } from '../messages';
 import { Button } from './Button';
 import { cn } from './cn';
@@ -34,6 +34,35 @@ function useReturnFocus(onCloseAutoFocus?: (event: Event) => void) {
       if (target?.isConnected) target.focus();
     },
   };
+}
+
+/**
+ * The same rule for an overlay whose content cannot be given `onCloseAutoFocus`: the command palette is cmdk's own dialog, which passes Radix nothing of the kind. Called with the
+ * overlay's `open`, it remembers what had the focus when `open` turned true, and hands the focus back when it turns false, under the rules of `useReturnFocus` (an opener that is gone,
+ * nothing focused when it opened, or a focus that something put somewhere by then, are left alone). The layout effect runs before every passive effect, the focus scope's that moves the
+ * focus into the overlay among them; the give-back waits a tick, so that it comes after the focus scope's own (Radix's, with no Trigger to go to) and after the action the person chose.
+ * The overlay must move the focus in an effect, as Radix's scope and the palette do: `autoFocus` acts in the same commit, before the layout effects, and the opener would not be seen.
+ */
+export function useReturnFocusOnClose(open: boolean): void {
+  const opener = useRef<HTMLElement | null>(null);
+  const wasOpen = useRef(false);
+  const timer = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    window.clearTimeout(timer.current);
+    if (open && !wasOpen.current) {
+      const active = document.activeElement;
+      opener.current = active instanceof HTMLElement && active !== document.body ? active : null;
+    } else if (!open && wasOpen.current) {
+      const target = opener.current;
+      opener.current = null;
+      timer.current = window.setTimeout(() => {
+        const active = document.activeElement;
+        if ((!active || active === document.body) && target?.isConnected) target.focus();
+      }, 0);
+    }
+    wasOpen.current = open;
+  }, [open]);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
 }
 
 /**
