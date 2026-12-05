@@ -40,6 +40,7 @@ from ..system import detect
 from . import errors
 from .machine import STARTED_MONOTONIC
 from .session import SessionGuard
+from .uploadlimit import UploadLimit
 
 # Included first, in this order, so a more specific router never hides behind a generic one; every other module
 # under ligandry.api with a `router` follows alphabetically.
@@ -234,6 +235,7 @@ def build_app(directory: Optional[Path] = None) -> FastAPI:
     directory = directory or web_dir()
     app = FastAPI(title="Ligandry", version=__version__, docs_url=None, redoc_url=None)      # see the module docstring
     errors.install(app)
+    app.add_middleware(UploadLimit)               # the guards are added inside out: the session guard sees a request first, then this one
     app.add_middleware(SessionGuard)
     for _name, router in _routers():
         app.include_router(router)

@@ -389,7 +389,7 @@
   "engines.msa_server.question": "Boltz-2 needs an evolutionary alignment of your protein. Use the free ColabFold server (your protein's sequence is sent to api.colabfold.com), choose your own alignment file, or skip it (less accurate).",
   "engines.msa_server.option.server.label": "Use the ColabFold server",
   "engines.msa_server.option.server.consequence": "Your protein's sequence is sent to api.colabfold.com once; the alignment is kept for later screens.",
-  "engines.msa_server.option.server.offline": "This computer is offline, so the server cannot be reached.",
+  "engines.msa_server.option.server.offline": "Work offline is on in Settings, Network, so nothing is sent to the server.",
   "engines.msa_server.option.file.label": "Choose my own alignment file",
   "engines.msa_server.option.file.consequence": "An .a3m or .csv file you already have; nothing leaves this computer.",
   "engines.msa_server.option.empty.label": "Skip the alignment",
@@ -502,6 +502,22 @@
   "engines.B2-LIG-SIZE.title": "Boltz-2's affinity module stops at {limit} heavy atoms",
   "engines.B2-LIG-SIZE.cause": "{n} molecules are over {trained} heavy atoms, where the affinity model was not trained (hard limit {limit}). Boltz-2 counts the atoms that are not hydrogens.",
   "engines.B2-LIG-SIZE.effect": "Affinity values for those molecules are missing or unreliable.",
+  "engines.B2-MSA-OFFLINE.title": "Boltz-2 would send your protein's sequence to a server while Work offline is on",
+  "engines.B2-MSA-OFFLINE.cause": "Unless you give it an alignment, Boltz-2 asks the ColabFold server (api.colabfold.com) for one and sends it the sequence. Settings, Network: Work offline is on, so nothing may leave this computer.",
+  "engines.B2-MSA-OFFLINE.effect": "Nothing starts for Boltz-2 until its alignment comes from a file you give or is skipped. Nothing was sent.",
+  "engines.B2-MSA-OFFLINE.fixes": [
+    {
+      "id": "skip_alignment",
+      "label": "Skip the alignment (less accurate; nothing leaves this computer)",
+      "kind": "apply"
+    },
+    {
+      "id": "own_alignment",
+      "label": "Use my own alignment file",
+      "kind": "navigate",
+      "to": "engines"
+    }
+  ],
   "engines.DB-POSES-LOST.title": "This engine's poses are not saved yet",
   "engines.DB-POSES-LOST.cause": "The adapter returns scores but no pose files.",
   "engines.DB-POSES-LOST.effect": "The pose tab stays empty for DynamicBind.",

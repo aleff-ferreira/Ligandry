@@ -7,14 +7,16 @@ Two standalone pipeline flavours:
               cluster only needs the tools themselves (RDKit/Meeko, AutoGrid4, AutoDock-GPU, GNINA, PDB2PQR for receptors
               without hydrogens). An engine with no stage here is named in the script's header with its parameters.
   "thesis"    the seven-stage peptide pipeline of the thesis (seqkit, S4PRED, MODPEP, Open Babel GAFF, MGLTools,
-              AutoGrid4, AutoDock-GPU), for sites that have those tools.
+              AutoGrid4, AutoDock-GPU), for sites that have those tools. A receptor that is already a PDBQT (the prepared one the
+              zip of a Ligandry screen carries) is used as it is; a PDB is prepared with MGLTools.
 
 Every value is validated or shell-quoted; tool locations default to names on PATH and can be overridden from the
 environment (`AUTODOCK_GPU=/opt/ad/autodock_gpu ./pipeline_run.sh`) instead of being baked in.
 
 The command lines of the engines are built by the adapters that run them in Ligandry (`AutoDockGPU.build_batch_command`,
 `Gnina.build_command`), so a script passes the flags the screen passed. Only the file names and, for AutoDock-GPU, the three
-values a person edits (`$NRUN`, `$DEVICE`, `$SEED`) are the script's own.
+values a person edits (`$NRUN`, `$DEVICE`, `$SEED`) are the script's own. The molecules are prepared with `$CONFORMER_SEED`, the seed the
+screen prepared them with (the plan's conformer seed, `plan.planner.conformer_seed_of`), which is not any engine's seed.
 
 File names that are not absolute (`inputs/library.smi`) are read from the folder that holds the script, or for SLURM (which
 runs a copy of the script from its spool folder) the folder `sbatch` was run from; the script resolves them before it
@@ -36,6 +38,27 @@ _HERE = Path(__file__).parent
 def _sh(value: Any) -> str:
     """One shell word: single-lined and quoted."""
     return shlex.quote(str(value).replace("\r", " ").replace("\n", " ").strip())
+
+
+STAGE_LINE = re.compile(r"(?=.*\S)[A-Za-z0-9 _./:=,+@%-]{1,200}")    # one plain command: no quote, `$`, backtick, `;`, `&`, `|`, `<`, `>`, `(`, `)`, `\`, `#`, glob or new line
+MAX_STAGES = 20
+
+
+def _stage_lines(value: Any) -> List[str]:
+    """`extra_stages` of a configuration a caller gave (the config door of `POST /api/export/script`): a list of at most 20 lines, each one plain
+    command of at most 200 letters, digits, spaces and `. _ / : = , + @ % -`, added to the script as they are. Anything else is refused, and the
+    reason does not repeat it: a line that can chain, redirect, expand or end would make the script run what nobody wrote. The code Ligandry writes for a
+    screen (GNINA's stage) is not given this way."""
+    if value is None or value == [] or value == "":
+        return []
+    if not isinstance(value, list):
+        raise ValueError("extra_stages must be a list of command lines")
+    if len(value) > MAX_STAGES:
+        raise ValueError(f"extra_stages holds at most {MAX_STAGES} lines")
+    for line in value:
+        if not isinstance(line, str) or not STAGE_LINE.fullmatch(line):
+            raise ValueError("every line of extra_stages must be one plain command of at most 200 letters, digits, spaces and . _ / : = , + @ % -")
+    return list(value)
 
 
 def _triple(value: Any, name: str) -> Tuple[float, float, float]:
@@ -105,9 +128,10 @@ GRID_NPTS="@@NPTS@@"               # AutoGrid intervals (even); the box is NPTS 
 SPACING=@@SPACING@@
 NRUN=@@NRUN@@
 DEVICE=@@DEVICE@@                  # AutoDock-GPU --devnum: 1, 2, ... or all
+SEED=@@SEED@@                      # AutoDock-GPU --seed
 """
 
-LIGANDRY_SETTINGS = r"""SEED=@@SEED@@
+LIGANDRY_SETTINGS = r"""CONFORMER_SEED=@@CONFORMER_SEED@@   # RDKit ETKDG seed of the 3D conformers (the seed the screen prepared its molecules with)
 PH=@@PH@@
 
 PYTHON="${PYTHON:-python3}"
@@ -164,7 +188,7 @@ echo "[2/5] Ligands" | tee -a summary.txt
 cat > prep/meeko_worker.py <<'LIGANDRY_MEEKO_WORKER'
 @@WORKER@@
 LIGANDRY_MEEKO_WORKER
-"$PYTHON" - "$LIBRARY" "$WORKDIR/ligands" "$SEED" > prep/job.json <<'PY'
+"$PYTHON" - "$LIBRARY" "$WORKDIR/ligands" "$CONFORMER_SEED" > prep/job.json <<'PY'
 import json, re, sys
 from pathlib import Path
 library, outdir, seed = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
@@ -252,10 +276,14 @@ echo "[5/5] Results" | tee -a summary.txt
 cat > prep/dlg.py <<'LIGANDRY_DLG_PARSER'
 @@DLG@@
 LIGANDRY_DLG_PARSER
+cat > prep/csvtext.py <<'LIGANDRY_CSV_TEXT'
+@@CSV_TEXT@@
+LIGANDRY_CSV_TEXT
 "$PYTHON" - <<'PY' | tee -a summary.txt
 import csv, sys
 from pathlib import Path
 sys.path.insert(0, "prep")
+from csvtext import csv_text_cell
 from dlg import format_ki, parse_dlg
 rows = []
 for path in sorted(Path("docking").glob("*.dlg")):
@@ -266,7 +294,7 @@ rows.sort(key=lambda row: row[1])
 with open("results.csv", "w", newline="") as fh:
     w = csv.writer(fh)
     w.writerow(["ligand", "best_energy_kcal_mol", "estimated_ki", "rotatable_bonds", "top_cluster_size", "runs"])
-    w.writerows(rows)
+    w.writerows([[csv_text_cell(row[0]), *row[1:]] for row in rows])      # a molecule name that starts like a formula is not run by a spreadsheet
 print(f"{len(rows)} docked ligand(s); best first:")
 for row in rows[:10]:
     print(f"  {row[0]:<24} {row[1]:>8.2f} kcal/mol   Ki {row[2]}")
@@ -339,18 +367,20 @@ def _adg_flags(config: Dict[str, Any]) -> str:
     return " ".join(words)
 
 
-def _ligandry_script(config: Dict[str, Any], slurm: bool = False) -> str:
+def _ligandry_script(config: Dict[str, Any], slurm: bool = False, stage_code: str = "") -> str:
     adg, gnina = bool(config.get("autodock_gpu", True)), bool(config.get("gnina"))
+    lines = _stage_lines(config.get("extra_stages"))
     flex = config.get("flexibility")
     if flex is not None and not isinstance(flex, dict):
         raise ValueError("flexibility must be an object")
     formats = ["pdbqt"] + (["sdf"] if config.get("want_sdf") else [])
     values: Dict[str, str] = {
         "HERE": _here(slurm), "WORKDIR": _sh(config["workdir"]), "RECEPTOR": _sh(config["receptor"]), "LIBRARY": _sh(config["library"]),
-        "SEED": str(int(config.get("seed", 42))), "PH": f"{float(config.get('ph', 7.4)):g}",
+        "SEED": str(int(config.get("seed", 42))), "CONFORMER_SEED": str(int(config.get("conformer_seed", config.get("seed", 42)))),
+        "PH": f"{float(config.get('ph', 7.4)):g}",
         "FLEX_JSON": repr(json.dumps(flex, sort_keys=True)), "FORMATS": json.dumps(formats),
         "WORKER": _embed(_HERE / "prep" / "meeko_worker.py", "LIGANDRY_MEEKO_WORKER"),
-        "EXTRA_STAGES": str(config.get("extra_stages") or "")}
+        "EXTRA_STAGES": stage_code + ("\n# ---- extra stages of the configuration ----\n" + "\n".join(lines) + "\n" if lines else "")}
     flow = ["receptor"] + (["AutoGrid4 maps"] if adg else []) + ["ligands (RDKit + Meeko)"] + (["AutoDock-GPU (batch mode)"] if adg else []) \
         + (["GNINA"] if gnina else [])
     values["FLOW"] = " -> ".join(flow)
@@ -365,7 +395,7 @@ def _ligandry_script(config: Dict[str, Any], slurm: bool = False) -> str:
             device = str(int(device))
         values.update({"CENTER": "%g %g %g" % center, "NPTS": "%d %d %d" % _grid_npts(config, spacing), "SPACING": f"{spacing:g}",
                        "NRUN": str(int(config.get("nrun", 20))), "DEVICE": _sh(device), "AD_FLAGS": _adg_flags(config),
-                       "DLG": _embed(_HERE / "dlg.py", "LIGANDRY_DLG_PARSER")})
+                       "DLG": _embed(_HERE / "dlg.py", "LIGANDRY_DLG_PARSER"), "CSV_TEXT": _embed(_HERE / "csvtext.py", "LIGANDRY_CSV_TEXT")})
         parts.append(LIGANDRY_ADG_SETTINGS)
     parts.append(LIGANDRY_SETTINGS)
     parts.append(LIGANDRY_ADG_TOOLS if adg else "")
@@ -481,8 +511,15 @@ if [ -n "$CONTROL" ] && [ -f "$CONTROL" ]; then cp "$CONTROL" "$LIGANDS/"; fi
 echo -e "\n[Stage 6/7] Preparing receptor and affinity grid maps..." | tee -a "$SUMMARY"
 cd "$RECEPTOR_DIR"
 cp "$RECEPTOR" .
-RECEPTOR_NAME=$(basename "$RECEPTOR" .pdb)
-"$PYSH" "$PREC" -r "$RECEPTOR" -A bonds_hydrogens -U nphs_lps
+case "$RECEPTOR" in
+  *.pdbqt)       # a receptor that is already a PDBQT (the prepared one an export of a Ligandry screen carries) is used as it is
+    RECEPTOR_NAME=$(basename "$RECEPTOR" .pdbqt)
+    ;;
+  *)             # a PDB is prepared with MGLTools, as in the thesis
+    RECEPTOR_NAME=$(basename "$RECEPTOR" .pdb)
+    "$PYSH" "$PREC" -r "$RECEPTOR" -A bonds_hydrogens -U nphs_lps
+    ;;
+esac
 GPF_LIGAND="${CONTROL:-$(find "$LIGANDS" -name '*.pdbqt' | head -n 1)}"
 "$PYSH" "$PGPF" -l "$GPF_LIGAND" -r "$RECEPTOR_NAME.pdbqt" \
     -p ligand_types="$LIGAND_TYPES" -p npts="$GRID_NPTS" -p gridcenter="$GRID_CENTER" -p spacing="$GRID_SPACING" \
@@ -517,15 +554,18 @@ def _thesis_script(config: Dict[str, Any], slurm: bool = False) -> str:
 
 
 # ---------------------------------------------------------------------------------------------------
-def generate_bash_script(config: Dict[str, Any], flavor: str = "ligandry", slurm: bool = False) -> str:
+def generate_bash_script(config: Dict[str, Any], flavor: str = "ligandry", slurm: bool = False, *, stage_code: str = "") -> str:
     """A standalone bash pipeline for `config` (workdir, receptor, library, grid_center, grid_size or grid_npts, ...).
-    `slurm` reads relative file names from the folder `sbatch` was run from (see the module's note) and is set by `generate_slurm_script`."""
+    `slurm` reads relative file names from the folder `sbatch` was run from (see the module's note) and is set by `generate_slurm_script`.
+    `stage_code` is script the server wrote for a screen (`generate_run_script`); it is an argument and never a key of `config`, which is the
+    caller's, and whose `extra_stages` is checked (`_stage_lines`)."""
     if flavor not in FLAVORS:
         raise ValueError(f"flavor must be one of {FLAVORS}")
-    return _ligandry_script(config, slurm) if flavor == "ligandry" else _thesis_script(config, slurm)
+    _stage_lines(config.get("extra_stages"))                         # a bad value is refused for either flavour
+    return _ligandry_script(config, slurm, stage_code) if flavor == "ligandry" else _thesis_script(config, slurm)
 
 
-def generate_slurm_script(config: Dict[str, Any], flavor: str = "ligandry") -> str:
+def generate_slurm_script(config: Dict[str, Any], flavor: str = "ligandry", *, stage_code: str = "") -> str:
     """The bash pipeline behind a SLURM header (partition, GPUs, CPUs, memory, time limit)."""
     def word(key: str, default: str) -> str:
         value = str(config.get(key, default))
@@ -539,7 +579,7 @@ def generate_slurm_script(config: Dict[str, Any], flavor: str = "ligandry") -> s
               f"#SBATCH --time={word('time_limit', '24:00:00')}\n#SBATCH --output=%x_%j.log\n#SBATCH --error=%x_%j.err\n\n"
               'echo "SLURM job $SLURM_JOB_ID on $(hostname) at $(date); CUDA devices: ${CUDA_VISIBLE_DEVICES:-unset}"\n'
               "# Load site modules here, e.g.:  module load cuda  (and the tools your cluster provides)\n\n")
-    body = generate_bash_script(config, flavor, slurm=True)
+    body = generate_bash_script(config, flavor, slurm=True, stage_code=stage_code)
     return header + body.split("\n", 1)[1]
 
 
@@ -649,9 +689,13 @@ def run_script_config(run: Dict[str, Any], library: str, workdir: str, receptor:
     seed = _first(params.get("seed"), (seeds.get("autodock-gpu") or {}).get("value"), ((adg or {}).get("seeds") or [None])[0]) if adg else None
     if seed is None:
         seed = (planned + recorded + [42])[0]
+    from .plan.planner import conformer_seed_of
+    record = run.get("record") if isinstance(run.get("record"), dict) else {}
+    shape_seed = ((record.get("plan") or {}).get("molecules") or {}).get("shape_seed")
     out: Dict[str, Any] = {"workdir": workdir, "receptor": receptor or _receptor_name(config.get("receptor")), "library": library,
                            "grid_center": list(box["center"]), "grid_size": list(box["size"]),
                            "grid_spacing": config.get("grid_spacing", 0.375), "ph": config.get("ph", 7.4), "seed": int(seed),
+                           "conformer_seed": conformer_seed_of(config.get("conformer_seed"), shape_seed),              # as the runner starts a screen (api/runs.py)
                            "flexibility": config.get("flexibility"), "want_sdf": "gnina" in engines,
                            "autodock_gpu": adg is not None, "gnina": "gnina" in engines}
     if adg is not None:                                                  # only an AutoDock-GPU screen has its stages and its parameters
@@ -677,7 +721,7 @@ def run_script_config(run: Dict[str, Any], library: str, workdir: str, receptor:
             extra_stages += (f"\n# ---- {eid}: not exported as a stage in this version; its effective parameters are listed in the header "
                              f"and its recorded command line is above. ----\n")
     out["header"] = redact("\n".join(header)) + "\n"                    # the recorded command lines name the server's folders
-    out["extra_stages"] = extra_stages
+    out["stage_code"] = extra_stages                                     # the server's own script for the other engines: handed to the generator, not read from a config
     return out
 
 
@@ -688,7 +732,7 @@ def generate_run_script(run: Dict[str, Any], fmt: str = "bash", flavor: str = "l
         raise ValueError(reason)
     config = run_script_config(run, library, workdir, receptor)
     make = generate_bash_script if fmt == "bash" else generate_slurm_script
-    script = make(config, flavor)
+    script = make(config, flavor, stage_code=config.get("stage_code", ""))
     lines = script.split("\n")
     cut = 1
     while cut < len(lines) and lines[cut].startswith("#SBATCH"):      # SLURM reads its directives before any other line

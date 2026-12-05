@@ -106,6 +106,7 @@
   "errors.E_TOO_LARGE.json_body.title": "This JSON request is too large",
   "errors.E_TOO_LARGE.json_body.cause": "Ligandry reads a JSON request of up to {limit}.",
   "errors.E_TOO_LARGE.json_body.effect": "Nothing was changed.",
+  "errors.E_TOO_LARGE.reference.title": "A reference molecule file is at most {limit}.",
   "errors.E_CONTENT_TYPE.title": "Ligandry cannot read this kind of request",
   "errors.E_CONTENT_TYPE.cause": "{detail}",
   "errors.E_CONTENT_TYPE.effect": "Nothing was changed.",
@@ -275,6 +276,15 @@
   "errors.E_UPLOAD_TOO_LARGE.cause": "{detail}",
   "errors.E_UPLOAD_TOO_LARGE.effect": "Nothing was uploaded.",
   "errors.E_UPLOAD_TOO_LARGE.todo": "Split the files, or upload fewer at once.",
+  "errors.E_UPLOAD_TOO_LARGE.body.title": "This upload is larger than the {limit} limit.",
+  "errors.E_UPLOAD_TOO_LARGE.fixes": [
+    {
+      "id": "split",
+      "label": "Upload the set in parts",
+      "kind": "navigate",
+      "to": "molecules"
+    }
+  ],
   "errors.NO_ENGINE.title": "No ready engine for this example",
   "errors.NO_ENGINE.cause": "{detail}",
   "errors.NO_ENGINE.effect": "The example cannot start.",

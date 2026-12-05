@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from .. import settings as _settings
 from ..engines import REGISTRY, BatchEngine, BatchSpec, Box, Engine, JobSpec, Ligand
 from ..engines import params as _engine_params
 from ..engines import rules as _rules
@@ -829,7 +830,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         if "needs_box_or_reference" in caps and ed.params.get("autobox_ligand") and box is not None:
             decisions.append(D.box_conflict(engine.id, engine.name))
         if engine.id == "boltz2" and not ed.params.get("msa") and not ed.params.get("use_msa_server"):
-            decisions.append(D.msa_server(engine.id))
+            decisions.append(D.msa_server(engine.id, online=not _settings.work_offline()))
         if box is not None and "needs_grid_maps" in caps:
             spec = GridSpec.from_box(box, draft.pocket.spacing)
             limits = limits_by_engine.get(engine.id)
@@ -1252,7 +1253,8 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
             has_reference=bool((receptor is not None and receptor.has_reference) or draft.pocket.reference_file_id),
             receptor_chains=len(receptor.chains) if receptor is not None and receptor.chains else 1,
             receptor_chain_used=receptor.chains[0] if receptor is not None and receptor.chains else None,
-            workers=ed.workers or 1, cpu_count=os.cpu_count())
+            workers=ed.workers or 1, cpu_count=os.cpu_count(), online=not _settings.work_offline(),
+            msa_choice=_rules.msa_choice_of(params) if engine.id == "boltz2" else None)
         engine_rules = _rule_notices(engine, rule_ctx, next(i for i, e in enumerate(draft.engines) if e.id == engine.id), seeds[engine.id])
         said = {n.id for n in engine_rules}                           # the engine's own check of its schema (`ligandry.engines.params`) says a value first, and in its own words
         named = {field for n in engine_rules if n.severity == "blocker" for field in _rules.RULE_META.get(n.code, {}).get("fields", ())}   # a rule that names the field says it with its fix

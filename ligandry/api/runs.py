@@ -28,6 +28,7 @@ from fastapi import APIRouter, Header, Query
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from .. import settings
 from ..engines import REGISTRY, Box, Ligand
 from ..engines import params as engine_params
 from ..engines import rules as engine_rules
@@ -555,7 +556,8 @@ def legacy_gate(body: RunIn, ligands: List[Ligand]) -> Dict[str, Any]:
                        "`flexibility.mode` is `rigid` and `flexibility.ack` is missing (UX_SPEC 5.4).")
     for entry in body.engines:                      # what the engine itself would stop at (F076, F079): the planner's blockers, for a body that has no plan
         context = engine_rules.Context(params=dict(entry.params), workers=entry.workers, cpu_count=os.cpu_count(),
-                                       box_size=body.box.size if body.box else None)
+                                       box_size=body.box.size if body.box else None, online=not settings.work_offline(),
+                                       msa_choice=engine_rules.msa_choice_of(entry.params) if entry.engine_id == "boltz2" else None)
         by_rule = engine_rules.blockers(entry.engine_id, context)
         stops = [*engine_params.beyond_the_rules(engine_params.problems(REGISTRY[entry.engine_id], entry.params,
                                                                         entry.seeds or body.seeds.get(entry.engine_id, [])), by_rule), *by_rule]

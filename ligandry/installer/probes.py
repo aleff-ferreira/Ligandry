@@ -15,9 +15,10 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from .. import settings
 from ..runtime import CudaProbe, cudart_probe
 from ..system import SystemInfo, localhost_proxied, measure_speed, probe_hosts, sudo_state
-from .download import UV_URL, UV_VERSION, uv_triple
+from .download import UV_URL, UV_VERSION, settings_opener, uv_triple
 
 RATE_LIMIT_URL = "https://api.github.com/rate_limit"           # documented as not counted against the quota [N]
 
@@ -29,7 +30,9 @@ class HostProbes:
         self.system = system
 
     def network(self, hosts: List[str], timeout: float = 3.0) -> Dict[str, Dict[str, Any]]:
-        return probe_hosts(hosts, timeout)
+        """One request per host, through the proxy and with the certificate file of Settings, Network (the environment's, when none is set)."""
+        network = settings.effective()["network"]
+        return probe_hosts(hosts, timeout, proxy=settings.proxy_url(with_credentials=True), ca_file=network.get("ca_file"), no_proxy=network.get("no_proxy"))
 
     def speed(self) -> Optional[float]:
         """Bytes per second from a ranged download of at most 2 MB of a release file, capped at 3 s."""
@@ -60,7 +63,7 @@ class HostProbes:
     def github_rate_limit(self, timeout: float = 3.0) -> Optional[Dict[str, Any]]:
         try:
             req = urllib.request.Request(RATE_LIMIT_URL, headers={"User-Agent": "ligandry"})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with settings_opener(req, timeout=timeout) as resp:                       # through the proxy and the certificate file of Settings, Network
                 core = json.load(resp)["resources"]["core"]
             return {"limit": core["limit"], "remaining": core["remaining"], "reset": core["reset"],
                     "reset_in_s": max(0, int(core["reset"] - time.time()))}

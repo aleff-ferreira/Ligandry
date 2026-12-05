@@ -51,8 +51,8 @@ class Context:
     gpu_compute_capabilities: Sequence[str] = ()   # "12.0", ...
     opencl_available: Optional[bool] = None        # None: not detected
     wsl: bool = False
-    online: bool = True
-    msa_choice: Optional[str] = None               # "server" | "file" | "empty" | None (not decided yet)
+    online: bool = True                            # False while Settings, Network: Work offline is on (the contexts that read a draft set it)
+    msa_choice: Optional[str] = None               # "server" | "file" | "empty" | None (not read from any parameters): what Boltz-2's alignment is
 
     @property
     def n(self) -> int:
@@ -232,6 +232,21 @@ def b2_not_docking(ctx: Context) -> Optional[Dict[str, Any]]:
     return notice("B2-NOT-DOCKING", "info", subject=_subject("boltz2"), evidence=ENGINE_DOCS, persistent=True)
 
 
+def msa_choice_of(params: Dict[str, Any]) -> str:
+    """What the alignment of a Boltz-2 run is, read from the parameters the adapter is given: `server` (the adapter's default), `empty` or a file."""
+    msa = params.get("msa", "server")
+    return "server" if msa == "server" else "empty" if msa == "empty" else "file"
+
+
+def b2_msa_offline(ctx: Context) -> Optional[Dict[str, Any]]:
+    """Work offline is on and the alignment would come from the ColabFold server, which is sent the protein's sequence (UX_SPEC 7.4: Work
+    offline stops every feature that contacts a host; the alignment is fetched by the engine itself, so only the plan can stop it)."""
+    if ctx.online or ctx.msa_choice != "server":
+        return None
+    patch = [{"op": "replace", "path": "/msa", "value": "empty"}]
+    return notice("B2-MSA-OFFLINE", "blocker", subject=_subject("boltz2"), fixes={"skip_alignment": {"kind": "apply", "patch": patch}})
+
+
 def msa_server_decision(ctx: Context) -> Optional[Dict[str, Any]]:
     """The Boltz-2 alignment Decision (UX_SPEC 4.4): no default, three options, the server one disabled offline."""
     if ctx.msa_choice in ("server", "file", "empty"):
@@ -270,7 +285,7 @@ RULES: Dict[str, Sequence[Rule]] = {
     "autodock-gpu": (adg_ls_heur, adg_ls_not_docking, adg_runs_low, x_rec_rigid),
     "gnina": (gn_flex_pair, gn_cnn_invalid, gn_cnn_slow, gn_cpu_oversub, gn_exh_box, gn_rank, x_rec_rigid),
     "vina-gpu": (vg_no_opencl, vg_box, x_rec_rigid),
-    "boltz2": (b2_chains, b2_lig_size, b2_not_docking),
+    "boltz2": (b2_chains, b2_lig_size, b2_msa_offline, b2_not_docking),
     "dynamicbind": (db_blind, db_no_relax, db_score_dir),
 }
 ALWAYS: Dict[str, Sequence[str]] = {          # notices that hold regardless of settings (shown on the engine card)
@@ -297,6 +312,7 @@ RULE_META: Dict[str, Dict[str, Any]] = {
     "B2-CHAINS": {"engine": "boltz2", "severity": "heads_up", "fields": ["protein_chain"], "values": {}},
     "B2-LIG-SIZE": {"engine": "boltz2", "severity": "blocker", "fields": ["predict_affinity"],
                     "values": {"limit": BOLTZ_AFFINITY_MAX_ATOMS, "trained": BOLTZ_AFFINITY_TRAINED_ATOMS}},
+    "B2-MSA-OFFLINE": {"engine": "boltz2", "severity": "blocker", "fields": ["msa"], "values": {}},
     "DB-NO-RELAX": {"engine": "dynamicbind", "severity": "info", "fields": ["no_relax", "num_workers"], "values": {}},
     "DB-SCORE-DIR": {"engine": "dynamicbind", "severity": "info", "fields": [], "values": {}},
 }

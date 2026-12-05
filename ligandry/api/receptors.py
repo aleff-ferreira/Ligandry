@@ -969,7 +969,15 @@ capabilities.enable("receptor_upload", "box_suggest", "pocket_scan", "redock_che
     "multipart/form-data": {"schema": {"type": "object", "required": ["file"], "properties": {
         "file": {"type": "string", "format": "binary", "description": ".pdb .ent .cif .mmcif .pdbqt, optionally .gz"},
         "name": {"type": "string"}}}},
-    "application/json": {"schema": FetchIn.model_json_schema()}}}})
+    "application/json": {"schema": FetchIn.model_json_schema()}}}},
+    responses=answers.errors(404, 409, 413, 415, 422, s404="`{pdb_id}`: the PDB or AlphaFold DB has no such entry (`E_NOT_FOUND`).",
+                             s409="`{pdb_id}`: Work offline is on or the Privacy switch for PDB fetch is off (`E_OFFLINE`, fix: upload the file), "
+                                  "or the PDB could not be reached.",
+                             s413="`T-TOO-BIG`: the file is larger than the 64 MB limit (also once a gzip is unpacked); refused before it is parsed when the "
+                                  "body is over the limit, declared or not.",
+                             s415="`T-UNREADABLE`: not a structure Ligandry can read (also a damaged gzip or a non-finite coordinate); `E_CONTENT_TYPE`: "
+                                  "a body that is neither multipart nor JSON.",
+                             s422="Validation: no `file` and no `pdb_id`, or a structure that cannot be a target (`T-EMPTY`, small molecule, no protein)."))
 async def create_target(request: Request) -> Dict[str, Any]:
     """Upload a structure (`.pdb .ent .cif .mmcif .pdbqt`, optionally gzipped) as multipart `file`, or fetch one from
     the PDB or AlphaFold DB with a JSON body `{pdb_id}` (online only). The analysis report comes back with the document; a file that
@@ -1343,7 +1351,10 @@ def prepare_target(target_id: str, body: Optional[PrepareIn] = None,
 
 # ---- endpoints: boxes, references, pockets ----------------------------------------------------------------------
 @router.post("/{target_id}/reference", status_code=201, response_model=ReferenceOut, openapi_extra={"requestBody": {"content": {
-    "multipart/form-data": {"schema": {"type": "object", "required": ["file"], "properties": {"file": {"type": "string", "format": "binary"}}}}}}})
+    "multipart/form-data": {"schema": {"type": "object", "required": ["file"], "properties": {"file": {"type": "string", "format": "binary"}}}}}}},
+    responses=answers.errors(404, 413, 422, s413="`E_TOO_LARGE`: a reference molecule file is at most 16 MB; refused before it is parsed when the body is over "
+                                                 "the limit, declared or not.",
+                             s422="Validation: no `file`, or a file that is not an SDF, PDB or MOL2 with heavy atoms (`BOX-REF-UNREADABLE`, `BOX-REF-EMPTY`)."))
 async def upload_reference(target_id: str, request: Request) -> Dict[str, Any]:
     """Store a reference molecule file (SDF, PDB, MOL2) already placed in the protein frame: the box's `reference_file`
     way, GNINA's `autobox_ligand` and the redock reference."""

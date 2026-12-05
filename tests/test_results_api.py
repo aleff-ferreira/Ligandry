@@ -524,7 +524,9 @@ def test_plan_door_starts_from_a_stored_plan_and_refuses_stale_or_open_plans(cli
     assert c.post("/api/runs", json=body(tmp, flexibility={"mode": "rigid"})).json()["error"]["code"] == "RIGID_ACK_REQUIRED"
     script = c.post("/api/export/script", json={"plan_id": "aaaaaaaaaaaa"})
     # `apifake` is neither AutoDock-GPU nor GNINA: its parameters are listed, but its nrun is not borrowed to drive AutoGrid and AutoDock-GPU (F105).
-    assert script.status_code == 200 and "nrun = 3" in script.text and "SEED=7" in script.text and "not exported as a stage" in script.text
+    assert script.status_code == 200 and "nrun = 3" in script.text and "planned seeds: [7]" in script.text and "not exported as a stage" in script.text
+    # the molecules are prepared with the plan's conformer seed (42 here, the default), never with an engine's seed: `SEED=7` was the engine's (N001)
+    assert "CONFORMER_SEED=42" in script.text and "\nSEED=" not in script.text
     assert "NRUN=" not in script.text and "GRID_CENTER" not in script.text and "[4/5]" not in script.text
     assert c.post("/api/export/script", json={"plan_id": "ffffffffffff"}).status_code == 404
     assert c.post("/api/export/script", json={"run_id": created["id"]}).status_code == 200
