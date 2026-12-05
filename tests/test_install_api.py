@@ -111,6 +111,61 @@ def test_the_plan_is_pure_hashed_and_host_resolved(host, tmp_path):
     assert doc["network_speed"]["bytes_per_s"] == 8.4e6 and doc["network_speed"]["evidence"] == "measured_here"
 
 
+def ranges(doc, path="$"):
+    """Every `seconds` / `est_seconds` in a document that is neither null nor a plain number, with where it was found."""
+    found = []
+    if isinstance(doc, dict):
+        for key, value in doc.items():
+            if key in ("seconds", "est_seconds") and value is not None and not isinstance(value, (int, float)):
+                found.append((f"{path}.{key}", value))
+            else:
+                found += ranges(value, f"{path}.{key}")
+    elif isinstance(doc, list):
+        for index, value in enumerate(doc):
+            found += ranges(value, f"{path}[{index}]")
+    return found
+
+
+def assert_ranges(doc, minimum=1):
+    """API_CONTRACT 2.1: a time estimate is a `Range`, `{low, high}`, never the `[low, high]` list the plan keeps inside (F254)."""
+    found = ranges(doc)
+    assert len(found) >= minimum, f"only {len(found)} time estimates to check, expected at least {minimum}"
+    for where, value in found:
+        assert isinstance(value, dict) and set(value) == {"low", "high"}, f"{where}: {value!r} is not a Range"
+        assert 0 <= value["low"] <= value["high"], f"{where}: {value!r}"
+
+
+def test_every_time_estimate_the_installer_sends_is_a_range_object(host):
+    contract = json.loads((Path(__file__).resolve().parent.parent / "packages" / "api-client" / "openapi.json").read_text())["components"]["schemas"]
+    assert contract["Range"]["required"] == ["low", "high"]
+    for name in ("Profile", "InstallPlanStep", "InstallPlanComponent"):
+        assert contract[name]["properties"]["seconds"]["oneOf"][0] == {"$ref": "#/components/schemas/Range"}
+    c = host("HF01")
+    doc = plan(c)
+    assert_ranges(doc, minimum=10)                                                      # components, their steps, the totals
+    assert doc["totals"]["seconds"]["low"] > 0
+    assert_ranges(c.get("/api/profiles").json(), minimum=2)
+    assert_ranges(c.get("/api/components").json(), minimum=2)
+    assert_ranges(plan(c, {**STARTER, "profile": None, "with": ["gnina"]}))
+    assert_ranges(c.post("/api/components/lock", json={"version": 1, "created_at": "2026-12-05T00:00:00Z", "ligandry": "0",
+                                                       "host": doc["host"], "components": [{"id": "core"}, {"id": "rdkit-meeko"}]}).json())
+
+
+def test_the_install_stream_and_a_repair_preview_send_ranges_too(host):
+    c = host("HF01")
+    ref, doc = start(c)
+    data, _, _ = stream(c, ref["install_id"])
+    assert_ranges(data[0]["plan"], minimum=10)                                          # the plan the job was started with
+    started = [e for e in data if e["type"] == "step.started"]
+    assert started and any(e["est_seconds"] for e in started)
+    for event in started:
+        assert event["est_seconds"] is None or set(event["est_seconds"]) == {"low", "high"}, event
+    wait_status(c, ref["install_id"], {"finished"})
+    preview = c.post("/api/components/autodock-gpu/repair", json={"mode": "repair", "preview": True})
+    assert preview.status_code == 200
+    assert_ranges(preview.json())
+
+
 def test_the_plan_refuses_unknown_profiles_and_components(host):
     c = host("HF01")
     r = c.post("/api/install/plan", json={**STARTER, "profile": "nope"})
