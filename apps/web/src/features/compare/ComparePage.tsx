@@ -2,6 +2,7 @@
 // comparability gate banner (AC-COMPARE-01), replicate badge (AC-COMPARE-02), Spearman + Kendall tau-b, Top-20 Jaccard,
 // selectivity/resistance classification, and largest rank movers.
 import { useQuery } from '@tanstack/react-query';
+import { useNavigate } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { asAppError, compareQuery, keys, runsQuery, type RunRow } from '../../shared/api';
 import { RankComparisonChart } from '../../shared/charts';
@@ -12,6 +13,7 @@ import { useBreadcrumb, useSearchFocus } from '../../shared/shell';
 import {
   Banner,
   Button,
+  EmptyState,
   ErrorPanel,
   Figure,
   Select,
@@ -91,15 +93,16 @@ function readCompareParams(): {
   y: string;
 } {
   if (typeof window === 'undefined') {
-    return { a: 'run-finished', b: 'run-paused', mode: 'screens', x: '', y: '' };
+    return { a: '', b: '', mode: 'screens', x: '', y: '' };
   }
   const sp = new URLSearchParams(window.location.search);
   const rawMode = sp.get('mode');
   const mode: CompareMode =
     rawMode === 'engines' || rawMode === 'replicates' || rawMode === 'poses' ? rawMode : 'screens';
   return {
-    a: sp.get('a') || 'run-finished',
-    b: sp.get('b') || 'run-paused',
+    // The screens a link names; without one the page opens on the first two screens of the list (below), never on demo ids.
+    a: sp.get('a') || '',
+    b: sp.get('b') || '',
     mode,
     x: sp.get('x') || '',
     y: sp.get('y') || '',
@@ -108,6 +111,7 @@ function readCompareParams(): {
 
 export function ComparePage() {
   useBreadcrumb([{ label: copy('ui.compare_page.title') }]);
+  const navigate = useNavigate();
   const initial = useMemo(() => readCompareParams(), []);
   const [mode, setMode] = useState<CompareMode>(initial.mode);
   const [runA, setRunA] = useState(initial.a);
@@ -131,17 +135,16 @@ export function ComparePage() {
   const pairRunning = anyScreenRunning(comparedRows, [runA, runB]);
   useReadAgainWhenSettled(pairRunning, [[...keys.all, 'compare'], keys.runs()]);
 
+  // Open on the first two screens of the list unless a link named them. With fewer than two screens there is nothing to choose
+  // from: the page says so (below) instead of asking the server for screens that do not exist (F214).
   useEffect(() => {
     const list = runs.data ?? [];
-    if (list.length >= 2 && initial.a === 'run-finished' && initial.b === 'run-paused') {
-      const hasFinished = list.some((r) => r.id === 'run-finished');
-      const hasPaused = list.some((r) => r.id === 'run-paused');
-      if (!hasFinished || !hasPaused) {
-        setRunA(list[0]!.id);
-        setRunB(list[1]!.id);
-      }
-    }
-  }, [runs.data, initial.a, initial.b]);
+    if (list.length === 0 || (runA && runB)) return;
+    const a = runA || list[0]!.id;
+    const b = runB || (list.find((r) => r.id !== a)?.id ?? '');
+    if (a !== runA) setRunA(a);
+    if (b !== runB) setRunB(b);
+  }, [runs.data, runA, runB]);
 
   // Discover engines available on runA when in intra-screen engine mode
   const runAEngines = useMemo(() => {
@@ -168,18 +171,11 @@ export function ComparePage() {
   }, [mode, runAEngines, engineX, engineY]);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    if (
-      mode === 'screens' &&
-      runA === 'run-finished' &&
-      runB === 'run-paused' &&
-      !window.location.search
-    ) {
-      return;
-    }
+    if (typeof window === 'undefined' || !runA) return;
     const sp = new URLSearchParams();
     sp.set('a', runA);
-    sp.set('b', mode === 'engines' ? runA : runB);
+    const other = mode === 'engines' ? runA : runB;
+    if (other) sp.set('b', other);
     if (mode !== 'screens') {
       sp.set('mode', mode);
       if (mode === 'engines') {
@@ -193,7 +189,10 @@ export function ComparePage() {
     }
   }, [mode, runA, runB, engineX, engineY]);
 
-  const sameRunInScreenMode = mode === 'screens' && runA === runB;
+  // Comparing needs two screens (one with two engines, for the engine view). Fewer is not an error to ask the server about.
+  const screenCount = (runs.data ?? []).length;
+  const tooFewScreens = !runs.isPending && !runs.error && (screenCount === 0 || (mode !== 'engines' && screenCount < 2));
+  const sameRunInScreenMode = mode === 'screens' && Boolean(runA) && runA === runB;
   const singleEngineInEngineMode =
     mode === 'engines' && runAEngines.length === 1;
   const sameEngineInEngineMode =
@@ -201,7 +200,12 @@ export function ComparePage() {
 
   const queryTargetB = mode === 'engines' ? runA : runB;
   const canQuery =
-    !sameRunInScreenMode && !singleEngineInEngineMode && !sameEngineInEngineMode;
+    !tooFewScreens &&
+    Boolean(runA) &&
+    Boolean(queryTargetB) &&
+    !sameRunInScreenMode &&
+    !singleEngineInEngineMode &&
+    !sameEngineInEngineMode;
 
   const { data, error, isPending, refetch } = useQuery({
     ...compareQuery(
@@ -351,8 +355,8 @@ export function ComparePage() {
   const runOptions = useMemo(() => {
     const map = new Map<string, string>();
     for (const r of runs.data ?? []) map.set(r.id, r.name);
-    if (!map.has(runA)) map.set(runA, data?.a?.name ?? runA);
-    if (!map.has(runB)) map.set(runB, data?.b?.name ?? runB);
+    if (runA && !map.has(runA)) map.set(runA, data?.a?.name ?? runA);
+    if (runB && !map.has(runB)) map.set(runB, data?.b?.name ?? runB);
     return [...map.entries()].map(([value, label]) => ({ value, label }));
   }, [runs.data, runA, runB, data?.a?.name, data?.b?.name]);
 
@@ -495,7 +499,26 @@ export function ComparePage() {
         <RunStateNotice key={r.id} id={r.id} run={r} named />
       ))}
 
-      {sameRunInScreenMode ? (
+      {runs.error ? (
+        <ErrorPanel
+          error={asAppError(runs.error)}
+          actions={
+            <Button variant="primary" size="sm" onClick={() => void runs.refetch()}>
+              {copy('ui.action.try_again')}
+            </Button>
+          }
+        />
+      ) : tooFewScreens ? (
+        <EmptyState
+          illustration="no-results"
+          sentence={copy('results.compare.too_few', { count: screenCount })}
+          action={
+            <Button variant="primary" onClick={() => void navigate({ to: '/screens/new' })}>
+              {copy('ui.screens.new')}
+            </Button>
+          }
+        />
+      ) : sameRunInScreenMode ? (
         <Banner kind="info" title={copy('results.compare.same_run')} />
       ) : singleEngineInEngineMode ? (
         <Banner kind="info" title={copy('results.compare.single_engine_run')} />
