@@ -2,9 +2,95 @@
 
 from __future__ import annotations
 
-from ligandry.engines.base import Result
+from pathlib import Path
+
+import pytest
+
+from ligandry.backends import CancelledError
+from ligandry.engines import REGISTRY, register
+from ligandry.engines.base import Ligand, Result
 from ligandry.replicates import aggregate_runs, score_stats
+from ligandry.runner import Campaign, EngineRun
 from ligandry.runstore import RunStore
+from test_replicates import _SDF_TEMPLATE, _SeedFakeEngine
+
+
+# ---- F003: a stopped multi-seed screen saves only the molecules that ran every planned seed --------------------------------------
+class _StopsAt:
+    """A backend that presses Stop (and cancels the process in flight) at the n-th engine call; every other call succeeds."""
+    local = True
+
+    def __init__(self, stop_at=None):
+        self.stop_at, self.calls, self.campaign = stop_at, 0, None
+
+    def run(self, cmd, cwd, env, log, cancel, timeout):
+        self.calls += 1
+        if self.stop_at is not None and self.calls == self.stop_at:
+            self.campaign.stop()
+            raise CancelledError("cancelled")
+        return 0
+
+
+@pytest.fixture
+def seed_screen(tmp_path):
+    register(_SeedFakeEngine())
+    store = RunStore(tmp_path / "db.sqlite")
+    rec = tmp_path / "rec.pdb"
+    rec.write_text("ATOM      1  N   ALA A   1      10.000  10.000  10.000  1.00 20.00           N\nEND\n")
+    ligands, audits = [], {}
+    for name in ("a", "b", "c"):
+        path = tmp_path / f"{name}.sdf"
+        path.write_text(_SDF_TEMPLATE.format(name=name, x1=1.0, x2=2.4))
+        ligands.append(Ligand(name, smiles="CO", files={"sdf": path}))
+        audits[name] = {"free_bonds": 0, "frozen_bonds": 0, "flags": []}
+    run_id = store.create_run("ms", {"engines": [{"engine_id": "seedfake_test"}]})
+
+    def campaign(backend):
+        camp = Campaign(store, run_id, rec, ligands, [EngineRun("seedfake_test", seeds=[10, 11, 12])], prefix=tmp_path,
+                        workdir=tmp_path / "work", backend=backend, audits=audits)
+        backend.campaign = camp
+        return camp
+
+    yield store, run_id, campaign
+    REGISTRY.pop("seedfake_test", None)
+    store.close()
+
+
+def test_a_stop_in_the_second_seed_saves_no_molecule_as_replicated(seed_screen):
+    store, run_id, campaign = seed_screen
+    backend = _StopsAt(stop_at=5)                       # seed 10: calls 1-3; seed 11: a (4), then b (5) is in flight when Stop is pressed
+    assert campaign(backend).run() == "stopped"
+    assert store.results(run_id) == []                  # no molecule ran all three seeds: none is stored as done with seeds [10, 11, 12]
+    assert store.settled_pairs(run_id) == set()         # so Continue docks every one of them again
+    run = store.get_run(run_id)
+    assert "by_ligand" not in (run["meta"].get("replicates") or {}).get("seedfake_test", {}) or not run["meta"]["replicates"]["seedfake_test"]["by_ligand"]
+    assert run["meta"]["stopped_batch"]["discarded"] == 3 and run["meta"]["stopped_batch"]["kept"] == 0
+    assert run["meta"]["stopped_batch"]["seeds_planned"] == 3
+    assert "3 of 3 molecules docked" not in run["meta"]["summary"] and "0 of 3 molecules docked" in run["meta"]["summary"]
+    assert "had not run all 3 seeds" in run["meta"]["engines"]["seedfake_test"]["message"]
+
+
+def test_a_stop_in_the_last_seed_keeps_the_molecules_that_had_run_all_of_them_and_continue_does_the_rest(seed_screen):
+    store, run_id, campaign = seed_screen
+    backend = _StopsAt(stop_at=9)                       # seeds 10 and 11 ran for a, b and c; in seed 12 a (7) and b (8) finish, c (9) is cancelled
+    assert campaign(backend).run() == "stopped"
+    rows = {r["ligand"]: r for r in store.results(run_id)}
+    assert sorted(rows) == ["a", "b"] and all(r["status"] == "done" for r in rows.values())
+    for row in rows.values():
+        assert row["meta"]["seeds"] == [10, 11, 12] and row["meta"]["replicate_stats"]["n_seeds"] == 3
+        assert [s["seed"] for s in row["meta"]["replicate_seeds"]] == [10, 11, 12]
+    assert store.settled_pairs(run_id) == {("a", "seedfake_test"), ("b", "seedfake_test")}
+    summary = store.get_run(run_id)["meta"]["summary"]
+    assert "2 of 3 molecules docked" in summary
+    sb = store.get_run(run_id)["meta"]["stopped_batch"]
+    assert (sb["kept"], sb["discarded"]) == (2, 1)
+
+    again = _StopsAt()                                  # Continue: only c is docked, with all three seeds
+    assert campaign(again).run() == "done"
+    assert again.calls == 3
+    rows = {r["ligand"]: r for r in store.results(run_id)}
+    assert sorted(rows) == ["a", "b", "c"] and rows["c"]["meta"]["replicate_stats"]["n_seeds"] == 3
+    assert store.counts(run_id) == {"done": 3, "failed": 0, "skipped": 0}
 
 
 # ---- F016: seeds whose engine said nothing about convergence are not counted as converged -----------------------------------
