@@ -161,6 +161,14 @@ def test_the_wrong_host_answer_does_not_list_the_names_this_computer_answers_to(
     assert [f["to"] for f in r.json()["fixes"]] == ["http://127.0.0.1:8000/"]                 # the one way back
 
 
+def test_a_refusal_quotes_a_long_host_or_origin_in_part_only(signed):
+    long_name = "evil" * 5_000 + ".example"
+    r = signed.get("/api/runs", headers={"Host": long_name})
+    assert r.status_code == 403 and len(r.content) < 2_000 and long_name not in r.text
+    r = signed.post("/api/runs/x/stop", headers={"Origin": "http://" + long_name})
+    assert r.status_code == 403 and r.json()["code"] == "E_ORIGIN" and len(r.content) < 2_000
+
+
 # ---- the same attacks over a socket, against a real server process ------------------------------------------------------------------------
 def free_port() -> int:
     with socket.socket() as s:

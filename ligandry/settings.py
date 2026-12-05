@@ -98,18 +98,18 @@ def split_proxy_url(value: str) -> Tuple[str, Optional[str]]:
     Only http and https proxies work with the standard library's opener. Raises ``ProxyUrlError``."""
     text = value.strip() if isinstance(value, str) else ""
     if not text or any(ch.isspace() or ord(ch) < 32 for ch in text):
-        raise ProxyUrlError("a proxy address has no spaces and is not empty")
+        raise ProxyUrlError("must be an address without spaces, such as http://proxy.example:3128")
     try:
         parts = urlsplit(text)
         host, port = parts.hostname, parts.port
     except ValueError:
-        raise ProxyUrlError("is not a valid address, or its port is not a number from 1 to 65535") from None
+        raise ProxyUrlError("must be a valid address with a port from 1 to 65535, such as http://proxy.example:3128") from None
     if parts.scheme.lower() not in ("http", "https") or not host:
         raise ProxyUrlError("must start with http:// or https:// and name a host, such as http://proxy.example:3128")
     if parts.path not in ("", "/") or parts.query or parts.fragment:
-        raise ProxyUrlError("is an address of a proxy, with no path or query")
+        raise ProxyUrlError("must be the address of a proxy, with no path or query")
     if port == 0:
-        raise ProxyUrlError("is an address whose port is not a number from 1 to 65535")
+        raise ProxyUrlError("must have a port from 1 to 65535")
     userinfo, _, hostport = parts.netloc.rpartition("@")
     return f"{parts.scheme.lower()}://{hostport}", (userinfo or None)
 
@@ -242,7 +242,7 @@ def _file_key(path: Path) -> Optional[Tuple[int, int, int, int]]:
 
 def _parse(path: Path) -> Tuple[Dict[str, Any], str]:
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8-sig")          # an editor on Windows may have put a byte order mark in front
     except OSError:
         return {}, "unreadable"
     except ValueError:                                   # not UTF-8

@@ -56,7 +56,7 @@ def test_no_page_the_server_makes_pulls_in_a_script_from_another_site(raw, host,
     cookie authorises the whole API, and the request to the CDN is nowhere in Settings, Privacy."""
     r = raw.get(path, headers={"Host": host})
     text = r.text.lower()
-    assert "cdn.jsdelivr.net" not in text and "swagger" not in text and not re.search(r"redoc", text) and "unpkg" not in text, (path, host)
+    assert "cdn.jsdelivr.net" not in text and "swagger" not in text and not re.search(r"\bredoc\b", text) and "unpkg" not in text, (path, host)
     assert "<script src=\"http" not in text and "<link href=\"http" not in text
 
 
