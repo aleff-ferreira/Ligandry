@@ -76,6 +76,12 @@ export function NewReviewPage() {
     [draft],
   );
 
+  // "I understand" hides a heads-up for this session; the line that says so brings them back, with the fixes they carry.
+  const showAcknowledged = useCallback(() => {
+    setAckSession([]);
+    if (draft) storageSet(ACK_KEY, { ...(storageGet(ACK_KEY, ackSchema, 'session') ?? {}), [draft.id]: [] }, 'session');
+  }, [draft]);
+
   const launch = plan ? buildLaunch({ plan, updating: phase === 'updating', stale: startRun.stale !== null, starting: startRun.starting }) : null;
   const canStart = launch?.state === 'ready' || launch?.state === 'ready_skips';
   const start = useCallback(() => {
@@ -213,7 +219,7 @@ export function NewReviewPage() {
             </Section>
 
             <Section id="heads-up" title={copy('plan.review.heads_up')} count={headsUps.length}>
-              <HeadsUps plan={plan} acknowledged={acknowledged} onAcknowledge={acknowledge} onFix={runFix} />
+              <HeadsUps plan={plan} acknowledged={acknowledged} onAcknowledge={acknowledge} onFix={runFix} onShowAcknowledged={showAcknowledged} />
               <GoodToKnow plan={plan} onFix={runFix} />
             </Section>
 

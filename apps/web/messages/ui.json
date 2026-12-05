@@ -217,6 +217,8 @@
   "ui.error.code_id": "Code {code}, id {id}",
   "ui.error.boundary_title": "Something broke in this view. Your work is saved.",
   "ui.error.reload": "Reload this view",
+  "ui.error.stale_cause": "Ligandry could not load a file of this page. It was probably updated while this tab was open, and the file belongs to the version that was installed before.",
+  "ui.error.stale_todo": "Reload the page. It loads the version that is installed now.",
   "ui.error.unexpected": "Something unexpected happened in Ligandry (code {code}, id {id}). Your screens and files are safe: nothing was changed.",
   "ui.error.not_found_title": "There is nothing at this address.",
   "ui.error.not_found_body": "The link may be from another computer or an older version.",
@@ -453,10 +455,6 @@
   "ui.screens.filter.running": "Running",
   "ui.screens.filter.finished": "Finished",
   "ui.screens.filter.drafts": "Drafts",
-  "ui.screens.delete": {
-    "one": "Delete {count} screen",
-    "other": "Delete {count} screens"
-  },
   "ui.screens.delete_question": {
     "one": "Delete {count} screen and {size}? Molecule sets and targets they used are kept.",
     "other": "Delete {count} screens and {size}? Molecule sets and targets they used are kept."
@@ -638,6 +636,8 @@
   "ui.settings.privacy.intro": "Ligandry sends nothing unless you use one of these.",
   "ui.settings.privacy.pdb_fetch": "PDB fetch",
   "ui.settings.privacy.pdb_fetch_sends": "the 4-character PDB id or AlphaFold accession",
+  "ui.settings.privacy.compound_lookup": "Compound lookup",
+  "ui.settings.privacy.compound_lookup_sends": "the compound name, CAS number or CID you typed, to PubChem",
   "ui.settings.privacy.msa": "Boltz-2 alignment server",
   "ui.settings.privacy.msa_sends": "your protein's sequence",
   "ui.settings.privacy.updates": "Update checks",

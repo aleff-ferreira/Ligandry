@@ -30,6 +30,7 @@ from .. import settings as _settings
 from ..engines import REGISTRY
 from ..engines.describe import ORDER as ENGINE_ORDER
 from ..engines.describe import Readiness, readiness
+from ..engines.selftest import has_selftest
 from ..installer import Prefix, fingerprint_changes, host_fingerprint, read_journal, summarize_journal
 from ..messages import load as _catalogue
 from ..paths import get_cache, get_data, get_home, prefix_holds_data
@@ -592,6 +593,8 @@ class EngineStatus(BaseModel):
     id: str
     state: EngineState
     selftest_age_s: Optional[float] = None
+    has_selftest: bool = Field(True, description="false for an engine that has no self-test at all (Vina-GPU): its state stays `check_again` and there is nothing to run again, "
+                                                 "so the top bar does not warn about it (Home leaves it out of its stale-self-test items the same way)")
 
 
 class RunsStatus(BaseModel):
@@ -670,7 +673,7 @@ def engine_state(engine: Any, info: Optional[SystemInfo], prefix: Path, data: Pa
     Home, this strip and the component card all ask it), from the stored records only (a poll starts nothing), plus the
     age of the last self-test."""
     ready = readiness(engine, prefix, info, data, probe=False)
-    return {"id": engine.id, "state": ready.state, "selftest_age_s": ready.selftest_age_s}
+    return {"id": engine.id, "state": ready.state, "selftest_age_s": ready.selftest_age_s, "has_selftest": has_selftest(engine.id)}
 
 
 def engine_readiness(info: Optional[SystemInfo]) -> List[Tuple[Any, Readiness]]:
@@ -681,7 +684,7 @@ def engine_readiness(info: Optional[SystemInfo]) -> List[Tuple[Any, Readiness]]:
 
 
 def engine_states(info: Optional[SystemInfo]) -> List[EngineStatus]:
-    return [EngineStatus(id=engine.id, state=ready.state, selftest_age_s=ready.selftest_age_s) for engine, ready in engine_readiness(info)]
+    return [EngineStatus(id=engine.id, state=ready.state, selftest_age_s=ready.selftest_age_s, has_selftest=has_selftest(engine.id)) for engine, ready in engine_readiness(info)]
 
 
 def open_drafts() -> List[Dict[str, Any]]:
@@ -742,7 +745,7 @@ def status_document() -> Dict[str, Any]:
     info = cached_system(max_age=float("inf")).info     # whatever /api/system cached; detected once per process at most
     sample = sample_gpus()
     readiness_rows = engine_readiness(info)
-    engines = [EngineStatus(id=engine.id, state=ready.state, selftest_age_s=ready.selftest_age_s) for engine, ready in readiness_rows]
+    engines = [EngineStatus(id=engine.id, state=ready.state, selftest_age_s=ready.selftest_age_s, has_selftest=has_selftest(engine.id)) for engine, ready in readiness_rows]
     disk = disk_status()
     runs = _runs()
     drafts = open_drafts()

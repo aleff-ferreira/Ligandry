@@ -60,6 +60,31 @@ describe('AC-NEW.REVIEW-07: Heads-ups are grouped by cause; at most five show, w
     expect(document.querySelectorAll('[data-notice]')).toHaveLength(1);
     expect(screen.getByText('1 heads-up is hidden for this session. It stays in the ledger and in every export.')).not.toBeNull();
   });
+
+  // N039: "I understand" hid the card of a heads-up with the fixes it carried (the NA-TZ retype among them) and the line that says how many are hidden could not bring
+  // them back. A person who pressed it by mistake, or who changed their mind, had no way to see the heads-up and its buttons again.
+  it('offers to show the acknowledged heads-ups again, with their fixes, and tells the page', async () => {
+    const onShowAcknowledged = vi.fn();
+    const withFix = f.notice('ADG-NA-TZ', 'heads_up', 'Atoms typed NA sit near a zinc', {
+      id: 'nz',
+      group: 'na-tz',
+      fixes: [{ id: 'retype_rule', label: 'Retype 2 nitrogens to N', kind: 'apply', patch: [{ op: 'add', path: '/molecules/retype_rule', value: 'recommended' }] }],
+    });
+    const plan = f.planDoc({ notices: [withFix, ...heads(1)] });
+    const { rerender } = wrap(<HeadsUps plan={plan} acknowledged={new Set(['nz'])} onAcknowledge={vi.fn()} onFix={vi.fn()} onShowAcknowledged={onShowAcknowledged} />);
+    expect(screen.queryByRole('button', { name: 'Retype 2 nitrogens to N' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Show them again' }));
+    expect(onShowAcknowledged).toHaveBeenCalledTimes(1);
+    rerender(<TooltipProvider><HeadsUps plan={plan} acknowledged={new Set()} onAcknowledge={vi.fn()} onFix={vi.fn()} onShowAcknowledged={onShowAcknowledged} /></TooltipProvider>);
+    expect(screen.getByRole('button', { name: 'Retype 2 nitrogens to N' })).not.toBeNull();
+    expect(screen.queryByRole('button', { name: 'Show them again' })).toBeNull();
+  });
+
+  it('keeps the line as it was where the page offers no way back', () => {
+    wrap(<HeadsUps plan={f.planDoc({ notices: heads(2) })} acknowledged={new Set(['h0'])} onAcknowledge={vi.fn()} onFix={vi.fn()} />);
+    expect(screen.getByText('1 heads-up is hidden for this session. It stays in the ledger and in every export.')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: 'Show them again' })).toBeNull();
+  });
 });
 
 describe('AC-NEW.REVIEW-06: a sampled audit asks what to do with the molecules not checked yet, with no preselection', () => {

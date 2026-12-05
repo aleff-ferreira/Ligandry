@@ -24314,6 +24314,9 @@
                     "number",
                     "null"
                   ]
+                },
+                "has_selftest": {
+                  "type": "boolean"
                 }
               },
               "required": [

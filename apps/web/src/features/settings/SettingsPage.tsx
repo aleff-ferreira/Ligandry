@@ -47,8 +47,11 @@ function Row({ children, className }: { children: React.ReactNode; className?: s
   return <div className={cn('border-b border-line py-4 last:border-0', className)}>{children}</div>;
 }
 
-/** Resets appearance leaves: the interface's copy takes the default at once, and the server's record is sent `null` for them (RFC 7396), so the stored value is dropped. */
-function useAppearanceReset(D: AppearanceRecord) {
+/**
+ * Resets appearance leaves: the interface's copy takes the default at once, and the server's record is sent `null` for them (RFC 7396), so the stored value is dropped.
+ * `onResult` hears the error of a write that failed, or `null` once one worked: the page already shows the default, so it must say that the record did not keep it.
+ */
+function useAppearanceReset(D: AppearanceRecord, onResult: (error: unknown) => void) {
   const ui = useUiStore();
   const queryClient = useQueryClient();
   return (leaves: (keyof AppearanceRecord)[]) => {
@@ -59,14 +62,17 @@ function useAppearanceReset(D: AppearanceRecord) {
       .PUT('/api/settings', { body: patch as never })
       .then((r) => {
         if (r.data) queryClient.setQueryData(keys.settings(), r.data);
+        onResult(null);
       })
-      .catch(() => undefined);
+      .catch((error: unknown) => onResult(error));
   };
 }
 
 function Appearance() {
   const ui = useUiStore();
-  const write = useAppearanceWriter();
+  // A change applies here at once and is then written; when the write fails the page says so, as the other settings pages do (SaveError).
+  const [saveError, setSaveError] = useState<unknown>(null);
+  const write = useAppearanceWriter(setSaveError);
   const a = ui.appearance;
   const serverDefaults = useDefaults();
   // The defaults are the server's (`GET /api/defaults`, appearance.*); the interface's own copy of them (shared/shell/store.ts) stands in only until they arrive (first paint).
@@ -78,7 +84,7 @@ function Appearance() {
     }
     return out as unknown as AppearanceRecord;
   }, [serverDefaults.doc]);
-  const reset = useAppearanceReset(D);
+  const reset = useAppearanceReset(D, setSaveError);
   // Every row shows its default, says when the value differs, and resets it: `Reset` sends `null` for the leaf, so the server's record drops it and the default applies again.
   const changedKeys = (Object.keys(D) as (keyof AppearanceRecord)[]).filter((k) => a[k] !== D[k]);
   const changedCount = changedKeys.length + (ui.showProvenance ? 1 : 0);
@@ -108,6 +114,7 @@ function Appearance() {
           </Button>
         ) : null}
       </div>
+      <SaveError error={saveError} />
       <Row>
         <SettingRow id="theme" {...meta('theme', copy('ui.settings.appearance.theme'), D.theme === 'dark' ? copy('ui.settings.appearance.theme_dark') : D.theme === 'light' ? copy('ui.settings.appearance.theme_light') : copy('ui.settings.appearance.theme_auto'))}>
           <SegmentedControl
@@ -240,7 +247,7 @@ const LEAVES = {
   computer: ['computer.gpus_allowed', 'computer.cpu_thread_limit'],
   storage: ['storage.upload_roots'],
   network: ['network.work_offline', 'network.proxy_url', 'network.no_proxy', 'network.mirrors.github', 'network.mirrors.pypi', 'network.mirrors.conda'],
-  privacy: ['privacy.pdb_fetch', 'privacy.msa_server', 'privacy.model_downloads'],
+  privacy: ['privacy.pdb_fetch', 'privacy.compound_lookup', 'privacy.msa_server', 'privacy.model_downloads'],
   advanced: ['advanced.expert_controls', 'advanced.lan_access', 'advanced.port', 'advanced.background_at_login', 'advanced.log_level'],
 } as const;
 
@@ -438,6 +445,17 @@ function Privacy({ doc }: { doc: SettingsDoc }) {
             help={copy('ui.settings.privacy.sends', { what: copy('ui.settings.privacy.pdb_fetch_sends') })}
             checked={p.pdb_fetch}
             onChange={(v) => rows.write.mutate({ privacy: { pdb_fetch: v } })}
+          />
+        </SettingRow>
+      </Row>
+      <Row>
+        <SettingRow id="compound_lookup" {...rows.meta('privacy.compound_lookup', copy('ui.settings.privacy.compound_lookup'))}>
+          <Switch
+            label={copy('ui.settings.privacy.compound_lookup')}
+            help={copy('ui.settings.privacy.sends', { what: copy('ui.settings.privacy.compound_lookup_sends') })}
+            // The switch is in the server's document but not in the generated types; a server that sends none keeps the lookup on, which is its default.
+            checked={(p as typeof p & { compound_lookup?: boolean }).compound_lookup !== false}
+            onChange={(v) => rows.write.mutate({ privacy: { compound_lookup: v } })}
           />
         </SettingRow>
       </Row>

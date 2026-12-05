@@ -182,7 +182,7 @@
       "id": "remote",
       "label": "Use it on another computer later",
       "kind": "navigate",
-      "to": "engines"
+      "to": "/engines"
     }
   ],
   "install.E_DRIVER_TOO_OLD.fixes": [

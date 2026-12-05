@@ -3,7 +3,7 @@
 // event stream only brings the Doctor's rows in as each check finishes ("rows appear as checks finish", 7.2).
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppError, api, asAppError, doctorReportQuery, jobQuery, keys, openStream, unwrap, type StreamHandle } from '../api';
+import { AppError, api, asAppError, doctorReportQuery, jobQuery, keys, openStream, toAppError, unwrap, type StreamHandle } from '../api';
 import { copy } from '../messages';
 import { normalizeDoctor } from './tolerant';
 import type { DoctorReport, DoctorRow, JobRef, SystemJob } from './types';
@@ -122,6 +122,20 @@ export function useJobRun(onSettled?: (job: SystemJob | null, error: AppError | 
   else if (failure) status = 'failed';
   else if (jobId !== null) status = job && terminal(job.status) ? (job.status as JobStatus) : 'running';
   return { start, status, job, error: failure, reset };
+}
+
+/**
+ * Why a job did not finish, as an error of four parts, or `null` while nothing went wrong (not started, running, finished). `JobRun.error` is only for a job that could not be
+ * started or followed (the server no longer has it, contact was lost); a job that failed on the server is a document with `status: 'failed'` and the error the server wrote on
+ * it, and one that was stopped says that it did not finish, in the words of a failure. `what` names the job in those words ("The removal of AutoDock-GPU"). A dialog that
+ * closes when its job ends must not close for any of these: the person has to read why.
+ */
+export function jobFailure(run: Pick<JobRun, 'error' | 'job'>, what: string): AppError | null {
+  if (run.error) return run.error;
+  const job = run.job;
+  if (!job || (job.status !== 'failed' && job.status !== 'cancelled')) return null;
+  if (job.error) return toAppError(500, { error: job.error });
+  return new AppError({ code: 'E_JOB_FAILED', status: 0, title: copy('errors.E_JOB_FAILED.title', { title: what }), effect: copy('errors.E_JOB_FAILED.effect'), todo: copy('errors.E_JOB_FAILED.todo') });
 }
 
 export interface DoctorRun {

@@ -2,6 +2,7 @@
 // (API_CONTRACT 5, 6, 7, 10; UX_SPEC 2.5, 4, 5, 7.4). The canned facts are the ones the specification names: the
 // Example protein with its thesis box, a cofactor fixture with FAD and NDP, a 100,000-row molecule set, and the
 // rehearsal set whose molecules raise exactly one Decision each (7.6, 5.12).
+import { installState } from './install.mjs';
 import { BASE_FEATURES } from './scenarios.mjs';
 import { PKG_VERSION, hostFixture } from './system.mjs';
 
@@ -779,11 +780,13 @@ export function settingsDoc(sc, patch, session = 'default') {
     network: { proxy_url: null, no_proxy: null, ca_file: null, mirrors: { github: null, pypi: null, conda: null, python: null }, github_token_set: false, work_offline: host.network.work_offline },
     privacy: {
       pdb_fetch: true,
+      compound_lookup: true,
       msa_server: false,
       update_checks: 'manual',
       model_downloads: true,
       sends: [
         { feature: 'PDB fetch', what: 'the 4-character id' },
+        { feature: 'Compound lookup', what: 'the compound name, CAS number or CID you typed, to PubChem' },
         { feature: 'Boltz-2 alignment server', what: "your protein's sequence" },
         { feature: 'Update checks', what: 'installed version numbers' },
         { feature: 'Model downloads', what: 'nothing identifying; needed to install' },
@@ -825,26 +828,44 @@ export function policiesDoc(sc) {
 // ---- Home (contract 7.10) ------------------------------------------------------------------------------------------
 const fix = (id, label, kind, extra = {}) => ({ id, label, kind, patch: null, to: null, command: null, check_ids: null, component: null, ...extra });
 
+// The Needs-attention items as `ligandry/api/home.py` sends them: `id` is `<code>:<subject>` (the id the snooze route takes), and a fix is a `navigate` to a route of the
+// interface (the machine's changes go to the engines manager, a stale self-test to its engine).
 const ATTENTION = {
   gpu_changed: {
-    id: 'att-gpu',
+    id: 'S42:machine',
     code: 'S42',
     text: 'AutoDock-GPU was built for an RTX 5070 but this computer now has an RTX 4060',
     blocking: true,
     snoozed_until: null,
-    fix: fix('rebuild', 'Rebuild for this computer', 'install', { component: 'autodock-gpu' }),
+    fix: fix('rebuild', 'Rebuild for this computer', 'navigate', { to: '/engines' }),
   },
   selftest_stale: {
-    id: 'att-selftest',
+    id: 'ENG-STALE:gnina',
     code: 'ENG-STALE',
-    text: 'GNINA was last checked 9 days ago',
+    text: 'GNINA was last tested 9 days ago',
     blocking: false,
     snoozed_until: null,
-    fix: fix('recheck', 'Run self-test', 'recheck', { check_ids: ['gnina'] }),
+    fix: fix('selftest', 'Run the self-test', 'navigate', { to: '/engines/gnina' }),
   },
 };
 
-export function homeDoc(sc) {
+/** The Workbench panels of `GET /api/home` (contract 7.10, `bridge()` in ligandry/api/home.py): the open Decisions, the screens running or queued, the devices, the data folder, the install. */
+function bridgeDoc(sc, host) {
+  const data = host.disks.find((d) => d.role === 'data') ?? host.disks[0];
+  const open = sc.drafts.filter((id) => (DRAFTS[id]?.needs_you ?? 0) > 0);
+  const running = sc.runs
+    .filter((id) => id === 'run-running' || id === 'run-paused')
+    .map((id) => ({ id, name: 'Example: TR vs 6 molecules', status: 'running', paused: id === 'run-paused', engine: 'autodock-gpu', done: 412, total: 1204 }));
+  return {
+    needs_you: open.flatMap((id) => (id === 'drf-rehearsal' ? rehearsalDecisions() : [])).slice(0, 25),
+    running,
+    devices: host.gpus,
+    storage: { data_free_bytes: data.free_bytes, data_total_bytes: data.total_bytes, prefix_free_bytes: data.free_bytes, warning: data.warning ?? null, path: '~/.local/share/ligandry' },
+    install: installState(sc),
+  };
+}
+
+export function homeDoc(sc, session = 'default') {
   const host = hostFixture(sc.host).system;
   const data = host.disks.find((d) => d.role === 'data') ?? host.disks[0];
   const computerLine = `${host.distro === 'ubuntu' ? 'Ubuntu' : host.distro} ${host.distro_version}${host.wsl_kind ? ` (${host.wsl_kind.toUpperCase()})` : ''} - ${host.gpus[0]?.name ?? 'no graphics card'}${host.gpus[0] ? `, ${Math.round(host.gpus[0].memory_mb / 1024)} GB` : ''} - ${Math.round(data.free_bytes / GB)} GB free - ${host.cpu_count} threads`;
@@ -870,7 +891,8 @@ export function homeDoc(sc) {
     recent: sc.runs.map((id) => ({ id, name: id === 'run-running' ? 'Example: TR vs 6 molecules' : 'Example: TR vs 6 molecules', status: id === 'run-running' ? 'running' : id === 'run-paused' ? 'paused' : id === 'run-interrupted' ? 'interrupted' : 'done', finished_at: id === 'run-finished' ? iso(-3600_000) : null, flags: id === 'run-finished' ? 7 : 0 })),
     drafts: sc.drafts.map((id) => ({ id, name: DRAFTS[id]?.name ?? id, needs_you: DRAFTS[id]?.needs_you ?? 0, updated_at: iso(-600_000) })),
     engines: sc.engines.map((e) => ({ id: e.id, state: e.state })),
-    bridge: null,
+    // Only when Settings, Appearance, `Home shows` says Bridge (the session's own settings, as on the real server): otherwise null.
+    bridge: settingsDoc(sc, undefined, session).appearance.home === 'bridge' ? bridgeDoc(sc, host) : null,
   };
 }
 

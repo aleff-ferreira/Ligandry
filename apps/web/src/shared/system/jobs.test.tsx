@@ -5,7 +5,7 @@ import { act, renderHook } from '@testing-library/react';
 import { createElement, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppError, api } from '../api';
-import { GIVE_UP_AFTER_FAILED_POLLS, useJobRun, type JobRun } from './jobs';
+import { GIVE_UP_AFTER_FAILED_POLLS, jobFailure, useJobRun, type JobRun } from './jobs';
 
 const ref = { job_id: 'job-1', events_url: '/api/jobs/job-1/events', kind: 'self_test', status: 'running' } as never;
 const doc = (status: string) => ({ data: { job_id: 'job-1', kind: 'self_test', status, title: 'Self-test' }, error: undefined, response: new Response(null, { status: 200 }) }) as never;
@@ -121,5 +121,50 @@ describe('useJobRun (API_CONTRACT 4.15)', () => {
     expect(result.current.status).toBe('finished');
     expect(onSettled).toHaveBeenCalledTimes(1);
     expect(onSettled.mock.calls[0]?.[1]).toBeNull();
+  });
+});
+
+// N061: a dialog that closes when its job ends has to know whether the job did not finish. The hook keeps a job that failed on the server as a document with
+// `status: 'failed'` and an `error`; its own `error` is only for a job that could not be started or followed.
+describe('jobFailure', () => {
+  const failed = (over: Record<string, unknown> = {}) => ({ job_id: 'job-1', kind: 'component.remove', status: 'failed', error: null, ...over }) as never;
+  const failure = (over: Record<string, unknown> = {}) => ({
+    code: 'E_JOB_FAILED',
+    severity: 'failure',
+    title: 'Removing AutoDock-GPU did not finish.',
+    cause: 'Permission denied: /home/me/.ligandry/engines/autodock-gpu',
+    effect: 'Nothing was changed.',
+    fixes: [{ id: 'retry', label: 'Try again', kind: 'retry' }],
+    raw: null,
+    subject: null,
+    request_id: 'abcd1234',
+    ...over,
+  });
+
+  it('is nothing while a job runs, before it starts, and after it finished', () => {
+    expect(jobFailure({ error: null, job: null }, 'The removal of AutoDock-GPU')).toBeNull();
+    expect(jobFailure({ error: null, job: failed({ status: 'running' }) }, 'The removal of AutoDock-GPU')).toBeNull();
+    expect(jobFailure({ error: null, job: failed({ status: 'finished' }) }, 'The removal of AutoDock-GPU')).toBeNull();
+  });
+
+  it('is what the polling reports: a job that did not start, that the server no longer has, or that was lost', () => {
+    const gone = new AppError({ code: 'E_JOB_GONE', status: 404, title: 'Ligandry no longer has this job' });
+    expect(jobFailure({ error: gone, job: null }, 'The removal of AutoDock-GPU')).toBe(gone);
+  });
+
+  it('is the error the server wrote on a job that failed, with its four parts', () => {
+    const error = jobFailure({ error: null, job: failed({ error: failure() }) }, 'The removal of AutoDock-GPU')!;
+    expect(error).toBeInstanceOf(AppError);
+    expect([error.code, error.title, error.cause_text, error.effect, error.todo]).toEqual(['E_JOB_FAILED', 'Removing AutoDock-GPU did not finish.', 'Permission denied: /home/me/.ligandry/engines/autodock-gpu', 'Nothing was changed.', 'Try again']);
+  });
+
+  it('says that the job did not finish, in the catalogue\'s words, for a job that failed with no error or was stopped', () => {
+    for (const status of ['failed', 'cancelled']) {
+      const error = jobFailure({ error: null, job: failed({ status }) }, 'The removal of AutoDock-GPU')!;
+      expect(error.code).toBe('E_JOB_FAILED');
+      expect(error.title).toBe('The removal of AutoDock-GPU did not finish');
+      expect(error.effect).toBe('Nothing was changed.');
+      expect(error.todo).toMatch(/^Try again/);
+    }
   });
 });

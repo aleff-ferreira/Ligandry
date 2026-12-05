@@ -23,7 +23,7 @@ export { redactLine, redactLines, homeToTilde, REDACTED } from './redact';
 export { buildSupportReport, supportReport, hostLines, type SupportReportInput, type ReportCheck } from './report';
 export { storageQuery } from './queries';
 export { asSystemStep, normalizePreflight, normalizePlan, normalizeInstall, normalizeDoctor, normalizeProfiles } from './tolerant';
-export { useJobRun, useDoctorRun, type JobRun, type JobStatus, type DoctorRun } from './jobs';
+export { useJobRun, useDoctorRun, jobFailure, type JobRun, type JobStatus, type DoctorRun } from './jobs';
 export type * from './types';
 export {
   EMPTY_SELECTION,
