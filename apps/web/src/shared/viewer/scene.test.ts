@@ -253,6 +253,13 @@ describe('buildPose bond orders', () => {
     expect(Array.from(s.bondOrders ?? [])).toEqual([2]);
     expect(buildPose(s, 'c', LAYER.POSE, SLOT.CARBON_POSE).part.cylinderCount).toBe(2);
   });
+
+  it('draws the stated double bond of a model-wrapped file, whose CONECT records come after the ENDMDL (F224)', () => {
+    const text = ['MODEL        1', pdbAtom(1, 'C1', 'LIG', 'L', 1, [0, 0, 0], 'C', 'HETATM'), pdbAtom(2, 'O1', 'LIG', 'L', 1, [1.2, 0, 0], 'O', 'HETATM'), 'ENDMDL', 'CONECT    1    2    2', 'END'].join('\n');
+    const built = buildPose(parseStructure(text), 'c', LAYER.POSE, SLOT.CARBON_POSE);
+    expect(built.statesOrders, 'the page says the file states its orders').toBe(true);
+    expect(built.part.cylinderCount, 'two parallel sticks').toBe(2);
+  });
 });
 
 describe('a structure that is only a ligand (a pose with no receptor)', () => {
