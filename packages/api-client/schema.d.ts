@@ -3465,6 +3465,10 @@ export type components = {
             } | null;
             id: string;
             kind: components["schemas"]["DecisionKind"];
+            /** @description the first names of the molecules the Decision is about (at most fifty); `affects.ligands` is how many there are */
+            ligands?: string[];
+            /** @description where the person goes for what the card cannot do itself (`Change engines`; for `salts`, `Choose on the Molecules step`) */
+            link?: components["schemas"]["Fix"] | null;
             options: components["schemas"]["DecisionOption"][];
             question: string;
             required: boolean;
@@ -3479,6 +3483,8 @@ export type components = {
         /** @enum {string} */
         DecisionKind: "over_limit" | "rigid_ack" | "rigid_body_found" | "supplied_pdbqt" | "engine_cannot_honour" | "hetero_group" | "nonstandard_residue" | "msa_server" | "box_conflict" | "over_limit_remainder" | "prep_failed" | "metal_model" | "salts";
         DecisionOption: {
+            /** @description false: the option is listed and cannot be chosen now (`why_not` says why); the server refuses it as an answer. Absent means true. */
+            available?: boolean;
             consequence: string;
             id: string;
             label: string;
@@ -3486,6 +3492,8 @@ export type components = {
             patch: components["schemas"]["JsonPatch"][];
             policy_answerable: boolean;
             recommended: boolean;
+            /** @description why the option cannot be chosen now, in words, when `available` is false */
+            why_not?: string | null;
         };
         /** DefaultsDoc */
         DefaultsDoc: {
