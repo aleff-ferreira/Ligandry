@@ -44,7 +44,7 @@ from ..engines import REGISTRY
 from ..engines.base import Ligand
 from ..installer import get_home
 from ..paths import get_data
-from ..libstore import LibStore, StoreError
+from ..libstore import SELECTABLE, LibStore, StoreError
 from ..library import Library, LibraryError, NeedsMapping, UnsafeArchive, csv_columns, ingest, read_csv, smiles_syntax_problem, with_selection_coverage
 from ..peptides import generate_kmers
 from ..prep import depict
@@ -990,24 +990,25 @@ def load_ligands(library_id: str, selected_only: bool = True) -> List[Ligand]:
 
 
 def _apply_selection(store: LibStore, selection: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """Set `selected` on every row from a SelectionDoc; duplicates never enter a selection."""
+    """Set `selected` on every row from a SelectionDoc; repeats and rejected salts never enter a selection, whatever its kind
+    (a name that is asked for and rejected is left out, as a repeat is)."""
     sel = selection or {"kind": "all"}
     kind = sel.get("kind", "all")
     store.update_where("", (), selected=0)
     if kind == "all":
-        store.update_where("duplicate_of IS NULL AND (salt_choice IS NULL OR salt_choice != 'reject')", (), selected=1)
+        store.update_where(SELECTABLE, (), selected=1)
     elif kind == "names":
         names = list(sel.get("names") or [])
         for start in range(0, len(names), 500):
             chunk = names[start:start + 500]
-            store.update_where(f"name IN ({', '.join('?' * len(chunk))}) AND duplicate_of IS NULL", chunk, selected=1)
+            store.update_where(f"name IN ({', '.join('?' * len(chunk))}) AND {SELECTABLE}", chunk, selected=1)
     elif kind == "query":
         names = store.names_filtered(sel.get("filter"), sel.get("q"))
         for start in range(0, len(names), 500):
             chunk = names[start:start + 500]
-            store.update_where(f"name IN ({', '.join('?' * len(chunk))}) AND duplicate_of IS NULL", chunk, selected=1)
+            store.update_where(f"name IN ({', '.join('?' * len(chunk))}) AND {SELECTABLE}", chunk, selected=1)
     elif kind == "random":
-        pool = store.names("duplicate_of IS NULL AND (salt_choice IS NULL OR salt_choice != 'reject')")
+        pool = store.names(SELECTABLE)
         n = min(int(sel.get("n") or len(pool)), len(pool))
         chosen = sorted(random.Random(int(sel.get("seed"))).sample(pool, n)) if n < len(pool) else pool
         sel["names"] = chosen if len(chosen) <= 1000 else None
@@ -1573,7 +1574,8 @@ def depictions(library_id: str, body: DepictionsIn) -> Dict[str, Any]:
 
 @router.post("/{library_id}/subset", status_code=201, response_model=LibrarySummary)
 def subset(library_id: str, body: SubsetIn) -> Dict[str, Any]:
-    """A new set from a random sample (seed shown and recorded), a list of names or a query; never 'the first N'."""
+    """A new set from a random sample (seed shown and recorded), a list of names or a query; never 'the first N'.
+    A rejected salt is never drawn at random; one that a name or a query asks for is copied, unselected."""
     d = _dir(library_id)
     store = _store(d)
     pool = store.names("duplicate_of IS NULL")
@@ -1582,8 +1584,9 @@ def subset(library_id: str, body: SubsetIn) -> Dict[str, Any]:
         if not body.n:
             raise api_error(422, "E_VALIDATION", "A random subset needs `n`.", fields=[{"type": "missing", "loc": ["body", "n"], "msg": "required"}])
         seed = random.SystemRandom().randrange(1, 1_000_000) if seed is None else seed
-        n = min(body.n, len(pool))
-        chosen = sorted(random.Random(seed).sample(pool, n))
+        drawable = store.names(SELECTABLE)
+        n = min(body.n, len(drawable))
+        chosen = sorted(random.Random(seed).sample(drawable, n))
     elif body.kind == "selection":
         wanted = set(body.names or [])
         chosen = [n for n in pool if n in wanted]
@@ -1600,40 +1603,45 @@ def subset(library_id: str, body: SubsetIn) -> Dict[str, Any]:
     if not chosen:
         raise api_error(422, "E_NO_MOLECULES", "The subset would be empty.")
     new = _new_dir()
-    new_store = _store(new)
-    now = time.time()
-    parent_name = store.get_meta("name") or library_id
-    label = body.name or (f"{parent_name}: random {len(chosen)}, seed {seed}" if body.kind == "random" else f"{parent_name}: {len(chosen)} selected")
-    parent_note, parent_state, _ = _validation_state(store)
-    for key, value in (("name", label), ("created", now), ("created_at", _iso(now)), ("molecule_class", store.get_meta("molecule_class")),
-                       ("formats", store.get_meta("formats")),
-                       ("is_example", store.get_meta("is_example")), ("source", {"kind": "subset", "library_id": library_id}),
-                       ("derived_from", {"library_id": library_id, "kind": body.kind, "seed": seed, "n": body.n, "filter": body.filter, "q": body.q})):
-        new_store.set_meta(key, value)
-    rows = []
-    chosen_set = set(chosen)
-    for r in store.rows():
-        if r["name"] not in chosen_set:
-            continue
-        files = {}
-        for fmt, rel in (r.get("files") or {}).items():
-            src = d / rel
-            if src.is_file():
-                dest = new / "staged" / Path(rel).name
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dest)
-                files[fmt] = _relative(dest, new)
-        row = {k: v for k, v in r.items() if k != "seq"}
-        row["files"], row["selected"], row["duplicate_of"] = files, 1, None
-        rows.append(row)
-    new_store.insert(rows)
-    new_store.set_file(f"subset of {library_id}", format="subset", bytes=0, read=len(rows), problems=0)
-    if parent_state == "done":
-        _finish(new, new_store, parent_note.get("validator", "syntax"))
-    else:                                                                 # its rows were not all checked in the parent: they are not here either
-        new_store.set_meta("validation", {"state": "pending", "validator": "pending", "job_id": None})
-        _seal(new, new_store)
-    return _summary(new, new_store)
+    try:
+        new_store = _store(new)
+        now = time.time()
+        parent_name = store.get_meta("name") or library_id
+        label = body.name or (f"{parent_name}: random {len(chosen)}, seed {seed}" if body.kind == "random" else f"{parent_name}: {len(chosen)} selected")
+        parent_note, parent_state, _ = _validation_state(store)
+        for key, value in (("name", label), ("created", now), ("created_at", _iso(now)), ("molecule_class", store.get_meta("molecule_class")),
+                           ("formats", store.get_meta("formats")),
+                           ("is_example", store.get_meta("is_example")), ("source", {"kind": "subset", "library_id": library_id}),
+                           ("derived_from", {"library_id": library_id, "kind": body.kind, "seed": seed, "n": body.n, "filter": body.filter, "q": body.q})):
+            new_store.set_meta(key, value)
+        rows = []
+        chosen_set = set(chosen)
+        for r in store.rows():
+            if r["name"] not in chosen_set:
+                continue
+            files = {}
+            for fmt, rel in (r.get("files") or {}).items():
+                src = d / rel
+                if src.is_file():
+                    dest = new / "staged" / Path(rel).name
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dest)
+                    files[fmt] = _relative(dest, new)
+            row = {k: v for k, v in r.items() if k != "seq"}
+            row["files"], row["duplicate_of"] = files, None
+            row["selected"] = 0 if r.get("salt_choice") == "reject" else 1        # a rejected salt travels with its choice and stays unselected
+            rows.append(row)
+        new_store.insert(rows)
+        new_store.set_file(f"subset of {library_id}", format="subset", bytes=0, read=len(rows), problems=0)
+        if parent_state == "done":
+            _finish(new, new_store, parent_note.get("validator", "syntax"))
+        else:                                                                 # its rows were not all checked in the parent: they are not here either
+            new_store.set_meta("validation", {"state": "pending", "validator": "pending", "job_id": None})
+            _seal(new, new_store)
+        return _summary(new, new_store)
+    except BaseException:
+        _discard(new)
+        raise
 
 
 @router.post("/{library_id}/selection", response_model=SelectionDoc)

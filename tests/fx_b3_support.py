@@ -80,6 +80,8 @@ class FakeWorker:
     @staticmethod
     def _one(op: str, item: Dict[str, Any]) -> Dict[str, Any]:
         smiles = item.get("smiles") or "C"
-        return {"key": item["key"], "ok": True, "canonical": smiles, "fragments": 1, "largest": None, "mw": 100.0, "heavy_atoms": 7,
+        parts = smiles.split(".")                                   # a dot makes a salt: the longest piece is the largest
+        return {"key": item["key"], "ok": True, "canonical": smiles, "fragments": len(parts),
+                "largest": max(parts, key=len) if len(parts) > 1 else None, "mw": 100.0, "heavy_atoms": 7,
                 "atoms_with_h": 14, "rotatable_bonds": 1, "hbd": 1, "hba": 2, "logp": 1.0, "charge": 0, "elements": ["C", "O"],
-                "flags": [], "formula": "C7H14O"}
+                "flags": ["SALT"] if len(parts) > 1 else [], "formula": "C7H14O"}
