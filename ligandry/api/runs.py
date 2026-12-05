@@ -817,6 +817,10 @@ def _plain_sentence(config: Dict[str, Any], past: bool, n: Optional[int] = None)
     count = n if n is not None else (len(config.get("ligands") or []) or None)
     molecules = f"{count:,} molecules" if count is not None else "the molecule set"
     receptor = Path(config.get("receptor") or "").name or "the protein"
+    kinds = [getattr(REGISTRY.get(e.get("engine_id")), "capabilities", frozenset()) for e in config.get("engines", [])]
+    if kinds and all("cell_response" in caps for caps in kinds):          # nothing docks and the protein is not used (CellGemma)
+        verb = "Predicted how cells responded to" if past else "Predicting how cells respond to"
+        return f"{verb} {molecules} with {', '.join(engines)}."
     verb = "Docked" if past else "Docking"
     return f"{verb} {molecules} into {receptor} with {', '.join(engines) or 'no engine'}."
 
@@ -1070,6 +1074,7 @@ def run_document(run: Dict[str, Any]) -> Dict[str, Any]:
     protein_modes = {getattr(REGISTRY.get(eid), "protein_treatment", "rigid") for eid in engine_ids}
     protein = ("Protein predicted with the ligand" if protein_modes == {"predicted"}
                else "Protein can move" if protein_modes == {"moves"}
+               else "Protein not used" if protein_modes == {"not_used"}
                else "Protein treatment varies by engine" if protein_modes & {"predicted", "moves"}
                else "Protein held rigid")
     banner = {"protein": protein, "molecules": flex_facts["text"],

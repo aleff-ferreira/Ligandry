@@ -35,6 +35,9 @@ ADG_BUCKETS: Dict[str, List[Tuple[Optional[int], Dict[str, Any], str]]] = {
 }
 GNINA_PRESETS = {"fast_triage": {"exhaustiveness": 4, "num_modes": 3}, "balanced": {"exhaustiveness": 8, "num_modes": 9},
                  "max_accuracy": {"exhaustiveness": 64, "num_modes": 9}}
+# CellGemma: how many sampled answers are averaged. A screen posted with a preset and no values must run what the card says the preset is
+# (tests/test_cellgemma_engine.py keeps this equal to `ligandry.engines.presets`).
+CELLGEMMA_PRESETS = {"balanced": {"n_samples": 1}, "max_accuracy": {"n_samples": 5}}
 # seconds per molecule, measured on the thesis protein [N]: (low, high) and evidence
 RATES: Dict[str, Dict[str, Tuple[float, float, str]]] = {
     "autodock-gpu": {"fast_triage": (0.3, 0.5, "estimate"), "balanced": (1.0, 2.0, "estimate"), "max_accuracy": (1.8, 3.0, "estimate"),
@@ -73,6 +76,8 @@ def preset_values(engine_id: str, preset: str, free_bond_counts: Optional[List[i
         return dict(rows[dominant][1])
     if engine_id == "gnina" and preset in GNINA_PRESETS:
         return dict(GNINA_PRESETS[preset])
+    if engine_id == "cellgemma" and preset in CELLGEMMA_PRESETS:
+        return dict(CELLGEMMA_PRESETS[preset])
     return {}
 
 
