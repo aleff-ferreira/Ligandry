@@ -2121,7 +2121,8 @@ export function compareDoc(sc, a, b, mode = "screens", x = null, y = null) {
             b: "1 rigid body (your choice)",
           },
         ],
-    rows,
+    // The table is a page inside the document, as the server sends it (API_CONTRACT 1.4): the page reads the cursor to the end.
+    rows: { rows, next_cursor: null, total: rows.length, total_is_estimate: false, applied: { sort: "rank_a", filter: "", q: "" } },
     summary: {
       spearman: 0.886,
       kendall_tau: 0.733,
