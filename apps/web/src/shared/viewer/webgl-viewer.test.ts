@@ -196,6 +196,79 @@ describe('how a docked atom is named in the tooltip and the live region (F217)',
   });
 });
 
+describe('a pose that is taken away and shown again while it fades out (F219)', () => {
+  const KEY = `pose:${OPAQUE_ID}`;
+  const POSE: ViewerPoseOverlay = { id: OPAQUE_ID, label: 'rank 1', structureText: LIGAND };
+  const poseCounts = (hooks: Stage['hooks']): number[] => hooks.onInfo.mock.calls.map((call) => (call[0] as { poseCount: number }).poseCount);
+
+  it('is still drawn after the fade-out it interrupted would have ended, and the page still counts it', () => {
+    const { viewer, hooks } = makeStage();
+    viewer.update(input([POSE]));
+    frames(400);
+    expect(gpu.parts.has(KEY)).toBe(true);
+    viewer.update(input([]));
+    frames(32); // two frames into the 0.24 s fade-out
+    viewer.update(input([POSE]));
+    frames(1000); // far past where the first fade-out would have ended
+    expect(gpu.parts.has(KEY), 'the renderer still holds the pose the page says is shown').toBe(true);
+    expect(gpu.log.at(-1)).not.toBe(`${KEY}:null`);
+    expect(poseCounts(hooks).at(-1)).toBe(1);
+  });
+
+  it('is the same pose, not a second one: nothing is built or uploaded again for it, and nothing is taken away', () => {
+    const { viewer } = makeStage();
+    viewer.update(input([POSE]));
+    frames(400);
+    const made = gpu.log.filter((entry) => entry === `${KEY}:set`).length;
+    viewer.update(input([]));
+    frames(32);
+    viewer.update(input([POSE]));
+    frames(1000);
+    expect(gpu.log.filter((entry) => entry === `${KEY}:set`).length).toBe(made);
+    expect(gpu.log.filter((entry) => entry === `${KEY}:null`)).toHaveLength(0);
+  });
+
+  it('draws the new coordinates when the pose comes back moved', () => {
+    const { viewer } = makeStage();
+    viewer.update(input([POSE]));
+    frames(400);
+    viewer.update(input([]));
+    frames(32);
+    viewer.update(input([{ ...POSE, structureText: LIGAND_ELSEWHERE }]));
+    frames(1000);
+    const part = gpu.parts.get(KEY) as { center: number[] } | undefined;
+    expect(part, 'the pose is drawn').toBeDefined();
+    expect(part!.center[1]).toBeGreaterThan(3); // the ligand of the second file lies 6 A along y
+  });
+
+  it('is brought back the same way where motion is reduced and the removal was at once', () => {
+    document.documentElement.setAttribute('data-motion', 'reduce');
+    try {
+      const { viewer, hooks } = makeStage();
+      viewer.update(input([POSE]));
+      frames(100);
+      viewer.update(input([]));
+      viewer.update(input([POSE])); // before a frame has taken the pose away
+      frames(1000);
+      expect(gpu.parts.has(KEY)).toBe(true);
+      expect(poseCounts(hooks).at(-1)).toBe(1);
+    } finally {
+      document.documentElement.removeAttribute('data-motion');
+    }
+  });
+
+  it('is taken out of the renderer when it is not shown again, once its fade-out has ended', () => {
+    const { viewer, hooks } = makeStage();
+    viewer.update(input([POSE]));
+    frames(400);
+    viewer.update(input([]));
+    expect(gpu.parts.has(KEY), 'still there while it fades').toBe(true);
+    frames(1000);
+    expect(gpu.parts.has(KEY)).toBe(false);
+    expect(poseCounts(hooks).at(-1)).toBe(0);
+  });
+});
+
 describe('a prepared receptor, whose ions are ATOM records (F218)', () => {
   it('tells the legend about its metals, which are drawn', () => {
     const { viewer, hooks } = makeStage();

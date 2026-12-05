@@ -447,8 +447,16 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
       const roles = showRoles ? (overlay.roles ?? null) : null;
       const key = rolesKey(roles);
       const colorSlot = poseSlot(overlay, ordinal);
-      const existing = poses.find((p) => p.id === overlay.id && !p.leaving);
+      // A pose asked for again while it is still fading out is the same pose: it comes back, from where its fade had got to. A
+      // second entry under its id would share the renderer part of the first (the parts are kept by id), and when the first fade
+      // ended it would take the second's part away: the page counting a pose that is no longer drawn.
+      const existing = poses.find((p) => p.id === overlay.id && !p.leaving) ?? poses.find((p) => p.id === overlay.id);
       if (existing) {
+        if (existing.leaving) {
+          existing.leaving = false;
+          existing.fade.to(1, !animate);
+          changed = true;
+        }
         if (existing.label !== overlay.label || existing.engine !== overlay.engine) renamed = true;
         existing.label = overlay.label;
         existing.engine = overlay.engine;
