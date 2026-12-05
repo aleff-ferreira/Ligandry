@@ -298,6 +298,23 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
+def _is_our_server(info: dict) -> bool:
+    """The registered pid is still a Ligandry server. The registration outlives a crash or a WSL restart and pids are reused, so a pid that
+    merely lives may be any other process of the user: its command line has to be `... ligandry ... serve`. Where /proc cannot be read, the
+    server has to answer `/api/health` instead (F122)."""
+    try:
+        pid = int(info.get("pid", 0))
+    except (TypeError, ValueError):
+        return False
+    if pid <= 1 or not _pid_alive(pid):
+        return False
+    try:
+        argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+    except OSError:
+        return _alive(info)
+    return b"serve" in argv and any(b"ligandry" in part for part in argv)
+
+
 def _http(url: str, method: str = "GET", headers: Optional[dict] = None, timeout: float = 2.0) -> Optional[dict]:
     """A JSON call to the local server that never goes through a proxy (S20: a corporate proxy must not see loopback)."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -601,7 +618,7 @@ def cmd_open(args) -> int:
 
 def cmd_stop(args) -> int:
     info = _read_registration()
-    if not info or not _pid_alive(int(info.get("pid", 0))):
+    if not info or not _is_our_server(info):          # a stale registration is forgotten; whatever process has its pid now is left alone
         if info:
             _forget_registration()
         print(NOT_RUNNING)
