@@ -89,6 +89,7 @@ PRECHECK_TEXT = {
 }
 PROBLEM_TEXT = {"INVALID": "the SMILES could not be read", "EMPTY": "the entry is empty", "NONSTANDARD_RESIDUE": "non-standard residues",
                 "NOT_A_FILE": "not a file", "UNKNOWN_FORMAT": "the format could not be told", "NOT_AN_ARCHIVE": "not an archive",
+                "MULTIPLE_MODELS": "the file holds several models",
                 "UNREADABLE": "the file could not be read", "UNKNOWN_COLUMN": "the named column does not exist"}
 
 

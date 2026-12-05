@@ -375,6 +375,11 @@ def smiles_syntax_problem(smiles: str) -> Optional[str]:
     return None
 
 
+def _pdbqt_models(path: Path) -> int:
+    """How many MODEL records a PDBQT holds (a Vina output has `MODEL 1` even for one pose; a prepared ligand has none)."""
+    return len(re.findall(r"(?m)^MODEL\b", _text_of(path)))
+
+
 # ---- archives ------------------------------------------------------------------------------------
 def _safe_extract(archive: Path, dest: Path) -> List[Path]:
     dest.mkdir(parents=True, exist_ok=True)
@@ -546,14 +551,21 @@ def ingest(files: Sequence[Path], staging: Path, _names: Optional[_Names] = None
                 is_3d = _sdf_is_3d(text) if fmt == "sdf" else None
                 add(fmt, Ligand(nm, path=path), is_3d, source_file=shown, line=line, record=i, name_as_given=title or None)
         elif fmt in ("mol", "pdb", "pdbqt"):
-            nm = names.unique(stem)
-            suffix = Path(file.name[:-3] if file.name.lower().endswith(".gz") else file.name).suffix.lower()
-            dest = staging / f"{nm}{suffix}"
-            if file.read_bytes()[:2] == b"\x1f\x8b":
-                dest.write_bytes(gzip.decompress(file.read_bytes()))
+            models = _pdbqt_models(file) if fmt == "pdbqt" else 1
+            if models > 1:
+                # a docking result, not a prepared ligand: its BRANCH and ATOM lines would be counted over all the models, and an
+                # engine reads one of them. One prepared ligand per file; the best pose has its own.
+                lib.problem(shown, None, "", f"the file holds {models} models (a docking result?): add one prepared ligand per file",
+                            "MULTIPLE_MODELS")
             else:
-                shutil.copy2(file, dest)
-            add(fmt, Ligand(nm, path=dest), source_file=shown, line=None, record=1, name_as_given=None)
+                nm = names.unique(stem)
+                suffix = Path(file.name[:-3] if file.name.lower().endswith(".gz") else file.name).suffix.lower()
+                dest = staging / f"{nm}{suffix}"
+                if file.read_bytes()[:2] == b"\x1f\x8b":
+                    dest.write_bytes(gzip.decompress(file.read_bytes()))
+                else:
+                    shutil.copy2(file, dest)
+                add(fmt, Ligand(nm, path=dest), source_file=shown, line=None, record=1, name_as_given=None)
         lib.files.append({"name": shown, "format": fmt, "read": len(lib.ligands) - before_ligands,
                           "problems": len(lib.problems) - before_problems, "bytes": file.stat().st_size})
     return lib
