@@ -33,10 +33,19 @@ export function useStatusPoll(enabled: boolean): StatusDoc | undefined {
   return data;
 }
 
-function GpuChip({ status }: { status: StatusDoc | undefined }) {
+/**
+ * Whether an engine has a self-test to run again: `check_again` (no self-test on record, one older than 7 days, or one that ran on another card) for an engine that HAS a
+ * self-test. Vina-GPU has none at all, so `check_again` is where it stays for ever, and warning about it would put the amber dot on for good; the status document says it
+ * (`has_selftest`: not in the generated types yet, and a server that does not send it is read as before, `check_again` meaning stale).
+ */
+export function hasStaleSelftest(engines: StatusDoc['engines']): boolean {
+  return engines.some((e) => e.state === 'check_again' && (e as { has_selftest?: boolean }).has_selftest !== false);
+}
+
+export function GpuChip({ status }: { status: StatusDoc | undefined }) {
   const gpu = status?.gpus[0];
   if (!gpu) return <span className="hidden text-xs text-ink-3 md:inline">{status ? copy('ui.topbar.gpu_none') : null}</span>;
-  const stale = status?.engines.some((e) => e.state === 'check_again');
+  const stale = hasStaleSelftest(status?.engines ?? []);
   const free = gpu.memory_used_mb === null ? null : formatBytes((gpu.memory_total_mb - gpu.memory_used_mb) * 1024 ** 2);
   const total = formatBytes(gpu.memory_total_mb * 1024 ** 2);
   const label = free ? copy('ui.topbar.gpu_label', { name: gpu.name, free, total }) : gpu.name;
