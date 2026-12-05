@@ -5,7 +5,7 @@ import * as RadixHoverCard from '@radix-ui/react-hover-card';
 import * as RadixPopover from '@radix-ui/react-popover';
 import * as RadixTooltip from '@radix-ui/react-tooltip';
 import { X } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { copy } from '../messages';
 import { Button } from './Button';
 import { cn } from './cn';
@@ -14,16 +14,22 @@ import { cn } from './cn';
  * The close control of an overlay. It is a labelled button, not an `IconButton`: an IconButton always carries a
  * tooltip, and a tooltip inside a dialog eats the first `Escape` (it closes the tooltip, not the dialog), which
  * breaks the one rule every overlay shares (2.7: Esc closes the topmost overlay).
+ *
+ * `RadixDialog.Close asChild` hands its `onClick` (the handler that closes) and a `ref` to this component, so it must
+ * pass both on to the button it renders: a plain function component dropped them and left a visible X that did nothing.
  */
-function CloseButton({ label, className }: { label: string; className?: string }) {
+const CloseButton = forwardRef<HTMLButtonElement, { label: string } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'aria-label' | 'children'>>(function CloseButton(
+  { label, className, ...rest },
+  ref,
+) {
   return (
-    <Button variant="ghost" size="sm" aria-label={label} className={cn('px-0 w-8', className)}>
+    <Button ref={ref} {...rest} variant="ghost" size="sm" aria-label={label} className={cn('px-0 w-8', className)}>
       <span className="inline-flex" aria-hidden="true">
         <X size={16} />
       </span>
     </Button>
   );
-}
+});
 
 export interface DialogProps {
   open: boolean;
