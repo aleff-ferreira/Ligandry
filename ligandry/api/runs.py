@@ -2157,6 +2157,10 @@ def create_export(run_id: str, body: Optional[ExportIn] = None) -> Dict[str, Any
         try:
             result = zipper.build(run_id, request, names, out, ctx)
             store().update_export(export_id, "ready", {**result, "job_id": ctx.id})
+        except jobs_api.JobCancelled:                                # the person stopped it: no file was kept, and the row says why
+            store().update_export(export_id, "failed", {"error": "The export was cancelled before the file was finished; no file was kept.",
+                                                        "cancelled": True, "job_id": ctx.id})
+            raise
         except Exception as exc:                                     # noqa: BLE001  the failure is in the export row and the job
             store().update_export(export_id, "failed", {"error": str(exc), "job_id": ctx.id})
             raise
