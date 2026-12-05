@@ -423,7 +423,7 @@
       "step": null,
       "recommended": null,
       "options": null,
-      "reason": "On: typing a 4-character PDB id sends that id to the PDB, and nothing else.",
+      "reason": "On: typing a 4-character PDB id, or an AlphaFold accession, sends that text to the PDB or AlphaFold DB, and nothing else.",
       "basis": null
     },
     "privacy.msa_server": {
@@ -465,6 +465,19 @@
       "recommended": null,
       "options": null,
       "reason": "On: a download contacts only the hosts named in the component manifests and sends nothing that identifies you.",
+      "basis": null
+    },
+    "privacy.compound_lookup": {
+      "id": "privacy.compound_lookup",
+      "value": true,
+      "unit": null,
+      "minimum": null,
+      "exclusive_minimum": false,
+      "maximum": null,
+      "step": null,
+      "recommended": null,
+      "options": null,
+      "reason": "On: looking up a compound sends the name, CAS number or CID you typed to PubChem, and nothing else.",
       "basis": null
     },
     "advanced.expert_controls": {

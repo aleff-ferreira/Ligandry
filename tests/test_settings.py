@@ -37,11 +37,11 @@ def test_the_document_has_every_section_of_4_23_with_defaults_and_derived_facts(
     assert doc["storage"]["cache_dir"].startswith(str(tmp_path / "prefix")) and doc["storage"]["upload_roots"] == []
     assert doc["network"] == {"proxy_url": None, "no_proxy": None, "ca_file": None,
                               "mirrors": {"github": None, "pypi": None, "conda": None, "python": None},
-                              "github_token_set": False, "work_offline": False}
+                              "github_token_set": False, "proxy_auth_set": False, "work_offline": False}
     assert doc["privacy"]["pdb_fetch"] is True and doc["privacy"]["msa_server"] is False     # off until chosen per screen
-    assert doc["privacy"]["update_checks"] == "manual"
-    assert {s["feature"] for s in doc["privacy"]["sends"]} == {"pdb_fetch", "msa_server", "update_checks", "model_downloads",
-                                                               "connectivity_check"}
+    assert doc["privacy"]["update_checks"] == "manual" and doc["privacy"]["compound_lookup"] is True
+    assert {s["feature"] for s in doc["privacy"]["sends"]} == {"pdb_fetch", "compound_lookup", "msa_server", "update_checks",
+                                                               "model_downloads", "connectivity_check"}    # PubChem and AlphaFold are listed too (F268)
     assert all(s["what"] for s in doc["privacy"]["sends"])
     assert doc["advanced"]["lan_access"] is False and doc["advanced"]["port"] == 8000 and doc["advanced"]["expert_controls"] is False
     assert doc["about"]["version"] == __import__("ligandry").__version__ and doc["about"]["licences_url"] == "/licenses.json"

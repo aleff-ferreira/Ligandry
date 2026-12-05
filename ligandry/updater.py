@@ -100,7 +100,7 @@ def _ensure_online() -> None:
 def _opener() -> Tuple[urllib.request.OpenerDirector, Optional[ssl.SSLContext]]:
     net = _settings.effective().get("network") or {}
     handlers = []
-    proxy_url = net.get("proxy_url")
+    proxy_url = _settings.proxy_url(with_credentials=True)         # the password is a secret: it is not part of the stored address
     if proxy_url:
         handlers.append(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
     ca_file = net.get("ca_file")

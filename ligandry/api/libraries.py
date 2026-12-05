@@ -28,7 +28,6 @@ import threading
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, Union
@@ -37,7 +36,6 @@ from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from .. import settings
 from ..engines import REGISTRY
 from ..engines.base import Ligand
 from ..installer import get_home
@@ -47,7 +45,7 @@ from ..library import Library, LibraryError, NeedsMapping, UnsafeArchive, csv_co
 from ..peptides import generate_kmers
 from ..prep import depict
 from ..prep.meeko_worker import read_pdbqt
-from . import answers, capabilities, jobs, serverpaths
+from . import answers, capabilities, jobs, outbound, serverpaths
 from .errors import Fix, LigandryError, Subject
 from .problem import Notice, api_error
 
@@ -1077,21 +1075,14 @@ def lookup_compound(body: LookupIn) -> Dict[str, Any]:
     q = body.query.strip()
     if not q:
         raise api_error(422, "E_VALIDATION", "Enter a compound name, CAS number, or PubChem CID.")
-    if settings.work_offline():
-        raise api_error(
-            409,
-            "E_OFFLINE",
-            "Needs the internet. Working offline is turned on in Network settings.",
-            cause="Work offline is enabled.",
-            effect="Nothing was looked up.",
-        )
+    outbound.require("compound_lookup")                    # Work offline or Settings, Privacy: the name leaves this computer only if both allow it
     url = (
         PUBCHEM_CID_URL.format(cid=q)
         if (q.isascii() and q.isdigit())
         else PUBCHEM_NAME_URL.format(query=urllib.parse.quote(q, safe=""))
     )
     try:
-        with urllib.request.urlopen(url, timeout=15) as resp:  # noqa: S310  fixed host
+        with outbound.open_url(url, timeout=15) as resp:
             raw = resp.read()
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
