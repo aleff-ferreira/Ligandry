@@ -383,3 +383,122 @@ describe('NEW.MOLECULES controls (F154, F165)', () => {
     expect(controlsOf()).toEqual([]);
   });
 });
+
+describe('NEW.MOLECULES salts and mixtures (F043)', () => {
+  beforeEach(() => {
+    wizard.reset();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
+  afterEach(() => {
+    wizard.reset();
+    vi.restoreAllMocks();
+  });
+
+  const SALT_TEXT = 'This entry has 3 separate pieces (a salt or a mixture). Keep the largest, or reject it.';
+  const saltPrechecks = [
+    { code: 'SALT', engine: null, text: SALT_TEXT, values: { fragments: 3 } },
+    { code: 'ELEMENT', engine: null, text: 'Contains Na: not every engine has parameters for it.', values: { elements: 'Na' } },
+    { code: 'ATOMTYPE_NO_MAP', engine: null, text: 'Halogens and phosphorus need extra affinity maps; the grid step adds them.', values: {} },
+  ];
+  const saltDraft = () => f.draftDoc({ molecules: { library_id: 'c1c2c3d4e5f6', selection: null, controls: [], shape: 'keep_file_3d', shape_seed: 1 } });
+
+  /** A set with a few multi-piece entries; the typed client is faked the way the server answers: PATCH changes the row, GET reads it back. */
+  function saltWorld(names: string[], decided: Record<string, 'largest' | 'reject'> = {}) {
+    const lib = makeSummary({ funnel: { read: 6, valid: 6, unique: 6, selected: 6, problems: 0, duplicates: 0, salts: names.length }, n_errors: 0, supplied_pdbqt: null });
+    const rows = makeRows(6).map((row) => {
+      const salty = names.includes(row.name);
+      return { ...row, prechecks: salty ? saltPrechecks : [], salt_choice: decided[row.name] ?? null } as unknown as LigandRow;
+    });
+    const choices: Record<string, string | null> = {};
+    const patchSpy = vi.spyOn(api, 'PATCH').mockImplementation((async (_path: string, init: { params: { path: { name: string } }; body: { salt_choice?: 'largest' | 'reject' } }) => {
+      const row = rows.find((r) => r.name === init.params.path.name)!;
+      (row as unknown as { salt_choice: string | null }).salt_choice = init.body.salt_choice ?? null;
+      choices[row.name] = init.body.salt_choice ?? null;
+      return ok(row);
+    }) as never);
+    const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (path: string, init?: { params?: { query?: { filter?: string } } }) => {
+      if (path === '/api/libraries') return ok([lib]);
+      if (path === '/api/engines') return ok([]);
+      if (path !== '/api/libraries/{id}') return ok({});
+      if (init?.params?.query?.filter === 'flag has SALT') {
+        const salty = rows.filter((r) => names.includes(r.name));
+        return ok({ rows: salty, next_cursor: null, total: salty.length, total_is_estimate: false, applied: { sort: 'seq', filter: 'flag has SALT', q: '' } });
+      }
+      return ok({ ...lib, offset: 0, limit: 200, ligands: rows });
+    }) as never);
+    return { lib, rows, patchSpy, getSpy, choices };
+  }
+
+  it('shows what each pre-check says (all of them) and a Keep the largest / Reject choice on a salt row; Keep the largest answers with salt_choice: largest', async () => {
+    const user = userEvent.setup();
+    const { lib, rows, patchSpy } = saltWorld(['lig_2']);
+    bindDraft(saltDraft());
+
+    const { container } = await mountMolecules((client) => seedLibrary(client, lib, rows));
+
+    // The bare code chips are one button per row that opens every sentence, the third one too.
+    const flags = await screen.findByRole('button', { name: /Pre-checks for lig_2/ });
+    expect(flags.textContent).toContain('SALT');
+    expect(flags.textContent).toContain('+1');
+    await user.click(flags);
+    expect(await screen.findByText(SALT_TEXT)).toBeTruthy();
+    expect(screen.getByText('Halogens and phosphorus need extra affinity maps; the grid step adds them.')).toBeTruthy();
+    await user.keyboard('{Escape}');
+
+    // Only the salt row asks for a choice.
+    expect(screen.queryByRole('button', { name: 'Keep the largest piece of lig_1' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Reject lig_2' })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Keep the largest piece of lig_2' }));
+
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
+    const [path, init] = patchSpy.mock.calls[0] as unknown as [string, { params: { path: { id: string; name: string } }; body: unknown }];
+    expect(path).toBe('/api/libraries/{id}/ligands/{name}');
+    expect(init.params.path).toEqual({ id: lib.id, name: 'lig_2' });
+    expect(init.body).toEqual({ salt_choice: 'largest' });
+    // The row says what was chosen once the server's row is read back.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Keep the largest piece of lig_2' }).getAttribute('aria-pressed')).toBe('true'));
+    expect(screen.getByRole('button', { name: 'Reject lig_2' }).getAttribute('aria-pressed')).toBe('false');
+    expect(unexplainedDisabledControls(container)).toEqual([]);
+  });
+
+  it('Reject sends salt_choice: reject', async () => {
+    const user = userEvent.setup();
+    const { lib, rows, patchSpy } = saltWorld(['lig_3']);
+    bindDraft(saltDraft());
+    await mountMolecules((client) => seedLibrary(client, lib, rows));
+
+    await user.click(await screen.findByRole('button', { name: 'Reject lig_3' }));
+
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
+    expect((patchSpy.mock.calls[0] as unknown as [string, { body: unknown }])[1].body).toEqual({ salt_choice: 'reject' });
+  });
+
+  it('answers every undecided salt of the set at once and leaves the ones that already have a choice alone', async () => {
+    const user = userEvent.setup();
+    const { lib, rows, patchSpy, choices } = saltWorld(['lig_1', 'lig_2', 'lig_4'], { lig_2: 'reject' });
+    bindDraft(saltDraft());
+    await mountMolecules((client) => seedLibrary(client, lib, rows));
+
+    expect(await screen.findByText(/3 entries are salts or mixtures/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Keep the largest piece of every undecided entry' }));
+
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(2));
+    expect(choices).toEqual({ lig_1: 'largest', lig_4: 'largest' });
+  });
+
+  it('shows the refusal when the set is used by a screen (409): its title and what it would change', async () => {
+    const user = userEvent.setup();
+    const { lib, rows, patchSpy } = saltWorld(['lig_1']);
+    patchSpy.mockImplementation((async () => {
+      throw failure(409, 'REFERENCED', 'This molecule set is used by 1 screen: Old screen.', { effect: 'Renaming or changing a molecule would change what those screens recorded.' });
+    }) as never);
+    bindDraft(saltDraft());
+    await mountMolecules((client) => seedLibrary(client, lib, rows));
+
+    await user.click(await screen.findByRole('button', { name: 'Reject lig_1' }));
+
+    expect(await screen.findByText('This molecule set is used by 1 screen: Old screen.')).toBeTruthy();
+    expect(screen.getByText('Renaming or changing a molecule would change what those screens recorded.')).toBeTruthy();
+  });
+});

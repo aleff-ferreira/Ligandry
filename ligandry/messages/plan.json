@@ -1107,6 +1107,26 @@
   "plan.molecules.table.shape_built": "will be built",
   "plan.molecules.table.shape_prepared": "prepared file",
   "plan.molecules.table.load_more": "Load more molecules",
+  "plan.molecules.flags.open": "Pre-checks for {name}: {codes}",
+  "plan.molecules.flags.panel": "What the pre-checks say about {name}",
+  "plan.molecules.salt.group": "What to do with the pieces of {name}",
+  "plan.molecules.salt.largest": "Keep the largest",
+  "plan.molecules.salt.largest_for": "Keep the largest piece of {name}",
+  "plan.molecules.salt.reject": "Reject",
+  "plan.molecules.salt.reject_for": "Reject {name}",
+  "plan.molecules.salt.saving": "Saving...",
+  "plan.molecules.salts.body": {
+    "one": "{count} entry is a salt or a mixture (more than one piece). Keep its largest piece or reject the entry: nothing is cut silently.",
+    "other": "{count} entries are salts or mixtures (more than one piece). Choose for each one: keep its largest piece or reject the entry. Nothing is cut silently."
+  },
+  "plan.molecules.salts.all_largest": "Keep the largest piece of every undecided entry",
+  "plan.molecules.salts.all_reject": "Reject every undecided entry",
+  "plan.molecules.salts.working": "Updating {done} of {total}...",
+  "plan.molecules.salts.done": {
+    "one": "{count} entry updated.",
+    "other": "{count} entries updated."
+  },
+  "plan.molecules.salts.none_left": "Every entry already has a choice.",
   "plan.molecules.no_saved": "No molecule sets stored yet.",
   "plan.target.detail.start_screen": "Start screen with this protein",
   "plan.target.detail.delete": "Delete target",

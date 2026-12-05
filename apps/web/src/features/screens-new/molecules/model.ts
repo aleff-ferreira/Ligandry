@@ -1,6 +1,6 @@
 // Tolerant readers for NEW.MOLECULES (UX_SPEC 4.3, owner W5).
 // Normalises both the full FastAPI LibrarySummary / LibraryEnvelope / Page<LigandRow> and simplified fake-api shapes.
-import type { LibrarySummary, LigandPatchIn } from '../../../shared/api';
+import type { LibrarySummary, LigandPatchIn, LigandRow } from '../../../shared/api';
 
 export type MoleculeSourceKind = 'upload' | 'paste' | 'kmers' | 'example' | 'saved' | 'picker';
 
@@ -13,6 +13,15 @@ export type LigandPatch = LigandPatchIn & { clear_role?: boolean };
 /** The request that sets a molecule's control mark to `role`, or takes it off (`null`). */
 export function rolePatch(role: 'control_binder' | 'control_nonbinder' | null): LigandPatch {
   return role === null ? { clear_role: true } : { role };
+}
+
+export type SaltChoice = 'largest' | 'reject';
+
+/** A row that is a salt or a mixture: it has the `SALT` pre-check, and the choice made for it so far (the row carries `salt_choice`, which the generated type lacks). */
+export function saltOf(row: LigandRow & { salt_choice?: unknown }): { choice: SaltChoice | null } | null {
+  if (!(row.prechecks ?? []).some((p) => p.code === 'SALT')) return null;
+  const choice = row.salt_choice;
+  return { choice: choice === 'largest' || choice === 'reject' ? choice : null };
 }
 
 export interface NormalizedMappingNeed {
@@ -37,6 +46,8 @@ export interface NormalizedLibrarySummary {
   selected: number;
   problems: number;
   duplicates: number;
+  /** Entries with more than one piece (a salt or a mixture): the funnel's `salts`, whatever was chosen for them. */
+  salts: number;
   suppliedPdbqtCount: number;
   suppliedZeroFreeBonds: number;
   needsMapping: NormalizedMappingNeed[];
@@ -59,6 +70,7 @@ export function normalizeLibrarySummary(rawLib: LibrarySummary | Record<string, 
   const selected = typeof funnel?.selected === 'number' ? funnel.selected : unique;
   const problems = typeof funnel?.problems === 'number' ? funnel.problems : typeof raw.n_errors === 'number' ? raw.n_errors : 0;
   const duplicates = typeof funnel?.duplicates === 'number' ? funnel.duplicates : 0;
+  const salts = typeof funnel?.salts === 'number' ? funnel.salts : 0;
 
   let suppliedPdbqtCount = 0;
   let suppliedZeroFreeBonds = 0;
@@ -106,6 +118,7 @@ export function normalizeLibrarySummary(rawLib: LibrarySummary | Record<string, 
     selected,
     problems,
     duplicates,
+    salts,
     suppliedPdbqtCount,
     suppliedZeroFreeBonds,
     needsMapping,

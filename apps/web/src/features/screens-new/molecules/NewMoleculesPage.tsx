@@ -65,7 +65,9 @@ import {
   normalizeLibrarySummary,
   normalizeLigandPage,
   rolePatch,
+  saltOf,
   type MoleculeSourceKind,
+  type SaltChoice,
 } from './model';
 
 const PAGE_BATCH = 200;
@@ -441,6 +443,58 @@ export function NewMoleculesPage() {
     },
   });
 
+  // A salt or a mixture raises a visible choice, `[Keep the largest] [Reject]`, never a silent cut (UX_SPEC 4.3). The choice changes what the Plan
+  // loads (the set's SMILES and its selection), so the sets, the table and the Plan are read again.
+  const afterSaltChange = () => {
+    void queryClient.invalidateQueries({ queryKey: keys.libraries() });
+    planApi.refresh();
+  };
+  const saltMutation = useMutation({
+    mutationFn: async ({ name, choice }: { name: string; choice: SaltChoice }) => {
+      if (!activeLibraryId) throw new Error('No library');
+      return unwrap(
+        await api.PATCH('/api/libraries/{id}/ligands/{name}', {
+          params: { path: { id: activeLibraryId, name } },
+          body: { salt_choice: choice },
+        }),
+      );
+    },
+    onSuccess: afterSaltChange,
+  });
+
+  // The same answer for every entry that has none yet: the multi-piece entries of the whole set, page by page, then one request each.
+  const [saltProgress, setSaltProgress] = useState<{ done: number; total: number } | null>(null);
+  const saltAllMutation = useMutation({
+    mutationFn: async (choice: SaltChoice) => {
+      if (!activeLibraryId) throw new Error('No library');
+      const undecided: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = normalizeLigandPage(
+          unwrap(
+            await api.GET('/api/libraries/{id}', {
+              params: { path: { id: activeLibraryId }, query: { filter: 'flag has SALT', limit: 1000, ...(cursor ? { cursor } : {}) } },
+            }),
+          ),
+        );
+        for (const row of page.rows) if (saltOf(row)?.choice === null) undecided.push(row.name);
+        cursor = page.nextCursor ?? undefined;
+      } while (cursor);
+      setSaltProgress({ done: 0, total: undecided.length });
+      for (const [index, name] of undecided.entries()) {
+        unwrap(
+          await api.PATCH('/api/libraries/{id}/ligands/{name}', {
+            params: { path: { id: activeLibraryId, name } },
+            body: { salt_choice: choice },
+          }),
+        );
+        setSaltProgress({ done: index + 1, total: undecided.length });
+      }
+      return undecided.length;
+    },
+    onSettled: afterSaltChange,
+  });
+
   const exampleLib = useMemo(
     () => (libraries.data ?? []).find((l) => l.id === 'lib-example' || Boolean((l as Record<string, unknown>).is_example)) ?? null,
     [libraries.data],
@@ -515,7 +569,9 @@ export function NewMoleculesPage() {
     pickMutation.error ??
     filterPreviewMutation.error ??
     selectionMutation.error ??
-    roleMutation.error;
+    roleMutation.error ??
+    saltMutation.error ??
+    saltAllMutation.error;
   const appErr = actionError ? asAppError(actionError) : null;
 
   const trimmedFilter = filterExpr.trim();
@@ -839,6 +895,7 @@ export function NewMoleculesPage() {
           {appErr ? (
             <Banner kind="failure" title={appErr.title}>
               {appErr.cause_text ? <p>{appErr.cause_text}</p> : null}
+              {appErr.effect ? <p>{appErr.effect}</p> : null}
             </Banner>
           ) : null}
         </section>
@@ -962,6 +1019,32 @@ export function NewMoleculesPage() {
                 {summary.problems > 0 && summary.duplicates > 0 ? ' · ' : ''}
                 {summary.duplicates > 0 ? copy('plan.molecules.funnel.duplicates', { count: summary.duplicates }) : ''}
               </p>
+            ) : null}
+
+            {/* Salts and mixtures: a visible choice per entry (in the table) and for every undecided one at once (F043) */}
+            {summary.salts > 0 ? (
+              <div className="space-y-2 border-t border-line pt-3" data-salts-panel="">
+                <p className="text-sm text-ink">{copy('plan.molecules.salts.body', { count: summary.salts })}</p>
+                {saltAllMutation.isPending ? (
+                  <p role="status" className="num text-sm text-ink-2">
+                    {copy('plan.molecules.salts.working', { done: formatCount(saltProgress?.done ?? 0), total: formatCount(saltProgress?.total ?? 0) })}
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button size="sm" onClick={() => saltAllMutation.mutate('largest')}>
+                      {copy('plan.molecules.salts.all_largest')}
+                    </Button>
+                    <Button size="sm" onClick={() => saltAllMutation.mutate('reject')}>
+                      {copy('plan.molecules.salts.all_reject')}
+                    </Button>
+                    {saltAllMutation.isSuccess ? (
+                      <span role="status" className="text-sm text-ink-2">
+                        {saltAllMutation.data > 0 ? copy('plan.molecules.salts.done', { count: saltAllMutation.data }) : copy('plan.molecules.salts.none_left')}
+                      </span>
+                    ) : null}
+                  </div>
+                )}
+              </div>
             ) : null}
 
             {showProblems ? (
@@ -1221,6 +1304,8 @@ export function NewMoleculesPage() {
               if (nextCursor) loadMoreMutation.mutate(nextCursor);
             }}
             onRoleChange={(name, role) => roleMutation.mutate({ name, role })}
+            onSaltChoice={(name, choice) => saltMutation.mutate({ name, choice })}
+            saltBusy={saltMutation.isPending ? (saltMutation.variables?.name ?? null) : null}
           />
         ) : null}
       </div>
