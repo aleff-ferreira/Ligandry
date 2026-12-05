@@ -279,6 +279,17 @@ class Prefix:
         tmp.write_text(json.dumps(data, indent=2, sort_keys=True))
         os.replace(tmp, self.durations_file)
 
+    def forget_durations(self, cid: str) -> None:
+        """Drop what was measured for a part's steps (a rebuild measures them again); the other parts' times stay."""
+        data = self.remembered_durations()
+        keep = {key: value for key, value in data.items() if not key.startswith(cid + ":")}
+        if len(keep) == len(data):
+            return
+        self.install_dir.mkdir(parents=True, exist_ok=True)
+        tmp = self.durations_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(keep, indent=2, sort_keys=True))
+        os.replace(tmp, self.durations_file)
+
     # ---- journals ----------------------------------------------------------------------------------------------------
     def journals(self) -> List[Path]:
         if not self.install_dir.is_dir():

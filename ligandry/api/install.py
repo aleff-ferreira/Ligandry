@@ -1517,7 +1517,8 @@ def install_retry_step(install_id: str, body: RetryStepIn) -> Dict[str, Any]:
     tail = jobs.tail(install_id)
     try:
         jobs.start(job["plan"], source=job.get("source", "browser"), selected=job.get("selected"), skip=[s for s in job.get("skip") or [] if s != body.component],
-                   resume_id=install_id, only=[body.component], epoch=(tail.epoch or 1) + 1 if tail else 2)
+                   resume_id=install_id, only=[body.component], epoch=(tail.epoch or 1) + 1 if tail else 2,
+                   repair=job.get("repair"))                     # retrying a repair is repairing again: its record was never removed (F124)
     except InstallError as err:
         raise _from_install_error(err)
     return {"ok": True}
