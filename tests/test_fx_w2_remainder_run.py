@@ -286,6 +286,7 @@ def test_a_screen_that_skips_what_it_finds_over_the_limit_lists_it_and_keeps_it_
     assert run["status"] == "done" and run["counts"] == {"done": 10, "failed": 0, "skipped": 2}
     config = runs_api.store().get_run(rid)["config"]
     assert config["engines"][0]["remainder_policy"] == "skip_and_list" and len(config["audited_by_plan"]) == 10
+    assert run["config"]["engines"][0]["remainder_policy"] == "skip_and_list" and "audited_by_plan" not in run["config"]       # the list is not on every snapshot
     ledger = screen.get(f"/api/runs/{rid}/ledger").json()
     assert ledger["counts"]["problems"] == 2
     [group] = ledger["groups"]

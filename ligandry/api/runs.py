@@ -55,6 +55,7 @@ RESUMABLE = ("interrupted", "stopped", "failed")
 TRANSIENT_CODES = {"ENGINE_EXIT", "ENGINE_EXCEPTION", "ENGINE_UNHEALTHY", "ENGINE_NOT_INSTALLED", "ENGINE_FAILED",
                    "ADG-DLG-TRUNCATED", "PREP_FAILED_TRANSIENT", "NOT_ATTEMPTED"}
 FUNNEL_KEYS = ("input", "prepared", "prep_failed", "docked", "failed", "skipped", "not_attempted")
+PRIVATE_CONFIG_KEYS = ("overrides", "ligand_dir", "audited_by_plan")     # what the stored configuration keeps for the run and the run document does not show
 ENGINE_STATUSES = ("waiting", "running", "done", "stopped", "failed", "skipped", "not_installed", "prep_failed", "unhealthy")
 GROUP_TITLES = {
     "PREP_FAILED": "Could not build the molecule", "ADG-REFUSED": "Refused by the engine",
@@ -1208,7 +1209,7 @@ def run_document(run: Dict[str, Any]) -> Dict[str, Any]:
             "is_trust_check": bool(run.get("is_trust_check")), "controls_first": meta.get("controls_first"),
             "replicate_group": run.get("replicate_group"),
             "starred": bool(run.get("starred")), "tags": run.get("tags") or [], "notes": run.get("notes"),
-            "config": redact({k: v for k, v in config.items() if k not in ("overrides", "ligand_dir")}), "counts": counts,
+            "config": redact({k: v for k, v in config.items() if k not in PRIVATE_CONFIG_KEYS}), "counts": counts,
             "problems": counts.get("failed", 0) + counts.get("skipped", 0) + invalid + never_reached, "total": total or None,
             "expected": {"ligands": total, "pairs": sum(expected_per.values()), "per_engine": expected_per},
             "engines": lanes, "engines_by_id": {lane["id"]: lane for lane in lanes}, "funnel": funnel,
