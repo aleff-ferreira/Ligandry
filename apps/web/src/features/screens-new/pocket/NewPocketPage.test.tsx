@@ -454,6 +454,11 @@ describe('NEW.POCKET the cognate redock panel (F164)', () => {
     });
     return { ...view, postSpy };
   }
+  /** The body of the redock request the page sent. */
+  const redockBody = (postSpy: { mock: { calls: unknown[] } }): Record<string, unknown> => {
+    const calls = postSpy.mock.calls as unknown as [string, { body: Record<string, unknown> }][];
+    return calls.find((c) => c[0] === '/api/receptors/{id}/redock')![1].body;
+  };
   const run = async (container: HTMLElement) => {
     fireEvent.click(container.querySelector('[data-testid="redock-run-btn"]') as HTMLElement);
     return waitFor(() => {
@@ -533,8 +538,7 @@ describe('NEW.POCKET the cognate redock panel (F164)', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: /Retype the reference/ }));
     const result = await run(container);
 
-    const call = postSpy.mock.calls.find((c) => c[0] === '/api/receptors/{id}/redock');
-    expect((call?.[1] as { body: Record<string, unknown> }).body).toMatchObject({ maps_fld: '/data/maps/receptor.maps.fld', retype_na: true, engine: 'autodock-gpu', preset: 'balanced' });
+    expect(redockBody(postSpy)).toMatchObject({ maps_fld: '/data/maps/receptor.maps.fld', retype_na: true, engine: 'autodock-gpu', preset: 'balanced' });
     await waitFor(() => expect(result.textContent).toContain('retyped from NA to N'));
   });
 
@@ -542,8 +546,7 @@ describe('NEW.POCKET the cognate redock panel (F164)', () => {
     const { container, postSpy } = await mountWithBox(ZINC_RESULT);
     await run(container);
 
-    const call = postSpy.mock.calls.find((c) => c[0] === '/api/receptors/{id}/redock');
-    const body = (call?.[1] as { body: Record<string, unknown> }).body;
+    const body = redockBody(postSpy);
     expect(body.maps_fld).toBeUndefined();
     expect(body.retype_na).toBeUndefined();
   });
