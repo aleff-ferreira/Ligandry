@@ -111,6 +111,7 @@ class ReceptorInfo:
     has_reference: bool = False
     redock: Optional[Dict[str, Any]] = None
     selected_waters: List[str] = field(default_factory=list)     # the waters kept when `water_choice` is `selected`: the Methods paragraph names them
+    metal_warnings: List[dict] = field(default_factory=list)     # what the preparation said about histidines that bind a metal (`prepared.metal_warnings`)
 
 
 def file_sha(path: Path) -> str:
@@ -199,7 +200,9 @@ def default_receptor_resolver(target) -> Optional[ReceptorInfo]:
                             as_supplied=as_supplied, water_choice="keep" if as_supplied else choices.get("waters", "remove"),
                             ions=ions, histidines=histidines, hydrogens_will_add=hydrogens_will_add,
                             has_reference=has_reference, redock=doc.get("redock"),
-                            selected_waters=[] if as_supplied or choices.get("waters") != "selected" else list(choices.get("selected_waters") or []))
+                            selected_waters=[] if as_supplied or choices.get("waters") != "selected" else list(choices.get("selected_waters") or []),
+                            metal_warnings=[] if as_supplied or prepared.get("state") != "done"            # a preparation that is stale is not the protein the plan uses
+                            else [dict(w) for w in prepared.get("metal_warnings") or [] if isinstance(w, dict)])
     if target.path and Path(target.path).is_file():
         return ReceptorInfo(Path(target.path), Path(target.path).name, file_sha(Path(target.path)))
     return None
@@ -739,6 +742,31 @@ def _target_doc(receptor: ReceptorInfo, draft: Draft) -> PlanTarget:
                       ph=receptor.ph if receptor.ph is not None else draft.target.ph, sentence=copy.PROTEIN_RIGID)
 
 
+METAL_WARNING_FIELDS = {"T-HIS-METAL-FLIP": ("his", "metal", "state"), "T-HIS-METAL-CLASH": ("his", "metal", "state"),
+                        "T-HIS-METAL-OVERRIDE": ("his", "metal", "state", "enforced")}
+
+
+def _metal_warning_notices(receptor: ReceptorInfo) -> List[Notice]:
+    """What the preparation of the protein said about a histidine that binds a metal (`prepared.metal_warnings`), as heads-ups of the Plan, one per
+    histidine, in the catalogue's words (N120): the ring was kept from flipping away, the nitrogen was left unprotonated, or the form the person chose
+    puts a hydrogen next to the metal. A warning stored before its words could be filled (it lacks the form that would keep the nitrogen free) is said
+    in the words it was stored with."""
+    cat = _catalogue()
+    out: List[Notice] = []
+    for warning in receptor.metal_warnings:
+        code = warning.get("code")
+        if code not in METAL_WARNING_FIELDS:
+            continue
+        fields = {"his": f"HIS {warning.get('his_id')}", "metal": warning.get("metal"), "state": warning.get("state"), "enforced": warning.get("enforced")}
+        kw: Dict[str, Any] = dict(id=f"{code}:{warning.get('his_id')}", subject=Subject(kind="target", id=receptor.id or receptor.name), persistent=True)
+        if all(fields[key] for key in METAL_WARNING_FIELDS[code]) and warning.get("his_id"):
+            out.append(_notice(code, "heads_up", cat.text(f"plan.{code}.title", **fields), cause=cat.text(f"plan.{code}.cause", **fields),
+                               effect=cat.text(f"plan.{code}.effect", **fields), **kw))
+        else:
+            out.append(_notice(code, "heads_up", str(warning.get("text") or code), **kw))
+    return out
+
+
 def _target_decisions(receptor: ReceptorInfo) -> List[Decision]:
     """The target's own Decisions (B4's documents) as the Plan's, so Review shows them with the others."""
     out: List[Decision] = []
@@ -785,6 +813,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                 decisions.append(D.nonstandard_residue(res["id"], res.get("count", 1), res.get("standard")))
         for d in decisions:
             d.step = "target"
+        notices.extend(_metal_warning_notices(receptor))
 
     # ---- molecules --------------------------------------------------------------------------------
     ligands, mol_ref, mol_notices, set_total = resolve_molecules(draft, ctx)
