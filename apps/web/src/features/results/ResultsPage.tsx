@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
 import { asAppError, capNote, resultSummaryQuery, resultsQuery, type Figure as FigureDoc } from '../../shared/api';
 import { EnrichmentCurve, ScatterChart, ScoreLandscape, resultAggregatesQuery, seriesFromStarts, type EnrichmentData, type LandscapeSeries, type ScatterPoint } from '../../shared/charts';
-import { FlexBadge, type FlexSummary } from '../../shared/chem';
+import { FlexBadge, engineName, type FlexSummary } from '../../shared/chem';
 import { additionalUnit, controlKindWord, decodeFilters, decodeSearch, encodeFilters, encodeSearch, formatCount, formatDecimal } from '../../shared/lib';
 import { FlagTag, naTzOfEngines, type NaTzStat } from '../../shared/flags';
 import { copy } from '../../shared/messages';
@@ -925,11 +925,11 @@ function Results({ id }: { id: string }) {
                 .map((w) => {
                   if (w.excluded) {
                     const list = w.cofactors.length > 0 ? w.cofactors.join(", ") : copy("results.summary.cofactor_waters_word");
-                    return copy("results.summary.cofactor_excluded_item", { engine: w.engine, items: list });
+                    return copy("results.summary.cofactor_excluded_item", { engine: engineName(w.engine), items: list });
                   }
                   return w.receptorMode === "sequence_only"
-                    ? copy("results.summary.cofactor_apo_sequence_only", { engine: w.engine })
-                    : copy("results.summary.cofactor_apo_protein_only", { engine: w.engine });
+                    ? copy("results.summary.cofactor_apo_sequence_only", { engine: engineName(w.engine) })
+                    : copy("results.summary.cofactor_apo_protein_only", { engine: engineName(w.engine) });
                 })
                 .join("; "),
             })}

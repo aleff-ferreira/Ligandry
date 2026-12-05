@@ -1670,7 +1670,7 @@ function Molecule({ id, ligand }: { id: string; ligand: string }) {
         <div data-molecule-cofactor-warning="">
           <Banner kind="heads_up" title={copy("results.molecule.cofactor_banner_title")}>
             {copy("results.molecule.cofactor_banner_body", {
-              engines: cofactorExcludedEngines.map(([eng]) => eng).join(", "),
+              engines: cofactorExcludedEngines.map(([eng]) => engineName(eng)).join(", "),
               cofactors:
                 [...new Set(cofactorExcludedEngines.flatMap(([, info]) => info.cofactors))].join(", ") ||
                 (cofactorExcludedEngines.some(([, info]) => info.excluded)
@@ -1685,7 +1685,7 @@ function Molecule({ id, ligand }: { id: string; ligand: string }) {
         <div data-molecule-paired-clash-warning="">
           <Banner kind="failure" title={copy("results.molecule.paired_clash_banner_title")}>
             {copy("results.molecule.paired_clash_banner_body", {
-              engines: pairedClashEngines.map((e) => e.engine).join(", "),
+              engines: pairedClashEngines.map((e) => engineName(e.engine)).join(", "),
               checks: [...new Set(pairedClashEngines.flatMap((e) => e.checks))].join(", "),
             })}
           </Banner>

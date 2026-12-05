@@ -621,7 +621,9 @@ describe('ResultsPage', () => {
     });
     const banner = container.querySelector('[data-results-cofactor-warning]') as HTMLElement;
     expect(banner).toBeTruthy();
-    expect(banner.textContent).toContain('boltz2');
+    // N049: the engine is named as the interface names it (the chip's name), not by the id the server uses
+    expect(banner.textContent).toContain('Boltz-2');
+    expect(banner.textContent).not.toContain('boltz2');
     expect(banner.textContent).toContain('ZN, CA');
   });
 
@@ -643,7 +645,8 @@ describe('ResultsPage', () => {
     });
     const banner = container.querySelector('[data-results-cofactor-warning]') as HTMLElement;
     expect(banner).toBeTruthy();
-    expect(banner.textContent).toContain('boltz2');
+    expect(banner.textContent).toContain('Boltz-2');
+    expect(banner.textContent).not.toContain('boltz2');
     expect(banner.textContent).toContain('sequence-only prediction; no cofactors or waters in input');
     expect(banner.textContent).not.toContain('excluded');
   });
