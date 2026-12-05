@@ -211,6 +211,10 @@ def ensure_grid(receptor_pdbqt: Path, grid: GridSpec, cache_dir: Path, autogrid4
     if meta.is_file():
         if log:
             log(f"using cached grid maps {key}")
+        try:
+            os.utime(dest)                       # Storage cleans maps "unused for 30 days" by this folder's mtime: a hit is a use (F126)
+        except OSError:
+            pass
         saved = json.loads(meta.read_text())
         return GridMaps(dest / saved["fld"], types, grid, saved.get("provenance", {}))
     cache_dir.mkdir(parents=True, exist_ok=True)

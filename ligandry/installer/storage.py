@@ -77,32 +77,35 @@ def _install_logs(prefix: Prefix, keep: Optional[str] = None) -> List[Path]:
     return [p for p in prefix.logs_dir.glob("install-*.log") if keep is None or p.name != f"install-{keep}.log"]
 
 
-def actions_for(prefix: Prefix, data: Path, running_install: Optional[str] = None) -> Dict[str, dict]:
-    """Every clean action with what it removes: id -> {label, category, paths, frees_bytes, what}."""
+def actions_for(prefix: Prefix, data: Path, running_install: Optional[str] = None, running_screens: bool = False) -> Dict[str, dict]:
+    """Every clean action with what it removes: id -> {label, category, paths, frees_bytes, what}.
+
+    What something running is using is not offered (F126): while an installation runs or is paused its resumable `.part` downloads and
+    the tool caches it works from stay (and its own log), and while a screen runs the scoring maps stay."""
     actions: Dict[str, dict] = {}
     downloads = prefix.downloads_dir
-    if downloads.is_dir():
+    if downloads.is_dir() and not running_install:
         actions["caches.downloads"] = {"label": "Clear Ligandry's own download cache", "category": "caches", "paths": [downloads],
                                        "frees_bytes": dir_bytes(downloads), "what": "downloaded files kept for faster reinstalls"}
     tools = [prefix.cache_dir / t for t in TOOL_CACHES if (prefix.cache_dir / t).is_dir()]
-    if tools:
+    if tools and not running_install:
         actions["caches.tools"] = {"label": "Clear the package tool caches inside the install folder", "category": "caches", "paths": tools,
                                    "frees_bytes": sum(dir_bytes(t) for t in tools), "what": "uv, conda and model caches Ligandry made"}
     logs = _install_logs(prefix, running_install)
     if logs:
         actions["logs.install"] = {"label": "Remove old install logs", "category": "logs", "paths": logs, "frees_bytes": sum(p.stat().st_size for p in logs if p.exists()),
                                    "what": "install logs of finished installs"}
-    maps = _unused_maps(grids_dir(prefix, data))
+    maps = _unused_maps(grids_dir(prefix, data)) if not running_screens else []
     if maps:
         actions["maps.unused"] = {"label": f"Remove scoring maps unused for {MAPS_UNUSED_DAYS} days", "category": "maps", "paths": maps,
                                   "frees_bytes": sum(dir_bytes(m) for m in maps), "what": f"map caches not used for {MAPS_UNUSED_DAYS} days (rebuilt when needed)"}
     return actions
 
 
-def storage_doc(prefix: Prefix, data: Optional[Path] = None, running_install: Optional[str] = None) -> dict:
+def storage_doc(prefix: Prefix, data: Optional[Path] = None, running_install: Optional[str] = None, running_screens: bool = False) -> dict:
     """`GET /api/storage`: categories with bytes and actions, other programs' caches (information only), free space."""
     data = data or get_data()
-    actions = actions_for(prefix, data, running_install)
+    actions = actions_for(prefix, data, running_install, running_screens)
 
     def action_rows(category: str) -> List[dict]:
         return [{"id": aid, "label": a["label"], "frees_bytes": a["frees_bytes"], "preview_url": f"/api/storage/clean?preview=1&actions={aid}"}
@@ -136,10 +139,17 @@ def storage_doc(prefix: Prefix, data: Optional[Path] = None, running_install: Op
             "data_dir": display_path(data), "prefix": display_path(prefix.root), "sampled_at": now_iso()}
 
 
-def clean_preview(prefix: Prefix, action_ids: List[str], data: Optional[Path] = None, running_install: Optional[str] = None) -> dict:
-    actions = actions_for(prefix, data or get_data(), running_install)
+def clean_preview(prefix: Prefix, action_ids: List[str], data: Optional[Path] = None, running_install: Optional[str] = None,
+                  running_screens: bool = False) -> dict:
+    data = data or get_data()
+    actions = actions_for(prefix, data, running_install, running_screens)
     unknown = [a for a in action_ids if a not in actions]
     if unknown:
+        everything = actions_for(prefix, data)
+        held = [a for a in unknown if a in everything]                 # a real action that something running is using, not a typo
+        if held:
+            why = "an installation runs" if running_install and everything[held[0]]["category"] != "maps" else "a screen runs"
+            raise KeyError(f"storage action(s) {', '.join(held)} cannot be used while {why}: what it removes is in use")
         raise KeyError(f"unknown storage action(s): {', '.join(unknown)} (known: {', '.join(sorted(actions)) or 'none right now'})")
     removes = []
     for aid in action_ids:
@@ -150,8 +160,8 @@ def clean_preview(prefix: Prefix, action_ids: List[str], data: Optional[Path] = 
 
 
 def clean_apply(prefix: Prefix, action_ids: List[str], data: Optional[Path] = None, running_install: Optional[str] = None,
-                progress=None) -> dict:
-    actions = actions_for(prefix, data or get_data(), running_install)
+                progress=None, running_screens: bool = False) -> dict:
+    actions = actions_for(prefix, data or get_data(), running_install, running_screens)     # what became busy since the preview is skipped
     removed: List[dict] = []
     todo = [(aid, p) for aid in action_ids if aid in actions for p in actions[aid]["paths"]]
     for n, (aid, path) in enumerate(todo):

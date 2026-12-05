@@ -1715,6 +1715,20 @@ def components_bundle(body: BundleIn) -> Any:
 
 
 # ---- storage (4.13) -------------------------------------------------------------------------------------------------------------------
+def _active_screens() -> List[dict]:
+    """The screens this server is running now (id and name): what a map clean, a removal or a rebuild has to wait for."""
+    from . import runstate                              # imported here: runstate pulls in the runner, which this module does not otherwise need
+
+    found = []
+    for run_id in list(runstate.active()):
+        try:
+            run = runstate.store().get_run(run_id)
+        except Exception:        # noqa: BLE001  a name is a courtesy; the screen counts either way
+            run = None
+        found.append({"id": run_id, "name": (run or {}).get("name") or run_id})
+    return found
+
+
 def _roots() -> List[dict]:
     roots = default_roots(get_data())
     try:
@@ -1730,7 +1744,7 @@ def _roots() -> List[dict]:
 @router.get("/storage", response_model=StorageOut)
 def storage() -> Dict[str, Any]:
     """What takes the space, by category, with the clean actions Ligandry may perform (never another program's cache, I-11)."""
-    return storage_doc(_prefix(), get_data(), _jobs().running_id())
+    return storage_doc(_prefix(), get_data(), _jobs().running_id(), bool(_active_screens()))
 
 
 @router.post("/storage/clean", response_model=jobapi.JobRef, status_code=202,
@@ -1739,9 +1753,9 @@ def storage() -> Dict[str, Any]:
 def storage_clean(body: CleanIn) -> Any:
     """Clean only what Ligandry created (caches, unused maps, the screens the person listed), never another program's cache (I-11).
     `preview: true` (the default) answers 200 with what would go; `preview: false` starts the job (202 `JobRef`, kind `storage.clean`)."""
-    prefix, data, running = _prefix(), get_data(), _jobs().running_id()
+    prefix, data, running, screens = _prefix(), get_data(), _jobs().running_id(), bool(_active_screens())
     try:
-        preview = clean_preview(prefix, body.actions, data, running)
+        preview = clean_preview(prefix, body.actions, data, running, screens)
     except KeyError as exc:
         raise LigandryError(422, "E_VALIDATION", "Unknown storage action.", cause=str(exc).strip("'\""), effect="Nothing was changed.",
                             fields=[{"type": "value_error", "loc": ["body", "actions"], "msg": str(exc).strip("'\""), "input": body.actions}])
@@ -1750,7 +1764,8 @@ def storage_clean(body: CleanIn) -> Any:
     actions = list(body.actions)
 
     def run(ctx: jobapi.JobContext):
-        clean_apply(prefix, actions, data, running, progress=lambda done, total: ctx.progress("removing", done, total, label="Cleaning"))
+        clean_apply(prefix, actions, data, _jobs().running_id(), progress=lambda done, total: ctx.progress("removing", done, total, label="Cleaning"),
+                    running_screens=bool(_active_screens()))                      # asked again now: an install or a screen may have started since the preview
         _size_cache.clear()
         return "/api/storage"
 
