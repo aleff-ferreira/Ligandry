@@ -156,10 +156,21 @@ def _looks_like_csv(sample: str) -> bool:
 
 
 def _short_name(raw: str, fallback: str) -> str:
-    """A filesystem-safe name from a header or title: its first word, up to any ';' (so
-    `fragment_1;4E0V_1|Chains A, B|...` headers become `fragment_1` and `sp|P12345|X_HUMAN` stays unique)."""
+    """A filesystem-safe name from a FASTA header: its first word, up to any ';' (so
+    `fragment_1;4E0V_1|Chains A, B|...` headers become `fragment_1` and `sp|P12345|X_HUMAN` stays unique). A header is an id
+    followed by a description, which is why only its first word is the name; every other format uses `_clean_name`."""
     head = re.split(r"\s", raw.strip(), maxsplit=1)[0].split(";")[0]
     return _UNSAFE.sub("_", head).strip("._") or fallback
+
+
+NAME_MAX = 120                                                  # the longest name a molecule is given (a rename may not be longer either)
+
+
+def _clean_name(raw: str, fallback: str) -> str:
+    """A filesystem-safe name from a title or a name column: all of it, so that `Quercetin 3-glucoside` and `Quercetin
+    3-rhamnoside` stay two molecules instead of becoming `Quercetin` and `Quercetin__2`. Runs of other characters become one `_`;
+    what the user wrote is kept in `name_as_given`."""
+    return _UNSAFE.sub("_", raw.strip()).strip("._")[:NAME_MAX].strip("._") or fallback
 
 
 class _Names:
@@ -190,7 +201,7 @@ def _text_of(path: Path) -> str:
     raw = Path(path).read_bytes()
     if raw[:2] == b"\x1f\x8b":
         raw = gzip.decompress(raw)
-    return raw.decode("utf-8", errors="ignore")
+    return raw.decode("utf-8-sig", errors="ignore")                      # a byte-order mark (Excel and Windows editors write one) is no part of the first line
 
 
 def read_smiles_lines(path: Path) -> List[Tuple[int, str, Optional[str]]]:
@@ -446,18 +457,18 @@ def ingest(files: Sequence[Path], staging: Path, _names: Optional[_Names] = None
             raw = fh.read(65536)
         if raw[:2] == b"\x1f\x8b" and not file.name.lower().endswith((".tar.gz", ".tgz", ".tar")):
             try:
-                sample = gzip.GzipFile(fileobj=io.BytesIO(raw)).read(8192).decode("utf-8", errors="ignore")
+                sample = gzip.GzipFile(fileobj=io.BytesIO(raw)).read(8192).decode("utf-8-sig", errors="ignore")
             except (OSError, EOFError):
                 sample = ""
         else:
-            sample = raw[:8192].decode("utf-8", errors="ignore")
+            sample = raw[:8192].decode("utf-8-sig", errors="ignore")
         try:
             fmt = detect_format(sample, file.name)
         except LibraryError as exc:
             lib.problem(shown, None, sample[:80].strip(), str(exc), "UNKNOWN_FORMAT")
             lib.files.append({"name": shown, "format": None, "read": 0, "problems": 1, "bytes": file.stat().st_size})
             continue
-        stem = _short_name(file.stem if not file.name.lower().endswith(".gz") else Path(file.name[:-3]).stem, "compound")
+        stem = _clean_name(file.stem if not file.name.lower().endswith(".gz") else Path(file.name[:-3]).stem, "compound")
         if fmt == "gzip":
             try:
                 inner = _gunzip(file, staging)
@@ -489,7 +500,7 @@ def ingest(files: Sequence[Path], staging: Path, _names: Optional[_Names] = None
         if fmt == "smi":
             for i, (n, smiles, name) in enumerate(read_smiles_lines(file), 1):
                 reason = smiles_syntax_problem(smiles)
-                nm = names.unique(_short_name(name or "", f"{stem}_{i}"))
+                nm = names.unique(_clean_name(name or "", f"{stem}_{i}"))
                 if reason:
                     lib.problem(shown, n, smiles, reason, "INVALID", nm)
                     continue
@@ -509,7 +520,7 @@ def ingest(files: Sequence[Path], staging: Path, _names: Optional[_Names] = None
                 lib.files.append({"name": shown, "format": "csv", "read": 0, "problems": 1, "bytes": file.stat().st_size})
                 continue
             for i, (n, smiles, name, extra) in enumerate(rows, 1):
-                nm = names.unique(_short_name(name or "", f"{stem}_{i}"))
+                nm = names.unique(_clean_name(name or "", f"{stem}_{i}"))
                 reason = smiles_syntax_problem(smiles)
                 if reason:
                     lib.problem(shown, n, smiles, reason, "INVALID", nm)
@@ -529,7 +540,7 @@ def ingest(files: Sequence[Path], staging: Path, _names: Optional[_Names] = None
         elif fmt in ("sdf", "mol2"):
             records = split_sdf_lines(file) if fmt == "sdf" else [(t, x, None) for t, x in split_mol2(file)]
             for i, (title, text, line) in enumerate(records, 1):
-                nm = names.unique(_short_name(title, f"{stem}_{i}"))
+                nm = names.unique(_clean_name(title, f"{stem}_{i}"))
                 path = staging / f"{nm}.{fmt}"
                 path.write_text(text)
                 is_3d = _sdf_is_3d(text) if fmt == "sdf" else None
