@@ -134,6 +134,32 @@ describe('thousands separators in exact groups of three', () => {
   });
 });
 
+// F251: a very small or very large setting is written with an exponent. It was refused ("Enter a number") after the draft had already taken the digits before the e.
+describe('an exponent', () => {
+  it.each([
+    ['1e3', 1000],
+    ['1E3', 1000],
+    ['2.5e-3', 0.0025],
+    ['-1e-7', -1e-7],
+    [`${MINUS}2e2`, -200],
+    ['1e+2', 100],
+    ['.5e1', 5],
+    ['5.e1', 50],
+    ['0e0', 0],
+    ['1e1', 10],
+  ])('reads %s as %s', (text, expected) => {
+    expect(value(text)).toBe(expected);
+    const reading = readNumber(text);
+    expect(reading.kind === 'value' && reading.reformatted).toBe(false);
+  });
+
+  it('refuses an exponent that is not finished or not a whole number, a mantissa with a comma or a space, and one that overflows', () => {
+    for (const text of ['1e', '1e-', '1e+', 'e5', '1e1.5', '1,5e3', '1 000e3', '1e5e5', '1e400', '--1e3', '1ee3']) {
+      expect(Number.isNaN(value(text) as number), text).toBe(true);
+    }
+  });
+});
+
 describe('a number that cannot be represented', () => {
   it('is refused', () => {
     expect(Number.isNaN(value('9'.repeat(400)) as number)).toBe(true);

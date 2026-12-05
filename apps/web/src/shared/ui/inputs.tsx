@@ -14,6 +14,7 @@ import { Button, IconButton } from './Button';
 import { cn } from './cn';
 import { Term } from './misc';
 import { readNumber } from './numberText';
+import { useReportFieldError } from './settings';
 
 // ---- Field frame ----------------------------------------------------------------------------------------------------------
 export interface FieldProps {
@@ -159,6 +160,9 @@ export function NumberField({ label, help, error, mark, required, className, lab
         : undefined;
   const readAs = reading.kind === 'value' && reading.reformatted ? copy('ui.number.read_as', { value: String(reading.value) }) : undefined;
   const readId = readAs ? `${f.id}-read` : undefined;
+  // Text that cannot be read never reaches `onChange`, so a page that checks the numbers it is given (useCheckedNumber) never hears of it. The step still has to:
+  // the problem goes to the error summary, which lists it and blocks Continue, because the draft holds the last text that was a number and the screen does not.
+  useReportFieldError(problem ? { id: `${f.id}:text`, label, message: problem, fieldId: f.id } : null);
   const bounds: string[] = [];
   if (boundsFromServer && min !== undefined) bounds.push(copy('ui.number.min', { min: fmt(min) }));
   if (boundsFromServer && max !== undefined) bounds.push(copy('ui.number.max', { max: fmt(max) }));
