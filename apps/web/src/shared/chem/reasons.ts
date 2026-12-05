@@ -58,18 +58,20 @@ export function remedyLabel(token: string): string | null {
   return copyCode('flex', 'remedy', id.slice('flex.remedy.'.length));
 }
 
+/** The sign goes in front of a magnitude only where a digit remains in it: -0.4 as a count is 0, not −0, and -0.04 at one decimal is 0.0. */
+function withSign(value: number, magnitude: string): string {
+  if (!Number.isFinite(value) || /^0(?:\.0+)?$/.test(magnitude)) return magnitude;
+  return `${value > 0 ? '+' : MINUS}${magnitude}`;
+}
+
 /** A signed count: `+8`, `−5`, `0` (U+2212 for the minus, 0.6). */
 export function signed(value: number): string {
-  if (value > 0) return `+${formatCount(value)}`;
-  if (value < 0) return `${MINUS}${formatCount(Math.abs(value))}`;
-  return formatCount(0);
+  return withSign(value, formatCount(Math.abs(value)));
 }
 
 /** A signed decimal: `+2.4`, `−1.2` (U+2212 for the minus, 0.6). */
 export function signedDecimal(value: number, decimals: number): string {
-  if (value > 0) return `+${formatDecimal(value, decimals)}`;
-  if (value < 0) return `${MINUS}${formatDecimal(Math.abs(value), decimals)}`;
-  return formatDecimal(0, decimals);
+  return withSign(value, formatDecimal(Math.abs(value), decimals));
 }
 
 /** `amides=flexible` -> `{option: 'amides', value: 'flexible'}`; a bare token (`ring_opening`) is `true`. */
