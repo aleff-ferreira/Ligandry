@@ -321,7 +321,8 @@ export function Reproducibility({ plan }: { plan: Plan }) {
       {versions.length > 0 ? (
         <>
           <dt className="text-ink-3">{copy('plan.review.repro.versions')}</dt>
-          <dd className="text-ink">{versions.map(([k, v]) => `${k} ${v}`).join(', ')}</dd>
+          {/* the server keys an engine's version `engine:<id>`; the person reads the engine's name */}
+          <dd className="text-ink">{versions.map(([k, v]) => `${k.startsWith('engine:') ? name(k.slice('engine:'.length)) : k} ${v}`).join(', ')}</dd>
         </>
       ) : null}
       {limits.map(([id, l]) => (

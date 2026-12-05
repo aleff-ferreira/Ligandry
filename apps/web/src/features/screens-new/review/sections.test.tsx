@@ -201,6 +201,14 @@ describe('the other sections render what the Plan holds', () => {
     expect(dl.textContent).toContain('8415');
   });
 
+  it('Reproducibility: an engine version the server keys `engine:<id>` is shown under the engine\'s name, never under the key', () => {
+    const keyed = f.planDoc({ reproducibility: { ...plan.reproducibility, versions: { meeko: '0.8.0', 'engine:autodock-gpu': '1.6.0', 'engine:gnina': 'unknown' } } });
+    wrap(<Reproducibility plan={keyed} />);
+    const text = (document.querySelector('[data-reproducibility]') as HTMLElement).textContent ?? '';
+    expect(text).toContain('meeko 0.8.0, AutoDock-GPU 1.6.0, GNINA unknown');
+    expect(text).not.toContain('engine:');
+  });
+
   it('Trust checks: three optional checks; one that cannot run says why', async () => {
     const patch = vi.fn();
     const noRedock = f.planDoc({ trust_checks: { ...plan.trust_checks, redock: { available: false, seconds: null, reason: 'The target has no reference molecule.' }, controls: 0 } });
