@@ -189,10 +189,10 @@ export function TargetDetailPage() {
           {waterCount > 0 ? (
             <p className="text-ink-2">
               {waterChoice === 'keep'
-                ? copy('plan.target.report.waters_keep', { count: formatCount(waterCount) })
+                ? copy('plan.target.report.waters_keep', { count: waterCount, n: formatCount(waterCount) })
                 : waterChoice === 'selected'
                   ? copy('plan.target.detail.waters_selected')
-                  : copy('plan.target.report.waters_remove', { count: formatCount(waterCount) })}
+                  : copy('plan.target.report.waters_remove', { count: waterCount, n: formatCount(waterCount) })}
             </p>
           ) : null}
           {heteroGroups.length > 0 ? (

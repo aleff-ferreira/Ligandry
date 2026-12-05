@@ -96,6 +96,17 @@ def banner_line(out: str) -> Optional[str]:
     return quiet[0] if quiet else (lines[0] if lines else None)
 
 
+def clean_version(text: Optional[str]) -> Optional[str]:
+    """A version recorded from a probe's merged output, made fit to show. Installs made before `banner_line` skipped start-up warnings recorded the first
+    line the probe printed, and a Python tool that warns on start-up (Ligand protonation: `svgutils/compose.py:379: SyntaxWarning: invalid escape
+    sequence`) printed the warning first, so that line is what the card showed as the version. A warning is not a version: the banner when there is one,
+    else None (not known), never the warning."""
+    if not text or not text.strip():
+        return None
+    line = banner_line(text)
+    return None if line is None or _NOISE.search(line) else line
+
+
 def probe_report(cmd: List[str], env: Optional[Dict[str, str]] = None, timeout: float = 30.0,
                  have_glibc: Optional[str] = None) -> ProbeReport:
     """Run `cmd` and report whether it could be loaded and started, with the decoded problem when it could not.

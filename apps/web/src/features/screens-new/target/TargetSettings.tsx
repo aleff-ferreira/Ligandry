@@ -92,7 +92,7 @@ export function WatersSetting({ receptor, onPatchChoices }: RowProps) {
     <div className="space-y-1.5" data-setting="target:waters">
       <Switch
         label={label}
-        help={keep ? copy('plan.target.report.waters_keep', { count: formatCount(receptor.waterCount) }) : copy('plan.target.report.waters_remove', { count: formatCount(receptor.waterCount) })}
+        help={keep ? copy('plan.target.report.waters_keep', { count: receptor.waterCount, n: formatCount(receptor.waterCount) }) : copy('plan.target.report.waters_remove', { count: receptor.waterCount, n: formatCount(receptor.waterCount) })}
         checked={keep}
         onChange={(on) => onPatchChoices({ waters: on ? 'keep' : 'remove' })}
       />

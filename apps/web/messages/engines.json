@@ -408,7 +408,10 @@
   "engines.ADG-LS-NOT-DOCKING.cause": "{lsmet} is a minimiser, not a search (measured on a similar computer).",
   "engines.ADG-LS-NOT-DOCKING.effect": "Scores from this run are not comparable with docking scores.",
   "engines.ADG-RUNS-LOW.title": "Fewer than {runs} runs with molecules of {free_bonds}+ free bonds",
-  "engines.ADG-RUNS-LOW.cause": "{n} molecules have {free_bonds} or more free bonds; at {nrun} runs their scores can move about 1 kcal/mol between seeds.",
+  "engines.ADG-RUNS-LOW.cause": {
+    "one": "{n} molecule has {free_bonds} or more free bonds; at {nrun} runs its score can move about 1 kcal/mol between seeds.",
+    "other": "{n} molecules have {free_bonds} or more free bonds; at {nrun} runs their scores can move about 1 kcal/mol between seeds."
+  },
   "engines.ADG-RUNS-LOW.effect": "Their ranking is less repeatable.",
   "engines.ADG-RUNS-LOW.fixes": [
     {
@@ -500,7 +503,10 @@
   "engines.B2-CHAINS.cause": "The structure has {chains} chains and Boltz-2 folds one.",
   "engines.B2-CHAINS.effect": "If your pocket is between chains the prediction will not contain it.",
   "engines.B2-LIG-SIZE.title": "Boltz-2's affinity module stops at {limit} heavy atoms",
-  "engines.B2-LIG-SIZE.cause": "{n} molecules are over {trained} heavy atoms, where the affinity model was not trained (hard limit {limit}). Boltz-2 counts the atoms that are not hydrogens.",
+  "engines.B2-LIG-SIZE.cause": {
+    "one": "{n} molecule is over {trained} heavy atoms, where the affinity model was not trained (hard limit {limit}). Boltz-2 counts the atoms that are not hydrogens.",
+    "other": "{n} molecules are over {trained} heavy atoms, where the affinity model was not trained (hard limit {limit}). Boltz-2 counts the atoms that are not hydrogens."
+  },
   "engines.B2-LIG-SIZE.effect": "Affinity values for those molecules are missing or unreliable.",
   "engines.B2-MSA-OFFLINE.title": "Boltz-2 would send your protein's sequence to a server while Work offline is on",
   "engines.B2-MSA-OFFLINE.cause": "Unless you give it an alignment, Boltz-2 asks the ColabFold server (api.colabfold.com) for one and sends it the sequence. Settings, Network: Work offline is on, so nothing may leave this computer.",
@@ -871,7 +877,9 @@
   "engines.manage.stop_there": "Stop it on the install page, where you see what is kept.",
   "engines.manage.pause_there": "Pause it on the install page.",
   "engines.manage.limits_line": "Limits: {torsions} and {atoms}, checked {date}",
-  "engines.manage.limits_undated": "date not recorded",
+  "engines.manage.limits_line_no_bonds": "Limits: {atoms}; no free-bond limit is known, checked {date}",
+  "engines.manage.limits_line_no_atoms": "Limits: {torsions}; no atom limit is known, checked {date}",
+  "engines.manage.limits_undated": "(date not recorded)",
   "engines.manage.unit_free_bonds": "free bonds",
   "engines.manage.unit_atoms": "atoms",
   "engines.manage.unit_points": "points",

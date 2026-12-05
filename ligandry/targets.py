@@ -354,12 +354,14 @@ def refresh(doc: Dict[str, Any]) -> None:
                                fixes=[_fix("choose-model", "Choose another", [{"op": "replace", "path": "/model", "value": ch["model"]}])]))
     if a["altlocs"]["atoms"]:
         which = "the more likely one (A)" if ch["altloc"] == "highest_occupancy" else f"position {ch['altloc']}"
-        notices.append(_notice("T-ALTLOC", "info", f"{a['altlocs']['atoms']} atoms have two possible positions. Using {which}."))
+        n_alt = a["altlocs"]["atoms"]
+        notices.append(_notice("T-ALTLOC", "info", f"{n_alt:,} atom{' has' if n_alt == 1 else 's have'} two possible positions. Using {which}."))
     kept_chains = set(ch.get("chains") or [])
     if a["waters"]["count"]:
         remove_fix = [_fix("remove-waters", "Remove waters", [{"op": "replace", "path": "/waters", "value": "remove"}])]
         if ch["waters"] == "remove":
-            notices.append(_notice("T-WATER", "info", f"{a['waters']['count']:,} waters are removed. Keep crystallographic waters "
+            n_water = a["waters"]["count"]
+            notices.append(_notice("T-WATER", "info", f"{n_water:,} water{' is' if n_water == 1 else 's are'} removed. Keep crystallographic waters "
                                    "only if you know a bridging water matters.",
                                    fixes=[_fix("keep-waters", "Keep waters", [{"op": "replace", "path": "/waters", "value": "keep"}])]))
         elif ch["waters"] == "selected":
@@ -373,7 +375,7 @@ def refresh(doc: Dict[str, Any]) -> None:
         else:
             n_kept = waters_in_kept_chains(a, kept_chains)
             if n_kept:
-                notices.append(_notice("T-WATER", "heads_up", f"{n_kept:,} waters are kept as part of the protein.", fixes=remove_fix))
+                notices.append(_notice("T-WATER", "heads_up", f"{n_kept:,} water{' is' if n_kept == 1 else 's are'} kept as part of the protein.", fixes=remove_fix))
             else:
                 notices.append(_notice("T-WATER", "info", "The waters of this file belong to chains you removed, so none are kept.",
                                        fixes=remove_fix))

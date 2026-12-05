@@ -21,9 +21,10 @@ export function limitsLine(engine: EngineDoc) {
   ) : (
     copy('engines.manage.limits_undated')
   );
-  return fillNodes(copy('engines.manage.limits_line'), {
-    torsions: <Figure figure={{ state: 'value', value: limits.max_torsions ?? 0, unit: copy('engines.manage.unit_free_bonds'), evidence: limits.evidence, basis }} basis={basis} kind="count" />,
-    atoms: <Figure figure={{ state: 'value', value: limits.max_atoms ?? 0, unit: copy('engines.manage.unit_atoms'), evidence: limits.evidence, basis }} basis={basis} kind="count" />,
-    date,
-  });
+  // A limit nobody knows is not zero: Boltz-2 has no free-bond limit (it generates the molecule), and its card said "0 free bonds" for it.
+  const figure = (value: number, unit: string) => <Figure figure={{ state: 'value', value, unit, evidence: limits.evidence, basis }} basis={basis} kind="count" />;
+  const torsions = limits.max_torsions === null ? null : figure(limits.max_torsions, copy('engines.manage.unit_free_bonds'));
+  const atoms = limits.max_atoms === null ? null : figure(limits.max_atoms, copy('engines.manage.unit_atoms'));
+  if (torsions && atoms) return fillNodes(copy('engines.manage.limits_line'), { torsions, atoms, date });
+  return fillNodes(torsions ? copy('engines.manage.limits_line_no_atoms') : copy('engines.manage.limits_line_no_bonds'), { torsions, atoms, date });
 }

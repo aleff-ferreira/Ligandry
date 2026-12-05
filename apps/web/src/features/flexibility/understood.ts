@@ -1,8 +1,7 @@
 // "I understand" on a heads-up (UX_SPEC 5.7, FX-10, U5): the person has read it. That is a per-viewer convenience kept in the
 // browser (try/catch, 10.5); the flag itself is the server's and never leaves the ledger, the badge or the export.
 import { useCallback, useEffect, useState } from 'react';
-import { z } from 'zod';
-import { storageGet, storageSet } from '../../shared/lib';
+import { storageGet, storageSet, z } from '../../shared/lib';
 
 const schema = z.array(z.string());
 const storageKey = (draftId: string | null) => `ligandry.flex.understood.${draftId ?? 'none'}`;
