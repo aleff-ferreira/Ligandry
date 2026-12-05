@@ -7,12 +7,12 @@
 // the camera and the renderer are `ViewerStage` and the lazy `webgl-viewer` chunk.
 import { Focus, Maximize2, Redo2, RotateCcw, Undo2, ZoomIn, ZoomOut } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
-import { announce, formatCount, formatDecimal, formatList } from '../lib';
+import { announce, formatCount, formatDecimal, formatList, gridPoints } from '../lib';
 import { copy } from '../messages';
 import { Button, EngineChip, IconButton, SegmentedControl, cn } from '../ui';
 import { HANDLE_IDS, nudgeBox } from './box';
 import { POCKET_CUTOFF } from './limits';
-import { parseStructureText } from './pdb';
+import { parseStructureText, type ParsedStructure } from './pdb';
 import { SNAPSHOT_FILE } from './snapshot';
 import { countRoles, rolesKey, type RoleCounts } from './roles';
 import type { BoxHandleId, RendererInfo, SceneInfo, SnapshotVariant, StageInput, StageLifecycle, ViewerBox, ViewerPoseOverlay } from './types';
@@ -57,18 +57,25 @@ export interface ViewerShellProps {
   className?: string;
 }
 
-let cachedWebGL2: boolean | null = null;
+let knownYes = false;
 
+/**
+ * Whether this browser makes a WebGL 2 context. A yes is kept: it does not change in the life of a page. A no is not: a context
+ * that could not be made once (the GPU process restarting, the browser short of contexts for a moment) may be made the next
+ * time, and a page that remembered the no would offer no 3D view until it was reloaded. (The shell asks once for each mount.)
+ */
 export function detectWebGL2(): boolean {
-  if (cachedWebGL2 !== null) return cachedWebGL2;
+  if (knownYes) return true;
   if (typeof document === 'undefined' || typeof WebGL2RenderingContext === 'undefined') return false;
   try {
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('webgl2');
-    cachedWebGL2 = Boolean(ctx);
-    return cachedWebGL2;
+    // The question is answered: the context made to ask it goes back at once, not when the collector gets to it (a browser
+    // keeps about sixteen live contexts, and this one would count against the viewer's for as long as the page lives).
+    ctx?.getExtension('WEBGL_lose_context')?.loseContext();
+    knownYes = Boolean(ctx);
+    return knownYes;
   } catch {
-    cachedWebGL2 = false;
     return false;
   }
 }
@@ -116,6 +123,21 @@ function describeScene(info: SceneInfo | null, fallback: { chains: number; atoms
   if (info.inducedBackbone) parts.push(copy('ui.viewer.induced_note'));
   const roles = info.roles && info.roles.mismatch === 0 ? describeRoles(info.roles) : '';
   if (roles) parts.push(roles);
+  return parts.join(' ');
+}
+
+/**
+ * What the file holds, in words, for a view that draws nothing (the browser has no WebGL 2, or the stage did not start): the text
+ * summary the spec promises there (UX_SPEC 6.5). It says only what the light reader of this module can know without a canvas: no
+ * pocket, which needs the renderer's own reader.
+ */
+function describeFile(parsed: ParsedStructure, poses: ViewerPoseOverlay[], box: ViewerBox | null | undefined): string {
+  const parts: string[] = [];
+  if (parsed.chainCount > 0) parts.push(copy('ui.viewer.summary', { count: parsed.chainCount, atoms: formatCount(parsed.atomCount) }));
+  else if (parsed.atomCount > 0) parts.push(copy('ui.viewer.atoms_only', { count: parsed.atomCount, atoms: formatCount(parsed.atomCount) }));
+  if (box) parts.push(`${copy('ui.viewer.hud_box', { x: formatDecimal(box.size[0], 1), y: formatDecimal(box.size[1], 1), z: formatDecimal(box.size[2], 1) })}.`);
+  const docked = poses.filter((pose) => !pose.tint || pose.tint === 'comparison');
+  if (docked.length > 0) parts.push(`${copy('ui.viewer.legend_pose')}: ${formatList(docked.map((pose) => pose.label))}.`);
   return parts.join(' ');
 }
 
@@ -299,7 +321,10 @@ export function ViewerShell({
   webgl2Available,
   className,
 }: ViewerShellProps) {
-  const webgl2 = webgl2Available ?? detectWebGL2();
+  // Asked once for each mount, and again when the person tries again after the stage failed to start, not at every render: a
+  // browser that cannot make a context would be asked (and would complain) each time.
+  const [attempt, setAttempt] = useState(0);
+  const webgl2 = useMemo(() => webgl2Available ?? detectWebGL2(), [webgl2Available, attempt]);
   const parsed = useMemo(() => parseStructureText(structureText), [structureText]);
   const [activeHandle, setActiveHandle] = useState<BoxHandleId>('centre');
   const [lifecycle, setLifecycle] = useState<StageLifecycle>('loading');
@@ -323,8 +348,9 @@ export function ViewerShell({
       const y = formatDecimal(next.size[1], 1);
       const z = formatDecimal(next.size[2], 1);
       if (spacing && spacing > 0) {
+        // The points of the grid the run will build (an even number of intervals, one more point than that), not of a rounded edge.
         const longEdge = Math.max(next.size[0], next.size[1], next.size[2]);
-        const points = formatCount(Math.round(longEdge / spacing) + 1);
+        const points = formatCount(gridPoints(longEdge, spacing));
         announce(copy('ui.viewer.box_announced', { x, y, z, points }));
       } else {
         announce(copy('ui.viewer.box_announced_plain', { x, y, z }));
@@ -415,9 +441,26 @@ export function ViewerShell({
 
   const hasScene = parsed.atomCount > 0 || Boolean(box) || poses.length > 0;
   const failed = lifecycle === 'failed';
-  const showStage = webgl2 && !failed && hasScene;
+  // A stage that has been shown stays while the page fetches again what it shows (the old text is gone and the new one is not
+  // here yet, as when the target report switches between the original and the prepared file). Going and coming back would make
+  // a new canvas and a new WebGL context each time, and a browser keeps only about sixteen.
+  const stageWasShown = useRef(false);
+  const showStage = webgl2 && !failed && (hasScene || (loading && stageWasShown.current));
+  useEffect(() => {
+    stageWasShown.current = showStage;
+  }, [showStage]);
   const caption = describeScene(info, { chains: parsed.chainCount, atoms: parsed.atomCount });
   const focusable = Boolean(box) || poses.length > 0;
+  // The stage was asked for and did not start (the renderer's chunk did not load, the context could not be made): that is not the
+  // browser lacking WebGL 2, and the person can try again. Without WebGL 2 at all the view says so and keeps its text summary.
+  const stageFailed = webgl2 && failed;
+  const fileSummary = webgl2 && !failed ? '' : describeFile(parsed, poses, box);
+  const retry = useCallback(() => {
+    setInfo(null);
+    setRenderer(null);
+    setLifecycle('loading');
+    setAttempt((n) => n + 1);
+  }, []);
 
   return (
     <section ref={sectionRef} aria-label={copy('ui.viewer.label')} className={cn('space-y-3 panel p-4', className)} data-viewer="">
@@ -492,9 +535,22 @@ export function ViewerShell({
           </div>
         </div>
       ) : (
-        <div className="rounded-2 border border-dashed border-line-2 bg-inset p-4 text-sm text-ink-2" data-viewer-fallback="">
-          {copy('ui.viewer.no_webgl2')}
-        </div>
+        <>
+          {/* A failed start appears after the page is up: it is announced. Without WebGL 2 the sentence is there from the first paint. */}
+          <div className="space-y-2 rounded-2 border border-dashed border-line-2 bg-inset p-4 text-sm text-ink-2" data-viewer-fallback="" role={stageFailed ? 'status' : undefined}>
+            <p>{stageFailed ? copy('ui.viewer.failed') : copy('ui.viewer.no_webgl2')}</p>
+            {stageFailed ? (
+              <Button size="sm" onClick={retry}>
+                {copy('ui.viewer.retry')}
+              </Button>
+            ) : null}
+          </div>
+          {fileSummary ? (
+            <p id={summaryId} className="text-xs text-ink-3" data-viewer-summary="">
+              {fileSummary}
+            </p>
+          ) : null}
+        </>
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
