@@ -195,3 +195,14 @@ describe('how a docked atom is named in the tooltip and the live region (F217)',
     expect(said().at(-1)).toMatch(/: ref \(2\) · C C1 · /);
   });
 });
+
+describe('a prepared receptor, whose ions are ATOM records (F218)', () => {
+  it('tells the legend about its metals, which are drawn', () => {
+    const { viewer, hooks } = makeStage();
+    // The prepared receptor is a PDBQT converted to PDB: the zinc of the demo protein is an ATOM record there.
+    viewer.update(input([], { structureText: RECEPTOR.replace(/^HETATM/gm, 'ATOM  ') }));
+    const info = hooks.onInfo.mock.calls.at(-1)![0] as { cofactors: string[] };
+    expect(info.cofactors).toEqual(['ZN']);
+    expect(gpu.parts.has('receptor')).toBe(true);
+  });
+});

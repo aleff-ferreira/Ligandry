@@ -55,6 +55,11 @@ export function isPolymerResidue(name: string): boolean {
   return POLYMER_RESIDUES.has(name);
 }
 
+/** Whether a residue name is a water (the reader drops those from HETATM records; one written as ATOM is no group to draw either). */
+export function isWaterResidue(name: string): boolean {
+  return WATER_NAMES.has(name);
+}
+
 const EMPTY: Structure = {
   count: 0,
   xyz: new Float32Array(0),
