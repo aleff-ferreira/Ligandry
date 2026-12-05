@@ -1,9 +1,9 @@
 // Unit tests for RESULTS (UX_SPEC 6.3: AC-RESULTS-01, AC-RESULTS-02, AC-RESULTS-04, AC-RESULTS-05, AC-RESULTS-06, AC-NEW-04).
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
-import { fireEvent, render, screen } from '@testing-library/react';
-import { beforeAll, describe, expect, it } from 'vitest';
-import { resultSummaryQuery, resultsQuery, runQuery } from '../../shared/api';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { api, resultSummaryQuery, resultsQuery, runQuery } from '../../shared/api';
 import { parseAggregates, resultAggregatesQuery } from '../../shared/charts';
 import { unexplainedDisabledControls } from '../../shared/plan';
 import type * as ShellModule from '../../shared/shell';
@@ -27,7 +27,7 @@ beforeAll(() => {
 
 async function mountResults(rows: unknown[], summaryOverride?: unknown, aggregates?: unknown, columns: unknown[] = [
   { id: 'autodock_dg', label: 'AutoDock-GPU dG', engine: 'autodock-gpu', unit: 'kcal/mol', kind: 'energy', primary: true },
-]) {
+], runOverride?: Record<string, unknown>) {
   window.scrollTo = (() => undefined) as typeof window.scrollTo;
   window.history.replaceState(null, '', `/screens/${RUN_ID}/results`);
   const qc = new QueryClient({
@@ -37,6 +37,7 @@ async function mountResults(rows: unknown[], summaryOverride?: unknown, aggregat
     id: RUN_ID,
     name: 'Test Screen',
     status: 'finished',
+    ...runOverride,
   } as never);
   qc.setQueryData(
     resultSummaryQuery(RUN_ID).queryKey,
@@ -620,5 +621,65 @@ describe('ResultsPage', () => {
     expect(banner.textContent).toContain('boltz2');
     expect(banner.textContent).toContain('sequence-only prediction; no cofactors or waters in input');
     expect(banner.textContent).not.toContain('excluded');
+  });
+});
+
+// ---- F203: a screen that is not over ------------------------------------------------------------------------------------------
+describe('ResultsPage while the screen behind it is not over', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  const oneRow = [{ ligand: 'lig-a', rank: 1, status: 'done', scores: { autodock_dg: { state: 'value', value: -7.5, unit: 'kcal/mol', basis: 'autodock-gpu' } } }];
+  const COUNTS = { counts: { done: 1, failed: 0, skipped: 0 }, expected: { ligands: 4, pairs: 4, per_engine: { 'autodock-gpu': 4 } } };
+
+  it('says a stopped screen holds only what was docked, and a finished one says nothing', async () => {
+    const { container } = await mountResults(oneRow, undefined, undefined, undefined, { status: 'stopped', ...COUNTS });
+    const notice = container.querySelector('[data-run-state="stopped"]')!;
+    expect(notice.textContent).toContain('This screen was stopped before it finished: 1 of 4 molecules docked.');
+    expect(notice.textContent).toContain('not the whole set');
+    cleanup();
+    const finished = await mountResults(oneRow, undefined, undefined, undefined, { status: 'done', ...COUNTS });
+    expect(finished.container.querySelector('[data-run-state]')).toBeNull();
+  });
+
+  it('says a screen found interrupted stopped when Ligandry stopped', async () => {
+    const { container } = await mountResults(oneRow, undefined, undefined, undefined, { status: 'interrupted', ...COUNTS });
+    expect(container.querySelector('[data-run-state="interrupted"]')!.textContent).toContain('This screen stopped when Ligandry stopped');
+  });
+
+  it('follows a running screen every 5 s, reads the results once more when it ends, and then stops asking', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const calls: string[] = [];
+    let status = 'running';
+    vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+      calls.push(path);
+      if (path === '/api/runs/{id}') return { data: { id: RUN_ID, name: 'Test Screen', status, ...COUNTS } };
+      if (path === '/api/runs/{id}/results') return { data: { columns: [], rows: oneRow, total: 1 } };
+      return { data: { text: 'Summary.' } };
+    }) as never);
+    const { container } = await mountResults(oneRow, undefined, undefined, undefined, { status: 'running', ...COUNTS });
+    expect(container.querySelector('[data-run-state="running"]')!.textContent).toContain('This screen is still running: 1 of 4 molecules docked.');
+
+    calls.length = 0;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5100);
+    });
+    expect(calls).toContain('/api/runs/{id}');
+    expect(calls).toContain('/api/runs/{id}/results');
+    expect(calls).toContain('/api/runs/{id}/results/summary');
+
+    // The screen ends: the page reads the run, sees it is over, reads the results one last time and no longer polls.
+    status = 'done';
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5100);
+    });
+    expect(container.querySelector('[data-run-state]')).toBeNull();
+    calls.length = 0;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    expect(calls).toEqual([]);
   });
 });
