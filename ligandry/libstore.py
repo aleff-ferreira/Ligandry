@@ -23,6 +23,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
+from .dbopen import add_missing_columns, enable_wal, open_lock
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS ligands (
@@ -47,6 +49,8 @@ CREATE TABLE IF NOT EXISTS files (
   problems INTEGER NOT NULL DEFAULT 0, note TEXT, needs_mapping TEXT);
 CREATE TABLE IF NOT EXISTS depictions (name TEXT PRIMARY KEY, drawing TEXT);
 """
+# The `ligands` columns a set written by the first store lacks; `LibStore._migrate` adds them.
+LATER_COLUMNS = {"record": "INTEGER", "atoms": "INTEGER", "longest_A": "REAL", "salt_choice": "TEXT", "elements": "TEXT"}
 COLUMNS = ("seq", "name", "name_as_given", "smiles", "smiles_as_written", "sequence", "format", "files", "is_3d",
            "source_file", "line", "record", "canonical", "fragments", "largest", "duplicate_of", "selected", "role", "tags",
            "mw", "heavy_atoms", "atoms", "rotatable_bonds", "hbd", "hba", "logp", "charge", "formula", "longest_A", "flags",
@@ -231,12 +235,15 @@ class LibStore:
         conn = sqlite3.connect(self.path, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         if create:
-            conn.executescript("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;" + SCHEMA)
+            with open_lock(self.path):                          # the openers of one file in this process take turns (dbopen)
+                enable_wal(conn)
+                conn.execute("PRAGMA synchronous=NORMAL")
+                conn.executescript(SCHEMA)
+                self._conn = conn
+                self._migrate()
         else:
             conn.execute("PRAGMA synchronous=NORMAL")           # the journal mode is kept in the file; this one is per connection
-        self._conn = conn
-        if create:
-            self._migrate()
+            self._conn = conn
         return conn
 
     @property
@@ -245,11 +252,8 @@ class LibStore:
         return self._conn or self._open()
 
     def _migrate(self) -> None:
-        """A set written by the first store lacks the newer columns; add them so it still opens."""
-        have = {r[1] for r in self._db.execute("PRAGMA table_info(ligands)").fetchall()}
-        for col, decl in (("record", "INTEGER"), ("atoms", "INTEGER"), ("longest_A", "REAL"), ("salt_choice", "TEXT"), ("elements", "TEXT")):
-            if col not in have:
-                self._db.execute(f"ALTER TABLE ligands ADD COLUMN {col} {decl}")
+        """A set written by the first store lacks the newer columns; add them so it still opens (two openers may do it at once)."""
+        add_missing_columns(self._db, "ligands", LATER_COLUMNS)
         self._db.commit()
 
     def close(self) -> None:

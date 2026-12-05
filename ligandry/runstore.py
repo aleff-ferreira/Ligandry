@@ -19,9 +19,10 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
+from .dbopen import add_missing_columns, enable_wal, open_lock
 from .engines.base import Result
 
-TERMINAL = ("done", "failed", "stopped")
+TERMINAL =("done", "failed", "stopped")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY, name TEXT, status TEXT, config TEXT, created REAL, finished REAL);
@@ -80,7 +81,7 @@ class RunStore:
         self._db = sqlite3.connect(path, check_same_thread=False, timeout=5.0)
         self._db.row_factory = sqlite3.Row
         self._lock = threading.RLock()
-        with self._lock:
+        with self._lock, open_lock(self.path):              # the openers of one file in this process take turns (dbopen)
             self._write_ahead_log()
             self._db.execute("PRAGMA synchronous=NORMAL")
             self._db.execute("PRAGMA busy_timeout=5000")
@@ -94,17 +95,8 @@ class RunStore:
             self._last_created = float(newest["t"] or 0.0)
 
     def _write_ahead_log(self) -> None:
-        """Switch the file to WAL, which stays in the file: the first opener does it, and several first openers racing to do so
-        get 'database is locked' from this pragma without the busy timeout waiting for them. Retry briefly; once WAL is on,
-        the pragma only reads it. Any other failure is raised at once."""
-        for attempt in range(40):
-            try:
-                self._db.execute("PRAGMA journal_mode=WAL")
-                return
-            except sqlite3.OperationalError as exc:
-                if "locked" not in str(exc).lower() or attempt == 39:
-                    raise
-                time.sleep(0.05)
+        """WAL, tried again while a racing first opener holds the file (`dbopen.enable_wal`)."""
+        enable_wal(self._db)
 
     def close(self) -> None:
         with self._lock:
@@ -116,17 +108,8 @@ class RunStore:
         return [] if found == ["ok"] else found[:limit]
 
     def _ensure_columns(self, table: str, columns: Dict[str, str]) -> None:
-        """Add the columns an older database lacks. SQLite has no ADD COLUMN IF NOT EXISTS, and two openers of the same older
-        file (a request thread and a job, each with its own store) both see the column missing: the one that loses the race
-        gets 'duplicate column name', which only means the column is there now. Any other failure is still an error."""
-        present = {r["name"] for r in self._db.execute(f"PRAGMA table_info({table})")}
-        for name, decl in columns.items():
-            if name not in present:
-                try:
-                    self._db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
-                except sqlite3.OperationalError as exc:
-                    if "duplicate column name" not in str(exc).lower():
-                        raise
+        """Add the columns an older database lacks; a column another opener added meanwhile is not an error (`dbopen`)."""
+        add_missing_columns(self._db, table, columns)
 
     def _exec(self, sql: str, args: tuple = ()) -> sqlite3.Cursor:
         with self._lock:
