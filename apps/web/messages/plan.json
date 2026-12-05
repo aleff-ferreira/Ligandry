@@ -700,6 +700,7 @@
     "one": "{n} heads-up is hidden for this session. It stays in the ledger and in every export.",
     "other": "{n} heads-ups are hidden for this session. They stay in the ledger and in every export."
   },
+  "plan.review.acknowledged_show": "Show them again",
   "plan.review.good_to_know": {
     "one": "Good to know ({n} note)",
     "other": "Good to know ({n} notes)"
