@@ -1149,6 +1149,8 @@
   },
   "ui.doctor.never": "No full check has been run yet.",
   "ui.doctor.run_test_screen": "Run a test screen",
+  "ui.doctor.test_screen_gated": "Not available yet in this version: the Example runs from the Examples page.",
+  "ui.doctor.open_examples": "Open Examples",
   "ui.doctor.copy_report": "Copy support report",
   "ui.doctor.show_raw": "Show raw results",
   "ui.doctor.hide_raw": "Hide raw results",
