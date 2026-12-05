@@ -451,6 +451,9 @@ async function api(req, res, url, sel) {
     if (sc.faults.includes('home_down')) return fail(res, 500, 'E_INTERNAL', { title: 'Something unexpected happened', cause: 'The fake API was asked for the home_down fault.' });
     return send(res, 200, homeDoc(sc, sel.client));
   }
+  // The notices bell lists every item that is not snoozed (H3): in the fake, Home's own list is that whole list (it never holds more than three). Resetting the snoozes brings none back here.
+  if (is('GET', '/api/home/attention')) return send(res, 200, { items: homeDoc(sc, sel.client).attention });
+  if (is('DELETE', '/api/home/attention/snoozes')) return send(res, 200, { ok: true, cleared: 0 });
   {
     const m = is('POST', '/api/home/attention/{id}/snooze');
     if (m) {

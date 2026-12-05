@@ -137,6 +137,17 @@ export const homeQuery = () =>
     staleTime: STALE.live,
   });
 
+/** Every Needs-attention item that is not snoozed (`GET /api/home/attention`): the notices bell lists all of them, so its number and its list agree. Home lists three. */
+export type AttentionList = Schemas['AttentionListOut'];
+export type AttentionItem = Schemas['AttentionItem'];
+
+export const attentionQuery = () =>
+  queryOptions({
+    queryKey: keys.attention(),
+    queryFn: async () => unwrap(await api.GET('/api/home/attention')),
+    staleTime: STALE.live,
+  });
+
 export const networkQuery = () =>
   queryOptions({
     queryKey: keys.network(),

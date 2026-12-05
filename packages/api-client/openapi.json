@@ -13489,6 +13489,108 @@
         }
       }
     },
+    "/api/home/attention": {
+      "get": {
+        "operationId": "getAttention",
+        "summary": "every Needs-attention item that is not snoozed: the list of the notices bell (7.10)",
+        "tags": [
+          "home"
+        ],
+        "x-owner": "ligandry/api/plan.py",
+        "responses": {
+          "200": {
+            "description": "ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttentionListOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "host, origin or upload header refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "unknown id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "state conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match mismatch; `current` holds the document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "validation (fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "E_INTERNAL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "E_WORKER_UNAVAILABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/home/attention/{id}/snooze": {
       "post": {
         "operationId": "snoozeAttention",
@@ -36159,6 +36261,56 @@
           "drafts",
           "engines",
           "bridge"
+        ]
+      },
+      "AttentionItem": {
+        "type": "object",
+        "description": "one Needs-attention item: an unresolved notice with a stable id (`<code>:<subject>`), its sentence and one fix",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "blocking": {
+            "type": "boolean"
+          },
+          "snoozed_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "fix": {
+            "$ref": "#/components/schemas/Fix"
+          }
+        },
+        "required": [
+          "id",
+          "code",
+          "text",
+          "blocking",
+          "fix"
+        ]
+      },
+      "AttentionListOut": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "description": "every Needs-attention item that is not snoozed, most pressing first: the list the notices bell shows and `GET /api/status` `attention` counts, whatever the Home card is about",
+            "items": {
+              "$ref": "#/components/schemas/AttentionItem"
+            }
+          }
+        },
+        "required": [
+          "items"
         ]
       },
       "SnoozeIn": {

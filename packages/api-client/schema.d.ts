@@ -467,6 +467,23 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/home/attention": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** every Needs-attention item that is not snoozed: the list of the notices bell (7.10) */
+        get: operations["getAttention"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/home/attention/{id}/snooze": {
         parameters: {
             query?: never;
@@ -2751,6 +2768,20 @@ export type components = {
             text_size_pct: number;
             /** @enum {string} */
             theme: "auto" | "dark" | "light";
+        };
+        /** @description one Needs-attention item: an unresolved notice with a stable id (`<code>:<subject>`), its sentence and one fix */
+        AttentionItem: {
+            blocking: boolean;
+            code: string;
+            fix: components["schemas"]["Fix"];
+            id: string;
+            /** Format: date-time */
+            snoozed_until?: string | null;
+            text: string;
+        };
+        AttentionListOut: {
+            /** @description every Needs-attention item that is not snoozed, most pressing first: the list the notices bell shows and `GET /api/status` `attention` counts, whatever the Home card is about */
+            items: components["schemas"]["AttentionItem"][];
         };
         AuditBond: {
             a: number;
@@ -11986,6 +12017,98 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HomeDoc"];
+                };
+            };
+            /** @description not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description host, origin or upload header refused */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unknown id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description state conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description If-Match mismatch; `current` holds the document */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description validation (fields) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description E_INTERNAL */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description E_WORKER_UNAVAILABLE */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getAttention: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttentionListOut"];
                 };
             };
             /** @description not signed in */

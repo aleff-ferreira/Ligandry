@@ -625,6 +625,11 @@ class AttentionItem(BaseModel):
     fix: Fix
 
 
+class AttentionListOut(BaseModel):
+    items: List[AttentionItem] = Field(description="every Needs-attention item that is not snoozed, most pressing first: the list the notices bell shows and "
+                                                   "`GET /api/status` `attention` counts, whatever the Home card is about")
+
+
 class HomeOut(BaseModel):
     model_config = {"extra": "allow"}
     rule_id: int
@@ -660,6 +665,14 @@ def home() -> HomeOut:
     line, the recent screens with their flags, the drafts, the engines (the state every other page shows, R10) and, when
     Settings ask for the Bridge, its panels."""
     return HomeOut(**homedoc.build())
+
+
+@router.get("/home/attention", response_model=AttentionListOut)
+def attention_list() -> AttentionListOut:
+    """The whole Needs-attention list, for the notices bell: every notice that is not snoozed, in the shape of `GET /api/home`'s items. Home
+    lists at most three of them (and not the one its card is about) and says how many more there are; the bell has room for all, so the number
+    on it and the list under it are the same."""
+    return AttentionListOut(items=homedoc.attention_list())
 
 
 @router.post("/home/attention/{id}/snooze", response_model=SnoozeOut,

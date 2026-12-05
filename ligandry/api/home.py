@@ -352,6 +352,12 @@ def build() -> Dict[str, Any]:
             "engines": [{"id": e.id, "state": r.state} for e, r in facts.readiness], "bridge": bridge(facts) if bridge_wanted() else None}
 
 
+def attention_list() -> List[Dict[str, Any]]:
+    """Every notice that is not snoozed, most pressing first: what the notices bell lists and `GET /api/status` counts (`attention`). Home's
+    strip lists the first three that its card is not already about, and says how many more there are."""
+    return SnoozeStore(get_data()).unsnoozed(attention_items(gather()))
+
+
 def clear_snoozes() -> int:
     """Settings, Advanced, `Reset snoozed notices`: every notice that was snoozed is listed again (the strip, the bell and the status count).
     Returns how many were hidden."""
