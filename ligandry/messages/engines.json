@@ -530,7 +530,7 @@
       "id": "repair",
       "label": "Repair {engine}",
       "kind": "navigate",
-      "to": "engines"
+      "to": "/engines"
     },
     {
       "id": "copy_report",
@@ -689,12 +689,6 @@
       "id": "retry",
       "label": "Retry these molecules",
       "kind": "retry"
-    },
-    {
-      "id": "log",
-      "label": "Show the log",
-      "kind": "navigate",
-      "to": "log"
     }
   ],
   "engines.ENGINE_EXCEPTION.title": "Ligandry could not run {engine}",
@@ -725,7 +719,7 @@
       "id": "repair",
       "label": "Repair {engine}",
       "kind": "navigate",
-      "to": "engines"
+      "to": "/engines"
     }
   ],
   "engines.ENGINE_FAILED.title": "The engine failed",

@@ -50,7 +50,8 @@ class Fix(BaseModel):
     label: str
     kind: FixKind
     patch: Optional[List[dict]] = Field(None, description="kind 'apply': an RFC 6902 patch for the draft or the settings")
-    to: Optional[str] = Field(None, description="kind 'navigate' or 'link': where to go (never an external URL)")
+    to: Optional[str] = Field(None, description="kind 'navigate' or 'link': where to go. A route of the interface (`/engines`) or a bare name it knows (a wizard step such as `molecules`, "
+                                                "or `doctor`); a `link` may also be an absolute http(s) address (opens in a new tab) or a path under `/api/` (a download)")
     command: Optional[Command] = Field(None, description="kind 'command': what to run")
     check_ids: Optional[List[str]] = Field(None, description="kind 'recheck': preflight checks to run again")
     component: Optional[str] = Field(None, description="kind 'install': the component to install")

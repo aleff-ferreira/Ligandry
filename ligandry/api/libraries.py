@@ -626,11 +626,12 @@ def _problem_sentence(p: Dict[str, Any]) -> str:
     return f"{where}: {p.get('reason') or ''}" + (f" ('{text[:60]}')" if text else "")
 
 
-def _problem_out(p: Dict[str, Any]) -> Dict[str, Any]:
+def _problem_out(p: Dict[str, Any], library_id: str) -> Dict[str, Any]:
     code = p.get("code") or "PROBLEM"
     choice: List[Dict[str, Any]] = []
     if code == "INVALID":
-        choice.append({"id": "download_problems", "label": "Download the list", "kind": "link", "to": "problems.csv"})
+        # A `link` fix to a path under /api/ is a download (apps/web/src/shared/shell/fixes.tsx); the bare file name it carried named nothing.
+        choice.append({"id": "download_problems", "label": "Download the list", "kind": "link", "to": f"/api/libraries/{library_id}/problems?format=csv"})
     return {"file": p.get("source_file") or p.get("file"), "line": p.get("line"), "text": p.get("text") or "", "code": code,
             "reason": p.get("reason") or PROBLEM_TEXT.get(code, code), "choice": choice, "name": p.get("name")}
 
@@ -1442,7 +1443,7 @@ def problems(library_id: str, cursor: Optional[str] = None, limit: int = Query(P
         page = store.problems_page(cursor=cursor, limit=limit, q=q)
     except StoreError as exc:
         raise api_error(422, exc.code, str(exc))
-    return {**page, "rows": [_problem_out(p) for p in page["rows"]]}
+    return {**page, "rows": [_problem_out(p, library_id) for p in page["rows"]]}
 
 
 @router.post("/{library_id}/mapping", response_model=LibrarySummary)
