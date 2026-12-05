@@ -443,10 +443,14 @@ class Draft(BaseModel):
             self.flexibility.ack = self.acks[-1]
         if self.flexibility.ack is not None and not self.acks:
             self.acks = [self.flexibility.ack]
-        if self.over_limit_remainder and "over_limit_remainder" not in self.decisions:
-            self.decisions["over_limit_remainder"] = DecisionAnswer(option=self.over_limit_remainder)
+        # The remainder policy is kept twice: as the field the radio writes and as the answer to the Decision, which is what the Plan, the
+        # gate and the Record read. They never disagree here: a request that writes one of them clears the other first (api/drafts.py),
+        # and a draft that already holds two different values (stored before that) reads as the answer says, as the Plan did.
         answer = self.decisions.get("over_limit_remainder")
-        if answer is not None and self.over_limit_remainder is None and answer.option in ("skip_and_list", "fail_visibly", "pause_and_ask"):
+        if answer is None:
+            if self.over_limit_remainder:
+                self.decisions["over_limit_remainder"] = DecisionAnswer(option=self.over_limit_remainder)
+        elif answer.option in ("skip_and_list", "fail_visibly", "pause_and_ask"):
             self.over_limit_remainder = answer.option                     # type: ignore[assignment]
         return self
 

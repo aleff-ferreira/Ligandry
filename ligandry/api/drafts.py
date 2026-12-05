@@ -90,6 +90,21 @@ def _writable(doc: Dict[str, Any], draft_id: str) -> None:
                             subject=Subject(kind="draft", id=draft_id))
 
 
+def _release_the_other_remainder(editable: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    """The remainder policy lives twice in a draft: as `over_limit_remainder` (what the radio writes) and as the answer
+    `decisions.over_limit_remainder` (what the Plan reads). `Draft` derives whichever one is missing from the other, so a merge patch
+    that writes one of them must not meet the old value of the other: it would stand in the way, and the second change of the
+    radio, or a `null`, would be ignored. The twin the patch does not name is dropped from the document it is merged into."""
+    decisions = body.get("decisions")
+    writes_field = "over_limit_remainder" in body
+    writes_answer = "decisions" in body and (decisions is None or (isinstance(decisions, dict) and "over_limit_remainder" in decisions))
+    if writes_field and not writes_answer and isinstance(editable.get("decisions"), dict):
+        editable["decisions"] = {k: v for k, v in editable["decisions"].items() if k != "over_limit_remainder"}
+    elif writes_answer and not writes_field:
+        editable.pop("over_limit_remainder", None)
+    return editable
+
+
 def _storable(draft: Draft, keep: Dict[str, Any]) -> Dict[str, Any]:
     doc = draft.model_dump()
     for twin in ("center", "size"):                 # the legacy aliases of `pocket.box` are accepted, never stored (a null box stays null)
@@ -188,7 +203,8 @@ def patch_draft(draft_id: str, body: Dict[str, Any], response: Response, if_matc
     editable = {k: v for k, v in current.items() if k not in DUPLICATE_RESPONSE_FIELDS}
     if current.get("from_run") and isinstance(current.get("flexibility"), dict):
         editable["flexibility"] = draft_flexibility(current["flexibility"])
-    merged = merge_patch(editable, {k: v for k, v in body.items() if k not in READ_ONLY})
+    changes = {k: v for k, v in body.items() if k not in READ_ONLY}
+    merged = merge_patch(_release_the_other_remainder(editable, changes), changes)
     return _write(draft_id, merged, if_match, False, response)
 
 
