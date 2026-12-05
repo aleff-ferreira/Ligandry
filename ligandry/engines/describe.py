@@ -10,6 +10,7 @@ and DynamicBind were never run on a Ligandry computer, so their documents say `v
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from pathlib import Path
@@ -21,7 +22,7 @@ from . import rules as _rules
 from .base import limits_from_plan, unknown_limits
 from .evidence import is_unverified
 from .health import EngineHealth, diagnose, from_record
-from .records import age_days, read_record
+from .records import age_days, epoch_of, read_record
 from .selftest import has_selftest
 
 if TYPE_CHECKING:                                     # pragma: no cover
@@ -35,6 +36,7 @@ STATES = ("ready", "check_again", "needs_repair", "needs_rebuild", "not_installe
 SMOKE_IDS = {"autodock-gpu": "autodock-gpu-dock", "gnina": "gnina-dock", "boltz2": "boltz2-kernels",
              "dynamicbind": "dynamicbind-kernels"}
 HEALTH_CACHE_S = 300.0
+RECORD_MARGIN_S = 5.0                                 # a record is outdated only when the program changed this long after it
 _health_cache: Dict[str, tuple] = {}
 _health_lock = threading.Lock()
 
@@ -77,11 +79,45 @@ def _live_health(engine: "Engine", prefix: Path, refresh: bool) -> EngineHealth:
     return health
 
 
+def _installed_at(prefix: Path, component: str) -> Optional[float]:
+    """When the installer last (re)installed the component, from its install record; None when it has none. Read-only."""
+    try:
+        entry = json.loads((Path(prefix) / "state.json").read_text()).get(component)
+    except (OSError, ValueError, AttributeError):
+        return None
+    return epoch_of(entry.get("installed_at")) if isinstance(entry, dict) else None
+
+
+def _outdated(engine: "Engine", prefix: Path, status: Any, timestamp: Optional[str]) -> bool:
+    """A recorded check measured the program as it was then. When the executable or the component's install record is
+    newer than the record, the program was repaired or replaced since, and the record is about one that is no longer
+    there: a failure it recorded would keep saying Needs repair after the repair, a pass would hide a program that changed
+    (F075). The installer records `installed_at` a moment after its own verifier writes the record, hence the margin."""
+    then = epoch_of(timestamp)
+    if then is None:
+        return False
+    newest = _installed_at(prefix, engine.component) or 0.0
+    if status.executable is not None:
+        try:
+            newest = max(newest, Path(status.executable).stat().st_mtime)
+        except OSError:
+            pass
+    return newest > then + RECORD_MARGIN_S
+
+
+def recorded_health(engine: "Engine", prefix: Path, data_dir: Optional[Path], status: Any = None) -> Optional[dict]:
+    """The engine's recorded health check, unless the program changed after it was made."""
+    record = read_record(engine.id, "health", data_dir)
+    if record and _outdated(engine, prefix, status or engine.detect(prefix), record.get("checked_at")):
+        return None
+    return record
+
+
 def health_of(engine: "Engine", prefix: Path, data_dir: Optional[Path], refresh: bool) -> EngineHealth:
     """The recorded health check when one exists (the health endpoint and self-tests write it), else a live probe."""
     if not engine.detect(prefix).installed:
         return diagnose(engine, prefix)
-    record = None if refresh else read_record(engine.id, "health", data_dir)
+    record = None if refresh else recorded_health(engine, prefix, data_dir)
     if record and "ok" in record:
         return from_record(record)
     return _live_health(engine, prefix, refresh)
@@ -110,13 +146,16 @@ def selftest_stale(selftest: Optional[dict], gpu_names: List[str]) -> bool:
     return bool(device and gpu_names and device not in gpu_names)
 
 
-def recorded_selftest(engine: "Engine", data_dir: Optional[Path]) -> Optional[dict]:
-    """The engine's recorded self-test. An engine that has no self-test has none on record either: the record older
-    versions wrote for it (`ok: false`, E_SELFTEST_UNAVAILABLE, the absence of a test stored as a failed one) is not read."""
+def recorded_selftest(engine: "Engine", prefix: Path, data_dir: Optional[Path], status: Any = None) -> Optional[dict]:
+    """The engine's recorded self-test, unless the program changed after it was run. An engine that has no self-test has
+    none on record either: the record older versions wrote for it (`ok: false`, E_SELFTEST_UNAVAILABLE, the absence of a
+    test stored as a failed one) is not read."""
     record = read_record(engine.id, "selftest", data_dir)
-    if record and not has_selftest(engine.id) and (record.get("error") or {}).get("code") == "E_SELFTEST_UNAVAILABLE":
+    if not record:
         return None
-    return record
+    if not has_selftest(engine.id) and (record.get("error") or {}).get("code") == "E_SELFTEST_UNAVAILABLE":
+        return None
+    return None if _outdated(engine, prefix, status or engine.detect(prefix), record.get("finished_at")) else record
 
 
 def state_of(installed: bool, blocked: bool, health_ok: bool, health_code: Optional[str], selftest: Optional[dict],
@@ -238,7 +277,7 @@ def build_doc(engine: "Engine", prefix: Path, system: Optional["SystemInfo"] = N
     cat = load()
     prefix = Path(prefix)
     status = engine.detect(prefix)
-    selftest_rec = recorded_selftest(engine, data_dir)
+    selftest_rec = recorded_selftest(engine, prefix, data_dir, status)
     health = health_of(engine, prefix, data_dir, refresh)
     avail = availability(engine, system, prefix)
     gpu_names = [g.name for g in system.gpus] if system is not None else []

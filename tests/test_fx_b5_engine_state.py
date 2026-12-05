@@ -1,11 +1,18 @@
-"""What an engine's card and the Home strip say about it, and what the doctor says (cluster B5: F073).
+"""What an engine's card and the Home strip say about it, and what the doctor says (cluster B5: F073, F075).
 
 An engine that has no self-test is not an engine whose self-test failed: running the test (or the doctor) must not
 leave `selftest.json` with `ok: false` behind, the card and the Home strip must read the same state from the same
 records, and a record that older versions wrote for such an engine must not keep saying Needs repair.
+
+A recorded check measured the program as it was then: once the executable or the component's install record is newer
+than the record, the record is about a program that was repaired or replaced, and is not read (F075).
 """
 
+import json
+import os
 import stat
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -144,6 +151,84 @@ def test_the_doctor_does_not_call_an_engine_without_a_self_test_broken(scratch):
     assert row["title"].endswith("starts") and "no self-test yet" in row["detail"]
     assert row["smoke_test"]["status"] == "not_run"
     assert read_record("vina-gpu", "selftest", scratch.data) is None
+
+
+# ---- F075: a record is evidence about the program it measured -------------------------------------------------------------
+def hours_ago(hours: float) -> str:
+    return (datetime.now(timezone.utc) - timedelta(hours=hours)).replace(microsecond=0).isoformat()
+
+
+def failed_health(checked_at: str) -> dict:
+    error = notice("E_LIB_MISSING", "failure", subject={"kind": "engine", "id": "vina-gpu"}, engine="AutoDock-Vina-GPU 2.1",
+                   library="libfoo.so.1", component="a system package")
+    return {"ok": False, "code": "E_LIB_MISSING", "message": error["title"], "missing_libs": ["libfoo.so.1"], "error": error,
+            "checked_at": checked_at, "fixes": [], "raw": None, "seconds": 0.1, "version": None}
+
+
+def both_say(prefix: Path, data: Path, state: str) -> None:
+    vina = REGISTRY["vina-gpu"]
+    assert build_doc(vina, prefix, None, data)["state"] == state
+    assert machine.engine_state(vina, None, prefix, data)["state"] == state
+
+
+def test_a_failed_health_record_older_than_the_repaired_program_is_not_read(scratch):
+    exe = install_vina(scratch.prefix)                               # starts fine, as after a repair
+    old = time.time() - 3600
+    write_record("vina-gpu", "health", failed_health(hours_ago(1)), scratch.data)
+    os.utime(exe, (old - 7200, old - 7200))
+    both_say(scratch.prefix, scratch.data, "needs_repair")           # the record is newer than the program: it is trusted
+    os.utime(exe, None)                                              # the repair replaced the program since the check
+    both_say(scratch.prefix, scratch.data, "check_again")
+    card = build_doc(REGISTRY["vina-gpu"], scratch.prefix, None, scratch.data)
+    assert card["health"]["ok"] is True and card["health"]["code"] is None
+
+
+def test_a_failed_health_record_older_than_the_components_install_is_not_read(scratch):
+    """A release archive keeps its members' own (old) modification times, so a repair that unpacked one leaves the executable looking
+    old: the install record's `installed_at` is what says the component was installed after the check."""
+    exe = install_vina(scratch.prefix)
+    long_ago = time.time() - 86400 * 30
+    os.utime(exe, (long_ago, long_ago))
+    write_record("vina-gpu", "health", failed_health(hours_ago(2)), scratch.data)
+    both_say(scratch.prefix, scratch.data, "needs_repair")
+    (scratch.prefix / "state.json").write_text(json.dumps({"vina-gpu": {"name": "x", "installed_at": hours_ago(1)}, "gnina": {"installed_at": hours_ago(0)}}))
+    both_say(scratch.prefix, scratch.data, "check_again")
+    (scratch.prefix / "state.json").write_text(json.dumps({"vina-gpu": {"name": "x", "installed_at": hours_ago(3)}}))     # installed before the check
+    both_say(scratch.prefix, scratch.data, "needs_repair")
+
+
+def test_a_self_test_of_a_program_that_was_replaced_since_is_not_read_either(scratch):
+    exe = scratch.prefix / "components" / "gnina" / "gnina"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("#!/bin/sh\necho 'gnina v9.9'\n")
+    exe.chmod(0o755)
+    gnina = REGISTRY["gnina"]
+    old = time.time() - 7200
+    os.utime(exe, (old - 3600, old - 3600))
+    write_record("gnina", "selftest", {"engine": "gnina", "ok": True, "finished_at": hours_ago(1), "sentence": "Docked.",
+                                       "device": {"name": "RTX"}}, scratch.data)
+    assert build_doc(gnina, scratch.prefix, None, scratch.data)["state"] == "ready"
+    assert machine.engine_state(gnina, None, scratch.prefix, scratch.data)["state"] == "ready"
+    os.utime(exe, None)                                              # an old good record must not hide what the new program does
+    for state in (build_doc(gnina, scratch.prefix, None, scratch.data), machine.engine_state(gnina, None, scratch.prefix, scratch.data)):
+        assert state["state"] == "check_again"
+    assert build_doc(gnina, scratch.prefix, None, scratch.data)["selftest"] is None
+    write_record("gnina", "selftest", {"engine": "gnina", "ok": False, "finished_at": hours_ago(1), "error": {"code": "E_SELFTEST_FAILED"}},
+                 scratch.data)
+    assert machine.engine_state(gnina, None, scratch.prefix, scratch.data)["state"] == "check_again"     # a failure of the old program
+    write_record("gnina", "selftest", {"engine": "gnina", "ok": False, "finished_at": now(), "error": {"code": "E_SELFTEST_FAILED"}}, scratch.data)
+    assert machine.engine_state(gnina, None, scratch.prefix, scratch.data)["state"] == "needs_repair"
+
+
+def test_the_verifier_of_an_install_is_not_older_than_the_install_it_ran_in(scratch):
+    """The installer verifies (and records) and then writes `installed_at` a moment later: that record must stay trusted."""
+    exe = scratch.prefix / "components" / "gnina" / "gnina"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("#!/bin/sh\necho 'gnina v9.9'\n")
+    exe.chmod(0o755)
+    write_record("gnina", "selftest", {"engine": "gnina", "ok": True, "finished_at": now(), "device": {"name": "RTX"}}, scratch.data)
+    (scratch.prefix / "state.json").write_text(json.dumps({"gnina": {"installed_at": (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat()}}))
+    assert machine.engine_state(REGISTRY["gnina"], None, scratch.prefix, scratch.data)["state"] == "ready"
 
 
 def test_the_doctor_still_flags_an_engine_that_cannot_start(scratch):
