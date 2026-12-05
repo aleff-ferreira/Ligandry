@@ -2,8 +2,9 @@
 // self-test, a limits probe, a repair, a clean-up, the Doctor. `GET /api/jobs/{id}` is the truth and is polled; the
 // event stream only brings the Doctor's rows in as each check finishes ("rows appear as checks finish", 7.2).
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppError, api, asAppError, doctorReportQuery, jobQuery, keys, openStream, unwrap, type StreamHandle } from '../api';
+import { copy } from '../messages';
 import { normalizeDoctor } from './tolerant';
 import type { DoctorReport, DoctorRow, JobRef, SystemJob } from './types';
 
@@ -11,8 +12,39 @@ export type JobStatus = 'idle' | 'starting' | 'running' | 'finished' | 'failed' 
 
 const POLL_MS = 800;
 
+/** Polls that may fail one after another (the network, a 5xx) before the job is given up on: it runs on the server, and a blip is not its end. */
+export const GIVE_UP_AFTER_FAILED_POLLS = 10;
+
 function terminal(status: SystemJob['status'] | undefined): boolean {
   return status === 'finished' || status === 'failed' || status === 'cancelled';
+}
+
+/** The server answered that it has no such job (404), or that this browser may not ask (401, 403): asking again changes nothing. */
+function definitive(error: unknown): boolean {
+  return error instanceof AppError && (error.status === 404 || error.status === 401 || error.status === 403);
+}
+
+/** Whether the polling of a job has failed for good: a definitive answer, or too many failures in a row. */
+function givenUp(error: unknown, failedPolls: number): boolean {
+  return error !== null && error !== undefined && (definitive(error) || failedPolls >= GIVE_UP_AFTER_FAILED_POLLS);
+}
+
+/** What the person is told when the polling of a job failed for good. A 404 means the server restarted under it; a long silence means contact was lost. */
+function lostJob(error: unknown): AppError {
+  const cause = asAppError(error);
+  if (cause.status === 401 || cause.status === 403) return cause;
+  if (cause.status === 404) {
+    return new AppError({ code: 'E_JOB_GONE', status: 404, title: copy('errors.E_JOB_GONE.title'), cause: copy('errors.E_JOB_GONE.cause'), effect: copy('errors.E_JOB_GONE.effect'), todo: copy('errors.E_JOB_GONE.todo'), raw: cause.title });
+  }
+  return new AppError({
+    code: 'E_JOB_LOST',
+    status: cause.status,
+    title: copy('errors.E_JOB_LOST.title'),
+    cause: copy('errors.E_JOB_LOST.cause', { count: GIVE_UP_AFTER_FAILED_POLLS }),
+    effect: copy('errors.E_JOB_LOST.effect'),
+    todo: copy('errors.E_JOB_LOST.todo'),
+    raw: cause.title,
+  });
 }
 
 export interface JobRun {
@@ -35,9 +67,14 @@ export function useJobRun(onSettled?: (job: SystemJob | null, error: AppError | 
   const query = useQuery({
     ...jobQuery(jobId ?? ''),
     enabled: jobId !== null,
-    refetchInterval: (q) => (terminal(q.state.data?.status) ? false : POLL_MS),
+    // The poll repeats by itself every 0.8 s, so a failed one is not retried on top of that; it stops at the job's end or when it has failed for good.
+    retry: false,
+    refetchInterval: (q) => (terminal(q.state.data?.status) || givenUp(q.state.error, q.state.errorUpdateCount) ? false : POLL_MS),
   });
   const job = jobId !== null ? (query.data ?? null) : null;
+  // An error of the poll is not the job's end by itself (a blip, a restart that the next poll sees past), but a 404 or a long silence is.
+  const gaveUp = jobId !== null && !terminal(job?.status) && givenUp(query.error, query.errorUpdateCount);
+  const lost = useMemo(() => (gaveUp ? lostJob(query.error) : null), [gaveUp, query.error]);
 
   const start = useCallback((create: () => Promise<JobRef>) => {
     settled.current = false;
@@ -64,6 +101,14 @@ export function useJobRun(onSettled?: (job: SystemJob | null, error: AppError | 
     }
   }, [job]);
 
+  // A job that cannot be followed any more ends here, once: with the last document of it that was read, and the reason.
+  useEffect(() => {
+    if (lost && !settled.current) {
+      settled.current = true;
+      callback.current?.(job, lost);
+    }
+  }, [lost, job]);
+
   const reset = useCallback(() => {
     settled.current = false;
     setJobId(null);
@@ -71,11 +116,12 @@ export function useJobRun(onSettled?: (job: SystemJob | null, error: AppError | 
     setStarting(false);
   }, []);
 
+  const failure = error ?? lost;
   let status: JobStatus = 'idle';
   if (starting) status = 'starting';
-  else if (error) status = 'failed';
+  else if (failure) status = 'failed';
   else if (jobId !== null) status = job && terminal(job.status) ? (job.status as JobStatus) : 'running';
-  return { start, status, job, error, reset };
+  return { start, status, job, error: failure, reset };
 }
 
 export interface DoctorRun {
