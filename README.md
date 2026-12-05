@@ -255,6 +255,9 @@ Campaign(
 # Python backend & test suite
 python3 -m venv .venv && .venv/bin/pip install -e ".[dev,server]"
 .venv/bin/python -m pytest
+# the tests that use what is installed in ~/.ligandry (the engines, which dock on the GPU, and the RDKit/Meeko/PDB2PQR/AutoGrid4 environments)
+# are skipped unless you ask for them; CI skips them too, and scripts/check_skip_budget.py keeps that set from growing
+LIGANDRY_TEST_REAL=1 .venv/bin/python -m pytest
 
 # Launch directly from a source checkout (auto-builds apps/web on first run if Node 22+ is present)
 .venv/bin/ligandry

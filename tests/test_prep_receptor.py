@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+import real_env
 from ligandry.prep.receptor import has_hydrogens, histidine_states, normalize_waters_to_hoh, prepare_receptor, protonate_pdb
 from ligandry.prep.tools import PrepError, find_tool
 
@@ -46,6 +47,7 @@ def test_missing_tools_name_the_component_to_install(tmp_path):
 
 
 def real(tool):
+    real_env.require()                                  # the owner's PDB2PQR and Meeko: only with LIGANDRY_TEST_REAL=1 (tests/real_env.py)
     try:
         return find_tool(Path.home() / ".ligandry", tool)
     except PrepError:
