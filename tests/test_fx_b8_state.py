@@ -107,6 +107,24 @@ def test_two_writers_of_the_record_do_not_lose_each_others_entries(prefix):
     assert {f"part{n}" for n in range(16)} <= set(prefix.read_state()) and {"core", "p2rank"} <= set(prefix.read_state())
 
 
+def test_a_filesystem_without_file_locks_does_not_stop_an_install_or_a_removal(prefix, monkeypatch):
+    """The record's lock and the install lock's guard are flocks. Where the folder cannot lock (some network mounts), the changes are as
+    unprotected as they were before: they still happen, nothing fails because of the lock."""
+    import errno
+    import fcntl
+
+    def no_locks(fd, operation):
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    monkeypatch.setattr(fcntl, "flock", no_locks)
+    prefix.update_state(lambda state: state.__setitem__("seqkit", {"name": "seqkit"}))
+    assert "seqkit" in prefix.read_state()
+    assert prefix.acquire_lock("cccccccccccc", "terminal") is None and prefix.read_lock().install_id == "cccccccccccc"
+    prefix.release_lock("cccccccccccc")
+    uninstall(Catalog.load(), "p2rank", prefix, log=lambda line: None, force=True)
+    assert "p2rank" not in prefix.read_state()
+
+
 # ---- F135: the install lock and the bootstrap tools ---------------------------------------------------------------------------------
 def write_lock(prefix, **fields):
     record = {"pid": os.getpid(), "install_id": "aaaaaaaaaaaa", "started_at": "2026-12-05T00:00:00Z", "face": "browser", **fields}
