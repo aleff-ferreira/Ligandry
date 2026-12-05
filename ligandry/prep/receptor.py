@@ -220,7 +220,7 @@ def metal_override_warnings(cleaned: Path, applied: Dict[str, str], prepared: Op
         h_name = "HE2" if n_atom == "NE2" else "HD1"
         h_xyz = _atom_xyz(prepared, his_id, h_name)
         reach = f" {h_name} then sits {_dist(h_xyz, info['metal_xyz']):.1f} Å from it." if h_xyz is not None else ""
-        out.append({"code": "T-HIS-METAL-OVERRIDE", "his_id": his_id, "metal": info["metal_label"], "state": state,
+        out.append({"code": "T-HIS-METAL-OVERRIDE", "his_id": his_id, "metal": info["metal_label"], "state": state, "enforced": info["enforced_state"],
                     "text": (f"HIS {his_id} is {state} as you chose, but its {n_atom} binds {info['metal_label']}.{reach} "
                              f"{info['enforced_state']} keeps that nitrogen free.")})
     return out
