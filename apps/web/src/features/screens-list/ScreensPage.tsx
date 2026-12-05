@@ -37,12 +37,14 @@ function DraftRow({ row, onDiscard }: { row: Extract<Row, { kind: 'draft' }>; on
       <th scope="row" className="py-2 pr-3 text-left font-[500]">
         <Link to="/screens/new" search={{ draft: row.id } as never} className="no-underline hover:underline">
           {row.name}
-        </Link>{' '}
-        <Tag>{copy('ui.screens.draft')}</Tag>
+        </Link>
       </th>
       <td className="py-2 pr-3">
-        {/* A draft is not queued: nothing waits for an engine. It says Draft, or how many Decisions wait for the person. */}
-        {row.needs_you > 0 ? <StatusPill kind="decision" word={copy('ui.topbar.needs_you', { count: row.needs_you })} /> : <StatusPill kind="info" word={copy('ui.screens.draft')} />}
+        {/* A draft is not queued: nothing waits for an engine. Its status is Draft, said once here (not also as a tag beside the name), with how many Decisions wait for the person. */}
+        <span className="inline-flex flex-wrap items-center gap-1">
+          <StatusPill kind="info" word={copy('ui.screens.draft')} />
+          {row.needs_you > 0 ? <StatusPill kind="decision" word={copy('ui.topbar.needs_you', { count: row.needs_you })} /> : null}
+        </span>
       </td>
       <td className="py-2 pr-3 text-ink-3" colSpan={6}>
         {row.updated ? formatRelative(row.updated) : null}
