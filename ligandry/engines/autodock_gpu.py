@@ -328,6 +328,8 @@ class AutoDockGPU(BatchEngine):
         if p.get("flexres"):
             cmd += ["--flexres", str(p["flexres"])]
         for flag in ("heurmax", "nev", "ngen", "asfreq", "stopstd", "psize", "lsit", "rmstol", "seed"):
+            if flag == "heurmax" and not p.get("heuristics", True):
+                continue                                      # the limit of the automatic budget: with the heuristics off there is none, and the Record names the command line
             if p.get(flag) is not None:
                 cmd += [f"--{flag}", str(p[flag])]
         if not p.get("heuristics", True) and p.get("nev") is None:

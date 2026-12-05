@@ -36,6 +36,7 @@ from .engines.autodock_gpu import count_branches
 from .messages import text as message_text
 from .paths import get_data
 from .plan import limits as plan_limits
+from .plan.presets import bucket_overlay
 from .prep.stage import EngineInputs, prepare_inputs
 from .prep.tools import PrepError, find_tool
 from .runstore import RunStore, worked_seconds
@@ -112,6 +113,14 @@ class EngineRun:
     # `skip_and_list` skips them for this engine when the run finds them over (`Campaign._found_over_the_limit`); `fail_visibly` and None send them
     # to the engine, whose own refusal fills their rows.
     remainder_policy: Optional[str] = None
+    # The values of each band of free bonds when the Plan shows different ones per band (AutoDock-GPU's presets): band number (`buckets` says where
+    # the bands end) -> the settings of that band. The batches of a band run with `params_for`; `params` stay the engine's own (the maps, the device,
+    # the seed) and the dominant band's values. Empty: every molecule of the engine runs with `params`.
+    bucket_params: Dict[int, Dict[str, Any]] = field(default_factory=dict)
+
+    def params_for(self, base: Dict[str, Any], bucket: int) -> Dict[str, Any]:
+        """`base` (the prepared parameters of the engine) with the values of band `bucket`: the same function the Plan builds its command per band with."""
+        return bucket_overlay(base, self.bucket_params, bucket)
 
 
 class ProgressMeter:
@@ -291,6 +300,7 @@ class Campaign:
         self.seeds: Dict[str, Dict[str, Any]] = {}
         self.versions: Dict[str, Any] = {}
         self.commands: Dict[str, List[str]] = {}
+        self._bands_noted: set = set()                   # (engine, band of free bonds) whose values and command the run document already holds
         self.stopped_batch: Optional[Dict[str, Any]] = None
         self._supplied = {l.name for l in self.ligands if "pdbqt" in l.files}   # user-prepared files (I7)
         self._counts: Dict[str, Dict[str, int]] = {}
@@ -595,6 +605,8 @@ class Campaign:
                     "stopped_batch": self.stopped_batch, "epoch_reason": self.epoch_reason,
                     "failures": failures[:1000], "failures_total": len(failures),
                     "molecules": len(self.ligands), "prep_failed": len(self.ligand_errors)}
+        if meta.get("bucket_runs"):                                  # what each band of free bonds ran with, where the Plan has different values per band
+            observed["buckets"] = meta["bucket_runs"]
         if meta.get("retype"):                                       # what was applied, not only what the plan asked for (ligandry/natz.py)
             observed["retype"] = meta["retype"]
         if meta.get("zinc_model"):
@@ -1625,13 +1637,15 @@ class Campaign:
                 pass                                                 # stored with the result when the batch is parsed
 
         try:
-            batch = BatchSpec(inputs.receptor, chunk, wdir, self.box, {**inputs.params, "header": f"batch_{idx:05d}"})
+            params = er.params_for(inputs.params, bucket)                    # the values of this batch's band of free bonds, when the Plan has different ones per band
+            batch = BatchSpec(inputs.receptor, chunk, wdir, self.box, {**params, "header": f"batch_{idx:05d}"})
             self._clear_stale_outputs(wdir, chunk)
             engine.prepare_batch(batch)
             job_like = JobSpec(inputs.receptor, chunk[0], wdir, self.box, batch.params)
             cmd = engine.build_batch_command(batch, exe)
             if self.commands.setdefault(er.engine_id, cmd) is cmd:          # written once per engine, not once per batch
                 self.store.update_meta(self.run_id, commands=self.commands)
+            self._note_band(er, bucket, params, cmd)
             t0 = time.monotonic()
             rc = self.backend.run(cmd, engine.working_directory(job_like, exe), env,
                                   self._logger(er.engine_id, f"batch_{idx:05d}", tail, reader, on_log_event),
@@ -1666,6 +1680,19 @@ class Campaign:
             self._fail_all(er.engine_id, chunk, f"{type(exc).__name__}: {exc}", code="ENGINE_EXCEPTION", batch=idx)
             meter.done = done_before + len(chunk)
             return 0.0
+
+    def _note_band(self, er: EngineRun, bucket: int, params: Dict[str, Any], cmd: List[str]) -> None:
+        """Keep what a band of free bonds ran with, once per band and session: the Record says it (`observed.buckets`), the way the screen's document says
+        what the engine ran with as a whole. Only an engine whose Plan shows different values per band has anything to say."""
+        key = (er.engine_id, bucket)
+        if not er.bucket_params or key in self._bands_noted:
+            return
+        self._bands_noted.add(key)
+        from .record import redact
+        bounds = list(er.buckets)
+        settings = {k: v for k, v in params.items() if k not in ("maps_fld", "flexres", "header")}      # files of this computer are not settings
+        self.store.update_meta(self.run_id, bucket_runs={er.engine_id: {str(bucket): {
+            "max_free_bonds": bounds[bucket] if bucket < len(bounds) else None, "params": settings, "command": redact([str(c) for c in cmd])}}})
 
     def _salvage_finished(self, engine: BatchEngine, batch: BatchSpec, reader: Any, idx: int) -> set:
         """Save the molecules of a batch whose process died that the engine had finished writing; returns their (safe) names.

@@ -49,7 +49,8 @@ from .models import (Ack, AuditDoc, Bucket, CommandDoc, Decision, DeviceDoc, Dra
                      PrepCell, PresetDoc, QualityBands, Range, Readiness, Reproducibility, SentenceToken, Step, Subject,
                      TrustChecksDoc, RIGID_ACK_TEXT_VERSION)
 from .policies import PolicyStore, apply_policies
-from .presets import PRESET_NAMES, effective_params, preset_id, preset_values, rate, seconds_per_molecule
+from .presets import (PRESET_NAMES, bucket_overlay, bucket_settings, effective_params, last_band_values, preset_id, preset_values, rate,
+                      seconds_per_molecule)
 from .sentence import fmt_duration, fmt_molecules, headline, join_names, methods, plain, sentence
 from .store import content_hash
 
@@ -681,6 +682,46 @@ def _search_defaults(engine: Engine) -> Dict[str, Any]:
             if "default" in prop and str((prop.get("x-ligandry") or {}).get("group") or "").lower().replace(" ", "_") == "search_effort"}
 
 
+def _unreliable_cause(engine_id: str, preset: Optional[str]) -> str:
+    """What the notice about molecules with 25 or more free bonds says about the preset the screen uses: the time it quotes was measured at 20 runs and
+    the default budget, so a preset that runs more or fewer runs, with another limit, has not been timed there. The numbers are the preset's own."""
+    pid = preset_id(preset)
+    values = last_band_values(engine_id, pid)
+    if not values.get("nrun") or not values.get("heurmax"):
+        return _catalogue().text("plan.ADG-TORS-UNRELIABLE.cause_custom")
+    return _catalogue().text("plan.ADG-TORS-UNRELIABLE.cause", preset=PRESET_NAMES[pid], nrun=values["nrun"], heurmax=f"{values['heurmax']:,}")
+
+
+def _setting(key: str, value: Any) -> str:
+    return f"{key} {'on' if value is True else 'off' if value is False else value}"
+
+
+def _search_text(engine: Engine, params: Dict[str, Any], buckets: List[dict], band_values: Dict[str, Any], sampled: bool) -> str:
+    """The search settings the Methods paragraph prints for an engine: what sets how long and how hard it searches, the defaults beside the values the
+    preset or the person set. Where the bands of free bonds run different values (AutoDock-GPU's presets) and more than one band holds molecules, every
+    band's values are printed: the text never gives one band's numbers to molecules that ran with another's. `sampled`: an audit of a sample does not
+    say which bands the molecules it did not check fall in, so every band counts."""
+    defaults = _search_defaults(engine)
+
+    def settings(values: Dict[str, Any]) -> Dict[str, Any]:
+        return {**defaults, **{k: v for k, v in values.items() if k != "maps_fld"}}
+
+    if not band_values:
+        return ", ".join(_setting(k, v) for k, v in sorted(settings(params).items()))
+    used = [i for i, b in enumerate(buckets) if b.get("ligands") or sampled] or [0]
+    per_band = {i: settings(bucket_overlay(params, band_values["bucket_params"], i)) for i in used}
+    first = per_band[used[0]]
+    if all(values == first for values in per_band.values()):
+        return ", ".join(_setting(k, v) for k, v in sorted(first.items()))
+    shared = {k: v for k, v in first.items() if all(values.get(k) == v for values in per_band.values())}
+    by_band = []
+    for i, values in per_band.items():
+        label = buckets[i]["label"]
+        by_band.append(f"{label if label.endswith('free bonds') else label + ' free bonds'}: "
+                       + ", ".join(_setting(k, v) for k, v in sorted(values.items()) if k not in shared))
+    return ", ".join(_setting(k, v) for k, v in sorted(shared.items())) + "; by free bonds, " + "; ".join(by_band)
+
+
 def _target_doc(receptor: ReceptorInfo, draft: Draft) -> PlanTarget:
     actions = []
     for key, choice in sorted(receptor.hetero_choices.items()):
@@ -1170,7 +1211,9 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
             _group(notices, "HIGH_TORSIONS", "heads_up", many, f"{len(many):,} molecule{'s have' if len(many) != 1 else ' has'} {band['caution'] + 1}+ free bonds: "
                    "scores may move 1 kcal/mol between seeds.", evidence=band["evidence"], persistent=True)
             break
-    _group(notices, "ADG-TORS-UNRELIABLE", "heads_up", with_flag("ADG-TORS-UNRELIABLE"), copy.FLAGS["ADG-TORS-UNRELIABLE"][1], persistent=True)
+    unreliable = next((ed for e, ed, _, _ in engine_rows if bands.get(e.id) and reads[e.id]), None)       # the engine whose molecules are flagged, and its preset
+    _group(notices, "ADG-TORS-UNRELIABLE", "heads_up", with_flag("ADG-TORS-UNRELIABLE"), copy.FLAGS["ADG-TORS-UNRELIABLE"][1], persistent=True,
+           cause=_unreliable_cause(unreliable.id if unreliable else "autodock-gpu", unreliable.preset if unreliable else None))
     _group(notices, "MACRO_KEPT_RIGID", "heads_up", with_flag("MACRO_KEPT_RIGID"), "A large ring stays fixed: no carbon-carbon single bond "
            "could be cut open.", persistent=True, fixes=[Fix(id="allow_aromatic_cut", label="Allow cutting aromatic bonds", kind="apply",
                                                                  patch=[{"op": "replace", "path": "/flexibility/macrocycle_allow_aromatic_cut", "value": True}])])
@@ -1344,6 +1387,9 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
             effective["predict_affinity"].provenance = "derived"
         diff = [{"key": k, "preset": from_preset[k], "value": v} for k, v in chosen.items() if k in from_preset and from_preset[k] != v]
         command = _command(engine, params, box)
+        band_values = bucket_settings(engine.id, pid, buckets)       # the bands run different values: each band's batches run their own command
+        for i, bucket in enumerate(buckets if band_values else []):
+            bucket["command"] = _command(engine, bucket_overlay(params, band_values["bucket_params"], i), box)
         engine_plans.append(EnginePlan(
             id=engine.id, name=engine.name, use=True, installed=installed, status=status, reason=reason,   # type: ignore[arg-type]
             preset=PresetDoc(id=pid, name=PRESET_NAMES[pid], diff=diff),                                   # type: ignore[arg-type]
@@ -1361,9 +1407,8 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                                    sample_ligand=sample_name))
         role = PRESET_NAMES[pid] if engine.id != "gnina" else ("re-scoring" if ed.params.get("cnn_scoring", "rescore") == "rescore" else PRESET_NAMES[pid])
         facts_engines.append((engine.name, role))
-        searched = {**_search_defaults(engine), **{k: v for k, v in params.items() if k != "maps_fld"}}      # what sets the search, not only what was chosen
-        engine_methods.append((engine_label(engine, engine_versions.get(f"engine:{engine.id}")), f"{PRESET_NAMES[pid]}: " + ", ".join(
-            f"{k} {'on' if v is True else 'off' if v is False else v}" for k, v in sorted(searched.items()))))
+        engine_methods.append((engine_label(engine, engine_versions.get(f"engine:{engine.id}")),            # what sets the search, not only what was chosen
+                               f"{PRESET_NAMES[pid]}: " + _search_text(engine, params, buckets, band_values, audit_mode == "sample")))
         any_chosen_engine = any_chosen_engine or pid != "balanced" or bool(chosen)
 
     # ---- flexibility summary ----------------------------------------------------------------------
