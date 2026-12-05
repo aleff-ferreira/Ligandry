@@ -398,6 +398,52 @@ def test_f107_the_workbook_keeps_the_names_as_they_are():
     assert "<t xml:space=\"preserve\">=1+1</t>" in sheet and "'=1+1" not in sheet                    # an inline string is text, not a formula
 
 
+# ---- F212: what the results of a screen share is read from them ----------------------------------------------------------------------
+def test_f212_comparability_is_measured_and_differences_are_listed(api):
+    c, _ = api
+    flex = lambda mode, digest, bonds: {"mode": mode, "options_hash": digest, "free_bonds": bonds, "valid": True, "flags": []}      # noqa: E731
+
+    def screen(first, second, versions=("1.6", "1.6")):
+        st = store()
+        rid = st.create_run("fx-b6", {"engines": [{"engine_id": "autodock-gpu"}], "receptor": "/x.pdbqt", "box": {"center": [0, 0, 0], "size": [20, 20, 20]}})
+        for name, score, fx, version in (("a", -9.0, first, versions[0]), ("b", -8.0, second, versions[1])):
+            st.save_result(rid, Result(name, "autodock-gpu", score=score, extras={"_details": {"engine_version": version, "seeds": [7]}}), flex=fx)
+        st.set_status(rid, "done")
+        return rid
+    same = c.get(f"/api/runs/{screen(flex('flexible', 'aaaaaaaa11', 4), flex('flexible', 'aaaaaaaa11', 2))}/results/summary").json()
+    assert same["found"]["comparable"] == {"protein": True, "box": True, "flexibility": True, "engine_versions": True, "seeds": True, "not_comparable": [],
+                                           "text": ["same protein", "same box", "same flexibility settings", "same engine versions", "same seeds"]}
+    assert same["not_comparable"] == []
+    # one molecule docked rigid, with other flexibility options: two flexibility settings in one screen
+    mixed = c.get(f"/api/runs/{screen(flex('flexible', 'aaaaaaaa11', 4), flex('rigid', 'bbbbbbbb22', 0))}/results/summary").json()
+    comparable = mixed["found"]["comparable"]
+    assert comparable["flexibility"] is False and "same flexibility settings" not in comparable["text"]
+    assert len(comparable["not_comparable"]) == 1 and comparable["not_comparable"][0].startswith("2 flexibility settings in this screen")
+    assert mixed["not_comparable"] == comparable["not_comparable"]                       # the page reads the top-level list
+    # the engine was updated between two molecules
+    updated = c.get(f"/api/runs/{screen(flex('flexible', 'aaaaaaaa11', 4), flex('flexible', 'aaaaaaaa11', 2), versions=('1.5.3', '1.6'))}/results/summary").json()
+    assert updated["found"]["comparable"]["engine_versions"] is False
+    assert updated["not_comparable"] == ["engine versions differ: autodock-gpu 1.5.3, 1.6"]
+
+
+# ---- F096: a control the engine's file was read as unfinished for did not "fail docking" -------------------------------------------------
+def test_f096_a_binder_control_flagged_unfinished_is_not_said_to_have_failed_docking():
+    from ligandry.results import ResultsTable, summary
+    run = {"status": "done", "config": {"engines": ["autodock-gpu"], "controls": ["ctl"], "control_roles": {"ctl": "control_binder"}}, "meta": {}}
+    rows = [{"ligand": "ctl", "engine": "autodock-gpu", "status": "failed", "score": None, "code": "ADG-DLG-TRUNCATED",
+             "error": "the DLG is incomplete: the engine did not finish this molecule", "extras": {}, "flex": {}}]
+    rows += [{"ligand": f"L{i}", "engine": "autodock-gpu", "status": "done", "score": -6.0 - i * 0.1, "direction": "lower_better", "extras": {}, "flex": {}}
+             for i in range(20)]
+    gate = summary(ResultsTable(run, rows), rule="top_fraction:0.1")["hit_gate"]
+    assert gate["gated"] is True and gate["failed_controls"] == ["ctl"] and gate["failed_control_codes"] == {"ctl": "ADG-DLG-TRUNCATED"}
+    assert "failed docking" not in gate["reason"] and "ADG-DLG-TRUNCATED" in gate["reason"] and "earlier version" in gate["reason"]
+    assert "retry the molecule" in gate["reason"] and "(ctl)" in gate["reason"]
+    # any other reason a binder control is out is still a failed docking, in the words it has always had
+    rows[0] = {**rows[0], "code": "ENGINE_EXIT", "error": "exit 3"}
+    other = summary(ResultsTable(run, rows), rule="top_fraction:0.1")["hit_gate"]
+    assert other["reason"] == "Hit calls withheld: designated positive control(s) failed docking (ctl)." and other["failed_control_codes"] == {"ctl": "ENGINE_EXIT"}
+
+
 # ---- F110: the exports build their set of names once, not once per row ---------------------------------------------------------
 def test_f110_csv_workbook_report_and_export_cells_do_not_rebuild_the_set_of_names_for_every_row(monkeypatch):
     import builtins

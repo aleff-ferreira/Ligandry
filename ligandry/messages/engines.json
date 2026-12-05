@@ -647,7 +647,7 @@
     }
   ],
   "engines.ADG-DLG-TRUNCATED.title": "The engine did not finish this molecule",
-  "engines.ADG-DLG-TRUNCATED.cause": "Its result file stops before the final table: the batch was stopped or the process ended early.",
+  "engines.ADG-DLG-TRUNCATED.cause": "Its result file was read as stopping before the final table: the batch was stopped or the process ended early. A screen made by an earlier version of Ligandry could also give this verdict to a complete file.",
   "engines.ADG-DLG-TRUNCATED.effect": "This molecule has no AutoDock-GPU result yet.",
   "engines.ADG-DLG-TRUNCATED.fixes": [
     {
