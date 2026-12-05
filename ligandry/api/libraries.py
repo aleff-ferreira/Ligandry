@@ -45,6 +45,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
+from ..csvtext import csv_text_cell
 from ..engines import REGISTRY
 from ..engines.base import Ligand
 from ..installer import get_home
@@ -1159,7 +1160,11 @@ def _parse_mapping(raw: Optional[str]) -> Optional[Dict[str, Dict[str, Optional[
     return out
 
 
-@router.post("", status_code=201, response_model=LibrarySummary)
+@router.post("", status_code=201, response_model=LibrarySummary,
+             responses=answers.errors(400, 413, 422, s400="`E_UNSAFE_ARCHIVE`: an archive holds an absolute path, a `..` or a link; nothing was imported.",
+                                      s413="`E_UPLOAD_TOO_LARGE`: more than the 2 GB limit; refused before it is parsed when the body is over the limit, "
+                                           "declared or not (`fixes`: upload the set in parts).",
+                                      s422="Validation, or `E_NO_MOLECULES`: nothing in the files is a molecule; the reasons name each file and line."))
 async def upload_library(request: Request, files: List[UploadFile] = File(...), name: Optional[str] = Form(None),
                          mapping: Optional[str] = Form(None)) -> Dict[str, Any]:
     """Upload one or more files (SMILES, CSV, SDF, MOL2, FASTA, PDB, PDBQT, zip or tar; any of them gzipped).
@@ -1435,8 +1440,9 @@ def problems(library_id: str, cursor: Optional[str] = None, limit: int = Query(P
         buf = io.StringIO()
         w = csv.writer(buf)
         w.writerow(["file", "line", "text", "code", "reason"])
-        for p in store.problems():
-            w.writerow([p.get("source_file") or "", p.get("line") if p.get("line") is not None else "", p.get("text") or "", p.get("code") or "", p.get("reason") or ""])
+        for p in store.problems():                                   # a file name, a line of the file and a reason are the person's text: a spreadsheet must not run them
+            w.writerow([csv_text_cell(p.get("source_file") or ""), p.get("line") if p.get("line") is not None else "", csv_text_cell(p.get("text") or ""),
+                        csv_text_cell(p.get("code") or ""), csv_text_cell(p.get("reason") or "")])
         return Response(buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{library_id}-problems.csv"'})
     try:
         page = store.problems_page(cursor=cursor, limit=limit, q=q)
@@ -1539,7 +1545,12 @@ def _refuse_if_referenced(library_id: str, what: str) -> None:
                             current={"used_by": users})
 
 
-@router.post("/{library_id}/files", response_model=LibrarySummary)
+@router.post("/{library_id}/files", response_model=LibrarySummary,
+             responses=answers.errors(400, 404, 409, 413, 422, s400="`E_UNSAFE_ARCHIVE`: an archive holds an absolute path, a `..` or a link; nothing was added.",
+                                      s409="`REFERENCED`: a screen used this set, so adding molecules would change what it recorded (`fixes`: make a copy).",
+                                      s413="`E_UPLOAD_TOO_LARGE`: more than the 2 GB limit in one request; refused before it is parsed when the body is "
+                                           "over the limit, declared or not.",
+                                      s422="Validation, or `E_NO_MOLECULES`: nothing in the files is a molecule."))
 async def append_files(library_id: str, files: List[UploadFile] = File(...), mapping: Optional[str] = Form(None)) -> Dict[str, Any]:
     """Add more files to an existing set (the second part of a large upload)."""
     return await run_in_threadpool(_append_request, library_id, files, mapping)        # it waits for the set's lock: not on the event loop

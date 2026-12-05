@@ -500,11 +500,14 @@ def _classify_url_error(reason: Any) -> str:
 
 def measure_speed(url: str, max_bytes: int = 2 * 1024 * 1024, max_seconds: float = 3.0) -> Optional[float]:
     """Bytes per second of a ranged download of at most `max_bytes`, capped at `max_seconds`; None when it fails."""
+    from . import settings                              # the proxy and the certificate file of Settings, Network apply to this request too
+
     req = urllib.request.Request(url, headers={"User-Agent": "ligandry", "Range": f"bytes=0-{max_bytes - 1}"})
     t0 = time.monotonic()
     got = 0
     try:
-        with urllib.request.urlopen(req, timeout=max_seconds) as resp:
+        handlers = settings.network_handlers(url)
+        with (urllib.request.build_opener(*handlers).open(req, timeout=max_seconds) if handlers else urllib.request.urlopen(req, timeout=max_seconds)) as resp:
             while got < max_bytes and time.monotonic() - t0 < max_seconds:
                 chunk = resp.read(64 * 1024)
                 if not chunk:

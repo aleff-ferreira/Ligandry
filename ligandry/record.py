@@ -129,10 +129,25 @@ def _redact(value: Any, roots: List[Tuple[str, str]]) -> Any:
     return value
 
 
+def _roots() -> List[Tuple[str, str]]:
+    """The folders to hide, the longest first. A folder that is the root itself (a home of `/`, as in some containers) would rewrite every path and
+    URL of a document, so it is not one."""
+    found = {(str(get_data()), "<ligandry>"), (str(get_home()), "<ligandry>"), (str(Path.home()), "<home>")}
+    return sorted((pair for pair in found if len(pair[0]) > 1), key=lambda pair: -len(pair[0]))
+
+
 def redact(value: Any) -> Any:
     """Server paths out of anything public (UX_SPEC 11.1 rule 3)."""
-    roots = sorted({(str(get_data()), "<ligandry>"), (str(get_home()), "<ligandry>"), (str(Path.home()), "<home>")}, key=lambda pair: -len(pair[0]))
-    return _redact(value, roots)
+    return _redact(value, _roots())
+
+
+def public(record: Dict[str, Any]) -> Dict[str, Any]:
+    """The Record as the API sends it: the server's folders (`<ligandry>`, `<home>`) in place of the real ones in every field but the
+    notes, which are the person's own words. What is stored is redacted when a screen ends (`runstore.finalize_record`), so for a new
+    Record this changes nothing; a Record stored before that still names them in `observed`, and the hash it was sealed with covers
+    them. The hash and the `integrity` verdict belong to the content as sealed: they are computed before this and left as they are."""
+    roots = _roots()
+    return {k: v if k == "notes" else _redact(v, roots) for k, v in record.items()}
 
 
 def past_tense(tokens: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -421,6 +436,8 @@ def seal(plan: Optional[Dict[str, Any]], run_id: str, config: Dict[str, Any], ru
     sentence = plan.get("sentence") or []
     plan_doc = redact({k: v for k, v in plan.items()}) if plan else {"legacy": True, "config": redact({k: v for k, v in config.items() if k != "notes"})}
     plan_hash = plan.get("plan_hash") or config.get("plan_hash") or content_hash(plan_doc)
+    from .plan.planner import conformer_seed_of
+    conformer_seed = conformer_seed_of(config.get("conformer_seed"), (plan.get("molecules") or {}).get("shape_seed"))    # the seed the molecules were prepared with
     preparation = _target_preparation(plan)
     env_doc = _environment(plan, preparation)
     env_versions = {e["id"]: e.get("version") for e in env_doc.get("engines") or [] if isinstance(e, dict)}
@@ -441,7 +458,7 @@ def seal(plan: Optional[Dict[str, Any]], run_id: str, config: Dict[str, Any], ru
                    "selection": (plan.get("molecules") or {}).get("selection")},
         "commands": [{"engine": c.get("engine"), "batch": None, "argv": redact(c.get("argv") or []), "cwd": "<run>", "env_keys": list(c.get("env") or [])}
                      for c in plan.get("commands") or []],
-        "seeds": plan.get("seeds") or {}, "effective_seeds": {}, "timeline": [],
+        "seeds": plan.get("seeds") or {}, "effective_seeds": {}, "conformer_seed": conformer_seed, "timeline": [],
         "receipts_summary": {"confirmed": 0, "differs": 0, "not_verifiable": 0, "not_applicable": 0, "pending": 0},
         "decisions": plan.get("decisions") or [], "acks": [flex["ack"]] if flex.get("ack") else [],
         "policies": [{"decision_id": p.get("decision_id"), "policy": {"id": p.get("policy_id"), "name": p.get("policy_name"), "option": p.get("option")}}

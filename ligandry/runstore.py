@@ -193,7 +193,9 @@ class RunStore:
         """Add the run's observations to its sealed record and (re)compute `record_hash` (canonical JSON, API_CONTRACT
         1.3). With B3's `ligandry.record` installed the contract fields (`effective_seeds`, `timeline`, `failures`,
         receipts summary, `finished_at`) are grown by its `finish` and the hash is its `hash_of`, so the record the
-        runner seals is the one `GET /api/runs/{id}/record` answers with, byte for byte. The plan part never changes."""
+        runner seals is the one `GET /api/runs/{id}/record` answers with, byte for byte. The plan part never changes. What the run
+        observed (the command lines as the engines ran them, the messages of failures) names the server's folders: it is stored
+        redacted (`<ligandry>`, `<home>`, UX_SPEC 11.1 rule 3), so the hash covers the document as it is shown and shipped."""
         from .results import sha256_of
         run = self.get_run(run_id, with_names=False)
         if run is None:
@@ -209,7 +211,7 @@ class RunStore:
                 record = record_module.finish(record, view, self.results(run_id))
             except Exception:                                        # noqa: BLE001  a record helper never blocks finishing a run
                 pass
-        record["observed"] = observed
+        record["observed"] = record_module.redact(observed) if record_module is not None else observed
         record.pop("record_hash", None)
         digest = record_module.hash_of(record) if record_module is not None and hasattr(record_module, "hash_of") else sha256_of(record)
         record["record_hash"] = digest

@@ -143,7 +143,7 @@ def detect_format(sample: str, filename: str = "") -> str:
         return "fasta"
     if re.search(r"[=#()]|c1|C1", sample):
         return "smi"
-    raise LibraryError(f"cannot tell the format of {filename or 'the input'}")
+    raise LibraryError("the first line does not look like SMILES, SDF, MOL2, FASTA, PDB or PDBQT")      # said, never quoted: the file is the person's
 
 
 def _looks_like_csv(sample: str) -> bool:
@@ -492,7 +492,7 @@ def ingest(files: Sequence[Path], staging: Path, _names: Optional[_Names] = None
         try:
             fmt = detect_format(sample, file.name)
         except LibraryError as exc:
-            lib.problem(shown, None, sample[:80].strip(), str(exc), "UNKNOWN_FORMAT")
+            lib.problem(shown, None, "", str(exc), "UNKNOWN_FORMAT")                 # no byte of the file goes into a problem: it is shown, logged and downloaded
             lib.files.append({"name": shown, "format": None, "read": 0, "problems": 1, "bytes": file.stat().st_size})
             continue
         stem = _clean_name(file.stem if not file.name.lower().endswith(".gz") else Path(file.name[:-3]).stem, "compound")
