@@ -28,7 +28,7 @@ from .errors import InstallError
 from .messages import error_object, fix
 from pathlib import Path
 
-from .plan import variant_of
+from .plan import as_range, variant_of, with_ranges
 from .state import Prefix, host_fingerprint, now_iso, read_controls, unique_install_id
 from .steps import StepContext, component_paths, execute_step, step_applies, step_signature, subst
 
@@ -443,7 +443,7 @@ class Installer:
             poller.start()
         try:
             if self.plan_doc is not None:
-                self._emit("install.plan", plan=self.plan_doc)
+                self._emit("install.plan", plan=with_ranges(self.plan_doc))      # clients read time estimates as Ranges (F254); the job keeps the lists
             self._emit("install.started", selected=list(selected), components=[c.id for c in plan], dry_run=self.dry_run,
                        prefix=self.prefix.display, face=self.face, source=self.face, pid=os.getpid(), plan_hash=self.plan_hash,
                        cleared_stale_lock=stale.to_dict() if stale else None, resumed_from=self.resume_from.get("install_id") if self.resume_from else None)
@@ -603,7 +603,7 @@ class Installer:
         command = [redact(part) for part in shown.get("cmd", [])] if shown.get("cmd") else None
         self._emit("step.started", component=comp.id, step=index, n=n, of=of, count=of, step_type=step["type"], title=title,
                    why=step.get("why", ""), command=command, indeterminate=bool(step.get("indeterminate")), signature=step_signature(step),
-                   hosts=comp.hosts, phases=PHASES.get(step["type"], []), est_seconds=est, evidence=evidence,
+                   hosts=comp.hosts, phases=PHASES.get(step["type"], []), est_seconds=as_range(est), evidence=evidence,
                    resumable=step["type"] in RESUMABLE_TYPES)
         self._current_step, self._current_fraction = (comp.id, index), None
         started = time.monotonic()

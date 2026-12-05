@@ -27,8 +27,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .. import __version__
 from ..components import PROFILE_ENGINE, PROFILE_TITLES, PROFILES, Catalog, Component, conditions_met, rate, resolve_profile
-from ..installer import (Prefix, build_plan, contract_fingerprint, get_home, host_fingerprint, lock_document, lock_toml, normalise_selection,
-                         removal_preview, uninstall, variant_of)
+from ..installer import (Prefix, as_range, build_plan, contract_fingerprint, get_home, host_fingerprint, lock_document, lock_toml, normalise_selection,
+                         removal_preview, uninstall, variant_of, with_ranges)
 from ..installer.doctor import read_report, run_doctor
 from ..installer.engine import smoke_test_for
 from ..installer.errors import InstallError
@@ -325,7 +325,7 @@ class ProfileOut(BaseModel):
     download_bytes: int
     disk_bytes: int
     peak_bytes: int
-    seconds: Optional[List[float]] = Field(None, description="[low, high] seconds; null until a speed probe ran and every size is known")
+    seconds: Optional[RangeOut] = Field(None, description="{low, high} seconds; null until a speed probe ran and every size is known")
     evidence: Evidence
     verified: bool
     engine: Optional[str] = None
@@ -402,7 +402,7 @@ class SizesOut(BaseModel):
 
 
 class TimeOut(BaseModel):
-    seconds: Optional[List[float]] = None
+    seconds: Optional[RangeOut] = None
     evidence: Evidence
 
 
@@ -512,7 +512,7 @@ class InstallPlanStepOut(BaseModel):
     skipped_reason: Optional[str] = None
     download_bytes: Optional[int] = None
     disk_bytes: Optional[int] = None
-    seconds: Optional[List[float]] = None
+    seconds: Optional[RangeOut] = None
     evidence: Evidence
     indeterminate: bool
     phases: List[str]
@@ -543,7 +543,7 @@ class InstallPlanComponentOut(BaseModel):
     download_bytes: int
     disk_bytes: int
     peak_bytes: int
-    seconds: Optional[List[float]] = None
+    seconds: Optional[RangeOut] = None
     evidence: Evidence
     hardware_bound: Optional[HardwareBoundPlan] = None
     steps: List[InstallPlanStepOut]
@@ -554,7 +554,7 @@ class TotalsOut(BaseModel):
     download_bytes: int
     disk_bytes: int
     peak_bytes: int
-    seconds: Optional[List[float]] = None
+    seconds: Optional[RangeOut] = None
     evidence: Evidence
     parts: int
 
@@ -1049,7 +1049,7 @@ def profiles_doc() -> dict:
                     "reason": unavailable["reason"] if unavailable else None, "state_id": (unavailable or {}).get("state_id"),
                     "components": comps, "excluded": excluded, "added_because": added,
                     "download_bytes": plan["totals"]["download_bytes"], "disk_bytes": plan["totals"]["disk_bytes"], "peak_bytes": plan["totals"]["peak_bytes"],
-                    "seconds": plan["totals"]["seconds"], "evidence": plan["totals"]["evidence"], "verified": verified, "engine": engine})
+                    "seconds": as_range(plan["totals"]["seconds"]), "evidence": plan["totals"]["evidence"], "verified": verified, "engine": engine})
     return {"profiles": out, "cheapest_engine": _cheapest_engine(catalog, system)}
 
 
@@ -1197,7 +1197,7 @@ def component_doc(comp: Component, *, catalog: Catalog, system: SystemInfo, pref
                              "needs_libs": [{"lib": lib, "apt": comp.apt.get(lib) or DEFAULT_APT.get(lib, lib)} for lib in comp.libs_needed(caps)],
                              "needs_caps": list(comp.needs), "os": list(comp.os), "arch": list(comp.arch)},
             "requirements_status": _requirements_status(comp, system, caps, compat),
-            "sizes": sizes, "time": {"seconds": seconds, "evidence": evidence}, "hosts": list(comp.hosts), "relocatable": comp.relocatable,
+            "sizes": sizes, "time": {"seconds": as_range(seconds), "evidence": evidence}, "hosts": list(comp.hosts), "relocatable": comp.relocatable,
             "rebuild_on": list(comp.rebuild_on), "hardware_bound": bound,
             "version": {"installed": installed_version, "pinned": pinned_version, "sha256": (entry or {}).get("sha256"),
                         "source": next((s.get("url") or (f"github:{s['repo']}@{s['tag']}" if s.get("repo") else None) for s in (entry or {}).get("steps") or [] if s.get("url") or s.get("repo")), None),
@@ -1259,7 +1259,8 @@ def _plan_for(body: InstallPlanIn) -> dict:
 
 
 def _public_plan(plan: dict) -> dict:
-    return {k: v for k, v in plan.items() if k != "prefix_path"}
+    """What a client reads of a plan: no server path, and the time estimates as Ranges (the plan keeps them as `[low, high]` inside)."""
+    return {k: v for k, v in with_ranges(plan).items() if k != "prefix_path"}
 
 
 @router.post("/install/plan", response_model=InstallPlanOut)
@@ -1628,7 +1629,8 @@ def component_repair(cid: str, body: RepairIn) -> Any:
     if plan["prerequisites"]["system_step"]:
         needs = plan["prerequisites"]["system_step"]
     if body.preview:
-        return answers.answer(RepairPreviewOut, {"steps": steps, "needs_root": needs, "environment_cause": _environment_cause(state.get(cid))})
+        return answers.answer(RepairPreviewOut, {"steps": [{**s, "seconds": as_range(s.get("seconds"))} for s in steps], "needs_root": needs,
+                                                 "environment_cause": _environment_cause(state.get(cid))})
     jobs = _jobs()
     running = jobs.running_id()
     if running:

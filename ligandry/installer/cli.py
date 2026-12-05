@@ -22,7 +22,7 @@ from ..components import Catalog
 from ..system import current_system
 from .engine import Installer, RealExecutor
 from .errors import InstallError
-from .plan import build_plan, normalise_selection, plan_hash
+from .plan import build_plan, normalise_selection, plan_hash, with_ranges
 from .render import EXIT_CODES, TerminalRenderer, exit_code, plan_text
 from .state import Prefix, get_home, read_journal, summarize_journal
 
@@ -155,7 +155,7 @@ def main(argv: Optional[List[str]] = None, stream=None) -> int:
         print(plan_text(plan, _system_line(system)), file=out)
     if args.dry_run:
         if args.json:
-            print(json.dumps({"type": "install.plan", "plan": plan}, default=str), file=out)
+            print(json.dumps({"type": "install.plan", "plan": with_ranges(plan)}, default=str), file=out)      # the browser's shape (F254)
         return EXIT_CODES["success"]
     if not plan["can_start"]:
         if plan["prerequisites"]["system_step"]:
