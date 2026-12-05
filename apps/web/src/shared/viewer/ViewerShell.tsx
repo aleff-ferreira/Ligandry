@@ -536,7 +536,8 @@ export function ViewerShell({
         </div>
       ) : (
         <>
-          <div className="space-y-2 rounded-2 border border-dashed border-line-2 bg-inset p-4 text-sm text-ink-2" data-viewer-fallback="">
+          {/* A failed start appears after the page is up: it is announced. Without WebGL 2 the sentence is there from the first paint. */}
+          <div className="space-y-2 rounded-2 border border-dashed border-line-2 bg-inset p-4 text-sm text-ink-2" data-viewer-fallback="" role={stageFailed ? 'status' : undefined}>
             <p>{stageFailed ? copy('ui.viewer.failed') : copy('ui.viewer.no_webgl2')}</p>
             {stageFailed ? (
               <Button size="sm" onClick={retry}>

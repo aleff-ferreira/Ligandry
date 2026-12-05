@@ -98,6 +98,7 @@ describe('ViewerShell without WebGL 2', () => {
     expect(summary, 'the summary is on the page').not.toBeNull();
     expect(summary!.textContent).toBe('1 chain, 3 atoms. Box 20.0 × 20.0 × 20.0 Å. Docked ligand: pose 1.');
     expect(screen.getByText(/3D view needs WebGL 2/)).toBeTruthy();
+    expect(document.querySelector('[data-viewer-fallback]')!.getAttribute('role')).toBeNull();
   });
 
   it('says what a molecule alone holds, and says nothing when there is nothing to say', () => {
@@ -211,6 +212,8 @@ describe('ViewerShell with WebGL 2', () => {
     render(<ViewerShell webgl2Available structureText={SAMPLE_PDB} />);
     await waitFor(() => expect(screen.getByText(/The 3D view could not be started/)).toBeTruthy());
     expect(logged, 'the cause is not swallowed').toHaveBeenCalled();
+    // It appears after the page is up, so a screen reader is told; the no-WebGL sentence is there from the first paint and is not.
+    expect(document.querySelector('[data-viewer-fallback]')!.getAttribute('role')).toBe('status');
     expect(screen.queryByText(/needs WebGL 2/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
     expect(document.querySelector('canvas')).toBeNull();
