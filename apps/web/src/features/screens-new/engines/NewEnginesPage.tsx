@@ -12,7 +12,7 @@ import { DecisionInbox, SoftLink, StepFrame, focusPlanField, openDecisions, useD
 import { useFeature, useFixRunner, type MarginNotes } from '../../../shared/shell';
 import { Button, EmptyState, ErrorPanel, Skeleton } from '../../../shared/ui';
 import { EngineCard } from './EngineCard';
-import { devicesQuery, editEngine, isReady, isUsed, readDevices, readyEnginesChange, sortEngines, type DraftEngine } from './engineModel';
+import { devicesQuery, editEngine, isReady, isUsed, readDevices, readyEnginesChange, recommendedFirst, sortEngines, type DraftEngine } from './engineModel';
 import { CombineEngines, Hardware, Repeatability } from './Sections';
 
 function EngineCardContainer({ engine, recommended }: { engine: EngineDoc; recommended: boolean }) {
@@ -27,7 +27,8 @@ function EngineCardContainer({ engine, recommended }: { engine: EngineDoc; recom
     return own.length > 0 ? own : (schema?.presets ?? []);
   }, [engine.presets, schema]);
   const planEngine = planApi.plan?.engines.find((e) => e.id === engine.id);
-  const onEdit = (mutate: (entry: DraftEngine) => DraftEngine, meta?: PatchMeta) => patch((d) => editEngine(d, engine.id, mutate, presets), meta);
+  // An engine the draft does not list yet is added with the preset it recommends (Balanced), not the first of its list (Fast triage).
+  const onEdit = (mutate: (entry: DraftEngine) => DraftEngine, meta?: PatchMeta) => patch((d) => editEngine(d, engine.id, mutate, recommendedFirst(presets)), meta);
   return (
     <EngineCard
       engine={engine}
