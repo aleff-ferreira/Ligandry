@@ -60,7 +60,7 @@ describe('TargetsPage: all the targets, and a search over all of them', () => {
   it('says how many of how many it holds when the server has more targets than the page reads', async () => {
     vi.spyOn(api, 'GET').mockImplementation((async () => ok({ rows: [], next_cursor: null, total: 0, applied })) as never);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchOnMount: false } } });
-    client.setQueryData(receptorsPageQuery().queryKey, { rows: [target(1), target(2)], next_cursor: 'c2', total: 5_400, total_is_estimate: false, applied });
+    client.setQueryData(receptorsPageQuery().queryKey, { rows: [target(1), target(2)], next_cursor: 'c2', total: 5_400, total_is_estimate: false, applied } as never);
     const { container } = await mount(client);
     await waitFor(() => expect(container.querySelectorAll('tr[data-target]')).toHaveLength(2));
     expect(container.querySelector('[data-list-capped]')?.textContent).toBe('Showing the first 2 of 5,400. The rest is not loaded here, and a search looks only at these.');

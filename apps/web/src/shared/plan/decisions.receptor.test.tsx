@@ -25,7 +25,7 @@ const decision = (id: string): Decision => targetDecisions.find((d) => d.id === 
 const option = (d: Decision, id: string) => d.options.find((o) => o.id === id)!;
 
 const ok = (data: unknown) => ({ data, error: undefined, response: new Response(null, { status: 200 }) }) as never;
-const answered = (choices: Record<string, unknown>): ReceptorDoc => f.receptorDoc({ etag: '"after"', choices: { ...(receptor.choices as object), ...choices } });
+const answered = (choices: Record<string, unknown>): ReceptorDoc => f.receptorDoc({ etag: '"after"', choices: { ...((receptor as unknown as { choices: object }).choices), ...choices } });
 
 interface World {
   transport: DraftTransport;
@@ -133,7 +133,7 @@ describe('answering a Decision of the receptor (F230)', () => {
     await act(async () => {
       await actions.current.answer(decision('nonstandard_residue:MSE'), option(decision('nonstandard_residue:MSE'), 'treat'));
     });
-    expect((patch.mock.calls[0]?.[1] as { body: unknown }).body).toEqual({ nonstandard: { MSE: 'MET' } });
+    expect((patch.mock.calls[0]?.[1] as unknown as { body: unknown }).body).toEqual({ nonstandard: { MSE: 'MET' } });
     expect(w.patched).toEqual([]);
   });
 
@@ -180,7 +180,7 @@ describe('answering a Decision of the receptor (F230)', () => {
       await actions.current.answer(decision('hetero_group:ZN'), option(decision('hetero_group:ZN'), 'keep'));
     });
     expect(get).toHaveBeenCalledWith('/api/receptors/{id}', { params: { path: { id: RID } } });
-    expect((patch.mock.calls[0]?.[1] as { params: { header: unknown } }).params.header).toEqual({ 'If-Match': receptor.etag });
+    expect((patch.mock.calls[0]?.[1] as unknown as { params: { header: unknown } }).params.header).toEqual({ 'If-Match': receptor.etag });
   });
 
   it('a Decision whose patch is rooted at the draft (the plan\'s own fallback) is still an edit of the draft, with its answer', async () => {

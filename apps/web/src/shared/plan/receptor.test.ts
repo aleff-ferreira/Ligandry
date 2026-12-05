@@ -16,7 +16,7 @@ describe('normalizeReceptor: alternate positions', () => {
   });
 
   it('follows the policy the server answers with after a choice (PATCH {altloc: "B"})', () => {
-    const n = normalizeReceptor(receptorDoc({ altlocs: { atoms: 2, policy: 'B', near_pocket: null, labels: ['A', 'B'] }, choices: { ...receptorDoc().choices, altloc: 'B' } }));
+    const n = normalizeReceptor(receptorDoc({ altlocs: { atoms: 2, policy: 'B', near_pocket: null, labels: ['A', 'B'] }, choices: { ...(receptorDoc() as unknown as { choices: object }).choices, altloc: 'B' } }));
     expect(n.altlocCount).toBe(2);
     expect(n.altlocChoice).toBe('B');
   });
@@ -28,7 +28,7 @@ describe('normalizeReceptor: alternate positions', () => {
   });
 
   it('falls back to the stored choice when the policy is not in the document', () => {
-    const n = normalizeReceptor(receptorDoc({ altlocs: { atoms: 2, labels: ['A', 'B'] }, choices: { ...receptorDoc().choices, altloc: 'B' } }));
+    const n = normalizeReceptor(receptorDoc({ altlocs: { atoms: 2, labels: ['A', 'B'] }, choices: { ...(receptorDoc() as unknown as { choices: object }).choices, altloc: 'B' } }));
     expect(n.altlocChoice).toBe('B');
   });
 
