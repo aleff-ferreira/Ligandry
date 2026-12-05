@@ -46,6 +46,11 @@ BUCKET_LABELS = ["up to 8 free bonds", "9 to 15", "16 to 24", "25 or more"]
 BUCKET_WARNINGS = [None, None, "ADG-TORS-QUALITY", "ADG-TORS-UNRELIABLE"]
 
 
+def _count(value: Any) -> Optional[int]:
+    """A whole number for the bucket's summary columns; a value that is not one (a typed word, which the parameter check reports) is None."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 def preset_id(value: Optional[str]) -> str:
     value = value or "balanced"
     value = ALIASES.get(value, value)
@@ -90,7 +95,7 @@ def effective_params(engine_id: str, preset: str, params: Dict[str, Any], seed: 
         for i, (upper, values, evidence) in enumerate(rows):
             merged = {**values, **params}
             buckets.append({"label": BUCKET_LABELS[i], "max_free_bonds": upper, "ligands": counts[i], "molecules": counts[i],
-                            "nrun": merged.get("nrun"), "heurmax": merged.get("heurmax"), "warn": BUCKET_WARNINGS[i],
+                            "nrun": _count(merged.get("nrun")), "heurmax": _count(merged.get("heurmax")), "warn": BUCKET_WARNINGS[i],
                             "params": merged, "evidence": evidence})
     out.update(params)
     if seed is not None and "seed" not in params:

@@ -511,6 +511,17 @@
   "engines.DB-SCORE-DIR.title": "Higher affinity is better here (the opposite of docking energies)",
   "engines.DB-SCORE-DIR.cause": "DynamicBind predicts a pKd-like value.",
   "engines.DB-SCORE-DIR.effect": "The legacy compatibility recipe inverts it on purpose and ranks the weakest binders first.",
+  "engines.E_PARAM_INVALID.title": "{label} must be {range}",
+  "engines.E_PARAM_INVALID.cause": "{engine} was given {value} for {field}.",
+  "engines.E_PARAM_INVALID.effect": "Nothing starts for {engine} until the value is changed.",
+  "engines.E_PARAM_INVALID.fixes": [
+    {
+      "id": "open_settings",
+      "label": "Open the settings of {engine}",
+      "kind": "navigate",
+      "to": "engines"
+    }
+  ],
   "engines.E_SELFTEST_FAILED.title": "{engine} failed its self-test",
   "engines.E_SELFTEST_FAILED.cause": "It stopped while {step}.",
   "engines.E_SELFTEST_FAILED.effect": "{engine} is not ready: screens cannot use it until a self-test passes.",

@@ -137,7 +137,7 @@ class Boltz2(BatchEngine):
             "no_kernels": {"type": "boolean", "default": False,
                            "title": "Disable custom CUDA kernels (needed on some new GPU architectures)"},
             "output_format": {"type": "string", "enum": ["pdb", "mmcif"], "default": "pdb"},
-            "seed": {"type": "integer"},
+            "seed": {"type": "integer", "minimum": 0, "maximum": 4_294_967_295},      # outside it, `seed_everything` runs seed 0 (and warns)
         }})
 
     # ---- input ---------------------------------------------------------------------------------
