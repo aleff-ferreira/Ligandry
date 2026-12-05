@@ -39,7 +39,7 @@ from ..installer.state import now_iso, rebuild_reason
 from ..installer.storage import browse, clean_apply, clean_preview, default_roots, dir_bytes, resolve_inside, storage_doc
 from ..installer.steps import DEFAULT_APT, component_paths
 from ..paths import get_data
-from ..runtime import version_at_least
+from ..runtime import clean_version, version_at_least
 from ..system import SystemInfo, current_system, display_path, localhost_proxied, probe_hosts
 from . import answers, capabilities
 from . import jobs as jobapi
@@ -1208,7 +1208,7 @@ def component_doc(comp: Component, *, catalog: Catalog, system: SystemInfo, pref
     if not comp.relocatable:
         bound = {"targets": system.cuda_targets, "built_for": contract_fingerprint((entry or {}).get("host")) if entry else None}
     pinned_version = comp.version or None
-    installed_version = (entry or {}).get("version")
+    installed_version = clean_version((entry or {}).get("version"))      # an install made by an older Ligandry may have recorded a start-up warning as the version
     # Some tools print their name and a leading v in the version banner.
     observed = (installed_version or "").casefold().removeprefix(comp.name.casefold() + " ").removeprefix("v")
     update = pinned_version if installed_version and pinned_version and observed != pinned_version.casefold().removeprefix("v") and comp.group != "core" else None

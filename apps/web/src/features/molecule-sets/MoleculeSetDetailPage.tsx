@@ -10,6 +10,7 @@ import { copy } from '../../shared/messages';
 import { apiTransport } from '../../shared/plan';
 import { useBreadcrumb } from '../../shared/shell';
 import { Banner, Button, Dialog, ErrorPanel, Skeleton, Tag, TextField, useToast } from '../../shared/ui';
+import { moleculeClassLabel } from './classLabel';
 
 /** How many molecules a search shows (the page's own first look at a set shows the first hundred too). */
 const SEARCH_LIMIT = 100;
@@ -154,7 +155,7 @@ export function MoleculeSetDetailPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="page-title">{lib?.name ?? id}</h1>
-          {lib?.molecule_class ? <Tag>{lib.molecule_class}</Tag> : null}
+          {lib?.molecule_class ? <Tag>{moleculeClassLabel(lib.molecule_class)}</Tag> : null}
           <span className="num text-sm text-ink-2">{formatCount(data.total)}</span>
         </div>
         <div className="flex flex-wrap items-center gap-2">

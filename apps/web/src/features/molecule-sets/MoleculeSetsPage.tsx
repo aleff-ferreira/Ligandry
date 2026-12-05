@@ -8,6 +8,7 @@ import { formatCount } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { useBreadcrumb, useSearchFocus } from '../../shared/shell';
 import { Button, EmptyState, ErrorPanel, Skeleton, Tag, TextField } from '../../shared/ui';
+import { moleculeClassLabel } from './classLabel';
 
 export function MoleculeSetsPage() {
   useBreadcrumb([{ label: copy('ui.molsets.title') }]);
@@ -106,7 +107,7 @@ export function MoleculeSetsPage() {
                   </th>
                   <td className="num py-2 pr-3 text-right">{formatCount(row.total)}</td>
                   <td className="py-2 pr-3">
-                    {row.molecule_class ? <Tag>{row.molecule_class}</Tag> : null}
+                    {row.molecule_class ? <Tag>{moleculeClassLabel(row.molecule_class)}</Tag> : null}
                   </td>
                   <td className="num py-2 pr-3 text-right text-ink-2">{formatCount(row.n_errors ?? 0)}</td>
                   <td className="py-2 text-ink-2">{copy('ui.targets.used_by', { count: row.used_by?.length ?? 0 })}</td>
