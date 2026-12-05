@@ -3,6 +3,8 @@ dist/
 dist-gallery/
 src/routeTree.gen.ts
 playwright-report/
+playwright-report-install/
+e2e/install/playwright-report/
 test-results/
 blob-report/
 .vite/

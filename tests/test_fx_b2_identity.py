@@ -14,6 +14,7 @@ from typing import Dict, List, Sequence, Tuple
 
 import pytest
 
+import real_env
 from fx_b2_data import (ALA_ATOMS, HIS_ATOMS, atom_dicts, client, home, mmcif_text, pdb_atom,  # noqa: F401  (client and home are fixtures)
                         real_worker_python, residue_lines, upload_text)
 from ligandry import targets
@@ -220,9 +221,11 @@ def test_the_cognate_ligand_of_a_renamed_and_renumbered_chain_is_found_and_taken
 
 
 def test_real_pdb2pqr_and_meeko_prepare_a_negatively_numbered_chain_and_apply_the_histidine_override(tmp_path, monkeypatch):
-    """The real tools of ~/.ligandry (read-only, CPU only): residue numbers below zero used to be written as 9999-n, so the override on
-    HIS A:-3 never matched. They now go through PDB2PQR and Meeko as they are, and the chosen tautomer is in the prepared structure."""
+    """The real tools of ~/.ligandry (read-only, CPU only; only with `LIGANDRY_TEST_REAL=1`, tests/real_env.py): residue numbers below zero used to be
+    written as 9999-n, so the override on HIS A:-3 never matched. They now go through PDB2PQR and Meeko as they are, and the chosen tautomer is in
+    the prepared structure."""
     from fx_b2_data import REAL_HOME
+    real_env.require()
     from ligandry.api import session
     from ligandry.api.app import app
     from ligandry.prep.tools import PrepError, find_tool

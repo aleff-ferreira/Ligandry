@@ -1,5 +1,6 @@
 """Helpers of the cluster B3 tests: the real `rdkit-meeko` environment of ~/.ligandry used read-only through a linked prefix
-(tests skip without it), a salt structure file made by RDKit, and a stand-in chemistry worker with the real worker's answers."""
+(tests skip without it, and unless `LIGANDRY_TEST_REAL=1`, tests/real_env.py), a salt structure file made by RDKit, and a stand-in
+chemistry worker with the real worker's answers."""
 
 import subprocess
 import threading
@@ -8,12 +9,14 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
+import real_env
 from ligandry.prep.tools import PrepError, find_tool
 
 REAL = Path.home() / ".ligandry"
 
 
 def real_python() -> Path:
+    real_env.require()
     try:
         return find_tool(REAL, "meeko-python")
     except PrepError as exc:

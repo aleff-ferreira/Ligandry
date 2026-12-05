@@ -1,7 +1,8 @@
 """Pose, receptor, energy and contacts endpoints (API_CONTRACT 9) on real AutoDock-GPU and GNINA output fixtures.
 
 The SDF conversion runs the pose worker in the real `rdkit-meeko` environment when it is installed under ~/.ligandry
-(linked into the scratch prefix, never written to); without it the SDF checks are skipped and the 503 is asserted.
+(linked into the scratch prefix, never written to) and `LIGANDRY_TEST_REAL=1` is set (tests/real_env.py); without it the SDF checks
+are skipped and the 503 is asserted.
 """
 
 import gzip
@@ -17,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+import real_env
 from ligandry.api.app import app
 from ligandry.api.runstate import run_dir, store
 from ligandry.api.session import make_client
@@ -37,10 +39,15 @@ SMILES = "Cc1ccc(CNC(=O)Cn2cnc([N+](=O)[O-])n2)cc1"
 def client(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
-    if (REAL_ENVS / "rdkit-meeko").is_dir():
-        (home / "envs").symlink_to(REAL_ENVS)                      # read-only use of the real worker environment
+    if real_env.enabled() and (REAL_ENVS / "rdkit-meeko").is_dir():
+        (home / "envs").symlink_to(REAL_ENVS)                      # read-only use of the real worker environment, only when asked for
     monkeypatch.setenv("LIGANDRY_HOME", str(home))
     return make_client(app), home
+
+
+def no_worker() -> str:
+    """Why a test that needs the real RDKit and Meeko worker is skipped here."""
+    return "the rdkit-meeko worker is not installed on this machine" if real_env.enabled() else real_env.REASON
 
 
 def header_center_x(home: Path) -> str:
@@ -281,7 +288,7 @@ def test_autodock_gpu_roles_equal_the_bonds_its_own_output_declares_free(client)
     pose, and the five bonds placed are the five BRANCH bonds of AutoDock-GPU's own best-pose file."""
     c, home = client
     if not has_worker(home):
-        pytest.skip("the rdkit-meeko worker is not installed on this machine")
+        pytest.skip(no_worker())
     rid = seeded_run(home)
     write_audit(rid)
     key = result_key(rid, "autodock-gpu", "benznidazole")
@@ -309,7 +316,7 @@ def test_the_measured_check_holds_every_pose_of_a_real_autodock_gpu_run_to_its_a
     every frozen bond keeps its dihedral to a tenth of a degree and the five free bonds are the ones that moved."""
     c, home = client
     if not has_worker(home):
-        pytest.skip("the rdkit-meeko worker is not installed on this machine")
+        pytest.skip(no_worker())
     rid = seeded_run(home)
     write_prepared(rid, prepared_of_the_run())
     key = result_key(rid, "autodock-gpu", "benznidazole")
@@ -400,7 +407,7 @@ def test_real_vina_output_goes_through_the_whole_pose_route_and_its_frozen_bonds
     real worker through the `REMARK SMILES` lines Vina kept, their bond roles placed on the pose, and the frozen bonds measured against the prepared file."""
     c, home = client
     if not has_worker(home):
-        pytest.skip("the rdkit-meeko worker is not installed on this machine")
+        pytest.skip(no_worker())
     rid = seeded_run(home)
     key = seed_vina(rid)
     write_prepared(rid, (DATA / "benznidazole_prepared.pdbqt").read_text())
@@ -427,7 +434,7 @@ def test_real_vina_gpu_output_goes_through_the_whole_pose_route_and_its_frozen_b
     lines it kept, its bond roles placed and its frozen bonds measured against the prepared file, exactly as for AutoDock-GPU, GNINA and plain Vina."""
     c, home = client
     if not has_worker(home):
-        pytest.skip("the rdkit-meeko worker is not installed on this machine")
+        pytest.skip(no_worker())
     rid = seeded_run(home)
     key = seed_vina(rid, "vina_gpu_benznidazole_out.pdbqt.gz", -4.8)
     write_prepared(rid, (DATA / "benznidazole_prepared.pdbqt").read_text())
@@ -447,7 +454,7 @@ def test_real_vina_gpu_output_goes_through_the_whole_pose_route_and_its_frozen_b
 def test_the_after_run_audit_carries_the_measured_verdict_over_every_pose_and_says_what_was_not_measured(client):
     c, home = client
     if not has_worker(home):
-        pytest.skip("the rdkit-meeko worker is not installed on this machine")
+        pytest.skip(no_worker())
     rid = seeded_run(home)
     write_prepared(rid, prepared_of_the_run())
     verdict = c.get(f"/api/runs/{rid}/results/benznidazole/flex").json()["frozen_verified"]

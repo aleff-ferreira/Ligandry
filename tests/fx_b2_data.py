@@ -12,6 +12,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 import pytest
 
+import real_env
 from ligandry.api import session
 from ligandry.api.app import app
 
@@ -87,7 +88,9 @@ def upload_text(client, text: str, filename: str = "x.pdb", name: Optional[str] 
 
 
 def real_worker_python() -> Path:
-    """The rdkit-meeko interpreter of ~/.ligandry (read-only), which reads mmCIF with gemmi; the test is skipped without it."""
+    """The rdkit-meeko interpreter of ~/.ligandry (read-only), which reads mmCIF with gemmi; the test is skipped without it,
+    and unless `LIGANDRY_TEST_REAL=1` (tests/real_env.py)."""
+    real_env.require()
     path = REAL_HOME / "envs" / "rdkit-meeko" / "bin" / "python"
     if not path.exists():
         pytest.skip("the rdkit-meeko environment is not installed in ~/.ligandry")

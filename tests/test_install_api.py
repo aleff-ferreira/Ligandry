@@ -22,8 +22,9 @@ from ligandry.api.jobs import JobRef
 from ligandry.api.libraries import LibrarySummary
 from ligandry.api.receptors import ReceptorDoc
 from ligandry.api.session import make_client
+from ligandry.components import Catalog
 from ligandry.engines.records import now as record_now, write_record
-from ligandry.installer import Prefix
+from ligandry.installer import Prefix, step_signature
 from ligandry.installer.state import read_journal
 
 STARTER = {"profile": "starter", "with": [], "without": [], "prefix": None, "options": {}, "defer": []}
@@ -536,16 +537,50 @@ def test_an_interrupted_install_is_current_resumable_and_cleanable(host, tmp_pat
     current = c.get("/api/install/current").json()["install"]
     assert current and current["status"] == "interrupted" and current["id"] == simulate.KILLED_INSTALL_ID
     by = {x["id"]: x for x in current["components"]}
-    assert by["rdkit-meeko"]["status"] == "installed" and by["autogrid4"]["status"] == "running" or by["autogrid4"]["status"] == "interrupted" or True
+    assert by["rdkit-meeko"]["status"] == "installed" and by["autogrid4"]["status"] == "running"      # the one the kill caught mid-step
     assert c.post(f"/api/install/{current['id']}/pause", json={}).json()["error"]["code"] == "NOT_RUNNING"
     r = c.post(f"/api/install/{current['id']}/resume", json={})
     assert r.status_code == 202
     state = wait_status(c, current["id"], {"finished"}, timeout=30)
     assert state["epoch"] == 2 and state["result"] == "success"
     assert {x["id"]: x["status"] for x in state["components"]}["autogrid4"] == "installed"
-    data, _, _ = stream(c, current["id"])
-    assert any(e["type"] == "step.skipped" and e["reason"] == "finished before the interruption" for e in data) or True
     assert c.get("/api/install/current").json()["install"] is None
+
+
+def resume_after_a_step_finished(host, monkeypatch, tmp_path, signature):
+    """The killed install of the S32 fixture with one record more in its journal: the autogrid4 step finished (`ok`, under `signature`)
+    before the kill. Returns the state of the resumed install and the events of the resumed run (the stream carries the latest epoch)."""
+    c = host("HF13", "step_killed")
+    assert c.get("/api/install/current").json()["install"]["status"] == "interrupted"       # the fixture writes the killed journal on the first call
+    # The resumed job is a new process, and a new process prepares the fixture again: with the fault still set it would write the killed
+    # journal over the one made here, and the record below would be gone before the job read it.
+    monkeypatch.delenv("LIGANDRY_FAULT")
+    simulate.reset()
+    journal = Prefix(tmp_path / "prefix").journal_file(simulate.KILLED_INSTALL_ID)
+    seq = max(e["seq"] for e in read_journal(journal)) + 1
+    finished = {"seq": seq, "epoch": 1, "ts": "2026-10-13T09:09:00Z", "install_id": simulate.KILLED_INSTALL_ID, "type": "step.finished",
+                "component": "autogrid4", "step": 0, "status": "ok", "duration_s": 12.0, "signature": signature}
+    with open(journal, "a") as fh:
+        fh.write(json.dumps(finished) + "\n")
+    assert c.post(f"/api/install/{simulate.KILLED_INSTALL_ID}/resume", json={}).status_code == 202
+    state = wait_status(c, simulate.KILLED_INSTALL_ID, {"finished"}, timeout=30)
+    data, _, _ = stream(c, simulate.KILLED_INSTALL_ID)
+    return state, data
+
+
+def test_a_resume_does_not_run_again_a_step_that_finished_before_the_interruption(host, monkeypatch, tmp_path):
+    recipe = step_signature(Catalog.load().components["autogrid4"].install[0])                # what the manifest says today, so it is the recipe that ran
+    state, data = resume_after_a_step_finished(host, monkeypatch, tmp_path, recipe)
+    assert state["epoch"] == 2 and state["result"] == "success" and {x["id"]: x["status"] for x in state["components"]}["autogrid4"] == "installed"
+    assert [(e["step"], e["reason"]) for e in data if e["type"] == "step.skipped" and e["component"] == "autogrid4"] == [(0, "finished before the interruption")]
+    assert not [e for e in data if e["type"] == "step.started" and e["component"] == "autogrid4"]       # nothing ran a second time
+
+
+def test_a_resume_runs_again_a_step_whose_recipe_is_not_the_one_that_finished(host, monkeypatch, tmp_path):
+    state, data = resume_after_a_step_finished(host, monkeypatch, tmp_path, '{"packages": ["an-older-recipe"], "type": "conda_env"}')
+    assert state["epoch"] == 2 and state["result"] == "success"
+    assert not [e for e in data if e["type"] == "step.skipped" and e["component"] == "autogrid4"]
+    assert [e["step"] for e in data if e["type"] == "step.started" and e["component"] == "autogrid4"] == [0]
 
 
 def test_cleanup_of_an_interrupted_install_removes_partial_directories(host, tmp_path):
