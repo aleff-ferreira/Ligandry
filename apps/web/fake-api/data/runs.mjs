@@ -779,9 +779,8 @@ export function runDoc(sc, id) {
     },
     device: { id: "gpu-0", name: "NVIDIA GeForce RTX 5070 Laptop GPU" },
     notices: r.problems > 0 ? plan.notices : [],
-    decisions_open: r.paused
-      ? planDoc(sc, "drf-rehearsal").decisions.slice(0, 1)
-      : [],
+    // Always empty, as the server sends it: no Decision opens while a screen runs (API_CONTRACT 8.6), a paused screen included.
+    decisions_open: [],
     problems: r.problems,
     last_event_seq: id === "run-controls" ? 0 : r.status === "running" ? 6 : 24,
     epoch: 1,
