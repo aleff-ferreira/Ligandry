@@ -31,7 +31,8 @@ def test_scripts_are_valid_bash(flavor, tmp_path):
 def test_ligandry_script_grid_and_options():
     s = generate_bash_script({**CONFIG, "device": 2, "lsmet": "sw", "heuristics": False, "nev": 1000, "ngen": 10})
     assert 'GRID_NPTS="80 70 70"' in s and 'GRID_CENTER="58.99 58.47 49.19"' in s and "SPACING=0.375" in s
-    assert assignment(s, "DEVICE") == "2" and "--heuristics 0 --nev 1000 --ngen 10 --lsmet sw" in s
+    # The flags are the ones AutoDockGPU.build_batch_command builds (their order too); tests/test_fx_b7_scripts.py runs the script to prove it.
+    assert assignment(s, "DEVICE") == "2" and "--lsmet sw" in s and "--heuristics 0" in s and "--nev 1000 --ngen 10" in s
     assert "--devnum \"$DEVICE\"" in s and "--filelist filelist.txt" in s and "--gbest 1" in s
     assert 'DEVICE=all' in generate_bash_script(CONFIG)
     explicit = generate_bash_script({k: v for k, v in CONFIG.items() if k != "grid_size"} | {"grid_npts": "40,40,40"})

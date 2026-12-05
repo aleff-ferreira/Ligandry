@@ -2,24 +2,32 @@
 
 Two standalone pipeline flavours:
 
-  "ligandry"  receptor -> AutoGrid4 maps -> ligands (RDKit + Meeko) -> AutoDock-GPU in batch mode -> results.csv.
-              The Meeko ligand worker and the DLG parser are embedded in the script, so the cluster only needs the
-              tools themselves (RDKit/Meeko, AutoGrid4, AutoDock-GPU, PDB2PQR for receptors without hydrogens).
+  "ligandry"  receptor -> ligands (RDKit + Meeko) -> for every engine the screen used: AutoGrid4 maps + AutoDock-GPU in batch
+              mode (results.csv) and/or GNINA. The Meeko ligand worker and the DLG parser are embedded in the script, so the
+              cluster only needs the tools themselves (RDKit/Meeko, AutoGrid4, AutoDock-GPU, GNINA, PDB2PQR for receptors
+              without hydrogens). An engine with no stage here is named in the script's header with its parameters.
   "thesis"    the seven-stage peptide pipeline of the thesis (seqkit, S4PRED, MODPEP, Open Babel GAFF, MGLTools,
               AutoGrid4, AutoDock-GPU), for sites that have those tools.
 
 Every value is validated or shell-quoted; tool locations default to names on PATH and can be overridden from the
 environment (`AUTODOCK_GPU=/opt/ad/autodock_gpu ./pipeline_run.sh`) instead of being baked in.
+
+The command lines of the engines are built by the adapters that run them in Ligandry (`AutoDockGPU.build_batch_command`,
+`Gnina.build_command`), so a script passes the flags the screen passed. Only the file names and, for AutoDock-GPU, the three
+values a person edits (`$NRUN`, `$DEVICE`, `$SEED`) are the script's own.
+
+File names that are not absolute (`inputs/library.smi`) are read from the folder that holds the script, or for SLURM (which
+runs a copy of the script from its spool folder) the folder `sbatch` was run from; the script resolves them before it
+changes into its work folder, so it runs from any directory.
 """
 
 from __future__ import annotations
 
 import json
-import math
 import re
 import shlex
-from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from pathlib import Path, PurePosixPath
+from typing import Any, Dict, List, Optional, Tuple
 
 FLAVORS = ("ligandry", "thesis")
 _HERE = Path(__file__).parent
@@ -55,33 +63,70 @@ def _embed(path: Path, delimiter: str) -> str:
     return text.rstrip("\n")
 
 
+def _here(slurm: bool) -> str:
+    """The shell word for the folder that relative file names are read from."""
+    if slurm:
+        return '"${SLURM_SUBMIT_DIR:-$PWD}"'                       # SLURM runs a copy of the script from its spool folder
+    return '"$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"'
+
+
+def _grid_npts(config: Dict[str, Any], spacing: float, default: Optional[Tuple[int, int, int]] = None) -> Tuple[int, int, int]:
+    """AutoGrid's interval counts: `grid_npts` as given, else the box in angstrom (`grid_size`, like the API's `box.size`) sized
+    the way the runner sizes its own maps (`GridSpec.from_box`)."""
+    if "grid_npts" in config:
+        return tuple(int(round(v)) for v in _triple(config["grid_npts"], "grid_npts"))             # type: ignore[return-value]
+    size = config.get("grid_size", config.get("size"))
+    if size is None and default is not None:
+        return default
+    from .engines.base import Box
+    from .prep.grid import GridSpec
+    return GridSpec.from_box(Box((0.0, 0.0, 0.0), _triple(size, "grid_size")), spacing).npts
+
+
 # ---------------------------------------------------------------------------------------------------
-LIGANDRY = r"""#!/usr/bin/env bash
+LIGANDRY_HEAD = r"""#!/usr/bin/env bash
 # =============================================================================================
-# Ligandry pipeline export: receptor -> AutoGrid4 maps -> ligands (RDKit + Meeko) -> AutoDock-GPU (batch mode)
-# Needs: python3 with rdkit + meeko, mk_prepare_receptor.py, autogrid4, autodock_gpu (and pdb2pqr when the receptor
-# has no hydrogens). Override tool locations from the environment, e.g.  AUTODOCK_GPU=/opt/ad/autodock_gpu ./run.sh
+# Ligandry pipeline export: @@FLOW@@
+# Needs: python3 with rdkit + meeko, mk_prepare_receptor.py@@NEEDS@@ (and pdb2pqr when the receptor
+# has no hydrogens). Override tool locations from the environment, e.g.  @@EXAMPLE@@
+# File names below that are not absolute are read from the folder that holds this script (SLURM: the folder sbatch was run from).
 # =============================================================================================
 set -euo pipefail
 
+HERE=@@HERE@@
 WORKDIR=@@WORKDIR@@
 RECEPTOR=@@RECEPTOR@@
 LIBRARY=@@LIBRARY@@
-GRID_CENTER="@@CENTER@@"           # angstrom
+"""
+
+LIGANDRY_ADG_SETTINGS = r"""GRID_CENTER="@@CENTER@@"           # angstrom
 GRID_NPTS="@@NPTS@@"               # AutoGrid intervals (even); the box is NPTS * SPACING angstrom
 SPACING=@@SPACING@@
 NRUN=@@NRUN@@
 DEVICE=@@DEVICE@@                  # AutoDock-GPU --devnum: 1, 2, ... or all
-SEED=@@SEED@@
+"""
+
+LIGANDRY_SETTINGS = r"""SEED=@@SEED@@
 PH=@@PH@@
 
 PYTHON="${PYTHON:-python3}"
 MK_PREPARE_RECEPTOR="${MK_PREPARE_RECEPTOR:-mk_prepare_receptor.py}"
 PDB2PQR="${PDB2PQR:-pdb2pqr}"
-AUTOGRID4="${AUTOGRID4:-autogrid4}"
-AUTODOCK_GPU="${AUTODOCK_GPU:-autodock_gpu}"
+"""
 
-mkdir -p "$WORKDIR"/receptor "$WORKDIR"/prep "$WORKDIR"/ligands "$WORKDIR"/grid "$WORKDIR"/docking
+LIGANDRY_ADG_TOOLS = r"""AUTOGRID4="${AUTOGRID4:-autogrid4}"
+AUTODOCK_GPU="${AUTODOCK_GPU:-autodock_gpu}"
+"""
+
+LIGANDRY_PREPARE = r"""
+# Resolve the names above now: the script changes into the work folder next, and a relative name would then mean another file.
+case "$WORKDIR" in /*) ;; *) WORKDIR="$HERE/${WORKDIR#./}" ;; esac
+case "$RECEPTOR" in /*) ;; *) RECEPTOR="$HERE/${RECEPTOR#./}" ;; esac
+case "$LIBRARY" in /*) ;; *) LIBRARY="$HERE/${LIBRARY#./}" ;; esac
+[ -f "$RECEPTOR" ] || { echo "receptor file not found: $RECEPTOR (a relative name is read from $HERE)" >&2; exit 1; }
+[ -f "$LIBRARY" ] || { echo "molecule file not found: $LIBRARY (a relative name is read from $HERE)" >&2; exit 1; }
+
+mkdir -p @@DIRS@@
 cd "$WORKDIR"
 echo "Ligandry pipeline export: started $(date)" | tee summary.txt
 
@@ -159,7 +204,9 @@ PREPARED=$(grep -c '"ok": true' prep/ligand_results.jsonl || true)
 FAILED=$(grep -c '"ok": false' prep/ligand_results.jsonl || true)
 echo "  prepared $PREPARED ligand(s), $FAILED failed (see prep/ligand_results.jsonl)" | tee -a summary.txt
 [ "$PREPARED" -gt 0 ] || { echo "no ligand could be prepared" >&2; exit 1; }
+"""
 
+LIGANDRY_ADG_STAGES = r"""
 # ---- 3. grid maps -----------------------------------------------------------------------------------------
 echo "[3/5] AutoGrid4 maps" | tee -a summary.txt
 cp receptor/receptor.pdbqt grid/receptor.pdbqt
@@ -196,7 +243,8 @@ echo "[4/5] AutoDock-GPU" | tee -a summary.txt
     echo "$name"
   done
 } > docking/filelist.txt
-(cd docking && "$AUTODOCK_GPU" --filelist filelist.txt --nrun "$NRUN" --devnum "$DEVICE" --seed "$SEED" --gbest 1 --xmloutput 0 @@AD_EXTRA@@)
+# The flags are the ones Ligandry's AutoDock-GPU adapter passed for this screen; NRUN, DEVICE and SEED are the values above.
+(cd docking && "$AUTODOCK_GPU" @@AD_FLAGS@@)
 
 # ---- 5. results ---------------------------------------------------------------------------------------------
 echo "[5/5] Results" | tee -a summary.txt
@@ -222,46 +270,113 @@ print(f"{len(rows)} docked ligand(s); best first:")
 for row in rows[:10]:
     print(f"  {row[0]:<24} {row[1]:>8.2f} kcal/mol   Ki {row[2]}")
 PY
-echo "Done $(date). Results: $WORKDIR/results.csv" | tee -a summary.txt
-@@EXTRA_STAGES@@"""
+"""
+
+LIGANDRY_DONE = r"""
+echo "Done $(date). @@RESULTS@@" | tee -a summary.txt
+"""
+
+_ADG_VARIABLES = {"--nrun": '"$NRUN"', "--devnum": '"$DEVICE"', "--seed": '"$SEED"'}
+_INT_FLAGS = ("heurmax", "nev", "ngen", "asfreq", "psize", "lsit")
+_FLOAT_FLAGS = ("stopstd", "rmstol")
+_BOOL_FLAGS = ("heuristics", "autostop", "gbest", "xmloutput")
+_ADG_KEYS = ("lsmet",) + _BOOL_FLAGS + _INT_FLAGS + _FLOAT_FLAGS
 
 
-def _ligandry_script(config: Dict[str, Any]) -> str:
-    center = _triple(config.get("grid_center", config.get("center")), "grid_center")
-    spacing = float(config.get("grid_spacing", 0.375))
-    if "grid_npts" in config:
-        npts = tuple(int(round(v)) for v in _triple(config["grid_npts"], "grid_npts"))
-    else:                                                          # a box in angstrom, like the API's `box.size`
-        size = _triple(config.get("grid_size", config.get("size")), "grid_size")
-        npts = tuple(max(2, 2 * math.ceil(s / spacing / 2)) for s in size)
-    extra: List[str] = []
-    if not config.get("heuristics", True):
-        extra += ["--heuristics", "0", "--nev", str(int(config.get("nev", 2500000))), "--ngen", str(int(config.get("ngen", 42000)))]
+def _number(value: Any, kind: type) -> Any:
+    """`value` checked to be a number of this kind (a numeric string is read), keeping a number as the plan stored it so the
+    word on the command line is the one the runner printed."""
+    try:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            kind(value)
+            return value if kind is float or float(value) == int(value) else int(value)
+        return kind(value)
+    except OverflowError:
+        raise ValueError(f"{value!r} is not a usable number") from None
+
+
+def _adg_params(config: Dict[str, Any]) -> Dict[str, Any]:
+    """AutoDock-GPU's parameters as the runner holds them (`engines[].params`): validated, and nothing added that the screen did not
+    have, so the adapter's own defaults decide what is left out."""
+    params: Dict[str, Any] = {"nrun": int(config.get("nrun", 20)), "seed": int(config.get("seed", 42))}
+    device = str(config.get("device", "all"))
+    if device == "all":
+        params["all_devices"] = True
+    else:
+        params["device"] = int(device)
     if config.get("lsmet"):
         if config["lsmet"] not in ("ad", "sw", "sd", "fire"):
             raise ValueError("lsmet must be ad, sw, sd or fire")
-        extra += ["--lsmet", config["lsmet"]]
-    device = str(config.get("device", "all"))
-    if device != "all":
-        device = str(int(device))
-    for flag in ("heurmax", "asfreq", "stopstd", "psize", "lsit", "rmstol"):
+        params["lsmet"] = config["lsmet"]
+    for flag in _BOOL_FLAGS:
         if config.get(flag) is not None:
-            extra += [f"--{flag}", str(float(config[flag]) if flag in ("stopstd", "rmstol") else int(config[flag]))]
-    if config.get("autostop") is False:
-        extra += ["--autostop", "0"]
+            params[flag] = bool(config[flag])
+    for flag in _INT_FLAGS:
+        if config.get(flag) is not None:
+            params[flag] = _number(config[flag], int)
+    for flag in _FLOAT_FLAGS:
+        if config.get(flag) is not None:
+            params[flag] = _number(config[flag], float)
+    return params
+
+
+def _adg_flags(config: Dict[str, Any]) -> str:
+    """The flags after `autodock_gpu`, from the adapter that builds them for a run; the three values a person edits are variables."""
+    from .engines.autodock_gpu import AutoDockGPU
+    from .engines.base import BatchSpec
+    argv = AutoDockGPU().build_batch_command(BatchSpec(Path("receptor.pdbqt"), [], Path("docking"), None, _adg_params(config)),
+                                             Path("autodock_gpu"))[1:]
+    words: List[str] = []
+    expression: Optional[str] = None
+    for token in argv:
+        if expression is not None:
+            words.append(expression)
+            expression = None
+            continue
+        words.append(shlex.quote(token))
+        expression = _ADG_VARIABLES.get(token)
+    return " ".join(words)
+
+
+def _ligandry_script(config: Dict[str, Any], slurm: bool = False) -> str:
+    adg, gnina = bool(config.get("autodock_gpu", True)), bool(config.get("gnina"))
     flex = config.get("flexibility")
     if flex is not None and not isinstance(flex, dict):
         raise ValueError("flexibility must be an object")
     formats = ["pdbqt"] + (["sdf"] if config.get("want_sdf") else [])
-    return _fill(LIGANDRY, {
-        "WORKDIR": _sh(config["workdir"]), "RECEPTOR": _sh(config["receptor"]), "LIBRARY": _sh(config["library"]),
-        "CENTER": "%g %g %g" % center, "NPTS": "%d %d %d" % npts, "SPACING": f"{spacing:g}",
-        "NRUN": str(int(config.get("nrun", 20))), "DEVICE": _sh(device), "SEED": str(int(config.get("seed", 42))),
-        "PH": f"{float(config.get('ph', 7.4)):g}", "AD_EXTRA": " ".join(shlex.quote(e) for e in extra),
+    values: Dict[str, str] = {
+        "HERE": _here(slurm), "WORKDIR": _sh(config["workdir"]), "RECEPTOR": _sh(config["receptor"]), "LIBRARY": _sh(config["library"]),
+        "SEED": str(int(config.get("seed", 42))), "PH": f"{float(config.get('ph', 7.4)):g}",
         "FLEX_JSON": repr(json.dumps(flex, sort_keys=True)), "FORMATS": json.dumps(formats),
-        "EXTRA_STAGES": str(config.get("extra_stages") or ""),
         "WORKER": _embed(_HERE / "prep" / "meeko_worker.py", "LIGANDRY_MEEKO_WORKER"),
-        "DLG": _embed(_HERE / "dlg.py", "LIGANDRY_DLG_PARSER")})
+        "EXTRA_STAGES": str(config.get("extra_stages") or "")}
+    flow = ["receptor"] + (["AutoGrid4 maps"] if adg else []) + ["ligands (RDKit + Meeko)"] + (["AutoDock-GPU (batch mode)"] if adg else []) \
+        + (["GNINA"] if gnina else [])
+    values["FLOW"] = " -> ".join(flow)
+    values["NEEDS"] = (", autogrid4, autodock_gpu" if adg else "") + (", gnina" if gnina else "")
+    values["EXAMPLE"] = ("AUTODOCK_GPU=/opt/ad/autodock_gpu" if adg else "GNINA=/opt/gnina/gnina" if gnina else "PYTHON=/opt/py/bin/python") + " ./run.sh"
+    parts = [LIGANDRY_HEAD]
+    if adg:
+        center = _triple(config.get("grid_center", config.get("center")), "grid_center")
+        spacing = float(config.get("grid_spacing", 0.375))
+        device = str(config.get("device", "all"))
+        if device != "all":
+            device = str(int(device))
+        values.update({"CENTER": "%g %g %g" % center, "NPTS": "%d %d %d" % _grid_npts(config, spacing), "SPACING": f"{spacing:g}",
+                       "NRUN": str(int(config.get("nrun", 20))), "DEVICE": _sh(device), "AD_FLAGS": _adg_flags(config),
+                       "DLG": _embed(_HERE / "dlg.py", "LIGANDRY_DLG_PARSER")})
+        parts.append(LIGANDRY_ADG_SETTINGS)
+    parts.append(LIGANDRY_SETTINGS)
+    parts.append(LIGANDRY_ADG_TOOLS if adg else "")
+    values["DIRS"] = '"$WORKDIR"/receptor "$WORKDIR"/prep "$WORKDIR"/ligands' + (' "$WORKDIR"/grid "$WORKDIR"/docking' if adg else "")
+    parts.append(LIGANDRY_PREPARE)
+    if adg:
+        parts.append(LIGANDRY_ADG_STAGES)
+    parts.append("@@EXTRA_STAGES@@")
+    parts.append(LIGANDRY_DONE)
+    outputs = (["results: $WORKDIR/results.csv"] if adg else []) + (["GNINA poses: $WORKDIR/docking/gnina"] if gnina else [])
+    values["RESULTS"] = "; ".join(outputs) or "the receptor and the ligands are prepared under $WORKDIR"
+    return _fill("".join(parts), values)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -270,13 +385,23 @@ THESIS = r"""#!/usr/bin/env bash
 # PEPTIDE VIRTUAL SCREENING PIPELINE (thesis methodology), exported by Ligandry
 # Seven stages: seqkit -> S4PRED -> MODPEP -> Open Babel (GAFF) -> MGLTools ligand PDBQT -> receptor + AutoGrid4
 # -> AutoDock-GPU. Tool locations come from the environment, e.g.  MGLDIR=/opt/mgltools ./pipeline_run.sh
+# File names below that are not absolute are read from the folder that holds this script (SLURM: the folder sbatch was run from).
 # =============================================================================================
 set -euo pipefail
 
+HERE=@@HERE@@
 WORKING=@@WORKDIR@@
 FASTA_PEPTIDES=@@LIBRARY@@
 RECEPTOR=@@RECEPTOR@@
 CONTROL=@@CONTROL@@
+
+# Resolve the names above now: the script changes into the work folder next, and a relative name would then mean another file.
+case "$WORKING" in /*) ;; *) WORKING="$HERE/${WORKING#./}" ;; esac
+case "$FASTA_PEPTIDES" in /*) ;; *) FASTA_PEPTIDES="$HERE/${FASTA_PEPTIDES#./}" ;; esac
+case "$RECEPTOR" in /*) ;; *) RECEPTOR="$HERE/${RECEPTOR#./}" ;; esac
+case "$CONTROL" in ""|/*) ;; *) CONTROL="$HERE/${CONTROL#./}" ;; esac
+[ -f "$RECEPTOR" ] || { echo "receptor file not found: $RECEPTOR (a relative name is read from $HERE)" >&2; exit 1; }
+[ -f "$FASTA_PEPTIDES" ] || { echo "peptide file not found: $FASTA_PEPTIDES (a relative name is read from $HERE)" >&2; exit 1; }
 
 JOBS=@@JOBS@@
 NUMMOD=@@NUMMOD@@
@@ -375,26 +500,28 @@ echo "Virtual screening completed at $(date). Results: $LIGANDS" | tee -a "$SUMM
 """
 
 
-def _thesis_script(config: Dict[str, Any]) -> str:
+def _thesis_script(config: Dict[str, Any], slurm: bool = False) -> str:
     center = _triple(config.get("grid_center", "58.99,58.47,49.19"), "grid_center")
-    npts = tuple(int(round(v)) for v in _triple(config.get("grid_npts", "80,70,70"), "grid_npts"))
+    spacing = float(config.get("grid_spacing", 0.375))
+    npts = _grid_npts(config, spacing, default=(80, 70, 70))              # the stored box when there is one, else the thesis box
     return _fill(THESIS, {
-        "WORKDIR": _sh(config["workdir"]), "LIBRARY": _sh(config["library"]), "RECEPTOR": _sh(config["receptor"]),
+        "HERE": _here(slurm), "WORKDIR": _sh(config["workdir"]), "LIBRARY": _sh(config["library"]), "RECEPTOR": _sh(config["receptor"]),
         "CONTROL": _sh(config.get("control", "")),
         "JOBS": str(int(config.get("cpu_threads", 64))), "NUMMOD": str(int(config.get("nummod", 1))),
         "NRUN": str(int(config.get("nrun", 20))), "NEV": str(int(config.get("nev", 2500000))),
         "NGEN": str(int(config.get("ngen", 42000))),
         "CENTER": _sh("%g,%g,%g" % center), "NPTS": _sh("%d,%d,%d" % npts),
-        "SPACING": f"{float(config.get('grid_spacing', 0.375)):g}",
+        "SPACING": f"{spacing:g}",
         "LIGAND_TYPES": _sh(config.get("ligand_types", "A,C,HD,N,NA,OA,SA,S"))})
 
 
 # ---------------------------------------------------------------------------------------------------
-def generate_bash_script(config: Dict[str, Any], flavor: str = "ligandry") -> str:
-    """A standalone bash pipeline for `config` (workdir, receptor, library, grid_center, grid_size or grid_npts, ...)."""
+def generate_bash_script(config: Dict[str, Any], flavor: str = "ligandry", slurm: bool = False) -> str:
+    """A standalone bash pipeline for `config` (workdir, receptor, library, grid_center, grid_size or grid_npts, ...).
+    `slurm` reads relative file names from the folder `sbatch` was run from (see the module's note) and is set by `generate_slurm_script`."""
     if flavor not in FLAVORS:
         raise ValueError(f"flavor must be one of {FLAVORS}")
-    return _ligandry_script(config) if flavor == "ligandry" else _thesis_script(config)
+    return _ligandry_script(config, slurm) if flavor == "ligandry" else _thesis_script(config, slurm)
 
 
 def generate_slurm_script(config: Dict[str, Any], flavor: str = "ligandry") -> str:
@@ -411,7 +538,7 @@ def generate_slurm_script(config: Dict[str, Any], flavor: str = "ligandry") -> s
               f"#SBATCH --time={word('time_limit', '24:00:00')}\n#SBATCH --output=%x_%j.log\n#SBATCH --error=%x_%j.err\n\n"
               'echo "SLURM job $SLURM_JOB_ID on $(hostname) at $(date); CUDA devices: ${CUDA_VISIBLE_DEVICES:-unset}"\n'
               "# Load site modules here, e.g.:  module load cuda  (and the tools your cluster provides)\n\n")
-    body = generate_bash_script(config, flavor)
+    body = generate_bash_script(config, flavor, slurm=True)
     return header + body.split("\n", 1)[1]
 
 
@@ -423,11 +550,42 @@ echo "[6] GNINA" | tee -a summary.txt
 mkdir -p docking/gnina
 for f in "$WORKDIR"/ligands/*.@@GNINA_INPUT@@; do
   name=$(basename "$f" .@@GNINA_INPUT@@)
-  "$GNINA" -r "$RECEPTOR_PDB_FOR_GNINA" -l "$f" --center_x @@CX@@ --center_y @@CY@@ --center_z @@CZ@@ \
-      --size_x @@SX@@ --size_y @@SY@@ --size_z @@SZ@@ @@GNINA_EXTRA@@ -o "docking/gnina/$name.sdf.gz" \
+  "$GNINA" @@GNINA_ARGS@@ \
       > "docking/gnina/$name.log" 2>&1 || echo "  gnina failed for $name (see docking/gnina/$name.log)" | tee -a summary.txt
 done
 """
+
+# Stand-ins for the three files of a GNINA command line that differ between a run folder and a script; they are never printed.
+_RECEPTOR_MARK, _LIGAND_MARK, _NAME_MARK = "LIGANDRY-RECEPTOR-FILE", "LIGANDRY-LIGAND-FILE", "LIGANDRY-MOLECULE-NAME"
+
+
+def _first(*values: Any) -> Any:
+    """The first value that is not None: a seed of 0 is a seed."""
+    return next((v for v in values if v is not None), None)
+
+
+def _gnina_stage(engine: Dict[str, Any], box: Dict[str, Any], seeds: Dict[str, Any], reads_pdbqt: bool) -> str:
+    """The GNINA stage: one `gnina` call per molecule with the command line Ligandry's adapter builds, the box and every parameter
+    the screen recorded; the receptor, the molecule file and the output name are the script's own."""
+    from .engines.base import Box, JobSpec, Ligand
+    from .engines.gnina import Gnina
+    params = dict(engine.get("params") or {})
+    seed = _first(params.get("seed"), (seeds.get("gnina") or {}).get("value"), (engine.get("seeds") or [None])[0])
+    if seed is not None:
+        params["seed"] = int(seed)
+    job = JobSpec(Path(_RECEPTOR_MARK), Ligand(_NAME_MARK, path=Path(_LIGAND_MARK)), PurePosixPath("docking/gnina"),            # type: ignore[arg-type]
+                  Box(tuple(box["center"]), tuple(box["size"])), params)
+    words = []
+    for token in Gnina().build_command(job, Path("gnina"))[1:]:
+        if token == _RECEPTOR_MARK:
+            words.append('"${RECEPTOR_PDB:-$RECEPTOR}"')              # the protonated PDB when the script made one, else the receptor as given
+        elif token == _LIGAND_MARK:
+            words.append('"$f"')
+        elif _NAME_MARK in token:
+            words.append('"' + token.replace(_NAME_MARK, "${name}") + '"')
+        else:
+            words.append(shlex.quote(token))
+    return GNINA_STAGE.replace("@@GNINA_INPUT@@", "pdbqt" if reads_pdbqt else "sdf").replace("@@GNINA_ARGS@@", " ".join(words))
 
 
 def _engine_param_lines(engine_id: str, params: Dict[str, Any], command: Optional[List[str]], seeds: Any) -> str:
@@ -441,77 +599,93 @@ def _engine_param_lines(engine_id: str, params: Dict[str, Any], command: Optiona
     return "\n".join(lines) + "\n"
 
 
+# Parameters that name a file on the server: a script cannot carry it, so it would run another screen than the one it claims to reproduce.
+_NOT_CARRIED = (
+    ("maps_fld", None, "This screen used supplied AutoGrid maps. Export the grid maps and raw engine outputs for its audit."),
+    ("flexres", "autodock-gpu", "This screen used flexible receptor residues from a file, which the script cannot carry. "
+                                "Export the grid maps and raw engine outputs for its audit."),
+    ("autobox_ligand", "gnina", "This screen placed GNINA's box with a reference ligand file, which the script cannot carry. "
+                                "Export the raw engine outputs for its audit."),
+    ("flexdist_ligand", "gnina", "This screen chose GNINA's flexible receptor residues with a reference ligand file, which the script "
+                                 "cannot carry. Export the raw engine outputs for its audit."),
+)
+
+
 def script_unavailable_reason(run: Dict[str, Any]) -> Optional[str]:
     for engine in (run.get("config") or {}).get("engines", []):
-        if (engine.get("params") or {}).get("maps_fld"):
-            return "This screen used supplied AutoGrid maps. Export the grid maps and raw engine outputs for its audit."
+        params = engine.get("params") or {}
+        for key, engine_id, reason in _NOT_CARRIED:
+            if params.get(key) and engine_id in (None, engine.get("engine_id")):
+                return reason
     return None
 
 
-def run_script_config(run: Dict[str, Any], library: str, workdir: str) -> Dict[str, Any]:
+def _receptor_name(raw: Any) -> str:
+    """The file name of a receptor path, whichever separators the server's system uses (never the folders above it)."""
+    return re.split(r"[\\/]", str(raw or "").strip())[-1] or "receptor.pdb"
+
+
+def run_script_config(run: Dict[str, Any], library: str, workdir: str, receptor: Optional[str] = None) -> Dict[str, Any]:
     """The script configuration behind a stored run: the box, the receptor, every AutoDock-GPU parameter, the planned
-    seed, the flexibility options; other engines become stages or documented sections (API_CONTRACT 8.15)."""
+    seed, the flexibility options; other engines become stages or documented sections (API_CONTRACT 8.15).
+
+    `receptor` is the name the script reads the receptor by (the export zip bundles the file as `inputs/<name>`); without it the
+    file name of the screen's receptor is used, relative, so no folder of the server is written into the script."""
+    from .record import redact
     config = run.get("config") or {}
     meta = run.get("meta") or {}
     engines = {e["engine_id"]: e for e in config.get("engines", []) if isinstance(e, dict)}
+    if not engines:
+        raise ValueError("this screen recorded no engine: there is nothing to reproduce")
     box = config.get("box") or {}
     if not box.get("center") or not box.get("size"):
         raise ValueError("this screen has no search box recorded: a blind screen cannot be exported as a script")
-    adg = engines.get("autodock-gpu") or (next(iter(engines.values()), {}) if engines else {})
-    params = dict(adg.get("params") or {})
+    adg = engines.get("autodock-gpu")
+    params = dict((adg or {}).get("params") or {})
     seeds = meta.get("seeds") or {}
     planned = [s for e in engines.values() for s in (e.get("seeds") or [])]
     recorded = [v.get("value") for v in seeds.values() if isinstance(v, dict) and v.get("value") is not None]
-    seed = params.get("seed") or (seeds.get("autodock-gpu") or {}).get("value") or (adg.get("seeds") or [None])[0] or (planned + recorded + [42])[0]
-    out: Dict[str, Any] = {"workdir": workdir, "receptor": config.get("receptor") or "receptor.pdb", "library": library,
+    seed = _first(params.get("seed"), (seeds.get("autodock-gpu") or {}).get("value"), ((adg or {}).get("seeds") or [None])[0]) if adg else None
+    if seed is None:
+        seed = (planned + recorded + [42])[0]
+    out: Dict[str, Any] = {"workdir": workdir, "receptor": receptor or _receptor_name(config.get("receptor")), "library": library,
                            "grid_center": list(box["center"]), "grid_size": list(box["size"]),
                            "grid_spacing": config.get("grid_spacing", 0.375), "ph": config.get("ph", 7.4), "seed": int(seed),
-                           "nrun": params.get("nrun", 20), "device": params.get("device", "all") if not params.get("all_devices") else "all",
-                           "flexibility": config.get("flexibility"), "want_sdf": "gnina" in engines}
-    for key in ("lsmet", "heuristics", "nev", "ngen", "heurmax", "asfreq", "stopstd", "psize", "lsit", "rmstol", "autostop"):
-        if params.get(key) is not None:
-            out[key] = params[key]
+                           "flexibility": config.get("flexibility"), "want_sdf": "gnina" in engines,
+                           "autodock_gpu": adg is not None, "gnina": "gnina" in engines}
+    if adg is not None:                                                  # only an AutoDock-GPU screen has its stages and its parameters
+        out["nrun"] = params.get("nrun", 20)
+        out["device"] = "all" if params.get("all_devices") else params.get("device", 1)
+        for key in _ADG_KEYS:
+            if params.get(key) is not None:
+                out[key] = params[key]
+    tools = ["RDKit + Meeko"] + (["AutoGrid4", "AutoDock-GPU"] if adg is not None else []) + (["GNINA"] if "gnina" in engines else [])
     header = ["# Generated by Ligandry from the stored plan of screen %r (%s)" % (run.get("name"), run.get("id")),
               f"# plan_hash {run.get('plan_hash') or ((run.get('record') or {}).get('plan_hash') if isinstance(run.get('record'), dict) else '') or 'none'}",
-              "# Needs the tools Ligandry installed (RDKit + Meeko, AutoGrid4, AutoDock-GPU, GNINA when used); the limits are re-checked here:",
-              "#   AutoDock-GPU refuses a molecule over its own torsion or atom limit and says so in its output (kept per molecule)."]
+              f"# Needs the tools Ligandry installed ({', '.join(tools)})" + ("; the limits are re-checked here:" if adg is not None else ".")]
+    if adg is not None:
+        header.append("#   AutoDock-GPU refuses a molecule over its own torsion or atom limit and says so in its output (kept per molecule).")
     commands = meta.get("commands") or {}
     for eid, e in engines.items():
         header.append(_engine_param_lines(eid, e.get("params") or {}, commands.get(eid), e.get("seeds")).rstrip("\n"))
     extra_stages = ""
     if "gnina" in engines:
-        gp = dict(engines["gnina"].get("params") or {})
-        gseed = gp.get("seed") or (seeds.get("gnina") or {}).get("value")
-        gextra = []
-        for key in ("exhaustiveness", "num_modes", "cnn_scoring", "cnn", "cpu"):
-            if gp.get(key) is not None:
-                gextra += [f"--{key}", str(gp[key])]
-        if gseed is not None:
-            gextra += ["--seed", str(int(gseed))]
-        cx, cy, cz = (float(v) for v in box["center"])
-        sx, sy, sz = (float(v) for v in box["size"])
-        reads_pdbqt = (config.get("reads_file") or {}).get("gnina") == "pdbqt"
-        stage = GNINA_STAGE.replace("@@GNINA_INPUT@@", "pdbqt" if reads_pdbqt else "sdf")
-        for key, value in (("@@CX@@", cx), ("@@CY@@", cy), ("@@CZ@@", cz), ("@@SX@@", sx), ("@@SY@@", sy), ("@@SZ@@", sz)):
-            stage = stage.replace(key, f"{value:g}")
-        stage = stage.replace("@@GNINA_EXTRA@@", " ".join(shlex.quote(x) for x in gextra))
-        stage = stage.replace("$RECEPTOR_PDB_FOR_GNINA", '"${RECEPTOR_PDB:-$RECEPTOR}"')
-        extra_stages += stage
+        extra_stages += _gnina_stage(engines["gnina"], box, seeds, (config.get("reads_file") or {}).get("gnina") == "pdbqt")
     for eid in engines:
         if eid not in ("autodock-gpu", "gnina"):
             extra_stages += (f"\n# ---- {eid}: not exported as a stage in this version; its effective parameters are listed in the header "
                              f"and its recorded command line is above. ----\n")
-    out["header"] = "\n".join(header) + "\n"
+    out["header"] = redact("\n".join(header)) + "\n"                    # the recorded command lines name the server's folders
     out["extra_stages"] = extra_stages
     return out
 
 
 def generate_run_script(run: Dict[str, Any], fmt: str = "bash", flavor: str = "ligandry", library: str = "library.smi",
-                        workdir: str = "./ligandry_run") -> str:
+                        workdir: str = "./ligandry_run", receptor: Optional[str] = None) -> str:
     """A standalone script that reproduces a stored screen for every selected engine with every effective parameter."""
     if reason := script_unavailable_reason(run):
         raise ValueError(reason)
-    config = run_script_config(run, library, workdir)
+    config = run_script_config(run, library, workdir, receptor)
     make = generate_bash_script if fmt == "bash" else generate_slurm_script
     script = make(config, flavor)
     lines = script.split("\n")
