@@ -21218,6 +21218,17 @@
           },
           "policy_answerable": {
             "type": "boolean"
+          },
+          "available": {
+            "type": "boolean",
+            "description": "false: the option is listed and cannot be chosen now (`why_not` says why); the server refuses it as an answer. Absent means true."
+          },
+          "why_not": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "why the option cannot be chosen now, in words, when `available` is false"
           }
         },
         "required": [
@@ -21328,6 +21339,24 @@
                 "type": "null"
               }
             ]
+          },
+          "ligands": {
+            "type": "array",
+            "description": "the first names of the molecules the Decision is about (at most fifty); `affects.ligands` is how many there are",
+            "items": {
+              "type": "string"
+            }
+          },
+          "link": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Fix"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "where the person goes for what the card cannot do itself (`Change engines`; for `salts`, `Choose on the Molecules step`)"
           }
         },
         "required": [
