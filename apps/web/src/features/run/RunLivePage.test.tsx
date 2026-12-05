@@ -2,12 +2,13 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { unexplainedDisabledControls } from '../../shared/plan';
 import { api, runQuery, toAppError, type StreamEvent, type StreamHandle, type StreamState } from '../../shared/api';
 import type * as ApiModule from '../../shared/api';
 import type * as ShellModule from '../../shared/shell';
 import { ToastProvider, TooltipProvider } from '../../shared/ui';
+import { LIVE_TOP_K } from './liveHits';
 import { RunLivePage } from './RunLivePage';
 
 interface CapturedStreamOpts {
@@ -471,6 +472,39 @@ describe('RUN.LIVE when the screen changes under the page', () => {
 });
 
 // ---- F019 --------------------------------------------------------------------------------------------------------------------
+describe('RUN.LIVE leading molecules after a reload', () => {
+  afterEach(() => {
+    (api.GET as unknown as Mock).mockImplementation(async () => ({ data: { lines: [] } }));
+  });
+
+  it('F019: starts from the server\'s best rows of each engine instead of from nothing, and asks for no more than the panel shows', async () => {
+    const asked: Array<{ sort?: string; limit?: number }> = [];
+    (api.GET as unknown as Mock).mockImplementation(async (path: string, init?: { params?: { query?: { sort?: string; limit?: number } } }) => {
+      if (path !== '/api/runs/{id}/results') return { data: { lines: [] } };
+      const query = init?.params?.query ?? {};
+      asked.push(query);
+      const engine = String(query.sort).split('.')[0]!;
+      const score = { state: 'value', value: -9.9, unit: 'kcal/mol', direction: 'lower_better', basis: engine };
+      return { data: { rows: [{ ligand: `${engine}_best`, rank: 1, status: 'done', engines: { [engine]: { status: 'done', score, invalid: null } } }], total: 1 } };
+    });
+    const { container } = await mountRunLive({ counts: { done: 3, failed: 0, skipped: 0 } });
+    await waitFor(() => expect(container.querySelector('[data-live-engine-group="gnina"]')).toBeTruthy());
+    expect(asked.map((q) => q.sort).sort()).toEqual(['autodock-gpu.score:best', 'dynamicbind.score:best', 'gnina.score:best']);
+    expect(asked.every((q) => q.limit === LIVE_TOP_K)).toBe(true);
+    expect(container.querySelector('[data-live-engine-group="gnina"]')!.textContent).toContain('gnina_best');
+  });
+
+  it('F019: asks for nothing when no molecule has been scored yet', async () => {
+    const asked: string[] = [];
+    (api.GET as unknown as Mock).mockImplementation(async (path: string) => {
+      asked.push(path);
+      return { data: { lines: [] } };
+    });
+    await mountRunLive({ counts: { done: 0, failed: 0, skipped: 0 } });
+    expect(asked).not.toContain('/api/runs/{id}/results');
+  });
+});
+
 describe('RUN.LIVE leading molecules on a large screen', () => {
   it('F019: shows the best five of each engine after 20,000 scores arrived in batches of 50', async () => {
     const { container } = await mountRunLive();

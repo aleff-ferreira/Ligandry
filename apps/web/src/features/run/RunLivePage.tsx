@@ -20,7 +20,7 @@ import { Funnel, RunPipelineStrip, Sparkline, engineStyle } from '../../shared/c
 import { formatCount, formatDecimal, formatDuration } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { useBreadcrumb, useFeature, usePageShortcut, useRunBanner } from '../../shared/shell';
-import { LIVE_TOP_K, addLiveHits, type LiveHitsByEngine, type LiveScoredHit } from './liveHits';
+import { LIVE_TOP_K, addLiveHits, hitsFromResultRows, type LiveHitsByEngine, type LiveScoredHit } from './liveHits';
 import {
   AnimatedNumber,
   Banner,
@@ -265,6 +265,36 @@ function RunLive({ id }: { id: string }) {
       if (streamRef.current === handle) streamRef.current = null;
     };
   }, [id, isLiveStatus, data?.urls?.events, data?.epoch, refetch, engineMetaById]);
+
+  // After a reload the stream replays only what comes next, so "leading molecules" would be the leading ones since this tab
+  // connected. Once, when a screen that has scored molecules is opened, start from the server's best rows of each engine (F019).
+  const seededRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const scoredSoFar = data?.counts?.done ?? 0;
+  const laneIds = (data?.engines ?? []).map((eng) => eng.id).join('\n');
+  useEffect(() => {
+    if (!isLiveStatus || seededRef.current || scoredSoFar === 0 || laneIds === '') return;
+    seededRef.current = true;
+    void Promise.all(
+      laneIds.split('\n').map(async (engine) => {
+        try {
+          const res = await api.GET('/api/runs/{id}/results', { params: { path: { id }, query: { sort: `${engine}.score:best`, limit: LIVE_TOP_K } } });
+          return hitsFromResultRows(engine, (res.data as { rows?: unknown } | undefined)?.rows);
+        } catch {
+          return []; // the live preview is a convenience: the stream still fills it
+        }
+      }),
+    ).then((lists) => {
+      const seeded = lists.flat();
+      if (mountedRef.current && seeded.length > 0) setLiveHits((prev) => addLiveHits(prev, seeded));
+    });
+  }, [id, isLiveStatus, scoredSoFar, laneIds]);
 
   useEffect(() => {
     if (!logOpen) return;
