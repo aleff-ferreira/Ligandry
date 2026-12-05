@@ -27,6 +27,9 @@ export interface LedgerPage {
 }
 
 export interface LedgerDocLike {
+  /** The real document also carries `counts` and the grouped view (`groups`); the page reads only the rows. */
+  counts?: unknown;
+  groups?: unknown;
   rows?: LedgerRowItem[] | { rows?: LedgerRowItem[]; next_cursor?: string | null; total?: number | null };
   next_cursor?: string | null;
   total?: number | null;
