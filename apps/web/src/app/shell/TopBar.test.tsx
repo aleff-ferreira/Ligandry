@@ -1,11 +1,14 @@
 // N117: the top bar's graphics-card chip has an amber dot "when the self-test is stale" (UX_SPEC 2.2). It was on for every engine whose state is `check_again`, and that state is also
 // what an engine with no self-test at all (Vina-GPU) stays in for ever, so the dot was on for good with nothing to run again. The status document says which engines have a
 // self-test (`has_selftest`, the same fact that keeps such an engine out of Home's stale-self-test items); a server that says nothing is read as before.
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
-import type { StatusDoc } from '../../shared/api';
-import { GpuChip, hasStaleSelftest } from './TopBar';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { api, type StatusDoc } from '../../shared/api';
+import { ToastProvider, TooltipProvider } from '../../shared/ui';
+import { GpuChip, InstallPill, TopBar, hasStaleSelftest } from './TopBar';
 
 type Engines = StatusDoc['engines'];
 /** An engine of the status strip: `has` is the server's `has_selftest`, left out when it is undefined (a server that sends none). */
@@ -63,5 +66,109 @@ describe('the graphics-card chip', () => {
     expect(dot(chip).className).not.toContain('bg-warn');
     expect(chip.getAttribute('title')).toContain('NVIDIA RTX 5070 Laptop GPU');
     expect(chip.textContent).not.toContain('self-test');
+  });
+});
+
+// Before the first status arrived the chip read "Nothing needs you": a claim nobody had checked. It keeps its place and is not shown until there is an answer.
+describe('the Needs-you chip', () => {
+  const answer = (data: unknown) => ({ data, error: undefined, response: new Response(null, { status: 200 }) }) as never;
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('is not shown until the first status arrives, then says what the status says', async () => {
+    window.scrollTo = (() => undefined) as typeof window.scrollTo;
+    let release: () => void = () => undefined;
+    vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+      if (path === '/api/status') {
+        return new Promise((resolve) => {
+          release = () => resolve(answer({ needs_you: 3, gpus: [], engines: [], attention: 0, install: null }));
+        });
+      }
+      return answer({ attention: [], attention_more: 0, install: null });
+    }) as never);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const root = createRootRoute({ component: () => <TopBar onPalette={() => undefined} onWhy={() => undefined} signedIn /> });
+    const router = createRouter({ routeTree: root.addChildren([]), history: createMemoryHistory({ initialEntries: ['/'] }) });
+    render(
+      <QueryClientProvider client={qc}>
+        <TooltipProvider>
+          <ToastProvider>
+            <RouterProvider router={router} />
+          </ToastProvider>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    await router.load();
+    const chip = (await waitFor(() => {
+      const found = document.querySelector('[data-needs-you]');
+      expect(found).not.toBeNull();
+      return found;
+    })) as HTMLElement;
+    expect(chip.className).toContain('invisible');
+    release();
+    await waitFor(() => expect(chip.className).not.toContain('invisible'));
+    expect(chip.getAttribute('data-needs-you')).toBe('3');
+  });
+});
+
+// The pill asked `install/current` every 2 s on every page for as long as the tab was open, whether or not an install was on. The status strip (polled anyway) says
+// whether one is on; only then is the progress asked for, and a pill that was shown is gone the moment the status stops saying so.
+describe('the install pill', () => {
+  const running = { install: { id: 'inst01', status: 'running', progress: { fraction: 0.4, indeterminate: false } } };
+  const answer = (data: unknown) => ({ data, error: undefined, response: new Response(null, { status: 200 }) }) as never;
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** The pill with a button that makes the status stop saying an install is on, the way the status strip does when the install ends. */
+  function Harness({ initial }: { initial: boolean }) {
+    const [on, setOn] = useState(initial);
+    return (
+      <>
+        <button type="button" onClick={() => setOn(false)}>
+          status says no install
+        </button>
+        <InstallPill enabled active={on} />
+      </>
+    );
+  }
+
+  async function show(active: boolean) {
+    window.scrollTo = (() => undefined) as typeof window.scrollTo;
+    const get = vi.spyOn(api, 'GET').mockResolvedValue(answer(running));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const root = createRootRoute({ component: () => <Outlet /> });
+    const index = createRoute({ getParentRoute: () => root, path: '/', component: () => <Harness initial={active} /> });
+    const router = createRouter({ routeTree: root.addChildren([index]), history: createMemoryHistory({ initialEntries: ['/'] }) });
+    render(
+      <QueryClientProvider client={qc}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    await router.load();
+    return { get };
+  }
+  const pill = () => document.querySelector('[data-install-pill]');
+
+  it('asks nothing and shows nothing while the status says no install is on', async () => {
+    const { get } = await show(false);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(get).not.toHaveBeenCalled();
+    expect(pill()).toBeNull();
+  });
+
+  it('asks for the progress and shows it while the status says an install is on', async () => {
+    const { get } = await show(true);
+    await waitFor(() => expect(pill()).not.toBeNull());
+    expect(get.mock.calls.map((call) => call[0])).toContain('/api/install/current');
+    expect(pill()?.getAttribute('aria-label')).toContain('40');
+  });
+
+  it('is gone when the status stops saying an install is on, though the last answer it has still says running', async () => {
+    await show(true);
+    await waitFor(() => expect(pill()).not.toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'status says no install' }));
+    await waitFor(() => expect(pill()).toBeNull());
   });
 });

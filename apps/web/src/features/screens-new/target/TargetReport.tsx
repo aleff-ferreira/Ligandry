@@ -152,7 +152,7 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
         {receptor.altlocCount > 0 ? (
           <Select
             label={copy('plan.target.report.altlocs')}
-            help={copy('plan.target.report.altlocs_some', { count: formatCount(receptor.altlocCount), choice: altlocWords(receptor.altlocChoice) })}
+            help={copy('plan.target.report.altlocs_some', { count: receptor.altlocCount, n: formatCount(receptor.altlocCount), choice: altlocWords(receptor.altlocChoice) })}
             value={receptor.altlocChoice}
             options={altlocOptions(receptor)}
             onChange={(v) => onPatchChoices({ altloc: v as ReceptorChoices['altloc'] })}
@@ -360,7 +360,8 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
                 <li key={`${g.chain}-${i}`}>
                   {copy('plan.target.report.gap_line', {
                     chain: g.chain,
-                    missing: formatCount(g.missing),
+                    count: g.missing,
+                    n: formatCount(g.missing),
                     after: String(g.after),
                     before: String(g.before),
                   })}

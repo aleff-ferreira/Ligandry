@@ -82,6 +82,8 @@ export function SetupInstallPage() {
   const refresh = useCallback(() => {
     if (id) void queryClient.invalidateQueries({ queryKey: keys.install(id) });
     void queryClient.invalidateQueries({ queryKey: keys.installCurrent() });
+    // the strip's status says whether an install is on, and the pill asks about its progress only then
+    void queryClient.invalidateQueries({ queryKey: keys.status() });
   }, [id, queryClient]);
 
   const act = useMutation({

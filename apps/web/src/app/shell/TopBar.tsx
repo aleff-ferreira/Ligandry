@@ -59,9 +59,13 @@ export function GpuChip({ status }: { status: StatusDoc | undefined }) {
   );
 }
 
-function InstallPill({ enabled }: { enabled: boolean }) {
-  const { data } = useQuery({ ...installCurrentQuery(), enabled, refetchInterval: POLL_INSTALL_MS });
-  const install = data?.install;
+/**
+ * The install pill. `install/current` carries the progress; it is asked about every 2 s only while the strip's own status (polled anyway, and carrying `install`)
+ * says an install is on. With none, nothing is polled for it: the pill used to poll every 2 s, on every page, for as long as the tab was open.
+ */
+export function InstallPill({ enabled, active }: { enabled: boolean; active: boolean }) {
+  const { data } = useQuery({ ...installCurrentQuery(), enabled: enabled && active, refetchInterval: POLL_INSTALL_MS });
+  const install = active ? data?.install : undefined;
   if (!install || (install.status !== 'running' && install.status !== 'needs_input' && install.status !== 'paused')) return null;
   const fraction = install.progress.indeterminate ? null : install.progress.fraction;
   const text = install.status === 'needs_input'
@@ -107,11 +111,12 @@ export function TopBar({ onPalette, onWhy, signedIn }: { onPalette: () => void; 
         </IconButton>
       </span>
       <GpuChip status={status} />
-      <Link to="/screens" className={cn('inline-flex h-8 shrink-0 items-center rounded-pill border px-2 text-xs no-underline sm:px-3', needs ? 'border-ink text-ink' : 'border-line-2 text-ink-3')} aria-label={needs ? copy('ui.topbar.needs_you', { count: needs }) : copy('ui.topbar.needs_you_none')} data-needs-you={needs}>
+      {/* Until the first status arrives nothing is known: "Nothing needs you" would be a claim, so the chip keeps its place and is not shown. */}
+      <Link to="/screens" className={cn('inline-flex h-8 shrink-0 items-center rounded-pill border px-2 text-xs no-underline sm:px-3', needs ? 'border-ink text-ink' : 'border-line-2 text-ink-3', !status && 'invisible')} aria-label={needs ? copy('ui.topbar.needs_you', { count: needs }) : copy('ui.topbar.needs_you_none')} data-needs-you={needs}>
         <StatusPill kind="decision" word={needs ? copy('ui.topbar.needs_you', { count: needs }) : copy('ui.topbar.needs_you_none')} />
       </Link>
       <NoticesBell enabled={signedIn} />
-      <InstallPill enabled={signedIn} />
+      <InstallPill enabled={signedIn} active={Boolean(status?.install) && status?.install?.status !== 'interrupted'} />
       <IconButton
         label={isLight ? copy('ui.topbar.theme_to_dark') : copy('ui.topbar.theme_to_light')}
         variant="ghost"
