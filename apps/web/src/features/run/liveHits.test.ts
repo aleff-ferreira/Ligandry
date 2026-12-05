@@ -1,6 +1,33 @@
 // F019: the live panel keeps the best few molecules of each engine as scores arrive, not every score of the screen.
 import { describe, expect, it } from 'vitest';
-import { LIVE_TOP_K, addLiveHits, type LiveHitsByEngine, type LiveScoredHit } from './liveHits';
+import { LIVE_TOP_K, addLiveHits, hitsFromResultRows, type LiveHitsByEngine, type LiveScoredHit } from './liveHits';
+
+describe('hitsFromResultRows', () => {
+  const figure = { state: 'value', value: -8.2, unit: 'kcal/mol', direction: 'lower_better', basis: 'autodock-gpu', label: 'dG' };
+  const row = (ligand: string, cell: unknown) => ({ ligand, engines: { 'autodock-gpu': cell } });
+
+  it('reads the scored molecules of one engine, with the figure the server drew them with', () => {
+    const hits = hitsFromResultRows('autodock-gpu', [row('a', { status: 'done', score: figure, invalid: null })]);
+    expect(hits).toEqual([{ ligand: 'a', engine: 'autodock-gpu', score: -8.2, direction: 'lower_better', unit: 'kcal/mol', label: 'dG', scoreFigure: figure }]);
+  });
+
+  it('leaves out a molecule that failed, is invalid, has no number, or was not docked by that engine', () => {
+    const hits = hitsFromResultRows('autodock-gpu', [
+      row('failed', { status: 'failed', score: figure }),
+      row('invalid', { status: 'done', score: figure, invalid: 'ENGINE_DISAGREES' }),
+      row('nonfinite', { status: 'done', score: { state: 'nonfinite', value: null } }),
+      row('nocell', undefined),
+      { ligand: 'other-engine', engines: { gnina: { status: 'done', score: figure } } },
+      row('fine', { status: 'done', score: figure }),
+    ]);
+    expect(hits.map((h) => h.ligand)).toEqual(['fine']);
+  });
+
+  it('has nothing for an answer that is not a list of rows', () => {
+    expect(hitsFromResultRows('autodock-gpu', undefined)).toEqual([]);
+    expect(hitsFromResultRows('autodock-gpu', { rows: [] })).toEqual([]);
+  });
+});
 
 const hit = (ligand: string, score: number, engine = 'autodock-gpu', direction: LiveScoredHit['direction'] = 'lower_better'): LiveScoredHit => ({
   ligand,
