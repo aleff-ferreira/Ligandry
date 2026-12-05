@@ -1622,7 +1622,7 @@ def _repair_steps(comp: Component, prefix: Prefix, system: SystemInfo, mode: str
 
 @router.post("/components/{cid}/repair", response_model=jobapi.JobRef, status_code=202,
              responses={200: {"model": RepairPreviewOut, "description": "`preview: true`: the steps a repair or rebuild would run; nothing was started."},
-                        **answers.errors(404, 409, s409="`NOT_INSTALLED` (nothing to repair) or `E_LOCKED` (another installation is running)")})
+                        **answers.errors(404, 409, s409="`NOT_INSTALLED` (nothing to repair), `E_LOCKED` (another installation is running) or `E_RUN_ACTIVE` (a running screen uses it)")})
 def component_repair(cid: str, body: RepairIn) -> Any:
     """Repair re-runs the failing steps from the journal; rebuild is the hardware-bound rebuild (S42). `preview` lists the steps."""
     comp = _component_or_404(cid)
@@ -1672,7 +1672,7 @@ def component_repair(cid: str, body: RepairIn) -> Any:
 @router.delete("/components/{cid}", response_model=jobapi.JobRef, status_code=202,
                responses={200: {"model": RemovePreviewOut, "description": "`preview=1`: what goes, what stays and who needs it; nothing was removed."},
                           **answers.errors(404, 409, s404="No component has that id, or it is not installed.",
-                                           s409="`REFERENCED` (installed components need it and `force` is 0) or `E_LOCKED` (an installation is running)")})
+                                           s409="`REFERENCED` (installed components need it and `force` is 0), `E_LOCKED` (an installation is running) or `E_RUN_ACTIVE` (a running screen uses it)")})
 def component_remove(cid: str, force: int = Query(0), preview: int = Query(0), with_dependants: int = Query(0)) -> Any:
     """Remove a component (never the data folder, I-9). Preview says what goes, what stays and who needs it (3.14)."""
     comp = _component_or_404(cid)
