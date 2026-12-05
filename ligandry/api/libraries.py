@@ -536,15 +536,10 @@ def _relative(path: Path, d: Path) -> str:
         return Path(path).name
 
 
-def referenced_by(library_id: str) -> List[Dict[str, str]]:
-    """Runs whose stored configuration names this set."""
-    from ..targets import run_configs                                     # one reader of the run store for both stores
-    out = []
-    for run in run_configs():
-        cfg = run.get("config") or {}
-        if cfg.get("library_id") == library_id:
-            out.append({"run_id": run["id"], "name": run.get("name") or run["id"]})
-    return out
+def referenced_by(library_id: str, usage: Any = None) -> List[Dict[str, str]]:
+    """Runs whose stored configuration names this set. Pass the `usage` (`targets.run_usage()`) of a request that summarises several sets."""
+    from ..targets import run_usage                                       # one reader of the run store for both stores
+    return [{"run_id": run["id"], "name": run["name"]} for run in (usage or run_usage()).of_library(library_id)]
 
 
 # ---- rows and summaries -------------------------------------------------------------------------------
@@ -658,7 +653,7 @@ def _validation_state(store: LibStore) -> Tuple[Dict[str, Any], str, Optional[jo
     return validation, state, job
 
 
-def _summary(d: Path, store: LibStore, preview: int = PREVIEW) -> Dict[str, Any]:
+def _summary(d: Path, store: LibStore, preview: int = PREVIEW, usage: Any = None) -> Dict[str, Any]:
     funnel = store.funnel()
     validation, state, job = _validation_state(store)
     pending = state != "done"                      # until a check ends well the counts are not known and nothing is called valid
@@ -685,7 +680,7 @@ def _summary(d: Path, store: LibStore, preview: int = PREVIEW) -> Dict[str, Any]
             "validator": "pending" if pending else ("rdkit" if validation.get("validator") == "rdkit" else "syntax"),
             "needs_mapping": store.get_meta("needs_mapping") or [], "name_collisions": store.get_meta("name_collisions") or [],
             "supplied_pdbqt": supplied, "descriptors_ready": (not pending) and funnel["pending"] == 0 and validation.get("validator") == "rdkit",
-            "used_by": referenced_by(d.name), "is_example": bool(store.get_meta("is_example")),
+            "used_by": referenced_by(d.name, usage), "is_example": bool(store.get_meta("is_example")),
             "derived_from": store.get_meta("derived_from"), "selection": _selection_doc(store),
             "source": with_selection_coverage(store.get_meta("source") or {})}
 
@@ -1174,6 +1169,9 @@ async def upload_library(request: Request, files: List[UploadFile] = File(...), 
     if length and length.isdigit() and int(length) > MAX_UPLOAD_BYTES:
         raise api_error(413, "E_UPLOAD_TOO_LARGE", f"This upload is larger than the {MAX_UPLOAD_BYTES >> 30} GB limit.",
                         effect="Nothing was uploaded.", fixes=[Fix(id="split", label="Upload the set in parts", kind="navigate", to="molecules")])
+    if sum(up.size or 0 for up in files) > MAX_UPLOAD_BYTES:                 # a body that did not declare its length: the size the parser counted
+        raise api_error(413, "E_UPLOAD_TOO_LARGE", f"This upload is larger than the {MAX_UPLOAD_BYTES >> 30} GB limit.",
+                        effect="Nothing was uploaded.", fixes=[Fix(id="split", label="Upload the set in parts", kind="navigate", to="molecules")])
     d = _new_dir()
     try:
         saved, renamed = _save_parts(d / "uploads", files)
@@ -1361,7 +1359,9 @@ def _set_dirs() -> List[Path]:
 
 
 def _summaries(dirs: Sequence[Path]) -> List[Dict[str, Any]]:
-    return [{k: v for k, v in _summary(d, _store(d), preview=0).items() if k != "preview"} for d in dirs]
+    from ..targets import run_usage
+    usage = run_usage()                                                   # the screens that use each set: one read of the run store for the list
+    return [{k: v for k, v in _summary(d, _store(d), preview=0, usage=usage).items() if k != "preview"} for d in dirs]
 
 
 @router.get("", response_model=Union[List[LibrarySummary], LibraryPage],

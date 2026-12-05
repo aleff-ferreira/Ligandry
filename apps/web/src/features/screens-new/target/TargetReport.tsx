@@ -7,12 +7,15 @@ import { useState } from 'react';
 import { API_ORIGIN, fetchText, type ReceptorChoices } from '../../../shared/api';
 import { formatCount, formatDecimal, formatHash } from '../../../shared/lib';
 import { copy } from '../../../shared/messages';
-import { planField, restoreLabel, useReceptorEdits } from '../../../shared/plan';
+import { NoticeRow, planField, restoreLabel, useReceptorEdits } from '../../../shared/plan';
 import { Button, Checkbox, EvidenceChip, Select, SettingMeta, StatusPill, Tag, TermHelp } from '../../../shared/ui';
 import { ViewerShell } from '../../../shared/viewer';
 import { heteroCards } from './heteroCards';
 import type { NormalizedReceptor } from './model';
 import { AdditivesSetting, HydrogensDefault, PhSetting, WatersSetting } from './TargetSettings';
+
+/** Notices of the receptor that the report already says in the row they belong to (gaps, models, waters, kept additives and cofactors): not repeated below. */
+const SAID_IN_PLACE = new Set(['T-GAPS', 'T-NMR', 'T-WATER', 'T-ADDITIVES-KEPT', 'T-HETERO-KEEP-UNVERIFIED']);
 
 export interface TargetReportProps {
   receptor: NormalizedReceptor;
@@ -47,6 +50,7 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
   const keptProteinCount = proteinChains.filter((c) => c.keep).length;
   const totalResidues = receptor.chains.reduce((sum, c) => sum + c.residues, 0);
   const allGaps = receptor.chains.flatMap((c) => c.gaps.map((g) => ({ chain: c.id, ...g })));
+  const shownNotices = receptor.notices.filter((n) => (n.severity === 'heads_up' || n.severity === 'blocker') && !SAID_IN_PLACE.has(n.code));
 
   const structureQuery = useQuery({
     queryKey: ['receptor-structure', receptor.id, viewMode],
@@ -406,6 +410,19 @@ export function TargetReport({ receptor, onPatchChoices, onHeteroDecision, onPre
           ) : null}
         </div>
       </div>
+
+      {/* What the server noticed that no row above says: the preparation kept a histidine off a metal, a chosen form puts a hydrogen on the
+          nitrogen a metal binds (T-HIS-METAL-*), and the like. Heads-ups and blockers only; the rows above carry the rest. */}
+      {shownNotices.length > 0 ? (
+        <div className="space-y-2 border-b border-line pb-4" data-target-notices="">
+          <h3 className="text-sm font-[600] text-ink">{copy('plan.target.report.notices')}</h3>
+          <ul className="space-y-2">
+            {shownNotices.map((n) => (
+              <NoticeRow key={n.id} notice={n} />
+            ))}
+          </ul>
+        </div>
+      ) : null}
 
       {/* 3D preview */}
       <div className="space-y-2">
