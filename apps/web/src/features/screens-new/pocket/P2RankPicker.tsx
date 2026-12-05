@@ -1,19 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { API_ORIGIN, UPLOAD_HEADERS, toAppError } from "../../../shared/api";
+import { api, unwrap } from "../../../shared/api";
 import { copy } from "../../../shared/messages";
 import { SoftLink } from "../../../shared/plan";
 import { Button } from "../../../shared/ui";
 
-type Pocket = { id: string; rank: number; probability: number; residues: string[] };
-type Prediction = { available: boolean; scanned: boolean; pockets: Pocket[] };
-
-async function request(receptorId: string, method: "GET" | "POST"): Promise<Prediction> {
-  const url = API_ORIGIN + "/api/receptors/" + encodeURIComponent(receptorId) + "/pockets/p2rank";
-  const response = await fetch(url, { method, headers: method === "POST" ? UPLOAD_HEADERS : undefined });
-  const data = await response.json();
-  if (!response.ok) throw toAppError(response.status, data, API_ORIGIN);
-  return data;
-}
+// What P2Rank is available for and what it predicted for this preparation (API_CONTRACT 5.8a): the typed client's own documents.
+const request = async (receptorId: string, method: "GET" | "POST") => {
+  const init = { params: { path: { id: receptorId } } };
+  return method === "GET"
+    ? unwrap(await api.GET("/api/receptors/{id}/pockets/p2rank", init))
+    : unwrap(await api.POST("/api/receptors/{id}/pockets/p2rank", init));
+};
 
 export function P2RankPicker({ receptorId, revision, fitting, onFit }: {
   receptorId: string; revision: number; fitting: boolean; onFit: (id: string) => void;
