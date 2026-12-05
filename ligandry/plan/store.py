@@ -209,21 +209,26 @@ class PlanStore:
             return False
 
 
-def open_decision_count(draft: Dict[str, Any], data: Path) -> int:
-    """How many Decisions still wait for a person in the Plan last computed for a stored draft (`draft.plan.plan_id`).
+def open_decisions_of(draft: Dict[str, Any], data: Path) -> List[Dict[str, Any]]:
+    """The Decisions that still wait for a person in the Plan last computed for a stored draft (`draft.plan.plan_id`).
 
     A draft holds only the person's answers (`{decision id: {option, at}}`); the Decisions are the Plan's, and the Plan
     that counts is the one the draft links to, which the wizard recomputes on every edit. A draft that started its screen,
     has no Plan yet, or whose Plan is gone or unreadable needs nothing. Open means required and not answered, as in
     `plan.decisions.open_decisions` and the page's own count."""
     if draft.get("status") == "started":
-        return 0
+        return []
     link = draft.get("plan")
     plan_id = link.get("plan_id") if isinstance(link, dict) else None
     if not plan_id:
-        return 0
+        return []
     try:
         plan = PlanStore(data).load(plan_id)
     except (NotFound, ValueError, OSError):
-        return 0
-    return sum(1 for d in plan.get("decisions") or [] if isinstance(d, dict) and d.get("required", True) and not d.get("answered_by"))
+        return []
+    return [d for d in plan.get("decisions") or [] if isinstance(d, dict) and d.get("required", True) and not d.get("answered_by")]
+
+
+def open_decision_count(draft: Dict[str, Any], data: Path) -> int:
+    """How many Decisions wait for a person in the Plan last computed for a stored draft (see `open_decisions_of`)."""
+    return len(open_decisions_of(draft, data))
