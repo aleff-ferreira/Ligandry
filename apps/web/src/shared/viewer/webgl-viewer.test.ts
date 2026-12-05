@@ -12,10 +12,15 @@ const gpu = vi.hoisted(() => ({
   log: [] as string[],
   /** The GPU cannot make the target of an image: renderToPixels throws, as the real one does when the framebuffer is incomplete. */
   failImage: false,
+  /** The renderer cannot be made (a shader that does not compile, a driver that refuses): its constructor throws, as the real one does. */
+  failConstruct: false,
 }));
 
 vi.mock('./gl/renderer', () => ({
   Renderer: class {
+    constructor() {
+      if (gpu.failConstruct) throw new Error('viewer: the shaders did not compile');
+    }
     maxTargetSize = 4096;
     setPart(id: string, data: unknown): void {
       gpu.log.push(`${id}:${data ? 'set' : 'null'}`);
@@ -131,6 +136,7 @@ beforeEach(() => {
   gpu.parts.clear();
   gpu.log.length = 0;
   gpu.failImage = false;
+  gpu.failConstruct = false;
   contexts.created = 0;
   contexts.released = 0;
   vi.useFakeTimers();
@@ -354,6 +360,14 @@ describe('giving the WebGL context back when the viewer goes (F222)', () => {
       expect(hooks.onLifecycle).not.toHaveBeenCalledWith('lost');
     }
     expect(contexts.created).toBe(contexts.released);
+  });
+
+  // N010: a viewer that cannot be made has no dispose to give its context back; the stage that failed is taken out of the page and Try again makes a new canvas.
+  it('gives the context back when the renderer cannot be made, and still says why', () => {
+    gpu.failConstruct = true;
+    expect(() => makeStage()).toThrow('the shaders did not compile');
+    expect(contexts.created).toBe(1);
+    expect(contexts.released).toBe(1);
   });
 
   it('keeps the context of a canvas that is still in the page: it can be given to a new viewer, which a context lost on purpose could not serve', () => {
