@@ -646,7 +646,7 @@ def _direction_of(source: str, table: shaped.ResultsTable) -> Optional[str]:
             cell = row["engines"].get(engine)
             if cell and cell.get("direction"):
                 return cell["direction"]
-        return table.metrics.get(engine, {}).get("direction")
+        return table.metrics.get(engine, {}).get("direction") or shaped.score_metadata(engine, table.run).get("direction")
     if field in ("ligand_efficiency", "lle"):
         return "higher_better"
     return (shaped.EXTRA_META.get(field) or {}).get("direction")
@@ -800,8 +800,8 @@ def results(run_id: str, preset: Optional[str] = None, method: Optional[str] = Q
         out: Dict[str, Any] = {"results": rows}
         if weights or preset or st.get_ranking(run_id):                 # the shaped table is built only for a ranking to combine
             ranked = ranked_table_for(run_id, preset, method, weights)
-            if ranked.recipe is not None:
-                out["ranking"] = ranked.ranking
+            if ranked.recipe is not None:                               # the envelope's entries say which molecules are on the Pareto front
+                out["ranking"] = consensus.combine(ranked.score_table(derived=True), ranked.recipe_terms(), ranked.recipe["method"])
         return out
     table = ranked_table_for(run_id, preset, method, weights)
     clauses = shaped.split_filters(filter)

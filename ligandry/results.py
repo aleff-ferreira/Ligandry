@@ -428,7 +428,7 @@ class ResultsTable:
         view = self._views.get(signature)
         if view is not None:
             return view
-        ranking = consensus.combine(self.score_table(derived=True), terms, method)
+        ranking = consensus.combine(self.score_table(derived=True), terms, method, pareto=False)       # the front is not shown here and costs N^2 at worst
         position: Dict[str, int] = {}
         for entry in ranking:
             if entry["complete"]:
@@ -852,8 +852,9 @@ def comparability(table: ResultsTable) -> Dict[str, Any]:
             if cell.get("status") != "done":
                 continue
             flex = cell.get("flex") or {}
-            key = f"{flex.get('mode', 'flexible')}:{(flex.get('options_hash') or '')[:8]}:{'rigid' if flex.get('free_bonds') == 0 else 'moving'}"
-            fingerprints[key] = fingerprints.get(key, 0) + 1
+            if flex:                                                       # a result saved without its flexibility record says nothing either way
+                key = f"{flex.get('mode', 'flexible')}:{(flex.get('options_hash') or '')[:8]}:{'rigid' if flex.get('free_bonds') == 0 else 'moving'}"
+                fingerprints[key] = fingerprints.get(key, 0) + 1
             if cell.get("engine_version"):
                 versions.setdefault(engine, set()).add(str(cell["engine_version"]))
             if cell.get("seeds") is not None:

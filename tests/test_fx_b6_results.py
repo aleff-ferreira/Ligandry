@@ -114,8 +114,10 @@ def test_f199_saving_a_ranking_makes_it_the_ranking_of_the_table_the_csv_the_wor
     assert [r["combined"]["value"] for r in page["rows"]] == pytest.approx([0.8, 0.5, 0.2])
     assert page["ranking"]["source"] == "saved" and page["ranking"]["method"] == "minmax"
     assert c.get(f"/api/runs/{rid}/results/c").json()["rank"] == {"position": 1, "of": 3, "top_pct": 33.33}
+    assert {e["ligand"]: e["rank"] for e in c.get(f"/api/runs/{rid}/ranking").json()["ranking"]} == ranks(page)      # the Consensus page and the table agree (AC-CONSENSUS-01)
     envelope = c.get(f"/api/runs/{rid}/results").json()
     assert [e["ligand"] for e in envelope["ranking"]] == ["c", "b", "a"]
+    assert [e["pareto"] for e in envelope["ranking"]] == [True, True, True]          # a is best on energy, c on CNN, b between: nobody dominates anybody
 
     rows = csv_rows(c.get(f"/api/runs/{rid}/results.csv").text)
     assert rows[0][:5] == ["ligand", "combined_score", "complete", "autodock-gpu.score", "gnina.cnn_affinity"]
@@ -154,6 +156,16 @@ def test_f199_the_saved_method_is_used_unless_the_request_names_one(api):
     assert c.get(f"/api/runs/{rid}/results?limit=5&method=bogus").status_code == 422
 
 
+def test_f199_ranking_a_table_does_not_compute_the_pareto_front_which_costs_n_squared(monkeypatch):
+    from ligandry import consensus
+    monkeypatch.setattr(consensus, "pareto_optimal", lambda *a, **k: (_ for _ in ()).throw(AssertionError("the Pareto front was computed")))
+    view = plain_table(50).with_recipe([consensus.Term("autodock-gpu.score", 1.0, False)])          # lower energy is better: L0000 first
+    assert [e["ligand"] for e in view.ranking][:3] == ["L0000", "L0001", "L0002"] and "pareto" not in view.ranking[0]
+    assert view.rows[0]["rank"] == 1 and view.rows[49]["rank"] == 50 and view.base.rows[49]["rank"] == 50
+    assert consensus.combine({"a": {"x.score": 1.0}, "b": {"x.score": 2.0}}, [consensus.Term("x.score", 1.0, False)], pareto=False)[0] == {
+        "ligand": "a", "combined_score": 1.0, "complete": True, "x.score": 1.0}
+
+
 # ---- F086: the ligand-efficiency recipe has its column, and higher efficiency ranks first --------------------------------
 def test_f086_the_efficiency_recipe_ranks_on_ligand_efficiency_higher_first(api):
     c, _ = api
@@ -173,6 +185,11 @@ def test_f086_the_efficiency_recipe_ranks_on_ligand_efficiency_higher_first(api)
     assert order(page) == ["a", "b", "c"]
     assert [r["combined"]["value"] for r in page["rows"]] == pytest.approx([0.35 + 0.3 * 5 / 7, 0.55, 0.45])
     assert ranks(page) == {"a": 1, "b": 2, "c": 3}
+    rows = csv_rows(c.get(f"/api/runs/{rid}/results.csv", params={"preset": "efficiency_consensus"}).text)       # the export has the column and the score
+    column = rows[0].index("autodock-gpu.ligand_efficiency")
+    assert [(r[0], r[column]) for r in rows[1:]] == [("a", "0.8"), ("b", "0.3"), ("c", "1.0")] and all(r[1] for r in rows[1:])
+    sheet = zipfile.ZipFile(io.BytesIO(c.get(f"/api/runs/{rid}/results.xlsx", params={"preset": "efficiency_consensus"}).content)).read("xl/worksheets/sheet1.xml").decode()
+    assert "autodock-gpu.ligand_efficiency (kcal/(mol·atom))" in sheet
 
 
 def test_f086_every_recipe_can_be_built_from_a_real_table_and_the_two_catalogues_agree(api):
@@ -295,8 +312,9 @@ def test_f101_a_notice_a_replaced_result_and_new_metadata_change_what_the_table_
     st.add_notice(rid, {"id": "FX-1", "severity": "warning", "title": "t", "subject": {"kind": "ligand", "id": "a"}}, engine="autodock-gpu")
     assert cell()["notices"] == ["FX-1"]                                                  # a notice moved neither the result count nor its stamps
     # the host clock steps back: the result saved again carries an older stamp than the newest one of the screen, the count is the same
+    import types
     newest = max(r["updated"] for r in st.results(rid))
-    monkeypatch.setattr(runstore.time, "time", lambda: newest - 5.0)
+    monkeypatch.setattr(runstore, "time", types.SimpleNamespace(time=lambda: newest - 5.0))      # the store's clock only: it uses nothing else of `time`
     st.save_result(rid, Result("a", "autodock-gpu", score=-12.0))
     assert cell()["score"]["value"] == -12.0 and c.get(f"/api/runs/{rid}/results?limit=10").json()["rows"][0]["ligand"] == "a"
     assert c.get(f"/api/runs/{rid}/results/summary").json()["per_engine"]["autodock-gpu"]["best"]["value"] == -12.0
@@ -315,6 +333,29 @@ def test_f098_a_page_cell_carries_the_na_tz_reading_that_flags_the_row(api):
     assert row["flags"] == ["ADG-NA-TZ-CAPTURE"]
     assert row["engines"]["autodock-gpu"]["na_tz"] == reading
     assert c.get(f"/api/runs/{rid}/results/m1").json()["engines"]["autodock-gpu"]["na_tz"] == reading
+
+
+# ---- the table's score table is the one the database gives, so the CSV columns stay what they were (F100, F086) -----------------------------
+def test_the_score_table_of_a_shaped_table_equals_the_one_read_from_the_database(api):
+    from ligandry.api.results import table_for
+    c, _ = api
+    st = store()
+    plan = [{"name": n, "heavy_atoms": 10} for n in "abcd"]                    # heavy atoms are known: the efficiencies exist, and stay out of the plain table
+    rid = st.create_run("fx-b6", {"engines": [{"engine_id": "autodock-gpu"}, {"engine_id": "gnina"}], "receptor": "/x.pdbqt", "ligands": plan})
+    st.save_result(rid, Result("a", "autodock-gpu", score=-9.0, extras={"ki_uM": 1.0, "n_poses": 100.0}))
+    st.save_result(rid, Result("a", "gnina", score=-8.0, extras={"cnn_affinity": 5.0}))
+    st.save_result(rid, Result("b", "autodock-gpu", error="boom"))                                   # failed
+    st.save_result(rid, Result("b", "gnina", score=-7.0, extras={"cnn_affinity": 4.0}))
+    st.save_result(rid, Result("c", "autodock-gpu", score=-6.0, extras={"ki_uM": 9.0}), flex={"valid": False, "flags": []})   # invalid: counts as missing
+    st.mark_skipped(rid, "c", "gnina", "by your choice")                                              # skipped
+    st.save_result(rid, Result("d", "autodock-gpu", score=-5.0))                                      # gnina never saw it
+    st.set_status(rid, "done")
+    table = table_for(rid)
+    assert table.score_table() == st.score_table(rid)
+    assert table.score_table(derived=True)["a"]["autodock-gpu.ligand_efficiency"] == 0.9            # 9.0 kcal/mol over 10 heavy atoms
+    assert "autodock-gpu.ligand_efficiency" not in table.score_table(derived=True)["c"]               # an invalid result has no efficiency
+    header = csv_rows(c.get(f"/api/runs/{rid}/results.csv").text)[0]
+    assert not [h for h in header if "efficiency" in h or h.endswith(".lle")]
 
 
 # ---- F087: the hit list is never silently cut ------------------------------------------------------------------------------
