@@ -110,6 +110,24 @@ describe('PocketDiagram2D distances and clashes', () => {
     expect(container.querySelector('[data-diagram-truncated]')?.textContent).toBe('Showing 14 of 20 pocket residues: strongest interactions first, then closest.');
   });
 
+  // N032: the server types a contact between a receptor metal and a donor as `metal_coordination` (B6); the diagram used to read it as a proximity.
+  it('N032: draws a metal coordination as its own kind, the strongest a residue can have, with its words, its distance and a glyph', () => {
+    const contacts: PocketContact[] = [
+      { residue: 'ZN A 301', atoms: 'ZN — O17', distance_A: 2.1, interaction: 'metal_coordination' },
+      { residue: 'ZN A 301', atoms: 'ZN — N3', distance_A: 2.0, interaction: 'hbond' },
+      { residue: 'GLU A 18', atoms: 'OE1 — N3', distance_A: 2.84, interaction: 'salt_bridge' },
+    ];
+    const nodes = buildPocketNodes(contacts);
+    expect(nodes.find((n) => n.residue === 'ZN A 301')).toMatchObject({ interaction: 'metal_coordination', distance: 2.1 });
+    const { container } = render(<PocketDiagram2D ligandName="L" contacts={contacts} />);
+    expect(screen.getByText('Metal coordination')).not.toBeNull();
+    expect(screen.queryByText('Proximity')).toBeNull();
+    expect(labelsOf(container, 'ZN A 301')).toEqual(['2.10 Å']);
+    expect(container.querySelector('[data-diagram-spoke="ZN A 301"] [data-diagram-glyph="metal_coordination"]')).not.toBeNull();
+    // it is a directional contact: it counts among them in the figure's name
+    expect(screen.getByRole('img', { name: 'L: 2 pocket residues within cutoff (2 directional contacts)' })).not.toBeNull();
+  });
+
   it('says nothing about truncation when every residue is drawn', () => {
     const { container } = render(<PocketDiagram2D ligandName="L" contacts={MIXED} />);
     expect(container.querySelector('[data-diagram-truncated]')).toBeNull();
