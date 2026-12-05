@@ -64,10 +64,11 @@ def _embed(path: Path, delimiter: str) -> str:
 
 
 def _here(slurm: bool) -> str:
-    """The shell word for the folder that relative file names are read from."""
-    if slurm:
-        return '"${SLURM_SUBMIT_DIR:-$PWD}"'                       # SLURM runs a copy of the script from its spool folder
-    return '"$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"'
+    """The shell word for the folder that relative file names are read from: the folder that holds the script. SLURM runs a copy of the
+    script from its spool folder, so a batch script reads from the folder `sbatch` was run from (`SLURM_SUBMIT_DIR`), and from its own
+    folder when bash runs the file outside SLURM."""
+    own = '$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)'
+    return f'"${{SLURM_SUBMIT_DIR:-{own}}}"' if slurm else f'"{own}"'
 
 
 def _grid_npts(config: Dict[str, Any], spacing: float, default: Optional[Tuple[int, int, int]] = None) -> Tuple[int, int, int]:

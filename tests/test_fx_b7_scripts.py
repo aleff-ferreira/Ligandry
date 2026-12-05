@@ -290,6 +290,12 @@ def test_the_script_in_the_zip_finds_its_inputs_from_any_directory(home, tools, 
         assert proc.returncode == 0, f"from {where}: " + proc.stdout[-1200:] + proc.stderr[-1200:]
         assert "prepared 2 ligand(s)" in proc.stdout and (folder / "ligandry_run" / "results.csv").is_file()
         assert [c["tool"] for c in tools.calls()].count("autodock_gpu") == 1
+    if fmt == "slurm":                                       # a person trying the sbatch file with bash, outside SLURM: it still knows its own folder
+        tools.clear()
+        shutil.rmtree(folder / "ligandry_run", ignore_errors=True)
+        proc = run_script(folder / name, home / "somewhere else", tools)
+        assert proc.returncode == 0, proc.stdout[-1200:] + proc.stderr[-1200:]
+        assert (folder / "ligandry_run" / "results.csv").is_file()
 
 
 def test_a_missing_input_is_said_by_the_script_not_by_a_traceback(home, tools):

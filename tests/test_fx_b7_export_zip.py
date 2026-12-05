@@ -209,6 +209,7 @@ def test_the_shipped_record_states_its_hash_recipe_and_both_hashes(client):
     verdict = R.verify_shipped(shipped)
     assert verdict["matches_declared"] is True and verdict["recomputed"] == hashes["content_hash"]      # the file is intact
     assert hashes["redacted"] is True and verdict["matches_record_hash"] is False and hashes["content_hash"] != record["record_hash"]
+    assert hashes["redacted_fields"] == ["/observed/commands/apifake/0"]                # the one string whose server folder was replaced: nothing else differs
     assert R.verify_shipped({**shipped, "sentence_plain": "something else"})["matches_declared"] is False
 
 
@@ -222,6 +223,7 @@ def test_a_shipped_record_without_server_paths_re_hashes_to_the_sealed_hash(tmp_
     shipped["export"] = {"what": {"kind": "all"}, "molecules": 2, "hashes": R.export_hashes(sealed, sealed)}
     verdict = R.verify_shipped(shipped)
     assert verdict["matches_record_hash"] is True and verdict["matches_declared"] is True and shipped["export"]["hashes"]["redacted"] is False
+    assert shipped["export"]["hashes"]["redacted_fields"] == []
     assert R.verify_shipped({**shipped, "notes": {"text": "edited later", "tags": [], "updated_at": None}})["matches_record_hash"] is True   # notes are outside the hash
 
 
@@ -233,3 +235,36 @@ def test_a_record_hash_does_not_change_for_a_record_sealed_before_this_check_exi
     sealed = R.finish(R.seal(PLAN, "run1", {}, run_folder=tmp_path / "run1"), {"id": "run1", "status": "done", "finished": 1.0, "meta": {}}, [])
     body = {k: v for k, v in sealed.items() if k not in ("notes", "record_hash")}
     assert sealed["record_hash"] == hashlib.sha256(R.canonical_json(body).encode()).hexdigest()
+
+
+# ---- F104: the plain script door has no server path either -----------------------------------------------------------------------------
+def test_the_script_door_names_the_receptor_by_file_name_never_by_server_path(client):
+    c, tmp = client
+    rid = start(c, tmp, box={"center": [1, 2, 3], "size": [20, 20, 20]})["id"]
+    wait_done(c, rid)
+    for body in ({"run_id": rid}, {"run_id": rid, "format": "slurm"}, {"run_id": rid, "flavor": "thesis"}):
+        text = c.post("/api/export/script", json=body).text
+        assert str(tmp) not in text, body
+        line = next(l for l in text.splitlines() if l.startswith(("RECEPTOR=", "# RECEPTOR=")))
+        assert line.split("=", 1)[1].split()[0] == "rec.pdb", body
+
+
+# ---- F111: engine output files that share a name are kept apart, not refused and not overwritten ------------------------------------------
+def test_engine_outputs_with_the_same_name_go_into_one_folder_per_molecule(home, monkeypatch):
+    rid = make_screen(home, [{"engine_id": "dynamicbind", "params": {}}], ligands=[{"name": "ethanol", "smiles": "CCO"}, {"name": "benzene", "smiles": "c1ccccc1"}])
+    files = {}
+    for lig in ("ethanol", "benzene"):
+        folder = home / "engine" / lig
+        folder.mkdir(parents=True)
+        files[lig] = folder / "rank1_ligand.sdf"
+        files[lig].write_text(f"pose of {lig}\n")
+    unique = home / "engine" / "ethanol.log"
+    unique.write_text("log\n")
+    monkeypatch.setattr(zipper, "_engine_outputs",
+                        lambda table, names: [("ethanol", "dynamicbind", files["ethanol"]), ("benzene", "dynamicbind", files["benzene"]), ("ethanol", "dynamicbind", unique)])
+    out = home / "engine.zip"
+    zipper.build(rid, {"include": {**POSES_ONLY, "best_pose_sdf": False, "all_poses": None, "pdbqt_poses": False, "engine_outputs": True}}, ["ethanol", "benzene"], out)
+    with zipfile.ZipFile(out) as zf:
+        members = {n.split("/", 1)[1]: zf.read(n).decode() for n in zf.namelist() if "/engine_outputs/" in n}
+    assert members == {"engine_outputs/dynamicbind/ethanol/rank1_ligand.sdf": "pose of ethanol\n", "engine_outputs/dynamicbind/benzene/rank1_ligand.sdf": "pose of benzene\n",
+                       "engine_outputs/dynamicbind/ethanol.log": "log\n"}
