@@ -1060,6 +1060,8 @@ def _read_runs(columns: str, json_paths: Sequence[str] = ()) -> Tuple[List[str],
     con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)
     try:
         have = {r[1] for r in con.execute("PRAGMA table_info(runs)")}
+        if not have:                                                       # a database that exists but holds no `runs` table (yet): no runs
+            return [], []
         wanted = [c.strip() for c in columns.split(",") if c.strip()]
         select = [c if c in have else f"NULL AS {c}" for c in wanted]
         names = list(wanted)

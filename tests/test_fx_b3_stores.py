@@ -76,7 +76,7 @@ def test_a_page_of_the_list_summarises_only_its_sets(client, monkeypatch):
     assert sorted(order) == sorted(ids)
     seen = []
     real = libraries._summary
-    monkeypatch.setattr(libraries, "_summary", lambda d, store, preview=libraries.PREVIEW: (seen.append(d.name), real(d, store, preview))[1])
+    monkeypatch.setattr(libraries, "_summary", lambda d, store, preview=libraries.PREVIEW, usage=None: (seen.append(d.name), real(d, store, preview, usage))[1])
     first = client.get("/api/libraries", params={"limit": 2}).json()
     assert [r["id"] for r in first["rows"]] == order[:2] and first["total"] == 6 and first["next_cursor"]
     assert sorted(seen) == sorted(order[:2])                                              # two summaries for two rows, not six
