@@ -3,8 +3,8 @@
 Status: binding contract for every endpoint and event the interface specified in `docs/UX_SPEC.md` needs and the
 current API does not provide or provides differently. Written 2026-10-14 against the uncommitted working tree of
 `/home/aleff/vs/Ligandry` (version 0.1.0). Owner review pending. The application (version 0.3.7) serves every operation
-below; the operations, status codes and response fields were reconciled with its OpenAPI document on 2026-12-05
-(section 0.1).
+below; the operations, status codes and response fields were reconciled with its OpenAPI document on 2026-12-05 and again
+after the fixes of that day's third and fourth waves, CellGemma and the browser pass (section 0.1).
 
 The product is called **Ligandry**. No earlier working name is used anywhere in the contract, in field names or in copy.
 
@@ -32,6 +32,11 @@ The product is called **Ligandry**. No earlier working name is used anywhere in 
   operation (172) is listed there, and status codes, error codes and the response fields the
   response models declare were brought in line **[code]**. Fields that a model does not declare (the audit, the record and
   the engine document carry more than their models list) were not compared with live payloads.
+- **Second reconciliation, 2026-12-05 (late).** The fixes merged since (per-band engine values, the `salts` Decision, the
+  upload guard, redacted Records, the installer's network settings, `GET /api/home/attention` and its reset, `not_applied` in the
+  settings, CellGemma) were read in the code and written into the sections they belong to; the operations now number **174**
+  (two were added, none removed). `packages/api-client/openapi.json` is kept equal to the served operations by
+  `tests/test_contract_parity.py`; this text is for people and is not compared by a test **[code]**.
 
 ### 0.2 Scope
 
@@ -2012,7 +2017,7 @@ answers an `over_limit` Decision with `skip_engine` and the remainder Decision w
 `POST` **201** `Policy`; `PUT` **200**; `DELETE` **200** `{ ok: true }` (never changes a finished screen's Record).
 Files: new `ligandry/plan/policies.py` (`<data>/policies.json`).
 
-### 7.10 `GET /api/home`, `POST /api/home/attention/{id}/snooze`
+### 7.10 `GET /api/home`, `GET /api/home/attention`, `POST /api/home/attention/{id}/snooze`, `DELETE /api/home/attention/snoozes`
 
 The next best action, computed on the server (AC-HOME-03): the page renders `rule_id` and the card and holds no rule of its own. The routes are
 served by `ligandry/api/plan.py`; the computation is `ligandry/api/home.py`.
@@ -2020,7 +2025,7 @@ served by `ligandry/api/plan.py`; the computation is `ligandry/api/home.py`.
 interface HomeDoc {
   rule_id: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8
   card: { title: string; body: string; primary: Fix; secondary: Fix | null; values: Record<string, string | number> }
-  attention: { id: string; code: string; text: string; blocking: boolean; snoozed_until: Timestamp | null; fix: Fix }[]   // at most 3 shown; `attention_more` counts the rest
+  attention: AttentionItem[]                          // at most 3 shown, not counting the item the card is already about; `attention_more` counts the rest
   attention_more: number
   computer: { line: string; details_url: '/api/system' }   // 'Ubuntu 24.04 (WSL2) – NVIDIA RTX 5070 Laptop, 8 GB – 444 GB free – 24 threads'; 'no graphics card' in place of the GPU part when none was found
   recent: { id: Id; name: string; status: string; finished_at: Timestamp | null; flags: number }[]   // the three newest screens; flags = failed + skipped, as GET /api/runs counts
@@ -2037,9 +2042,18 @@ ever the card (rules 1 and 2), never an item.
 
 An attention item is an unresolved notice computed from what the server knows now; nothing is stored but the snoozes. Its `id` is `<code>:<subject>`: `S42:machine` (a build for another
 machine: blocking), `<code>:<engine>` with the code of the engine's own record (`E_LIB_MISSING`, `E_WRONG_ARCH`, `E_EXEC_FORMAT`, `E_SELFTEST_FAILED`, `S35`: an engine that needs repair or a rebuild is blocking
-only when no other engine is usable), `ENG-STALE:<engine>` (no self-test, one older than 7 days, or another GPU), `DISK-LOW:data`, `DRAFT-DECISIONS:<draft id>` and
-`RUN-STOPPED:<run id>`. A snoozed item is left out of `attention`, of `attention_more`, of the notices bell and of `GET /api/status`.`attention` until its date, so `snoozed_until` is
-always null in this list. Timestamps of this document are ISO UTC with milliseconds and `Z` (`finished_at`, `drafts[].updated_at`).
+only when no other engine is usable), `ENG-STALE:<engine>` (an engine that has a self-test and has no passing one on record, or one older than 7 days, or another GPU; an engine that has
+no self-test at all, Vina-GPU today, is never listed: its state stays `check_again` and there is nothing to run), `DISK-LOW:data`, `DRAFT-DECISIONS:<draft id>` and
+`RUN-STOPPED:<run id>`. A snoozed item is left out of `attention`, of `attention_more`, of `GET /api/home/attention`, of the notices bell and of `GET /api/status`.`attention` until its date, so
+`snoozed_until` is always null in these lists. Timestamps of this document are ISO UTC with milliseconds and `Z` (`finished_at`, `drafts[].updated_at`).
+
+```ts
+interface AttentionItem { id: string; code: string; text: string; blocking: boolean; snoozed_until: Timestamp | null; fix: Fix }
+```
+
+`GET /api/home/attention` (`getAttention`) → **200** `{ items: AttentionItem[] }`: **every** item that is not snoozed, most pressing first (a build for another machine, engines that cannot
+start, a low data disk, stale self-tests, drafts that wait for a person, screens that stopped), in the shape of Home's items and **including the one Home's card is about**, which Home
+leaves out of its own three. It is the list the notices bell shows: its length is `GET /api/status`.`attention`, so the number on the bell and the list under it cannot disagree. No query, no body.
 
 `POST /api/home/attention/{id}/snooze` body `{ days: 7 }` (7 is the only value) → **200** `{ ok: true, snoozed_until: string }`: the item is hidden for 7 days and comes back sooner only if it resolved and
 happened again. Errors: **404** `E_NOT_FOUND` (no item has that id now: it may have resolved), **409** `BLOCKING` (the item blocks what the person came to do and cannot be snoozed; `fixes` names
@@ -2100,6 +2114,10 @@ interface Receipt {
   claim: 'free_bonds' | 'box' | 'seed' | 'engine_version' | 'runs_and_stop_reason' | 'search_budget' | 'protein_used' | 'command' | 'frozen_bonds_held' | 'pose_inside_box' | 'files' | 'device'
   subject: { ligand: string | null; engine: EngineId | null; batch: string | null }
   planned: Figure | string | object; observed: Figure | string | object | null
+
+`DELETE /api/home/attention/snoozes` (`clearAttentionSnoozes`; Settings, Advanced, "Reset snoozed notices") → **200** `{ ok: true, cleared: number }`: forgets every snooze (the file goes with them: nothing else
+is in it), so each notice is listed again on Home, in the bell and in the status count. `cleared` is how many notices were still snoozed and are listed again; a snooze that had run out hid nothing and is not
+counted, a damaged file is cleared too and counts none. A notice that resolved meanwhile is simply not there. The route has the guards of every mutating route (the session, `Host` and `Origin`, 1.1).
   verdict: 'confirmed' | 'differs' | 'not_verifiable' | 'not_applicable' | 'pending'
   reason: string | null                                   // 'GNINA does not report this'
   source: { file: string | null; line: number | null; field: string | null }
@@ -3098,7 +3116,7 @@ Open items the implementation must settle (each is a line in `docs/CONTRACTS_CHA
 
 ## Appendix A. Endpoint index (generated from the headings and tables of sections 4 to 10)
 
-172 operations in this contract: 149 new, 23 changed. `GET /api/health` is described in section 12. The last column is the module that serves the operation **[code]**.
+174 operations in this contract: 151 new, 23 changed. `GET /api/health` is described in section 12. The last column is the module that serves the operation **[code]**.
 
 | Method | Path | Status | Section | Owner module |
 |---|---|---|---|---|
@@ -3274,3 +3292,5 @@ Open items the implementation must settle (each is a line in `docs/CONTRACTS_CHA
 | `GET` | `/api/validity/reference` | new | 9.6 | `ligandry/api/validity.py` |
 | `GET` | `/api/samples` | new | 10.1 | `ligandry/api/samples.py` |
 | `POST` | `/api/samples/{id}/open` | new | 10.2 | `ligandry/api/samples.py` |
+| `GET` | `/api/home/attention` | new | 7.10 | `ligandry/api/plan.py` |
+| `DELETE` | `/api/home/attention/snoozes` | new | 7.10 | `ligandry/api/plan.py` |
