@@ -361,7 +361,8 @@ def refresh(doc: Dict[str, Any]) -> None:
             "question": f"{r['resname']} x{r['count']} found. Treat them as {label}?", "required": True,
             "options": [
                 {"id": "treat", "label": f"Treat as {label}",
-                 "consequence": f"The residue is renamed {treat} and its extra atom replaced (MSE: selenium becomes sulfur).",
+                 "consequence": (f"The residue is renamed {treat}, and the atoms {treat} does not have are dropped"
+                                 + (" (its selenium becomes sulfur)." if r["resname"] == "MSE" else ".")),
                  "patch": [{"op": "add", "path": f"/nonstandard/{r['resname']}", "value": treat}]},
                 {"id": "remove", "label": "Remove", "consequence": "The residue is deleted, leaving a gap in the chain.",
                  "patch": [{"op": "add", "path": f"/nonstandard/{r['resname']}", "value": "remove"}]}],
@@ -819,7 +820,9 @@ def what_we_changed(doc: Dict[str, Any], changes: Dict[str, Any], hydrogens_adde
     if kept:
         parts.append("kept " + ", ".join(kept))
     for k, v in changes.get("converted_residues", {}).items():
-        parts.append(f"treated {k} x{v} as {doc['choices']['nonstandard'].get(k)}")
+        dropped = (changes.get("trimmed_atoms") or {}).get(k)
+        parts.append(f"treated {k} x{v} as {doc['choices']['nonstandard'].get(k)}"
+                     + (f" (dropped {_plural(dropped, 'extra atom')})" if dropped else ""))
     if changes.get("altloc_atoms_resolved"):
         parts.append(f"chose one position for {_plural(changes['altloc_atoms_resolved'], 'atom')} with alternates")
     id_map = changes.get("id_map") or {}

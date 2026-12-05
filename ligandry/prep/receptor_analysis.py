@@ -41,6 +41,14 @@ ONE_LETTER = {"ALA": "A", "ARG": "R", "ASN": "N", "ASP": "D", "CYS": "C", "GLN":
 NONSTANDARD = {"MSE": "MET", "SEP": "SER", "TPO": "THR", "PTR": "TYR", "CSO": "CYS", "CME": "CYS", "CSD": "CYS",
                "OCS": "CYS", "HYP": "PRO", "KCX": "LYS", "MLY": "LYS", "M3L": "LYS", "LLP": "LYS", "PCA": "GLU",
                "CGU": "GLU", "ALY": "LYS", "MLZ": "LYS", "SAC": "SER", "FME": "MET", "ABA": "ALA", "AIB": "ALA"}
+# the heavy atoms of the standard residues a modified residue is treated as: what "treat as" keeps, anything else is dropped
+_BACKBONE = ("N", "CA", "C", "O", "OXT")
+PARENT_ATOMS = {
+    "ALA": _BACKBONE + ("CB",), "SER": _BACKBONE + ("CB", "OG"), "THR": _BACKBONE + ("CB", "OG1", "CG2"),
+    "CYS": _BACKBONE + ("CB", "SG"), "MET": _BACKBONE + ("CB", "CG", "SD", "CE"), "PRO": _BACKBONE + ("CB", "CG", "CD"),
+    "LYS": _BACKBONE + ("CB", "CG", "CD", "CE", "NZ"), "GLU": _BACKBONE + ("CB", "CG", "CD", "OE1", "OE2"),
+    "TYR": _BACKBONE + ("CB", "CG", "CD1", "CD2", "CE1", "CE2", "CZ", "OH"),
+}
 NUCLEIC = {"A", "C", "G", "U", "I", "N", "DA", "DC", "DG", "DT", "DI", "DU", "DN"}
 WATER = {"HOH", "WAT", "H2O", "DOD", "TIP", "TIP3", "SOL", "OH2"}
 # OD14: the initial list of common crystallisation additives, each shown to the user by name
@@ -698,7 +706,7 @@ def clean_structure(atoms: List[Atom], choices: Dict[str, Any]) -> Tuple[List[st
     hetero = {k.upper(): v for k, v in (choices.get("hetero") or {}).items()}
     nonstd = {k.upper(): v for k, v in (choices.get("nonstandard") or {}).items()}
     changes: Dict[str, Any] = {"model": model, "removed_waters": 0, "kept_waters": 0, "removed_groups": {}, "kept_groups": {},
-                               "removed_chains": [], "altloc_atoms_resolved": 0, "converted_residues": {},
+                               "removed_chains": [], "altloc_atoms_resolved": 0, "converted_residues": {}, "trimmed_atoms": {},
                                "removed_residues": {}, "atoms_in": 0, "atoms_out": 0}
     model_atoms = [a for a in atoms if a.model == model] or [a for a in atoms if a.model == 1]
     changes["atoms_in"] = len(model_atoms)
@@ -748,10 +756,16 @@ def clean_structure(atoms: List[Atom], choices: Dict[str, Any]) -> Tuple[List[st
                             name, element = "SD", "S"
                         outs.append(_Out(a, target, name, element, polymer=True))
                     continue
+                    parent = PARENT_ATOMS.get(target)
             outs.extend(_Out(a, polymer=True) for a in _resolve_altlocs(ratoms, altloc_policy, changes))
         else:
             if kept_chains is not None and chain and chain not in kept_chains:
                 continue
+                        if parent is not None and not a.is_hydrogen and name not in parent:
+                            # an atom the standard residue does not have (the phosphate of SEP, the acetyl of ALY): the receptor
+                            # preparation would drop it without a word, so it is dropped here and counted in the record
+                            changes["trimmed_atoms"][resname] = changes["trimmed_atoms"].get(resname, 0) + 1
+                            continue
             decision = hetero.get(resname)
             if decision == "remove":
                 changes["removed_groups"][resname] = changes["removed_groups"].get(resname, 0) + 1
