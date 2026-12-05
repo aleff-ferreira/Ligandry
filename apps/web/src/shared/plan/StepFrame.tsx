@@ -33,7 +33,7 @@ import {
   type WizardStepId,
 } from './model';
 import { DraftElsewhereBanner } from './DraftElsewhereBanner';
-import { NoticeRow } from './NoticeRow';
+import { NoticeRow } from '../notices';
 import { Sentence } from './Sentence';
 import { SoftLink } from './SoftLink';
 

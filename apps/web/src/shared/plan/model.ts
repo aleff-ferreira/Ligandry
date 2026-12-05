@@ -1,7 +1,7 @@
 // What the wizard knows about a Plan and a draft, as pure functions (UX_SPEC 4.0, 4.6, 2.8). Nothing here decides a
 // scientific question: every status, count and label is read from what the server sent (L2, L11). The browser only
 // chooses how to present it.
-// @copy-domains: install engines plan flex results   (the Plan's notices and Decisions name ids of any domain)
+// @copy-domains: engines   (textOrCopy reads the ids of an engine's card; the Plan's notices and Decisions arrive as final text)
 import { NEW_WIZARD_STEPS, type StepId, type WizardStepId } from '../../entities/plan';
 import type { Decision, Draft, Notice, Plan, Schemas } from '../api';
 import { hasCopy, copyCode, type Params } from '../messages';
@@ -87,23 +87,8 @@ export function needsYouCount(plan: Plan | null | undefined, draft: Pick<Draft, 
   return draft?.needs_you ?? 0;
 }
 
-export interface NoticeGroup {
-  key: string;
-  title: string;
-  notices: Notice[];
-}
-
-/** Heads-ups grouped by cause (4.6): the server's `group`, else the notice's own code. Order of first appearance. */
-export function groupNotices(notices: readonly Notice[]): NoticeGroup[] {
-  const groups = new Map<string, NoticeGroup>();
-  for (const notice of notices) {
-    const key = notice.group ?? notice.code;
-    const group = groups.get(key);
-    if (group) group.notices.push(notice);
-    else groups.set(key, { key, title: notice.title, notices: [notice] });
-  }
-  return [...groups.values()];
-}
+// The grouping lives in shared/notices, which the run and molecule pages import without the wizard; the Plan module keeps exporting it.
+export { groupNotices, type NoticeGroup } from '../notices';
 
 // ---- steps -------------------------------------------------------------------------------------------------------------------------
 
