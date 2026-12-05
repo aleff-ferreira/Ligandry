@@ -10,10 +10,10 @@ it carries the Plan's answers.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ..engines import REGISTRY
-from .models import Ack, Draft, DecisionAnswer, EngineDraft, FlexibilityDraft, LigandDraft, MoleculesDraft, PocketDraft, TargetDraft
+from .models import Ack, Draft, DecisionAnswer, EngineDraft, FlexibilityDraft, LigandDraft, MoleculesDraft, PocketDraft, REMAINDER_ANSWERS, TargetDraft
 from .plan import PlanContext, compute_plan
 
 LEGACY_OPTIONS = {"dock_as_supplied": "dock_rigid", "dock_as_is": "dock_as_is", "leave_out": "leave_out", "re_prepare": "re_prepare",
@@ -82,10 +82,29 @@ def build(draft: Draft, ctx: PlanContext) -> Tuple[Dict[str, Any], List[Dict[str
     return plan.model_dump(), ledger, private
 
 
+def remainder_policy_of(plan: Dict[str, Any]) -> Optional[str]:
+    """What the run does with the molecules a sampled audit did not check, once it finds them over an engine's limit: the Plan's
+    `flexibility.audit.remaining_policy`, when the audit was a sample and the answer is one the run carries out (`runner.EngineRun.remainder_policy`).
+    A full audit leaves nothing to a policy, and an answer that is not offered any more (a Plan stored before `pause_and_ask` was taken away) is no
+    answer."""
+    audit = (plan.get("flexibility") or {}).get("audit") or {}
+    policy = audit.get("remaining_policy")
+    return policy if audit.get("method") == "stratified_sample" and policy in REMAINDER_ANSWERS else None
+
+
+def checked_by_plan(ledger: Sequence[Dict[str, Any]]) -> List[str]:
+    """The names of the molecules the plan audited (its ledger rows say so): the rest are what the run is left to find out."""
+    return sorted(row["name"] for row in ledger if row.get("audited"))
+
+
 def run_config(plan: Dict[str, Any], private: Dict[str, Any], draft: Optional[Dict[str, Any]] = None,
-               name: Optional[str] = None) -> Dict[str, Any]:
-    """What `POST /api/runs` launches for an approved Plan: the legacy `RunIn` shape plus the Plan's facts."""
+               name: Optional[str] = None, ledger: Optional[Sequence[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """What `POST /api/runs` launches for an approved Plan: the legacy `RunIn` shape plus the Plan's facts.
+
+    The answer to what happens to the molecules a sampled audit did not check goes to every engine (`remainder_policy`); with `skip_and_list` and the
+    plan's `ledger` it comes with the names the plan did check (`audited_by_plan`), which are not that remainder."""
     draft = draft or {}
+    remainder = remainder_policy_of(plan)
     engines = []
     for ep in plan.get("engines", []):
         if not ep.get("use", True):
@@ -94,7 +113,7 @@ def run_config(plan: Dict[str, Any], private: Dict[str, Any], draft: Optional[Di
         engines.append({"engine_id": ep["id"], "params": dict((private.get("engine_params") or {}).get(ep["id"]) or ep.get("params") or {}),
                         "workers": ep.get("workers") or 1, "batch_size": ep.get("batch_size"), "timeout": ep.get("timeout_s"),
                         "seconds_per_ligand": estimate.get("high"), "skip": dict((private.get("skips") or {}).get(ep["id"]) or {}),
-                        "seeds": list(ep.get("seeds") or [])})
+                        "seeds": list(ep.get("seeds") or []), "remainder_policy": remainder})
     receptor = private.get("prepared_receptor_path") or private.get("receptor_path")
     library_id = private.get("library_id")
     ligands = [] if library_id else [{k: l.get(k) for k in ("name", "smiles", "sequence", "path")} for l in private.get("ligands") or []]
@@ -111,4 +130,5 @@ def run_config(plan: Dict[str, Any], private: Dict[str, Any], draft: Optional[Di
             "retype": {name: list(serials) for name, serials in (private.get("retype") or {}).items()},
             "retype_rule": private.get("retype_rule"),
             "ligand_dir": private.get("ligand_dir"), "plan_id": plan.get("plan_id"), "plan_hash": plan.get("plan_hash"),
-            "draft_id": plan.get("draft_id"), "seeds": plan.get("seeds") or {}, "conformer_seed": conformer_seed}
+            "draft_id": plan.get("draft_id"), "seeds": plan.get("seeds") or {}, "conformer_seed": conformer_seed,
+            **({"audited_by_plan": checked_by_plan(ledger)} if remainder == "skip_and_list" and ledger is not None else {})}
