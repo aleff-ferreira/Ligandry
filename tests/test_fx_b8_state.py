@@ -105,3 +105,52 @@ def test_two_writers_of_the_record_do_not_lose_each_others_entries(prefix):
     for thread in threads:
         thread.join()
     assert {f"part{n}" for n in range(16)} <= set(prefix.read_state()) and {"core", "p2rank"} <= set(prefix.read_state())
+
+
+# ---- F133: a step's remembered time is its work, not the wait for the user ----------------------------------------------------------
+KEY = "seqkit:0:github_release"
+
+
+def run_seqkit(prefix, on_event=None, install_id="b8b8b8b8b8ba"):
+    holder = {}
+    events = []
+
+    def sink(event):
+        events.append(event)
+        if on_event:
+            on_event(event, holder["installer"])
+
+    holder["installer"] = build_installer(job(prefix, ["seqkit"], install_id), on_event=sink)
+    return holder["installer"].run(["seqkit"]), events
+
+
+def test_the_time_a_step_waits_for_the_user_is_not_part_of_its_duration_nor_remembered(prefix, monkeypatch):
+    """With the disk full the step pauses until the user frees space: that wait was counted as the step's work and remembered, and later
+    estimates and progress weights on this machine were skewed by one pause."""
+    monkeypatch.setenv("LIGANDRY_FAULT", "disk_full")
+    simulate.reset()
+
+    def on_event(event, installer):
+        if event["type"] == "install.paused":
+            threading.Timer(1.2, installer.resume).start()                # the user frees some space after about a second
+
+    started = time.monotonic()
+    finished, events = run_seqkit(prefix, on_event)
+    waited = time.monotonic() - started
+    assert finished["installed"] == ["seqkit"] and waited >= 1.0         # it really did wait
+    step = next(e for e in events if e["type"] == "step.finished" and e["component"] == "seqkit" and e["step"] == 0)
+    assert step["status"] == "ok" and step["duration_s"] < 0.6, step     # its work took a fraction of a second
+    assert KEY not in prefix.remembered_durations()                      # a step that was paused is not a measurement
+
+
+def test_a_step_that_was_retried_is_not_remembered_but_a_clean_one_is(prefix, monkeypatch):
+    monkeypatch.setenv("LIGANDRY_FAULT", "host_down")                    # a host answers 504 once: the step is retried
+    simulate.reset()
+    finished, events = run_seqkit(prefix)
+    assert finished["installed"] == ["seqkit"] and any(e["type"] == "step.retrying" for e in events)
+    assert KEY not in prefix.remembered_durations()
+    uninstall(Catalog.load(), "seqkit", prefix, log=lambda line: None, force=True)
+    monkeypatch.delenv("LIGANDRY_FAULT")
+    simulate.reset()
+    run_seqkit(prefix, install_id="b8b8b8b8b8bb")
+    assert prefix.remembered_durations()[KEY]["seconds"] >= 0
