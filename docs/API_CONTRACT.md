@@ -554,21 +554,36 @@ names the module that serves each operation, and the `Files:` lines below point 
 Files used: section 3. Every endpoint here that mutates the prefix runs as a **detached job** in its own session and
 process group (UX_SPEC I-5): closing the browser or the terminal never stops it.
 
-### 4.1 `POST /api/session`
+### 4.1 `POST /api/session`, `GET /api/session`
 
 Exchanges the one-time token minted by `ligandry setup` / `ligandry open` for the session cookie (SEC-2, SEC-3).
 
-Request (`application/json`): `{ token: string }` (the value of the `#t=` URL fragment).
-Response **201**: `{ ok: true, expires_at: Timestamp, lan_enabled: boolean }` with `Set-Cookie: ligandry_sid=...`.
-Errors: **401** `E_TOKEN_INVALID` (unknown, used or expired token; `fixes`: `{kind:'command', command:{text:'ligandry open', needs_root:false}}`),
+```ts
+interface SessionDoc {
+  ok: boolean; signed_in: boolean
+  expires_at: string | null                // ISO-8601 UTC at second precision ('2026-12-05T20:00:00+00:00'), not the Timestamp form of 0.3; null when not signed in
+  lan_enabled: boolean                     // Settings, Advanced: other computers may connect
+  version: string; stopping: boolean       // stopping: after DELETE, the server is shutting down
+}
+```
+
+Request (`application/json`): `{ token: string }` (the value of the `#t=` URL fragment; 1 to 64 characters).
+Response **201**: `SessionDoc` (`signed_in: true`) with `Set-Cookie: ligandry_sid=...`.
+Errors: **401** `E_TOKEN_INVALID` (unknown, used or expired token, whatever characters it holds; `fixes`: `{kind:'command', command:{text:'ligandry open', needs_root:false}}`),
 **403** `E_ORIGIN`.
+`GET /api/session` → **200** `SessionDoc`, with or without a cookie: whether this browser is signed in (`signed_in`; `expires_at` slides with every request). The page asks it first and shows the "not signed in" message otherwise.
 Files: new `ligandry/api/session.py` (in-memory token store with 24 h expiry, sliding cookie store persisted under
 `<data>/sessions.json` so a server restart keeps sessions), `ligandry/cli.py` (`setup`, `open` mint tokens).
 
-### 4.2 `DELETE /api/session`
+### 4.2 `DELETE /api/session`, `POST /api/session/links`
 
-Quit and sign out (SEC-7): revokes every session and stops the server after the response is flushed.
-Response **200**: `{ ok: true, stopping: true }`. Errors: 401, 403.
+Quit and sign out (SEC-7): revokes every session, clears the cookie and stops the server after the response is flushed.
+Response **200**: `SessionDoc` (`signed_in: false`, `stopping: true`). Errors: **401** `E_NOT_SIGNED_IN` (no session), 403.
+
+`POST /api/session/links` (no cookie; header `X-Ligandry-Control: <key>`) mints a new one-time link for `ligandry open` and the
+terminal's Enter key. The key is the control key the launcher gave this server over a pipe; a browser page never has it.
+Response **200** `{ url: string; expires_at: string }` (`url` is `http://127.0.0.1:{port}/#t=<token>`, valid 24 h or until used).
+Errors: **403** `E_CONTROL_KEY` (the key is missing or wrong).
 
 ### 4.3 `GET /api/system` (changed, additive)
 
@@ -615,6 +630,18 @@ Files: `ligandry/system.py` extended (VERSION_ID, ID_LIKE, `getconf GNU_LIBC_VER
 call into `libcudart.so.12` from the `cuda-runtime` env for driver and runtime CUDA versions and free VRAM **[N: verified
 feasible]**, `/etc/OpenCL/vendors/*.icd` resolution, fetcher lookup, proxy variables).
 
+`POST /api/system/update-check` (no body) asks GitHub Releases once for the latest release, and only when the person asks
+(Settings, Privacy: `update_checks` is `'manual'`; nothing polls). Response **200**:
+```ts
+interface UpdateCheckDoc {
+  current_version: string; latest_version: string | null; tag_name: string | null; update_available: boolean
+  published_at: string | null; html_url: string; wheel_url: string | null; sha256_url: string | null
+  checked_at: string; note: string | null      // note says so when no release is accessible (latest_version null, update_available false)
+}
+```
+Errors: **409** `E_OFFLINE` (Work offline is on, or GitHub could not be reached), **503** `E_UNAVAILABLE` (GitHub answered an
+error, or text that is not JSON). Files: `ligandry/updater.py`, `ligandry/api/machine.py`.
+
 ### 4.4 `GET /api/status`
 
 The polled strip (every 5 s visible, 30 s hidden, 2 s during an install). Cheap: no detection, cached samples.
@@ -623,12 +650,13 @@ The polled strip (every 5 s visible, 30 s hidden, 2 s during an install). Cheap:
 interface StatusDoc {
   api: { version: string; uptime_s: number; pid: number }
   gpus: { id: string; name: string; memory_used_mb: number | null; memory_total_mb: number; utilisation_pct: number | null; temperature_c: number | null; power_w: number | null; unavailable_reason: string | null; sampled_at: Timestamp }[]
-  needs_you: number                               // open Decisions across drafts and paused runs
+  gpus_unavailable_reason?: string | null         // why `gpus` is empty (no nvidia-smi, or it failed)
+  needs_you: number                               // open Decisions of the drafts' last Plans (no screen waits on a Decision in this version: 8.3)
   install: { id: Id; status: InstallStatus; component: string | null; fraction: number | null; indeterminate: boolean; needs_input: boolean } | null
   disk: { data_free_bytes: number; data_total_bytes: number; prefix_free_bytes: number; warning: string | null }   // warning below 10 GB or 10 % [UX_SPEC 2.2]
-  engines: { id: EngineId; state: EngineState; selftest_age_s: number | null }[]
+  engines: { id: EngineId; state: EngineState; selftest_age_s: number | null }[]   // the same state as GET /api/engines and GET /api/home
   runs: { running: number; paused: number }
-  attention: number                               // the Needs-attention strip count (4.6 of this document lists the items through /api/home)
+  attention: number                               // how many Needs-attention items are not snoozed: the ones GET /api/home lists plus its attention_more (7.10); the notices bell shows them
   sampled_at: Timestamp
 }
 type EngineState = 'ready' | 'check_again' | 'needs_repair' | 'needs_rebuild' | 'not_installed' | 'not_available' | 'update_available' | 'installing'
@@ -639,7 +667,7 @@ Files: `ligandry/system.py` (`sample_gpus()` via `nvidia-smi --query-gpu=index,u
 ### 4.5 `GET /api/preflight` and `POST /api/preflight/recheck`
 
 `GET` runs or returns the cached preflight (checks `P01` to `P17`, install-map 6.2). Query: `refresh=1`,
-`for=<component ids, comma-separated>` (restricts `blocks` evaluation and the System step card to a selection),
+`for=<component ids, comma-separated, or all>` (restricts `blocks` evaluation and the System step card to a selection),
 `prefix=<path>` (evaluate another install folder before changing it; S17, S18, S46).
 
 ```ts
@@ -651,6 +679,8 @@ interface PreflightDoc {
   network_speed: { bytes_per_s: number | null; host: string | null; sample_bytes: number; evidence: Evidence } | null   // the 2 MB ranged probe
   prefix: { path: string; ok: boolean; problems: Notice[] }
   checked_at: Timestamp; seconds: number
+  for?: string[]                                  // the components the rows were evaluated for
+  states?: string[]                               // the installer states (S00..S47) the rows map to
 }
 interface SystemStep {
   id: string; title: string
@@ -722,10 +752,17 @@ interface ComponentDoc {
   size_on_disk_bytes: number | null
   variant: { chosen: string | null; why: string | null }       // which install branch applies here (prebuilt cuda12 / source build / opencl)
   engine_id: EngineId | null
+  provided_by?: string | null                                  // the installed component that provides this one when this one is not installed itself; else null
 }
 type ComponentState = 'not_installed' | 'installing' | 'installed' | 'needs_repair' | 'needs_rebuild' | 'not_available' | 'update_available' | 'installed_not_working' | 'check_stale'
 interface SmokeTest { id: string; title: string; status: 'ok' | 'failed' | 'not_run'; seconds: number | null; detail: string; limits: Limits | null; decoded: { code: string; library: string | null; need: string | null; have: string | null } | null; log_tail: string[]; at: Timestamp | null; gpu: string | null }
 ```
+
+The `state` of an engine's component is what the engine says of itself, by the one readiness rule that `GET /api/engines`,
+`GET /api/status` and `GET /api/home` also read: `ready` is `installed`; `check_again` (no passing self-test on record, one older
+than 7 days, or another GPU than the one it ran on) is `check_stale`; `needs_repair`, `needs_rebuild` and `not_available` stay
+as they are, and an engine that the installer has but the engine registry does not find is `needs_repair`. Any other component
+is `check_stale` after 30 days without a passing self-test **[code]**.
 
 Query: `group=<group>`; `refresh=1` re-reads manifests and state. Errors: **503** `E_STATE_CORRUPT` only when `state.json`
 and its `.bak` are both unreadable (the server restores or rebuilds it first, S34, and then answers 200 with
@@ -766,6 +803,8 @@ interface InstallPlan {
   can_start: boolean; blockers: Notice[]; notices: Notice[]
   equivalent_command: string                // 'ligandry install --profile starter --with ...'
   lock: object                              // the components.lock document this plan would produce
+  selection: object                         // the request that made the plan (profile, with, without, defer, prefix, options): the install job and the terminal face re-plan from it
+  states: string[]                          // the installer states (S00..S47) the plan touches
 }
 interface InstallPlanComponent {
   id: string; title: string; why: string; index: number
@@ -799,12 +838,13 @@ Files: `ligandry/components.py` (`Catalog.resolve`, `rate`, new manifest fields)
 Starts the install described by a plan.
 
 Request: `{ plan_hash: string; dry_run?: boolean; source?: 'browser' | 'terminal' }`.
-Response **202**: `{ install_id: Id; events_url: '/api/install/{id}/events'; state_url: '/api/install/{id}' }`.
+Response **202**: `{ install_id: Id; events_url: '/api/install/{id}/events'; state_url: '/api/install/{id}'; notices?: Notice[] }`
+(`notices` names a stale lock that was cleared, S33).
 Errors: **409** `E_LOCKED` `{ error.subject: {kind:'install', id}, current: InstallState }` (another install runs; a stale
 lock with a dead pid is cleared automatically and reported as a notice), **409** `PLAN_STALE` (the host, prefix or
 manifests changed since the plan: `error.fixes` has `recheck`; body `current: InstallPlan` holds the fresh plan),
 **409** `E_SUDO_NEEDED` (the plan still has a System step card), **422** `E_DISK_FULL` (preflight below the margin).
-Files: new `ligandry/install_jobs.py` (spawns `ligandry install --from-plan <json> --json` detached with
+Files: new `ligandry/installer/jobs.py` (spawns `python -m ligandry.installer --job <job file> --json` detached with
 `start_new_session=True`; journal `<prefix>/.install/<id>.jsonl`; lock `<prefix>/.install.lock` with pid and id;
 `state.json` written atomically with a `.bak`), `ligandry/installer.py` (streamed `_run` with `Popen`, process groups,
 retries with backoff, `.part` downloads with Range resume and sha256 verification, per-step journal entries,
@@ -864,30 +904,37 @@ Stop sends SIGTERM to the step's process group and SIGKILL after 5 s **[N: the e
 
 Body `{ mode: 'repair' | 'rebuild'; preview?: boolean }`. `repair` re-runs the
 failing steps recorded in the journal, re-downloads files whose sha256 differs, restores `state.json`; `rebuild` is the
-hardware-bound rebuild (S42). With `preview: true` → **200** `{ steps: InstallPlanStep[]; needs_root: SystemStep | null; environment_cause: string | null }`
-(`environment_cause` set means 'Reinstalling will not fix this.'). Otherwise **202** `JobRef` (`kind: 'component.repair'`; the job is an install job in disguise and also appears in `GET /api/install/current`). Errors: 404; 409 `E_LOCKED`; 409 `NOT_INSTALLED`.
+hardware-bound rebuild (S42). With `preview: true` → **200** `{ steps: InstallPlanStep[]; needs_root: SystemStep | null; environment_cause: string | null; running_screens: { id: Id; name: string }[] }`
+(`environment_cause` set means 'Reinstalling will not fix this.'; `running_screens` names the screens running now that use the part, below). Otherwise **202** `JobRef` (`kind: 'component.repair'`; the job is an install job in disguise and also appears in `GET /api/install/current`). Errors: 404; 409 `E_LOCKED`; 409 `NOT_INSTALLED`; 409 `E_RUN_ACTIVE` (a running screen uses the part: a repair or rebuild would take its program away from the screen; stop the screen first).
 
 #### `DELETE /api/components/{id}`
 
 Query `force=0|1`, `preview=0|1`, `with_dependants=0|1`. Preview → **200**:
 ```ts
-{ removes: { path: string; bytes: number }[]; keeps: string[]; dependants: { id: string; installed: boolean }[]; frees_bytes: number; data_untouched: true; also_remove_offer: { id: string; text: string } | null }
+{ removes: { path: string; bytes: number }[]; keeps: string[]; dependants: { id: string; installed: boolean }[]; frees_bytes: number; data_untouched: true; also_remove_offer: { id: string; text: string } | null
+  running_screens: { id: Id; name: string }[] }
 ```
 Otherwise **202** `JobRef` (`kind: 'component.remove'`). Errors: 404; 409 `REFERENCED` (`dependants` installed and `force=0`);
-409 `E_LOCKED`. Uninstall never touches the data directory (I-9).
+409 `E_LOCKED` (an installation is running; a removal job that finds one started after the request ends `failed` with the same
+code in `Job.error`); 409 `E_RUN_ACTIVE`. Uninstall never touches the data directory (I-9).
+
+A part is **in use** by a running screen when it is an engine of that screen, something those engines need, or one of the two
+preparation tools every screen starts with (`rdkit-meeko`, `autogrid4`); `running_screens` lists those screens in the previews and
+`E_RUN_ACTIVE` refuses the repair, rebuild or removal while the list is not empty **[code]**.
 
 #### `GET /api/components/lock`, `POST /api/components/lock`
 
-`GET` → **200** `application/json` (`?format=toml` for the file the CLI reads):
+`GET` → **200** `application/json` (`?format=toml` answers the same document as a TOML file, `application/toml`, to keep; no command
+reads it back today: `ligandry install` takes a profile and `--with`/`--without`, and a lock is applied through `POST`):
 `{ version: 1; created_at; host: HostFingerprint; components: { id; version; sha256 | null; source; variant }[]; ligandry: string }`.
 `POST` body: the same document → **200** `InstallPlan` (what applying it would do; start with
 `POST /api/install`). Errors: 422 unknown component or version.
 
 #### `POST /api/components/bundle`
 
-Body `{ with: string[]; for: { distro_version: string; arch: string; gpu: string | null }; output: 'download' }` →
-**202** `JobRef` (`kind: 'bundle'`); the job's `result_ref` points at the export download endpoint of 8.15. Reserved behind
-`features.offline_bundle` (P2): while false the endpoint answers **501** `E_NOT_AVAILABLE` with the standard reason.
+Body `{ with?: string[]; output?: 'download' }` →
+**202** `JobRef`. Reserved behind `features.offline_bundle` (P2): while false the endpoint answers **501** `E_NOT_AVAILABLE`
+before anything is planned, and no job exists. Nothing starts a `bundle` job today (1.5).
 
 #### `GET /api/storage`, `POST /api/storage/clean`, `GET /api/storage/browse`, `POST /api/storage/pick`
 
@@ -897,13 +944,20 @@ Body `{ with: string[]; for: { distro_version: string; arch: string; gpu: string
   other_caches: { tool: 'uv' | 'pip' | 'conda'; path: string; bytes: number; note: 'not Ligandry's; shown for information only' }[]
   free_bytes: number; total_bytes: number; data_dir: string; prefix: string }
 ```
-`POST /api/storage/clean` body `{ actions: string[]; preview: boolean }` → preview **200** `{ removes: {path, bytes, what}[]; frees_bytes }`,
-else **202** `JobRef` (`kind: 'storage.clean'`). Only caches Ligandry created, maps unused for N days, and screens the
-user listed; never another program's cache (I-11). Errors: 422 unknown action.
+`POST /api/storage/clean` body `{ actions: string[]; preview?: boolean }` (`preview` defaults to true) → preview **200** `{ removes: {path, bytes, what}[]; frees_bytes }`,
+else **202** `JobRef` (`kind: 'storage.clean'`). Only what Ligandry created is ever cleaned: its download cache and the tool caches
+inside the prefix (`caches.downloads`, `caches.tools`), old install logs (`logs.install`) and scoring maps not looked up for 30 days
+(`maps.unused`; a map folder counts as used when a screen reuses it); never another program's cache (I-11) and never a screen.
+What something running is using is not offered: while an installation runs or is paused the download and tool caches and the
+log of that installation stay, and while a screen runs `maps.unused` is not offered. An action that is not offered (unknown, or
+in use) is **422** `E_VALIDATION`.
 `GET /api/storage/browse` query `root=<id>&path=<relative>` → `{ roots: {id, path, label}[]; entries: {name, kind: 'file' | 'dir', bytes, modified_at}[] }`
-(the sandboxed chooser of SEC-8; `..` and absolute paths are refused with 422). `POST /api/storage/pick` body
+(the sandboxed chooser of SEC-8; `..`, absolute paths and links that leave a root are refused with 422). It also hides, and
+`POST /api/storage/pick` refuses, what Ligandry keeps for itself in the data folder (`settings.json`, `sessions.json`,
+`server.json`, the `ligandry.db` files, and the folders `logs`, `doctor`, `tmp`, `web` and `cache`) and every name that starts
+with a dot; the person's own files in the data folder stay choosable. `POST /api/storage/pick` body
 `{ root: string; path: string; as: 'receptor' | 'library' }` → **201** the created receptor or library document (same
-as an upload). Roots come from Settings, Storage.
+as an upload, refused the same way: **413** `T-TOO-BIG` or `E_UPLOAD_TOO_LARGE`, **415** `T-UNREADABLE`, **422** `E_NO_MOLECULES`, **503** `E_WORKER_UNAVAILABLE`; **404** when the root has no such file). Roots come from Settings, Storage.
 
 Files: `ligandry/installer.py` (`uninstall`, `component_paths`), `ligandry/install_jobs.py`, new `ligandry/storage.py`.
 
@@ -911,7 +965,9 @@ Files: `ligandry/installer.py` (`uninstall`, `component_paths`), `ligandry/insta
 
 `POST /api/doctor` body `{ include_test_screen?: boolean; engines?: EngineId[] }` → **202** `JobRef` (`kind: 'doctor'`).
 The job runs preflight, every installed engine's self-test (real, 1 to 4 s each **[N]**), the install-record check and,
-when asked, the Example in miniature. Events: `doctor.step` (section 11.3).
+when `include_test_screen` is true, a `test_screen` row. This version has no end-to-end test screen, so that row is a `note`
+that says so (never `pending`) and, being a statement about the version and not a result, it leaves `worst` alone.
+Events: `doctor.step` (section 11.3).
 
 `GET /api/doctor/report` query `job_id?` → the latest (or that job's) report:
 ```ts
@@ -931,12 +987,11 @@ Errors: 404 no report yet. Files: `ligandry/preflight.py`, `ligandry/engines/bas
 |---|---|---|
 | `GET /api/jobs/{id}` | `Job` (1.5) | 404 |
 | `GET /api/jobs/{id}/events` | the job stream (section 11.3) | 404 |
-| `POST /api/jobs/{id}/cancel` | 202 `{ ok: true, status: 'cancelling' }` | 404; 409 `NOT_CANCELLABLE` (finished, or a kind that cannot stop mid-way) |
-| `GET /api/jobs` | `Page<Job>`; query `kind`, `status` | |
+| `POST /api/jobs/{id}/cancel` | 202 `{ ok: true, status: 'cancelling', job: Job }` | 404; 409 `NOT_CANCELLABLE` (finished, or a kind that cannot stop mid-way) |
+| `GET /api/jobs` | `Page<Job>`; query `kind`, `status`, `cursor`, `limit` (1..1000, default 200); newest first, finished jobs beyond the newest 200 are dropped | |
 
-Files: new `ligandry/jobs.py` (registry in memory plus `<data>/jobs/<id>.json`; an `EventBuffer` per job from
-`ligandry/api/events.py` with `epoch`; subprocess jobs run in their own process group and are cancelled with SIGTERM
-then SIGKILL after 5 s).
+Files: new `ligandry/api/jobs.py` (registry in memory only; an `EventBuffer` per job from `ligandry/api/events.py` with `epoch`).
+Cancellation is cooperative: the job stops at its next safe point and ends `cancelled`.
 
 ### 4.16 `GET /api/engines` (changed, additive), `GET /api/engines/{id}`
 
@@ -950,7 +1005,7 @@ interface EngineDoc {
   // existing
   id: EngineId; name: string; component: string; capabilities: string[]; installed: boolean; message: string
   // added
-  version: string | null; state: EngineState
+  version: string | null; state: EngineState                 // version: DynamicBind's is the commit its source folder is at (12 characters)
   health: EngineHealth                                       // 4.18
   selftest: SmokeTest | null; selftest_stale: boolean       // older than 7 days or environment changed
   verified: boolean                                          // false for vina-gpu, boltz2, dynamicbind until measured here (every claim carries 'Not verified')
@@ -983,6 +1038,8 @@ interface PresetDoc {
   accuracy_note: string | null                               // 'mean +0.20 kcal/mol against Max accuracy' [N]
 }
 ```
+In the buckets of AutoDock-GPU, those of `balanced` and `max_accuracy` from 16 free bonds up are `evidence: 'unverified'` (no run
+measured them) and every other bucket is `estimate` **[code]**.
 
 Query: `refresh=1`. Files: `ligandry/engines/base.py` (`Engine.describe(prefix) -> EngineDoc`, `Engine.limits(prefix)`
 reading `<prefix>/components/<id>/limits.json` written by the probe, `Engine.selftest(prefix)`), each adapter, `ligandry/runtime.py`.
@@ -990,7 +1047,8 @@ reading `<prefix>/components/<id>/limits.json` written by the probe, `Engine.sel
 ### 4.17 `GET /api/engines/{id}/schema` (changed)
 
 The JSON Schema stays a JSON Schema (`type`, `properties`, `required`, `enum`, `default`, `minimum`, `maximum`,
-`title`, `items`) so today's consumers keep working, with these binding changes and additions:
+`exclusiveMaximum`, `title`, `items`) so today's consumers keep working. The bounds of AutoDock-GPU's and Boltz-2's parameters
+are in it, and the Plan enforces them (a value outside is the blocker `E_PARAM_INVALID`, 7.2). Binding changes and additions:
 
 - `required` no longer lists `maps_fld` for `autodock-gpu` (the platform builds the maps; defect 6.1.1 **[N]**).
 - `gnina.cnn_scoring.enum` is `["none","rescore","refinement","metrorescore","metrorefine","all"]` (GN-CNN-INVALID **[N]**).
@@ -1010,11 +1068,14 @@ interface XLigandryProperty {
   honoured: boolean                                                   // false when the adapter ignores the value today
   index_base: 0 | 1 | null                                            // device fields
   kind: 'file' | 'device' | 'seed' | 'number' | 'choice' | 'switch' | 'text' | 'residues'   // 'file' values are ids of uploaded files, never paths
+  presets?: Record<string, unknown>                                   // the value the property takes in each preset (UX_SPEC 10.7)
+  option_labels?: Record<string, string> | null                       // the text of each value of a choice control
+  decision?: string | null                                            // the DecisionKind the property is answered through ('msa_server')
 }
 interface XLigandryRoot {
   presets: PresetDoc[]
   groups: { id: string; title: string; order: number }[]
-  rules: { id: string; severity: Severity; fields: string[]; text: string; fix: Fix | null }[]   // ADG-LS-HEUR, GN-FLEX-PAIR, GN-CNN-SLOW, GN-CPU-OVERSUB, ADG-RUNS-LOW, GN-EXH-BOX (the server enforces them in POST /api/plan)
+  rules: { id: string; severity: Severity; fields: string[]; text: string; fix: Fix | null }[]   // ADG-LS-HEUR, ADG-LS-NOT-DOCKING, ADG-RUNS-LOW, ADG-BUDGET-CAP, GN-FLEX-PAIR, GN-CNN-INVALID, GN-CNN-SLOW, GN-CPU-OVERSUB, GN-EXH-BOX, GN-RANK, VG-NO-OPENCL, VG-BOX, B2-CHAINS, B2-LIG-SIZE, DB-NO-RELAX, DB-SCORE-DIR (the server enforces them in POST /api/plan, which puts the blockers among them in `plan.blockers`)
   managed: string[]                                                   // properties the platform sets (maps_fld, gbest, xmloutput, opencl_binary_path, python, relax_python, output_format)
 }
 ```
@@ -1041,7 +1102,11 @@ Body `{ probe_limits?: boolean; device?: string }` → **202** `JobRef` (`kind: 
 bundled test molecule against the 81-atom fragment (`tests/data/receptor_fragment.pdbqt` shipped as package data) with the
 real binary (about one second **[N]**), reads the output, and with `probe_limits` runs the N and N+1 torsion and atom
 probes (about 0.5 s each **[N]**). Result (`GET /api/jobs/{id}` → `result_ref` → `GET /api/engines/{id}`): the new
-`selftest: SmokeTest` and, when probed, `limits`. Errors: 404; 409 `NOT_INSTALLED`; 409 `E_LOCKED` (an install is writing the prefix).
+`selftest: SmokeTest` and, when probed, `limits` (`probe_limits` is true by default for AutoDock-GPU, the engine that has a
+probe). An engine that has no self-test (Vina-GPU today) ends the job `finished`, and its `selftest.result` event carries a
+`SmokeTest` with `status: 'not_run'` and the reason in `detail`; nothing is recorded (a test that does not exist is not a
+test that failed), so `EngineDoc.selftest` stays as it was **[code]**.
+Errors: 404; 409 `NOT_INSTALLED`; 409 `E_LOCKED` (an install is writing the prefix).
 Files: `ligandry/engines/base.py` (`selftest`), each adapter (`selftest_job()`), `ligandry/dlg.py`, new `ligandry/engines/probes.py`
 (hand-built PDBQT chains with N and N+1 `BRANCH` lines and 256/257 atoms; stores `<prefix>/components/<id>/limits.json`).
 
@@ -1079,17 +1144,29 @@ interface SettingsDoc {
   computer: { gpus_allowed: string[]; cpu_thread_limit: number; detected: { gpus: GpuInfo[]; threads: number; source: string } }
   storage: { prefix: string; data_dir: string; cache_dir: string; upload_roots: { id: string; path: string; label: string }[] }
   network: NetworkSettings
-  privacy: { pdb_fetch: boolean; msa_server: boolean; update_checks: 'manual'; model_downloads: boolean; sends: { feature: string; what: string }[] }
+  privacy: { pdb_fetch: boolean; msa_server: boolean; update_checks: 'manual'; model_downloads: boolean; compound_lookup: boolean; sends: { feature: string; what: string }[] }   // compound_lookup (default true): a compound name, CAS number or CID may be sent to PubChem when a molecule is looked up (6.3); sends: one entry per feature that contacts a host
   advanced: { expert_controls: boolean; lan_access: boolean; port: number; background_at_login: boolean; log_level: 'info' | 'debug'; allow_server_paths: boolean }
   about: { version: string; licences_url: string; citations: object[] }
   updated_at: Timestamp; etag: string
 }
-interface NetworkSettings { proxy_url: string | null; no_proxy: string | null; ca_file: string | null; mirrors: { github: string | null; pypi: string | null; conda: string | null; python: string | null }; github_token_set: boolean; work_offline: boolean }
+interface NetworkSettings { proxy_url: string | null; no_proxy: string | null; ca_file: string | null; mirrors: { github: string | null; pypi: string | null; conda: string | null; python: string | null }; github_token_set: boolean; proxy_auth_set: boolean; work_offline: boolean }
 ```
 `PUT` body: a partial `SettingsDoc` (JSON merge patch; `github_token` is accepted write-only as `network.github_token`
 and never returned). Response **200** the full document. Enabling `lan_access` returns `lan_token` **once** in the
 response (`{ ...SettingsDoc, lan_token: string }`). Errors: 412 on `If-Match` mismatch; 422. Policies are at
 `/api/settings/policies` (section 7.9, owned by `plan.py`). Files: new `ligandry/settings.py` (`<data>/settings.json`, atomic writes).
+
+A proxy's credentials are write-only like the token: a `PUT` may carry them in the address (`http://user:password@host:3128`),
+they are taken out and kept with the other secrets, and the address comes back without them (`proxy_auth_set` says they are stored;
+a blank `proxy_url` or `null` clears the proxy and its credentials). `proxy_url` must be an `http://` or `https://` address of a
+proxy: a host, no path or query, a port from 1 to 65535 when one is given. Anything else is **422** `E_VALIDATION`, and its
+`fields` name the rule and never quote the text.
+
+Where a setting takes effect in this version **[code: `settings.APPLIED`, `settings.NOT_APPLIED`]**: the proxy, `no_proxy` and the
+CA file apply to the update check and to the PDB, AlphaFold, UniProt and PubChem fetches, not to installer downloads;
+`computer.gpus_allowed` sets the `allowed` flag of `GET /api/devices`. These are stored and returned but read by nothing yet:
+`computer.cpu_thread_limit`, `network.mirrors.*`, `privacy.msa_server` (the Decision of each screen decides whether a sequence is
+sent), `privacy.model_downloads` and `advanced.background_at_login`.
 
 ### 4.24 `GET /api/messages`
 
@@ -1125,7 +1202,7 @@ interface SettingDefault {
 `molecules.shape` (`keep_file_3d`), `target.ph` (7.4, 0 to 14), `target.waters`, `target.additives` (`remove`), `target.hydrogens` (`auto`),
 `trust_checks.redock` and `trust_checks.controls_first` (both off). An engine's defaults are **not** here: they arrive in its schema and presets
 (`x-ligandry`, 10.7). `settings` carries every leaf of the settings document (`appearance.theme`, `computer.cpu_thread_limit` (the machine's threads minus
-one, computed when read), `network.mirrors.github`, `privacy.msa_server`, `advanced.port`, ...). **Reset** of a settings row is `PUT /api/settings` with
+one, computed when read), `network.mirrors.github`, `privacy.msa_server`, `privacy.compound_lookup` (on), `advanced.port`, ...). **Reset** of a settings row is `PUT /api/settings` with
 `null` for that leaf (RFC 7396, 4.23): the server removes the stored value and the default of this document applies. Errors: 401. Read-only, no ETag.
 Files: new `ligandry/api/defaults.py`, `tests/test_defaults.py`.
 
