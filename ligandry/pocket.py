@@ -1,7 +1,7 @@
 """Box suggestion, box checks, cost price tag and the geometric pocket scan (NEW.POCKET, UX_SPEC 4.2).
 
-Everything here is computed on the server from the target's atom table (`prep/receptor_analysis.atom_table`), so the
-page contains no rule (L2). Every ceiling that belongs to an engine is read from the engine object
+Everything here is computed on the server from the target's atom table (`prep/receptor_analysis.atom_table_of`: the model,
+chains and residues the target's choices give), so the page contains no rule (L2). Every ceiling that belongs to an engine is read from the engine object
 (`Engine.constraints()`, the engine module's own statement of what it refuses, with its evidence) and, when a probe or
 the engine's headers were stored for it (`plan.limits`), from that document; this module holds **no engine number**.
 The `source` of a limit follows API_CONTRACT 2.5: `probe` or `headers` when such a document exists, `table` when the
@@ -57,7 +57,7 @@ BOX_CAPABILITIES = ("needs_box", "needs_box_or_reference", "needs_grid_maps")
 # contract source is `table`; `probe` and `headers` only come from a stored limits document (plan.limits).
 TABLE_SOURCES = ("engine_message", "measurement", "inference", "adapter", "table")
 
-_RES_REF = re.compile(r"^(?:(?P<chain>[A-Za-z0-9]{1,2}):)?(?:[A-Z]{3})?(?P<lo>-?\d+)(?:-(?P<hi>-?\d+))?(?P<icode>[A-Z])?$")
+_RES_REF = re.compile(r"^(?:(?P<chain>[A-Za-z0-9]{1,4}):)?(?:[A-Z]{3})?(?P<lo>-?\d+)(?:-(?P<hi>-?\d+))?(?P<icode>[A-Z])?$")
 
 
 class BoxError(ValueError):

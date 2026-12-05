@@ -851,9 +851,13 @@ def _saved_pocket(b: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _table(doc: Dict[str, Any]) -> pocket.AtomTable:
+    """The atoms the box tools read: those of the structure the choices describe (`targets.atom_table`)."""
     if not doc.get("analysis"):
         raise api_error(409, "E_TARGET_NOT_ANALYSED", "This file could not be analysed, so no box can be made for it.")
-    return targets.atom_table(doc)
+    try:
+        return targets.atom_table(doc)
+    except targets.TargetError as exc:
+        _raise(exc)
 
 
 def _residue_text(residues: Any) -> Optional[str]:
@@ -938,14 +942,21 @@ def _pocket_scan(doc: Dict[str, Any], table: pocket.AtomTable, max_pockets: int 
                             "volume_A3": p["volume_angstrom3"], "residues": p["residues"], "score": p["buriedness"], "method": SCAN_METHOD,
                             "verified": False, "note": NOT_VERIFIED, "profile": p.get("profile")})
     out = {"pockets_full": [{**p, "id": q["id"]} for p, q in zip(found, pockets_out)], "pockets": pockets_out, "method": SCAN_METHOD,
-           "seconds": round(time.time() - t0, 2), "at": at, "scanned": True}
+           "seconds": round(time.time() - t0, 2), "at": at, "scanned": True, "cleaning_hash": targets.cleaning_hash(doc)}
     (targets.root() / doc["id"] / "pockets.json").write_text(json.dumps(out))
     return out
 
 
 def _pockets_cached(doc: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The last scan, when it was made for the structure the choices give now (a scan of other chains or another model is not served)."""
     cache = targets.root() / doc["id"] / "pockets.json"
-    return json.loads(cache.read_text()) if cache.is_file() else None
+    if not cache.is_file():
+        return None
+    try:
+        found = json.loads(cache.read_text())
+    except ValueError:
+        return None
+    return found if found.get("cleaning_hash") == targets.cleaning_hash(doc) else None
 
 
 # The flags of 11.5 this module backs. `receptor_keep_hetero` stays off: how preparation treats a kept cofactor is not
@@ -1390,7 +1401,7 @@ def scan_pockets(target_id: str, body: Optional[PocketScanIn] = None,
     max_pockets = body.max_pockets if body else 5
     if wait:
         found = _pocket_scan(doc, table, max_pockets)
-        return answers.answer(PocketsDoc, {k: v for k, v in found.items() if k != "pockets_full"})
+        return answers.answer(PocketsDoc, {k: v for k, v in found.items() if k not in ("pockets_full", "cleaning_hash")})
 
     def work(ctx: jobs.JobContext) -> str:
         ctx.progress("scanning", None, None, label=f"Scanning {doc['name']} for pockets")
@@ -1408,7 +1419,7 @@ def pockets(target_id: str) -> Dict[str, Any]:
     found = _pockets_cached(doc)
     if found is None:
         return {"pockets": [], "method": SCAN_METHOD, "seconds": 0.0, "at": None, "scanned": False}
-    return {k: v for k, v in found.items() if k != "pockets_full"}
+    return {k: v for k, v in found.items() if k not in ("pockets_full", "cleaning_hash")}
 
 
 
@@ -1436,6 +1447,11 @@ def predict_p2rank_pockets(target_id: str) -> dict:
 def save_pocket(target_id: str, body: SavePocketIn) -> Dict[str, Any]:
     """Name a box for reuse (the Example's thesis box is one of these). 422 for a duplicate name."""
     doc = _load(target_id)
+    bad = [i for i, s in enumerate(body.box.size) if not (pocket.SIZE_MIN <= s <= pocket.SIZE_MAX)]
+    if bad:                                                                    # a saved box must be one a run can use: the control's own range
+        raise api_error(422, "BOX-SIZE", f"Each box size must be between {pocket.SIZE_MIN:g} and {pocket.SIZE_MAX:g} Å.",
+                        fields=[{"type": "value_error", "loc": ["body", "box", "size", i], "msg": "between the limits",
+                                 "input": body.box.size[i]} for i in bad])
     size, notes = pocket.snap_size(body.box.size, body.spacing)
     try:
         saved = targets.add_box(doc, body.name, [float(c) for c in body.box.center], size, body.spacing, body.source, body.note,
@@ -1447,11 +1463,6 @@ def save_pocket(target_id: str, body: SavePocketIn) -> Dict[str, Any]:
     return out
 
 
-    bad = [i for i, s in enumerate(body.box.size) if not (pocket.SIZE_MIN <= s <= pocket.SIZE_MAX)]
-    if bad:                                                                    # a saved box must be one a run can use: the control's own range
-        raise api_error(422, "BOX-SIZE", f"Each box size must be between {pocket.SIZE_MIN:g} and {pocket.SIZE_MAX:g} Å.",
-                        fields=[{"type": "value_error", "loc": ["body", "box", "size", i], "msg": "between the limits",
-                                 "input": body.box.size[i]} for i in bad])
 @router.delete("/{target_id}/pockets/{pocket_id}", response_model=PocketDeleted)
 def delete_pocket(target_id: str, pocket_id: str) -> Dict[str, Any]:
     doc = _load(target_id)

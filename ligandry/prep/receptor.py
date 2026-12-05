@@ -8,11 +8,13 @@ own hydrogens, i.e. the same histidine states.
 
 from __future__ import annotations
 
+import json
 import math
 import shutil
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from . import receptor_analysis as ra
 from .tools import PrepError, find_tool, run_tool
 
 MIN_H_FRACTION = 0.2                 # proteins are about half hydrogen; a file below this was stripped
@@ -222,6 +224,57 @@ def metal_override_warnings(cleaned: Path, applied: Dict[str, str], prepared: Op
                     "text": (f"HIS {his_id} is {state} as you chose, but its {n_atom} binds {info['metal_label']}.{reach} "
                              f"{info['enforced_state']} keeps that nitrogen free.")})
     return out
+
+
+def apply_chosen_histidines(source: Path, chosen: Dict[str, str], cleaned: Path,
+                            id_map: Optional[ra.IdMap] = None) -> Tuple[Dict[str, str], List[str], List[Dict[str, str]]]:
+    """Set the histidine forms the user chose, given by the residue ids of the file they uploaded, in `source` (protonated, or
+    carrying its own hydrogens), whose ids are those of the cleaned structure `cleaned` (`id_map` says how the two differ).
+
+    Returns `(applied, unmatched, overrides)`: the forms that were set and the ids that could not be, both in the file's ids,
+    and the `T-HIS-METAL-OVERRIDE` warnings in the cleaned structure's ids (the frame the guard's own warnings are in;
+    `warnings_to_file` brings a list of them to the file's)."""
+    idm = id_map or ra.IdMap()
+    todo: Dict[str, str] = {}
+    back: Dict[str, str] = {}
+    lost: List[str] = []
+    for file_id, state in chosen.items():
+        cleaned_id = idm.id_to_cleaned(file_id)
+        if cleaned_id is None:
+            lost.append(file_id)
+            continue
+        todo[cleaned_id] = state
+        back[cleaned_id] = file_id
+    if not todo:
+        return {}, lost, []
+    unmatched: List[str] = []
+    applied = apply_histidine_states(source, todo, unmatched=unmatched)
+    overrides = metal_override_warnings(cleaned, applied, source)
+    return ({back[k]: v for k, v in applied.items()}, lost + [back[k] for k in unmatched], overrides)
+
+
+def cleaned_id_map(cleaned: Path) -> ra.IdMap:
+    """The id map of a cleaned structure, from the record written beside it (`cleaned.json`, made with `cleaned.pdb` by the
+    target and by each of its variants); none when the file is not one of those or has nothing to map."""
+    cleaned = Path(cleaned)
+    record = cleaned.with_name("cleaned.json")
+    if cleaned.name != "cleaned.pdb" or not record.is_file():
+        return ra.IdMap()
+    try:
+        return ra.IdMap(json.loads(record.read_text()).get("id_map"))
+    except (OSError, ValueError, AttributeError):
+        return ra.IdMap()
+
+
+def warnings_to_file(warnings: List[Dict[str, str]], id_map: Optional[ra.IdMap]) -> None:
+    """Rewrite, in place, the residue ids that metal warnings name (`his_id`, `metal`, the sentence) from the cleaned structure's
+    to the file's, so a person reads the ids of the file they uploaded."""
+    if not id_map:
+        return
+    for w in warnings:
+        w["his_id"] = id_map.id_to_file(w["his_id"]) or w["his_id"]
+        w["metal"] = id_map.text_to_file(w.get("metal", ""))
+        w["text"] = id_map.text_to_file(w.get("text", ""))
 
 
 def replace_guard_warnings(metal_warnings: List[Dict[str, str]], overrides: Sequence[Dict[str, str]]) -> None:
