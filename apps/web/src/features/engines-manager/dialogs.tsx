@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import { api, asAppError, unwrap, type AppError, type ComponentDoc } from '../../shared/api';
 import { formatBytes, formatDurationRange } from '../../shared/lib';
 import { copy } from '../../shared/messages';
-import { Measure, SystemStepCard, useJobRun, type InstallPlan, type RemovePreview, type RepairPreview } from '../../shared/system';
+import { Measure, SystemStepCard, useJobRun, type InstallPlan, type JobRef, type RemovePreview, type RepairPreview } from '../../shared/system';
 import { Button, Checkbox, Dialog, EvidenceChip, Skeleton } from '../../shared/ui';
 import { titleOf } from './model';
 
@@ -39,12 +39,12 @@ export function RemoveDialog({ component, onClose, onDone }: DialogBase) {
   const title = titleOf(component);
   const [withDependants, setWithDependants] = useState(false);
   const [alsoOffer, setAlsoOffer] = useState(false);
-  const preview = useStatic<RemovePreview>(async () => unwrap(await api.DELETE('/api/components/{id}', { params: { path: { id: component.id }, query: { preview: 1 } } })) as unknown as RemovePreview, [component.id]);
+  const preview = useStatic<RemovePreview>(async () => unwrap(await api.DELETE('/api/components/{id}', { params: { path: { id: component.id }, query: { preview: 1 } } })) as RemovePreview, [component.id]);
   const second = useJobRun(() => onDone());
   const job = useJobRun((finished) => {
     if (finished?.status === 'finished' && alsoOffer && preview.data?.also_remove_offer) {
       const offer = preview.data.also_remove_offer.id;
-      second.start(async () => unwrap(await api.DELETE('/api/components/{id}', { params: { path: { id: offer }, query: { preview: 0 } } })) as never);
+      second.start(async () => unwrap(await api.DELETE('/api/components/{id}', { params: { path: { id: offer }, query: { preview: 0 } } })) as JobRef);
     } else onDone();
   });
   const data = preview.data;
@@ -65,7 +65,7 @@ export function RemoveDialog({ component, onClose, onDone }: DialogBase) {
             loading={busy}
             disabledReason={!data ? copy('engines.manage.remove.wait') : needsTick ? copy('engines.manage.remove.tick_first') : undefined}
             onClick={() =>
-              job.start(async () => unwrap(await api.DELETE('/api/components/{id}', { params: { path: { id: component.id }, query: { preview: 0, ...(withDependants ? { with_dependants: 1 } : {}) } } })) as never)
+              job.start(async () => unwrap(await api.DELETE('/api/components/{id}', { params: { path: { id: component.id }, query: { preview: 0, ...(withDependants ? { with_dependants: 1 } : {}) } } })) as JobRef)
             }
           >
             {data ? copy('engines.manage.remove.confirm', { title, size: formatBytes(data.frees_bytes) }) : copy('engines.manage.remove.confirm_plain', { title })}
@@ -118,7 +118,7 @@ export function RemoveDialog({ component, onClose, onDone }: DialogBase) {
 // ---- Repair and rebuild ---------------------------------------------------------------------------------------------------------
 export function RepairDialog({ component, mode, onClose, onDone }: DialogBase & { mode: 'repair' | 'rebuild' }) {
   const title = titleOf(component);
-  const preview = useStatic<RepairPreview>(async () => unwrap(await api.POST('/api/components/{id}/repair', { params: { path: { id: component.id } }, body: { mode, preview: true } })) as unknown as RepairPreview, [component.id, mode]);
+  const preview = useStatic<RepairPreview>(async () => unwrap(await api.POST('/api/components/{id}/repair', { params: { path: { id: component.id } }, body: { mode, preview: true } })) as RepairPreview, [component.id, mode]);
   const job = useJobRun(() => onDone());
   const data = preview.data;
   const [stillMissing, setStillMissing] = useState<string[]>([]);
@@ -135,7 +135,7 @@ export function RepairDialog({ component, mode, onClose, onDone }: DialogBase & 
             variant="primary"
             loading={busy}
             disabledReason={!data ? copy('engines.manage.remove.wait') : data.needs_root ? copy('engines.manage.repair.needs_root') : data.environment_cause ? copy('engines.manage.repair.no_use') : undefined}
-            onClick={() => job.start(async () => unwrap(await api.POST('/api/components/{id}/repair', { params: { path: { id: component.id } }, body: { mode } })) as never)}
+            onClick={() => job.start(async () => unwrap(await api.POST('/api/components/{id}/repair', { params: { path: { id: component.id } }, body: { mode } })) as JobRef)}
           >
             {mode === 'rebuild' ? copy('engines.manage.repair.rebuild_confirm', { title }) : copy('engines.manage.repair.confirm', { title })}
           </Button>
