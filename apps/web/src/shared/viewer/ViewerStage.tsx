@@ -134,14 +134,20 @@ export const ViewerStage = forwardRef<ViewerStageHandle, ViewerStageProps>(funct
         if (cancelled) return;
         try {
           viewer = createGlViewer({ elements, hooks });
-        } catch {
+        } catch (error) {
+          console.error('[viewer] the 3D view could not be started', error);
           hooks.onLifecycle('failed');
           return;
         }
         viewerRef.current = viewer;
         viewer.update(inputRef.current);
       })
-      .catch(() => hooks.onLifecycle('failed'));
+      .catch((error) => {
+        // The renderer's chunk did not load, or the first update threw: the person is told the view could not start, and the
+        // cause is in the console for whoever looks (it used to be swallowed).
+        console.error('[viewer] the 3D view could not be started', error);
+        hooks.onLifecycle('failed');
+      });
     return () => {
       cancelled = true;
       viewerRef.current = null;
