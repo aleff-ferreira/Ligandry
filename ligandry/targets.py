@@ -227,7 +227,10 @@ def atom_table(doc: Dict[str, Any], prefix: Optional[Path] = None) -> AtomTable:
 # ---- choices, decisions and notices ------------------------------------------------------------------
 def default_choices(analysis: Dict[str, Any], fmt: str) -> Dict[str, Any]:
     """Safe, reversible, recorded defaults (4.7); anything without a safe value is left `null` (a Decision)."""
+    # The protein chains, and the chains that hold no polymer at all (an ion, a cofactor or the waters in a chain id of their own):
+    # those hold what a Decision is about, so they start kept; taking such a chain off takes its groups with it, like any chain.
     protein_chains = [c["id"] for c in analysis["chains"] if c["kind"] in ("protein", "peptide")]
+    protein_chains += [c["id"] for c in analysis["chains"] if c["kind"] == "other"]
     additives = {g["resname"]: "remove" for g in analysis["hetero_groups"] if g.get("additive")}
     hetero: Dict[str, Optional[str]] = {g["resname"]: None for g in analysis["hetero_groups"] if not g.get("additive")}
     hetero.update({g["resname"]: None for g in analysis["ions"]})
@@ -249,6 +252,47 @@ def _fix(fix_id: str, label: str, patch: List[Dict[str, Any]]) -> Dict[str, Any]
 
 def _plural(n: int, word: str) -> str:
     return f"{n:,} {word}{'' if n == 1 else 's'}"
+
+
+def waters_in_kept_chains(a: Dict[str, Any], kept_chains: set) -> int:
+    """How many waters keeping all of them keeps: those of kept chains, and those that name no chain (what the cleaner does)."""
+    w = a.get("waters") or {}
+    by_chain = w.get("by_chain")
+    if by_chain is None:                                              # an analysis made before the count by chain: the whole count
+        return int(w.get("count", 0))
+    return sum(n for c, n in by_chain.items() if not c or c in kept_chains)
+
+
+def _water_instances(a: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+    """The waters the analysis lists, when the list is the whole set (it holds the 120 nearest the protein, and says when it left some out)."""
+    w = a.get("waters") or {}
+    instances = w.get("instances")
+    return None if instances is None or w.get("instances_truncated") else list(instances)
+
+
+def known_water_ids(a: Dict[str, Any]) -> Optional[set]:
+    """Every name a water of the file answers to in a choice of selected waters; None when the analysis cannot say."""
+    instances = _water_instances(a)
+    if instances is None:
+        return None
+    return set().union(*(ra.water_aliases(i["resname"], i["chain"], i["resseq"], i.get("icode", "")) for i in instances)) if instances else set()
+
+
+def selected_waters_kept(a: Dict[str, Any], selected: Sequence[str], kept_chains: set) -> Tuple[int, List[str]]:
+    """`(how many waters a choice of selected waters keeps, the chosen names that match no water of a kept chain)`. When the
+    analysis lists only some of the waters the names cannot be checked: every one counts."""
+    instances = _water_instances(a)
+    if instances is None:
+        return len(selected), []
+    chosen, hit, kept = set(selected), set(), 0
+    for inst in instances:
+        if inst.get("chain") and inst["chain"] not in kept_chains:
+            continue
+        got = ra.water_aliases(inst["resname"], inst["chain"], inst["resseq"], inst.get("icode", "")) & chosen
+        if got:
+            kept += 1
+            hit |= got
+    return kept, [s for s in selected if s not in hit]
 
 
 def refresh(doc: Dict[str, Any]) -> None:
@@ -279,7 +323,9 @@ def refresh(doc: Dict[str, Any]) -> None:
     if a["altlocs"]["atoms"]:
         which = "the more likely one (A)" if ch["altloc"] == "highest_occupancy" else f"position {ch['altloc']}"
         notices.append(_notice("T-ALTLOC", "info", f"{a['altlocs']['atoms']} atoms have two possible positions. Using {which}."))
+    kept_chains = set(ch.get("chains") or [])
     if a["waters"]["count"]:
+        remove_fix = [_fix("remove-waters", "Remove waters", [{"op": "replace", "path": "/waters", "value": "remove"}])]
         if ch["waters"] == "remove":
             notices.append(_notice("T-WATER", "info", f"{a['waters']['count']:,} waters are removed. Keep crystallographic waters "
                                    "only if you know a bridging water matters.",
@@ -287,13 +333,18 @@ def refresh(doc: Dict[str, Any]) -> None:
         elif ch["waters"] == "selected":
             sel = list(ch.get("selected_waters") or [])
             preview = ", ".join(sel[:5]) + ("..." if len(sel) > 5 else "")
-            notices.append(_notice("T-WATER", "heads_up",
-                                   f"{len(sel):,} selected water(s) kept as part of the protein ({preview or 'none'}).",
-                                   fixes=[_fix("remove-waters", "Remove waters", [{"op": "replace", "path": "/waters", "value": "remove"}])]))
+            found, missing = selected_waters_kept(a, sel, kept_chains)
+            text = f"{found:,} selected water(s) kept as part of the protein ({preview or 'none'})."
+            if missing:
+                text += f" Not among the waters of the kept chains: {', '.join(missing[:5])}{'...' if len(missing) > 5 else ''}."
+            notices.append(_notice("T-WATER", "heads_up", text, fixes=remove_fix))
         else:
-            notices.append(_notice("T-WATER", "heads_up", f"{a['waters']['count']:,} waters are kept as part of the protein.",
-                                   fixes=[_fix("remove-waters", "Remove waters", [{"op": "replace", "path": "/waters", "value": "remove"}])]))
-    kept_chains = set(ch.get("chains") or [])
+            n_kept = waters_in_kept_chains(a, kept_chains)
+            if n_kept:
+                notices.append(_notice("T-WATER", "heads_up", f"{n_kept:,} waters are kept as part of the protein.", fixes=remove_fix))
+            else:
+                notices.append(_notice("T-WATER", "info", "The waters of this file belong to chains you removed, so none are kept.",
+                                       fixes=remove_fix))
     additives_by_name: Dict[str, Dict[str, Any]] = {}
     for g in a["hetero_groups"]:
         if not g.get("additive"):
@@ -436,7 +487,13 @@ def apply_choices(doc: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
             raise TargetError(422, "T-WATER-CHOICE", "Waters can be 'remove', 'keep', or 'selected'.")
         ch["waters"] = patch["waters"]
     if "selected_waters" in patch:
-        ch["selected_waters"] = [str(w).strip() for w in (patch.get("selected_waters") or []) if str(w).strip()]
+        chosen = [str(w).strip() for w in (patch.get("selected_waters") or []) if str(w).strip()]
+        known = known_water_ids(a)
+        unknown = [w for w in chosen if known is not None and w not in known]
+        if unknown:
+            raise TargetError(422, "T-WATER-UNKNOWN", f"No water {', '.join(unknown[:3])}{'...' if len(unknown) > 3 else ''} in this file.",
+                              effect="Nothing was changed.")
+        ch["selected_waters"] = chosen
     for field, allowed, known_names, prefix in (
             ("additives", ("keep", "remove"), {g["resname"] for g in a["hetero_groups"] if g.get("additive")}, "additives"),
             ("hetero", ("keep", "remove"), {g["resname"] for g in a["hetero_groups"] if not g.get("additive")} | {g["resname"] for g in a["ions"]}, "hetero")):
@@ -815,6 +872,8 @@ def what_we_changed(doc: Dict[str, Any], changes: Dict[str, Any], hydrogens_adde
     for k, v in changes.get("removed_residues", {}).items():
         removed.append(f"{k} x{v}")
     kept = [f"{k} x{v}" for k, v in changes.get("kept_groups", {}).items()]
+    if changes.get("kept_waters"):
+        kept.append(_plural(changes["kept_waters"], "water"))
     parts = []
     parts.append("removed " + " and ".join(removed) if removed else "removed nothing")
     if kept:
