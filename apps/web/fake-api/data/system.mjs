@@ -241,7 +241,7 @@ export function profilesDoc(sc) {
         download_bytes: 2.2 * GB,
         disk_bytes: 5.4 * GB,
         peak_bytes: 7.6 * GB,
-        seconds: [180, 2400],
+        seconds: { low: 180, high: 2400 },
         evidence: 'estimate',
       },
       {
@@ -261,7 +261,7 @@ export function profilesDoc(sc) {
         download_bytes: 0.4 * GB,
         disk_bytes: 1.1 * GB,
         peak_bytes: 1.5 * GB,
-        seconds: [60, 600],
+        seconds: { low: 60, high: 600 },
         evidence: 'estimate',
       },
       {
@@ -281,7 +281,7 @@ export function profilesDoc(sc) {
         download_bytes: 6.1 * GB,
         disk_bytes: 14 * GB,
         peak_bytes: 20.1 * GB,
-        seconds: [600, 7200],
+        seconds: { low: 600, high: 7200 },
         evidence: 'estimate',
       },
     ],

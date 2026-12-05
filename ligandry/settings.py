@@ -205,6 +205,7 @@ APPLIED: Dict[str, Tuple[str, str]] = {
     "privacy.compound_lookup": ("ligandry/api/libraries.py", '"compound_lookup"'),
     "advanced.lan_access": ("ligandry/api/session.py", "lan_access_enabled()"),
     "advanced.port": ("ligandry/cli.py", "_settings.port()"),
+    "advanced.log_level": ("ligandry/cli.py", '"log_level"'),          # `ligandry serve` starts the server's log at this detail
     "advanced.allow_server_paths": ("ligandry/api/serverpaths.py", "allow_server_paths()"),
 }
 NOT_APPLIED: Dict[str, str] = {
@@ -216,7 +217,6 @@ NOT_APPLIED: Dict[str, str] = {
     "privacy.msa_server": "the per-screen Decision decides whether the sequence is sent; nothing reads this switch",
     "privacy.model_downloads": "nothing gates a component download on it",
     "advanced.background_at_login": "no user-level service is installed",
-    "advanced.log_level": "nothing configures logging from it",
 }
 
 

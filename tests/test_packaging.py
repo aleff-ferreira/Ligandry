@@ -40,19 +40,22 @@ PLACEHOLDER_PAGE = (ROOT / "apps" / "web" / "placeholder" / "index.html").read_t
 STUB_UV = """#!/bin/sh
 # Stand-in for uv in the bootstrap tests. It records every call; `venv` makes a launcher whose python is this test's
 # interpreter with a private site directory on PYTHONPATH; `pip install` unpacks the wheel there and writes the
-# `ligandry` entry point. Nothing is downloaded and no real environment is made.
+# `ligandry` entry point. Nothing is downloaded and no real environment is made. The launcher is built beside the
+# working one and renamed into place (F117), so `venv` must be asked for a relocatable environment, and its two
+# scripts find their own folder at run time (what `uv venv --relocatable` makes of a real one).
 printf '%s\\n' "$*" >> "$UV_STUB_LOG"
 last() { for a; do :; done; printf '%s' "$a"; }
 case "$1" in
   --version) echo "uv 9.9.9 (stub)" ;;
-  venv) DIR="$(last "$@")"; mkdir -p "$DIR/bin" "$DIR/site"
-        printf '#!/bin/sh\\nexport PYTHONPATH="%s/site${PYTHONPATH:+:$PYTHONPATH}"\\nexec "%s" "$@"\\n' "$DIR" "$REAL_PYTHON" > "$DIR/bin/python"
+  venv) case " $* " in *" --relocatable "*) ;; *) echo "stub uv: the launcher is renamed after it is built: venv needs --relocatable" >&2; exit 1 ;; esac
+        DIR="$(last "$@")"; mkdir -p "$DIR/bin" "$DIR/site"
+        printf '#!/bin/sh\\nD="$(cd "$(dirname "$(realpath "$0")")/.." && pwd)"\\nexport PYTHONPATH="$D/site${PYTHONPATH:+:$PYTHONPATH}"\\nexec "%s" "$@"\\n' "$REAL_PYTHON" > "$DIR/bin/python"
         chmod 755 "$DIR/bin/python" ;;
   pip) SPEC="$(last "$@")"; WHEEL="${SPEC#*file://}"
        PY=""; while [ $# -gt 0 ]; do [ "$1" = "--python" ] && PY="$2"; shift; done
        DIR="$(dirname "$(dirname "$PY")")"
        "$REAL_PYTHON" -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$WHEEL" "$DIR/site"
-       printf '#!/bin/sh\\nexec "%s/bin/python" -m ligandry.cli "$@"\\n' "$DIR" > "$DIR/bin/ligandry"
+       printf '#!/bin/sh\\nD="$(cd "$(dirname "$(realpath "$0")")/.." && pwd)"\\nexec "$D/bin/python" -m ligandry.cli "$@"\\n' > "$DIR/bin/ligandry"
        chmod 755 "$DIR/bin/ligandry" ;;
   build) SRC_DIR="$(last "$@")"; OUT=""
        while [ $# -gt 0 ]; do [ "$1" = "--out-dir" ] && OUT="$2"; shift; done
@@ -271,7 +274,7 @@ def test_the_bootstrap_installs_links_and_hands_over_to_setup(tmp_path, release,
         assert sorted(p.name for p in home.iterdir()) == [".local"]        # no .bashrc, no .profile
         assert (tmp_path / "prefix" / "bin" / "uv").exists() and (launcher / "site" / "ligandry" / "web" / "index.html").exists()
         calls = (tmp_path / "uv.log").read_text()
-        assert "venv --quiet --python 3.12" in calls and "ligandry[server] @ file://" in calls
+        assert "venv --quiet --relocatable --python 3.12" in calls and "ligandry[server] @ file://" in calls
         assert ("/wheel/built/" in "".join(release.seen)) == (via == "url")
         health = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5).read())
         assert {k: health[k] for k in ("status", "version", "web")} == {"status": "ok", "version": __version__, "web": "built"}
@@ -402,6 +405,315 @@ def test_existing_installation_with_older_launcher_is_upgraded_in_place(tmp_path
         assert (prefix / "state.json").read_text() == state
         health = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5).read())
         assert health["version"] == __version__
+    finally:
+        kill_leftover(tmp_path)
+
+
+def seed_old_launcher(tmp_path, version="0.0.1"):
+    """An installed older launcher that records what it is asked to do, with the `~/.local/bin/ligandry` link a real install made."""
+    prefix = tmp_path / "prefix"
+    launcher = prefix / "envs" / "launcher"
+    (launcher / "bin").mkdir(parents=True)
+    (prefix / "state.json").write_text(json.dumps({"core": {"name": "Core"}, "gnina": {"name": "GNINA"}}))
+    calls = tmp_path / "old-launcher.log"
+    new_ready = launcher.parent / "launcher.new" / "site" / "ligandry" / "web" / "index.html"
+    old = launcher / "bin" / "ligandry"
+    old.write_text(f"#!/bin/sh\necho \"$1 new_ready=$([ -f '{new_ready}' ] && echo yes || echo no)\" >> '{calls}'\nexit 0\n")
+    old.chmod(0o755)
+    py = launcher / "bin" / "python"
+    py.write_text(f"#!/bin/sh\necho {version}\n")
+    py.chmod(0o755)
+    link = tmp_path / "home" / ".local" / "bin" / "ligandry"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(old)
+    return types.SimpleNamespace(prefix=prefix, launcher=launcher, old=old, calls=calls, link=link, state=(prefix / "state.json").read_text())
+
+
+def assert_old_launcher_untouched(tmp_path, seeded, proc):
+    """F117: whatever stops an upgrade, the working launcher, its link, the server it runs and the record are exactly as they were."""
+    assert seeded.old.is_file() and os.access(seeded.old, os.X_OK), proc.stdout
+    assert subprocess.run([str(seeded.link)], capture_output=True).returncode == 0       # runnable through the link
+    assert seeded.link.exists() and seeded.link.resolve() == seeded.old.resolve()        # not dangling
+    assert not seeded.calls.exists() or "stop" not in seeded.calls.read_text()           # the running server was left running
+    assert not (seeded.prefix / "envs" / "launcher.new").exists() and not (seeded.prefix / "envs" / "launcher.old").exists()
+    assert (seeded.prefix / "state.json").read_text() == seeded.state
+    assert "Nothing was installed." not in proc.stdout, proc.stdout                      # it is not true: an installation is there
+    assert "Your existing Ligandry (0.0.1) was left as it was." in proc.stdout, proc.stdout
+
+
+@pytest.mark.parametrize("installed", ["9.9.9", "99", "9.0.0rc1"])
+def test_an_older_installer_does_not_replace_a_newer_launcher(tmp_path, release, installed):
+    """F119: only an equal version opened the existing install; a newer one was stopped and replaced by the older pinned wheel."""
+    seeded = seed_old_launcher(tmp_path, installed)
+    proc = bootstrap(tmp_path, environment(tmp_path, release), "--no-browser", "--no-wait")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert f"Ligandry {installed} is newer than this installer ({__version__}), so it is kept." in proc.stdout
+    assert "--allow-downgrade" in proc.stdout and "Updating launcher" not in proc.stdout
+    assert [line.split()[0] for line in seeded.calls.read_text().splitlines()] == ["open"]       # it was opened, not stopped or replaced
+    assert seeded.old.is_file() and release.seen == [] and not (tmp_path / "uv.log").exists()      # nothing fetched, nothing built
+    assert (seeded.prefix / "state.json").read_text() == seeded.state
+
+
+def test_a_forced_downgrade_replaces_the_newer_launcher_and_says_so(tmp_path, release):
+    seeded = seed_old_launcher(tmp_path, "9.9.9")
+    port = free_port()
+    try:
+        proc = bootstrap(tmp_path, environment(tmp_path, release), "--no-browser", "--no-wait", "--port", str(port), "--allow-downgrade")
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert f"Replacing launcher 9.9.9 with the older {__version__}; installed parts are untouched." in proc.stdout
+        assert "is newer than this installer" not in proc.stdout and "ligandry.cli" in seeded.old.read_text()
+    finally:
+        kill_leftover(tmp_path)
+
+
+def test_a_newer_installer_replaces_an_older_launcher_of_a_higher_text_but_lower_number(tmp_path, release):
+    seeded = seed_old_launcher(tmp_path, "0.1.99")
+    port = free_port()
+    try:
+        proc = bootstrap(tmp_path, environment(tmp_path, release), "--no-browser", "--no-wait", "--port", str(port))
+        assert proc.returncode == 0 and f"Updating launcher from 0.1.99 to {__version__}" in proc.stdout, proc.stdout + proc.stderr
+        assert "ligandry.cli" in seeded.old.read_text()
+    finally:
+        kill_leftover(tmp_path)
+
+
+@pytest.mark.parametrize("a, b, newer", [("0.3.10", "0.3.9", True), ("0.3.9", "0.3.10", False), ("1.0.0", "0.99.99", True), ("0.3.7", "0.3.7", False),
+                                         ("v0.4.0", "0.3.7", True), ("0.4.0rc1", "0.4.0", False), ("0.4.0.post1", "0.4.0", False), ("1", "0.9.9", True),
+                                         ("0.3", "0.3.0", False), ("unknown", "0.3.7", False), ("0.3.7", "", False)])
+def test_versions_are_compared_number_by_number(a, b, newer):
+    """The comparison install.sh uses for F119, run by itself: 0.3.10 is above 0.3.9 (as text it is below)."""
+    text = INSTALL_SH.read_text()
+    functions = re.search(r"^numeric_release\(\) \{.*?^version_newer\(\) \{.*?^\}\n", text, re.S | re.M).group(0)
+    proc = subprocess.run(["sh", "-c", functions + '\nif version_newer "$1" "$2"; then echo yes; else echo no; fi', "sh", a, b],
+                          capture_output=True, text=True, timeout=30)
+    assert proc.stdout.strip() == ("yes" if newer else "no"), proc.stderr
+
+
+@pytest.mark.parametrize("how", ["env", "option", "tilde"])
+def test_a_relative_or_tilde_prefix_is_made_absolute_so_the_link_and_the_server_find_it(tmp_path, release, how):
+    """F120: PREFIX stayed relative, so ~/.local/bin/ligandry was a symlink to 'relprefix/envs/launcher/bin/ligandry' (relative to ~/.local/bin:
+    dangling) and the hand-over exported a relative LIGANDRY_HOME to a server that starts in the data folder."""
+    port = free_port()
+    want = {"env": tmp_path / "relprefix", "option": tmp_path / "relprefix", "tilde": tmp_path / "home" / "elsewhere"}[how]
+    extra = {"env": {"LIGANDRY_HOME": "relprefix"}, "option": {}, "tilde": {"LIGANDRY_HOME": "~/elsewhere"}}[how]
+    flags = ("--prefix", "relprefix") if how == "option" else ()
+    env = environment(tmp_path, release, **extra)
+    if how == "option":
+        env.pop("LIGANDRY_HOME")
+    try:
+        proc = bootstrap(tmp_path, env, "--no-browser", "--no-wait", "--port", str(port), *flags)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        link = tmp_path / "home" / ".local" / "bin" / "ligandry"
+        assert os.path.isabs(os.readlink(link)) and os.readlink(link) == str(want / "envs" / "launcher" / "bin" / "ligandry")
+        assert link.exists()                                                           # not dangling
+        assert (want / "bin" / "uv").exists() and not (tmp_path / "home" / ".local" / "bin" / "relprefix").exists()
+        stop = subprocess.run([str(link), "stop"], env=env, capture_output=True, text=True, timeout=60)
+        assert stop.returncode == 0, stop.stdout + stop.stderr
+    finally:
+        kill_leftover(tmp_path)
+
+
+def test_an_upgrade_whose_download_fails_keeps_the_working_launcher(tmp_path, release):
+    seeded = seed_old_launcher(tmp_path)
+    env = environment(tmp_path, release, LIGANDRY_WHEEL_URL=f"{release.url}/wheel/nowhere/{WHEEL_NAME}")
+    proc = bootstrap(tmp_path, env, "--no-browser", "--no-wait")
+    assert proc.returncode == 5 and "answered, but the file is not there" in proc.stdout, proc.stdout + proc.stderr
+    assert_old_launcher_untouched(tmp_path, seeded, proc)
+
+
+def test_an_upgrade_whose_wheel_fails_its_checksum_keeps_the_working_launcher(tmp_path, release):
+    seeded = seed_old_launcher(tmp_path)
+    bad = release.root / "wheel" / "corrupt"
+    bad.mkdir()
+    shutil.copy(release.root / "wheel" / "built" / WHEEL_NAME, bad / WHEEL_NAME)
+    (bad / f"{WHEEL_NAME}.sha256").write_text(f"{'0' * 64}  {WHEEL_NAME}\n")
+    proc = bootstrap(tmp_path, environment(tmp_path, release, wheel="corrupt"), "--no-browser", "--no-wait")
+    assert proc.returncode == 1 and "does not match its published checksum" in proc.stdout, proc.stdout + proc.stderr
+    assert_old_launcher_untouched(tmp_path, seeded, proc)
+
+
+def test_an_upgrade_whose_package_has_no_interface_keeps_the_working_launcher(tmp_path, release):
+    seeded = seed_old_launcher(tmp_path)
+    proc = bootstrap(tmp_path, environment(tmp_path, release, wheel="placeholder"), "--no-browser", "--no-wait")
+    assert proc.returncode == 1 and "has no web interface" in proc.stdout, proc.stdout + proc.stderr
+    assert_old_launcher_untouched(tmp_path, seeded, proc)
+
+
+def test_a_successful_upgrade_checks_the_new_launcher_before_it_stops_the_server_and_leaves_no_scraps(tmp_path, release):
+    seeded = seed_old_launcher(tmp_path)
+    port = free_port()
+    try:
+        proc = bootstrap(tmp_path, environment(tmp_path, release), "--no-browser", "--no-wait", "--port", str(port))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert seeded.calls.read_text().splitlines() == ["stop new_ready=yes"]            # stopped once, after the new one was complete
+        envs = seeded.prefix / "envs"
+        assert sorted(p.name for p in envs.iterdir()) == ["launcher"]                    # no launcher.new, no launcher.old
+        assert (seeded.launcher / "site" / "ligandry" / "web" / "index.html").is_file() and "ligandry.cli" in (seeded.launcher / "bin" / "ligandry").read_text()
+        assert seeded.link.exists() and seeded.link.resolve() == (seeded.launcher / "bin" / "ligandry").resolve()
+        health = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5).read())
+        assert health["version"] == __version__
+        stop = subprocess.run([str(seeded.link), "stop"], env=environment(tmp_path, release), capture_output=True, text=True, timeout=60)
+        assert stop.returncode == 0 and "no longer running" in stop.stdout, stop.stdout + stop.stderr    # the moved launcher still runs
+    finally:
+        kill_leftover(tmp_path)
+
+
+def test_the_python_fetcher_does_not_pass_the_github_token_on_to_another_host(tmp_path):
+    """F121: the fetcher of last resort (no curl, no wget) used urlopen, which re-sends the Authorization header to the host a
+    redirect points to (a release asset always redirects to a CDN). Its own source is run here against two loopback origins."""
+    script = re.search(r"cat > \"\$PYFETCH\" <<'EOF'\n(.*?)\nEOF\n", INSTALL_SH.read_text(), re.S).group(1)
+    github_only = 'url.startswith(("https://github.com/", "https://api.github.com/", "https://raw.githubusercontent.com/"))'
+    assert github_only in script
+    (tmp_path / "fetch.py").write_text(script.replace(github_only, "True"))                # the token is sent to loopback in this test
+    seen = {"a": [], "b": []}
+    ports = {}
+
+    def origin(key, redirect):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen[key].append(self.headers.get("Authorization"))
+                self.send_response(302 if redirect else 200)
+                if redirect:
+                    self.send_header("Location", f"http://localhost:{ports['b']}/blob")
+                self.send_header("Content-Length", "3")
+                self.end_headers()
+                self.wfile.write(b"cdn")
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        ports[key] = server.server_address[1]
+        return server
+
+    servers = [origin("b", False), origin("a", True)]
+    try:
+        env = {"PATH": os.environ["PATH"], "LIGANDRY_GH_AUTH_INTERNAL": "ghp_TOKEN_FOR_THE_TEST", "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
+        proc = subprocess.run([sys.executable, str(tmp_path / "fetch.py"), f"http://127.0.0.1:{ports['a']}/asset", str(tmp_path / "out")],
+                              env=env, capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 0 and (tmp_path / "out").read_bytes() == b"cdn", proc.stderr
+        assert seen == {"a": ["Bearer ghp_TOKEN_FOR_THE_TEST"], "b": [None]}
+    finally:
+        for server in servers:
+            server.shutdown()
+
+
+@pytest.mark.parametrize("fetcher, carries_token", [("curl", True), ("wget", False)])
+def test_only_the_fetchers_that_drop_the_token_on_a_redirect_carry_it(tmp_path, release, fetcher, carries_token):
+    """curl drops a custom Authorization header when a redirect leaves the host; wget (1.21 measured) passes it on, so it never gets the token."""
+    calls = tmp_path / "fetcher-calls.log"
+    binaries = tmp_path / "fetcher-bin"
+    binaries.mkdir()
+    for directory in os.environ["PATH"].split(os.pathsep):                            # every tool of this machine except the real fetchers
+        for item in Path(directory).iterdir() if directory and Path(directory).is_dir() else ():
+            if item.name not in ("curl", "wget") and not (binaries / item.name).exists():
+                (binaries / item.name).symlink_to(item)
+    answer = "printf 404" if fetcher == "curl" else "exit 8"                          # curl -w prints the status and exits 0; wget exits 8 on an error answer
+    (binaries / fetcher).write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{calls}'\n{answer}\n")
+    (binaries / fetcher).chmod(0o755)
+    env = environment(tmp_path, release, path=str(binaries), GITHUB_TOKEN="ghp_TOKEN_FOR_THE_TEST",
+                      LIGANDRY_UV_BASE_URL="https://github.com/astral-sh/uv/releases/download/0.0.0")
+    proc = bootstrap(tmp_path, env)
+    assert proc.returncode == 5 and "answered, but the file is not there" in proc.stdout, proc.stdout + proc.stderr
+    assert ("Authorization: Bearer ghp_TOKEN_FOR_THE_TEST" in calls.read_text()) is carries_token, calls.read_text()
+
+
+def path_without(tmp_path, *names):
+    """A PATH with every tool of this machine except `names`: the way to make the bootstrap pick another fetcher."""
+    binaries = tmp_path / "path-without"
+    binaries.mkdir(exist_ok=True)
+    for directory in os.environ["PATH"].split(os.pathsep):
+        for item in Path(directory).iterdir() if directory and Path(directory).is_dir() else ():
+            if item.name not in names and not (binaries / item.name).exists():
+                (binaries / item.name).symlink_to(item)
+    return str(binaries)
+
+
+class Status(http.server.SimpleHTTPRequestHandler):
+    """Answers `fail_first` requests (all of them when None) with `status`, then serves the release directory."""
+    status = 503
+    fail_first = None
+    hits = 0
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        type(self).hits += 1
+        if type(self).fail_first is None or type(self).hits <= type(self).fail_first:
+            self.send_response(type(self).status)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        super().do_GET()
+
+
+@pytest.fixture
+def statuses(release):
+    """`serve(status, fail_first)` -> the base URL of a server that answers with that status, `hits()` counts its requests."""
+    servers = []
+
+    def serve(status, fail_first=None):
+        handler = type("H", (Status,), {"status": status, "fail_first": fail_first, "hits": 0})
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), partial(handler, directory=str(release.root)))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        return types.SimpleNamespace(url=f"http://127.0.0.1:{server.server_address[1]}", handler=handler)
+
+    yield serve
+    for server in servers:
+        server.shutdown()
+
+
+FETCHERS = ["curl", "wget", "python3"]
+
+
+def without_other_fetchers(tmp_path, fetcher):
+    others = {"curl": ("wget",), "wget": ("curl",), "python3": ("curl", "wget")}[fetcher]
+    return path_without(tmp_path, *others)
+
+
+@pytest.mark.parametrize("fetcher", FETCHERS)
+@pytest.mark.parametrize("status", [503, 502, 429])
+def test_a_busy_server_is_tried_again_and_not_called_missing(tmp_path, release, statuses, fetcher, status):
+    """F118: curl -f made every HTTP error exit 22 ('the file is not there'), so a GitHub 503 ended the install on the first try with the
+    private-repository hint. A busy answer is tried three times, and the message says what the host said."""
+    if shutil.which(fetcher) is None:
+        pytest.skip(f"no {fetcher} on this machine")
+    server = statuses(status)
+    env = environment(tmp_path, release, path=without_other_fetchers(tmp_path, fetcher), LIGANDRY_UV_BASE_URL=f"{server.url}/uv")
+    proc = bootstrap(tmp_path, env)
+    assert proc.returncode == 5, proc.stdout + proc.stderr
+    assert server.handler.hits == 3, proc.stdout                                      # the three attempts of fetch()
+    assert f"answered with an error (HTTP {status})" in proc.stdout and "answered, but the file is not there" not in proc.stdout
+    assert "private" not in proc.stdout and "Nothing was installed." in proc.stdout
+
+
+@pytest.mark.parametrize("fetcher", FETCHERS)
+@pytest.mark.parametrize("status", [404, 403, 410])
+def test_a_refusal_is_reported_at_once_as_a_missing_file(tmp_path, release, statuses, fetcher, status):
+    if shutil.which(fetcher) is None:
+        pytest.skip(f"no {fetcher} on this machine")
+    server = statuses(status)
+    env = environment(tmp_path, release, path=without_other_fetchers(tmp_path, fetcher), LIGANDRY_UV_BASE_URL=f"{server.url}/uv")
+    proc = bootstrap(tmp_path, env)
+    assert proc.returncode == 5 and "127.0.0.1 answered, but the file is not there" in proc.stdout, proc.stdout + proc.stderr
+    assert server.handler.hits == 1                                                  # nothing to retry
+
+
+@pytest.mark.parametrize("fetcher", FETCHERS)
+def test_a_server_that_recovers_within_the_tries_gets_the_download(tmp_path, release, statuses, fetcher):
+    if shutil.which(fetcher) is None:
+        pytest.skip(f"no {fetcher} on this machine")
+    server = statuses(503, fail_first=2)
+    env = environment(tmp_path, release, path=without_other_fetchers(tmp_path, fetcher), LIGANDRY_UV_BASE_URL=f"{server.url}/uv",
+                      LIGANDRY_WHEEL_URL=f"{server.url}/wheel/built/{WHEEL_NAME}")
+    port = free_port()
+    try:
+        proc = bootstrap(tmp_path, env, "--no-browser", "--no-wait", "--port", str(port))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert "[ok] Package tool    uv 0.13.1 downloaded and checked" in proc.stdout
     finally:
         kill_leftover(tmp_path)
 

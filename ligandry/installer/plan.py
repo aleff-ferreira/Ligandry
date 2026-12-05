@@ -89,6 +89,26 @@ def _sum_seconds(parts: List[Optional[List[float]]]) -> Tuple[Optional[List[floa
     return [round(sum(p[0] for p in known)), round(sum(p[1] for p in known))], len(known) < len(parts)
 
 
+def as_range(seconds: Any) -> Optional[dict]:
+    """A time estimate as API_CONTRACT 2.1 writes it, a `Range` `{low, high}`. A plan keeps `[low, high]` inside (the hash and the
+    installer's weights read the lists); whatever a client reads goes through here (F254). None and a Range pass through."""
+    if seconds is None or isinstance(seconds, dict):
+        return seconds
+    low, high = seconds
+    return {"low": low, "high": high}
+
+
+def with_ranges(plan: dict) -> dict:
+    """The plan as a client reads it: a copy whose time estimates (each component, each of its steps, the totals) are Ranges.
+    The plan itself is left alone."""
+    out = dict(plan)
+    out["components"] = [{**c, "seconds": as_range(c.get("seconds")), "steps": [{**s, "seconds": as_range(s.get("seconds"))} for s in c.get("steps") or []]}
+                         for c in plan.get("components") or []]
+    if isinstance(plan.get("totals"), dict):
+        out["totals"] = {**plan["totals"], "seconds": as_range(plan["totals"].get("seconds"))}
+    return out
+
+
 def _bytes_of_mb(mb: Any) -> int:
     try:
         return int(round(float(mb) * 1e6))

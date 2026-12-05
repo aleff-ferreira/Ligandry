@@ -135,6 +135,15 @@ describe('ReviewPlan', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Why each' }));
     expect(screen.getByText(/The program files/)).toBeTruthy();
   });
+  it('F254 reads the time of a step and of the whole plan as the {low, high} range the server sends', () => {
+    const step = { index: 0, count: 1, type: 'github_release', title: 'Download AutoDock-GPU', why: 'The program itself.', applies: true, skipped_reason: null, download_bytes: 1, disk_bytes: 2, seconds: { low: 125, high: 1022 }, evidence: 'estimate', indeterminate: false, phases: [], command: null, hosts: [], resumable: true };
+    const plan = { ...PLAN, components: [{ ...PLAN.components[0], seconds: { low: 125, high: 1022 }, steps: [step] }], totals: { ...PLAN.totals, seconds: { low: 125, high: 1022 } } } as unknown as InstallPlan;
+    render(wrap(<ReviewPlan plan={plan} options={EMPTY_SELECTION.options} onOptions={() => undefined} wsl={false} />));
+    fireEvent.click(screen.getByRole('button', { name: /steps/i }));
+    const expected = '2 min 5 s to 17 min';                                           // the page text: the testing library reads a no-break space as a space
+    expect(screen.getAllByText(expected).length).toBeGreaterThanOrEqual(2);           // the step's line and the total in the summary
+    expect(screen.queryByText(/^0 to 0/)).toBeNull();
+  });
   it('hides the app-menu box on WSL and reports the two boxes the person changes', () => {
     const onOptions = vi.fn();
     const { rerender } = render(wrap(<ReviewPlan plan={PLAN} options={EMPTY_SELECTION.options} onOptions={onOptions} wsl={false} />));

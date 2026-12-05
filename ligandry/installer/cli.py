@@ -22,9 +22,9 @@ from ..components import Catalog
 from ..system import current_system
 from .engine import Installer, RealExecutor
 from .errors import InstallError
-from .plan import build_plan, normalise_selection, plan_hash
+from .plan import build_plan, normalise_selection, plan_hash, with_ranges
 from .render import EXIT_CODES, TerminalRenderer, exit_code, plan_text
-from .state import Prefix, get_home, read_journal, summarize_journal
+from .state import Prefix, absolute_path, get_home, read_journal, summarize_journal
 
 EXIT_BY_CODE = {"E_SUDO_NEEDED": "needs_package", "E_UNSUPPORTED_OS": "unsupported", "E_NET_UNREACHABLE": "network", "E_NET_HOST": "network",
                 "E_TLS": "network", "E_DISK_FULL": "disk", "E_CANCELLED": "cancelled", "E_LOCKED": "failed", "E_NO_FETCHER": "needs_package"}
@@ -56,9 +56,7 @@ def build_installer(job: Dict[str, Any], *, on_event: Optional[Callable[[dict], 
     journal = prefix.journal_file(job["install_id"])
     if job.get("resume") and journal.exists():
         resume = summarize_journal(read_journal(journal))
-    repair = job.get("repair") or {}
-    if repair.get("component") and not job.get("dry_run"):
-        _prepare_repair(prefix, catalog, repair)
+    repair = job.get("repair") or {}        # run by the Installer, inside its lock: the install record is not touched before that (F124)
     if not fixture:
         _register_verifiers()
     delay_scale = 1.0
@@ -70,28 +68,8 @@ def build_installer(job: Dict[str, Any], *, on_event: Optional[Callable[[dict], 
                      dry_run=bool(job.get("dry_run")), executor=_executor(fixture), delay_scale=delay_scale, resume=resume,
                      plan_hash=(job.get("plan") or {}).get("plan_hash"), selection=job.get("selection"), plan_doc=job.get("plan"),
                      epoch=int(job.get("epoch") or 1), stall_seconds=stall, skip=set(job.get("skip") or []),
-                     control_file=prefix.control_file(job["install_id"]) if not job.get("dry_run") else None)
-
-
-def _prepare_repair(prefix: Prefix, catalog: Catalog, repair: Dict[str, Any]) -> None:
-    """Repair re-runs the failing steps with the files kept; rebuild starts the hardware-bound component from nothing (S42)."""
-    cid = repair["component"]
-    state = prefix.read_state()
-    state.pop(cid, None)
-    prefix.write_state(state)
-    if repair.get("mode") == "rebuild":
-        import shutil
-
-        from .steps import component_paths
-        comp = catalog.components.get(cid)
-        if comp is not None:
-            for path in component_paths(prefix, comp):
-                shutil.rmtree(path, ignore_errors=True)
-        durations = prefix.remembered_durations()
-        for key in [k for k in durations if k.startswith(cid + ":")]:
-            durations.pop(key)
-        prefix.install_dir.mkdir(parents=True, exist_ok=True)
-        prefix.durations_file.write_text(json.dumps(durations, indent=2, sort_keys=True))
+                     control_file=prefix.control_file(job["install_id"]) if not job.get("dry_run") else None,
+                     repair=repair if repair.get("component") else None)
 
 
 def run_job(job_file: Path, *, json_mode: bool = True, stream=None) -> int:
@@ -159,7 +137,7 @@ def main(argv: Optional[List[str]] = None, stream=None) -> int:
     if args.job:
         return run_job(Path(args.job), json_mode=args.json or not out.isatty(), stream=out)
     if args.prefix:
-        os.environ["LIGANDRY_HOME"] = str(Path(args.prefix).expanduser())
+        os.environ["LIGANDRY_HOME"] = str(absolute_path(args.prefix))
     prefix = Prefix(get_home())
     system = current_system(prefix.root)
     catalog = Catalog.load()
@@ -177,7 +155,7 @@ def main(argv: Optional[List[str]] = None, stream=None) -> int:
         print(plan_text(plan, _system_line(system)), file=out)
     if args.dry_run:
         if args.json:
-            print(json.dumps({"type": "install.plan", "plan": plan}, default=str), file=out)
+            print(json.dumps({"type": "install.plan", "plan": with_ranges(plan)}, default=str), file=out)      # the browser's shape (F254)
         return EXIT_CODES["success"]
     if not plan["can_start"]:
         if plan["prerequisites"]["system_step"]:

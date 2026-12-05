@@ -12,37 +12,41 @@ import argparse
 import asyncio
 import atexit
 import contextlib
+import copy
 import getpass
 import importlib
 import json
+import logging
 import os
 import platform
 import secrets
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
+from contextlib import closing
 from pathlib import Path
 from typing import List, Optional, TextIO, Tuple
 
 from . import __version__
 from . import settings as _settings
 from .components import PROFILES, Catalog, rate
-from .installer import DEFAULT_PREFIX, InstallError, Prefix, TerminalRenderer, exit_code, install, uninstall
+from .installer import DEFAULT_PREFIX, InstallError, Prefix, absolute_path, uninstall
 from .paths import get_data
-from .system import detect
+from .system import current_system, detect
 
 # ASCII-safe marks only (UX_SPEC 3.4): a component's compatibility on this host.
 ICON = {"ok": "[ok]", "caveats": "[!!]", "unavailable": "[--]"}
 
 
 def _prefix(args) -> Prefix:
-    return Prefix(Path(args.prefix).expanduser() if args.prefix else DEFAULT_PREFIX)
+    return Prefix(absolute_path(args.prefix if args.prefix else str(DEFAULT_PREFIX)))
 
 
 def cmd_detect(args) -> int:
@@ -60,25 +64,34 @@ def cmd_detect(args) -> int:
     return 0
 
 
+def _health_of(entry: Optional[dict]) -> Optional[dict]:
+    """The install record's verdict on a part (`verified`, `unverified` or `cannot_start`, with the check's message); None when it has none."""
+    return ((entry or {}).get("health") or None) if isinstance(entry, dict) else None
+
+
 def cmd_list(args) -> int:
     catalog, info, prefix = Catalog.load(), detect(), _prefix(args)
-    installed = set(prefix.installed())
+    state = prefix.read_state()
     rows = []
     for c in catalog.components.values():
         if args.group and c.group != args.group:
             continue
         compat = rate(c, info)
-        rows.append((c.group, c.id, c.name, c.size_mb, compat, c.id in installed))
+        rows.append((c.group, c.id, c.name, c.size_mb, compat, c.id in state, _health_of(state.get(c.id))))
     if args.json:
         print(json.dumps([{"id": r[1], "name": r[2], "group": r[0], "size_mb": r[3],
                            "status": r[4].status, "reasons": r[4].reasons,
-                           "remote_possible": r[4].remote_possible, "installed": r[5]} for r in rows], indent=2))
+                           "remote_possible": r[4].remote_possible, "installed": r[5],
+                           "health": (r[6] or {}).get("state") if r[5] else None} for r in rows], indent=2))
         return 0
-    for group, cid, name, size, compat, inst in sorted(rows):
-        print(f"[{'x' if inst else ' '}] {ICON[compat.status]} {cid:<18} {group:<8} {size:>6} MB  {name}")
+    for group, cid, name, size, compat, inst, health in sorted(rows, key=lambda r: r[:6]):
+        broken = inst and (health or {}).get("state") == "cannot_start"
+        print(f"[{'!' if broken else 'x' if inst else ' '}] {ICON[compat.status]} {cid:<18} {group:<8} {size:>6} MB  {name}")
+        if broken:
+            print(f"         - installed, but it cannot start: {(health or {}).get('message') or (health or {}).get('code') or 'its check failed'}")
         for reason in compat.reasons:
             print(f"         - {reason}")
-    print("\n[ok] compatible   [!!] works with caveats (a remote backend can help)   [--] unavailable on this host")
+    print("\n[x] installed   [!] installed but cannot start   [ok] compatible   [!!] works with caveats (a remote backend can help)   [--] unavailable on this host")
     return 0
 
 
@@ -104,65 +117,39 @@ def _interactive_select(catalog: Catalog, info) -> List[str]:
 
 
 def cmd_install(args) -> int:
-    """`ligandry install` (UX_SPEC 3.4.5): the plan first, then the install with B2's terminal renderer (`--json`
-    prints one NDJSON event per line, the same schema as the browser's stream). Exit codes are those of 3.3."""
+    """`ligandry install` (UX_SPEC 3.4.5): the installer's own terminal face, `ligandry.installer.cli.main`. It plans with the same planner and
+    host (the simulated one included) as the browser's wizard, prints the plan, asks `Proceed? [Y/n]`, runs the same job and prints its
+    events (`--json`: one NDJSON event per line); the exit codes are those of 3.3. What stays here is what that face does not do: refuse to
+    run as the administrator, refuse an unsupported system unless told to try, and the numbered picker when nothing was chosen (F136)."""
     if _as_root(args):
         return 2
-    catalog, info, prefix = Catalog.load(), detect(), _prefix(args)
     from .api.machine import supported
+    from .installer.cli import main as installer_main
+
+    prefix = _prefix(args)
+    info = current_system(prefix.root)
     verdict = supported(info)
     if verdict["status"] == "unsupported" and not getattr(args, "allow_unsupported", False):
         say("bad", "This computer", f"{info.distro} {info.distro_version}, {info.arch}".strip())
         note(verdict["reason"] or "Ligandry supports Ubuntu 20.04, 22.04 and 24.04 for now (also Ubuntu on WSL2).")
         note("Nothing was installed.")
         return 4
-    selected: List[str] = []
-    if args.profile:
-        selected += PROFILES[args.profile]
-    if args.with_:
-        selected += [c for part in args.with_ for c in part.split(",") if c]
-    if not selected:
+    with_ = list(args.with_ or [])
+    if not args.profile and not [c for part in with_ for c in part.split(",") if c]:
         if not sys.stdin.isatty() or args.json:
             print("Nothing selected. Use --with, --profile, or run interactively.", file=sys.stderr)
             return 2
-        selected = _interactive_select(catalog, info)
-    skip = {c for part in (args.without or []) for c in part.split(",")}
-    selected = [c for c in selected if c not in skip] or ["core"]
-    plan = catalog.resolve(selected, info.capabilities)
-    total = sum(c.size_mb for c in plan)
-    if not args.json:
-        print(f"Install plan ({total} MB) into {pretty(prefix.root)}:")
-        for c in plan:
-            compat = rate(c, info)
-            print(f"  {ICON[compat.status]} {c.id}")
-            for reason in compat.reasons:
-                print(f"         - {reason}")
-    if args.dry_run:
-        return 0
-    if not (args.yes or args.json) and sys.stdin.isatty():
-        if input("Proceed? [Y/n] ").strip().lower() in ("n", "no"):
-            return 130
-    finished: dict = {}
-    renderer = TerminalRenderer(json_mode=bool(args.json))
-
-    def on_event(event: dict) -> None:
-        if event.get("type") == "install.finished":
-            finished.update(event)
-        if args.json:
-            renderer(event)
-
-    try:
-        install(catalog, selected, prefix, dry_run=False, system=info, on_event=on_event,
-                log=(lambda line: None) if args.json else print)
-    except KeyboardInterrupt:
-        print("\n  Install was cancelled. Run the same command again to resume.", file=sys.stderr)
-        return 130
-    except InstallError as exc:
-        if not args.json:
-            say("bad", "Install", str(exc))
-            note(f"code {exc.code}")
-        return exit_code(finished) if finished else 1
-    return exit_code(finished) if finished else 0
+        with_ = [",".join(_interactive_select(Catalog.load(), info))]
+    argv = ["--prefix", str(prefix.root)]
+    if args.profile:
+        argv += ["--profile", args.profile]
+    for flag, values in (("--with", with_), ("--without", args.without), ("--defer", args.defer)):
+        for part in values or []:
+            argv += [flag, part]
+    for flag, on in (("--dry-run", args.dry_run), ("-y", args.yes), ("--json", args.json), ("--text", args.text)):
+        if on:
+            argv.append(flag)
+    return installer_main(argv)
 
 
 def cmd_uninstall(args) -> int:
@@ -179,11 +166,19 @@ def cmd_status(args) -> int:
     prefix = _prefix(args)
     print(f"Prefix: {pretty(prefix.root)}")
     state = prefix.read_state()
+    broken = 0
     for cid in sorted(state):
-        print(f"  [ok] {cid}")
+        health = _health_of(state[cid]) or {}
+        if health.get("state") != "cannot_start":
+            print(f"  [ok] {cid}")
+            continue
+        broken += 1                                    # the installer records a part whose check failed as installed but not working (S35)
+        print(f"  [!!] {cid}: installed, but it cannot start" + (f" ({health['code']})" if health.get("code") else ""))
+        if health.get("message"):
+            note(health["message"])
     if not state:
         print("  (nothing installed)")
-    return 0
+    return 1 if broken else 0
 
 
 def cmd_doctor(args) -> int:
@@ -302,6 +297,23 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
+def _is_our_server(info: dict) -> bool:
+    """The registered pid is still a Ligandry server. The registration outlives a crash or a WSL restart and pids are reused, so a pid that
+    merely lives may be any other process of the user: its command line has to be `... ligandry ... serve`. Where /proc cannot be read, the
+    server has to answer `/api/health` instead (F122)."""
+    try:
+        pid = int(info.get("pid", 0))
+    except (TypeError, ValueError):
+        return False
+    if pid <= 1 or not _pid_alive(pid):
+        return False
+    try:
+        argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+    except OSError:
+        return _alive(info)
+    return b"serve" in argv and any(b"ligandry" in part for part in argv)
+
+
 def _http(url: str, method: str = "GET", headers: Optional[dict] = None, timeout: float = 2.0) -> Optional[dict]:
     """A JSON call to the local server that never goes through a proxy (S20: a corporate proxy must not see loopback)."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -347,6 +359,54 @@ class LaunchFailed(Exception):
         self.log, self.code = log, code
 
 
+SERVER_LOG_BYTES = 5 * 1024 * 1024         # the launcher starts a new server.log, at the next start, once it is past this size
+SERVER_LOG_KEEP = 3                        # and keeps this many older ones (server.log.1 is the newest)
+
+
+def _open_server_log(path: Path):
+    """The file the detached server writes to, opened for appending. Only its owner may read it (it names what a person works on), the
+    mode of one an earlier version made is corrected, and past SERVER_LOG_BYTES the old one is kept aside (a few generations) instead of
+    the file growing for ever: a real one reached 11 MB and 162,000 lines (F150)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if path.is_file() and path.stat().st_size > SERVER_LOG_BYTES:
+            for n in range(SERVER_LOG_KEEP, 1, -1):
+                older = path.with_name(f"{path.name}.{n - 1}")
+                if older.exists():
+                    os.replace(older, path.with_name(f"{path.name}.{n}"))
+            os.replace(path, path.with_name(f"{path.name}.1"))
+    except OSError:
+        pass                                                   # a log that cannot be rotated is still a log
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+    except OSError:
+        pass
+    return os.fdopen(fd, "ab")
+
+
+class _FailedRequestsOnly(logging.Filter):
+    """Keeps the access-log lines of requests that failed (status 400 and above). A browser polls /api/install, /api/status and /api/health
+    all the time, and those lines were 95% of a real server.log without telling anyone anything."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            return int(record.args[4]) >= 400                 # uvicorn: (client, method, path, http version, status)
+        except (TypeError, ValueError, IndexError):
+            return True                                        # never lose a line this cannot read
+
+
+def _server_log_config(level: str) -> dict:
+    """uvicorn's logging configuration, with the access log reduced to the failed requests unless Log detail (Settings, Advanced) is `debug`."""
+    from uvicorn.config import LOGGING_CONFIG
+
+    config = copy.deepcopy(LOGGING_CONFIG)
+    if level != "debug":
+        config["filters"] = {"failed_requests_only": {"()": _FailedRequestsOnly}}
+        config["loggers"]["uvicorn.access"]["filters"] = ["failed_requests_only"]
+    return config
+
+
 def _start_server(port: int) -> Tuple[dict, str]:
     """Start the detached server: own session (closing the terminal never stops it, MD17), output in the data
     folder's log, the first token and the control key handed over its stdin so neither is on disk or in `ps`.
@@ -356,7 +416,7 @@ def _start_server(port: int) -> Tuple[dict, str]:
     log_path = data / "logs" / "server.log"
     token, control = secrets.token_hex(16), secrets.token_hex(16)
     cmd = [sys.executable, "-m", "ligandry.cli", "serve", "--port", str(port), "--launcher"]
-    with log_path.open("ab") as log:
+    with _open_server_log(log_path) as log:
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
                                 start_new_session=True, cwd=str(data), text=True)
     assert proc.stdin is not None
@@ -540,7 +600,7 @@ def _bring_up(args, *, setup: bool) -> int:
         return 2
     bootstrap = os.environ.get("LIGANDRY_BOOTSTRAP") == "1"
     if args.prefix:
-        os.environ["LIGANDRY_HOME"] = str(Path(args.prefix).expanduser())      # the server inherits it
+        os.environ["LIGANDRY_HOME"] = str(absolute_path(args.prefix))          # the server inherits it
     if setup and not bootstrap:
         print(f"\nLigandry setup  -  everything goes into {pretty(_prefix(args).root)}, no sudo needed\n")
     state = web_state(web_dir())
@@ -605,7 +665,7 @@ def cmd_open(args) -> int:
 
 def cmd_stop(args) -> int:
     info = _read_registration()
-    if not info or not _pid_alive(int(info.get("pid", 0))):
+    if not info or not _is_our_server(info):          # a stale registration is forgotten; whatever process has its pid now is left alone
         if info:
             _forget_registration()
         print(NOT_RUNNING)
@@ -690,7 +750,7 @@ def cmd_serve(args) -> int:
     if _as_root(args):
         return 2
     if args.prefix:                                  # the API finds engines, runs and libraries through LIGANDRY_HOME
-        os.environ["LIGANDRY_HOME"] = str(Path(args.prefix).expanduser())
+        os.environ["LIGANDRY_HOME"] = str(absolute_path(args.prefix))
     lan = _settings.lan_access_enabled()             # Settings, Advanced: other computers may connect (SEC-1)
     host = args.host or ("0.0.0.0" if lan else "127.0.0.1")
     if host not in LOOPBACK and not lan:            # SEC-1: this computer only, unless the setting says otherwise
@@ -707,9 +767,11 @@ def cmd_serve(args) -> int:
     session.on_quit = _quit_soon
     if web_state(web_dir()) != "built":
         print(f"[!!] Web interface   {NO_INTERFACE} (the API is served, the page is not)", file=sys.stderr)
+    level = str((_settings.effective().get("advanced") or {}).get("log_level") or "info").lower()     # Log detail (Settings, Advanced)
+    level = level if level in ("info", "debug") else "info"
     _end_orphaned_engines()
     with _engines_first(uvicorn):
-        uvicorn.run("ligandry.api.app:app", host=host, port=args.port, reload=False)
+        uvicorn.run("ligandry.api.app:app", host=host, port=args.port, reload=False, log_level=level, log_config=_server_log_config(level))
     return 0
 
 
@@ -726,6 +788,8 @@ def build_parser() -> argparse.ArgumentParser:
     i = sub.add_parser("install", parents=[common], help="install components (interactive when none are given)")
     i.add_argument("--with", dest="with_", action="append", metavar="IDS")
     i.add_argument("--without", action="append", metavar="IDS")
+    i.add_argument("--defer", action="append", metavar="IDS", help="plan these parts for later: listed, left out of the sizes")
+    i.add_argument("--text", action="store_true", help="plain lines, no progress line")
     i.add_argument("--profile", choices=sorted(PROFILES))
     i.add_argument("--dry-run", action="store_true", help="print the plan and exit")
     i.add_argument("-y", "--yes", action="store_true", help="do not ask before installing")
@@ -760,6 +824,34 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _running_screens() -> int:
+    """How many screens are running or waiting in this data folder; read-only, and 0 when there is no database yet."""
+    db = get_data() / "ligandry.db"
+    if not db.is_file():
+        return 0
+    try:
+        with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2.0)) as conn:
+            return int(conn.execute("SELECT COUNT(*) FROM runs WHERE status IN ('running', 'queued')").fetchone()[0])
+    except sqlite3.Error:
+        return 0
+
+
+def _update_blocker(prefix: Prefix, server_running: bool) -> "Optional[updater.UpdateError]":
+    """Why an update has to wait: an installation is running (the launcher would change under it), or a screen runs on the server the
+    update would stop. A screen only counts when there is a server to stop: a leftover `running` row is nobody's work."""
+    from . import updater
+
+    lock = prefix.read_lock()
+    if lock is not None and not lock.stale:
+        return updater.UpdateError("E_LOCKED", "An installation is running.", status=409,
+                                   cause=f"Installation {lock.install_id} is still running and the update would change Ligandry under it. Update when it has finished.")
+    screens = _running_screens() if server_running else 0
+    if screens:
+        return updater.UpdateError("E_RUN_ACTIVE", "A screen is running." if screens == 1 else f"{screens} screens are running.", status=409,
+                                   cause="Updating stops Ligandry, and that stops them. Wait until they finish, or stop them first.")
+    return None
+
+
 def cmd_update(args) -> int:
     """`ligandry update` (manual update control): checks GitHub Releases on request; installs only with `--yes`."""
     from . import updater
@@ -767,7 +859,7 @@ def cmd_update(args) -> int:
     if _as_root(args):
         return 2
     if args.prefix:
-        os.environ["LIGANDRY_HOME"] = str(Path(args.prefix).expanduser())
+        os.environ["LIGANDRY_HOME"] = str(absolute_path(args.prefix))
     try:
         report = updater.check_latest_release()
     except updater.UpdateError as exc:
@@ -810,26 +902,44 @@ def cmd_update(args) -> int:
             note(f"See {report['html_url']}")
         return 1
 
-    info = _read_registration()
-    was_running = bool(info and _pid_alive(int(info.get("pid", 0))))
-    if was_running:
-        cmd_stop(args)
+    def refuse(exc: "updater.UpdateError", **extra) -> int:
+        if getattr(args, "json", False):
+            print(json.dumps({"ok": False, "code": exc.code, "title": exc.title, "cause": exc.cause, **extra}))
+        else:
+            say("bad", "Update", exc.title)
+            if exc.cause:
+                note(exc.cause)
+        return 1
 
+    # The running Ligandry is stopped only when nothing else can fail before the launcher changes (F123): the release is downloaded and
+    # verified first, and a running screen or installation is a reason to wait, not something to cut off.
+    info = _read_registration()
+    was_running = bool(info and _is_our_server(info))
+    busy = _update_blocker(_prefix(args), was_running)
+    if busy is not None:
+        return refuse(busy)
     try:
-        installed = updater.perform_self_update(
+        prepared = updater.prepare_self_update(
             _prefix(args).root,
             wheel_url=report["wheel_url"],
             sha256_url=report["sha256_url"],
             target_version=report["latest_version"],
         )
     except updater.UpdateError as exc:
-        if getattr(args, "json", False):
-            print(json.dumps({"ok": False, "code": exc.code, "title": exc.title, "cause": exc.cause}))
-        else:
-            say("bad", "Update", exc.title)
-            if exc.cause:
-                note(exc.cause)
+        return refuse(exc)
+    stopped = False
+    try:
+        if was_running:
+            cmd_stop(args)
+            stopped = True
+        installed = updater.install_prepared(prepared)
+    except updater.UpdateError as exc:
+        refuse(exc, **({"server_stopped": True} if stopped else {}))
+        if stopped and not getattr(args, "json", False):
+            note("Ligandry was stopped for the update and is not running. Start it again with:  ligandry open")
         return 1
+    finally:
+        prepared.cleanup()
 
     if getattr(args, "json", False):
         print(json.dumps({**report, "updated": True, **installed}, indent=2))
@@ -842,6 +952,9 @@ def cmd_update(args) -> int:
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
+    home = os.environ.get("LIGANDRY_HOME")
+    if home and (not os.path.isabs(home) or home.startswith("~")):   # the server starts in the data folder: a relative prefix names another one there (F120)
+        os.environ["LIGANDRY_HOME"] = str(absolute_path(home))
     if args.cmd is None:                                 # `ligandry` with no subcommand opens the workbench
         args.cmd = "open"
         args.fn = cmd_open
@@ -851,7 +964,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         args.allow_root = False
     if getattr(args, "port", None) is None and args.cmd in ("serve", "setup", "open"):
         if args.prefix:                                  # the settings file lives in the data folder of this prefix
-            os.environ["LIGANDRY_HOME"] = str(Path(args.prefix).expanduser())
+            os.environ["LIGANDRY_HOME"] = str(absolute_path(args.prefix))
         try:
             args.port = _settings.port()
         except Exception:                                # noqa: BLE001  a damaged settings file never blocks a start
