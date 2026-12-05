@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { planFixtures as f } from './index';
 import { answerChange } from './hooks';
+import { applyMergePatch } from './patch';
 import {
   FRAME_STEPS,
   SCREEN_ID,
@@ -169,5 +170,28 @@ describe('answering a Decision (UX_SPEC 2.8)', () => {
   it('carries the change the option names, as a merge patch of the parts it touches', () => {
     const change = answerChange(draft, { id: 'dec-hetero' }, { id: 'keep', patch: [{ op: 'replace', path: '/pocket/spacing', value: 0.5 }] }, when);
     expect(change).toMatchObject({ pocket: { spacing: 0.5 }, decisions: { 'dec-hetero': { option: 'keep' } } });
+  });
+
+  // N041: a recorded answer closes a Decision, so the edit that records it has to carry the choice too. The plan's own hetero_group Decision (rooted at the draft, the receptor
+  // having no Decisions of its own) names `add /target/hetero/<group>`: the answer and the choice are one edit, and a draft that already holds other choices keeps them.
+  it('records a hetero_group answer and applies its choice in one edit, keeping the choices already made', () => {
+    const held = f.draftDoc({ target: { receptor_id: 'r1', hetero: { FAD: 'keep' } } as never });
+    const keep = { id: 'keep', patch: [{ op: 'add' as const, path: '/target/hetero/ZN', value: 'keep' }] };
+    const remove = { id: 'remove', patch: [{ op: 'add' as const, path: '/target/hetero/ZN', value: 'remove' }] };
+    for (const option of [keep, remove]) {
+      const change = answerChange(held, { id: 'hetero_group:ZN' }, option, when);
+      expect(change).toEqual({ target: { hetero: { ZN: option.id } }, decisions: { 'hetero_group:ZN': { option: option.id, reason: null, at: when } } });
+      const after = applyMergePatch(held, change);
+      expect((after.target as unknown as { hetero: object }).hetero).toEqual({ FAD: 'keep', ZN: option.id });
+      expect((after.decisions as Record<string, { option: string }>)['hetero_group:ZN']?.option).toBe(option.id);
+    }
+  });
+
+  it('applies the choice that takes a key out as well as records it (an option written as a remove used to record the answer and leave the key)', () => {
+    const held = f.draftDoc({ target: { receptor_id: 'r1', hetero: { ZN: 'keep' } } as never });
+    const change = answerChange(held, { id: 'hetero_group:ZN' }, { id: 'undecided', patch: [{ op: 'remove', path: '/target/hetero/ZN' }] }, when);
+    const after = applyMergePatch(held, change);
+    expect((after.target as unknown as { hetero: object }).hetero).toEqual({});
+    expect(change).toMatchObject({ target: { hetero: { ZN: null } }, decisions: { 'hetero_group:ZN': { option: 'undecided' } } });
   });
 });

@@ -85,16 +85,36 @@ export function applyJsonPatch<T>(doc: T, ops: readonly PatchOp[]): T {
 }
 
 /**
- * A JSON Patch against the draft as a merge patch: the whole top-level key of every document part an operation touched,
- * because a merge patch cannot address one element of an array. `null` when the operation removed the key.
+ * The merge patch that turns `before` into `after`: two objects by their keys (a key that is gone is `null` at its own place, because a merge patch MERGES objects and
+ * keeps whatever it does not mention), anything else, an array or a scalar, as `after` whole (a merge patch cannot address one element of an array).
+ */
+function mergeChange(before: unknown, after: unknown): unknown {
+  if (!isPlain(before) || !isPlain(after)) return clone(after);
+  const change: Plain = {};
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (!(key in after)) change[key] = null;
+    else if (!deepEqual(before[key], after[key])) change[key] = mergeChange(before[key], after[key]);
+  }
+  return change;
+}
+
+/**
+ * A JSON Patch against the draft as a merge patch, for every top-level part an operation touched: what changed inside an object (a key that an operation removed is `null`),
+ * an array as a whole. The `null` is what makes a `remove` work: sending the object without the key would leave the key standing on the server. A part the operations
+ * leave as it was is not in the change, so an empty change means there was nothing to do.
  */
 export function jsonPatchAsChange(doc: unknown, ops: readonly PatchOp[]): Plain {
   const next = applyJsonPatch(doc, ops) as Plain;
+  const before: Plain = isPlain(doc) ? doc : {};
   const change: Plain = {};
   for (const op of ops) {
     const top = pointer(op.path)[0];
-    if (top === undefined) continue;
-    change[top] = top in next ? clone(next[top]) : null;
+    if (top === undefined || top in change) continue;
+    if (!(top in next)) {
+      if (top in before) change[top] = null;
+    } else if (!deepEqual(before[top], next[top])) {
+      change[top] = mergeChange(before[top], next[top]);
+    }
   }
   return change;
 }
