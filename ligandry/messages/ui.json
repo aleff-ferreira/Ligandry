@@ -847,6 +847,7 @@
   "ui.run.live.rate": "{rate} molecules/s",
   "ui.run.problems.title": "Problems and molecule ledger",
   "ui.run.problems.col.ligand": "Molecule",
+  "ui.run.problems.col.engine": "Engine",
   "ui.run.problems.col.status": "Status",
   "ui.run.problems.col.free_bonds": "Free bonds",
   "ui.run.problems.col.confirmed": "Engine confirmed",
