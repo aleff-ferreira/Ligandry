@@ -15,12 +15,7 @@ import {
   resultsQuery,
   runQuery,
 } from "../../shared/api";
-import {
-  engineName,
-  FlexAuditPanel,
-  PocketDiagram2D,
-  type FlexAudit,
-} from "../../shared/chem";
+import { engineName, PocketDiagram2D } from "../../shared/chem";
 import { controlKindWord, formatCount, formatDecimal } from "../../shared/lib";
 import { PoseLandscape } from "./PoseLandscape";
 import { poseLandscape } from "./poseLandscape";
@@ -40,6 +35,7 @@ import {
 } from "../../shared/ui";
 import { ViewerShell, type ViewerPoseOverlay } from "../../shared/viewer";
 import { ReferenceLigandOverlay, type ReferenceLigand } from "./ReferenceLigandOverlay";
+import { FlexTab } from "./FlexTab";
 import { FrozenCheckLine } from "./FrozenCheckLine";
 import { frozenCheckView } from "./frozenCheck";
 import { poseRolesForViewer } from "./poseRoles";
@@ -58,15 +54,6 @@ import {
   type NormalizedPose,
   type PoseChecksSummary,
 } from "./poseList";
-
-interface AuditBondRow {
-  a: number;
-  b: number;
-  atoms: string;
-  state: string;
-  reason: string;
-  moves_heavy_atoms?: number | null;
-}
 
 const CONTACT_CUTOFFS = [3.5, 4.0, 4.5] as const;
 
@@ -502,21 +489,7 @@ export function MoleculePage() {
       distance_A: number;
       interaction?: string | null;
     }>;
-    audit?: FlexAudit & {
-      bonds?: AuditBondRow[];
-      flags?: Array<{ code: string; text: string }>;
-    };
   };
-  const audit = data.audit;
-  const hasFullAudit = Boolean(
-    audit &&
-    "counts" in audit &&
-    audit.counts &&
-    "drawing" in audit &&
-    audit.drawing,
-  );
-  const bonds: AuditBondRow[] =
-    (audit?.bonds as AuditBondRow[] | undefined) ?? [];
   // What each engine reported for this molecule (API_CONTRACT 8.11 `engines`), in the order the server lists them (the main engine first). The
   // first design of the document sent a `scores` map keyed by column instead; one that still does is read as it was.
   const engineCells = (data.engines ?? {}) as unknown as Record<string, EngineCell>;
@@ -1206,89 +1179,6 @@ export function MoleculePage() {
     </div>
   );
 
-  const flexTabContent = audit ? (
-    <section
-      className="space-y-3 panel p-5"
-      data-flex-audit={audit.ligand}
-    >
-      {hasFullAudit ? (
-        <FlexAuditPanel audit={audit} readOnly />
-      ) : (
-        <>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-base font-[600] text-ink">
-              {copy("ui.molecule_page.audit")}
-            </h2>
-            <span className="text-sm text-ink-2">{data.flex?.label}</span>
-          </div>
-          {bonds.length > 0 ? (
-            <div className="panel-scroll">
-              <table className="w-full border-collapse text-sm">
-                <caption className="sr-only">
-                  {copy("ui.molecule_page.bonds", {
-                    count: formatCount(bonds.length),
-                  })}
-                </caption>
-                <thead>
-                  <tr className="border-b border-line-2 text-left legend">
-                    <th scope="col" className="py-2 pr-3">
-                      {copy("ui.molecule_page.col.atoms")}
-                    </th>
-                    <th scope="col" className="py-2 pr-3">
-                      {copy("ui.molecule_page.col.state")}
-                    </th>
-                    <th scope="col" className="py-2 pr-3">
-                      {copy("ui.molecule_page.col.reason")}
-                    </th>
-                    <th scope="col" className="py-2 text-right">
-                      {copy("ui.molecule_page.col.moves")}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {bonds.map((b: AuditBondRow) => (
-                    <tr
-                      key={`${b.a}-${b.b}`}
-                      className="border-b border-line last:border-0"
-                    >
-                      <th
-                        scope="row"
-                        className="mono py-2 pr-3 text-left font-[500]"
-                      >
-                        {b.atoms}
-                      </th>
-                      <td className="py-2 pr-3">
-                        <Tag tone={b.state === "free" ? "strong" : "neutral"}>
-                          {b.state}
-                        </Tag>
-                      </td>
-                      <td className="py-2 pr-3 text-ink-2">
-                        {copyCode(
-                          "flex",
-                          `reason.${b.reason}`,
-                          "title",
-                          undefined,
-                          b.reason,
-                        )}
-                      </td>
-                      <td className="num py-2 text-right text-ink-2">
-                        {typeof b.moves_heavy_atoms === "number"
-                          ? formatCount(b.moves_heavy_atoms)
-                          : null}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : null}
-        </>
-      )}
-    </section>
-  ) : (
-    <p className="text-sm text-ink-2">{copy("ui.state.no_data")}</p>
-  );
-
   const mc = data.medchem ?? null;
   const sarRows = data.sar_neighbors ?? [];
   const motifAlerts = mc?.alerts ?? [];
@@ -1945,7 +1835,7 @@ export function MoleculePage() {
           {
             value: "flex",
             label: copy("results.molecule.tab_flex"),
-            content: flexTabContent,
+            content: <FlexTab id={id} ligand={ligand} />,
           },
         ]}
       />
