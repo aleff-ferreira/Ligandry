@@ -851,3 +851,138 @@ describe('NEW.MOLECULES compound lookup and its Privacy switch (N016)', () => {
     expect(shown.textContent).toContain('Nothing was looked up.');
   });
 });
+
+// N067: choosing another molecule set reset the draft's controls to [] whatever the new set held. A control is a molecule of the set that holds a control role (the server's row
+// says it: F154), and the run counts a name in `controls` that holds no role in the set as a binder, so the old names cannot simply be carried over. The draft now takes the
+// controls the new set itself holds, and says which of the earlier ones it took out.
+describe('NEW.MOLECULES a set chosen after another (N067)', () => {
+  beforeEach(() => {
+    wizard.reset();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
+  afterEach(() => {
+    wizard.reset();
+    vi.restoreAllMocks();
+  });
+
+  const SET_A = 'c1c2c3d4e5f6';
+  const SET_B = 'd1d2d3d4d5d6';
+  type Roles = Record<string, 'control_binder' | 'control_nonbinder'>;
+  const whole = { kind: 'all', count: 8, total: 8, names: null, filter: null, q: null, n: null, seed: null, recorded: true };
+
+  /** Two saved sets of eight molecules each (the same names, lig_1 to lig_8) holding the control roles given; a request for the molecules that hold a role is answered with those. */
+  function sets(roles: { a: Roles; b: Roles }, readFails = false) {
+    const defs = [
+      { id: SET_A, name: 'Kinase set', roles: roles.a },
+      { id: SET_B, name: 'Fragment set', roles: roles.b },
+    ];
+    const rowsOf = (s: (typeof defs)[number]) => makeRows(8).map((r) => ({ ...r, role: s.roles[r.name] ?? null })) as unknown as LigandRow[];
+    const summaryOf = (s: (typeof defs)[number]) =>
+      makeSummary({ id: s.id, name: s.name, total: 8, n_errors: 0, supplied_pdbqt: null, funnel: { read: 8, valid: 8, unique: 8, selected: 8, problems: 0, duplicates: 0, salts: 0 }, selection: whole });
+    const asked: Array<{ id: string; filter?: string }> = [];
+    vi.spyOn(api, 'GET').mockImplementation((async (path: string, init?: { params?: { path?: { id: string }; query?: { filter?: string } } }) => {
+      if (path === '/api/libraries') return ok(defs.map(summaryOf));
+      if (path === '/api/engines') return ok([]);
+      if (path !== '/api/libraries/{id}') return ok({});
+      const s = defs.find((d) => d.id === init!.params!.path!.id)!;
+      const filter = init?.params?.query?.filter;
+      asked.push({ id: s.id, filter });
+      if (filter && readFails) throw failure(500, 'E_INTERNAL', 'The set could not be read.');
+      const rows = rowsOf(s);
+      return ok({ ...summaryOf(s), offset: 0, limit: 200, ligands: filter?.startsWith('role') ? rows.filter((r) => r.role) : rows });
+    }) as never);
+    vi.spyOn(api, 'POST').mockImplementation((async () => ok(whole)) as never);
+    return {
+      asked,
+      seed: (client: QueryClient) => {
+        client.setQueryData(keys.libraries(), defs.map(summaryOf));
+        client.setQueryData(keys.settings(), { appearance: {}, network: { work_offline: false }, privacy: { pdb_fetch: true }, storage: { upload_roots: [] } });
+        for (const s of defs) client.setQueryData(keys.library(s.id, { limit: 200 }), { ...summaryOf(s), offset: 0, limit: 200, ligands: rowsOf(s) });
+      },
+    };
+  }
+  const draftWith = (library: string | null, controls: string[]) => f.draftDoc({ molecules: { library_id: library, selection: null, controls, shape: 'keep_file_3d', shape_seed: 1 } } as never);
+  const controlsOf = () => wizard.getState().effective?.molecules.controls;
+  const note = () => document.querySelector('[data-controls-note]') as HTMLElement | null;
+
+  it('takes the controls the new set holds and takes out the earlier ones that are not controls there, and says which', async () => {
+    const user = userEvent.setup();
+    const w = sets({ a: { lig_1: 'control_binder', lig_2: 'control_nonbinder' }, b: { lig_2: 'control_nonbinder', lig_5: 'control_binder' } });
+    bindDraft(draftWith(SET_A, ['lig_1', 'lig_2']));
+    const { container } = await mountMolecules((client) => w.seed(client));
+    expect(controlsOf()).toEqual(['lig_1', 'lig_2']);
+
+    await user.click(container.querySelector(`[data-library-choice="${SET_B}"]`) as HTMLElement);
+
+    await waitFor(() => expect(controlsOf()).toEqual(['lig_2', 'lig_5']));
+    expect(wizard.getState().effective?.molecules.library_id).toBe(SET_B);
+    expect(w.asked.filter((a) => a.filter)).toEqual([{ id: SET_B, filter: 'role in control_binder,control_nonbinder' }]);
+    expect(note()?.textContent).toContain('The controls of the earlier set that are not controls in this one were taken out: lig_1.');
+    expect(note()?.textContent).not.toContain('lig_2');
+  });
+
+  it('takes every earlier control out of a set that holds none, naming them, and leaves the draft with the new set and no controls', async () => {
+    const user = userEvent.setup();
+    const w = sets({ a: { lig_1: 'control_binder', lig_3: 'control_nonbinder' }, b: {} });
+    bindDraft(draftWith(SET_A, ['lig_1', 'lig_3']));
+    const { container } = await mountMolecules((client) => w.seed(client));
+
+    await user.click(container.querySelector(`[data-library-choice="${SET_B}"]`) as HTMLElement);
+
+    await waitFor(() => expect(wizard.getState().effective?.molecules.library_id).toBe(SET_B));
+    expect(controlsOf()).toEqual([]);
+    expect(note()?.textContent).toContain('taken out: lig_1, lig_3.');
+  });
+
+  it('says nothing when the draft had no controls, and takes the controls the new set holds', async () => {
+    const user = userEvent.setup();
+    const w = sets({ a: {}, b: { lig_4: 'control_binder' } });
+    bindDraft(draftWith(SET_A, []));
+    const { container } = await mountMolecules((client) => w.seed(client));
+
+    await user.click(container.querySelector(`[data-library-choice="${SET_B}"]`) as HTMLElement);
+
+    await waitFor(() => expect(controlsOf()).toEqual(['lig_4']));
+    expect(note()).toBeNull();
+  });
+
+  it('keeps the controls and asks nothing when the set that is chosen is the one the draft already has', async () => {
+    const user = userEvent.setup();
+    const w = sets({ a: { lig_1: 'control_binder' }, b: {} });
+    bindDraft(draftWith(SET_A, ['lig_1']));
+    const { container } = await mountMolecules((client) => w.seed(client));
+
+    await user.click(container.querySelector(`[data-library-choice="${SET_A}"]`) as HTMLElement);
+
+    await waitFor(() => expect(wizard.getState().effective?.molecules.library_id).toBe(SET_A));
+    expect(controlsOf()).toEqual(['lig_1']);
+    expect(w.asked.filter((a) => a.filter)).toEqual([]);
+    expect(note()).toBeNull();
+  });
+
+  it('does not guess when the controls of the new set cannot be read: the earlier ones are taken out, and the note says that they could not be checked', async () => {
+    const user = userEvent.setup();
+    const w = sets({ a: { lig_1: 'control_binder' }, b: { lig_1: 'control_binder' } }, true);
+    bindDraft(draftWith(SET_A, ['lig_1']));
+    const { container } = await mountMolecules((client) => w.seed(client));
+
+    await user.click(container.querySelector(`[data-library-choice="${SET_B}"]`) as HTMLElement);
+
+    await waitFor(() => expect(wizard.getState().effective?.molecules.library_id).toBe(SET_B));
+    expect(controlsOf()).toEqual([]);
+    expect(note()?.textContent).toContain('The controls of this set could not be read, so the controls of the earlier set were taken out: lig_1.');
+  });
+
+  it('lets the note be dismissed', async () => {
+    const user = userEvent.setup();
+    const w = sets({ a: { lig_1: 'control_binder' }, b: {} });
+    bindDraft(draftWith(SET_A, ['lig_1']));
+    const { container } = await mountMolecules((client) => w.seed(client));
+    await user.click(container.querySelector(`[data-library-choice="${SET_B}"]`) as HTMLElement);
+    await waitFor(() => expect(note()).not.toBeNull());
+
+    await user.click(screen.getByRole('button', { name: 'Dismiss this note' }));
+    expect(note()).toBeNull();
+  });
+});
