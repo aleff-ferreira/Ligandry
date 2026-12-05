@@ -64,6 +64,7 @@ import { MoleculeTable } from './MoleculeTable';
 import {
   normalizeLibrarySummary,
   normalizeLigandPage,
+  rolePatch,
   type MoleculeSourceKind,
 } from './model';
 
@@ -420,30 +421,21 @@ export function NewMoleculesPage() {
   const roleMutation = useMutation({
     mutationFn: async ({ name, role }: { name: string; role: 'control_binder' | 'control_nonbinder' | null }) => {
       if (!activeLibraryId) throw new Error('No library');
-      try {
-        await unwrap(
-          await api.PATCH('/api/libraries/{id}/ligands/{name}', {
-            params: { path: { id: activeLibraryId, name } },
-            body: { role },
-          }),
-        );
-      } catch (err) {
-        if (!(err instanceof AppError && err.status === 404)) throw err;
-      }
-      return { name, role };
+      // The control names of the draft follow the role the server's row says it holds, never the one that was asked for.
+      const row = unwrap(
+        await api.PATCH('/api/libraries/{id}/ligands/{name}', {
+          params: { path: { id: activeLibraryId, name } },
+          body: rolePatch(role),
+        }),
+      );
+      return { name, role: row?.role ?? null };
     },
     onSuccess: ({ name, role }) => {
-      const existing = new Set(draft?.molecules?.controls ?? []);
-      if (role) existing.add(name);
-      else existing.delete(name);
-      patch({
-        molecules: {
-          library_id: activeLibraryId,
-          selection: draft?.molecules?.selection ?? null,
-          controls: [...existing],
-          shape: shapeChoice,
-          shape_seed: shapeSeed,
-        },
+      patch((current) => {
+        const controls = new Set(current.molecules?.controls ?? []);
+        if (role) controls.add(name);
+        else controls.delete(name);
+        return { molecules: { controls: [...controls] } };
       });
       if (activeLibraryId) void queryClient.invalidateQueries({ queryKey: keys.library(activeLibraryId, pageQueryParams) });
     },
@@ -522,7 +514,8 @@ export function NewMoleculesPage() {
     mappingMutation.error ??
     pickMutation.error ??
     filterPreviewMutation.error ??
-    selectionMutation.error;
+    selectionMutation.error ??
+    roleMutation.error;
   const appErr = actionError ? asAppError(actionError) : null;
 
   const trimmedFilter = filterExpr.trim();
