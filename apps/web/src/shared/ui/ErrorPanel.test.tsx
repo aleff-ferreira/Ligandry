@@ -6,7 +6,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ErrorPanel } from './feedback';
 
-const error = { code: 'E_X', title: 'The engine stopped', cause_text: 'It ran out of memory', effect: 'Nothing was docked', todo: 'Use a smaller box', raw: null, id: 'err-1', fixes: [] };
+const error = { code: 'E_X', title: 'The engine stopped', cause_text: 'It ran out of memory', effect: 'Nothing was docked', todo: 'Use a smaller box', raw: undefined, id: 'err-1', fixes: [] };
 const DETAILS = 'E_X\nThe engine stopped\nIt ran out of memory\nNothing was docked\nUse a smaller box';
 
 const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
