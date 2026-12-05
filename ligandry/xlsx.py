@@ -167,6 +167,10 @@ def _column_meta(col: str, table: ResultsTable) -> Tuple[str, str, str]:
     if field in EXTRA_META:
         em = EXTRA_META[field]
         return str(em.get("unit") or ""), str(em.get("direction") or ""), f"{engine} {field} output."
+    if field == "ligand_efficiency":                    # derived by Ligandry (a ranking recipe can name it): -score / heavy atoms
+        return "kcal/(mol·atom)", "higher_better", f"{engine} ligand efficiency: binding free energy per heavy atom."
+    if field == "lle":
+        return "pKd − logP", "higher_better", f"{engine} lipophilic ligand efficiency: potency minus lipophilicity."
     return "", "", ""
 
 

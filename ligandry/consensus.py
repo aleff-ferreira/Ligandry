@@ -222,25 +222,29 @@ def normalised_columns(table: Dict[str, Dict[str, Optional[float]]], terms: Iter
     terms = list(terms)
     norm = _norm_fn(method)
     complete = [lig for lig, row in table.items() if all(_finite(row.get(t.source)) for t in terms)]
+    complete_set = set(complete)                              # once: a list lookup for every molecule made this quadratic
     incomplete = [{"ligand": lig, "missing": [t.source for t in terms if not _finite(row.get(t.source))]}
-                  for lig, row in table.items() if lig not in complete]
+                  for lig, row in table.items() if lig not in complete_set]
     columns = {t.source: (norm([float(table[l][t.source]) for l in complete], t.higher_better) if complete else []) for t in terms}  # type: ignore[arg-type]
     return {"ligands": complete, "columns": columns, "incomplete": incomplete, "method": method,
             "pareto": pareto_optimal(table, terms)}
 
 
 def combine(table: Dict[str, Dict[str, Optional[float]]], terms: Iterable[Term],
-            method: str = "minmax") -> List[dict]:
+            method: str = "minmax", pareto: bool = True) -> List[dict]:
     """table: ligand -> {"<engine>.<field>": value}. Returns ligands ranked best-first.
 
     Ligands missing any term are excluded (a partial score would bias the ranking) and
-    reported with ``complete=False`` at the end of the list.
+    reported with ``complete=False`` at the end of the list. `pareto=False` skips the non-dominated
+    front (each entry then has no `pareto` key): it costs up to the square of the number of molecules,
+    and a ranking that only orders and scores them does not need it.
     """
     terms = list(terms)
     norm = _norm_fn(method)
     complete = [lig for lig, row in table.items() if all(_finite(row.get(t.source)) for t in terms)]
-    incomplete = [lig for lig in table if lig not in complete]
-    pareto_set = set(pareto_optimal(table, terms))
+    complete_set = set(complete)
+    incomplete = [lig for lig in table if lig not in complete_set]
+    pareto_set = set(pareto_optimal(table, terms)) if pareto else set()
     total_w = sum(t.weight for t in terms) or 1.0
     scores = {lig: 0.0 for lig in complete}
     for t in terms:
@@ -249,7 +253,7 @@ def combine(table: Dict[str, Dict[str, Optional[float]]], terms: Iterable[Term],
         normed = norm([float(table[l][t.source]) for l in complete], t.higher_better)  # type: ignore[arg-type]
         for lig, n in zip(complete, normed):
             scores[lig] += t.weight / total_w * n
-    ranked = [{"ligand": l, "combined_score": scores[l], "complete": True, "pareto": l in pareto_set,
+    ranked = [{"ligand": l, "combined_score": scores[l], "complete": True, **({"pareto": l in pareto_set} if pareto else {}),
                **{t.source: table[l][t.source] for t in terms}}
               for l in sorted(complete, key=lambda l: (-scores[l], l))]
     ranked += [{"ligand": l, "combined_score": None, "complete": False,
