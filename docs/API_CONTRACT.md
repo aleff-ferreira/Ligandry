@@ -351,13 +351,13 @@ interface Notice {
 }
 type DecisionKind = 'over_limit' | 'rigid_ack' | 'rigid_body_found' | 'supplied_pdbqt' | 'engine_cannot_honour'
                   | 'hetero_group' | 'nonstandard_residue' | 'msa_server' | 'box_conflict' | 'over_limit_remainder'
-                  | 'prep_failed' | 'metal_model'
+                  | 'prep_failed' | 'metal_model' | 'salts'
 interface DecisionOption { id: string; label: string; consequence: string; recommended: boolean; patch: JsonPatch[]; needs_ack: boolean; policy_answerable: boolean
                            available?: boolean; why_not?: string | null }   // an option that cannot be chosen says why ('needs a structure or SMILES'); default true, null
 interface Decision {
   id: string; kind: DecisionKind; question: string; required: boolean
   options: DecisionOption[]     // 2 to 4; never a preselected risky option: the client renders no default
-  affects: { ligands: number; engines: EngineId[]; ligand_names: string[] | null }   // names when 20 or fewer
+  affects: { ligands: number; engines: EngineId[]; ligand_names: string[] | null }   // names when 20 or fewer; ligands 0: the Decision is about the protein, an engine or the screen as a whole, not about molecules
   step: 'target' | 'pocket' | 'molecules' | 'engines' | 'flexibility' | 'review'
   answered_by: { option: string; at: Timestamp; policy: Id | null; reason: string | null } | null
   ligands?: string[]            // names of the molecules the question is about, when the page should list them; default []
@@ -373,7 +373,33 @@ The `patch` of an option is rooted where the answer is stored. A Decision of the
 molecule's Decision holds the name, escaped as one path segment). A **receptor** Decision (`hetero_group`,
 `nonstandard_residue`: 5.2) carries paths rooted at the receptor's choices (`/hetero/ZN`, `/nonstandard/MSE`) and is answered
 through `PATCH /api/receptors/{id}` (5.3); the plan's own fallback Decisions for the same questions are rooted at the draft
-(`/target/hetero/ZN`).
+(`/target/hetero/ZN`). The receptor document's own Decisions are built by the narrower model of `ligandry/api/problem.py`, which
+does not carry `available`, `why_not`, `ligands`, `link` or `affects.ligand_names` (nor `policy_answerable`); the Plan's Decisions carry all of them **[code]**.
+
+`affects.ligands` counts the molecules a Decision is about. **0 means it is about the protein, an engine or the screen as a whole** (`hetero_group`,
+`nonstandard_residue`, `msa_server`, `box_conflict`, `metal_model`, `over_limit_remainder`), and a page says so ('Affects the whole screen') instead
+of 'Affects 0 molecules'. `ligands` names the first 50 of the molecules for display; the answer is applied to every molecule the Decision is about
+(the server keeps the complete list, which is neither published nor stored with the Plan), so an `over_limit` answer for 60 molecules reaches all 60.
+`link` is where to go instead of answering (`over_limit`: 'Change engines', to `engines`; `salts`: 'Choose on the Molecules step', to `molecules`).
+
+An answer under `decisions` is recorded only for an option that has an effect of its own. An option whose whole effect is the change its `patch` makes in the draft
+(`metal_model` `leave_engine_out`, `rigid_ack` `keep_free`, `hetero_group` `keep` and `remove`) is not recorded as an answer: the Decision stays open and `E_DECISION_ANSWER`
+says that it takes effect when the draft says so. The Decisions of a target that has its own (5.2) are receptor-owned: the target keeps their answers with its choices, so the
+stored choice wins over an answer left in the draft, and an answer that differs from it, or answers a Decision the target has not answered, is named in the heads-up
+`E_DECISION_ANSWER_IGNORED:<decision id>` (fix: the Target step), never as a second blocker beside the open Decision **[code: `plan/decisions.py`, `plan/plan.py`]**.
+
+An option with `available: false` is listed with its reason in `why_not` and cannot be chosen now: an answer that names it is not recorded, the
+Decision stays open and the blocker `E_DECISION_ANSWER` says why. Today these are `re_prepare` of `rigid_body_found` ('needs a structure or SMILES') and of
+`supplied_pdbqt` ('N of these files carry no structure or SMILES') when the file holds none; and, for `msa_server` (Boltz-2's alignment), `colabfold` while
+Work offline is on (the reason is the Network setting's) and `own_file` always, because an answer has no room for a file (its reason names the engine's `msa` setting, a path:
+with that set, the question is not asked) **[code: `plan/decisions.py`]**. A page renders such an option as a disabled choice with the reason beside it and never preselects it.
+
+Two Decisions are about molecules and are not answered through the draft. **`salts`** (step `molecules`) is open while a selected entry of several pieces has no
+`salt_choice`; its options `keep_largest` and `reject` carry no `patch`, because the answer is the entry's own: `PATCH /api/libraries/{id}/ligands/{name}` with
+`salt_choice: 'largest' | 'reject'` (6.3). An answer written under `decisions.salts` is refused like any answer the draft can only carry out
+(`E_DECISION_ANSWER`, the Decision stays open), no Policy answers it (7.9), and it is open, so it blocks Start (`DECISIONS_OPEN`), until every selected entry has a choice.
+**`over_limit_remainder`** (step `review`, `affects.ligands` 0) has the two answers `skip_and_list` and `fail_visibly` (7.1). **`prep_failed`** is one per molecule
+(`prep_failed:<name>`, step `molecules`): `re_prepare` runs the worker again, `leave_out` takes the molecule out of every engine; there is no rigid fallback.
 
 ### 2.4 Box and grid
 
@@ -2013,7 +2039,7 @@ interface Policy { id: Id; name: string; class: 'over_limit' | 'supplied_pdbqt' 
 answers an `over_limit` Decision with `skip_engine` and the remainder Decision with `skip_and_list`; there is no third answer: a request that names
 `pause_and_ask` is **422** `E_VALIDATION`, and a stored Policy that has it is not loaded);
 `supplied_pdbqt`: `re_prepare_when_structure_else_ask`; `engine_cannot_honour`: `run_with_change` | `skip_for_engine`. A policy MUST NOT answer `rigid_ack`, `hetero_group`,
-`msa_server`, `box_conflict`, `nonstandard_residue` or `metal_model` (**422** `POLICY_CLASS` otherwise). `GET` → `{ policies: Policy[] }`;
+`msa_server`, `box_conflict`, `nonstandard_residue`, `metal_model` or `salts` (**422** `POLICY_CLASS` otherwise). `GET` → `{ policies: Policy[] }`;
 `POST` **201** `Policy`; `PUT` **200**; `DELETE` **200** `{ ok: true }` (never changes a finished screen's Record).
 Files: new `ligandry/plan/policies.py` (`<data>/policies.json`).
 
