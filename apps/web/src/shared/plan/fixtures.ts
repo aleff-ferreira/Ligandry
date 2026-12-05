@@ -524,6 +524,7 @@ export function defaultsDoc(overrides: Partial<DefaultsDocFixture> = {}): Defaul
       'network.mirrors.conda': sd('network.mirrors.conda', { value: null }),
       'network.work_offline': sd('network.work_offline', { value: false }),
       'privacy.pdb_fetch': sd('privacy.pdb_fetch', { value: true, reason: 'On: typing a 4-character PDB id sends that id to the PDB, and nothing else.' }),
+      'privacy.compound_lookup': sd('privacy.compound_lookup', { value: true, reason: 'On: looking up a compound sends the name, CAS number or CID you typed to PubChem, and nothing else.' }),
       'privacy.msa_server': sd('privacy.msa_server', { value: false, reason: 'Off until you choose it for a screen: it sends your protein sequence.' }),
       'privacy.update_checks': sd('privacy.update_checks', { value: 'manual', options: ['manual'] }),
       'privacy.model_downloads': sd('privacy.model_downloads', { value: true }),

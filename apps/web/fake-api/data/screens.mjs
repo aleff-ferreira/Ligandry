@@ -779,11 +779,13 @@ export function settingsDoc(sc, patch, session = 'default') {
     network: { proxy_url: null, no_proxy: null, ca_file: null, mirrors: { github: null, pypi: null, conda: null, python: null }, github_token_set: false, work_offline: host.network.work_offline },
     privacy: {
       pdb_fetch: true,
+      compound_lookup: true,
       msa_server: false,
       update_checks: 'manual',
       model_downloads: true,
       sends: [
         { feature: 'PDB fetch', what: 'the 4-character id' },
+        { feature: 'Compound lookup', what: 'the compound name, CAS number or CID you typed, to PubChem' },
         { feature: 'Boltz-2 alignment server', what: "your protein's sequence" },
         { feature: 'Update checks', what: 'installed version numbers' },
         { feature: 'Model downloads', what: 'nothing identifying; needed to install' },

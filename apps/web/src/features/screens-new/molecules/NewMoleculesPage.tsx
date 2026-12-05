@@ -618,6 +618,10 @@ export function NewMoleculesPage() {
             ? copy('plan.molecules.filters.is_on')
             : undefined;
   const offline = Boolean(settings.data?.network?.work_offline);
+  // The name typed for the lookup goes to PubChem, so the server refuses it (409 E_OFFLINE) while Work offline is on or Settings, Privacy, Compound lookup is off.
+  // Said here, as the Target step says it for the PDB, so that the lookup is not offered when it cannot happen; `privacy.compound_lookup` is not in the generated types.
+  const lookupPrivacyOff = (settings.data?.privacy as { compound_lookup?: boolean } | undefined)?.compound_lookup === false;
+  const lookupBlocked = offline ? copy('plan.molecules.lookup_offline') : lookupPrivacyOff ? copy('plan.molecules.lookup_privacy_off') : undefined;
   const lookupErr = lookupMutation.error ? asAppError(lookupMutation.error) : null;
 
   return (
@@ -722,12 +726,13 @@ export function NewMoleculesPage() {
                       help={copy('plan.molecules.lookup_help')}
                       placeholder={copy('plan.molecules.lookup_placeholder')}
                       value={lookupQuery}
+                      disabled={Boolean(lookupBlocked)}
                       onChange={(e) => {
                         setLookupQuery(e.target.value);
                         if (lookupMutation.error) lookupMutation.reset();
                       }}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !offline && lookupQuery.trim() && !lookupMutation.isPending) {
+                        if (e.key === 'Enter' && !lookupBlocked && lookupQuery.trim() && !lookupMutation.isPending) {
                           e.preventDefault();
                           lookupMutation.mutate(lookupQuery.trim());
                         }
@@ -737,13 +742,12 @@ export function NewMoleculesPage() {
                   <Button
                     loading={lookupMutation.isPending}
                     disabledReason={
-                      offline
-                        ? copy('plan.molecules.lookup_offline')
-                        : lookupMutation.isPending
-                          ? copy('plan.molecules.lookup_pending')
-                          : !lookupQuery.trim()
-                            ? copy('plan.molecules.lookup_empty')
-                            : undefined
+                      lookupBlocked ??
+                      (lookupMutation.isPending
+                        ? copy('plan.molecules.lookup_pending')
+                        : !lookupQuery.trim()
+                          ? copy('plan.molecules.lookup_empty')
+                          : undefined)
                     }
                     onClick={() => lookupMutation.mutate(lookupQuery.trim())}
                   >
@@ -754,6 +758,7 @@ export function NewMoleculesPage() {
                   <div data-lookup-error="">
                     <Banner kind="failure" title={lookupErr.title} live="status">
                       {lookupErr.cause_text ? <p>{lookupErr.cause_text}</p> : null}
+                      {lookupErr.effect ? <p>{lookupErr.effect}</p> : null}
                     </Banner>
                   </div>
                 ) : null}

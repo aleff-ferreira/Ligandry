@@ -240,7 +240,7 @@ const LEAVES = {
   computer: ['computer.gpus_allowed', 'computer.cpu_thread_limit'],
   storage: ['storage.upload_roots'],
   network: ['network.work_offline', 'network.proxy_url', 'network.no_proxy', 'network.mirrors.github', 'network.mirrors.pypi', 'network.mirrors.conda'],
-  privacy: ['privacy.pdb_fetch', 'privacy.msa_server', 'privacy.model_downloads'],
+  privacy: ['privacy.pdb_fetch', 'privacy.compound_lookup', 'privacy.msa_server', 'privacy.model_downloads'],
   advanced: ['advanced.expert_controls', 'advanced.lan_access', 'advanced.port', 'advanced.background_at_login', 'advanced.log_level'],
 } as const;
 
@@ -438,6 +438,17 @@ function Privacy({ doc }: { doc: SettingsDoc }) {
             help={copy('ui.settings.privacy.sends', { what: copy('ui.settings.privacy.pdb_fetch_sends') })}
             checked={p.pdb_fetch}
             onChange={(v) => rows.write.mutate({ privacy: { pdb_fetch: v } })}
+          />
+        </SettingRow>
+      </Row>
+      <Row>
+        <SettingRow id="compound_lookup" {...rows.meta('privacy.compound_lookup', copy('ui.settings.privacy.compound_lookup'))}>
+          <Switch
+            label={copy('ui.settings.privacy.compound_lookup')}
+            help={copy('ui.settings.privacy.sends', { what: copy('ui.settings.privacy.compound_lookup_sends') })}
+            // The switch is in the server's document but not in the generated types; a server that sends none keeps the lookup on, which is its default.
+            checked={(p as typeof p & { compound_lookup?: boolean }).compound_lookup !== false}
+            onChange={(v) => rows.write.mutate({ privacy: { compound_lookup: v } })}
           />
         </SettingRow>
       </Row>

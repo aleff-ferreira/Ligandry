@@ -18,7 +18,7 @@ const doc = (over: Record<string, Record<string, unknown>> = {}) => {
     computer: { gpus_allowed: [], cpu_thread_limit: 23, detected: { gpus: [], threads: 24, source: 'nvidia-smi' } },
     storage: { prefix: '/opt/ligandry', data_dir: '~/.local/share/ligandry', cache_dir: '~/.cache/ligandry', upload_roots: [{ id: 'home', path: '~', label: 'Your home folder' }] },
     network: { proxy_url: null, no_proxy: null, ca_file: null, mirrors: { github: null, pypi: null, conda: null }, work_offline: false },
-    privacy: { pdb_fetch: true, msa_server: false, update_checks: 'manual', model_downloads: true, sends: [{ feature: 'PDB fetch', what: 'the 4-character id' }] },
+    privacy: { pdb_fetch: true, compound_lookup: true, msa_server: false, update_checks: 'manual', model_downloads: true, sends: [{ feature: 'PDB fetch', what: 'the 4-character id' }] },
     advanced: { expert_controls: false, lan_access: false, port: 8000, background_at_login: false, log_level: 'info', allow_server_paths: false },
     about: { version: '0.1.0', citations: [] },
   };
@@ -173,6 +173,43 @@ describe('Privacy', () => {
     await userEvent.click(within(row).getByRole('button', { name: /^Reset/ }));
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
     expect(body(put)).toEqual({ privacy: { pdb_fetch: null } });
+  });
+
+  // N016: the server has a switch for the compound lookup (a name typed in the molecules step goes to PubChem) and lists it among what Ligandry sends; the page had no row for it.
+  it('has a row for Compound lookup: what it sends, a switch that writes privacy.compound_lookup, and the server\'s default and reason', async () => {
+    const put = vi.spyOn(api, 'PUT').mockResolvedValue(answer(doc({ privacy: { compound_lookup: false } })));
+    await open('privacy', doc());
+    const row = document.querySelector('[data-setting="compound_lookup"]') as HTMLElement;
+    expect(row).not.toBeNull();
+    const toggle = within(row).getByRole('switch', { name: /Compound lookup/ });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(row.textContent).toContain('Sends: the compound name, CAS number or CID you typed, to PubChem');
+    expect(row.querySelector('[data-setting-default]')?.textContent).toContain('on');
+    expect(within(row).queryByText('Changed')).toBeNull();
+    await userEvent.click(toggle);
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(body(put)).toEqual({ privacy: { compound_lookup: false } });
+  });
+
+  it('marks Compound lookup when it is off, counts it among the settings that differ, and Reset sends `null` for it', async () => {
+    const put = vi.spyOn(api, 'PUT').mockResolvedValue(answer(doc()));
+    await open('privacy', doc({ privacy: { compound_lookup: false } }));
+    expect(screen.getByText('1 setting differs from the defaults.')).not.toBeNull();
+    const row = document.querySelector('[data-setting="compound_lookup"]') as HTMLElement;
+    expect(within(row).getByText('Changed')).not.toBeNull();
+    expect(within(row).getByRole('switch', { name: /Compound lookup/ }).getAttribute('aria-checked')).toBe('false');
+    expect(within(row).getByText('On: looking up a compound sends the name, CAS number or CID you typed to PubChem, and nothing else.', { selector: '.text-xs' })).not.toBeNull();
+    await userEvent.click(within(row).getByRole('button', { name: /^Reset/ }));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(body(put)).toEqual({ privacy: { compound_lookup: null } });
+  });
+
+  it('shows the switch as on when an older server sends none (the default is on)', async () => {
+    const older = doc();
+    delete (older as unknown as { privacy: Record<string, unknown> }).privacy.compound_lookup;
+    await open('privacy', older);
+    const row = document.querySelector('[data-setting="compound_lookup"]') as HTMLElement;
+    expect(within(row).getByRole('switch', { name: /Compound lookup/ }).getAttribute('aria-checked')).toBe('true');
   });
 });
 
