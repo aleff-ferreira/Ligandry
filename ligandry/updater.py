@@ -19,6 +19,7 @@ import ssl
 import subprocess
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from datetime import datetime, timezone
@@ -97,9 +98,24 @@ def _ensure_online() -> None:
         )
 
 
+class _StripAuthRedirect(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect without the credential when it leaves the host that was asked, or drops from https to http.
+
+    A release asset always redirects (to a CDN with a signed URL of its own, which refuses a second credential), and the stock
+    handler sends the original Authorization header there too: the GitHub token went to a host it was never meant for (F121)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None:
+            old, target = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
+            if old.netloc.lower() != target.netloc.lower() or (old.scheme == "https" and target.scheme != "https"):
+                new.remove_header("Authorization")
+        return new
+
+
 def _opener() -> Tuple[urllib.request.OpenerDirector, Optional[ssl.SSLContext]]:
     net = _settings.effective().get("network") or {}
-    handlers = []
+    handlers: list = [_StripAuthRedirect()]
     proxy_url = net.get("proxy_url")
     if proxy_url:
         handlers.append(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))

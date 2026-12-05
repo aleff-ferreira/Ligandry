@@ -306,15 +306,23 @@ mkdir -p "$PREFIX/bin" "$PREFIX/tmp" "$PREFIX/logs" "$PREFIX/cache" 2>/dev/null 
 GH_AUTH_TOKEN="${LIGANDRY_GITHUB_TOKEN:-${GITHUB_TOKEN:-${GH_TOKEN:-}}}"
 PYFETCH="$PREFIX/tmp/fetch.py"
 cat > "$PYFETCH" <<'EOF'
-import os, sys, urllib.error, urllib.request
+import os, sys, urllib.error, urllib.parse, urllib.request
 url, dest = sys.argv[1], sys.argv[2]
 headers = {"User-Agent": "Ligandry-Bootstrap"}
 tok = os.environ.get("LIGANDRY_GH_AUTH_INTERNAL", "")
 if tok and url.startswith(("https://github.com/", "https://api.github.com/", "https://raw.githubusercontent.com/")):
     headers["Authorization"] = "Bearer " + tok
+class StripAuth(urllib.request.HTTPRedirectHandler):   # a release asset redirects to a CDN: the token stays with the host it was meant for
+    def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+        new = super().redirect_request(req, fp, code, msg, hdrs, newurl)
+        if new is not None:
+            old, target = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
+            if old.netloc.lower() != target.netloc.lower() or (old.scheme == "https" and target.scheme != "https"):
+                new.remove_header("Authorization")
+        return new
 try:
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as f:
+    with urllib.request.build_opener(StripAuth()).open(req, timeout=60) as r, open(dest, "wb") as f:
         f.write(r.read())
 except urllib.error.HTTPError:
     sys.exit(22)
@@ -341,14 +349,9 @@ fetch_once() {   # URL DEST -> 0 ok, 22 the host answered but has no such file, 
         # shellcheck disable=SC2086
         curl -fsSL $CURL_CA --connect-timeout 15 --max-time 900 -o "$2" "$1" && return 0; rc=$?
       fi ;;
-    wget)
-      if [ -n "$GH_HDR" ]; then
-        # shellcheck disable=SC2086
-        wget -q $WGET_CA --header="$GH_HDR" -T 15 -O "$2" "$1" && return 0; rc=$?
-      else
-        # shellcheck disable=SC2086
-        wget -q $WGET_CA -T 15 -O "$2" "$1" && return 0; rc=$?
-      fi ;;
+    wget)   # wget hands a custom header on to whatever host a redirect leads to (a release asset goes to a CDN), so it never carries the token (F121)
+      # shellcheck disable=SC2086
+      wget -q $WGET_CA -T 15 -O "$2" "$1" && return 0; rc=$? ;;
     *) LIGANDRY_GH_AUTH_INTERNAL="$GH_AUTH_TOKEN" python3 "$PYFETCH" "$1" "$2" && return 0; rc=$? ;;
   esac
   rm -f "$2"
