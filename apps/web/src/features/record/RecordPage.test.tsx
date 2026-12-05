@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { api, recordQuery, runQuery } from '../../shared/api';
 import type * as ShellModule from '../../shared/shell';
@@ -203,6 +203,7 @@ function realRecord(over: Record<string, unknown> = {}) {
 
 async function mountRecord(record: unknown, { verify }: { verify?: unknown } = {}) {
   window.scrollTo = (() => undefined) as typeof window.scrollTo;
+  vi.restoreAllMocks();
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchOnMount: false, refetchOnWindowFocus: false }, mutations: { retry: false } },
   });
@@ -237,5 +238,62 @@ describe('RecordPage against the real record document', () => {
     expect(container.textContent).not.toContain('[object Object]');
     expect(hostText).toContain('NVIDIA GeForce RTX 5070 Laptop GPU');
     expect(hostText).toContain('driver 592.02');
+  });
+
+  it('F208: a molecule set the Record never held is "not recorded", not a warning, and each input gets its own verdict row', async () => {
+    // POST /record/verify of a screen started from molecules typed in: the protein matches, the library has nothing to compare.
+    const { container, postSpy } = await mountRecord(realRecord(), {
+      verify: { receptor: { matches: true, sha256_now: 'c'.repeat(64) }, library: { matches: null } },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Verify input hashes' }));
+    await waitFor(() => expect(postSpy).toHaveBeenCalled());
+    await screen.findByText('All recorded input hashes match the files on disk.');
+    expect(container.textContent).not.toContain('check the reported file status');
+    const target = container.querySelector('[data-verify-row="target"]')!;
+    expect(target.textContent).toContain('Matches');
+    expect(target.textContent).toContain('cccccc');
+    expect(container.querySelector('[data-verify-row="library"]')!.textContent).toContain('Not recorded');
+  });
+
+  it('F208: a changed or missing protein file is a heads-up that names the file, with the hash now', async () => {
+    const { container, postSpy } = await mountRecord(realRecord(), {
+      verify: { receptor: { matches: false, sha256_now: 'd'.repeat(64) }, library: { matches: null } },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Verify input hashes' }));
+    await waitFor(() => expect(postSpy).toHaveBeenCalled());
+    await screen.findByText(/no longer matches the Record/);
+    const target = container.querySelector('[data-verify-row="target"]')!;
+    expect(target.textContent).toContain('Differs from the Record');
+    expect(target.textContent).toContain('rec.pdb');
+    expect(target.textContent).toContain('dddddd');
+  });
+
+  it('F208: a protein file that is gone says so', async () => {
+    const { container, postSpy } = await mountRecord(realRecord(), {
+      verify: { receptor: { matches: false, sha256_now: null }, library: { matches: null } },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Verify input hashes' }));
+    await waitFor(() => expect(postSpy).toHaveBeenCalled());
+    await screen.findByText(/no longer matches the Record/);
+    expect(container.querySelector('[data-verify-row="target"]')!.textContent).toContain('File not found');
+  });
+
+  it('F208: an engine without a seed shows "no seed recorded", never "seed 0 (plan)"', async () => {
+    const { container } = await mountRecord(realRecord({ seeds: { apifake: [] }, effective_seeds: { apifake: [] } }));
+    const row = container.querySelector('[data-record-seed="apifake"]')!;
+    expect(row.textContent).toContain('No seed recorded');
+    expect(row.textContent).not.toMatch(/\b0\b/);
+  });
+
+  it('F208: every planned seed is listed, with what the engine reported beside it', async () => {
+    const { container } = await mountRecord(realRecord({ seeds: { apifake: [11, 22, 33] }, effective_seeds: { apifake: [22] } }));
+    const row = container.querySelector('[data-record-seed="apifake"]')!;
+    expect(row.textContent).toContain('Planned: 11, 22, 33');
+    expect(row.textContent).toContain('Reported by the engine: 22');
+  });
+
+  it('F208: a seed of the legacy list shape still prints', async () => {
+    const { container } = await mountRecord(realRecord({ seeds: [{ engine: 'gnina', value: 4242, source: 'plan' }] }));
+    expect(container.querySelector('[data-record-seed="gnina"]')!.textContent).toContain('4242');
   });
 });
