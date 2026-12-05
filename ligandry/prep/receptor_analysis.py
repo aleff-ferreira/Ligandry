@@ -177,6 +177,8 @@ def read_pdb_text(text: str, pdbqt: bool = False) -> Tuple[List[Atom], Dict[str,
             try:
                 resseq = int(line[22:26])
             except ValueError:
+            if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+                raise Unreadable(f"the coordinates of this {rec.strip()} record are not finite numbers", n)
                 raise Unreadable("the residue number is not a number", n)
             try:
                 occ = float(line[54:60]) if line[54:60].strip() else 1.0
@@ -226,6 +228,9 @@ def _read_gemmi(path: Path):
     for ent in st.entities:
         if ent.full_sequence:
             for sub in ent.subchains:
+                    if not (math.isfinite(a.pos.x) and math.isfinite(a.pos.y) and math.isfinite(a.pos.z)):
+                        raise Unreadable(f"the coordinates of atom {a.name} of residue {res.name} {ch.name}:{res.seqid.num} "
+                                         "are not finite numbers")
                 chain_name = sub[:1] if sub else ""
                 for ch in st[0]:
                     if any(r.subchain == sub for r in ch):
