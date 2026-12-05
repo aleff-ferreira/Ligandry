@@ -1,6 +1,6 @@
 // Tolerant reader for ReceptorDoc across both the contract server (API_CONTRACT 5.2) and fake-api fixtures. It lives in shared/plan because the settings
 // tray reads the receptor's choices from any step. Holds no scientific threshold or default of its own (AC-NEW-01, L2).
-import type { Decision, ReceptorDoc } from '../api';
+import type { Decision, Notice, ReceptorDoc } from '../api';
 
 export interface NormalizedChain {
   id: string;
@@ -54,6 +54,36 @@ export interface NormalizedReceptor {
   prepareJobId: string | null;
   preparedState: 'none' | 'running' | 'done' | 'failed' | 'stale';
   preparedError: string | null;
+  /** The notices the server holds for this receptor (`ReceptorDoc.notices`): what the analysis found and what the preparation did, such as a histidine kept off a metal. */
+  notices: Notice[];
+}
+
+const NOTICE_SEVERITIES = ['info', 'heads_up', 'decision', 'blocker', 'failure', 'invalid'];
+
+/** The notices of a receptor document, each completed with the fields a row needs (a fake-api fixture may leave some out); anything that is not a notice is dropped. */
+function normalizeNotices(raw: unknown): Notice[] {
+  if (!Array.isArray(raw)) return [];
+  const out: Notice[] = [];
+  for (const n of raw as Record<string, unknown>[]) {
+    if (!n || typeof n !== 'object' || typeof n.title !== 'string') continue;
+    const code = typeof n.code === 'string' ? n.code : typeof n.id === 'string' ? n.id : '';
+    if (!code) continue;
+    out.push({
+      id: typeof n.id === 'string' ? n.id : code,
+      code,
+      severity: (NOTICE_SEVERITIES.includes(String(n.severity)) ? n.severity : 'info') as Notice['severity'],
+      title: n.title,
+      cause: typeof n.cause === 'string' ? n.cause : null,
+      effect: typeof n.effect === 'string' ? n.effect : null,
+      raw: typeof n.raw === 'string' ? n.raw : null,
+      subject: (n.subject ?? null) as Notice['subject'],
+      fixes: Array.isArray(n.fixes) ? (n.fixes as Notice['fixes']) : [],
+      evidence: (n.evidence ?? null) as Notice['evidence'],
+      persistent: Boolean(n.persistent),
+      group: typeof n.group === 'string' ? n.group : null,
+    });
+  }
+  return out;
 }
 
 export function normalizeReceptor(raw: ReceptorDoc): NormalizedReceptor {
@@ -219,6 +249,7 @@ export function normalizeReceptor(raw: ReceptorDoc): NormalizedReceptor {
     prepareJobId,
     preparedState,
     preparedError,
+    notices: normalizeNotices(rec.notices),
   };
 }
 
