@@ -199,3 +199,31 @@ def test_round_trip_through_the_api_keeps_identity_and_applies_the_histidine_ove
     # the box tools speak the file's ids
     box = client.post(f"/api/receptors/{tid}/box/suggest", json={"mode": "residues", "residues": ["AA:10001"]})
     assert box.status_code == 200 and box.json()["selection"] == ["AA:HIS10001"], box.text
+
+
+def test_the_cognate_ligand_of_a_renamed_and_renumbered_chain_is_found_and_taken_out_of_the_apo_receptor(client, home, worker, tmp_path):
+    """The redock reference is named with the file's ids (`LIG:AB:10202`); the structures it is cut from carry the cleaned ones."""
+    from ligandry.api import receptors as rec_api
+    lig = [("C1", 0.0, 0.0, 0.0, "C"), ("N1", 1.5, 0.0, 0.0, "N"), ("O1", 2.2, 1.2, 0.0, "O")]
+    atoms = (atom_dicts("ALA", "AA", 1, ALA_ATOMS) + atom_dicts("ALA", "AB", 2, ALA_ATOMS, origin=(30.0, 0.0, 0.0))
+             + atom_dicts("LIG", "AB", 10202, lig, origin=(32.0, 3.0, 0.0), record="HETATM"))
+    doc = upload_text(client, mmcif_text(atoms), "cog.cif").json()
+    tid = doc["id"]
+    assert client.patch(f"/api/receptors/{tid}", json={"hetero": {"LIG": "keep"}}).status_code == 200
+    cleaned = client.get(f"/api/receptors/{tid}/structure").text
+    assert [l for l in cleaned.splitlines() if l.startswith("HETATM")][0][21] == "B"               # the ligand is in the renamed chain B here
+    name, lig_path, fmt, rec_path, ref_atoms, key, _ = rec_api._resolve_redock_inputs(targets.load(tid), "LIG:AB:10202", None, tmp_path / "w")
+    assert name == "LIG" and key == "LIG:AB:10202" and len(ref_atoms) == 3 and lig_path.read_text().count("LIG") == 3
+    apo = rec_path.read_text()
+    assert "LIG" not in apo                                                                          # it would have stayed in the receptor it is docked into
+    assert " ALA A" in apo and " ALA B" in apo
+
+
+def test_the_residues_p2rank_names_are_given_back_in_the_files_ids(tmp_path):
+    from ligandry import p2rank
+    csv = tmp_path / "result.csv"
+    csv.write_text("rank,center_x,center_y,center_z,probability,surf_atom_ids,residue_ids\n1,1,1,1,0.5,1 2,B_3 A_2 B_1\n")
+    idm = ra.IdMap({"chains": {"AA": "A", "AB": "B"}, "residues": [["AA", 9999, "", "A", 1, 2]]})
+    found = p2rank.parse_predictions(csv, {1: [0, 0, 0], 2: [1, 1, 1]}, "k", idm)
+    assert found[0]["residues"] == ["AB:3", "AA:10000", "AB:1"]
+    assert p2rank.parse_predictions(csv, {1: [0, 0, 0], 2: [1, 1, 1]}, "k")[0]["residues"] == ["B:3", "A:2", "B:1"]

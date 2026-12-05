@@ -32,6 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from .. import p2rank, pocket, targets
 from ..paths import get_home
+from ..prep import receptor_analysis as ra
 from ..prep.tools import PrepError, find_tool
 from . import answers, capabilities, jobs
 from .errors import Fix, LigandryError, Subject
@@ -1525,6 +1526,18 @@ class RedockResult(BaseModel):
     retyped: bool = False
 
 
+def _across(idm: "ra.IdMap", chain: Optional[str], resseq: Optional[int], to: str) -> Tuple[Optional[str], Optional[int]]:
+    """A chain and residue number carried between the file's ids and those of a cleaned structure (`to` is `"cleaned"` or
+    `"file"`); unchanged when the map has nothing to say about them. Without a number only the chain is carried."""
+    if not idm or not chain:
+        return chain, resseq
+    if resseq is not None:
+        got = idm.to_cleaned(chain, resseq, "") if to == "cleaned" else idm.to_file(chain, resseq, "")
+        if got is not None:
+            return got[0], got[1]
+    return (idm.chain_to_cleaned(chain) if to == "cleaned" else idm.chain_to_file(chain)), resseq
+
+
 def _parse_reference_atoms(text: str, filename: str = "") -> List[Dict[str, Any]]:
     """Parse heavy atoms `[{element, x, y, z}]` from SDF V2000, PDB/PDBQT, or MOL2 reference text."""
     from .. import results as shaped
@@ -1693,7 +1706,7 @@ def _resolve_redock_inputs(doc: Dict[str, Any], hetero_key: Optional[str], refer
         orig_path = None
         orig_text = ""
 
-    from ..prep import receptor_analysis as ra
+    emap = ra.IdMap()                          # how the structure cut for the reference names the chains and residues (a cif target's)
     if doc.get("format") == "cif" and orig_path is not None:
         extract_choices = {
             "model": choices.get("model", 1),
@@ -1743,6 +1756,7 @@ def _resolve_redock_inputs(doc: Dict[str, Any], hetero_key: Optional[str], refer
                     cause=_without_paths(reason[:300]),
                 )
             extracted_text = extracted_pdb.read_text(errors="replace")
+            emap = ra.IdMap((out.get("changes") or {}).get("id_map"))
         else:
             try:
                 atoms_all, _, _, _ = ra.read_structure(orig_path)
@@ -1753,9 +1767,12 @@ def _resolve_redock_inputs(doc: Dict[str, Any], hetero_key: Optional[str], refer
                     "This receptor structure could not be read for cognate redocking.",
                     cause=_without_paths(exc.reason),
                 ) from exc
-            cif_lines, _ = ra.clean_atoms(atoms_all, extract_choices)
+            cif_lines, extract_changes = ra.clean_atoms(atoms_all, extract_choices)
             extracted_text = "\n".join(cif_lines)
-        lig_pdb, _, ref_atoms = _extract_cognate_from_pdb(extracted_text, group, chain, resseq, allowed_chains=allowed_chains)
+            emap = ra.IdMap(extract_changes.get("id_map"))
+        q_chain, q_resseq = _across(emap, chain, resseq, "cleaned")                      # the file's ids -> the cut structure's
+        q_allowed = {emap.chain_to_cleaned(c) for c in allowed_chains} if allowed_chains and emap else allowed_chains
+        lig_pdb, _, ref_atoms = _extract_cognate_from_pdb(extracted_text, group, q_chain, q_resseq, allowed_chains=q_allowed)
     else:
         lig_pdb, _, ref_atoms = _extract_cognate_from_pdb(orig_text, group, chain, resseq, allowed_chains=allowed_chains)
 
@@ -1774,10 +1791,14 @@ def _resolve_redock_inputs(doc: Dict[str, Any], hetero_key: Optional[str], refer
         digits = "".join(ch for ch in str(ref_atoms[0]["resnum"]) if ch.isdigit() or ch == "-")
         if digits and digits != "-":
             rm_resseq = int(digits)
+    file_chain, file_resseq = _across(emap, rm_chain, rm_resseq, "file") if emap else (rm_chain, rm_resseq)    # the cut structure's -> the file's
     try:
-        cleaned_path, _ = targets.cleaned_pdb(doc, get_home())
+        cleaned_path, cleaned_changes = targets.cleaned_pdb(doc, get_home())
         cleaned_text = cleaned_path.read_text(errors="replace")
-        _, apo_pdb, _ = _extract_cognate_from_pdb(cleaned_text, group, rm_chain, rm_resseq, allowed_chains=allowed_chains)
+        tmap = ra.IdMap(cleaned_changes.get("id_map"))                                   # the file's -> the target's cleaned structure's
+        a_chain, a_resseq = _across(tmap, file_chain, file_resseq, "cleaned")
+        a_allowed = {tmap.chain_to_cleaned(c) for c in allowed_chains} if allowed_chains and tmap else allowed_chains
+        _, apo_pdb, _ = _extract_cognate_from_pdb(cleaned_text, group, a_chain, a_resseq, allowed_chains=a_allowed)
     except (targets.TargetError, ra.Unreadable) as exc:
         if doc.get("format") == "cif":
             if isinstance(exc, targets.TargetError):
