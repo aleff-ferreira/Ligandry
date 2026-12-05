@@ -10,6 +10,8 @@ import type { GlViewer, StageElements, StageInput, ViewerPoseOverlay } from './t
 const gpu = vi.hoisted(() => ({
   parts: new Map<string, unknown>(),
   log: [] as string[],
+  /** The GPU cannot make the target of an image: renderToPixels throws, as the real one does when the framebuffer is incomplete. */
+  failImage: false,
 }));
 
 vi.mock('./gl/renderer', () => ({
@@ -24,6 +26,7 @@ vi.mock('./gl/renderer', () => ({
     appendDots(): void {}
     draw(): void {}
     renderToPixels(): Uint8Array {
+      if (gpu.failImage) throw new Error('viewer: the image target is not complete');
       return new Uint8Array(0);
     }
     dispose(): void {
@@ -104,6 +107,7 @@ const press = (host: HTMLElement, key: string): void => {
 beforeEach(() => {
   gpu.parts.clear();
   gpu.log.length = 0;
+  gpu.failImage = false;
   vi.useFakeTimers();
 });
 
@@ -266,6 +270,25 @@ describe('a pose that is taken away and shown again while it fades out (F219)', 
     frames(1000);
     expect(gpu.parts.has(KEY)).toBe(false);
     expect(poseCounts(hooks).at(-1)).toBe(0);
+  });
+});
+
+describe('saving an image that the GPU cannot make (F220)', () => {
+  it('answers null for every image drawn off screen, which is what the page turns into "could not be made", and does not reject', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { viewer } = makeStage();
+    viewer.update(input([{ id: OPAQUE_ID, label: 'rank 1', structureText: LIGAND }]));
+    frames(400);
+    gpu.failImage = true;
+    for (const variant of ['white', 'publication', 'transparent'] as const) await expect(viewer.snapshot(variant), variant).resolves.toBeNull();
+    // The cause is not lost with the sentence: it is in the console for whoever looks.
+    expect(error).toHaveBeenCalled();
+  });
+
+  it('answers null, not a failure, when the viewer has no context any more', async () => {
+    const { viewer } = makeStage();
+    viewer.dispose();
+    await expect(viewer.snapshot('white')).resolves.toBeNull();
   });
 });
 

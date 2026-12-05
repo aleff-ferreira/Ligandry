@@ -180,6 +180,10 @@ export const ViewerStage = forwardRef<ViewerStageHandle, ViewerStageProps>(funct
     let blob: Blob | null = null;
     try {
       blob = (await viewerRef.current?.snapshot(variant)) ?? null;
+    } catch (error) {
+      // The controller answers null when it cannot make the image; a rejection from anything else is the same answer. The page
+      // says so (onSnapshot) instead of leaving the status hanging and the rejection to nobody.
+      console.error('[viewer] the image could not be made', error);
     } finally {
       setSaving(false);
     }
@@ -197,7 +201,14 @@ export const ViewerStage = forwardRef<ViewerStageHandle, ViewerStageProps>(funct
       resetView: () => viewerRef.current?.resetView(),
       focus: (target) => viewerRef.current?.focus(target),
       zoomBy: (factor) => viewerRef.current?.zoomBy(factor),
-      snapshot: async (variant) => (await viewerRef.current?.snapshot(variant)) ?? null,
+      snapshot: async (variant) => {
+        try {
+          return (await viewerRef.current?.snapshot(variant)) ?? null;
+        } catch (error) {
+          console.error('[viewer] the image could not be made', error);
+          return null;
+        }
+      },
     }),
     [],
   );

@@ -440,6 +440,23 @@ describe('ViewerShell tools (measure, images, link, full screen, renderer, bond 
     await waitFor(() => expect(document.querySelector('[data-live-region="polite"]')?.textContent).toBe('The image could not be made in this browser.'));
   });
 
+  it('says so, and stops saying it is preparing, when making the image fails outright (F220)', async () => {
+    const user = userEvent.setup();
+    render(<ViewerShell webgl2Available structureText={SAMPLE_PDB} />);
+    const { viewer } = await controller();
+    // The live region outlives a test: what an earlier one said must not pass for what this one says.
+    const live = () => document.querySelector('[data-live-region="polite"]');
+    if (live()) live()!.textContent = '';
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    // A GPU that cannot allocate the target makes the controller's snapshot reject (or a controller other than ours: the shell does not trust it to answer null).
+    viewer.snapshot!.mockRejectedValue(new Error('viewer: the image target is not complete'));
+    await user.click(screen.getByRole('button', { name: 'Save image' }));
+    await user.click(screen.getByRole('button', { name: /Publication/ }));
+    await waitFor(() => expect(live()?.textContent).toBe('The image could not be made in this browser.'));
+    expect(screen.queryByText('Preparing the image...')).toBeNull();
+    expect(logged).toHaveBeenCalled();
+  });
+
   it('copies the link of the page, says the camera is not in it, and announces it', async () => {
     const user = userEvent.setup();
     const writeText = vi.fn().mockResolvedValue(undefined);
