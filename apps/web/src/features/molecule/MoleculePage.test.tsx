@@ -226,9 +226,14 @@ describe('MoleculePage', () => {
     const cofBanner = container.querySelector('[data-molecule-cofactor-warning]') as HTMLElement;
     expect(cofBanner).toBeTruthy();
     expect(cofBanner.textContent).toContain('ZN');
+    // N049: engines are named as the interface names them, not by the id the server uses
+    expect(cofBanner.textContent).toContain('Boltz-2');
+    expect(cofBanner.textContent).not.toContain('boltz2');
     const clashBanner = container.querySelector('[data-molecule-paired-clash-warning]') as HTMLElement;
     expect(clashBanner).toBeTruthy();
     expect(clashBanner.textContent).toContain('intermolecular_clash');
+    expect(clashBanner.textContent).toContain('DynamicBind');
+    expect(clashBanner.textContent).not.toContain('dynamicbind');
 
     const user = userEvent.setup();
     await user.click(screen.getByRole('tab', { name: 'Contacts' }));

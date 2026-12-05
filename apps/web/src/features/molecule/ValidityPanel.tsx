@@ -5,6 +5,7 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { asAppError, validityQuery, validityReferenceQuery, type PoseValidity, type ValidityCheck, type ValidityDoc, type ValidityReference } from '../../shared/api';
+import { engineName } from '../../shared/chem';
 import { formatCount, formatDecimal } from '../../shared/lib';
 import { copy, copyCode, hasCopy, type Params } from '../../shared/messages';
 import { useFeature } from '../../shared/shell';
@@ -197,7 +198,7 @@ function EngineSection({ engine, group, selectedPoseId }: { engine: string; grou
   };
   const excludedCofactors = Array.isArray(extGroup.excluded_cofactors) ? extGroup.excluded_cofactors : [];
   const hasCofactorWarning = Boolean(extGroup.cofactors_excluded || extGroup.waters_excluded);
-  const engineLabel = hasCopy(`engines.${engine}.name`) ? copyCode('engines', engine, 'name') : engine;
+  const engineLabel = engineName(engine);
   const cofactorWarningText = hasCofactorWarning
     ? excludedCofactors.length > 0
       ? copy('results.validity.cofactor_free_warning', { engine: engineLabel, cofactors: excludedCofactors.join(', ') })
