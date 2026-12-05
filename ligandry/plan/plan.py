@@ -443,7 +443,7 @@ def resolve_molecules(draft: Draft, ctx: PlanContext) -> Tuple[List[Ligand], Inp
     sample = m.sample
     if sample is None and selection.get("kind") == "random" and selection.get("n"):
         from .models import SampleDraft
-        sample = SampleDraft(n=int(selection["n"]), seed=int(selection.get("seed") or 7))
+        sample = SampleDraft(n=int(selection["n"]), seed=7 if selection.get("seed") is None else int(selection["seed"]))     # 0 is a seed
     if sample and sample.n < len(ligands):
         rng = random.Random(sample.seed)
         ligands = sorted(rng.sample(ligands, sample.n), key=lambda l: l.name)

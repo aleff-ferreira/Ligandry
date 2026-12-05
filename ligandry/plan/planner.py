@@ -20,6 +20,12 @@ LEGACY_OPTIONS = {"dock_as_supplied": "dock_rigid", "dock_as_is": "dock_as_is", 
                   "dock_rigid": "dock_rigid"}
 
 
+def conformer_seed_of(*candidates: Any, default: int = 42) -> int:
+    """The first of `candidates` that is set, else `default`: 0 is a seed like any other (`or` read it as unset and prepared the molecules with
+    another seed than the audit, the options hash and the Methods text named)."""
+    return int(next((c for c in candidates if c is not None), default))
+
+
 def reads_a_file(config: Dict[str, Any], engines: Optional[Dict[str, Any]] = None) -> bool:
     """True when a selected engine reads a prepared ligand file (then the audit gate applies; API_CONTRACT 1.8)."""
     registry = engines if engines is not None else REGISTRY
@@ -94,7 +100,7 @@ def run_config(plan: Dict[str, Any], private: Dict[str, Any], draft: Optional[Di
     ligands = [] if library_id else [{k: l.get(k) for k in ("name", "smiles", "sequence", "path")} for l in private.get("ligands") or []]
     answers = {did: {"option": a.get("option"), **({"reason": a["reason"]} if a.get("reason") else {})}
                for did, a in (draft.get("decisions") or {}).items() if isinstance(a, dict) and a.get("option")}
-    conformer_seed = int(private.get("seed") or ((plan.get("molecules") or {}).get("shape_seed")) or 42)
+    conformer_seed = conformer_seed_of(private.get("seed"), (plan.get("molecules") or {}).get("shape_seed"))
     return {"name": name or plan.get("name") or draft.get("name") or "screen", "receptor": receptor, "target_id": private.get("receptor_id"),
             "ligands": ligands, "library_id": library_id, "engines": engines, "box": private.get("box"),
             "ph": private.get("ph", 7.4), "grid_spacing": private.get("spacing", 0.375), "controls": list(private.get("controls") or []),
