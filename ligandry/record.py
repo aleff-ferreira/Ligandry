@@ -704,11 +704,18 @@ def receipts_for(run: Dict[str, Any], results: Iterable[Dict[str, Any]], record:
         out.append(_receipt("frozen_bonds_held", None, eid, "declared frozen bonds stay within 1 degree", None, "not_verifiable",
                             "the Record holds no measurement of the poses: each molecule's poses are measured against its audit when its page is opened (I11)"))
         out.append(_receipt("pose_inside_box", None, eid, "poses inside the box", None, "not_verifiable", "pose centroids are not checked in this version"))
-        done_rows = [r for r in rows if r["engine"] == eid]
-        if done_rows:
-            truncated = [r["ligand"] for r in done_rows if r.get("code") == "ADG-DLG-TRUNCATED"]
-            out.append(_receipt("files", None, eid, {"expected": len(done_rows)}, {"complete": sum(1 for r in done_rows if r.get("status") == "done"), "truncated": len(truncated)},
-                                "differs" if truncated else "confirmed", f"{len(truncated)} output file(s) ended before the closing line" if truncated else None))
+        expected_rows = [r for r in rows if r["engine"] == eid and r.get("status") != "skipped"]       # a molecule skipped by choice has no output to expect
+        if expected_rows:
+            complete = sum(1 for r in expected_rows if r.get("status") == "done")
+            truncated = [r["ligand"] for r in expected_rows if r.get("code") == "ADG-DLG-TRUNCATED"]
+            missing = len(expected_rows) - complete
+            reason = None
+            if missing:                                              # every output that is not a finished result is said, not only the truncated ones
+                reason = f"{missing} of {len(expected_rows)} expected output file(s) are missing or incomplete"
+                if truncated:
+                    reason += f"; {len(truncated)} flagged as ending before the closing line (ADG-DLG-TRUNCATED)"
+            out.append(_receipt("files", None, eid, {"expected": len(expected_rows)}, {"complete": complete, "truncated": len(truncated)},
+                                "differs" if missing else "confirmed", reason))
     prepared_sha = ((record.get("inputs") or {}).get("receptor") or {}).get("prepared_sha256")
     folder = run_dir(run["id"]) / "prep" / "receptor"
     observed_sha = None
