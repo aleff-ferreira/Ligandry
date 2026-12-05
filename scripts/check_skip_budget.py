@@ -11,18 +11,23 @@ decides in the same change whether the budget moves, with the reason in the comm
     python scripts/check_skip_budget.py junit.xml                # the budget below
     python scripts/check_skip_budget.py junit.xml --budget 120   # another one
 
-How the number was measured, on 5 December 2026: the whole suite (1693 tests) with an empty HOME and no LIGANDRY_* variable, on a machine without
+How the number was first measured, on 5 December 2026: the whole suite (1693 tests) with an empty HOME and no LIGANDRY_* variable, on a machine without
 `uv` on the PATH, with the five tests that dock on the GPU left out as the project's test commands leave them out (`tests/test_e2e_real.py`, three,
 and the real probe and the real self-tests, one each): 79 skipped. CI collects those five, and they skip too without `LIGANDRY_TEST_REAL=1`
-(tests/test_fx_w2_tooling.py runs them with the switch off in an empty HOME and checks it), so the budget is 79 + 5 = 84. The machine skips one
-test a runner does not (`test_source_checkout_builds_placeholder_web_automatically` needs `uv`), so CI is expected at 83: one skip of slack.
+(tests/test_fx_w2_tooling.py runs them with the switch off in an empty HOME and checks it), so the budget was 79 + 5 = 84.
+
+Re-measured on 6 December 2026, after the fix branches and the CellGemma engine were merged: the whole suite (2155 tests, the five GPU tests collected
+and skipping) with none of `LIGANDRY_TEST_REAL`, `LIGANDRY_TEST_PROTONATION_PYTHON`, `LIGANDRY_TEST_POSEBUSTERS_SITE`, `LIGANDRY_TEST_POSEBUSTERS_PYTHON`
+and `LIGANDRY_TEST_TORCH_PYTHON` set: 2070 passed, 85 skipped, so the budget is 85. Two skips are new: the donor-beside-a-magnesium check
+(tests/test_fx_w3_interactions.py) needs the PoseBusters checker, and the decoder against the card's own torch class (tests/test_cellgemma_core.py)
+needs a Python with torch; CI has neither. The test that needs `uv` (`test_source_checkout_builds_placeholder_web_automatically`) found one and ran.
 What skips, by reason (the five GPU tests are in the first line):
 
     61  needs the owner's installation (`LIGANDRY_TEST_REAL=1`, tests/real_env.py)   the RDKit/Meeko/PDB2PQR/AutoGrid4 workers and the real engines
-    11  LIGANDRY_TEST_POSEBUSTERS_SITE                                               the PoseBusters checker (tests/test_validity.py)
+    12  LIGANDRY_TEST_POSEBUSTERS_SITE                                               the PoseBusters checker (tests/test_validity.py, tests/test_fx_w3_interactions.py)
      8  LIGANDRY_TEST_PROTONATION_PYTHON                                             the protonation component (tests/test_protonation_chemistry.py)
      3  LIGANDRY_BENCH_DATA                                                          the public benchmark (tests/bench)
-     1  no uv on the PATH                                                            absent on a runner
+     1  LIGANDRY_TEST_TORCH_PYTHON                                                   the CellGemma decoder against torch (tests/test_cellgemma_core.py)
 
 Re-measure it whenever tests are added or merged: a branch that adds a test needing something CI lacks moves it.
 
@@ -36,7 +41,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import List, Tuple
 
-BUDGET = 84                                 # 79 measured + the 5 GPU tests CI collects (see above); keep it equal to what a clean environment skips
+BUDGET = 85                                 # 85 measured on 6 Dec 2026, the 5 GPU tests CI collects included (see above); keep it equal to what a clean environment skips
 
 
 def skipped_tests(junit: Path) -> Tuple[int, List[Tuple[str, str]]]:
