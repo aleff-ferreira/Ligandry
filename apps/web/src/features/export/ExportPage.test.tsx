@@ -1,7 +1,7 @@
 // Unit tests for EXPORT (UX_SPEC 6.9, 6.10: AC-EXPORT-01, AC-EXPORT-02, AC-EXPORT-04, AC-NEW-04).
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { api, runQuery } from '../../shared/api';
 import { unexplainedDisabledControls } from '../../shared/plan';
@@ -16,7 +16,7 @@ vi.mock('../../shared/shell', async (importOriginal) => ({
 
 const RUN_ID = 'run-test-export';
 
-async function mountExport(stamp: 'rigid_body' | null = null) {
+async function mountExport(stamp: 'rigid_body' | null = null, runOverride: Record<string, unknown> = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   qc.setQueryData(runQuery(RUN_ID).queryKey, {
     id: RUN_ID,
@@ -31,6 +31,7 @@ async function mountExport(stamp: 'rigid_body' | null = null) {
           stamp,
         }
       : null,
+    ...runOverride,
   } as never);
 
   const root = createRootRoute({ component: () => <Outlet /> });
@@ -82,6 +83,20 @@ describe('ExportPage', () => {
     expect((createBtn as HTMLButtonElement).disabled).toBe(true);
     expect(unexplainedDisabledControls(container)).toEqual([]);
     expect(container.textContent).not.toMatch(/\/home\/|C:\\/);
+  });
+
+  it('F203: says an export of a screen that is still running holds only what is finished, and says nothing for a finished one', async () => {
+    const counts = { counts: { done: 2 }, expected: { ligands: 5, pairs: 5, per_engine: { gnina: 5 } } };
+    const running = await mountExport(null, { status: 'running', paused: false, ...counts });
+    const notice = running.container.querySelector('[data-run-state="running"]')!;
+    expect(notice.textContent).toContain('This screen is still running: 2 of 5 molecules docked.');
+    expect(notice.textContent).toContain('An export made now holds only what is finished');
+    cleanup();
+    const stopped = await mountExport(null, { status: 'stopped', ...counts });
+    expect(stopped.container.querySelector('[data-run-state="stopped"]')!.textContent).toContain('An export holds only the molecules that were docked');
+    cleanup();
+    const done = await mountExport(null, { status: 'done', ...counts });
+    expect(done.container.querySelector('[data-run-state]')).toBeNull();
   });
 
   it('AC-EXPORT-02: displays RigidStamp and rigid export notice when run carries rigid_body stamp', async () => {

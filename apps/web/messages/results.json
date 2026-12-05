@@ -733,5 +733,21 @@
   "results.compare.col_convergence": "Convergence",
   "results.compare.col_pose_stability": "Pose stability",
   "results.compare.col_pairwise_rmsd": "Median RMSD",
-  "results.compare.poses_empty": "No saved-pose rescores yet."
+  "results.compare.poses_empty": "No saved-pose rescores yet.",
+  "results.partial.queued.title": "This screen is queued",
+  "results.partial.running.title": "This screen is still running",
+  "results.partial.paused.title": "This screen is paused",
+  "results.partial.stopped.title": "This screen was stopped before it finished",
+  "results.partial.interrupted.title": "This screen stopped when Ligandry stopped",
+  "results.partial.failed.title": "This screen ended with an error before it finished",
+  "results.partial.progress_molecules": "{done} of {total} molecules docked",
+  "results.partial.progress_pairs": "{done} of {total} molecule and engine pairs docked",
+  "results.partial.live_effect": "The ranks, hit list and charts below can still change. This page refreshes by itself.",
+  "results.partial.paused_effect": "The ranks, hit list and charts below describe only what is finished. Resume the screen to finish the rest.",
+  "results.partial.ended_effect": "The ranks, hit list and charts below describe only the molecules that were docked, not the whole set. Continue the screen to finish the rest.",
+  "results.partial.export_live_effect": "An export made now holds only what is finished. Export again when the screen is over.",
+  "results.partial.export_paused_effect": "An export made now holds only what is finished. Resume the screen to finish the rest.",
+  "results.partial.export_ended_effect": "An export holds only the molecules that were docked, not the whole set. Continue the screen to finish the rest.",
+  "results.partial.named_title": "{name}: {title}",
+  "results.partial.open_live": "Open the progress page"
 }

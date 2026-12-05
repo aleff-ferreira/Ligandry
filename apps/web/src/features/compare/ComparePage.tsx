@@ -3,10 +3,11 @@
 // selectivity/resistance classification, and largest rank movers.
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { asAppError, compareQuery, runsQuery } from '../../shared/api';
+import { asAppError, compareQuery, keys, runsQuery, type RunRow } from '../../shared/api';
 import { RankComparisonChart } from '../../shared/charts';
 import { formatCount, formatDecimal } from '../../shared/lib';
 import { copy } from '../../shared/messages';
+import { RUN_POLL_MS, RunStateNotice, resultsPollInterval, runPhase, useReadAgainWhenSettled } from '../../shared/run-state';
 import { useBreadcrumb, useSearchFocus } from '../../shared/shell';
 import {
   Banner,
@@ -77,6 +78,11 @@ interface CompareTableRow {
   delta?: FigureLike | null;
 }
 
+/** Whether any of the screens named is still running (queued or running; a paused one does not move). */
+function anyScreenRunning(rows: readonly RunRow[], ids: readonly string[]): boolean {
+  return rows.some((r) => ids.includes(r.id) && resultsPollInterval(runPhase(r)) !== false);
+}
+
 function readCompareParams(): {
   a: string;
   b: string;
@@ -113,7 +119,17 @@ export function ComparePage() {
   const searchRef = useRef<HTMLInputElement>(null);
   useSearchFocus(useCallback(() => searchRef.current?.focus(), []));
 
-  const runs = useQuery(runsQuery());
+  // A screen that is still running changes what the comparison says: the page follows it while it runs and names it (F203).
+  const runs = useQuery({
+    ...runsQuery(),
+    refetchInterval: (query) => {
+      const raw = query.state.data as RunRow[] | { rows?: RunRow[] } | undefined;
+      return anyScreenRunning(Array.isArray(raw) ? raw : (raw?.rows ?? []), [runA, runB]) ? RUN_POLL_MS : false;
+    },
+  });
+  const comparedRows = (runs.data ?? []).filter((r) => r.id === runA || (mode !== 'engines' && r.id === runB));
+  const pairRunning = anyScreenRunning(comparedRows, [runA, runB]);
+  useReadAgainWhenSettled(pairRunning, [[...keys.all, 'compare'], keys.runs()]);
 
   useEffect(() => {
     const list = runs.data ?? [];
@@ -196,6 +212,7 @@ export function ComparePage() {
         : { mode },
     ),
     enabled: canQuery,
+    refetchInterval: pairRunning ? RUN_POLL_MS : false,
   });
 
   const doc = data as
@@ -473,6 +490,10 @@ export function ComparePage() {
           )}
         </div>
       </div>
+
+      {comparedRows.map((r) => (
+        <RunStateNotice key={r.id} id={r.id} run={r} named />
+      ))}
 
       {sameRunInScreenMode ? (
         <Banner kind="info" title={copy('results.compare.same_run')} />

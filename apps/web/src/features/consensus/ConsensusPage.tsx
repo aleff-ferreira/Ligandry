@@ -4,10 +4,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api, asAppError, consensusPresetsQuery, keys, rankingQuery, runQuery, unwrap, type RankingIn } from '../../shared/api';
+import { api, asAppError, consensusPresetsQuery, keys, rankingQuery, unwrap, type RankingIn } from '../../shared/api';
 import { EngineAgreement, hasEngineAgreement, resultAggregatesQuery } from '../../shared/charts';
 import { formatCount, formatDecimal } from '../../shared/lib';
 import { copy, copyCode } from '../../shared/messages';
+import { RunStateNotice, useWatchedRun } from '../../shared/run-state';
 import { useBreadcrumb, usePageShortcut } from '../../shared/shell';
 import { Banner, Button, ErrorPanel, SegmentedControl, Skeleton, Slider, Tag, cn, useToast } from '../../shared/ui';
 
@@ -34,11 +35,12 @@ export function ConsensusPage() {
   };
   const queryClient = useQueryClient();
   const toast = useToast();
-  const run = useQuery(runQuery(id));
+  // A screen that is still running changes the ranking: the page follows it and says so (F203).
+  const { run, pollMs } = useWatchedRun(id);
   const presets = useQuery(consensusPresetsQuery());
-  const ranking = useQuery({ ...rankingQuery(id), retry: false });
+  const ranking = useQuery({ ...rankingQuery(id), retry: false, refetchInterval: pollMs });
   // Whether the engines agree is the question under every consensus: the server's correlation, scatter and overlap.
-  const aggregates = useQuery(resultAggregatesQuery(id));
+  const aggregates = useQuery({ ...resultAggregatesQuery(id), refetchInterval: pollMs });
   const [picked, setPicked] = useState<string | null>(null);
 
   const [selectedId, setSelectedId] = useState("rank-mean");
@@ -236,6 +238,8 @@ export function ConsensusPage() {
       </div>
 
       <p className="text-sm text-ink-2">{copy("results.consensus.honesty")}</p>
+
+      <RunStateNotice id={id} run={run.data} />
 
       {presets.isPending ? (
         <Skeleton lines={4} label={copy("ui.state.loading")} />

@@ -1,7 +1,7 @@
 // Unit tests for CONSENSUS (UX_SPEC 6.6: AC-CONSENSUS-03, AC-NEW-04).
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { api, consensusPresetsQuery, rankingQuery, runQuery } from '../../shared/api';
 import { parseAggregates, resultAggregatesQuery } from '../../shared/charts';
@@ -19,9 +19,9 @@ vi.mock("../../shared/shell", async (importOriginal) => ({
 
 const RUN_ID = "run-test-consensus";
 
-async function mountConsensus(zeroInitialWeights = false, aggregates?: unknown, ranking: unknown[] = []) {
+async function mountConsensus(zeroInitialWeights = false, aggregates?: unknown, ranking: unknown[] = [], runOverride: Record<string, unknown> = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  qc.setQueryData(runQuery(RUN_ID).queryKey, { id: RUN_ID, name: 'Consensus Screen', status: 'finished' } as never);
+  qc.setQueryData(runQuery(RUN_ID).queryKey, { id: RUN_ID, name: 'Consensus Screen', status: 'finished', ...runOverride } as never);
   qc.setQueryData(rankingQuery(RUN_ID).queryKey, { method: 'rank', terms: [], ranking } as never);
   if (aggregates) qc.setQueryData(resultAggregatesQuery(RUN_ID).queryKey, parseAggregates(aggregates));
   qc.setQueryData(consensusPresetsQuery().queryKey, {
@@ -167,6 +167,17 @@ describe("ConsensusPage", () => {
     fireEvent.focus(listbox);
     fireEvent.keyDown(listbox, { key: 'Enter' });
     expect(container.querySelector('[data-ranking-row][data-selected="true"]')).toBeNull();
+  });
+
+  it('F203: says a screen that was interrupted holds only the molecules that were docked, and a finished screen says nothing', async () => {
+    const counts = { counts: { done: 3 }, expected: { ligands: 10, pairs: 10, per_engine: { gnina: 10 } } };
+    const interrupted = await mountConsensus(false, undefined, [], { status: 'interrupted', ...counts });
+    const notice = interrupted.container.querySelector('[data-run-state="interrupted"]')!;
+    expect(notice.textContent).toContain('This screen stopped when Ligandry stopped: 3 of 10 molecules docked.');
+    expect(notice.textContent).toContain('not the whole set');
+    cleanup();
+    const finished = await mountConsensus(false, undefined, [], { status: 'done', ...counts });
+    expect(finished.container.querySelector('[data-run-state]')).toBeNull();
   });
 
   it('draws no agreement charts when the server sent none', async () => {

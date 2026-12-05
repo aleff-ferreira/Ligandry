@@ -6,11 +6,12 @@ import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
-import { asAppError, resultSummaryQuery, resultsQuery, runQuery, type Figure as FigureDoc } from '../../shared/api';
+import { asAppError, resultSummaryQuery, resultsQuery, type Figure as FigureDoc } from '../../shared/api';
 import { EnrichmentCurve, ScatterChart, ScoreLandscape, resultAggregatesQuery, seriesFromStarts, type EnrichmentData, type LandscapeSeries, type ScatterPoint } from '../../shared/charts';
 import { FlexBadge, type FlexSummary } from '../../shared/chem';
 import { additionalUnit, controlKindWord, decodeFilters, decodeSearch, encodeFilters, encodeSearch, formatCount, formatDecimal } from '../../shared/lib';
 import { copy } from '../../shared/messages';
+import { RunStateNotice, useWatchedRun } from '../../shared/run-state';
 import { useBreadcrumb, usePageShortcut, useRunBanner, useSearchFocus } from '../../shared/shell';
 import { flexSummaryOf, type RawFlex } from './flexSummary';
 import { searchBudgetSummary, searchOutcomesOf, type SearchOutcome } from './searchBudget';
@@ -275,9 +276,10 @@ export function ResultsPage() {
     }
   }, [q, statusFilter, diverseMode, sortBy, scoreRange]);
 
-  const run = useQuery(runQuery(id));
-  const summary = useQuery(resultSummaryQuery(id));
-  const results = useQuery(resultsQuery(id, { q: q.trim() || undefined }));
+  // While the screen runs, the page follows it (5 s); it says so, and says what a stopped or interrupted one holds (F203).
+  const { run, pollMs } = useWatchedRun(id);
+  const summary = useQuery({ ...resultSummaryQuery(id), refetchInterval: pollMs });
+  const results = useQuery({ ...resultsQuery(id, { q: q.trim() || undefined }), refetchInterval: pollMs });
 
   useBreadcrumb([
     { label: copy("ui.screens.title"), href: "/screens" },
@@ -584,7 +586,7 @@ export function ResultsPage() {
 
   // The chart numbers of the whole run (server-computed bins, one lane per engine). A server without them leaves the one
   // lane the summary's histogram gives, exactly as before.
-  const aggregates = useQuery(resultAggregatesQuery(id));
+  const aggregates = useQuery({ ...resultAggregatesQuery(id), refetchInterval: pollMs });
   const primaryEngine = primaryCol ? engineKey(primaryCol.engine) : null;
   const landscapeSeries = useMemo<LandscapeSeries[]>(() => {
     const colOf = (engine: string): ResultCol | undefined => {
@@ -847,6 +849,8 @@ export function ResultsPage() {
           </Link>
         </div>
       </div>
+
+      <RunStateNotice id={id} run={run.data} />
 
       {isHitGated ? (
         <div data-testid="hit-gated-banner" data-hit-gated="true">
