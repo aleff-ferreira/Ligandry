@@ -120,19 +120,31 @@ export function ConsensusPage() {
     if (totalWeight > 0 && !saveRanking.isPending) saveRanking.mutate();
   }, [totalWeight, saveRanking]);
 
-  const previewRows: PreviewRow[] = useMemo(() => {
-    const savedRows = ranking.data?.ranking ?? [];
+  // The preview re-weights the server's normalised columns. Those exist for the terms and the method of the SAVED ranking only
+  // (consensus.normalised_columns: a different method normalises differently, a different set of terms leaves a different set of
+  // molecules complete), so the sum is the server's only while the recipe's terms and the method are the saved ones. Otherwise
+  // the page shows the saved ranking and says it is the saved one, never as a preview of what is selected (F211).
+  const preview: { kind: "live" | "saved" | "none"; rows: PreviewRow[] } = useMemo(() => {
+    const doc = ranking.data as
+      | (typeof ranking.data & { saved?: { method?: string } | null; normalised?: { method?: string } | null })
+      | undefined;
+    const savedRows = doc?.ranking ?? [];
     const savedRankMap = new Map<string, number>();
     for (const r of savedRows) {
       if (typeof r.rank === "number") savedRankMap.set(r.ligand, r.rank);
     }
-    const norm = ranking.data?.normalised;
+    const norm = doc?.normalised;
     const normLigands = norm?.ligands ?? [];
     const normCols = norm?.columns ?? {};
-    const positiveTerms = activeTerms.filter(
-      (t) => (weights[t.id] ?? 0) > 0 && Array.isArray(normCols[t.id]),
-    );
-    if (normLigands.length > 0 && positiveTerms.length > 0) {
+    const savedMethod = doc?.saved?.method ?? norm?.method;
+    const exact =
+      normLigands.length > 0 &&
+      activeTerms.length > 0 &&
+      activeTerms.length === Object.keys(normCols).length &&
+      activeTerms.every((t) => Array.isArray(normCols[t.id])) &&
+      (!savedMethod || savedMethod === method);
+    const positiveTerms = activeTerms.filter((t) => (weights[t.id] ?? 0) > 0);
+    if (exact && positiveTerms.length > 0) {
       const weightSum =
         positiveTerms.reduce((acc, t) => acc + (weights[t.id] ?? 0), 0) || 1;
       const paretoFront = new Set<string>(norm?.pareto ?? []);
@@ -168,29 +180,33 @@ export function ConsensusPage() {
           pareto: paretoFront.has(ligand),
         };
       });
-      computed.sort(
-        (a, b) => b.combined - a.combined || a.ligand.localeCompare(b.ligand),
-      );
-      return computed.map((item, idx) => {
-        const liveRank = idx + 1;
-        const prevRank = savedRankMap.get(item.ligand);
-        return {
-          ligand: item.ligand,
-          rank: liveRank,
-          combined: item.combined,
-          pareto: item.pareto,
-          rankDiff: typeof prevRank === "number" ? prevRank - liveRank : 0,
-        };
-      });
+      // The server's tie-break: the better score first, then the name in code-point order (consensus.combine sorts (-score, name)).
+      computed.sort((a, b) => b.combined - a.combined || (a.ligand < b.ligand ? -1 : a.ligand > b.ligand ? 1 : 0));
+      return {
+        kind: "live",
+        rows: computed.map((item, idx) => {
+          const liveRank = idx + 1;
+          const prevRank = savedRankMap.get(item.ligand);
+          return {
+            ligand: item.ligand,
+            rank: liveRank,
+            combined: item.combined,
+            pareto: item.pareto,
+            rankDiff: typeof prevRank === "number" ? prevRank - liveRank : 0,
+          };
+        }),
+      };
     }
-    return savedRows.map((r) => ({
+    const rows = savedRows.map((r) => ({
       ligand: r.ligand,
       rank: typeof r.rank === "number" ? r.rank : null,
       combined: typeof r.combined === "number" ? r.combined : null,
       pareto: Boolean(r.pareto),
       rankDiff: 0,
     }));
-  }, [ranking.data, activeTerms, weights]);
+    return { kind: rows.length > 0 ? "saved" : "none", rows };
+  }, [ranking.data, activeTerms, weights, method]);
+  const previewRows = preview.rows;
 
   const saveShortcut = useMemo(
     () => ({
@@ -380,11 +396,12 @@ export function ConsensusPage() {
           ) : null}
 
           {previewRows.length > 0 ? (
-            <section className="space-y-2 panel p-5" data-consensus-preview="">
+            <section className="space-y-2 panel p-5" data-consensus-preview={preview.kind}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-[600] text-ink">{copy('ui.results_page.title')}</h2>
-                <Tag>{copy('results.consensus.live_preview')}</Tag>
+                <Tag>{preview.kind === 'live' ? copy('results.consensus.live_preview') : copy('results.consensus.saved_preview')}</Tag>
               </div>
+              {preview.kind === 'saved' ? <p className="text-xs text-ink-3" data-consensus-saved-note="">{copy('results.consensus.preview_saved_note')}</p> : null}
               <ul className="space-y-1 text-sm">
                 {previewRows.slice(0, 10).map((r) => (
                   <li
@@ -411,6 +428,10 @@ export function ConsensusPage() {
                   </li>
                 ))}
               </ul>
+            </section>
+          ) : ranking.data ? (
+            <section className="panel p-5" data-consensus-not-saved="">
+              <p className="text-sm text-ink-2">{copy('results.consensus.not_saved')}</p>
             </section>
           ) : null}
         </>
