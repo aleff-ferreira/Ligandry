@@ -609,8 +609,9 @@ class StatusDoc(BaseModel):
     disk: DiskStatus
     engines: List[EngineStatus]
     runs: RunsStatus
-    attention: int = Field(description="items the Needs-attention strip lists that this server can see now: engines "
-                                       "whose self-test failed or is stale, a low data disk, interrupted screens")
+    attention: int = Field(description="how many Needs-attention items are not snoozed: the list `GET /api/home` sends and the notices "
+                                       "bell shows (engines that cannot start or whose self-test is stale, a build for another machine, "
+                                       "a low data disk, drafts that wait for a Decision, screens that stopped)")
     sampled_at: str
 
 
@@ -725,6 +726,11 @@ def _runs() -> List[Dict[str, Any]]:
     return runstate.reconcile_running().list_runs()
 
 
+def run_rows() -> List[Dict[str, Any]]:
+    """Every screen row, newest first, reconciled (what Home and the strip both read)."""
+    return _runs()
+
+
 def run_counts(runs: List[Dict[str, Any]]) -> RunsStatus:
     running = sum(1 for r in runs if r["status"] in ("running", "queued") and not r["paused"])
     paused = sum(1 for r in runs if r["paused"] and r["status"] in ("running", "queued", "paused"))
@@ -735,16 +741,18 @@ def status_document() -> Dict[str, Any]:
     now = time.time()
     info = cached_system(max_age=float("inf")).info     # whatever /api/system cached; detected once per process at most
     sample = sample_gpus()
-    engines = engine_states(info)
+    readiness_rows = engine_readiness(info)
+    engines = [EngineStatus(id=engine.id, state=ready.state, selftest_age_s=ready.selftest_age_s) for engine, ready in readiness_rows]
     disk = disk_status()
     runs = _runs()
-    interrupted = sum(1 for r in runs if r["interrupted"] or r["status"] == "interrupted")
-    attention = sum(1 for e in engines if e.state in ("needs_repair", "check_again")) + (1 if disk.warning else 0) + interrupted
+    drafts = open_drafts()
+    from . import home as _home                         # late: Home's module reads this one
+    attention = _home.attention_count(info, readiness_rows, disk, runs, drafts)       # the same list Home and the bell show, minus the snoozed
     return {
         "api": {"version": __version__, "uptime_s": round(max(0.0, time.monotonic() - STARTED_MONOTONIC), 1), "pid": os.getpid()},
         "gpus": [g.model_dump() for g in sample.gpus],
         "gpus_unavailable_reason": sample.error,
-        "needs_you": open_decisions(),
+        "needs_you": sum(d["needs_you"] for d in drafts),
         "install": install_pill(),
         "disk": disk,
         "engines": engines,
