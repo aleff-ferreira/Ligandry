@@ -143,7 +143,6 @@ export function SetupReviewPage() {
       refresh();
     },
   });
-  const lockedSince = lockedState?.started_at ? formatDuration(Math.max(0, (Date.now() - Date.parse(lockedState.started_at)) / 1000)) : '';
 
   const saveLock = () => {
     if (!data) return;
@@ -325,8 +324,11 @@ export function SetupReviewPage() {
             <StateCard
               stateId="S33"
               kind="blocker"
-              params={{ time: lockedSince, origin: lockedState?.source === 'terminal' ? copy('ui.setup.review.origin_terminal') : copy('ui.setup.review.origin_browser') }}
+              // How long ago it started is the server's sentence ("It started 3 min ago from the browser."), counted on its one clock: the card must not subtract a timestamp
+              // the server wrote from this browser's clock (they disagree after a sleep and on WSL2). With no `time` the catalogue's sentence is not used, the server's is.
+              params={{ origin: lockedState?.source === 'terminal' ? copy('ui.setup.review.origin_terminal') : copy('ui.setup.review.origin_browser') }}
               fallbackTitle={startError?.title}
+              fallbackBody={startError?.cause_text}
               actions={
                 lockedId ? (
                   <Button size="sm" variant="primary" onClick={() => void navigate({ to: '/setup/install/$installId', params: { installId: lockedId } })}>
