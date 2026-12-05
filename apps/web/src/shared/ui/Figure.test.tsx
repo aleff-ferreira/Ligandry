@@ -1,7 +1,7 @@
 // The Figure (UX_SPEC 8.12): a number with no number is said to be missing, never printed as 0.0 (HT01: a blank is a bug, and an invented zero is worse), and
 // its provenance popover follows the pointer: hovering shows it, leaving closes it, a click or Enter keeps it (F247). Until then hovering across a table
 // left one 22 rem popover per cell until a click outside, and a click on a figure opened by hover closed it again.
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { Figure, figureText } from './Figure';
@@ -51,7 +51,7 @@ describe('the popover of a Figure', () => {
   it('opens on hover and closes when the pointer leaves, so hovering across a table leaves one popover, then none', async () => {
     const { user, a, b, popovers, wait } = setup();
     await user.hover(a);
-    expect(popovers()).toBe(1);
+    await waitFor(() => expect(popovers()).toBe(1));         // the portal mounts on the next commit: under load that is not yet when hover() returns
     await user.hover(b);
     await wait(400);
     expect(popovers()).toBe(1);
@@ -65,7 +65,7 @@ describe('the popover of a Figure', () => {
   it('stays open while the pointer is on the popover, so it can be read and its text selected, and closes when the pointer leaves that too', async () => {
     const { user, a, popovers, wait } = setup();
     await user.hover(a);
-    const card = screen.getByRole('dialog');
+    const card = await screen.findByRole('dialog');
     await user.hover(card);
     await wait(600);
     expect(popovers()).toBe(1);
@@ -78,15 +78,15 @@ describe('the popover of a Figure', () => {
     const { user, a, popovers, wait } = setup();
     await user.hover(a);
     await user.click(a);
-    expect(popovers()).toBe(1);
+    await waitFor(() => expect(popovers()).toBe(1));
     await user.unhover(a);
     await wait(500);
     expect(popovers()).toBe(1);
     await user.click(a);
-    expect(popovers()).toBe(0);
+    await waitFor(() => expect(popovers()).toBe(0));
 
     await user.click(a);
-    expect(popovers()).toBe(1);
+    await waitFor(() => expect(popovers()).toBe(1));
     await user.unhover(a);
     await wait(500);
     expect(popovers()).toBe(1);
@@ -100,18 +100,19 @@ describe('the popover of a Figure', () => {
     expect(document.activeElement).toBe(a);
     expect(popovers()).toBe(0);
     await user.keyboard('{Enter}');
-    expect(popovers()).toBe(1);
+    await waitFor(() => expect(popovers()).toBe(1));
     await wait(500);
     expect(popovers()).toBe(1);
     await user.keyboard('{Escape}');
-    expect(popovers()).toBe(0);
+    await waitFor(() => expect(popovers()).toBe(0));
   });
 
   it('closes a pinned popover when another figure is clicked', async () => {
     const { user, a, b, popovers } = setup();
     await user.click(a);
-    expect(popovers()).toBe(1);
+    await waitFor(() => expect(popovers()).toBe(1));
     await user.click(b);
+    await waitFor(() => expect(a.getAttribute('aria-expanded')).toBe('false'));
     expect(popovers()).toBe(1);
     expect(a.getAttribute('aria-expanded')).toBe('false');
     expect(b.getAttribute('aria-expanded')).toBe('true');

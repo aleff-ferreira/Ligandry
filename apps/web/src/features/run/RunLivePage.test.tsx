@@ -586,5 +586,5 @@ describe('RUN.LIVE leading molecules on a large screen', () => {
     expect(links).toHaveLength(5);
     // -4 - 9.76 = -13.76 is the best score; mol-976, mol-1953, ... share it, and the first five of them by name lead.
     expect(links.map((a) => (a.textContent ?? '').slice(0, 9))).toEqual(['mol-10746', 'mol-11723', 'mol-12700', 'mol-13677', 'mol-14654']);
-  });
+  }, 30_000);                                                   // 400 batches of 50 results: 1 s alone, 7 s on a loaded machine
 });
