@@ -33,7 +33,7 @@ import { engines as engineTokens } from '../../shared/theme';
 import { FailureCard } from './FailureCard';
 import { SetupFrame } from './SetupFrame';
 import { StopDialog } from './StopDialog';
-import { isActive, useInstallLogHistory, useInstallStream } from './installLive';
+import { installWorkedSeconds, isActive, useInstallLogHistory, useInstallStream } from './installLive';
 
 type Act =
   | { kind: 'pause' }
@@ -46,17 +46,6 @@ type Act =
 function engineName(id: string): string {
   const key = engineKey(id);
   return key ? engineTokens[key].name : id;
-}
-
-/** A clock that ticks once a second while it is asked to, for the elapsed time of a bar that has no percentage. */
-function useNow(running: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!running) return;
-    const t = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(t);
-  }, [running]);
-  return now;
 }
 
 export function SetupInstallPage() {
@@ -77,7 +66,6 @@ export function SetupInstallPage() {
   const install = snapshot.data;
   const active = isActive(install?.status);
   const stream = useInstallStream(id, install);
-  const now = useNow(active);
 
   const [logOpen, setLogOpen] = useState(false);
   const [logFilter, setLogFilter] = useState({ component: '', stream: '' });
@@ -226,7 +214,8 @@ export function SetupInstallPage() {
   const runningIndex = install ? install.components.findIndex((c) => c.status === 'running' || c.status === 'paused') : -1;
   const failed = install?.components.filter((c) => c.status === 'failed') ?? [];
   const runningStep = install?.components.flatMap((c) => c.steps).find((s) => s.status === 'running');
-  const elapsedSinceStart = install ? Math.max(0, (now - Date.parse(install.started_at)) / 1000) : 0;
+  // The bar's elapsed time is the server's (monotonic), not this browser's clock minus `started_at`: see installWorkedSeconds.
+  const workedSeconds = install ? installWorkedSeconds(install) : 0;
   const actError = act.error ? asAppError(act.error) : null;
 
   const statusText = (() => {
@@ -358,7 +347,13 @@ export function SetupInstallPage() {
                       {copy('ui.setup.install.resume')}
                     </Button>
                   ) : (
-                    <Button size="sm" onClick={() => act.mutate({ kind: 'pause' })} loading={act.isPending} disabledReason={stage === 'running' ? undefined : (statusText ?? copy('ui.setup.install.cancelling'))}>
+                    <Button
+                      size="sm"
+                      onClick={() => act.mutate({ kind: 'pause' })}
+                      loading={act.isPending}
+                      // Pause is offered while the install runs. While a part waits for the system step the page has no Resume to match (the server reports `needs_input` before `paused`), so it says that, in words that are true; it is stopping only in `cancelling`.
+                      disabledReason={stage === 'running' ? undefined : stage === 'needs_input' ? copy('ui.setup.install.needs_input_pause') : (statusText ?? copy('ui.setup.install.cancelling'))}
+                    >
                       {copy('ui.setup.install.pause')}
                     </Button>
                   )}
@@ -374,7 +369,7 @@ export function SetupInstallPage() {
             <Progress
               label={copy('ui.setup.install.bar_label')}
               fraction={fraction}
-              elapsedSeconds={fraction === null ? elapsedSinceStart : undefined}
+              elapsedSeconds={fraction === null ? workedSeconds : undefined}
               estimate={fraction !== null && install.progress.eta_s !== null}
               detail={
                 fraction !== null && install.progress.eta_s !== null
