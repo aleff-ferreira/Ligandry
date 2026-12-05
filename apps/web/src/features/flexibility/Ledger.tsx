@@ -21,7 +21,8 @@ const HEADER_HEIGHT = 40;
 /** The wide grid: molecule, source, atoms, free, RDKit, frozen, shape, then one cell per engine, then the time. */
 const BASE_COLUMNS = 'minmax(11rem,1.5fr) 6rem 4.5rem 5rem 5rem minmax(9rem,1.2fr) minmax(12rem,1.8fr)';
 
-const ENGINE_STATUS: Record<LedgerRow['engines'][string]['status'], StateKind> = {
+/** Every status the server can send for an engine's cell (`CellStatus`): the contract's nine and the three it also emits, `pending`, `rigid_body` and `supplied` (F266). */
+const ENGINE_STATUS: Record<string, StateKind> = {
   ok: 'ok',
   ok_caution: 'heads_up',
   needs_you: 'decision',
@@ -31,6 +32,9 @@ const ENGINE_STATUS: Record<LedgerRow['engines'][string]['status'], StateKind> =
   blocked: 'blocker',
   failed: 'failure',
   excluded: 'skipped',
+  pending: 'waiting',
+  rigid_body: 'info',
+  supplied: 'ok',
 };
 
 export interface LedgerProps {

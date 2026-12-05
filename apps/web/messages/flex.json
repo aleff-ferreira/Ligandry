@@ -475,6 +475,9 @@
   "flex.engines.status.blocked": "blocked",
   "flex.engines.status.failed": "could not be prepared",
   "flex.engines.status.excluded": "left out (your choice)",
+  "flex.engines.status.pending": "not checked yet",
+  "flex.engines.status.rigid_body": "rigid body (your choice)",
+  "flex.engines.status.supplied": "ok (prepared elsewhere)",
   "flex.engines.summary.ok": "{count} ok",
   "flex.engines.summary.caution": "{count} ok (caution)",
   "flex.engines.summary.needs_you": {
