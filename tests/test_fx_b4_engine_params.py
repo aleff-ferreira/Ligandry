@@ -37,6 +37,7 @@ def test_a_seed_in_the_engine_parameters_is_the_seed_the_plan_names(home, tmp_pa
     engine = plan.engines[0]
     assert engine.params["seed"] == 7 and engine.seeds == [7] and engine.seed == 7 and plan.seeds == {"fakepdbqt": [7]}
     assert "Seed 7." in plan.sentence_plain and "Random seed 7." in plan.methods and engine.effective_params["seed"].provenance == "chosen"
+    assert [t.status for t in plan.sentence if t.text == " Seed 7."] == ["chosen"]                                  # a seed the person typed is marked as theirs
     assert plan_of_engine(home, tmp_path / "r", params={"seed": 7}, replicates=3).engines[0].seeds == [7, 8, 9]
     both = plan_of_engine(home, tmp_path / "s", params={"seed": 7}, seeds=[5]).engines[0]                          # two seeds that disagree: the draft's own list wins ...
     assert both.seeds == [5] and both.params["seed"] == 5                                                           # ... and it is the one the command gets

@@ -58,7 +58,9 @@ def sort_ledger(rows: List[Dict[str, Any]], sort: str) -> List[Dict[str, Any]]:
     if key == "name":
         return sorted(rows, key=value, reverse=descending)
     return sorted((r for r in rows if value(r) is not None), key=value, reverse=descending) + [r for r in rows if value(r) is None]
-WHATIF_CLASSES = (("polar_h", "polar_h_rotors", "OH and NH hydrogens (polar-H)"), ("symmetric_top", "symmetric_tops", "Symmetric groups"),
+
+
+WHATIF_CLASSES =(("polar_h", "polar_h_rotors", "OH and NH hydrogens (polar-H)"), ("symmetric_top", "symmetric_tops", "Symmetric groups"),
                   ("ester", "esters", "Esters"))
 
 
