@@ -4,18 +4,16 @@
 // (index.html is never cached, and names the files of the build that is installed), once for each missing file: a file that is really gone, in a
 // damaged install, must show the error and not reload without end. The record lives in sessionStorage, which survives a reload of the tab.
 
-/** The browsers' own words for "a file of the page could not be loaded": Chrome, Firefox, Safari, and Vite's preload of a stylesheet. */
-const CHUNK_FAILED = /failed to fetch dynamically imported module|error loading dynamically imported module|importing a module script failed|unable to preload css/i;
+import { isChunkLoadError } from '../shared/api';
+
+// What a failed load of a file of the page looks like (`isChunkLoadError`) is told by `shared/api`, which also words it for every caller of `asAppError` (H6): "Ligandry is not
+// responding" was the wrong thing to say about a tab that is older than the install.
+export { isChunkLoadError };
 
 function messageOf(error: unknown): string {
   if (typeof error === 'string') return error;
   if (typeof error === 'object' && error !== null && 'message' in error) return String((error as { message: unknown }).message);
   return '';
-}
-
-/** Whether the error is the browser saying that a file of the page (a route, a feature, a stylesheet) could not be loaded. A failed API call is not. */
-export function isChunkLoadError(error: unknown): boolean {
-  return CHUNK_FAILED.test(messageOf(error));
 }
 
 /** The file the error names (its path, with no address and no query), or the message itself when the browser names none (Safari). */

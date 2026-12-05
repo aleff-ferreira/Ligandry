@@ -11,7 +11,7 @@ from ligandry.api import machine
 from ligandry.api.app import app
 from ligandry.api.session import make_client
 
-SECTIONS = {"appearance", "computer", "storage", "network", "privacy", "advanced", "about", "updated_at", "etag"}
+SECTIONS = {"appearance", "computer", "storage", "network", "privacy", "advanced", "about", "not_applied", "updated_at", "etag"}    # not_applied: H1 (the page disables what nothing reads)
 
 
 @pytest.fixture

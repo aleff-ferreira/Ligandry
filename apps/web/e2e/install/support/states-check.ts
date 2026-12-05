@@ -199,7 +199,6 @@ export const checkStates: StateSpec[] = [
     card: {
       title: 'No way to download',
       body: 'Ligandry needs one program that can download files. Nothing else is needed yet.',
-      lines: ['Or install from a bundle: ligandry install --offline ligandry-bundle.tar.xz'],
     },
   },
   {
@@ -650,7 +649,6 @@ export const checkStates: StateSpec[] = [
     card: {
       title: 'This computer cannot reach the internet',
       body: 'We tried 11 sites; none answered. The interface works offline; installing needs a connection or an offline bundle.',
-      lines: ['ligandry install --offline ligandry-bundle.tar.xz', 'ligandry bundle --with starter --for ubuntu-24.04-x86_64 -o ligandry-bundle.tar.xz'],
       buttons: ['Set proxy and certificates', 'Try again'],
     },
     check: async ({ card }) => {

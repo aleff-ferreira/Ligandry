@@ -172,6 +172,69 @@ describe('useSettingRows, a page', () => {
   });
 });
 
+// H1: the server says which settings nothing in this version reads (`not_applied`, a sentence each). Such a row has no default line, no Changed and no Reset, it is not counted among
+// the settings that differ, and the page's one Reset never reaches it: a control that does nothing must not look as if it did something, and no write is sent for it.
+describe('a setting nothing reads', () => {
+  const REASON = 'This version does not use it yet: each screen asks before it sends a protein sequence.';
+  const unread = (over: Record<string, unknown> = {}) => settings({ not_applied: { 'privacy.msa_server': REASON, 'computer.cpu_thread_limit': 'This version does not use it yet.' }, ...over });
+  const stored = unread({ privacy: { pdb_fetch: false, msa_server: true, model_downloads: true, update_checks: 'manual', sends: [] } });
+
+  function Reason({ doc, leaf }: { doc: SettingsDoc; leaf: string }) {
+    const rows = useSettingRows(doc);
+    return <p data-reason={rows.notApplied(leaf) ?? ''} />;
+  }
+
+  it('is named by the server\'s list and by nothing else', () => {
+    mount(
+      <>
+        <Reason doc={unread()} leaf="privacy.msa_server" />
+        <Reason doc={unread()} leaf="privacy.pdb_fetch" />
+      </>,
+    );
+    const [alignment, pdb] = Array.from(document.querySelectorAll('[data-reason]')).map((p) => p.getAttribute('data-reason'));
+    expect(alignment).toBe(REASON);
+    expect(pdb).toBe('');
+  });
+
+  it('is read as live from a server that sends no list (an older one)', () => {
+    mount(<Reason doc={settings()} leaf="privacy.msa_server" />);
+    expect(document.querySelector('[data-reason]')?.getAttribute('data-reason')).toBe('');
+  });
+
+  it('prints no default, no Changed and no Reset, even when a value that differs is stored', () => {
+    mount(<Row doc={stored} leaf="privacy.msa_server" label="Alignment server" />);
+    expect(document.querySelector('[data-setting-meta]')).toBeNull();
+    expect(screen.queryByText('Changed')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Reset/ })).toBeNull();
+  });
+
+  it('is left out of the settings that differ and out of the one request that resets them', async () => {
+    const put = vi.spyOn(api, 'PUT').mockResolvedValue(answer(settings()));
+    mount(<Summary doc={stored} leaves={['privacy.pdb_fetch', 'privacy.msa_server', 'privacy.model_downloads']} />);
+    expect(document.querySelector('[data-changed]')?.getAttribute('data-changed')).toBe('privacy.pdb_fetch');
+    expect(JSON.parse(document.querySelector('[data-patch]')?.getAttribute('data-patch') ?? '{}')).toEqual({ privacy: { pdb_fetch: null } });
+    await userEvent.click(screen.getByRole('button', { name: 'go' }));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(put.mock.calls[0]?.[1]).toEqual({ body: { privacy: { pdb_fetch: null } } });
+  });
+
+  it('is a number field that is disabled with the reason beside it, and writes nothing whatever is typed', async () => {
+    const onSave = vi.fn();
+    render(
+      <TooltipProvider>
+        <CheckedNumberSetting id="threads" label="CPU threads" value={8} min={1} max={24} step={1} unit="threads" disabledReason="This version does not use it yet." onSave={onSave} />
+      </TooltipProvider>,
+    );
+    const input = screen.getByRole('textbox', { name: /CPU threads/ }) as HTMLInputElement;
+    expect(input.disabled).toBe(true);
+    expect(screen.getByText('This version does not use it yet.')).not.toBeNull();
+    await userEvent.type(input, '5');
+    fireEvent.change(input, { target: { value: '12' } });
+    fireEvent.blur(input);
+    expect(onSave).not.toHaveBeenCalled();
+  });
+});
+
 describe('SectionSummary', () => {
   it('says how many settings differ and offers one button that resets them', async () => {
     const onReset = vi.fn();

@@ -13489,6 +13489,108 @@
         }
       }
     },
+    "/api/home/attention": {
+      "get": {
+        "operationId": "getAttention",
+        "summary": "every Needs-attention item that is not snoozed: the list of the notices bell (7.10)",
+        "tags": [
+          "home"
+        ],
+        "x-owner": "ligandry/api/plan.py",
+        "responses": {
+          "200": {
+            "description": "ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttentionListOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "host, origin or upload header refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "unknown id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "state conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match mismatch; `current` holds the document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "validation (fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "E_INTERNAL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "E_WORKER_UNAVAILABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/home/attention/{id}/snooze": {
       "post": {
         "operationId": "snoozeAttention",
@@ -13524,6 +13626,108 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SnoozeOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "host, origin or upload header refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "unknown id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "state conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match mismatch; `current` holds the document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "validation (fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "E_INTERNAL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "E_WORKER_UNAVAILABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/home/attention/snoozes": {
+      "delete": {
+        "operationId": "clearAttentionSnoozes",
+        "summary": "bring every snoozed notice back: Settings, Advanced, Reset snoozed notices (7.10)",
+        "tags": [
+          "home"
+        ],
+        "x-owner": "ligandry/api/plan.py",
+        "responses": {
+          "200": {
+            "description": "ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SnoozesClearedOut"
                 }
               }
             }
@@ -21014,6 +21218,17 @@
           },
           "policy_answerable": {
             "type": "boolean"
+          },
+          "available": {
+            "type": "boolean",
+            "description": "false: the option is listed and cannot be chosen now (`why_not` says why); the server refuses it as an answer. Absent means true."
+          },
+          "why_not": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "why the option cannot be chosen now, in words, when `available` is false"
           }
         },
         "required": [
@@ -21124,6 +21339,24 @@
                 "type": "null"
               }
             ]
+          },
+          "ligands": {
+            "type": "array",
+            "description": "the first names of the molecules the Decision is about (at most fifty); `affects.ligands` is how many there are",
+            "items": {
+              "type": "string"
+            }
+          },
+          "link": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Fix"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "where the person goes for what the card cannot do itself (`Change engines`; for `salts`, `Choose on the Molecules step`)"
           }
         },
         "required": [
@@ -28812,6 +29045,13 @@
               "citations"
             ]
           },
+          "not_applied": {
+            "type": "object",
+            "description": "the settings that are stored and shown but that nothing in this version reads, by dotted path (`privacy.model_downloads`), each with one plain sentence saying so: the page keeps their controls disabled and prints the sentence beside them (UX_SPEC 0.6)",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
           "updated_at": {
             "type": "string",
             "format": "date-time",
@@ -28833,6 +29073,7 @@
           "privacy",
           "advanced",
           "about",
+          "not_applied",
           "updated_at",
           "etag"
         ]
@@ -36056,6 +36297,56 @@
           "bridge"
         ]
       },
+      "AttentionItem": {
+        "type": "object",
+        "description": "one Needs-attention item: an unresolved notice with a stable id (`<code>:<subject>`), its sentence and one fix",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "blocking": {
+            "type": "boolean"
+          },
+          "snoozed_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "fix": {
+            "$ref": "#/components/schemas/Fix"
+          }
+        },
+        "required": [
+          "id",
+          "code",
+          "text",
+          "blocking",
+          "fix"
+        ]
+      },
+      "AttentionListOut": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "description": "every Needs-attention item that is not snoozed, most pressing first: the list the notices bell shows and `GET /api/status` `attention` counts, whatever the Home card is about",
+            "items": {
+              "$ref": "#/components/schemas/AttentionItem"
+            }
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
       "SnoozeIn": {
         "type": "object",
         "properties": {
@@ -36085,6 +36376,22 @@
         "required": [
           "ok",
           "snoozed_until"
+        ]
+      },
+      "SnoozesClearedOut": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "cleared": {
+            "type": "integer",
+            "description": "how many notices were snoozed and are listed again (a snooze that had run out hid nothing and is not counted)"
+          }
+        },
+        "required": [
+          "ok",
+          "cleared"
         ]
       },
       "ReceiptsSummary": {

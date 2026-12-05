@@ -42,11 +42,11 @@ Written during milestone M0 by the stream that finished it (W1 + W2 + W9 + W10).
 - **Settings writes through `shared/shell`'s `useAppearanceWriter`** (local first for the next first paint, then
   `PUT /api/settings`, which is the record). The Policies section is read-only for now: the editor is W6's (M4), and
   the section already lists the classes and the "no default policy" sentence.
-- **Settings, Advanced "Reset snoozed notices" is disabled with its reason** (the button reads `Reset hints`,
-  `ui.settings.advanced.reset_hints`): the server now keeps the snoozes (`SnoozeStore` in `ligandry/api/home.py`,
-  `<data>/notices.json`) and `POST /api/home/attention/{id}/snooze` writes them, but that route takes only `days: 7`
-  (`days: 0` cannot clear one) and nothing empties the file. A reset is one more route that clears `SnoozeStore` (for
-  one notice or for all of them); W1 enables the button when it exists.
+- **Settings, Advanced "Reset snoozed notices" is live** (`ui.settings.advanced.reset_notices`; it read `Reset hints`
+  while nothing could clear a snooze): the server keeps the snoozes (`SnoozeStore` in `ligandry/api/home.py`,
+  `<data>/notices.json`), `POST /api/home/attention/{id}/snooze` writes one and `DELETE /api/home/attention/snoozes`
+  forgets them all (`200 {ok, cleared}`); the button calls it, says how many notices came back in a toast and asks
+  again for Home's list, the bell's list and the status count.
 
 ## W2 (design system)
 

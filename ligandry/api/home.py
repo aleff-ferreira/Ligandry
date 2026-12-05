@@ -124,6 +124,14 @@ class SnoozeStore:
         snoozed = self.active()
         return [i for i in items if i["id"] not in snoozed]
 
+    def clear(self) -> int:
+        """Forget every snooze, so each notice is listed again. Returns how many snoozes were still in effect: the notices this brings
+        back (one that had run out hid nothing, and a damaged file snoozed nothing). The file goes with them: nothing else is in it."""
+        with _LOCK:
+            brought_back = len(self.active())
+            self.path.unlink(missing_ok=True)
+        return brought_back
+
 
 # ---- the Needs-attention items ----------------------------------------------------------------------------------------------------
 @lru_cache(maxsize=1)
@@ -342,6 +350,18 @@ def build() -> Dict[str, Any]:
             "computer": {"line": computer_line(facts.info, facts.disk), "details_url": "/api/system"}, "recent": _recent(facts.runs),
             "drafts": [{"id": d["id"], "name": d["name"], "needs_you": d["needs_you"], "updated_at": iso_z(d["updated"])} for d in facts.drafts[:5]],
             "engines": [{"id": e.id, "state": r.state} for e, r in facts.readiness], "bridge": bridge(facts) if bridge_wanted() else None}
+
+
+def attention_list() -> List[Dict[str, Any]]:
+    """Every notice that is not snoozed, most pressing first: what the notices bell lists and `GET /api/status` counts (`attention`). Home's
+    strip lists the first three that its card is not already about, and says how many more there are."""
+    return SnoozeStore(get_data()).unsnoozed(attention_items(gather()))
+
+
+def clear_snoozes() -> int:
+    """Settings, Advanced, `Reset snoozed notices`: every notice that was snoozed is listed again (the strip, the bell and the status count).
+    Returns how many were hidden."""
+    return SnoozeStore(get_data()).clear()
 
 
 def snooze(notice_id: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:

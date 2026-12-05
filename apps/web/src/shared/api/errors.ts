@@ -1,7 +1,7 @@
 // AppError (UX_SPEC 10.5): one wrapper turns both legacy server shapes ({detail: string} and the validation array) and the
 // new error object into one thing the page can render as four parts (9.4).
 import type { ErrorObject, Fix, Severity, SubjectKind } from '../../entities/plan';
-import { copyCode } from '../messages';
+import { copy, copyCode } from '../messages';
 
 export class AppError extends Error {
   readonly code: string;
@@ -158,8 +158,35 @@ export function networkError(origin: string, cause?: unknown): AppError {
 /** What a browser's `fetch` rejects with when it never got an answer (Chrome, Firefox, Safari): the only exceptions that mean "the server did not respond". */
 const FETCH_FAILED = /failed to fetch|networkerror|network request failed|load failed|fetch failed|err_connection|err_network/i;
 
+/** The browsers' own words for "a file of the page could not be loaded": Chrome, Firefox, Safari, and Vite's preload of a stylesheet. */
+const CHUNK_FAILED = /failed to fetch dynamically imported module|error loading dynamically imported module|importing a module script failed|unable to preload css/i;
+
+const messageOf = (error: unknown): string => (typeof error === 'string' ? error : typeof error === 'object' && error !== null && 'message' in error ? String((error as { message: unknown }).message) : '');
+
+/**
+ * Whether the error is the browser saying that a file of the page (a route, a feature, a stylesheet) could not be loaded: the tab was opened before Ligandry was upgraded and asks
+ * for a file the new install does not have. A failed API call is not. Chrome's words begin like a failed fetch ("Failed to fetch dynamically imported module"), so this is asked first.
+ */
+export function isChunkLoadError(error: unknown): boolean {
+  return CHUNK_FAILED.test(messageOf(error));
+}
+
+/** What a page of an older build says about itself: the file it asked for is not here any more, the page has to be loaded again. Not a network error. */
+export function staleAssetError(error: unknown): AppError {
+  return new AppError({
+    code: 'E_STALE_PAGE',
+    status: 0,
+    title: copy('ui.error.boundary_title'),
+    cause: copy('ui.error.stale_cause'),
+    effect: copy('errors.E_INTERNAL.effect'),
+    todo: copy('ui.error.stale_todo'),
+    raw: error instanceof Error ? error.message : String(error),
+  });
+}
+
 export function asAppError(error: unknown, origin = ''): AppError {
   if (error instanceof AppError) return error;
+  if (isChunkLoadError(error)) return staleAssetError(error);
   // A TypeError is not by itself a network failure: a bug in a page throws one too ("Cannot read properties of undefined"), and calling
   // that "Ligandry is not responding" would send the person looking for a server problem that is not there.
   if (error instanceof Error && FETCH_FAILED.test(error.message)) return networkError(origin, error);

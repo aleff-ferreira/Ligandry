@@ -645,7 +645,8 @@ def lock_document(catalog: Catalog, prefix: Prefix, system: SystemInfo) -> dict:
 
 
 def lock_toml(doc: dict) -> str:
-    """The lock as the TOML file the CLI reads (`ligandry install --from components.lock`)."""
+    """The lock as a TOML file (`GET /api/components/lock?format=toml`). No command reads it back: `ligandry install` has no `--from`, and the
+    page restores a setup from the JSON form (`POST /api/components/lock`)."""
     def q(v: Any) -> str:
         return json.dumps(v) if v is not None else '""'
     lines = [f"version = {doc.get('version', 1)}", f"created_at = {q(doc.get('created_at'))}", f"ligandry = {q(doc.get('ligandry'))}", "",

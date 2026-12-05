@@ -184,7 +184,6 @@
   "results.live.stop_discards": "Stop ends the screen now; partial results are not saved on this version.",
   "results.live.batch_only": "Progress is reported per batch ({done} of {total}); per-molecule counts arrive when each batch finishes.",
   "results.live.reconciled": "Recovered after interruption: {reason}.",
-  "results.live.decisions_open": "Paused for your decision",
   "results.live.funnel_input": "Input",
   "results.live.funnel_prepared": "Prepared",
   "results.live.funnel_docked": "Docked",

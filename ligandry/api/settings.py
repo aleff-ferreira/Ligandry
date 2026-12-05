@@ -17,6 +17,7 @@ from fastapi import APIRouter, Header, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .. import settings as store
+from ..messages import load as load_messages
 from . import machine
 from .errors import LigandryError
 
@@ -124,6 +125,9 @@ class SettingsDoc(BaseModel):
     privacy: Privacy
     advanced: Advanced
     about: About
+    not_applied: Dict[str, str] = Field(description="the settings that are stored and shown but that nothing in this version reads, by dotted path "
+                                                    "(`privacy.model_downloads`), each with one plain sentence saying so: the page keeps their "
+                                                    "controls disabled and prints the sentence beside them (UX_SPEC 0.6)")
     updated_at: str
     etag: str
 
@@ -220,8 +224,15 @@ def _detected() -> Dict[str, Any]:
             "source": "sched_getaffinity" if info.cpu_affinity else "os.cpu_count"}
 
 
+def not_applied_words() -> Dict[str, str]:
+    """`{setting: one plain sentence}` for every setting that is stored and shown but read by nothing (`settings.NOT_APPLIED`; its own text is
+    for the developer). The words are the catalogue's, `ui.settings.not_applied.<setting with the dots as underscores>`."""
+    cat = load_messages()
+    return {leaf: cat.text("ui.settings.not_applied." + leaf.replace(".", "_")) for leaf in store.NOT_APPLIED}
+
+
 def _document() -> Dict[str, Any]:
-    return store.document(detected=_detected())
+    return {**store.document(detected=_detected()), "not_applied": not_applied_words()}
 
 
 @router.get("", response_model=SettingsDoc)

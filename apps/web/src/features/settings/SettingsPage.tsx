@@ -6,7 +6,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
 import licences from '../../generated/licenses.json';
-import { api, asAppError, keys, settingsQuery, systemQuery, type SettingsDoc } from '../../shared/api';
+import { api, asAppError, keys, settingsQuery, systemQuery, unwrap, type SettingsDoc } from '../../shared/api';
 import { formatBytes, formatInteger } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { PoliciesEditor, useDefaults } from '../../shared/plan';
@@ -24,7 +24,9 @@ import {
   Slider,
   Switch,
   TermHelp,
+  TextField,
   cn,
+  useToast,
 } from '../../shared/ui';
 
 import { CheckedNumberSetting, SaveError, SavedTextField, SectionSummary, SettingMetaLine, useSettingRows } from './rows';
@@ -243,6 +245,13 @@ function Appearance() {
   );
 }
 
+/** The mirrors the Network page lists, with their labels (read when drawn, so the catalogue is loaded by then). */
+const MIRRORS = [
+  ['github', () => copy('ui.settings.network.mirror_github')],
+  ['pypi', () => copy('ui.settings.network.mirror_pypi')],
+  ['conda', () => copy('ui.settings.network.mirror_conda')],
+] as const;
+
 const LEAVES = {
   computer: ['computer.gpus_allowed', 'computer.cpu_thread_limit'],
   storage: ['storage.upload_roots'],
@@ -317,6 +326,7 @@ function Computer({ doc }: { doc: SettingsDoc }) {
             min={threads?.minimum ?? 1}
             max={detected.threads}
             step={threads?.step}
+            disabledReason={rows.notApplied('computer.cpu_thread_limit')}
             onSave={(v) => rows.write.mutate({ computer: { cpu_thread_limit: v } })}
           />
           <p className="mt-1 text-xs text-ink-3">{copy('ui.settings.computer.source', { source: detected.source })}</p>
@@ -392,21 +402,15 @@ function Network({ doc }: { doc: SettingsDoc }) {
       </Row>
       <Row>
         <h2 className="mb-2 text-sm font-[500] text-ink">{copy('ui.settings.network.mirrors')}</h2>
-        <dl className="grid gap-1 text-sm sm:grid-cols-[12rem_1fr]">
-          <dt className="text-ink-3">{copy('ui.settings.network.mirror_github')}</dt>
-          <dd className="mono text-ink-2">{n.mirrors.github}</dd>
-          <dt className="text-ink-3">{copy('ui.settings.network.mirror_pypi')}</dt>
-          <dd className="mono text-ink-2">{n.mirrors.pypi}</dd>
-          <dt className="text-ink-3">{copy('ui.settings.network.mirror_conda')}</dt>
-          <dd className="mono text-ink-2">{n.mirrors.conda}</dd>
-        </dl>
-        {[
-          ['github', copy('ui.settings.network.mirror_github')],
-          ['pypi', copy('ui.settings.network.mirror_pypi')],
-          ['conda', copy('ui.settings.network.mirror_conda')],
-        ].map(([m, label]) => {
-          const meta = rows.meta(`network.mirrors.${m}`, label as string);
-          return n.mirrors[m as 'github'] || meta.restore || meta.unavailableReason ? <SettingMetaLine key={m} meta={meta} /> : null;
+        {/* The page offers no way to set a mirror: it shows what is stored, as fields that cannot be edited, and a mirror that nothing reads says so beside its field (UX_SPEC 0.6). */}
+        <div className="space-y-3">
+          {MIRRORS.map(([m, label]) => (
+            <TextField key={m} label={label()} value={n.mirrors[m] ?? ''} readOnly mono disabledReason={rows.notApplied(`network.mirrors.${m}`)} />
+          ))}
+        </div>
+        {MIRRORS.map(([m, label]) => {
+          const meta = rows.meta(`network.mirrors.${m}`, label());
+          return n.mirrors[m] || meta.restore || meta.unavailableReason ? <SettingMetaLine key={m} meta={meta} /> : null;
         })}
       </Row>
       <Row>
@@ -465,6 +469,7 @@ function Privacy({ doc }: { doc: SettingsDoc }) {
             label={copy('ui.settings.privacy.msa')}
             help={copy('ui.settings.privacy.sends', { what: copy('ui.settings.privacy.msa_sends') })}
             checked={p.msa_server}
+            disabledReason={rows.notApplied('privacy.msa_server')}
             onChange={(v) => rows.write.mutate({ privacy: { msa_server: v } })}
           />
           <p className="mt-1 flex flex-wrap items-center gap-1 text-xs text-ink-3">
@@ -479,6 +484,7 @@ function Privacy({ doc }: { doc: SettingsDoc }) {
             label={copy('ui.settings.privacy.models')}
             help={copy('ui.settings.privacy.sends', { what: copy('ui.settings.privacy.models_sends') })}
             checked={p.model_downloads}
+            disabledReason={rows.notApplied('privacy.model_downloads')}
             onChange={(v) => rows.write.mutate({ privacy: { model_downloads: v } })}
           />
         </SettingRow>
@@ -527,6 +533,17 @@ function Advanced({ doc }: { doc: SettingsDoc }) {
   const quit = useMutation({
     mutationFn: async () => {
       await api.DELETE('/api/session');
+    },
+  });
+  // Brings back every notice the person snoozed: the strip and the bell ask for their lists again, and the count of the status poll follows.
+  const toast = useToast();
+  const queryClient = useQueryClient();
+  const resetNotices = useMutation({
+    mutationFn: async () => unwrap(await api.DELETE('/api/home/attention/snoozes')),
+    onSuccess: (r) => {
+      toast(r.cleared > 0 ? copy('ui.settings.advanced.reset_notices_done', { count: r.cleared }) : copy('ui.settings.advanced.reset_notices_none'));
+      void queryClient.invalidateQueries({ queryKey: keys.home() });
+      void queryClient.invalidateQueries({ queryKey: keys.status() });
     },
   });
   // The interface keeps its own copy of the expert switch: a Reset (here, or `Reset these settings`) sets it too.
@@ -591,6 +608,7 @@ function Advanced({ doc }: { doc: SettingsDoc }) {
             label={copy('ui.settings.advanced.background')}
             help={copy('ui.settings.advanced.background_help')}
             checked={a.background_at_login}
+            disabledReason={rows.notApplied('advanced.background_at_login')}
             onChange={(v) => rows.write.mutate({ advanced: { background_at_login: v } })}
           />
         </SettingRow>
@@ -609,9 +627,12 @@ function Advanced({ doc }: { doc: SettingsDoc }) {
         </SettingRow>
       </Row>
       <Row>
-        {/* There are no hints or tips to reset (1.5); the snoozed notices are reset through the notices centre, which
-            needs a server endpoint this version does not have, so the control states that instead of pretending. */}
-        <Button disabledReason={copy('ui.state.gated')}>{copy('ui.settings.advanced.reset_hints')}</Button>
+        {/* There are no hints or tips to reset (1.5): what comes back is the notices the person snoozed for 7 days (UX_SPEC 7.3, `DELETE /api/home/attention/snoozes`). */}
+        <p className="mb-2 text-sm text-ink-2">{copy('ui.settings.advanced.reset_notices_help')}</p>
+        <Button onClick={() => resetNotices.mutate()} loading={resetNotices.isPending}>
+          {copy('ui.settings.advanced.reset_notices')}
+        </Button>
+        {resetNotices.error ? <ErrorPanel className="mt-3" error={asAppError(resetNotices.error)} alert /> : null}
       </Row>
       <Row>
         <Button variant="danger" onClick={() => setQuitOpen(true)}>
