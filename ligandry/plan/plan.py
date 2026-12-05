@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import random
 import statistics
 from dataclasses import dataclass, field
@@ -22,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..engines import REGISTRY, BatchEngine, BatchSpec, Box, Engine, JobSpec, Ligand
+from ..engines import rules as _rules
 from ..engines.base import known_version
 from ..library import protonation_receipt
 from ..libstore import DUPLICATES_RULE
@@ -538,6 +540,28 @@ def _command(engine: Engine, params: Dict[str, Any], box: Optional[Box]) -> List
                                             Path("<workdir>"), box, dict(params)), exe)
     except Exception as exc:                                      # noqa: BLE001  the adapter may need files that do not exist yet
         return [f"<command not available: {exc}>"]
+
+
+def _in_draft(fix: Dict[str, Any], index: int) -> Fix:
+    """A rule's fix with its JSON patch moved from the engine's parameters (`/nrun`) to the draft (`/engines/<index>/params/nrun`),
+    where the page applies it. `add` also sets a parameter the person never chose (it stood at its default or its preset's value)."""
+    patch = [{**op, "op": "add", "path": f"/engines/{index}/params{op['path']}"} for op in fix.get("patch") or []] or None
+    return Fix(**{**fix, "patch": patch})
+
+
+def _rule_notices(engine: Engine, ctx: _rules.Context, draft_index: int) -> List[Notice]:
+    """The engine's setting rules (`ligandry.engines.rules`) on this plan's effective parameters, as the plan's notices: the
+    blockers stop the start, the heads-ups reach Review and the Methods. The notices that hold whatever the settings are
+    (the protein is held rigid, GNINA's ranking) belong to the engine's card, not to the plan."""
+    out: List[Notice] = []
+    for found in _rules.check(engine.id, ctx):
+        if found["code"] in _rules.ALWAYS.get(engine.id, ()):
+            continue
+        out.append(Notice(id=found["id"], code=found["code"], severity=found["severity"], title=found["title"], cause=found["cause"],
+                          effect=found["effect"], raw=found["raw"], subject=Subject(**found["subject"]) if found["subject"] else None,
+                          fixes=[_in_draft(f, draft_index) for f in found["fixes"]], evidence=found["evidence"],
+                          persistent=bool(found["persistent"]), group=found["code"]))
+    return out
 
 
 def _schema_labels(engine: Engine) -> Dict[str, Dict[str, Any]]:
@@ -1105,6 +1129,15 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         if device is not None and device_key:
             params[device_key] = device
         seeds[engine.id] = [seed_value + i for i in range(ed.replicates)]
+        rule_ctx = _rules.Context(
+            params=dict(params), free_bonds=free_counts, ligand_atoms=[r.heavy_atoms for r in rows if r.heavy_atoms is not None],
+            n_molecules=len(active), box_size=list(box.size) if box is not None else None,
+            has_reference=bool((receptor is not None and receptor.has_reference) or draft.pocket.reference_file_id),
+            receptor_chains=len(receptor.chains) if receptor is not None and receptor.chains else 1,
+            receptor_chain_used=receptor.chains[0] if receptor is not None and receptor.chains else None,
+            workers=ed.workers or 1, cpu_count=os.cpu_count())
+        engine_rules = _rule_notices(engine, rule_ctx, next(i for i, e in enumerate(draft.engines) if e.id == engine.id))
+        notices.extend(engine_rules)                                  # blockers end up in `plan.blockers`, heads-ups in `plan.notices`
         formats = reads[engine.id]
         reads_file = formats[0] if formats else "smiles"
         honours = dict(HONOURS.get(engine.id, {}).get(reads_file) or (HONOURS.get(engine.id, {}).get("pdbqt") if formats else INTERNAL) or INTERNAL)
@@ -1191,7 +1224,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
             limits=_limits_model(limits_by_engine.get(engine.id)), reads_file=reads_file, reads_file_reason=reads_reason,   # type: ignore[arg-type]
             count_basis="n/a" if not formats else ("estimated" if reads_file != "pdbqt" else "engine"),
             device=DeviceDoc(id=ed.device, index_for_engine=device, name=None), seeds=seeds[engine.id], seed=seed_value,
-            replicates=ed.replicates, protein=protein, molecule=molecule_line, counts=counts, estimate=estimate, rules=[],
+            replicates=ed.replicates, protein=protein, molecule=molecule_line, counts=counts, estimate=estimate, rules=engine_rules,
             evidence="unverified" if engine.id in UNVERIFIED_ENGINES else "estimate",
             seconds_per_molecule=estimate.per_ligand_s, quality_bands=_bands_model(bands.get(engine.id))))
         commands.append(CommandDoc(engine=engine.id, argv=command, cwd=None, env=sorted(engine.environment(ctx.prefix)) if installed else [],
