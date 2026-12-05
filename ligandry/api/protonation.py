@@ -186,7 +186,8 @@ def _source(body):
     if not row:
         raise api_error(422, "E_PROTONATION_INPUT", "Choose a molecule from this set.")
     source = {"library_id": body.library_id, "ligand": row["name"]}
-    value = row.get("smiles_as_written") or row.get("smiles") or row.get("canonical")
+    kept = row["largest"] if row.get("salt_choice") == "largest" and row.get("largest") else None     # the piece the user chose to keep
+    value = kept or row.get("smiles_as_written") or row.get("smiles") or row.get("canonical")
     if value:
         return value, "smiles", row["name"], source
     files = row.get("files") or {}
@@ -536,6 +537,15 @@ def populations(key: str, group: Literal["state", "charge"] = Query("state")):
     )
 
 
+def _sdf_text(value) -> str:
+    """One line for the value of an SDF data field. A data item ends at a blank line and a record at `$$$$`, and a line that starts
+    with `>` opens the next item, so free text (a pasted citation, the measurement conditions) is made one line: every run of
+    white space or control characters becomes a single space, and a line that would start like a header or a record end is kept
+    apart by a leading space."""
+    text = " ".join("".join(" " if ord(c) < 32 or c == "\x7f" else c for c in str(value)).split())
+    return " " + text if text.startswith((">", "$")) else text
+
+
 @router.post("/analyses/{key}/sdf", response_class=Response, responses=_download("chemical/x-mdl-sdfile"))
 def export_sdf(key: str, body: Selection):
     doc = _result(key)
@@ -562,7 +572,7 @@ def export_sdf(key: str, body: Selection):
             "WITHIN_CHARGE_REFERENCE_PH": basis.get("conditional_ph"),
             "ANALYSIS_ID": key,
         }
-        props = "".join(f">  <{k}>\n{v}\n\n" for k, v in fields.items() if v is not None)
+        props = "".join(f">  <{k}>\n{_sdf_text(v)}\n\n" for k, v in fields.items() if v is not None)
         blocks.append(row["name"] + "\n" + block + "\n" + props + "$$$$\n")
     return Response(
         "".join(blocks),

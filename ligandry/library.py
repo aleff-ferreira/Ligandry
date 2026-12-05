@@ -156,22 +156,44 @@ def _looks_like_csv(sample: str) -> bool:
 
 
 def _short_name(raw: str, fallback: str) -> str:
-    """A filesystem-safe name from a header or title: its first word, up to any ';' (so
-    `fragment_1;4E0V_1|Chains A, B|...` headers become `fragment_1` and `sp|P12345|X_HUMAN` stays unique)."""
+    """A filesystem-safe name from a FASTA header: its first word, up to any ';' (so
+    `fragment_1;4E0V_1|Chains A, B|...` headers become `fragment_1` and `sp|P12345|X_HUMAN` stays unique). A header is an id
+    followed by a description, which is why only its first word is the name; every other format uses `_clean_name`."""
     head = re.split(r"\s", raw.strip(), maxsplit=1)[0].split(";")[0]
     return _UNSAFE.sub("_", head).strip("._") or fallback
 
 
+NAME_MAX = 120                                                  # the longest name a molecule is given (a rename may not be longer either)
+
+
+def _clean_name(raw: str, fallback: str) -> str:
+    """A filesystem-safe name from a title or a name column: all of it, so that `Quercetin 3-glucoside` and `Quercetin
+    3-rhamnoside` stay two molecules instead of becoming `Quercetin` and `Quercetin__2`. Runs of other characters become one `_`;
+    what the user wrote is kept in `name_as_given`."""
+    return _UNSAFE.sub("_", raw.strip()).strip("._")[:NAME_MAX].strip("._") or fallback
+
+
 class _Names:
-    """Hands out unique names within one library (duplicates get __2, __3, ...)."""
+    """Hands out unique names within one library (repeats get __2, __3, ...). Every name it returns, the generated ones
+    too, is remembered: a file that already holds `x__2` next to two `x` gets `x`, `x__3` and `x__2`, never `x__2` twice."""
 
     def __init__(self) -> None:
-        self.used: Dict[str, int] = {}
+        self.taken: set = set()
+        self.last: Dict[str, int] = {}                 # a name -> the highest suffix handed out for it
 
     def unique(self, name: str) -> str:
-        n = self.used.get(name, 0) + 1
-        self.used[name] = n
-        return name if n == 1 else f"{name}__{n}"
+        if name not in self.taken:
+            self.taken.add(name)
+            return name
+        n = self.last.get(name, 1)
+        while True:
+            n += 1
+            candidate = f"{name}__{n}"
+            if candidate not in self.taken:
+                break
+        self.last[name] = n
+        self.taken.add(candidate)
+        return candidate
 
 
 # ---- format readers ------------------------------------------------------------------------------
@@ -179,7 +201,7 @@ def _text_of(path: Path) -> str:
     raw = Path(path).read_bytes()
     if raw[:2] == b"\x1f\x8b":
         raw = gzip.decompress(raw)
-    return raw.decode("utf-8", errors="ignore")
+    return raw.decode("utf-8-sig", errors="ignore")                      # a byte-order mark (Excel and Windows editors write one) is no part of the first line
 
 
 def read_smiles_lines(path: Path) -> List[Tuple[int, str, Optional[str]]]:
@@ -353,6 +375,22 @@ def smiles_syntax_problem(smiles: str) -> Optional[str]:
     return None
 
 
+def _free_path(directory: Path, stem: str, suffix: str) -> Path:
+    """`directory/stem+suffix`, or `stem__2+suffix`, `stem__3+suffix`... when a file of that name is already there. A molecule that was
+    renamed keeps its first file name, so a molecule added later under the old name must not be staged over it."""
+    path = directory / f"{stem}{suffix}"
+    n = 1
+    while path.exists():
+        n += 1
+        path = directory / f"{stem}__{n}{suffix}"
+    return path
+
+
+def _pdbqt_models(path: Path) -> int:
+    """How many MODEL records a PDBQT holds (a Vina output has `MODEL 1` even for one pose; a prepared ligand has none)."""
+    return len(re.findall(r"(?m)^MODEL\b", _text_of(path)))
+
+
 # ---- archives ------------------------------------------------------------------------------------
 def _safe_extract(archive: Path, dest: Path) -> List[Path]:
     dest.mkdir(parents=True, exist_ok=True)
@@ -435,18 +473,18 @@ def ingest(files: Sequence[Path], staging: Path, _names: Optional[_Names] = None
             raw = fh.read(65536)
         if raw[:2] == b"\x1f\x8b" and not file.name.lower().endswith((".tar.gz", ".tgz", ".tar")):
             try:
-                sample = gzip.GzipFile(fileobj=io.BytesIO(raw)).read(8192).decode("utf-8", errors="ignore")
+                sample = gzip.GzipFile(fileobj=io.BytesIO(raw)).read(8192).decode("utf-8-sig", errors="ignore")
             except (OSError, EOFError):
                 sample = ""
         else:
-            sample = raw[:8192].decode("utf-8", errors="ignore")
+            sample = raw[:8192].decode("utf-8-sig", errors="ignore")
         try:
             fmt = detect_format(sample, file.name)
         except LibraryError as exc:
             lib.problem(shown, None, sample[:80].strip(), str(exc), "UNKNOWN_FORMAT")
             lib.files.append({"name": shown, "format": None, "read": 0, "problems": 1, "bytes": file.stat().st_size})
             continue
-        stem = _short_name(file.stem if not file.name.lower().endswith(".gz") else Path(file.name[:-3]).stem, "compound")
+        stem = _clean_name(file.stem if not file.name.lower().endswith(".gz") else Path(file.name[:-3]).stem, "compound")
         if fmt == "gzip":
             try:
                 inner = _gunzip(file, staging)
@@ -478,7 +516,7 @@ def ingest(files: Sequence[Path], staging: Path, _names: Optional[_Names] = None
         if fmt == "smi":
             for i, (n, smiles, name) in enumerate(read_smiles_lines(file), 1):
                 reason = smiles_syntax_problem(smiles)
-                nm = names.unique(_short_name(name or "", f"{stem}_{i}"))
+                nm = names.unique(_clean_name(name or "", f"{stem}_{i}"))
                 if reason:
                     lib.problem(shown, n, smiles, reason, "INVALID", nm)
                     continue
@@ -498,7 +536,7 @@ def ingest(files: Sequence[Path], staging: Path, _names: Optional[_Names] = None
                 lib.files.append({"name": shown, "format": "csv", "read": 0, "problems": 1, "bytes": file.stat().st_size})
                 continue
             for i, (n, smiles, name, extra) in enumerate(rows, 1):
-                nm = names.unique(_short_name(name or "", f"{stem}_{i}"))
+                nm = names.unique(_clean_name(name or "", f"{stem}_{i}"))
                 reason = smiles_syntax_problem(smiles)
                 if reason:
                     lib.problem(shown, n, smiles, reason, "INVALID", nm)
@@ -518,20 +556,27 @@ def ingest(files: Sequence[Path], staging: Path, _names: Optional[_Names] = None
         elif fmt in ("sdf", "mol2"):
             records = split_sdf_lines(file) if fmt == "sdf" else [(t, x, None) for t, x in split_mol2(file)]
             for i, (title, text, line) in enumerate(records, 1):
-                nm = names.unique(_short_name(title, f"{stem}_{i}"))
-                path = staging / f"{nm}.{fmt}"
+                nm = names.unique(_clean_name(title, f"{stem}_{i}"))
+                path = _free_path(staging, nm, f".{fmt}")
                 path.write_text(text)
                 is_3d = _sdf_is_3d(text) if fmt == "sdf" else None
                 add(fmt, Ligand(nm, path=path), is_3d, source_file=shown, line=line, record=i, name_as_given=title or None)
         elif fmt in ("mol", "pdb", "pdbqt"):
-            nm = names.unique(stem)
-            suffix = Path(file.name[:-3] if file.name.lower().endswith(".gz") else file.name).suffix.lower()
-            dest = staging / f"{nm}{suffix}"
-            if file.read_bytes()[:2] == b"\x1f\x8b":
-                dest.write_bytes(gzip.decompress(file.read_bytes()))
+            models = _pdbqt_models(file) if fmt == "pdbqt" else 1
+            if models > 1:
+                # a docking result, not a prepared ligand: its BRANCH and ATOM lines would be counted over all the models, and an
+                # engine reads one of them. One prepared ligand per file; the best pose has its own.
+                lib.problem(shown, None, "", f"the file holds {models} models (a docking result?): add one prepared ligand per file",
+                            "MULTIPLE_MODELS")
             else:
-                shutil.copy2(file, dest)
-            add(fmt, Ligand(nm, path=dest), source_file=shown, line=None, record=1, name_as_given=None)
+                nm = names.unique(stem)
+                suffix = Path(file.name[:-3] if file.name.lower().endswith(".gz") else file.name).suffix.lower()
+                dest = _free_path(staging, nm, suffix)
+                if file.read_bytes()[:2] == b"\x1f\x8b":
+                    dest.write_bytes(gzip.decompress(file.read_bytes()))
+                else:
+                    shutil.copy2(file, dest)
+                add(fmt, Ligand(nm, path=dest), source_file=shown, line=None, record=1, name_as_given=None)
         lib.files.append({"name": shown, "format": fmt, "read": len(lib.ligands) - before_ligands,
                           "problems": len(lib.problems) - before_problems, "bytes": file.stat().st_size})
     return lib

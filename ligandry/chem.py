@@ -297,8 +297,10 @@ def _parse_single_fragment(frag: str) -> Optional[SmilesGraph]:
         bond_sum = 0.0
         for _, bcode in adj[idx]:
             bond_sum += 1.5 if bcode == 4 else float(bcode)
-        if atom.aromatic and atom.element == "N" and len(adj[idx]) == 2 and bond_sum <= 3.0:
-            # Pyridine-like unprotonated aromatic `n` (explicit `[nH]` handles pyrrole)
+        if atom.aromatic and atom.element != "C":
+            # An unbracketed aromatic N, O, S or P carries no hydrogen of its own: a pyrrole-type N that has one is written `[nH]`.
+            # So the `n` of pyridine, of caffeine or 1-methylimidazole and of N-aryl pyrroles, the `o` of furan and the `s` of
+            # thiophene or thiazole add none (a valence model would give a three-bonded `n` one extra H, and thiophene's `s` too).
             total_h.append(extra_h[idx])
             continue
         valences = _DEFAULT_VALENCE.get(atom.element)
@@ -333,7 +335,11 @@ def _parse_single_fragment(frag: str) -> Optional[SmilesGraph]:
 
 
 def _estimate_crippen_logp(atoms: List[AtomNode], adj: List[List[Tuple[int, int]]], total_h: List[int]) -> float:
-    """Wildman-Crippen-inspired atomic fragment logP contribution sum (calibrated on drug-like organic chemotypes)."""
+    """Wildman-Crippen-inspired atomic fragment logP contribution sum (calibrated on drug-like organic chemotypes).
+
+    An estimate, not RDKit's Crippen value: it can be off by two or three log units (imatinib 1.9 against RDKit's 4.6, quercetin
+    -0.1 against 2.0). Whatever shows it says so (`results.molecule.prop_logp`); the Results table and LLE use the RDKit value that
+    the molecule set stored (`LibStore.logp`) and fall back to this only for a set that was never described."""
     score = 0.0
     for idx, atom in enumerate(atoms):
         el = atom.element
@@ -708,19 +714,25 @@ def _estimate_ertl_tpsa(g: SmilesGraph) -> float:
         nbs = g.adj[idx]
         if el == "N":
             if atom.charge > 0:
+                double = any(b == 2 for _, b in nbs)
                 if h >= 3:
                     tpsa += 27.64
                 elif h == 2:
-                    tpsa += 25.59
+                    tpsa += 25.59 if double else 16.61                  # amidinium =[NH2+], else a secondary ammonium
                 elif h == 1:
-                    tpsa += 13.97 if atom.aromatic else 16.61
+                    tpsa += 14.14 if atom.aromatic else (13.97 if double else 4.44)   # [nH+], =[NH+], a tertiary ammonium
                 else:
                     if atom.aromatic:
                         tpsa += 3.88
-                    elif any(b == 2 for _, b in nbs):
-                        tpsa += 4.36
+                    elif double:
+                        tpsa += 3.01                                   # nitro and iminium; a quaternary ammonium adds nothing
             elif atom.aromatic:
-                tpsa += 15.79 if h >= 1 else 12.89
+                if h >= 1:
+                    tpsa += 15.79                                      # [nH]
+                elif len(nbs) >= 3:                                    # the N of an N-substituted azole or a ring-fusion N (indolizine)
+                    tpsa += 4.41 if all(_edge_in_ring(g.adj, idx, nb) for nb, _ in nbs) else 4.93
+                else:
+                    tpsa += 12.89                                      # pyridine-like
             elif any(b == 3 for _, b in nbs):
                 tpsa += 23.79
             elif any(b == 2 for _, b in nbs):
@@ -729,14 +741,14 @@ def _estimate_ertl_tpsa(g: SmilesGraph) -> float:
                 if h >= 2:
                     tpsa += 26.02
                 elif h == 1:
-                    tpsa += 16.61 if _in_three_membered_ring(g.adj, idx) else 12.03
+                    tpsa += 21.94 if _in_three_membered_ring(g.adj, idx) else 12.03
                 else:
-                    tpsa += 4.93 if _in_three_membered_ring(g.adj, idx) else 3.24
+                    tpsa += 3.01 if _in_three_membered_ring(g.adj, idx) else 3.24
         elif el == "O":
             if atom.charge < 0:
                 tpsa += 23.06
             elif atom.aromatic:
-                tpsa += 13.14
+                tpsa += 11.30 if atom.charge > 0 else 13.14               # pyrylium, furan
             elif h >= 1:
                 tpsa += 20.23
             elif any(b == 2 for _, b in nbs):
@@ -908,7 +920,8 @@ def medchem_profile(smiles: Optional[str]) -> Optional[Dict[str, Any]]:
         1
         for idx, a in enumerate(g.atoms)
         if a.element == "O"
-        or (a.element == "N" and not (a.charge > 0 or (a.aromatic and g.total_h[idx] > 0)))
+        # a pyrrole-type ring N (it has an H, or a third substituent) has given its lone pair to the ring: it accepts nothing
+        or (a.element == "N" and not (a.charge > 0 or (a.aromatic and (g.total_h[idx] > 0 or len(g.adj[idx]) >= 3))))
     )
     tpsa = _estimate_ertl_tpsa(g)
     rot_bonds = _count_rotatable_bonds(g)
