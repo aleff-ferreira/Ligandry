@@ -129,8 +129,9 @@ REAL_TESTS = [
 
 def test_with_the_switch_off_the_tests_that_need_the_owners_installation_skip_for_that_reason(tmp_path):
     """Another pytest runs these with the switch off, an empty HOME and no LIGANDRY_* variable, so it can reach neither the owner's installation
-    nor a GPU whatever it finds. Each one must be skipped with the switch's own reason: a test that skipped because "it is not installed"
-    would have looked for the installation first, and on the owner's computer it would have found it."""
+    nor a GPU whatever it finds: that is why the three tests that dock (test_e2e_real.py and the two real ones of test_flex_audit.py and
+    test_selftest.py) can be in the list. Each one must be skipped with the switch's own reason: a test that skipped because "it is not
+    installed" would have looked for the installation first, and on the owner's computer it would have found it."""
     home = tmp_path / "home"
     home.mkdir()
     junit = tmp_path / "junit.xml"

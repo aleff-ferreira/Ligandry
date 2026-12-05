@@ -11,15 +11,20 @@ decides in the same change whether the budget moves, with the reason in the comm
     python scripts/check_skip_budget.py junit.xml                # the budget below
     python scripts/check_skip_budget.py junit.xml --budget 120   # another one
 
-How the number was measured: the whole suite with an empty HOME and no LIGANDRY_* variable, on a machine without `uv` on the PATH (the three
-tests that dock on the GPU skip as well without `LIGANDRY_TEST_REAL=1`; they were left out of the run anyway). That machine skips one test a
-CI runner does not (`test_source_checkout_builds_placeholder_web_automatically` needs `uv`), so the number is an upper bound for CI. What
-skips, by reason:
+How the number was measured, on 5 December 2026: the whole suite (1693 tests) with an empty HOME and no LIGANDRY_* variable, on a machine without
+`uv` on the PATH, with the five tests that dock on the GPU left out as the project's test commands leave them out (`tests/test_e2e_real.py`, three,
+and the real probe and the real self-tests, one each): 79 skipped. CI collects those five, and they skip too without `LIGANDRY_TEST_REAL=1`
+(tests/test_fx_w2_tooling.py runs them with the switch off in an empty HOME and checks it), so the budget is 79 + 5 = 84. The machine skips one
+test a runner does not (`test_source_checkout_builds_placeholder_web_automatically` needs `uv`), so CI is expected at 83: one skip of slack.
+What skips, by reason (the five GPU tests are in the first line):
 
-    needs the owner's installation (`LIGANDRY_TEST_REAL=1`, tests/real_env.py)   the RDKit/Meeko/PDB2PQR/AutoGrid4 workers and the real engines
-    LIGANDRY_TEST_POSEBUSTERS_SITE                                               the PoseBusters checker (tests/test_validity.py)
-    LIGANDRY_TEST_PROTONATION_PYTHON                                             the protonation component (tests/test_protonation_chemistry.py)
-    LIGANDRY_BENCH_DATA                                                          the public benchmark (tests/bench)
+    61  needs the owner's installation (`LIGANDRY_TEST_REAL=1`, tests/real_env.py)   the RDKit/Meeko/PDB2PQR/AutoGrid4 workers and the real engines
+    11  LIGANDRY_TEST_POSEBUSTERS_SITE                                               the PoseBusters checker (tests/test_validity.py)
+     8  LIGANDRY_TEST_PROTONATION_PYTHON                                             the protonation component (tests/test_protonation_chemistry.py)
+     3  LIGANDRY_BENCH_DATA                                                          the public benchmark (tests/bench)
+     1  no uv on the PATH                                                            absent on a runner
+
+Re-measure it whenever tests are added or merged: a branch that adds a test needing something CI lacks moves it.
 
 The script reads only the junit file and the standard library, so it runs on every Python the project supports.
 """
@@ -31,7 +36,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import List, Tuple
 
-BUDGET = 79                                 # measured 5 December 2026 (see above); keep it equal to what a clean environment skips
+BUDGET = 84                                 # 79 measured + the 5 GPU tests CI collects (see above); keep it equal to what a clean environment skips
 
 
 def skipped_tests(junit: Path) -> Tuple[int, List[Tuple[str, str]]]:
