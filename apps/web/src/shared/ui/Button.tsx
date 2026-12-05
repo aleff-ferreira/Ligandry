@@ -2,7 +2,7 @@
 // A disabled control always prints its reason beside it and links it with aria-describedby (2.8 Why-not): no dead buttons.
 import * as Tooltip from '@radix-ui/react-tooltip';
 import { Check, ChevronDown, Copy } from 'lucide-react';
-import { forwardRef, useId, useState, type AnchorHTMLAttributes, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { forwardRef, useEffect, useId, useRef, useState, type AnchorHTMLAttributes, type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react';
 import { describedBy } from '../lib';
 import { copy } from '../messages';
 import { cn } from './cn';
@@ -121,41 +121,122 @@ export interface SplitButtonProps extends ButtonProps {
   menuLabel: string;
 }
 
-/** A primary action with a menu of related actions (`Export CSV`, `Export selected rows`). */
+/**
+ * A primary action with a menu of related actions (`Export CSV`, `Export selected rows`). The chevron declares `aria-haspopup="menu"`, so the menu does what
+ * a menu does (WAI-ARIA menu button): opening moves the focus to the first item (ArrowUp from the chevron: the last), ArrowDown and ArrowUp move between the
+ * enabled items and wrap, Home and End go to the ends, Escape closes and gives the focus back to the chevron, Tab and a click outside close it, and choosing an
+ * item closes it and gives the focus back too.
+ */
 export function SplitButton({ options, menuLabel, children, variant = 'secondary', ...rest }: SplitButtonProps) {
   const [open, setOpen] = useState(false);
   const listId = useId();
+  const root = useRef<HTMLSpanElement | null>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const list = useRef<HTMLUListElement | null>(null);
+  /** Which item the focus goes to once the list is on screen. */
+  const entry = useRef<'first' | 'last'>('first');
+
+  const enabledItems = (): HTMLButtonElement[] => Array.from(list.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
+  const openMenu = (where: 'first' | 'last') => {
+    entry.current = where;
+    setOpen(true);
+  };
+  const closeMenu = (giveFocusBack: boolean) => {
+    setOpen(false);
+    if (giveFocusBack) trigger.current?.focus();
+  };
+
+  // The list is only in the page while open: put the focus in it as it appears.
+  useEffect(() => {
+    if (!open) return;
+    const items = enabledItems();
+    (entry.current === 'last' ? items[items.length - 1] : items[0])?.focus();
+  }, [open]);
+
+  // A click or a touch outside the button and its list dismisses the menu.
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: Event) => {
+      if (root.current && event.target instanceof Node && !root.current.contains(event.target)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', outside, true);
+    return () => document.removeEventListener('pointerdown', outside, true);
+  }, [open]);
+
+  const moveFocus = (event: KeyboardEvent<HTMLUListElement>) => {
+    const items = enabledItems();
+    if (items.length === 0) return;
+    const at = items.indexOf(document.activeElement as HTMLButtonElement);
+    let next: HTMLButtonElement | undefined;
+    switch (event.key) {
+      case 'ArrowDown':
+        next = items[(at + 1) % items.length];
+        break;
+      case 'ArrowUp':
+        next = items[(at - 1 + items.length) % items.length];
+        break;
+      case 'Home':
+        next = items[0];
+        break;
+      case 'End':
+        next = items[items.length - 1];
+        break;
+      case 'Escape':
+        // Only the menu closes: not a dialog or a page behind it that also listens for Escape.
+        event.preventDefault();
+        event.stopPropagation();
+        closeMenu(true);
+        return;
+      case 'Tab':
+        // Focus goes on to the next control as it would; the menu closes behind it.
+        setOpen(false);
+        return;
+      default:
+        return;
+    }
+    event.preventDefault();
+    next?.focus();
+  };
+
   return (
-    <span className="relative inline-flex">
+    <span ref={root} className="relative inline-flex">
       <Button variant={variant} className="rounded-r-none" {...rest}>
         {children}
       </Button>
       <Button
+        ref={trigger}
         variant={variant}
         className="rounded-l-none border-l-0 px-2"
         aria-label={menuLabel}
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-controls={listId}
-        onClick={() => setOpen((v) => !v)}
+        aria-controls={open ? listId : undefined}
+        onClick={() => (open ? closeMenu(false) : openMenu('first'))}
         onKeyDown={(e) => {
-          if (e.key === 'Escape') setOpen(false);
+          if (e.key === 'Escape' && open) {
+            e.preventDefault();
+            closeMenu(false);
+          } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            openMenu(e.key === 'ArrowUp' ? 'last' : 'first');
+          }
         }}
       >
         <ChevronDown size={16} aria-hidden="true" />
       </Button>
       {open ? (
-        <ul id={listId} role="menu" className="absolute right-0 top-full z-[var(--z-dialog)] mt-1 min-w-48 rounded-3 border border-line-2 bg-surface-2 p-1 shadow-pop">
+        <ul ref={list} id={listId} role="menu" aria-label={menuLabel} onKeyDown={moveFocus} className="absolute right-0 top-full z-[var(--z-dialog)] mt-1 min-w-48 rounded-3 border border-line-2 bg-surface-2 p-1 shadow-pop">
           {options.map((o) => (
             <li key={o.id} role="none">
               <button
                 type="button"
                 role="menuitem"
-                className="block w-full rounded-1 px-3 py-2 text-left text-sm hover:bg-hover disabled:text-ink-disabled"
+                tabIndex={-1}
+                className="block w-full rounded-1 px-3 py-2 text-left text-sm hover:bg-hover focus-visible:bg-hover disabled:text-ink-disabled"
                 disabled={Boolean(o.disabledReason)}
                 title={o.disabledReason}
                 onClick={() => {
-                  setOpen(false);
+                  closeMenu(true);
                   o.onSelect();
                 }}
               >
@@ -179,18 +260,51 @@ export function Link({ className, children, ...rest }: AnchorHTMLAttributes<HTML
   );
 }
 
+/** The old route, for a page the Clipboard API is closed to (plain http on a LAN name, a refused permission): copy the selection of a field that is not shown. */
+function copySelection(text: string): boolean {
+  if (typeof document.execCommand !== 'function') return false;
+  const field = document.createElement('textarea');
+  field.value = text;
+  field.setAttribute('readonly', '');
+  field.setAttribute('aria-hidden', 'true');
+  field.style.position = 'fixed';
+  field.style.top = '0';
+  field.style.opacity = '0';
+  field.style.pointerEvents = 'none';
+  const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  document.body.appendChild(field);
+  try {
+    field.select();
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    field.remove();
+    focused?.focus();
+  }
+}
+
+/** Copies text to the clipboard and says whether it worked: it never throws and never leaves a rejection unhandled, whatever the page is allowed to do. */
+export async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // No Clipboard API (a TypeError) or a refusal: the old route may still work.
+    return copySelection(text);
+  }
+}
+
 /** Copies text to the clipboard; a transient `Copied` state (toasts are for success only, 2.9). */
 export function useCopy(): { copied: boolean; copyText: (text: string) => Promise<boolean> } {
   const [copied, setCopied] = useState(false);
   const copyText = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyToClipboard(text);
+    if (ok) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
-      return true;
-    } catch {
-      return false;
     }
+    return ok;
   };
   return { copied, copyText };
 }

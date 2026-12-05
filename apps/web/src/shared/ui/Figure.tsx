@@ -1,13 +1,17 @@
 // The Figure (UX_SPEC 8.12, L3, L6): the unit of every number. Eight states, each with distinct text (a blank is a bug,
-// HT01); a required provenance basis (lint figure-requires-provenance); focus or click opens the provenance popover
-// with the five parts of 6.4. Direction and unit belong to the column header; the cell stays terse (9.1).
+// HT01); a required provenance basis (lint figure-requires-provenance); hovering shows the provenance popover and leaving
+// closes it, a click or Enter pins it (focus alone opens nothing: Tab must not trap), with the five parts of 6.4.
+// Direction and unit belong to the column header; the cell stays terse (9.1).
 import * as Popover from '@radix-ui/react-popover';
-import { useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { Figure as FigureDoc, FigureState, ProvenanceParts } from '../../entities/figure';
 import { APPROX, NBSP, formatAffinity, formatCount, formatDecimal, formatDistance, formatDuration, formatEnergy, formatKi, formatKiBounds, formatProbability, kiToNanomolar } from '../lib';
 import { copy } from '../messages';
 import { EvidenceChip } from './chips';
 import { cn } from './cn';
+
+/** How long the popover waits after the pointer leaves the figure and its popover before it closes: long enough to cross the gap between them. */
+const HOVER_CLOSE_MS = 160;
 
 /** `ki`: an inhibition constant derived from a docking score, shown with two significant digits and a unit per number (8.11). */
 export type FigureKind = 'energy' | 'probability' | 'affinity' | 'distance' | 'count' | 'duration' | 'decimal' | 'ki' | 'generic';
@@ -80,9 +84,13 @@ function number(value: number, kind: FigureKind, where: 'table' | 'popover', dec
 export function figureText(props: Pick<FigureProps, 'figure' | 'kind' | 'where' | 'decimals' | 'pendingWhat'>): { text: string; unit: string; approx: boolean } {
   const { figure, kind = 'generic', where = 'table', decimals, pendingWhat } = props;
   const unit = figure.unit ?? '';
+  // A state that promises a number with none in the document (null, absent, NaN) is a number that is not there: said so, never printed as an invented 0.0.
+  const absent = { text: copy('ui.figure.not_available', { reason: figure.reason ?? copy('ui.figure.reason.engine_did_not_report') }), unit: '', approx: false };
+  const has = typeof figure.value === 'number' && Number.isFinite(figure.value);
   switch (figure.state) {
     case 'value': {
-      const n = number(figure.value ?? 0, kind, where, decimals, unit);
+      if (!has) return absent;
+      const n = number(figure.value as number, kind, where, decimals, unit);
       return { text: n.text, unit: n.unit || unit, approx: false };
     }
     case 'zero': {
@@ -90,11 +98,12 @@ export function figureText(props: Pick<FigureProps, 'figure' | 'kind' | 'where' 
       return { text: n.text, unit: n.unit || unit, approx: false };
     }
     case 'estimated': {
-      const n = number(figure.value ?? 0, kind, where, decimals, unit);
+      if (!has) return absent;
+      const n = number(figure.value as number, kind, where, decimals, unit);
       return { text: n.text, unit: n.unit || unit, approx: true };
     }
     case 'missing':
-      return { text: copy('ui.figure.not_available', { reason: figure.reason ?? copy('ui.figure.reason.engine_did_not_report') }), unit: '', approx: false };
+      return absent;
     case 'not_applicable':
       return { text: copy('ui.figure.not_applicable', { reason: figure.reason ?? '' }), unit: '', approx: false };
     case 'nonfinite':
@@ -115,9 +124,17 @@ export function Figure(props: FigureProps) {
   const labelId = useId();
   const { text, unit, approx } = figureText({ figure, kind, where, decimals: props.decimals, pendingWhat: props.pendingWhat });
   const resolvedBasis = basis ?? figure.basis ?? '';
-  const isNumber = figure.state === 'value' || figure.state === 'zero' || figure.state === 'estimated';
+  const isNumber = figure.state === 'zero' || ((figure.state === 'value' || figure.state === 'estimated') && typeof figure.value === 'number' && Number.isFinite(figure.value));
 
-  const onOpenChange = (next: boolean) => {
+  // The popover follows the pointer: hovering shows it, leaving the figure and its popover closes it after a short grace (so the pointer can cross the gap
+  // between them), and a click or Enter pins it until it is dismissed (a second click, Esc, a click outside). Without the close on leave, hovering across a
+  // table left one popover per cell open, and a click on a figure that hover had opened closed it again. Focus alone opens nothing: Tab must not trap (2.1.2).
+  const pinned = useRef(false);
+  const leaveTimer = useRef<number | undefined>(undefined);
+  const cancelLeave = () => window.clearTimeout(leaveTimer.current);
+  useEffect(() => () => window.clearTimeout(leaveTimer.current), []);
+
+  const show = (next: boolean) => {
     setOpen(next);
     if (next && !parts && explain && !loading) {
       setLoading(true);
@@ -126,6 +143,21 @@ export function Figure(props: FigureProps) {
         .catch((e: unknown) => setLoadError(e instanceof Error ? e.message : String(e)))
         .finally(() => setLoading(false));
     }
+  };
+  /** Radix asks to open or close: a click or Enter on the figure, Esc, a click outside. Opening this way pins the popover; closing lets go of it. */
+  const onOpenChange = (next: boolean) => {
+    cancelLeave();
+    pinned.current = next;
+    show(next);
+  };
+  const pointerIn = () => {
+    cancelLeave();
+    if (!open) show(true);
+  };
+  const pointerOut = () => {
+    cancelLeave();
+    if (pinned.current) return;
+    leaveTimer.current = window.setTimeout(() => show(false), HOVER_CLOSE_MS);
   };
 
   return (
@@ -143,7 +175,15 @@ export function Figure(props: FigureProps) {
           data-invalid={invalid ?? undefined}
           aria-label={invalid ? `${text}${unit ? NBSP + unit : ''} (${copy('ui.figure.not_valid')})` : undefined}
           aria-describedby={labelId}
-          onMouseEnter={() => onOpenChange(true)}
+          onMouseEnter={pointerIn}
+          onMouseLeave={pointerOut}
+          onClick={(event) => {
+            // A popover that hover opened is kept by the click, not toggled shut under the pointer.
+            if (open && !pinned.current) {
+              event.preventDefault();
+              pinned.current = true;
+            }
+          }}
         >
           {approx ? <span aria-hidden="true">{APPROX} </span> : null}
           <span>{text}</span>
@@ -161,7 +201,8 @@ export function Figure(props: FigureProps) {
           align="start"
           sideOffset={6}
           onOpenAutoFocus={(e) => e.preventDefault()}
-          onMouseLeave={() => setOpen(false)}
+          onMouseEnter={cancelLeave}
+          onMouseLeave={pointerOut}
           className="glass z-[var(--z-tooltip)] w-[22rem] max-w-[calc(100vw-2*var(--gutter))] rounded-3 border border-line-2 p-4 text-sm text-ink shadow-pop"
           aria-label={copy('ui.figure.open')}
         >

@@ -21,12 +21,22 @@ export type Filter = ValueFilter | RangeFilter;
 export const isRangeFilter = (f: Filter): f is RangeFilter => 'min' in f;
 
 const FIELD = /^[a-z][a-z0-9_.]*$/i;
-const NUMBER = /^-?\d+(\.\d+)?$/;
+/** A number as String() writes it: digits, a point, and an exponent for the very small and the very large (`1e-7`, `1.5e+21`). */
+const NUMBER = /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i;
+const BOUND = '-?[\\d.]*(?:e[+-]?\\d+)?';
+const RANGE = new RegExp(`^([^:<>=~]+):(${BOUND})\\.\\.(${BOUND})$`, 'i');
 
-/** `adg.dg<=-7;fb:0..31;status=done` */
+// What a value may not carry as it is: `;` ends a filter, `%` starts an escape, and a first `=` would join the operator before it (`<` and `=5` read back as `<=` and `5`).
+// Everything else a value can hold (`:` `~` `<` `>` dots, spaces, any letter) is read back as written, because the value is whatever follows the operator.
+const ESCAPED: Readonly<Record<string, string>> = { '%': '%25', ';': '%3B', '=': '%3D' };
+const UNESCAPED: Readonly<Record<string, string>> = { '25': '%', '3B': ';', '3D': '=' };
+const escapeValue = (value: string): string => value.replace(/[%;]/g, (c) => ESCAPED[c] as string).replace(/^=/, '%3D');
+const unescapeValue = (value: string): string => value.replace(/%(25|3B|3D)/gi, (match, code: string) => UNESCAPED[code.toUpperCase()] ?? match);
+
+/** `adg.dg<=-7;fb:0..31;status=done`; a `;` or a `%` inside a value is written `%3B` and `%25`. */
 export function encodeFilters(filters: Filter[]): string {
   return filters
-    .map((f) => (isRangeFilter(f) ? `${f.field}:${f.min ?? ''}..${f.max ?? ''}` : `${f.field}${f.op}${f.value}`))
+    .map((f) => (isRangeFilter(f) ? `${f.field}:${f.min ?? ''}..${f.max ?? ''}` : `${f.field}${f.op}${escapeValue(f.value)}`))
     .join(';');
 }
 
@@ -36,7 +46,7 @@ export function decodeFilters(text: string | undefined | null): { filters: Filte
   let ignored = 0;
   for (const part of text.split(';')) {
     if (!part) continue;
-    const range = part.match(/^([^:<>=~]+):(-?[\d.]*)\.\.(-?[\d.]*)$/);
+    const range = part.match(RANGE);
     if (range) {
       const [, field, lo, hi] = range as [string, string, string, string];
       if (!FIELD.test(field) || (lo && !NUMBER.test(lo)) || (hi && !NUMBER.test(hi))) {
@@ -46,14 +56,14 @@ export function decodeFilters(text: string | undefined | null): { filters: Filte
       filters.push({ field, min: lo ? Number(lo) : null, max: hi ? Number(hi) : null });
       continue;
     }
-    const value = part.match(/^([^:<>=~]+)(<=|>=|<|>|=|~)(.*)$/);
+    const value = part.match(/^([^:<>=~]+)(<=|>=|<|>|=|~)([\s\S]*)$/);
     if (value) {
       const [, field, op, v] = value as [string, string, FilterOp, string];
       if (!FIELD.test(field) || v === '') {
         ignored += 1;
         continue;
       }
-      filters.push({ field, op, value: v });
+      filters.push({ field, op, value: unescapeValue(v) });
       continue;
     }
     ignored += 1;

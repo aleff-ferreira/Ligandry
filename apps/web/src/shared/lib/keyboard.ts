@@ -49,9 +49,10 @@ function matches(event: KeyboardEvent, combo: ParsedCombo): boolean {
   const ctrlLike = event.ctrlKey || event.metaKey;
   if (combo.ctrl !== ctrlLike && !(combo.meta && event.metaKey)) return false;
   if (combo.alt !== event.altKey) return false;
-  // `?` needs Shift on most layouts; do not require shift for printable keys unless the combo says so.
   if (combo.shift && !event.shiftKey) return false;
-  if (!combo.shift && event.shiftKey && combo.key.length > 1) return false;
+  // A chord without Shift is not the chord with Shift: `ctrl+z` must not take Ctrl+Shift+Z (redo), and `n` must not take Shift+N. That holds for letters and for
+  // named keys (`enter`, `arrowright`). Punctuation is left to the layout: `?` needs Shift on most keyboards and not on some, and both are the same shortcut.
+  if (!combo.shift && event.shiftKey && (combo.key.length > 1 || /^[a-z]$/.test(combo.key))) return false;
   if (combo.key === 'escape') return key === 'escape' || key === 'esc';
   return key === combo.key;
 }

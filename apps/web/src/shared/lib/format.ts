@@ -19,7 +19,11 @@ function nf(options: Intl.NumberFormatOptions): Intl.NumberFormat {
   }
   return f;
 }
-const minus = (s: string) => s.replace(/-/g, MINUS);
+/** What a formatter prints for a number it cannot print (NaN, an infinity): the dash the interface uses for "no value", never "NaN" or "∞". */
+export const NO_NUMBER = '—';
+/** Intl prints a negative number that rounds to zero as "-0.0": a sign in front of nothing. */
+const unsigned = (s: string) => (/^-0(?:\.0+)?$/.test(s) ? s.slice(1) : s);
+const minus = (s: string) => unsigned(s).replace(/-/g, MINUS);
 
 export interface Quantity {
   number: string;
@@ -27,18 +31,21 @@ export interface Quantity {
   text: string;
 }
 
-/** A number with a fixed number of decimals; the minus sign is U+2212. */
+/** A number with a fixed number of decimals; the minus sign is U+2212, and a number that rounds to zero has no sign. */
 export function formatDecimal(value: number, decimals: number, grouping = false): string {
+  if (!Number.isFinite(value)) return NO_NUMBER;
   return minus(nf({ minimumFractionDigits: decimals, maximumFractionDigits: decimals, useGrouping: grouping }).format(value));
 }
 
 /** A number with `digits` significant digits (Ki ranges). */
 export function formatSignificant(value: number, digits = 2): string {
+  if (!Number.isFinite(value)) return NO_NUMBER;
   return minus(nf({ maximumSignificantDigits: digits, useGrouping: false }).format(value));
 }
 
 /** Grouped integer count: 1,204. */
 export function formatCount(value: number): string {
+  if (!Number.isFinite(value)) return NO_NUMBER;
   return minus(nf({ maximumFractionDigits: 0, useGrouping: true }).format(value));
 }
 
@@ -53,7 +60,8 @@ export function additionalUnit(label: string, unit?: string | null): string {
 /** A number plus a non-breaking unit; the unit is returned separately so it can wear a lighter weight. */
 export function formatQuantity(value: number, unit: string, decimals: number): Quantity {
   const number = formatDecimal(value, decimals);
-  return { number, unit, text: unit ? `${number}${NBSP}${unit}` : number };
+  // A dash is not a quantity: no unit after it.
+  return { number, unit, text: unit && number !== NO_NUMBER ? `${number}${NBSP}${unit}` : number };
 }
 
 /** Energy and Vina-style scores: 1 decimal in tables, 2 in popovers. */
@@ -63,8 +71,11 @@ export function formatEnergy(value: number, where: 'table' | 'popover' = 'table'
 
 /** The torsional term with its factors: `+4.18 = 14 × 0.2983`. */
 export function formatTorsionalTerm(total: number, freeBonds: number, perBond: number): string {
-  const sign = total > 0 ? '+' : total < 0 ? MINUS : '';
-  return `${sign}${formatDecimal(Math.abs(total), 2)} = ${formatCount(freeBonds)} ${TIMES} ${formatDecimal(perBond, 4)}`;
+  const magnitude = formatDecimal(Math.abs(total), 2);
+  if (magnitude === NO_NUMBER) return NO_NUMBER;
+  // A sign only where a digit remains: -0.001 at two decimals is 0.00.
+  const sign = /^0(?:\.0+)?$/.test(magnitude) ? '' : total > 0 ? '+' : MINUS;
+  return `${sign}${magnitude} = ${formatCount(freeBonds)} ${TIMES} ${formatDecimal(perBond, 4)}`;
 }
 
 /** CNNscore and probabilities: 2 decimals in tables, 3 in popovers. */
@@ -123,19 +134,18 @@ export function kiToNanomolar(value: number, unit: string | null | undefined): n
  * unit, so 999.6 nM reads `1 µM`, never `1000 nM`.
  */
 export function formatKi(nM: number): Quantity {
-  if (!Number.isFinite(nM) || nM <= 0) {
+  if (!Number.isFinite(nM)) return { number: NO_NUMBER, unit: 'nM', text: NO_NUMBER };
+  if (nM <= 0) {
     const number = formatSignificant(nM);
     return { number, unit: 'nM', text: `${number}${NBSP}nM` };
   }
   let scaled = nM;
   let unit = 'nM';
-  if (Number(formatSignificant(scaled)) >= 1000) {
+  // nM, µM, mM, then M: a weak or positive score can give a Ki above a molar, which prints as molar rather than as 1000 mM.
+  for (const next of ['µM', 'mM', 'M']) {
+    if (Number(formatSignificant(scaled)) < 1000) break;
     scaled /= 1000;
-    unit = 'µM';
-    if (Number(formatSignificant(scaled)) >= 1000) {
-      scaled /= 1000;
-      unit = 'mM';
-    }
+    unit = next;
   }
   const number = formatSignificant(scaled);
   return { number, unit, text: `${number}${NBSP}${unit}` };
@@ -178,18 +188,28 @@ export function formatDurationRange(range: Range): string {
   return `${a} to ${b}`;
 }
 
-/** Sizes in bytes: `371 MB`, `3.1 GB`, `444 GB`, `39 MB`. */
+const BYTE_UNITS = [
+  ['KB', 1024],
+  ['MB', 1024 ** 2],
+  ['GB', 1024 ** 3],
+] as const;
+
+/** A size in one unit: whole numbers from 10 up (and always for KB), one decimal below; a 9.96 that rounds up to 10.0 is written 10. */
+function bytesIn(bytes: number, index: number): { name: string; text: string } {
+  const [name, size] = BYTE_UNITS[index] ?? BYTE_UNITS[2];
+  const value = bytes / size;
+  const text = formatDecimal(value, name === 'KB' || value >= 10 ? 0 : 1);
+  return { name, text: name !== 'KB' && value < 10 && Number(text) >= 10 ? formatDecimal(value, 0) : text };
+}
+
+/** Sizes in bytes: `371 MB`, `3.1 GB`, `444 GB`, `39 MB`. The unit is chosen on the number as it will be printed: 1023.9 KB rounds to 1024 KB, which is 1.0 MB. */
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) bytes = 0;
-  const GB = 1024 ** 3;
-  const MB = 1024 ** 2;
-  const KB = 1024;
-  if (bytes >= 10 * GB) return `${formatDecimal(bytes / GB, 0)}${NBSP}GB`;
-  if (bytes >= GB) return `${formatDecimal(bytes / GB, 1)}${NBSP}GB`;
-  if (bytes >= 10 * MB) return `${formatDecimal(bytes / MB, 0)}${NBSP}MB`;
-  if (bytes >= MB) return `${formatDecimal(bytes / MB, 1)}${NBSP}MB`;
-  if (bytes >= KB) return `${formatDecimal(bytes / KB, 0)}${NBSP}KB`;
-  return `${formatCount(bytes)}${NBSP}bytes`;
+  if (Math.round(bytes) < BYTE_UNITS[0][1]) return `${formatCount(bytes)}${NBSP}bytes`;
+  let index = bytes >= BYTE_UNITS[2][1] ? 2 : bytes >= BYTE_UNITS[1][1] ? 1 : 0;
+  while (index < 2 && Number(bytesIn(bytes, index).text) >= 1024) index += 1;
+  const { name, text } = bytesIn(bytes, index);
+  return `${text}${NBSP}${name}`;
 }
 
 export function formatMegabytes(mb: number): string {
@@ -201,8 +221,9 @@ export function formatRate(bytesPerSecond: number): string {
   return `${formatBytes(bytesPerSecond)}/s`;
 }
 
-/** Whole percent: `38%`. */
+/** Whole percent: `38%`; a fraction that is not a number is a dash, not `NaN%`. */
 export function formatPercent(fraction: number, maximumDecimals = 0): string {
+  if (!Number.isFinite(fraction)) return NO_NUMBER;
   const percent = Math.max(0, Math.min(1, fraction)) * 100;
   return nf({ maximumFractionDigits: maximumDecimals, useGrouping: false }).format(percent) + '%';
 }
@@ -262,5 +283,6 @@ export function formatList(items: string[]): string {
 
 /** Plain integer without grouping for identifiers (line numbers, ranks inside ids). */
 export function formatInteger(value: number): string {
+  if (!Number.isFinite(value)) return NO_NUMBER;
   return minus(nf({ maximumFractionDigits: 0, useGrouping: false }).format(value));
 }
