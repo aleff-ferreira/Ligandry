@@ -151,6 +151,14 @@ describe('Ledger', () => {
     expect(document.querySelectorAll('[data-ledger-row="peptide"] [data-flag]')).toHaveLength(2);
   });
 
+  it('F178 gives a molecule only its own "I understand" marks, even when another name begins with its name and a bar', async () => {
+    vi.mocked(api.fetchLedgerPage).mockResolvedValue(page([row('a'), row('a|b')]) as never);
+    setup({ understood: new Set(['a|b|ENGINE_DISAGREES:autodock-gpu']) });
+    await screen.findByText('a|b');
+    expect(document.querySelector('[data-ledger-row="a"] [data-understood-flags]')).toBeNull();
+    expect(document.querySelector('[data-ledger-row="a|b"] [data-understood-flags]')?.textContent).toBe('a|b|ENGINE_DISAGREES:autodock-gpu');
+  });
+
   it('one tab stop; arrows, Home and End move between rows; Enter opens the drawer; Space selects', async () => {
     vi.mocked(api.fetchLedgerPage).mockResolvedValue(page([row('a'), row('b'), row('c')]) as never);
     const { props } = setup();

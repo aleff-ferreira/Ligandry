@@ -12,6 +12,7 @@ import { planField } from '../../shared/plan';
 import { Button, EngineChip, Select, StateGlyph, TextField, cn, type StateKind } from '../../shared/ui';
 import { fetchLedgerPage, flattenLedger, ledgerKey, type LedgerQuery, type LedgerRow, type LedgerStatus } from './api';
 import type { SelectedEngine } from './model';
+import { keysForLigand } from './understood';
 
 const STATUSES: readonly LedgerStatus[] = ['all', 'needs_you', 'rigid', 'frozen_by_you', 'flags', 'failed'];
 const ROW_ESTIMATE = 64;
@@ -352,7 +353,7 @@ export function Ledger({ planId, engines, query, onQuery, auditing, onOpen, sele
                     </div>
                   );
                 }
-                const understoodHere = [...(understood ?? [])].filter((k) => k.startsWith(`${row.name}|`));
+                const understoodHere = keysForLigand(understood ?? new Set(), row.name);
                 return (
                   <div
                     key={row.name}
