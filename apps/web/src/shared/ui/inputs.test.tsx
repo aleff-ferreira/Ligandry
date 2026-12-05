@@ -2,7 +2,7 @@ import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { StrictMode, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { NumberField, SeedInput, TermHelp } from './inputs';
+import { NumberField, ResidueInput, SeedInput, TermHelp, parseResidues } from './inputs';
 
 // A field that shows a number follows the value when it changes from outside (a Reset, an Undo, a fix), and leaves the typed text alone while the value does not.
 // A development build renders every component twice (StrictMode): the field must not depend on anything written while rendering.
@@ -265,6 +265,66 @@ describe('NumberField steppers', () => {
 
   it('starts from the value when there is one, whatever the origin', async () => {
     expect((await press('Increase', { value: 2, step: 0.5, origin: -8.2 })).mock.calls[0]?.[0]).toBe(2.5);
+  });
+});
+
+// F249: the Pocket step turns a residue list into a box. The browser only checks the syntax, and its check was stricter than the server's, so "Suggest box"
+// stayed disabled, with a wrong message, for lists the server takes. The grammar is that of ligandry/pocket.py (`_RES_REF`): an optional chain of one or
+// two characters, an optional three-letter residue name, a number, an optional range end and an optional insertion code.
+describe('parseResidues mirrors the server grammar', () => {
+  it.each([
+    'A:461',
+    'A:461, B:466',
+    'A:10-20',
+    '455',
+    '12-20',
+    'AA:12',
+    'a:12',
+    'A:ALA461',
+    'ALA461',
+    'A:461A',
+    'A:-5',
+    'A:-5--3',
+    'A:12;B:3A',
+    'A:461 B:466',
+    'A:461,\nB:466',
+  ])('accepts %j', (text) => {
+    const { bad, tokens } = parseResidues(text);
+    expect(bad).toBeNull();
+    expect(tokens.length).toBeGreaterThan(0);
+  });
+
+  it('splits on commas, semicolons and spaces, and keeps each token as the server will read it', () => {
+    expect(parseResidues('A:461, B:466;A:10-20  455').tokens).toEqual(['A:461', 'B:466', 'A:10-20', '455']);
+    expect(parseResidues('').tokens).toEqual([]);
+    expect(parseResidues('  ').bad).toBeNull();
+  });
+
+  it.each([
+    ['A:', 'A:'],
+    [':12', ':12'],
+    ['A', 'A'],
+    ['A 12', 'A'],
+    ['ALA', 'ALA'],
+    ['ala461', 'ala461'],
+    ['A:461a', 'A:461a'],
+    ['A:ABCD461', 'A:ABCD461'],
+    ['AAA:12', 'AAA:12'],
+    ['A:12-', 'A:12-'],
+    ['A:--5', 'A:--5'],
+    ['A:12:13', 'A:12:13'],
+    ['A:461, x', 'x'],
+    ['A:1.5', 'A:1.5'],
+  ])('refuses %j and names %j', (text, token) => {
+    expect(parseResidues(text).bad).toBe(token);
+  });
+
+  it('a ResidueInput says nothing about a range or a chain-less number, and names the first token it cannot read', () => {
+    const { rerender } = render(<ResidueInput value="A:10-20, 455" onChange={vi.fn()} />);
+    expect(screen.queryByRole('alert')).toBeNull();
+    rerender(<ResidueInput value="A:461, banana" onChange={vi.fn()} />);
+    expect(screen.getByRole('alert').textContent).toBe('“banana” is not a residue: write chain:number, like A:461 or A:10-20');
+    expect(screen.getByText('Chain and residue number, like A:461, B:466, or a range like A:10-20')).not.toBeNull();
   });
 });
 
