@@ -537,13 +537,113 @@ def test_only_the_fetchers_that_drop_the_token_on_a_redirect_carry_it(tmp_path, 
         for item in Path(directory).iterdir() if directory and Path(directory).is_dir() else ():
             if item.name not in ("curl", "wget") and not (binaries / item.name).exists():
                 (binaries / item.name).symlink_to(item)
-    (binaries / fetcher).write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{calls}'\nexit {22 if fetcher == 'curl' else 8}\n")
+    answer = "printf 404" if fetcher == "curl" else "exit 8"                          # curl -w prints the status and exits 0; wget exits 8 on an error answer
+    (binaries / fetcher).write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{calls}'\n{answer}\n")
     (binaries / fetcher).chmod(0o755)
     env = environment(tmp_path, release, path=str(binaries), GITHUB_TOKEN="ghp_TOKEN_FOR_THE_TEST",
                       LIGANDRY_UV_BASE_URL="https://github.com/astral-sh/uv/releases/download/0.0.0")
     proc = bootstrap(tmp_path, env)
     assert proc.returncode == 5 and "answered, but the file is not there" in proc.stdout, proc.stdout + proc.stderr
     assert ("Authorization: Bearer ghp_TOKEN_FOR_THE_TEST" in calls.read_text()) is carries_token, calls.read_text()
+
+
+def path_without(tmp_path, *names):
+    """A PATH with every tool of this machine except `names`: the way to make the bootstrap pick another fetcher."""
+    binaries = tmp_path / "path-without"
+    binaries.mkdir(exist_ok=True)
+    for directory in os.environ["PATH"].split(os.pathsep):
+        for item in Path(directory).iterdir() if directory and Path(directory).is_dir() else ():
+            if item.name not in names and not (binaries / item.name).exists():
+                (binaries / item.name).symlink_to(item)
+    return str(binaries)
+
+
+class Status(http.server.SimpleHTTPRequestHandler):
+    """Answers `fail_first` requests (all of them when None) with `status`, then serves the release directory."""
+    status = 503
+    fail_first = None
+    hits = 0
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        type(self).hits += 1
+        if type(self).fail_first is None or type(self).hits <= type(self).fail_first:
+            self.send_response(type(self).status)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        super().do_GET()
+
+
+@pytest.fixture
+def statuses(release):
+    """`serve(status, fail_first)` -> the base URL of a server that answers with that status, `hits()` counts its requests."""
+    servers = []
+
+    def serve(status, fail_first=None):
+        handler = type("H", (Status,), {"status": status, "fail_first": fail_first, "hits": 0})
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), partial(handler, directory=str(release.root)))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        return types.SimpleNamespace(url=f"http://127.0.0.1:{server.server_address[1]}", handler=handler)
+
+    yield serve
+    for server in servers:
+        server.shutdown()
+
+
+FETCHERS = ["curl", "wget", "python3"]
+
+
+def without_other_fetchers(tmp_path, fetcher):
+    others = {"curl": ("wget",), "wget": ("curl",), "python3": ("curl", "wget")}[fetcher]
+    return path_without(tmp_path, *others)
+
+
+@pytest.mark.parametrize("fetcher", FETCHERS)
+@pytest.mark.parametrize("status", [503, 502, 429])
+def test_a_busy_server_is_tried_again_and_not_called_missing(tmp_path, release, statuses, fetcher, status):
+    """F118: curl -f made every HTTP error exit 22 ('the file is not there'), so a GitHub 503 ended the install on the first try with the
+    private-repository hint. A busy answer is tried three times, and the message says what the host said."""
+    if shutil.which(fetcher) is None:
+        pytest.skip(f"no {fetcher} on this machine")
+    server = statuses(status)
+    env = environment(tmp_path, release, path=without_other_fetchers(tmp_path, fetcher), LIGANDRY_UV_BASE_URL=f"{server.url}/uv")
+    proc = bootstrap(tmp_path, env)
+    assert proc.returncode == 5, proc.stdout + proc.stderr
+    assert server.handler.hits == 3, proc.stdout                                      # the three attempts of fetch()
+    assert f"answered with an error (HTTP {status})" in proc.stdout and "answered, but the file is not there" not in proc.stdout
+    assert "private" not in proc.stdout and "Nothing was installed." in proc.stdout
+
+
+@pytest.mark.parametrize("fetcher", FETCHERS)
+@pytest.mark.parametrize("status", [404, 403, 410])
+def test_a_refusal_is_reported_at_once_as_a_missing_file(tmp_path, release, statuses, fetcher, status):
+    if shutil.which(fetcher) is None:
+        pytest.skip(f"no {fetcher} on this machine")
+    server = statuses(status)
+    env = environment(tmp_path, release, path=without_other_fetchers(tmp_path, fetcher), LIGANDRY_UV_BASE_URL=f"{server.url}/uv")
+    proc = bootstrap(tmp_path, env)
+    assert proc.returncode == 5 and "127.0.0.1 answered, but the file is not there" in proc.stdout, proc.stdout + proc.stderr
+    assert server.handler.hits == 1                                                  # nothing to retry
+
+
+@pytest.mark.parametrize("fetcher", FETCHERS)
+def test_a_server_that_recovers_within_the_tries_gets_the_download(tmp_path, release, statuses, fetcher):
+    if shutil.which(fetcher) is None:
+        pytest.skip(f"no {fetcher} on this machine")
+    server = statuses(503, fail_first=2)
+    env = environment(tmp_path, release, path=without_other_fetchers(tmp_path, fetcher), LIGANDRY_UV_BASE_URL=f"{server.url}/uv",
+                      LIGANDRY_WHEEL_URL=f"{server.url}/wheel/built/{WHEEL_NAME}")
+    port = free_port()
+    try:
+        proc = bootstrap(tmp_path, env, "--no-browser", "--no-wait", "--port", str(port))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert "[ok] Package tool    uv 0.13.1 downloaded and checked" in proc.stdout
+    finally:
+        kill_leftover(tmp_path)
 
 
 def test_not_enough_disk_names_the_numbers_and_the_way_out(tmp_path, release):

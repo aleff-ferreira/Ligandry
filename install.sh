@@ -324,7 +324,8 @@ try:
     req = urllib.request.Request(url, headers=headers)
     with urllib.request.build_opener(StripAuth()).open(req, timeout=60) as r, open(dest, "wb") as f:
         f.write(r.read())
-except urllib.error.HTTPError:
+except urllib.error.HTTPError as e:
+    print(e.code)          # the shell decides what the status means: a refusal ends the download, a busy answer is tried again
     sys.exit(22)
 except Exception:
     sys.exit(7)
@@ -334,28 +335,41 @@ CURL_CA=""; WGET_CA=""
 if [ -n "${SSL_CERT_FILE:-}" ] && [ -f "$SSL_CERT_FILE" ]; then   # a company certificate store (3.3: SSL_CERT_FILE honoured)
   CURL_CA="--cacert $SSL_CERT_FILE"; WGET_CA="--ca-certificate=$SSL_CERT_FILE"
 fi
-fetch_once() {   # URL DEST -> 0 ok, 22 the host answered but has no such file, 7 unreachable
+HTTP_CODE=""     # the status the last download was answered with; empty when no complete answer came
+fetch_once() {   # URL DEST -> 0 ok, 22 the host answered and refused (no such file, no access: another try changes nothing), 7 no answer or a busy one
   GH_HDR=""
   case "$1" in
     https://github.com/*|https://api.github.com/*|https://raw.githubusercontent.com/*)
       [ -n "$GH_AUTH_TOKEN" ] && GH_HDR="Authorization: Bearer $GH_AUTH_TOKEN" ;;
   esac
+  HTTP_CODE=""; rc=0
   case "$FETCHER" in
-    curl)
+    curl)   # no -f: with it every status of 400 and above was exit 22, a 503 as 'no such file'; now curl says what the host said (F118)
       if [ -n "$GH_HDR" ]; then
         # shellcheck disable=SC2086
-        curl -fsSL $CURL_CA -H "$GH_HDR" --connect-timeout 15 --max-time 900 -o "$2" "$1" && return 0; rc=$?
+        HTTP_CODE="$(curl -sSL $CURL_CA -H "$GH_HDR" --connect-timeout 15 --max-time 900 -o "$2" -w '%{http_code}' "$1")" || rc=$?
       else
         # shellcheck disable=SC2086
-        curl -fsSL $CURL_CA --connect-timeout 15 --max-time 900 -o "$2" "$1" && return 0; rc=$?
-      fi ;;
+        HTTP_CODE="$(curl -sSL $CURL_CA --connect-timeout 15 --max-time 900 -o "$2" -w '%{http_code}' "$1")" || rc=$?
+      fi
+      if [ "$rc" != 0 ] || [ "$HTTP_CODE" = 000 ]; then HTTP_CODE=""; fi ;;
     wget)   # wget hands a custom header on to whatever host a redirect leads to (a release asset goes to a CDN), so it never carries the token (F121)
       # shellcheck disable=SC2086
-      wget -q $WGET_CA -T 15 -O "$2" "$1" && return 0; rc=$? ;;
-    *) LIGANDRY_GH_AUTH_INTERNAL="$GH_AUTH_TOKEN" python3 "$PYFETCH" "$1" "$2" && return 0; rc=$? ;;
+      wget -nv -S $WGET_CA -T 15 -O "$2" "$1" 2>"$2.hdr" || rc=$?
+      HTTP_CODE="$(sed -n 's|^ *HTTP/[0-9.]* \([0-9][0-9][0-9]\).*|\1|p' "$2.hdr" | tail -n 1)"
+      rm -f "$2.hdr" ;;
+    *) HTTP_CODE="$(LIGANDRY_GH_AUTH_INTERNAL="$GH_AUTH_TOKEN" python3 "$PYFETCH" "$1" "$2")" || rc=$? ;;
+  esac
+  case "$FETCHER:$rc:$HTTP_CODE" in
+    curl:0:2??|wget:0:*|python3:0:*) return 0 ;;
   esac
   rm -f "$2"
-  case "$FETCHER:$rc" in curl:22|wget:8|python3:22) return 22 ;; *) return 7 ;; esac
+  case "$HTTP_CODE" in
+    408|425|429|5??) return 7 ;;      # busy, rate limited, a hiccup: worth another try
+    4??) return 22 ;;                 # the host answered and said no
+  esac
+  [ "$FETCHER:$rc" = "wget:8" ] && return 22      # an error answer wget would not put a status to
+  return 7                            # no complete answer
 }
 fetch() {        # URL DEST: three attempts
   n=1
@@ -380,6 +394,9 @@ download() {     # URL DEST: exits 5 with the copy of 3.4.2 when it fails
         line "  sh ligandry-installer.sh"
         line "Or authenticate GitHub CLI first:  gh auth login" ;;
     esac
+  elif [ -n "$HTTP_CODE" ]; then
+    bad "Internet" "$LAST_HOST answered with an error (HTTP $HTTP_CODE) on all 3 tries: $1"
+    line "That is usually a busy moment on their side. Wait a few minutes, then run the same command again."
   else
     bad "Internet" "could not reach $LAST_HOST (no answer after 3 tries)"
     line "Check the connection, or set a proxy:  export HTTPS_PROXY=http://host:port"
