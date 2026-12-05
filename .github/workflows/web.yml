@@ -27,6 +27,10 @@ concurrency:
   group: web-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Nothing here writes to the repository.
+permissions:
+  contents: read
+
 defaults:
   run:
     working-directory: apps/web
@@ -72,8 +76,16 @@ jobs:
       # The message catalogue has one source (9.4); the tokens, the API types and the licence list are generated.
       - run: node scripts/gen-messages.mjs --check
       - run: npm run gen:tokens && npm run gen:api && npm run gen:licenses
-      - name: nothing generated was hand-edited
-        run: git diff --exit-code -- ../../apps/web/messages ../../apps/web/src/styles/tokens.css ../../apps/web/src/shared/theme/tokens.ts ../../apps/web/src/generated ../../packages/api-client/schema.d.ts
+      # The whole working tree, not a list of paths: a generated file that is untracked (a new one nobody added) or that the list forgot would
+      # pass `git diff --exit-code`. (src/routeTree.gen.ts is git-ignored on purpose and rebuilt by every typecheck and build.)
+      - name: nothing generated was hand-edited, or is missing from the commit
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --short
+            git --no-pager diff --stat
+            echo "::error::a generated file is not in step with its source: run npm run gen in apps/web and commit what changes"
+            exit 1
+          fi
 
   e2e:
     name: e2e (smoke, honesty, axe, gallery)

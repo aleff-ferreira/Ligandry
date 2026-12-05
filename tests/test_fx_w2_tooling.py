@@ -229,3 +229,27 @@ def test_the_python_workflow_runs_the_suite_on_every_declared_python_and_keeps_t
     shell = commands(job)
     assert "pytest -q -rs --junitxml=junit.xml" in shell                          # the skips are listed with their reasons
     assert shell.index("pytest") < shell.index("scripts/check_skip_budget.py junit.xml")    # and counted afterwards
+
+
+# ---- F315: what runs when, and with which rights ------------------------------------------------------------------------------------
+def test_the_python_workflow_runs_when_anything_pytest_reads_changes():
+    """pytest reads apps/web (the message scan, the fake API's defaults and bond roles, the fix routes), packages/api-client (the contract) and
+    setup.py (the wheel's provenance hook): a change to any of them used to skip the backend suite."""
+    triggers = workflow("python.yml")["triggers"]
+    for event in ("push", "pull_request"):
+        paths = triggers[event]["paths"]
+        for needed in ("ligandry/**", "tests/**", "scripts/**", "pyproject.toml", "setup.py", "apps/web/**", "packages/**", ".github/workflows/python.yml"):
+            assert needed in paths, (event, needed)
+
+
+@pytest.mark.parametrize("name", ["python.yml", "web.yml"])
+def test_the_checking_workflows_get_the_read_only_token(name):
+    """Nothing in them writes to the repository; without a `permissions` block they got whatever the repository's default is (release.yml
+    is the one that publishes, and has its own)."""
+    assert workflow(name)["permissions"] == {"contents": "read"}
+
+
+def test_the_generated_files_check_sees_a_file_that_is_new_as_well_as_one_that_changed():
+    """`git diff --exit-code -- <paths>` is blind to a generated file that is untracked and to any path the list forgot."""
+    shell = commands(workflow("web.yml")["jobs"]["generated"])
+    assert "git status --porcelain" in shell and "git diff --exit-code" not in shell

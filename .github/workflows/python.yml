@@ -2,6 +2,8 @@
 name: python
 
 # `push` means `main`: a push to a branch with a pull request used to run everything twice (the `push` run and the `pull_request` run).
+# The paths are everything pytest reads: the package, the tests, the scripts, the build files (setup.py is the wheel's provenance hook), and
+# two trees of the interface (the message scan, the fake API's recorded documents and the fix routes in apps/web; the contract in packages).
 on:
   push:
     branches: [main]
@@ -10,8 +12,11 @@ on:
       - 'tests/**'
       - 'scripts/**'
       - 'pyproject.toml'
+      - 'setup.py'
       - 'install.sh'
       - 'CITATION.cff'
+      - 'apps/web/**'
+      - 'packages/**'
       - '.github/workflows/python.yml'
   pull_request:
     paths:
@@ -19,10 +24,17 @@ on:
       - 'tests/**'
       - 'scripts/**'
       - 'pyproject.toml'
+      - 'setup.py'
       - 'install.sh'
       - 'CITATION.cff'
+      - 'apps/web/**'
+      - 'packages/**'
       - '.github/workflows/python.yml'
   workflow_dispatch:
+
+# Nothing here writes to the repository.
+permissions:
+  contents: read
 
 concurrency:
   group: python-${{ github.workflow }}-${{ github.ref }}
