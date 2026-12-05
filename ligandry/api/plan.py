@@ -43,10 +43,20 @@ from .jobs import (EndEvent, JobEvent, JobFinishedEvent, JobLogEvent, JobProgres
 
 router = APIRouter(prefix="/api", tags=["plan"])
 LEDGER_STATUSES = ("all", "needs_you", "rigid", "frozen_by_you", "flags", "failed")
-SORTABLE = {"name": lambda r: r["name"].lower(), "free": lambda r: (r.get("free") is None, r.get("free") or 0),
-            "rdkit_strict": lambda r: (r.get("rdkit_strict") is None, r.get("rdkit_strict") or 0),
-            "atoms": lambda r: (r.get("atoms") is None, r.get("atoms") or 0),
-            "prep_seconds": lambda r: ((r.get("prep") or {}).get("seconds") is None, (r.get("prep") or {}).get("seconds") or 0)}
+# What a ledger row sorts by; None when the row has no such figure yet (not audited, outside the sample, preparation failed).
+SORTABLE = {"name": lambda r: r["name"].lower(), "free": lambda r: r.get("free"), "rdkit_strict": lambda r: r.get("rdkit_strict"),
+            "atoms": lambda r: r.get("atoms"), "prep_seconds": lambda r: (r.get("prep") or {}).get("seconds")}
+
+
+def sort_ledger(rows: List[Dict[str, Any]], sort: str) -> List[Dict[str, Any]]:
+    """`sort` is a key of `SORTABLE`, with `-` in front for descending. The rows that have no figure for a numeric key come after the
+    rows that have one in both directions (a descending sort that put them first buried the highest counts behind them), in the order the
+    ledger holds them; ties keep that order too."""
+    key, descending = sort.lstrip("-"), sort.startswith("-")
+    value = SORTABLE[key]
+    if key == "name":
+        return sorted(rows, key=value, reverse=descending)
+    return sorted((r for r in rows if value(r) is not None), key=value, reverse=descending) + [r for r in rows if value(r) is None]
 WHATIF_CLASSES = (("polar_h", "polar_h_rotors", "OH and NH hydrogens (polar-H)"), ("symmetric_top", "symmetric_tops", "Symmetric groups"),
                   ("ester", "esters", "Esters"))
 
@@ -196,7 +206,7 @@ def plan_ligands(plan_id: str, status: str = Query("all"), engine: Optional[str]
     rows = plans().ledger(plan_id)
     needle = (q or "").lower()
     rows = [r for r in rows if _row_matches(r, status, engine) and (not needle or needle in r["name"].lower())]
-    rows.sort(key=SORTABLE[key], reverse=sort.startswith("-"))
+    rows = sort_ledger(rows, sort)
     view = f"sort={sort};status={status};engine={engine or ''};q={q or ''}"
     offset = decode_cursor(cursor, view)
     page = rows[offset:offset + limit]
