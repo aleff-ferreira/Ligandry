@@ -57,7 +57,8 @@ export function MoleculeSetsPage() {
 
       {isPending ? (
         <Skeleton lines={4} label={copy('ui.state.loading')} />
-      ) : (data?.length ?? 0) === 0 ? (
+      ) : data === undefined ? null : data.length === 0 ? (
+        // "No molecule sets yet." is a statement about the server's answer: after a failure there is no answer, and the error above is all the page says.
         <EmptyState
           illustration="no-molecules"
           sentence={copy('ui.molsets.empty')}
