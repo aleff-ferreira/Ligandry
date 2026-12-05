@@ -131,13 +131,13 @@ test.describe('NEW.FLEX flows', () => {
     const section = page.locator('[data-sampled-audit]');
     await expect(section.locator('[data-sampled-text]')).toHaveText('We checked a stratified sample of 1 of 6 molecules (seed 7). The rest are checked as they are prepared.');
     const radios = section.getByRole('radio');
-    await expect(radios).toHaveCount(3);
-    for (let i = 0; i < 3; i += 1) await expect(radios.nth(i)).not.toBeChecked();
+    await expect(radios).toHaveCount(2);                                                    // the two answers a screen carries out; none waits for a Decision (F257)
+    for (let i = 0; i < 2; i += 1) await expect(radios.nth(i)).not.toBeChecked();
     await expect(section.getByText('Start stays blocked until you choose.')).toBeVisible();
     await expect(ledgerRow(page, 'muscone').locator('[data-col="free"]')).toContainText('waiting for the audit');
-    await section.getByRole('radio', { name: /pause the screen and ask me/ }).check();
+    await section.getByRole('radio', { name: /skip them and list them/ }).check();
     await expect.poll(() => patches(mock).length).toBeGreaterThan(0);
-    expect(patches(mock).at(-1)).toMatchObject({ over_limit_remainder: 'pause_and_ask' });
+    expect(patches(mock).at(-1)).toMatchObject({ over_limit_remainder: 'skip_and_list' });
   });
 
   test('the GNINA file switch reads the plan and edits the draft (FX-16)', async ({ page }) => {

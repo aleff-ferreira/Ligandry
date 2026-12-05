@@ -150,14 +150,16 @@ def prep_failed(name: str, error: str, code: str) -> Decision:
 
 
 def over_limit_remainder(engine_names: str, limit: str) -> Decision:
+    """What happens to the molecules a sampled audit did not check, when they turn out to exceed an engine's limit once the run prepares them.
+    Two answers, and the run does what each one says (`runner.Campaign._run_engine`): there is no third that waits for the person."""
     did = "over_limit_remainder"
     return Decision(
         id=did, kind="over_limit_remainder", affects=Affects(ligands=0), required=True, step="review",
         question=copy.REMAINDER_QUESTION.format(engines=engine_names, limit=limit),
         options=[
-            _option(did, "skip_and_list", "skip them and list them", "They stay in the tables as skipped (your choice)."),
-            _option(did, "fail_visibly", "fail them visibly", "They get a failed row with the engine's own message."),
-            _option(did, "pause_and_ask", "pause the screen and ask me", "The screen waits with the open Decision on its Live page."),
+            _option(did, "skip_and_list", "skip them and list them",
+                    "The engine whose limit they exceed does not get them; they are listed as skipped (your choice) among the problems."),
+            _option(did, "fail_visibly", "fail them visibly", "They are sent to the engine, which refuses them: they get a failed row with its own message."),
         ])
 
 

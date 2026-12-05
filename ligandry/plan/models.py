@@ -422,6 +422,14 @@ class DecisionAnswer(BaseModel):
     reason: Optional[str] = None
 
 
+# What can be answered to "the molecules a sampled audit did not check turn out to exceed an engine's limit": the two answers the runner carries out
+# (skip them for that engine and list them, or send them to the engine and let its own refusal fill their rows). `pause_and_ask` was offered once and
+# nothing could carry it out (no run waits for an answer, no route takes one), so it is not an answer any more: a new request that names it is refused,
+# and a draft or a Plan an earlier version stored with it reads as not answered (`plan.store.without_retired_answers`).
+REMAINDER_ANSWERS = ("skip_and_list", "fail_visibly")
+RETIRED_REMAINDER_ANSWERS = ("pause_and_ask",)
+
+
 class TrustChecks(BaseModel):
     model_config = ConfigDict(extra="forbid")
     redock: bool = False
@@ -450,7 +458,7 @@ class Draft(BaseModel):
     decisions: Dict[str, DecisionAnswer] = Field(default_factory=dict)
     acks: List[Ack] = Field(default_factory=list)
     trust_checks: TrustChecks = Field(default_factory=TrustChecks)
-    over_limit_remainder: Optional[Literal["skip_and_list", "fail_visibly", "pause_and_ask"]] = None
+    over_limit_remainder: Optional[Literal["skip_and_list", "fail_visibly"]] = None
     plan: Optional[Dict[str, Any]] = None       # read-only: {plan_id, plan_hash, at}
     needs_you: int = 0                          # read-only
     audit: AuditDraft = Field(default_factory=AuditDraft)
@@ -458,6 +466,15 @@ class Draft(BaseModel):
     created: Optional[str] = None               # legacy twins of created_at / updated_at
     updated: Optional[str] = None
     version: int = 0
+
+    @field_validator("decisions")
+    @classmethod
+    def _the_remainder_is_not_answered_with_a_retired_option(cls, value: Dict[str, DecisionAnswer]) -> Dict[str, DecisionAnswer]:
+        answer = value.get("over_limit_remainder")
+        if answer is not None and answer.option in RETIRED_REMAINDER_ANSWERS:
+            raise ValueError(f"over_limit_remainder: {answer.option!r} is not an answer any more, a screen cannot pause and ask; "
+                             f"choose one of {', '.join(REMAINDER_ANSWERS)}")
+        return value
 
     @model_validator(mode="after")
     def _aliases(self) -> "Draft":
@@ -472,7 +489,7 @@ class Draft(BaseModel):
         if answer is None:
             if self.over_limit_remainder:
                 self.decisions["over_limit_remainder"] = DecisionAnswer(option=self.over_limit_remainder)
-        elif answer.option in ("skip_and_list", "fail_visibly", "pause_and_ask"):
+        elif answer.option in REMAINDER_ANSWERS:
             self.over_limit_remainder = answer.option                     # type: ignore[assignment]
         return self
 

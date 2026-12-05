@@ -183,16 +183,16 @@ test.describe('NEW.REVIEW', () => {
     await expect(remainder).toContainText('We checked a stratified sample of 500 of 16,212 molecules (seed 7). The rest are checked as they are prepared.');
     await expect(start(page)).toHaveText('Start blocked: 1 question about the molecules not checked yet');
     const radios = remainder.getByRole('radio');
-    await expect(radios).toHaveCount(3);
+    await expect(radios).toHaveCount(2);                                                    // the two answers a screen carries out; none waits for a Decision (F257)
     for (const radio of await radios.all()) await expect(radio).not.toBeChecked();
     await start(page).click({ force: true });
     await expect(radios.first()).not.toBeChecked();
     expect(post(double, '/api/runs')).toHaveLength(0);
 
-    await remainder.getByRole('radio', { name: 'pause the screen and ask me' }).check();
+    await remainder.getByRole('radio', { name: 'skip them and list them' }).check();
     await expect(start(page)).toHaveAttribute('data-launch', 'ready', { timeout: 8000 });
-    await expect(bar(page)).toContainText('Molecules over the limit found later: the screen pauses and asks (your choice).');
-    expect((double.drafts.values().next().value as { over_limit_remainder: string }).over_limit_remainder).toBe('pause_and_ask');
+    await expect(bar(page)).toContainText('Molecules over the limit found later: skipped and listed (your choice).');
+    expect((double.drafts.values().next().value as { over_limit_remainder: string }).over_limit_remainder).toBe('skip_and_list');
   });
 
   test('AC-NEW.REVIEW-07: heads-ups are grouped by cause, at most five show with a count of the rest, and a blocker is never hidden', async ({ page }) => {
