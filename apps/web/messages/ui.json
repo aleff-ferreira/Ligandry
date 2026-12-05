@@ -589,7 +589,7 @@
   "ui.settings.network.state_offline": "Offline since {since}",
   "ui.settings.privacy.intro": "Ligandry sends nothing unless you use one of these.",
   "ui.settings.privacy.pdb_fetch": "PDB fetch",
-  "ui.settings.privacy.pdb_fetch_sends": "the 4-character id",
+  "ui.settings.privacy.pdb_fetch_sends": "the 4-character PDB id or AlphaFold accession",
   "ui.settings.privacy.msa": "Boltz-2 alignment server",
   "ui.settings.privacy.msa_sends": "your protein's sequence",
   "ui.settings.privacy.updates": "Update checks",

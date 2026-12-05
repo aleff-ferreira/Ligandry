@@ -103,7 +103,7 @@ def test_sessions_slide_with_use_and_expire_after_30_days_of_silence(signed, mon
 def test_a_wrong_host_is_refused_even_with_a_cookie(signed):
     r = signed.get("/api/runs", headers={"Host": "evil.example:8000"})
     assert r.status_code == 403 and r.json()["code"] == "E_ORIGIN"                  # contract 1.1: Host or Origin -> E_ORIGIN
-    assert "127.0.0.1:8000" in r.json()["cause"]
+    assert "evil.example:8000" in r.json()["cause"]                                 # what the request named; the names Ligandry does answer to are not listed (F146)
     assert signed.post(STOP_PATH, headers={"Host": "127.0.0.1:9000"}).status_code == 403    # wrong port
     for host in ("127.0.0.1:8000", "localhost:8000", "[::1]:8000"):
         assert signed.get("/api/runs", headers={"Host": host}).status_code == 200, host
