@@ -17,7 +17,7 @@ Evidence = Literal["measured_here", "your_history", "engine_docs", "estimate", "
 Honour = Literal["honoured", "changed", "n/a"]
 DecisionKind = Literal["over_limit", "rigid_ack", "rigid_body_found", "supplied_pdbqt", "engine_cannot_honour",
                        "hetero_group", "nonstandard_residue", "msa_server", "box_conflict", "over_limit_remainder",
-                       "prep_failed", "metal_model"]
+                       "prep_failed", "metal_model", "salts"]
 StepId = Literal["target", "pocket", "molecules", "engines", "flexibility", "review"]
 PresetId = Literal["fast_triage", "balanced", "max_accuracy", "custom"]
 ReadsFile = Literal["pdbqt", "sdf", "mol2", "pdb", "smiles"]
