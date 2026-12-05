@@ -28,6 +28,21 @@ export function isActive(status: InstallState['status'] | undefined): boolean {
   return status === 'running' || status === 'paused' || status === 'needs_input' || status === 'cancelling';
 }
 
+/**
+ * How long the install has worked, in seconds, from the server's own timings: what its finished steps took plus how long the running step has
+ * run so far (`progress.elapsed_s`, measured there with a monotonic clock). Never this browser's clock minus a timestamp the server wrote: the
+ * two clocks disagree after a sleep and on WSL2, and a long build would show time that did not pass.
+ */
+export function installWorkedSeconds(install: InstallState): number {
+  let seconds = 0;
+  for (const component of install.components) {
+    for (const step of component.steps) {
+      seconds += step.status === 'running' || step.status === 'retrying' ? (step.progress.elapsed_s ?? 0) : (step.duration_s ?? 0);
+    }
+  }
+  return seconds;
+}
+
 export interface InstallStreamResult {
   /** Lines that arrived on the stream, keyed by their line number in the log file. */
   lines: Map<number, LogLine>;
