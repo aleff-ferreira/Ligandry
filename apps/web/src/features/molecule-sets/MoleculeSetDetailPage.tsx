@@ -4,12 +4,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useMemo, useRef, useState } from 'react';
-import { api, asAppError, keys, libraryProblemsQuery, libraryQuery, normalizeLigandPage, unwrap } from '../../shared/api';
+import { api, asAppError, draftsQuery, keys, libraryProblemsQuery, libraryQuery, normalizeLigandPage, unwrap } from '../../shared/api';
 import { formatCount, formatDecimal } from '../../shared/lib';
 import { copy } from '../../shared/messages';
 import { apiTransport } from '../../shared/plan';
 import { useBreadcrumb } from '../../shared/shell';
-import { Banner, Button, ErrorPanel, Skeleton, Tag, TextField, useToast } from '../../shared/ui';
+import { Banner, Button, Dialog, ErrorPanel, Skeleton, Tag, TextField, useToast } from '../../shared/ui';
 
 export function MoleculeSetDetailPage() {
   const { id = 'lib-example' } = useParams({ strict: false }) as { id?: string };
@@ -18,10 +18,13 @@ export function MoleculeSetDetailPage() {
   const toast = useToast();
   const [search, setSearch] = useState('');
   const [showProblems, setShowProblems] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const parentRef = useRef<HTMLDivElement>(null);
 
   const { data, error, isPending, refetch } = useQuery(libraryQuery(id));
   const problems = useQuery({ ...libraryProblemsQuery(id), enabled: showProblems, retry: false });
+  // The drafts that use this set, for the confirmation: a delete leaves them pointing at nothing, and the dialog says so.
+  const drafts = useQuery(draftsQuery());
 
   const lib = data && 'name' in data ? data : null;
   useBreadcrumb([{ label: copy('ui.molsets.title'), href: '/molecules' }, { label: lib?.name ?? id }]);
@@ -38,6 +41,8 @@ export function MoleculeSetDetailPage() {
       toast(copy('plan.molecules.detail.deleted'));
       void navigate({ to: '/molecules' });
     },
+    // A refusal (a screen started with this set meanwhile) is shown on the page, not behind the dialog.
+    onError: () => setConfirming(false),
   });
 
   const allItems = useMemo(() => {
@@ -106,6 +111,7 @@ export function MoleculeSetDetailPage() {
 
   const funnel = lib?.funnel;
   const usedCount = (lib as { used_by?: string[] } | null)?.used_by?.length ?? 0;
+  const draftsUsing = (drafts.data ?? []).filter((d) => d.status === 'draft' && d.molecules?.library_id === id);
   const rawSupplied = (lib as { supplied_pdbqt?: number | { count?: number; rigid?: number } } | null)?.supplied_pdbqt;
   const suppliedCount = typeof rawSupplied === 'number' ? rawSupplied : (rawSupplied?.count ?? 0);
   const suppliedRigid = typeof rawSupplied === 'number' ? rawSupplied : (rawSupplied?.rigid ?? 0);
@@ -134,17 +140,48 @@ export function MoleculeSetDetailPage() {
           <Button
             variant="danger"
             size="sm"
-            onClick={() => remove.mutate()}
-            loading={remove.isPending}
+            onClick={() => setConfirming(true)}
             disabledReason={usedCount > 0 ? copy('plan.molecules.detail.in_use_reason', { count: formatCount(usedCount) }) : undefined}
+            disabledFix={usedCount > 0 ? { label: copy('plan.molecules.detail.open_screens'), onClick: () => void navigate({ to: '/screens' }) } : undefined}
           >
-            {remove.isPending ? copy('plan.molecules.detail.deleting') : copy('plan.molecules.detail.delete')}
+            {copy('plan.molecules.detail.delete')}
           </Button>
         </div>
       </div>
 
       {startScreen.error ? <ErrorPanel error={asAppError(startScreen.error)} /> : null}
       {remove.error ? <ErrorPanel error={asAppError(remove.error)} /> : null}
+
+      <Dialog
+        open={confirming}
+        onOpenChange={(open) => {
+          if (!remove.isPending) setConfirming(open);
+        }}
+        title={copy('plan.molecules.detail.delete_title', { name: lib?.name ?? id })}
+        description={copy('plan.molecules.detail.delete_body')}
+        actions={
+          <>
+            <Button onClick={() => setConfirming(false)}>{copy('ui.action.cancel')}</Button>
+            <Button variant="danger" onClick={() => remove.mutate()} loading={remove.isPending}>
+              {remove.isPending ? copy('plan.molecules.detail.deleting') : copy('plan.molecules.detail.delete_confirm')}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-2 text-sm text-ink-2">
+          <p>{copy('plan.molecules.detail.delete_count', { count: formatCount(data.total) })}</p>
+          {draftsUsing.length > 0 ? (
+            <div className="space-y-1">
+              <p>{copy('plan.molecules.detail.delete_drafts', { count: draftsUsing.length })}</p>
+              <ul className="max-h-32 list-inside list-disc overflow-auto">
+                {draftsUsing.map((d) => (
+                  <li key={d.id}>{d.name}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </div>
+      </Dialog>
 
       {suppliedCount > 0 ? (
         <Banner kind="heads_up" title={copy('plan.molecules.pdbqt_banner_title')}>
