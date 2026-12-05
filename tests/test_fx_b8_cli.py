@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -85,6 +86,44 @@ def prepared_at(home: Path) -> "updater.PreparedUpdate":
     wheel.write_bytes(b"wheel")
     return updater.PreparedUpdate(launcher_py=home / "prefix" / "envs" / "launcher" / "bin" / "python", uv_cmd="uv", wheel_path=wheel,
                                   sha256="0" * 64, target_version="9.9.9", tmp_dir=work)
+
+
+# ---- F125: status and list tell installed from working ----------------------------------------------------------------------------
+BROKEN = {"name": "GNINA", "group": "engine", "health": {"state": "cannot_start", "code": "E_GLIBC_TOO_OLD", "kind": "check_command",
+                                                          "message": "needs glibc 2.35; this system has 2.31"}}
+
+
+def record(home, **entries):
+    Prefix(home / "prefix").write_state({"core": {"name": "Core", "group": "core", "health": {"state": "verified"}}, **entries})
+
+
+def test_status_says_which_installed_parts_cannot_start_and_exits_non_zero(home, capsys):
+    record(home, gnina=BROKEN, seqkit={"name": "seqkit", "group": "extra", "health": {"state": "unverified"}})
+    assert cli.main(["status"]) == 1
+    out = capsys.readouterr().out
+    assert "  [ok] core" in out and "  [ok] seqkit" in out
+    assert "[ok] gnina" not in out
+    assert "  [!!] gnina" in out and "cannot start" in out and "needs glibc 2.35; this system has 2.31" in out and "E_GLIBC_TOO_OLD" in out
+
+
+def test_status_of_a_healthy_install_is_unchanged(home, capsys):
+    record(home)
+    assert cli.main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "  [ok] core" in out and "[!!]" not in out
+    assert cli.main(["--prefix", str(home / "elsewhere"), "status"]) == 0 and "(nothing installed)" in capsys.readouterr().out
+
+
+def test_list_does_not_mark_a_part_that_cannot_start_as_installed(home, capsys):
+    record(home, gnina=BROKEN)
+    assert cli.main(["list"]) == 0
+    rows = {m.group(3): m.group(1) for m in (re.match(r"^\[(.)\] \[(..)\] (\S+)", line) for line in capsys.readouterr().out.splitlines()) if m}
+    assert rows["core"] == "x" and rows["seqkit"] == " "
+    assert rows["gnina"] == "!"                                              # installed, but it cannot start: not an `x`
+    assert cli.main(["list", "--json"]) == 0
+    listed = {row["id"]: row for row in json.loads(capsys.readouterr().out)}
+    assert listed["gnina"]["installed"] is True and listed["gnina"]["health"] == "cannot_start"
+    assert listed["core"]["health"] == "verified" and listed["seqkit"]["installed"] is False and listed["seqkit"]["health"] is None
 
 
 # ---- F120: a relative --prefix --------------------------------------------------------------------------------------------------
