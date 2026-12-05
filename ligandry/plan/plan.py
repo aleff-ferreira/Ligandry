@@ -114,10 +114,16 @@ def file_sha(path: Path) -> str:
 
 
 def audit_seconds(job: Any) -> Optional[float]:
-    """How long an audit job took, from its wall-clock start and finish: never negative, because the wall clock can step back during a job."""
-    if not job or not job.finished:
+    """How long an audit job took: the job's own duration, measured with a monotonic clock, or (for a job that has none) the wall-clock
+    difference of its start and finish. Never negative, because the wall clock can step back during a job."""
+    if not job:
         return None
-    return round(max(0.0, job.finished - job.started), 2)
+    seconds = getattr(job, "seconds", None)
+    if seconds is None:
+        if not getattr(job, "finished", None) or getattr(job, "started", None) is None:
+            return None
+        seconds = job.finished - job.started
+    return round(max(0.0, seconds), 2)
 
 
 def default_receptor_resolver(target) -> Optional[ReceptorInfo]:
