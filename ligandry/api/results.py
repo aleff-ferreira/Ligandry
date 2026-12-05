@@ -690,7 +690,8 @@ def _ranking_in_force(run: Dict[str, Any], table: shaped.ResultsTable, preset: O
                       weights: Optional[str]) -> Optional[Tuple[List[Term], str, str]]:
     """(terms, method, source) of the ranking a request is made under, or None for the engines' own ranking.
 
-    What the request names wins, `weights` before `preset` (the method is `minmax` unless it names one). A request that names neither is
+    What the request names wins, `weights` before `preset`. The method is the one the request names; else, for a preset, the one its recipe
+    declares (`GET /consensus/presets`: `rrf` for `cofold_induced_fit` and `tri_paradigm`); else `minmax`. A request that names neither is
     ranked by the recipe saved for the screen (`POST /ranking`, API_CONTRACT 8.13), with the method it was saved with: saving is what
     makes a recipe the ranking of its screen, so the table, the CSV, the export and the report all follow it (UX_SPEC 6.6: the server
     recomputes, so exports match exactly)."""
@@ -699,7 +700,7 @@ def _ranking_in_force(run: Dict[str, Any], table: shaped.ResultsTable, preset: O
     if weights:
         return _parse_weights(weights, table), method or "minmax", "weights"
     if preset:
-        return _preset_terms(preset), method or "minmax", "preset"
+        return _preset_terms(preset), method or consensus.recipe_method(preset), "preset"
     saved = store().get_ranking(run["id"])
     if saved and saved.get("terms"):
         return _terms_of(saved), method or saved.get("method") or "minmax", "saved"
