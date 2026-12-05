@@ -87,6 +87,22 @@ def prepared_at(home: Path) -> "updater.PreparedUpdate":
                                   sha256="0" * 64, target_version="9.9.9", tmp_dir=work)
 
 
+# ---- F120: a relative --prefix --------------------------------------------------------------------------------------------------
+def test_a_relative_prefix_is_made_absolute_before_the_server_inherits_it(home, monkeypatch):
+    """The detached server starts in the data folder: a relative LIGANDRY_HOME would name another folder there."""
+    monkeypatch.chdir(home)
+    parsed = cli.build_parser().parse_args(["--prefix", "rel/prefix", "status"])
+    assert cli._prefix(parsed).root == home / "rel" / "prefix"
+    assert cli._prefix(cli.build_parser().parse_args(["--prefix", "~/mine", "status"])).root == home / "userhome" / "mine"
+    seen = {}
+    monkeypatch.setattr(cli, "cmd_open", lambda args: seen.update(home=os.environ.get("LIGANDRY_HOME")) or 0)
+    assert cli.main(["open", "--prefix", "rel/prefix"]) == 0
+    assert seen["home"] == str(home / "rel" / "prefix")
+    monkeypatch.setenv("LIGANDRY_HOME", "elsewhere")                         # the environment variable is held to the same rule
+    assert cli.main(["open"]) == 0
+    assert seen["home"] == str(home / "elsewhere")
+
+
 # ---- F123: update --yes --------------------------------------------------------------------------------------------------------
 def test_a_failed_update_check_of_the_preconditions_leaves_the_running_server_alone(update_env, fake_server, capsys):
     """No managed launcher (a git checkout, E_DEV_INSTALL) is known before anything is downloaded; it must not cost the user their server."""

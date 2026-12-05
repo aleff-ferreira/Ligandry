@@ -489,6 +489,30 @@ def test_versions_are_compared_number_by_number(a, b, newer):
     assert proc.stdout.strip() == ("yes" if newer else "no"), proc.stderr
 
 
+@pytest.mark.parametrize("how", ["env", "option", "tilde"])
+def test_a_relative_or_tilde_prefix_is_made_absolute_so_the_link_and_the_server_find_it(tmp_path, release, how):
+    """F120: PREFIX stayed relative, so ~/.local/bin/ligandry was a symlink to 'relprefix/envs/launcher/bin/ligandry' (relative to ~/.local/bin:
+    dangling) and the hand-over exported a relative LIGANDRY_HOME to a server that starts in the data folder."""
+    port = free_port()
+    want = {"env": tmp_path / "relprefix", "option": tmp_path / "relprefix", "tilde": tmp_path / "home" / "elsewhere"}[how]
+    extra = {"env": {"LIGANDRY_HOME": "relprefix"}, "option": {}, "tilde": {"LIGANDRY_HOME": "~/elsewhere"}}[how]
+    flags = ("--prefix", "relprefix") if how == "option" else ()
+    env = environment(tmp_path, release, **extra)
+    if how == "option":
+        env.pop("LIGANDRY_HOME")
+    try:
+        proc = bootstrap(tmp_path, env, "--no-browser", "--no-wait", "--port", str(port), *flags)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        link = tmp_path / "home" / ".local" / "bin" / "ligandry"
+        assert os.path.isabs(os.readlink(link)) and os.readlink(link) == str(want / "envs" / "launcher" / "bin" / "ligandry")
+        assert link.exists()                                                           # not dangling
+        assert (want / "bin" / "uv").exists() and not (tmp_path / "home" / ".local" / "bin" / "relprefix").exists()
+        stop = subprocess.run([str(link), "stop"], env=env, capture_output=True, text=True, timeout=60)
+        assert stop.returncode == 0, stop.stdout + stop.stderr
+    finally:
+        kill_leftover(tmp_path)
+
+
 def test_an_upgrade_whose_download_fails_keeps_the_working_launcher(tmp_path, release):
     seeded = seed_old_launcher(tmp_path)
     env = environment(tmp_path, release, LIGANDRY_WHEEL_URL=f"{release.url}/wheel/nowhere/{WHEEL_NAME}")
