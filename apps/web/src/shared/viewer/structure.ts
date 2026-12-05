@@ -214,21 +214,68 @@ export function parseStructure(raw: string | null | undefined): Structure {
       stated.push(bond.a, bond.b);
       orders.push(Math.min(3, bond.order));
     }
-    return {
-      count,
-      xyz,
-      z: Uint8Array.from(zs),
-      names,
-      residueOf: Int32Array.from(residueOf),
-      residues,
-      statedBonds: stated.length ? Int32Array.from(stated) : null,
-      bondOrders: stated.length ? Uint8Array.from(orders) : null,
-      stats: { atoms: count, hydrogens, waters, chains, residues: residues.length },
-      bounds: boundsOf(xyz, count),
-      format: 'pdb',
-    };
+    return withAppendedSdf(
+      {
+        count,
+        xyz,
+        z: Uint8Array.from(zs),
+        names,
+        residueOf: Int32Array.from(residueOf),
+        residues,
+        statedBonds: stated.length ? Int32Array.from(stated) : null,
+        bondOrders: stated.length ? Uint8Array.from(orders) : null,
+        stats: { atoms: count, hydrogens, waters, chains, residues: residues.length },
+        bounds: boundsOf(xyz, count),
+        format: 'pdb',
+      },
+      lines,
+    );
   }
   return parseSdf(lines);
+}
+
+/**
+ * An SDF block that follows PDB records in one text (a receptor and a pose joined) is one more group, a ligand `LIG` of chain L, with the bonds the SDF states
+ * renumbered after the receptor's atoms. Skipped, it left a PDB that had no ligand, without a word (N050).
+ */
+function withAppendedSdf(pdb: Structure, lines: string[]): Structure {
+  let counts = -1;
+  for (let i = 3; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (/V2000\s*$/.test(line) && Number(line.slice(0, 3)) > 0) {
+      counts = i;
+      break;
+    }
+  }
+  if (counts < 0) return pdb;
+  const sdf = parseSdf(lines.slice(counts - 3));
+  if (sdf.count === 0) return pdb;
+  const n = pdb.count;
+  const total = n + sdf.count;
+  const xyz = new Float32Array(3 * total);
+  xyz.set(pdb.xyz);
+  xyz.set(sdf.xyz, 3 * n);
+  const z = new Uint8Array(total);
+  z.set(pdb.z);
+  z.set(sdf.z, n);
+  const residueOf = new Int32Array(total);
+  residueOf.set(pdb.residueOf);
+  residueOf.fill(pdb.residues.length, n);
+  const pairs = [...(pdb.statedBonds ?? []), ...Array.from(sdf.statedBonds ?? [], (index) => index + n)];
+  const orders = [...(pdb.bondOrders ?? []), ...(sdf.bondOrders ?? [])];
+  return {
+    count: total,
+    xyz,
+    z,
+    names: [...pdb.names, ...sdf.names],
+    residueOf,
+    residues: [...pdb.residues, { ...sdf.residues[0]!, start: n, end: total }],
+    statedBonds: pairs.length ? Int32Array.from(pairs) : null,
+    bondOrders: orders.length ? Uint8Array.from(orders) : null,
+    stats: { ...pdb.stats, atoms: total, hydrogens: pdb.stats.hydrogens + sdf.stats.hydrogens, residues: pdb.stats.residues + 1 },
+    bounds: boundsOf(xyz, total),
+    format: 'pdb',
+  };
 }
 
 /** The first molecule of a V2000 SDF or MOL block. */

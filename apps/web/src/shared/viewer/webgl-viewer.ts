@@ -32,7 +32,7 @@ import { createCssReader, parseColor, type CssReader, type RGB } from './color';
 import { readRendererInfo } from './gl/info';
 import { makeFrame, slabFeatherOf, slabNearOf } from './gl/frame';
 import { Renderer, type Frame } from './gl/renderer';
-import { MEASURE_ATOMS, candidateOrder, measurementOf, stepIndex, type Candidate } from './measure';
+import { MEASURE_ATOMS, candidateOrder, measurementOf, stepIndex, type Candidate, type HeteroPicks } from './measure';
 import { vdistance, vdot, vlength } from './math';
 import { niceScaleBar, TRIAD_RADIUS } from './overlay';
 import { buildPalette, ENGINE_SLOT, SLOT, slotColor, type Palette } from './palette';
@@ -108,7 +108,15 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
   const context = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, stencil: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
   if (!context) throw new Error('viewer: WebGL 2 is not available');
   const gl: WebGL2RenderingContext = context;
-  let renderer: Renderer | null = new Renderer(gl);
+  let renderer: Renderer | null;
+  try {
+    renderer = new Renderer(gl);
+  } catch (error) {
+    // No viewer is made, so nothing will dispose this context. The stage that failed is taken out of the page and Try again makes a new canvas, so the
+    // context has no use left: it goes back to the browser (which keeps about sixteen) instead of waiting for the collector (N010).
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    throw error;
+  }
   let lost = false;
   let disposed = false;
 
@@ -513,6 +521,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     receptorText = text;
     receptorStructure = text ? parseStructure(text) : null;
     receptor = receptorStructure && receptorStructure.count > 0 ? buildReceptor(receptorStructure) : null;
+    candidates = null;                                  // the keyboard walk includes the receptor's hetero atoms
     renderer?.setPart('receptor', receptor ? receptor.part : null);
   }
 
@@ -814,15 +823,24 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     addChosen({ pick: hit, xyz: hit.info.xyz });
   }
 
-  // The keyboard walk: every atom of the shown poses, then the pocket residues' atoms nearest first.
+  // The keyboard walk: every atom of the shown poses, then the pocket residues' atoms nearest first, then the receptor's hetero atoms (cofactors, metals, ions)
+  // nearest first: they are drawn and the pointer picks them, so the keyboard must reach them (N009).
+  function heteroPicks(): HeteroPicks | undefined {
+    const set = receptor?.part.picks;
+    if (!set) return undefined;
+    const indexes: number[] = [];
+    for (let i = 0; i < set.count; i += 1) if (set.describe(i).kind === 'atom') indexes.push(i);
+    return indexes.length > 0 ? { centers: set.centers, indexes } : undefined;
+  }
+
   function candidateList(): Candidate[] {
-    if (!candidates) candidates = candidateOrder(livePoses().map((p) => p.part.picks.count), pocket?.picks.centers ?? new Float32Array(0), pocket?.picks.count ?? 0, pocketFocus);
+    if (!candidates) candidates = candidateOrder(livePoses().map((p) => p.part.picks.count), pocket?.picks.centers ?? new Float32Array(0), pocket?.picks.count ?? 0, pocketFocus, heteroPicks());
     return candidates;
   }
 
   function pickOf(c: Candidate): Pick | null {
     const live = livePoses();
-    const set = c.group < live.length ? live[c.group]!.part.picks : pocket?.picks;
+    const set = c.group < live.length ? live[c.group]!.part.picks : c.group === live.length ? pocket?.picks : receptor?.part.picks;
     if (!set || c.index >= set.count) return null;
     return { set, index: c.index, info: set.describe(c.index) };
   }

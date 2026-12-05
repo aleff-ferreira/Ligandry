@@ -24,6 +24,7 @@ export interface PocketDiagram2DProps {
 }
 
 type InteractionKind =
+  | 'metal_coordination'
   | 'salt_bridge'
   | 'hbond'
   | 'pi_stacking'
@@ -61,6 +62,7 @@ const NODE_RX = 34;
 const NODE_RY = 18;
 
 const INTERACTION_PRIORITY: Record<InteractionKind, number> = {
+  metal_coordination: 8,
   salt_bridge: 7,
   hbond: 6,
   pi_stacking: 5,
@@ -72,6 +74,7 @@ const INTERACTION_PRIORITY: Record<InteractionKind, number> = {
 
 function normalizeInteraction(raw?: string | null): InteractionKind {
   switch (raw) {
+    case 'metal_coordination':
     case 'salt_bridge':
     case 'hbond':
     case 'pi_stacking':
@@ -86,6 +89,8 @@ function normalizeInteraction(raw?: string | null): InteractionKind {
 
 function interactionLabel(kind: InteractionKind): string {
   switch (kind) {
+    case 'metal_coordination':
+      return copy('results.molecule.interaction.metal_coordination');
     case 'hbond':
       return copy('results.molecule.interaction.hbond');
     case 'salt_bridge':
@@ -109,6 +114,8 @@ function interactionStroke(kind: InteractionKind): {
   width: number;
 } {
   switch (kind) {
+    case 'metal_coordination':
+      return { stroke: 'var(--ink-1)', width: 2.8 };
     case 'hbond':
       return { stroke: 'var(--eng-gn)', dash: '6 3.5', width: 2.1 };
     case 'salt_bridge':
@@ -238,6 +245,14 @@ function MidpointGlyph({
 }) {
   const style = interactionStroke(kind);
   switch (kind) {
+    case 'metal_coordination':
+      // A solid line (no dash) ending in a ring around a dot: the metal ion held by the donor, readable without colour.
+      return (
+        <g data-diagram-glyph="metal_coordination">
+          <circle cx={x} cy={y} r={5.4} fill="var(--bg-1)" stroke={style.stroke} strokeWidth={1.8} />
+          <circle cx={x} cy={y} r={2.2} fill={style.stroke} />
+        </g>
+      );
     case 'hbond':
       return (
         <circle

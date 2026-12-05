@@ -101,6 +101,27 @@ describe('ViewerShell without WebGL 2', () => {
     expect(document.querySelector('[data-viewer-fallback]')!.getAttribute('role')).toBeNull();
   });
 
+  // N011: the light reader of this module counted every ATOM and HETATM record (waters, the alternate positions of an atom, the atoms of later models) and only the
+  // chains that have a C-alpha, so the summary of the same file said other numbers than the view does when it can draw (stats of the viewer's own reader).
+  it('N011: counts the atoms and the chains of the file the way the view does: no water, one position of an atom, the first model, every protein chain', () => {
+    const file = [
+      'MODEL        1',
+      SAMPLE_PDB,
+      'HETATM    4  O   HOH A 600      20.000  20.000  20.000  1.00 20.00           O',
+      'HETATM    5  O   HOH A 601      21.000  20.000  20.000  1.00 20.00           O',
+      'ATOM      6  N  AVAL A   3      14.000  12.000  14.000  1.00 20.00           N',
+      'ATOM      7  N  BVAL A   3      14.100  12.000  14.000  1.00 20.00           N',
+      'ATOM      8  C1  LIG B   1       1.000   2.000   3.000  1.00  0.00           C',
+      'ENDMDL',
+      'MODEL        2',
+      'ATOM      1  CA  ALA A   1      10.500  12.000  14.000  1.00 20.00           C',
+      'ENDMDL',
+    ].join('\n');
+    render(<ViewerShell webgl2Available={false} structureText={file} />);
+    // atoms 1, 2, 3, 6 and 8 (the water, the B position and the second model are not counted); chains A and B (B has no C-alpha, and is a chain)
+    expect(document.querySelector('[data-viewer-summary]')!.textContent).toBe('2 chains, 5 atoms.');
+  });
+
   it('says what a molecule alone holds, and says nothing when there is nothing to say', () => {
     const { rerender } = render(<ViewerShell webgl2Available={false} structureText={POSE} />);
     expect(document.querySelector('[data-viewer-summary]')!.textContent).toBe('1 atom in the file.');

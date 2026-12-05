@@ -1,7 +1,7 @@
 // MOLECULE (UX_SPEC 6.4, route /screens/$id/results/$ligand): per-molecule scores, tabbed Pose & 3D ViewerShell,
 // honest Energy breakdown (AC-MOLECULE-02), distance-only Contacts (AC-MOLECULE-04), and read-only FlexAuditPanel (FX-11).
 import { useQuery } from "@tanstack/react-query";
-import { Link, useNavigate, useParams } from "@tanstack/react-router";
+import { Link, Navigate, useNavigate, useParams } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import {
   asAppError,
@@ -15,16 +15,13 @@ import {
   resultsQuery,
   runQuery,
 } from "../../shared/api";
-import {
-  engineName,
-  FlexAuditPanel,
-  PocketDiagram2D,
-  type FlexAudit,
-} from "../../shared/chem";
+import { engineName, PocketDiagram2D } from "../../shared/chem";
 import { formatCount, formatDecimal } from "../../shared/lib";
 import { PoseLandscape } from "./PoseLandscape";
 import { poseLandscape } from "./poseLandscape";
-import { copy, copyCode, hasCopy } from "../../shared/messages";
+import { FlagTag, naTzOfEngines } from "../../shared/flags";
+import { copy } from "../../shared/messages";
+import { ScreenRoute } from "../../shared/run-state";
 import { useBreadcrumb, usePageShortcut } from "../../shared/shell";
 import {
   Banner,
@@ -41,6 +38,7 @@ import {
 } from "../../shared/ui";
 import { ViewerShell, type ViewerPoseOverlay } from "../../shared/viewer";
 import { ReferenceLigandOverlay, type ReferenceLigand } from "./ReferenceLigandOverlay";
+import { FlexTab } from "./FlexTab";
 import { FrozenCheckLine } from "./FrozenCheckLine";
 import { frozenCheckView } from "./frozenCheck";
 import { poseRolesForViewer } from "./poseRoles";
@@ -60,15 +58,6 @@ import {
   type PoseChecksSummary,
 } from "./poseList";
 
-interface AuditBondRow {
-  a: number;
-  b: number;
-  atoms: string;
-  state: string;
-  reason: string;
-  moves_heavy_atoms?: number | null;
-}
-
 const CONTACT_CUTOFFS = [3.5, 4.0, 4.5] as const;
 
 function describeInteraction(kind?: string | null): {
@@ -76,6 +65,11 @@ function describeInteraction(kind?: string | null): {
   tone: "strong" | "neutral";
 } {
   switch (kind) {
+    case "metal_coordination":
+      return {
+        label: copy("results.molecule.interaction.metal_coordination"),
+        tone: "strong",
+      };
     case "hbond":
       return {
         label: copy("results.molecule.interaction.hbond"),
@@ -145,15 +139,20 @@ function poseForViewer(text: string): string {
   return text.split("$$$$")[0] ?? text;
 }
 
-/** The flags a molecule carries, as the short words of the catalogue where it has them, else the server's code. */
-function flagLabel(code: string): string | null {
-  return hasCopy(`results.molecule.flag.${code}.label`) ? copyCode("results", `molecule.flag.${code}`, "label") : null;
+/**
+ * The route component. Both names come from the route: a page that took a fixture's (`run-finished`, `benznidazole`) when the route named none asked the
+ * server for a molecule nobody chose (N088). Keyed by the screen, so nothing chosen on one screen's molecule is carried to another's.
+ */
+export function MoleculePage() {
+  const { ligand } = useParams({ strict: false }) as { ligand?: string };
+  return (
+    <ScreenRoute>
+      {(id) => (ligand ? <Molecule key={id} id={id} ligand={ligand} /> : <Navigate to="/screens/$id/results" params={{ id }} replace />)}
+    </ScreenRoute>
+  );
 }
 
-export function MoleculePage() {
-  const { id = "run-finished", ligand = "benznidazole" } = useParams({
-    strict: false,
-  }) as { id?: string; ligand?: string };
+function Molecule({ id, ligand }: { id: string; ligand: string }) {
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState("pose");
   // The pose on show is part of the page's address (`?pose=`), so a link copied from the viewer opens the same pose.
@@ -503,21 +502,7 @@ export function MoleculePage() {
       distance_A: number;
       interaction?: string | null;
     }>;
-    audit?: FlexAudit & {
-      bonds?: AuditBondRow[];
-      flags?: Array<{ code: string; text: string }>;
-    };
   };
-  const audit = data.audit;
-  const hasFullAudit = Boolean(
-    audit &&
-    "counts" in audit &&
-    audit.counts &&
-    "drawing" in audit &&
-    audit.drawing,
-  );
-  const bonds: AuditBondRow[] =
-    (audit?.bonds as AuditBondRow[] | undefined) ?? [];
   // What each engine reported for this molecule (API_CONTRACT 8.11 `engines`), in the order the server lists them (the main engine first). The
   // first design of the document sent a `scores` map keyed by column instead; one that still does is read as it was.
   const engineCells = (data.engines ?? {}) as unknown as Record<string, EngineCell>;
@@ -1207,89 +1192,6 @@ export function MoleculePage() {
     </div>
   );
 
-  const flexTabContent = audit ? (
-    <section
-      className="space-y-3 panel p-5"
-      data-flex-audit={audit.ligand}
-    >
-      {hasFullAudit ? (
-        <FlexAuditPanel audit={audit} readOnly />
-      ) : (
-        <>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-base font-[600] text-ink">
-              {copy("ui.molecule_page.audit")}
-            </h2>
-            <span className="text-sm text-ink-2">{data.flex?.label}</span>
-          </div>
-          {bonds.length > 0 ? (
-            <div className="panel-scroll">
-              <table className="w-full border-collapse text-sm">
-                <caption className="sr-only">
-                  {copy("ui.molecule_page.bonds", {
-                    count: formatCount(bonds.length),
-                  })}
-                </caption>
-                <thead>
-                  <tr className="border-b border-line-2 text-left legend">
-                    <th scope="col" className="py-2 pr-3">
-                      {copy("ui.molecule_page.col.atoms")}
-                    </th>
-                    <th scope="col" className="py-2 pr-3">
-                      {copy("ui.molecule_page.col.state")}
-                    </th>
-                    <th scope="col" className="py-2 pr-3">
-                      {copy("ui.molecule_page.col.reason")}
-                    </th>
-                    <th scope="col" className="py-2 text-right">
-                      {copy("ui.molecule_page.col.moves")}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {bonds.map((b: AuditBondRow) => (
-                    <tr
-                      key={`${b.a}-${b.b}`}
-                      className="border-b border-line last:border-0"
-                    >
-                      <th
-                        scope="row"
-                        className="mono py-2 pr-3 text-left font-[500]"
-                      >
-                        {b.atoms}
-                      </th>
-                      <td className="py-2 pr-3">
-                        <Tag tone={b.state === "free" ? "strong" : "neutral"}>
-                          {b.state}
-                        </Tag>
-                      </td>
-                      <td className="py-2 pr-3 text-ink-2">
-                        {copyCode(
-                          "flex",
-                          `reason.${b.reason}`,
-                          "title",
-                          undefined,
-                          b.reason,
-                        )}
-                      </td>
-                      <td className="num py-2 text-right text-ink-2">
-                        {typeof b.moves_heavy_atoms === "number"
-                          ? formatCount(b.moves_heavy_atoms)
-                          : null}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : null}
-        </>
-      )}
-    </section>
-  ) : (
-    <p className="text-sm text-ink-2">{copy("ui.state.no_data")}</p>
-  );
-
   const mc = data.medchem ?? null;
   const sarRows = data.sar_neighbors ?? [];
   const motifAlerts = mc?.alerts ?? [];
@@ -1693,9 +1595,12 @@ export function MoleculePage() {
           ) : null}
           {flags.map((code) => (
             <span key={code} data-molecule-flag={code}>
-              <Tag tone={code === NA_TZ_CAPTURE || code === "ENGINE_DISAGREES" || code === "FROZEN_MOVED" ? "strong" : "neutral"}>
-                {flagLabel(code) ?? <span className="mono">{code}</span>}
-              </Tag>
+              <FlagTag
+                code={code}
+                ligand={data.ligand}
+                naTz={naTzOfEngines(engineCells)}
+                tone={code === NA_TZ_CAPTURE || code === "ENGINE_DISAGREES" || code === "FROZEN_MOVED" ? "strong" : "neutral"}
+              />
             </span>
           ))}
         </div>
@@ -1766,7 +1671,7 @@ export function MoleculePage() {
         <div data-molecule-cofactor-warning="">
           <Banner kind="heads_up" title={copy("results.molecule.cofactor_banner_title")}>
             {copy("results.molecule.cofactor_banner_body", {
-              engines: cofactorExcludedEngines.map(([eng]) => eng).join(", "),
+              engines: cofactorExcludedEngines.map(([eng]) => engineName(eng)).join(", "),
               cofactors:
                 [...new Set(cofactorExcludedEngines.flatMap(([, info]) => info.cofactors))].join(", ") ||
                 (cofactorExcludedEngines.some(([, info]) => info.excluded)
@@ -1781,7 +1686,7 @@ export function MoleculePage() {
         <div data-molecule-paired-clash-warning="">
           <Banner kind="failure" title={copy("results.molecule.paired_clash_banner_title")}>
             {copy("results.molecule.paired_clash_banner_body", {
-              engines: pairedClashEngines.map((e) => e.engine).join(", "),
+              engines: pairedClashEngines.map((e) => engineName(e.engine)).join(", "),
               checks: [...new Set(pairedClashEngines.flatMap((e) => e.checks))].join(", "),
             })}
           </Banner>
@@ -1946,7 +1851,7 @@ export function MoleculePage() {
           {
             value: "flex",
             label: copy("results.molecule.tab_flex"),
-            content: flexTabContent,
+            content: <FlexTab id={id} ligand={ligand} />,
           },
         ]}
       />

@@ -2,20 +2,19 @@
 // with active filter chip (AC-RESULTS-04), ScoreHistogram with table twin (AC-RESULTS-06), all eight Figure states (HT01),
 // FlexBadge, RigidStamp, and struck-through invalid scores (AC-RESULTS-05). Owner: W8, milestone M1.
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { Link, useNavigate, useParams } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
 import { asAppError, capNote, resultSummaryQuery, resultsQuery, type Figure as FigureDoc } from '../../shared/api';
 import { EnrichmentCurve, ScatterChart, ScoreLandscape, resultAggregatesQuery, seriesFromStarts, type EnrichmentData, type LandscapeSeries, type ScatterPoint } from '../../shared/charts';
-import { FlexBadge, type FlexSummary } from '../../shared/chem';
+import { FlexBadge, engineName, type FlexSummary } from '../../shared/chem';
 import { additionalUnit, decodeFilters, decodeSearch, encodeFilters, encodeSearch, formatCount, formatDecimal } from '../../shared/lib';
+import { FlagTag, naTzOfEngines, type NaTzStat } from '../../shared/flags';
 import { copy } from '../../shared/messages';
-import { RunStateNotice, useWatchedRun } from '../../shared/run-state';
+import { RunStateNotice, ScreenRoute, useWatchedRun } from '../../shared/run-state';
 import { useBreadcrumb, usePageShortcut, useRunBanner, useSearchFocus } from '../../shared/shell';
-import { flagLabel } from './flagLabel';
 import { flexSummaryOf, type RawFlex } from './flexSummary';
-import { NA_TZ_CAPTURE_FLAG, NaTzCaptureFlag, type NaTzStat } from './NaTzFlag';
 import { searchBudgetSummary, searchOutcomesOf, type SearchOutcome } from './searchBudget';
 import { useDebouncedValue } from './useDebouncedValue';
 import {
@@ -80,6 +79,8 @@ interface RawRowInput {
   complete?: boolean | null;
   problems?: number;
   control?: "binder" | "nonbinder" | "non_binder" | null;
+  /** A hit under the screen's hit rule, whatever the length of the list (the summary's `hit_names` is a preview of 200). */
+  is_hit?: boolean | null;
   stamp?: string | null;
   invalid?: "ENGINE_DISAGREES" | "FROZEN_MOVED" | "POSE_OUTSIDE_BOX" | null;
   heavy_atoms?: number | null;
@@ -112,6 +113,8 @@ interface NormalizedResultRow {
   ligand: string;
   status: string;
   control: string | null;
+  /** What the row says about being a hit; null when it says nothing (an older server): the summary's names stand in. */
+  isHit: boolean | null;
   stamp: string | null;
   invalid: "ENGINE_DISAGREES" | "FROZEN_MOVED" | "POSE_OUTSIDE_BOX" | null;
   heavyAtoms: number | null;
@@ -211,6 +214,7 @@ function normalizeRow(raw: RawRowInput): NormalizedResultRow {
     ligand: raw.ligand,
     status: derivedStatus,
     control: raw.control ?? null,
+    isHit: typeof raw.is_hit === "boolean" ? raw.is_hit : null,
     stamp: raw.stamp ?? null,
     invalid: derivedInvalid,
     heavyAtoms: typeof raw.heavy_atoms === "number" ? raw.heavy_atoms : null,
@@ -228,17 +232,8 @@ function normalizeRow(raw: RawRowInput): NormalizedResultRow {
     scores,
     flags: raw.flags ?? [],
     searches: searchOutcomesOf(raw.engines),
-    naTz: naTzOf(raw.engines),
+    naTz: naTzOfEngines(raw.engines),
   };
-}
-
-function naTzOf(engines: RawRowInput["engines"]): NaTzStat | null {
-  let found: NaTzStat | null = null;
-  for (const cell of Object.values(engines ?? {})) {
-    const stat = cell.na_tz;
-    if (stat && (found === null || (stat.top?.captured && !found.top?.captured))) found = stat;
-  }
-  return found;
 }
 
 /**
@@ -247,10 +242,7 @@ function naTzOf(engines: RawRowInput["engines"]): NaTzStat | null {
  * view (F205).
  */
 export function ResultsPage() {
-  const { id = "run-finished" } = useParams({ strict: false }) as {
-    id?: string;
-  };
-  return <Results key={id} id={id} />;
+  return <ScreenRoute>{(id) => <Results key={id} id={id} />}</ScreenRoute>;
 }
 
 function Results({ id }: { id: string }) {
@@ -934,11 +926,11 @@ function Results({ id }: { id: string }) {
                 .map((w) => {
                   if (w.excluded) {
                     const list = w.cofactors.length > 0 ? w.cofactors.join(", ") : copy("results.summary.cofactor_waters_word");
-                    return copy("results.summary.cofactor_excluded_item", { engine: w.engine, items: list });
+                    return copy("results.summary.cofactor_excluded_item", { engine: engineName(w.engine), items: list });
                   }
                   return w.receptorMode === "sequence_only"
-                    ? copy("results.summary.cofactor_apo_sequence_only", { engine: w.engine })
-                    : copy("results.summary.cofactor_apo_protein_only", { engine: w.engine });
+                    ? copy("results.summary.cofactor_apo_sequence_only", { engine: engineName(w.engine) })
+                    : copy("results.summary.cofactor_apo_protein_only", { engine: engineName(w.engine) });
                 })
                 .join("; "),
             })}
@@ -1274,7 +1266,7 @@ function Results({ id }: { id: string }) {
                               })}
                             </Tag>
                           ) : null}
-                          {!isHitGated && validatedHitSet.has(row.ligand) && !row.control ? (
+                          {!isHitGated && (row.isHit ?? validatedHitSet.has(row.ligand)) && !row.control ? (
                             <span data-hit-badge="">
                               <Tag tone="strong">{copy("results.grid.hit_badge")}</Tag>
                             </span>
@@ -1408,15 +1400,9 @@ function Results({ id }: { id: string }) {
                       })}
                       <td className="py-2 pr-3">
                         <span className="inline-flex flex-wrap gap-1">
-                            {row.flags.map((f: string) => {
-                              if (f === NA_TZ_CAPTURE_FLAG) return <NaTzCaptureFlag key={f} ligand={row.ligand} stat={row.naTz} />;
-                              const label = flagLabel(f);
-                              return (
-                                <Tag key={f}>
-                                  {label ? <span title={f}>{label}</span> : <span className="mono">{f}</span>}
-                                </Tag>
-                              );
-                            })}
+                            {row.flags.map((f: string) => (
+                              <FlagTag key={f} code={f} ligand={row.ligand} naTz={row.naTz} />
+                            ))}
                         </span>
                       </td>
                     </tr>

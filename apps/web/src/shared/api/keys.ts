@@ -47,6 +47,7 @@ export const keys = {
   resultSummary: (id: string) => [...keys.all, 'runs', id, 'results', 'summary'] as const,
   result: (id: string, ligand: string) => [...keys.all, 'runs', id, 'results', ligand] as const,
   poses: (id: string, ligand: string) => [...keys.all, 'runs', id, 'results', ligand, 'poses'] as const,
+  resultFlex: (id: string, ligand: string) => [...keys.all, 'runs', id, 'results', ligand, 'flex'] as const,
   pose: (id: string, poseId: string) => [...keys.all, 'runs', id, 'poses', poseId] as const,
   poseMeta: (id: string, poseId: string) => [...keys.all, 'runs', id, 'poses', poseId, 'meta'] as const,
   poseContacts: (id: string, ligand: string, poseId: string, cutoff: number) =>

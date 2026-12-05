@@ -85,6 +85,14 @@ describe('HT02: the patterns that live in one module only', () => {
     }
   });
 
+  it("defaults no screen or molecule to a fixture's id (N088)", () => {
+    // A page that took 'run-finished' when its route named no screen asked the server for a screen nobody chose (and the fake API has it): the id comes from the route.
+    for (const file of code) {
+      if (/\.test\.tsx?$/.test(file) || file.includes('/fixtures')) continue;
+      expect(/\b(?:id|ligand)\s*=\s*['"](?:run-finished|benznidazole)['"]/.test(read(file)), `${rel(file)} defaults an id to a fixture's`).toBe(false);
+    }
+  });
+
   it('holds no engine limit as a literal in a comparison (L2)', () => {
     // 57 free bonds and 256 atoms are measured facts about one build: the page reads them from the engine description.
     const limits = [57, 256];

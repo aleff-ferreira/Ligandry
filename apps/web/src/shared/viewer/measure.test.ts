@@ -67,6 +67,23 @@ describe('candidateOrder', () => {
     ]);
   });
 
+  // N009: the cofactors, metals and ions of the receptor are drawn and can be picked with the pointer; the walk skipped them, so no keyboard user could measure to the zinc.
+  it('lists the hetero atoms of the receptor after the pocket atoms, nearest to the focus first, by their place in the receptor\'s picks', () => {
+    const pocket = Float32Array.from([2, 0, 0]);
+    // the receptor's picks: two C-alphas (not walked), then three hetero atoms at 9, 3 and 6 A from the focus
+    const receptor = Float32Array.from([1, 0, 0, 1, 1, 0, 9, 0, 0, 3, 0, 0, 6, 0, 0]);
+    const order = candidateOrder([2], pocket, 1, [0, 0, 0], { centers: receptor, indexes: [2, 3, 4] });
+    expect(order).toEqual([
+      { group: 0, index: 0 },
+      { group: 0, index: 1 },
+      { group: 1, index: 0 },
+      { group: 2, index: 3 },
+      { group: 2, index: 4 },
+      { group: 2, index: 2 },
+    ]);
+    expect(candidateOrder([2], pocket, 1, [0, 0, 0], { centers: receptor, indexes: [] })).toHaveLength(3);
+  });
+
   it('keeps the file order when there is no focus, and lists nothing for an empty scene', () => {
     const order = candidateOrder([], Float32Array.from([9, 0, 0, 1, 0, 0]), 2, null);
     expect(order.map((c) => c.index)).toEqual([0, 1]);

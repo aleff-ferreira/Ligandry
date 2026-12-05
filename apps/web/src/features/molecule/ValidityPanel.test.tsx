@@ -193,6 +193,8 @@ describe('ValidityPanel', () => {
     expect(within(details.querySelector('[data-check="non_donor_metal_contact"]') as HTMLElement).getByText('Non-donor metal clash')).toBeTruthy();
     const cofactorBanner = container.querySelector('[data-cofactor-warning="dynamicbind"]') as HTMLElement;
     expect(cofactorBanner.textContent).toContain('ZN');
+    expect(cofactorBanner.textContent).toContain('DynamicBind');                 // N049: the engine's name, not the catalogue id `engines.dynamicbind.name` that does not exist
+    expect(cofactorBanner.textContent).not.toContain('dynamicbind');
     expect(container.querySelector('[data-paired-receptor="dynamicbind"]')).toBeTruthy();
   });
 

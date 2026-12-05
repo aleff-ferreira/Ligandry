@@ -6,7 +6,7 @@
 import { memo, useId, useMemo, type ReactNode } from 'react';
 import { copy } from '../messages';
 import { cn } from '../ui';
-import { bondSegments, layoutDrawing, type BondGeom } from './drawing-geometry';
+import { bondSegments, layoutDrawing, stereoOf, stereoShape, type BondGeom } from './drawing-geometry';
 import type { AuditCounts, BondKey, BondState, Drawing } from './types';
 
 export type DrawingMode = 'thumbnail' | 'audit' | 'static';
@@ -221,14 +221,27 @@ function MoleculeDrawingImpl({ drawing, name, mode = 'audit', size, summary, hig
             const clearA = bond.a.labelled && labels ? fontPx * 0.62 * u : 0;
             const clearB = bond.b.labelled && labels ? fontPx * 0.62 * u : 0;
             const segments = bondSegments(bond, Math.max(3.4 * u, bond.length * 0.12), clearA, clearB);
+            // A stereo bond is a single bond drawn as a wedge or a hash, whatever else it is told to wear.
+            const stereo = bond.bond.order === 1 ? stereoOf(bond.bond) : null;
+            const shape = stereo ? stereoShape(bond, stereo, clearA, clearB) : null;
             const thin = roles ? lineProps(look, widths, false) : { ...lineProps('plain', widths, false), strokeWidth: thumbWidth };
             return (
               <g key={bond.key} data-bond={bond.key} data-state={state} data-reason={bond.bond.reason ?? ''} data-look={look} data-highlight={isHot ? 'true' : undefined}>
                 {roles && outlined?.has(bond.key) ? <path d={capsule(bond, 7 * u)} fill="none" stroke="var(--ink-1)" strokeWidth={1.6} strokeDasharray="3 2.5" vectorEffect="non-scaling-stroke" data-role="outline" /> : null}
                 {isHot ? <line x1={bond.a.x} y1={bond.a.y} x2={bond.b.x} y2={bond.b.y} stroke="var(--ink-1)" strokeOpacity={0.3} strokeWidth={13} strokeLinecap="round" vectorEffect="non-scaling-stroke" data-role="highlight" /> : null}
-                {segments.map((s, i) => (
-                  <line key={i} x1={s.x1} y1={s.y1} x2={s.x2} y2={s.y2} {...thin} strokeDasharray={s.dashed && look !== 'cut' ? '2.5 2.5' : thin.strokeDasharray} data-role="stroke" />
-                ))}
+                {shape?.kind === 'wedge' ? (
+                  <polygon points={shape.points.map(([x, y]) => `${x},${y}`).join(' ')} fill={thin.stroke} stroke={thin.stroke} strokeWidth={thin.strokeWidth * 0.5} strokeLinejoin="round" vectorEffect="non-scaling-stroke" data-role="wedge" />
+                ) : shape?.kind === 'hash' ? (
+                  <g data-role="hash">
+                    {shape.lines.map((s, i) => (
+                      <line key={i} x1={s.x1} y1={s.y1} x2={s.x2} y2={s.y2} {...thin} strokeLinecap="butt" data-role="stroke" />
+                    ))}
+                  </g>
+                ) : (
+                  segments.map((s, i) => (
+                    <line key={i} x1={s.x1} y1={s.y1} x2={s.x2} y2={s.y2} {...thin} strokeDasharray={s.dashed && look !== 'cut' ? '2.5 2.5' : thin.strokeDasharray} data-role="stroke" />
+                  ))
+                )}
                 {glyphs && look !== 'plain' ? (
                   <g transform={`translate(${bond.mx} ${bond.my}) rotate(${Math.abs(bond.angle) > 90 ? bond.angle + 180 : bond.angle}) scale(${u * glyphScale})`}>
                     <Glyph look={look} />
