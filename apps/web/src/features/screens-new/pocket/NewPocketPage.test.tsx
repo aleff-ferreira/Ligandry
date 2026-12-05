@@ -1,7 +1,7 @@
 // Component tests for NEW.POCKET (UX_SPEC 4.2: AC-NEW.POCKET-01..05, AC-NEW-04).
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, keys, type BoxCheckDoc, type Draft, type ReceptorDoc } from '../../../shared/api';
@@ -375,5 +375,189 @@ describe('NEW.POCKET page', () => {
     const wayRadio = screen.getByRole('radio', { name: /Around a molecule already in the structure/ }) as HTMLInputElement;
     expect(wayRadio.disabled).toBe(false);
     expect(unexplainedDisabledControls(container)).toEqual([]);
+  });
+});
+
+// ---- F164: what the cognate redock found, in the panel -------------------------------------------------------------------------------------------------------
+
+describe('NEW.POCKET the cognate redock panel (F164)', () => {
+  beforeEach(() => {
+    wizard.reset();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
+  afterEach(() => {
+    wizard.reset();
+    vi.restoreAllMocks();
+  });
+
+  const BOX = { center: [59, 58.5, 49] as [number, number, number], size: [30, 26.25, 26.25] as [number, number, number] };
+  const CHECK = {
+    box: { center: BOX.center, size: BOX.size, size_snapped: BOX.size, spacing: 0.375, intervals: [80, 70, 70], points: [81, 71, 71], volume_A3: 20671.875, source: { way: 'ligand', detail: 'FAD' }, snapped_notes: [] },
+    checks: [],
+    residues_inside: { count: 42, names: ['A:461'] },
+    buried_fraction: 0.55,
+    per_engine: { 'autodock-gpu': { status: 'ok', notice_ids: [], limit: { max_points: 128, max_edge_A: 47.625 } } },
+    cost: { autogrid_seconds: { low: 1, high: 3 }, maps_bytes: 1024, evidence: 'estimate', basis: 'autodock-gpu', cached: false, cache_key: null, receptor_atoms: 7420 },
+    longest_molecule: null,
+  } as unknown as BoxCheckDoc;
+  const figure = (value: number, run = 1) => ({ state: 'value', value, unit: 'Å', basis: `redock:symmetry_rmsd:run${run}` });
+
+  /** What the server stores for a zinc structure whose top-ranked pose misses the metal (ligandry/redock.py `assess`, as `POST .../redock` writes it). */
+  const ZINC_RESULT = {
+    run_id: 'run-redock-2',
+    pose_id: 'k1-3',
+    rmsd_A: { state: 'value', value: 0.84, unit: 'Å', basis: 'redock:symmetry_rmsd' },
+    threshold_A: { value: 2.0, source: 'Pose redocking standard (< 2.0 Å)' },
+    pass: false,
+    pass_rmsd: true,
+    seconds: 41.2,
+    engine: 'autodock-gpu',
+    sentence: 'Re-docked LIG with autodock-gpu (balanced): top-ranked pose RMSD is 0.84 Å (within the 2 Å standard).',
+    hetero_key: 'LIG',
+    reference_file_id: null,
+    top_ranked: { run: 3, energy_kcal_mol: -9.2, energy_rank: 1, rmsd_A: figure(0.84, 3), pass_rmsd: true, metal: { coordinated: false, n_oxygens: 0, closest_A: [4.12, 4.65], metal_distance_A: 4.12 }, pass: false, na_tz: { min_distance_A: 0.31, atom: 17, n_na: 2, captured: true, near: true } },
+    best_sampled: { run: 7, energy_kcal_mol: -7.4, energy_rank: 5, rmsd_A: figure(0.61, 7), pass_rmsd: true, metal: { coordinated: true, n_oxygens: 2, closest_A: [1.95, 2.08], metal_distance_A: 1.95 }, pass: true, na_tz: null },
+    first_pass: { rank: 5, run: 7, energy_kcal_mol: -7.4, rmsd_A: 0.61, gap_kcal_mol: 1.8 },
+    pool: { poses: 50, measured: 50, within_gate: 12, metal_coordinated: 7, na_tz_near: 31, na_tz_near_share: 0.62, na_tz_captured: 14 },
+    metal: { applicable: true, needed: 2, reach_A: 2.6, metal_atoms: 1, criterion: 'two oxygens within 2.6 Å of the metal, as the reference has', reference: null },
+    na_tz: { tz_atoms: 1, capture_A: 1.0, near_A: 2.6, top_captured: true, top: { min_distance_A: 0.31, atom: 17, n_na: 2, captured: true, near: true } },
+    cause: 'na_tz_capture',
+    maps_sha256: null,
+    retyped: false,
+  };
+
+  async function mountWithBox(redockDoc: Record<string, unknown>, boxed = true) {
+    const base = f.draftDoc();
+    const draft = f.draftDoc({
+      id: 'drf-redock',
+      target: { ...base.target, receptor_id: RECEPTOR_DOC.id },
+      pocket: { ...base.pocket, box: boxed ? { center: BOX.center, size: BOX.size } : null, source: { way: 'ligand', detail: 'FAD' } },
+      engines: [{ ...base.engines[0]!, id: 'autodock-gpu', use: true, preset: 'balanced' }],
+    });
+    bindDraft(draft);
+    const postSpy = vi.spyOn(api, 'POST').mockImplementation((async (url: string) => {
+      if (url === '/api/receptors/{id}/redock') return { data: { job_id: 'job-redock-1', kind: 'receptor.redock', status: 'queued' } };
+      if (url === '/api/receptors/{id}/box/check') return { data: CHECK };
+      return { data: {} };
+    }) as never);
+    vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+      if (url === '/api/engines') return { data: [{ id: 'autodock-gpu', name: 'AutoDock-GPU', state: 'ready', installed: true }] };
+      if (url === '/api/receptors/{id}') return { data: RECEPTOR_DOC };
+      if (url === '/api/jobs/{id}') return { data: { job_id: 'job-redock-1', kind: 'receptor.redock', status: 'finished' } };
+      if (url === '/api/receptors/{id}/redock') return { data: redockDoc };
+      return { data: {} };
+    }) as never);
+    const view = await mountPocket({ redock_check: true }, (client) => {
+      client.setQueryData(keys.receptor(RECEPTOR_DOC.id), RECEPTOR_DOC);
+      client.setQueryData(['box-check', RECEPTOR_DOC.id, BOX.center, BOX.size, null, ['autodock-gpu'], undefined, null], CHECK);
+    });
+    return { ...view, postSpy };
+  }
+  /** The body of the redock request the page sent. */
+  const redockBody = (postSpy: { mock: { calls: unknown[] } }): Record<string, unknown> => {
+    const calls = postSpy.mock.calls as unknown as [string, { body: Record<string, unknown> }][];
+    return calls.find((c) => c[0] === '/api/receptors/{id}/redock')![1].body;
+  };
+  const run = async (container: HTMLElement) => {
+    fireEvent.click(container.querySelector('[data-testid="redock-run-btn"]') as HTMLElement);
+    return waitFor(() => {
+      const res = container.querySelector('[data-testid="redock-result"]');
+      if (!res) throw new Error('no result yet');
+      return res as HTMLElement;
+    });
+  };
+
+  it('shows both recoveries, how many poses of the pool recover the reference, the metal criterion and the cause, not only the RMSD, the verdict and the sentence', async () => {
+    const { container } = await mountWithBox(ZINC_RESULT);
+    const result = await run(container);
+
+    const details = await waitFor(() => {
+      const el = result.querySelector('[data-redock-details]');
+      if (!el) throw new Error('no details yet');
+      return el as HTMLElement;
+    });
+    const text = details.textContent ?? '';
+    // the pose the engine ranks first, and the best of the pool
+    expect(text).toContain('Top-ranked pose');
+    expect(text).toContain('0.84');
+    expect(text).toContain('−' + '9.2 kcal/mol'); // the catalogue prints a minus as U+2212
+    expect(text).toContain('does not coordinate the metal');
+    expect(text).toContain('4.12, 4.65');
+    expect(text).toContain('Best-sampled pose');
+    expect(text).toContain('0.61');
+    expect(text).toContain('ranked 5 by energy');
+    expect(text).toContain('coordinates the metal');
+    // the pool, and the first pose that recovers the reference
+    expect(text).toContain('12 of 50');
+    expect(text).toContain('7 coordinate the metal');
+    expect(text).toContain('1.8 kcal/mol above rank 1');
+    // the criterion the verdict used, and why the check did not pass
+    expect(text).toContain('two oxygens within 2.6 Å of the metal, as the reference has');
+    expect(result.querySelector('[data-redock-cause]')?.textContent).toContain('AutoDock4Zn NA-TZ artefact');
+    // the verdict of the RMSD alone is not the verdict: the tag says Fail while the RMSD is within the standard
+    expect(result.textContent).toContain('Fail (above standard)');
+    expect(text).toContain('RMSD within the standard, metal not coordinated');
+    // read as a list of terms, for a screen reader
+    expect(details.querySelectorAll('dt').length).toBeGreaterThanOrEqual(5);
+  });
+
+  it('names the cause in words for each of the four the server can give', async () => {
+    const causes: Record<string, RegExp> = {
+      na_tz_capture: /AutoDock4Zn NA-TZ artefact/,
+      no_metal_coordination: /does not reproduce its metal coordination/,
+      scoring: /the score did not rank it first/,
+      sampling: /the search did not find it/,
+    };
+    for (const [cause, words] of Object.entries(causes)) {
+      const { container, unmount } = await mountWithBox({ ...ZINC_RESULT, cause });
+      const result = await run(container);
+      await waitFor(() => expect(result.querySelector('[data-redock-cause]')?.textContent ?? '').toMatch(words));
+      unmount();
+      wizard.reset();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('keeps reading a result stored before the structured parts existed: the RMSD, the verdict and the sentence, no empty rows', async () => {
+    const { container } = await mountWithBox({ ...ZINC_RESULT, pass: true, pass_rmsd: undefined, top_ranked: undefined, best_sampled: undefined, first_pass: undefined, pool: undefined, metal: undefined, na_tz: undefined, cause: undefined });
+    const result = await run(container);
+
+    expect(result.textContent).toContain('0.84');
+    expect(result.textContent).toContain('Pass (within standard)');
+    expect(result.textContent).toContain('Re-docked LIG with autodock-gpu');
+    expect(result.querySelector('[data-redock-details]')).toBeNull();
+    expect(result.querySelector('[data-redock-cause]')).toBeNull();
+  });
+
+  it('sends the supplied maps and the retype choice with the request, and says in the result that the run was retyped', async () => {
+    const { container, postSpy } = await mountWithBox({ ...ZINC_RESULT, retyped: true, maps_sha256: 'abc123' });
+
+    fireEvent.click(await screen.findByText('Options for zinc maps'));
+    fireEvent.change(screen.getByRole('textbox', { name: /Use existing AutoGrid maps/ }), { target: { value: '/data/maps/receptor.maps.fld' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: /Retype the reference/ }));
+    const result = await run(container);
+
+    expect(redockBody(postSpy)).toMatchObject({ maps_fld: '/data/maps/receptor.maps.fld', retype_na: true, engine: 'autodock-gpu', preset: 'balanced' });
+    await waitFor(() => expect(result.textContent).toContain('retyped from NA to N'));
+  });
+
+  it('sends neither maps nor retype when nothing was chosen, as before', async () => {
+    const { container, postSpy } = await mountWithBox(ZINC_RESULT);
+    await run(container);
+
+    const body = redockBody(postSpy);
+    expect(body.maps_fld).toBeUndefined();
+    expect(body.retype_na).toBeUndefined();
+  });
+
+  it('says so when the box was changed after the check ran: the result belongs to the box it was computed for', async () => {
+    const { container } = await mountWithBox(ZINC_RESULT);
+    const result = await run(container);
+    expect(result.querySelector('[data-redock-box-changed]')).toBeNull();
+
+    act(() => wizard.patch({ pocket: { box: { center: [60, 58.5, 49], size: BOX.size } } }));
+
+    await waitFor(() => expect(container.querySelector('[data-redock-box-changed]')?.textContent ?? '').toContain('another box'));
   });
 });

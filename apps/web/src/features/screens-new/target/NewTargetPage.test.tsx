@@ -3,10 +3,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AppError, api, keys, type ReceptorDoc } from '../../../shared/api';
+import { AppError, api, keys, type Decision, type Draft, type ReceptorDoc } from '../../../shared/api';
 import { planFixtures as f, unexplainedDisabledControls, wizard, type DraftTransport } from '../../../shared/plan';
 import { CapabilitiesProvider } from '../../../shared/shell';
 import { ToastProvider, TooltipProvider } from '../../../shared/ui';
+import { heteroDecisionFor } from './heteroDecision';
 import { NewTargetPage } from './NewTargetPage';
 import { TargetReport } from './TargetReport';
 import { normalizeReceptor } from './model';
@@ -70,37 +71,60 @@ describe('NEW.TARGET TargetReport', () => {
     expect(unexplainedDisabledControls(container)).toEqual([]);
   });
 
-  it('renders chain labels on metal cards with unique keys across chains and defaults unset histidines to auto instead of HIE', () => {
-    const metalDoc = {
-      ...COFACTOR_DOC,
-      chains: [
-        { id: 'A', residues: 200, keep: true, kind: 'protein', gaps: [] },
-        { id: 'M', residues: 200, keep: true, kind: 'protein', gaps: [] },
-      ],
-      hetero: [
-        { key: 'ZN', resname: 'ZN', chain: 'A', count: 2, atoms: 2, category: 'metal', role_label: 'zinc', default: null, choice: null, per_engine: [] },
-        { key: 'ZN', resname: 'ZN', chain: 'M', count: 2, atoms: 2, category: 'metal', role_label: 'zinc', default: null, choice: null, per_engine: [] },
-      ],
-      histidines: [
-        { id: 'M:222', near_pocket: null, from_file: null, propka: null, choice: null },
-        { id: 'M:218', near_pocket: null, from_file: null, propka: 'HID', choice: null },
-      ],
-    } as unknown as ReceptorDoc;
+  const metalDoc = {
+    ...COFACTOR_DOC,
+    chains: [
+      { id: 'A', residues: 200, keep: true, kind: 'protein', gaps: [] },
+      { id: 'M', residues: 200, keep: true, kind: 'protein', gaps: [] },
+    ],
+    hetero: [
+      { key: 'ZN', resname: 'ZN', chain: 'A', count: 2, atoms: 2, category: 'metal', role_label: 'zinc', default: null, choice: null, decision_id: 'hetero_group:ZN', per_engine: [] },
+      { key: 'ZN', resname: 'ZN', chain: 'M', count: 2, atoms: 2, category: 'metal', role_label: 'zinc', default: null, choice: null, decision_id: 'hetero_group:ZN', per_engine: [] },
+      { key: 'FE', resname: 'FE', chain: 'A', count: 1, atoms: 1, category: 'metal', role_label: 'iron', default: null, choice: null, decision_id: 'hetero_group:FE', per_engine: [] },
+    ],
+    histidines: [
+      { id: 'M:222', near_pocket: null, from_file: null, propka: null, choice: null },
+      { id: 'M:218', near_pocket: null, from_file: null, propka: 'HID', choice: null },
+    ],
+  } as unknown as ReceptorDoc;
+  const renderReport = (props: Partial<Parameters<typeof TargetReport>[0]> = {}) => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
+    return render(
       <QueryClientProvider client={qc}>
         <TooltipProvider>
-          <TargetReport receptor={normalizeReceptor(metalDoc)} onPatchChoices={vi.fn()} onPrepare={vi.fn()} preparing={false} />
+          <TargetReport receptor={normalizeReceptor(metalDoc)} onPatchChoices={vi.fn()} onPrepare={vi.fn()} preparing={false} {...props} />
         </TooltipProvider>
       </QueryClientProvider>,
     );
-    expect(screen.getAllByText('ZN (Chain A) ×2').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('ZN (Chain M) ×2').length).toBeGreaterThan(0);
+  };
+
+  it('defaults unset histidines to auto instead of HIE and names the chains of a metal without repeating a key', () => {
+    renderReport();
+    // A name found in one chain reads with its chain; one found in several is one card that lists them (F162).
+    expect(screen.getAllByText('FE (Chain A) ×1').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('ZN ×4 (chains A, M)').length).toBeGreaterThan(0);
     const s222 = screen.getByLabelText('M:222') as HTMLSelectElement;
     const s218 = screen.getByLabelText('M:218') as HTMLSelectElement;
     expect(s222.value).toBe('auto');
     expect(s218.value).toBe('HID');
     expect(screen.getByText('PROPKA: HID')).toBeTruthy();
+  });
+
+  it('F162: Keep and Remove are one choice for a residue name, so a metal in two chains is one card and its Keep answers once', () => {
+    const onPatchChoices = vi.fn();
+    const onHeteroDecision = vi.fn();
+    const { container } = renderReport({ onPatchChoices, onHeteroDecision });
+
+    expect(container.querySelectorAll('[data-hetero-group="ZN"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-hetero-action="ZN:keep"]')).toHaveLength(1);
+    expect(screen.queryByText('ZN (Chain A) ×2')).toBeNull();
+    expect(screen.queryByText('ZN (Chain M) ×2')).toBeNull();
+
+    fireEvent.click(container.querySelector('[data-hetero-action="ZN:keep"]') as HTMLElement);
+    expect(onPatchChoices).toHaveBeenCalledTimes(1);
+    expect(onPatchChoices.mock.calls[0]?.[0]).toEqual({ hetero: { ZN: 'keep' } });
+    expect(onHeteroDecision).toHaveBeenCalledTimes(1);
+    expect(onHeteroDecision).toHaveBeenCalledWith('ZN', 'keep', 'hetero_group:ZN');
   });
 });
 
@@ -215,5 +239,248 @@ describe('NEW.TARGET page prepare job polling & error surface', () => {
     // Triggering a PATCH failure surfaces ErrorPanel
     fireEvent.click(screen.getByRole('switch', { name: /Keep crystallographic waters/ }));
     await waitFor(() => expect(screen.getByText('This protein changed in another tab.')).toBeTruthy());
+  });
+});
+
+// ---- F157: Keep and Remove on a cofactor or an ion answer that group's Decision, and no other -------------------------------------------------------------
+
+/** What the server asks about one group (ligandry/plan/decisions.py `hetero_group`): the id names the group, and every question holds the word "Keep". */
+function heteroDecision(group: string, count: number, role: string | null): Decision {
+  return {
+    id: `hetero_group:${group}`,
+    kind: 'hetero_group',
+    question: `${group} x${count}${role ? ` (${role})` : ''} found. Cofactors shape many pockets. Keep them as part of the protein?`,
+    required: true,
+    options: [
+      { id: 'keep', label: 'Keep as part of the protein', consequence: 'Part of the receptor for AutoDock-GPU, GNINA and Vina-GPU.', recommended: false, patch: [{ op: 'add', path: `/target/hetero/${group}`, value: 'keep' }], needs_ack: false, policy_answerable: false },
+      { id: 'remove', label: 'Remove', consequence: 'Taken out of the protein before docking.', recommended: false, patch: [{ op: 'add', path: `/target/hetero/${group}`, value: 'remove' }], needs_ack: false, policy_answerable: false },
+    ],
+    affects: { ligands: 0, engines: [] },
+    step: 'target',
+    answered_by: null,
+  } as unknown as Decision;
+}
+
+describe('heteroDecisionFor (F157)', () => {
+  const decisions = [heteroDecision('NAD', 2, 'cofactor'), heteroDecision('NA', 1, 'sodium'), heteroDecision('K', 1, 'potassium'), heteroDecision('FAD', 2, 'cofactor')];
+
+  it('finds the Decision of a group by its id, never by a part of its id or of its words: NA is not NAD, and K is not every question that says Keep', () => {
+    expect(heteroDecisionFor(decisions, 'NA', 'hetero_group:NA')?.id).toBe('hetero_group:NA');
+    expect(heteroDecisionFor(decisions, 'K', 'hetero_group:K')?.id).toBe('hetero_group:K');
+    expect(heteroDecisionFor(decisions, 'FAD', 'hetero_group:FAD')?.id).toBe('hetero_group:FAD');
+  });
+
+  it('still finds it once it is answered, when the receptor no longer names the Decision (decision_id is null)', () => {
+    expect(heteroDecisionFor(decisions, 'NA', null)?.id).toBe('hetero_group:NA');
+    expect(heteroDecisionFor(decisions, 'K', null)?.id).toBe('hetero_group:K');
+  });
+
+  it('answers nothing for a group that has no Decision', () => {
+    expect(heteroDecisionFor(decisions, 'ZN', null)).toBeUndefined();
+    expect(heteroDecisionFor(decisions, 'N', null)).toBeUndefined();
+    expect(heteroDecisionFor([], 'NA', 'hetero_group:NA')).toBeUndefined();
+  });
+});
+
+describe('NEW.TARGET Keep and Remove on a cofactor or an ion (F157)', () => {
+  beforeEach(() => {
+    wizard.reset();
+    window.scrollTo = (() => undefined) as typeof window.scrollTo;
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    wizard.reset();
+  });
+
+  const IONS_DOC = {
+    ...COFACTOR_DOC,
+    id: 'tgt-ions',
+    etag: '"v1"',
+    hetero: [
+      { key: 'NAD', resname: 'NAD', count: 2, atoms: 88, category: 'cofactor', role_label: 'NAD', default: null, choice: null, decision_id: 'hetero_group:NAD', per_engine: [] },
+      { key: 'NA', resname: 'NA', count: 1, atoms: 1, category: 'ion', role_label: 'sodium', default: null, choice: null, decision_id: 'hetero_group:NA', per_engine: [] },
+      { key: 'K', resname: 'K', count: 1, atoms: 1, category: 'ion', role_label: 'potassium', default: null, choice: null, decision_id: 'hetero_group:K', per_engine: [] },
+    ],
+    choices: { chains: ['A'], waters: 'remove', ph: 7.4, hetero: {}, histidines: {} },
+  } as unknown as ReceptorDoc;
+
+  async function mountIons() {
+    // A stored draft carries `target.hetero` (the answers by group): an answer's patch adds to it.
+    let draft = f.draftDoc({ target: { receptor_id: 'tgt-ions', hetero: {} } as never });
+    // The server's list order: NAD comes before NA and K, so a test of the words of the questions would answer NAD for both.
+    const plan = f.planDoc({ draft_id: draft.id, draft_hash: draft.draft_hash, decisions: [heteroDecision('NAD', 2, 'cofactor'), heteroDecision('NA', 1, 'sodium'), heteroDecision('K', 1, 'potassium')] });
+    wizard.bind({
+      transport: {
+        listDrafts: async () => [draft],
+        createDraft: async () => draft,
+        // The server keeps what is saved: the answers stay in the draft after the save.
+        patchDraft: async (_id, _etag, body) => {
+          const change = body as Partial<Draft>;
+          draft = { ...draft, ...change, target: { ...draft.target, ...change.target }, decisions: { ...draft.decisions, ...change.decisions } };
+          return draft;
+        },
+        computePlan: async () => plan,
+        getPlan: async () => plan,
+      },
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } });
+    client.setQueryData(keys.receptors(), [IONS_DOC]);
+    client.setQueryData(keys.receptor('tgt-ions'), IONS_DOC);
+    client.setQueryData(keys.engines(), []);
+    client.setQueryData(keys.defaults(), f.defaultsDoc());
+    client.setQueryData(keys.settings(), { storage: { upload_roots: [] }, network: { work_offline: false }, privacy: { pdb_fetch: true } });
+    client.setQueryData(keys.network(), { online: true });
+    client.setQueryData(['receptor-structure', 'tgt-ions', 'original'], 'END\n');
+    vi.spyOn(api, 'GET').mockImplementation((async () => ({ data: {}, error: undefined, response: new Response(null, { status: 200 }) })) as never);
+    const answered = (group: string, choice: string) => ({
+      ...IONS_DOC,
+      etag: '"v2"',
+      hetero: (IONS_DOC as unknown as { hetero: Record<string, unknown>[] }).hetero.map((h) => (h.key === group ? { ...h, choice, decision_id: null } : h)),
+    });
+    vi.spyOn(api, 'PATCH').mockImplementation((async (_path: string, init: { body: { hetero?: Record<string, string> } }) => {
+      const [group, choice] = Object.entries(init.body.hetero ?? {})[0] ?? ['NA', 'keep'];
+      return { data: answered(group!, choice!), error: undefined, response: new Response(null, { status: 200 }) };
+    }) as never);
+
+    const root = createRootRoute({ component: () => <Outlet /> });
+    const route = createRoute({ getParentRoute: () => root, path: '$', component: () => <NewTargetPage /> });
+    const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: ['/screens/new/target'] }) });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <CapabilitiesProvider flags={{}} loaded={true}>
+          <TooltipProvider>
+            <ToastProvider>
+              <RouterProvider router={router} />
+            </ToastProvider>
+          </TooltipProvider>
+        </CapabilitiesProvider>
+      </QueryClientProvider>,
+    );
+    await router.load();
+    return view;
+  }
+  const answers = () => Object.keys(wizard.getState().effective?.decisions ?? {}).sort();
+  /** The [group, choice] of every PATCH the page sent to the receptor, in order: the receptor holds the answers to its own Decisions (F230). */
+  const patched = () =>
+    (api.PATCH as unknown as { mock: { calls: Array<[string, { body: { hetero?: Record<string, string> } }]> } }).mock.calls.map(
+      ([, init]) => Object.entries(init.body.hetero ?? {})[0],
+    );
+  /** The cards and the Plan's Decisions are both there: the Plan is computed after the draft is found. */
+  const ready = async (container: HTMLElement) => {
+    await waitFor(() => expect(screen.getAllByText(/found\. Cofactors shape many pockets/).length).toBeGreaterThanOrEqual(3));
+    return (action: string) => container.querySelector(`[data-hetero-action="${action}"]`) as HTMLElement;
+  };
+
+  it('Keep on sodium changes the sodium group of the receptor and no other; Keep on potassium changes potassium only; the draft records no answer', async () => {
+    const { container } = await mountIons();
+    const button = await ready(container);
+
+    fireEvent.click(button('NA:keep'));
+    await waitFor(() => expect(patched()).toEqual([['NA', 'keep']]));
+
+    fireEvent.click(button('K:keep'));
+    await waitFor(() => expect(patched()).toEqual([['NA', 'keep'], ['K', 'keep']]));
+    expect(answers()).toEqual([]);                                            // the receptor holds the answers to its own Decisions, the draft keeps none (F230)
+  });
+
+  it('a second click on the same ion changes that group again and no other', async () => {
+    const { container } = await mountIons();
+    const button = await ready(container);
+
+    fireEvent.click(button('NA:keep'));
+    await waitFor(() => expect(container.querySelector('[data-hetero-group="NA"] [aria-pressed="true"]')?.getAttribute('data-hetero-action')).toBe('NA:keep'));
+
+    fireEvent.click(button('NA:remove'));
+    await waitFor(() => expect(patched()).toEqual([['NA', 'keep'], ['NA', 'remove']]));
+    expect(answers()).toEqual([]);
+  });
+});
+
+// ---- F156: a refused upload says what the server said ----------------------------------------------------------------------------------------------------
+
+describe('NEW.TARGET a refused protein upload (F156)', () => {
+  beforeEach(() => {
+    wizard.reset();
+    window.scrollTo = (() => undefined) as typeof window.scrollTo;
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    wizard.reset();
+  });
+
+  /** The body the server sent for a small molecule uploaded as a protein (checked on a throwaway server). */
+  const NOT_PROTEIN = {
+    code: 'T-NOT-PROTEIN',
+    severity: 'invalid',
+    title: 'This file looks like a small molecule, not a protein. Add it in the Molecules step.',
+    cause: null,
+    effect: 'Nothing was stored.',
+    fixes: [{ id: 'molecules', label: 'Add it in the Molecules step', kind: 'navigate', patch: null, to: 'molecules', command: null, check_ids: null, component: null }],
+    raw: null,
+    subject: null,
+    request_id: '39ffe79e',
+  };
+
+  async function mountUpload() {
+    const draft = f.draftDoc({ target: { receptor_id: null } as never });
+    wizard.bind({ transport: { listDrafts: async () => [draft], createDraft: async () => draft, patchDraft: async () => draft, computePlan: async () => f.planDoc({ draft_id: draft.id }), getPlan: async () => f.planDoc({ draft_id: draft.id }) } });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } });
+    client.setQueryData(keys.receptors(), { rows: [], next_cursor: null, total: 0 });
+    client.setQueryData(keys.engines(), []);
+    client.setQueryData(keys.defaults(), f.defaultsDoc());
+    client.setQueryData(keys.settings(), { storage: { upload_roots: [] }, network: { work_offline: false }, privacy: { pdb_fetch: true } });
+    client.setQueryData(keys.network(), { online: true });
+    vi.spyOn(api, 'GET').mockImplementation((async () => ({ data: {}, error: undefined, response: new Response(null, { status: 200 }) })) as never);
+    const root = createRootRoute({ component: () => <Outlet /> });
+    const route = createRoute({ getParentRoute: () => root, path: '$', component: () => <NewTargetPage /> });
+    const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: ['/screens/new/target'] }) });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <CapabilitiesProvider flags={{}} loaded={true}>
+          <TooltipProvider>
+            <ToastProvider>
+              <RouterProvider router={router} />
+            </ToastProvider>
+          </TooltipProvider>
+        </CapabilitiesProvider>
+      </QueryClientProvider>,
+    );
+    await router.load();
+    return view;
+  }
+  const dropFile = async (container: HTMLElement) => {
+    const input = await waitFor(() => {
+      const el = container.querySelector('input[type="file"]');
+      if (!el) throw new Error('no file input yet');
+      return el as HTMLInputElement;
+    });
+    fireEvent.change(input, { target: { files: [new File(['HETATM    1  C1  LIG A   1       0.000   0.000   0.000  1.00  0.00           C\nEND\n'], 'lig.pdb', { type: 'chemical/x-pdb' })] } });
+  };
+
+  it('shows the server\'s own title, what it affected and its fix (a way to the Molecules step), not "Something went wrong" with an object as the cause, and offers no Try again for a refusal that repeats', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(NOT_PROTEIN), { status: 422, headers: { 'Content-Type': 'application/json' } })));
+    const { container } = await mountUpload();
+
+    await dropFile(container);
+
+    expect(await screen.findByText(NOT_PROTEIN.title)).toBeTruthy();
+    expect(screen.getByText('Nothing was stored.')).toBeTruthy();
+    expect(screen.queryByText('Something went wrong.')).toBeNull();
+    expect(container.textContent).not.toContain('[object Object]');
+    const fix = screen.getByRole('link', { name: 'Add it in the Molecules step' });
+    expect(fix.getAttribute('href')).toBe('/screens/new/molecules');
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  });
+
+  it('says that Ligandry did not answer, and offers Try again, when the request never got an answer', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+    const { container } = await mountUpload();
+
+    await dropFile(container);
+
+    expect(await screen.findByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(container.querySelector('[data-error-code="NETWORK"]')).toBeTruthy();
   });
 });
