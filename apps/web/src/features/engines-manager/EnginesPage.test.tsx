@@ -98,7 +98,10 @@ it('a file that is not a setup says so, without a dialog', async () => {
   vi.spyOn(api, 'POST').mockResolvedValue(ok(PLAN));
   await open();
   await userEvent.upload(screen.getByLabelText('Setup file'), setupFile('version = 1\n[[components]]\nid = "autodock-gpu"\n'));
-  expect(await screen.findByText(/not a setup Ligandry can read here/)).toBeTruthy();
+  // The words say what to do with what exists (the file Save my setup writes), and name no command: `ligandry install` has no `--from` (H4).
+  const said = await screen.findByText(/not a setup Ligandry can read/);
+  expect(said.textContent).toContain('Choose a components.lock file saved with Save my setup.');
+  expect(said.textContent).not.toMatch(/ligandry install|terminal/);
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 

@@ -901,7 +901,7 @@
     "one": "Install {count} part",
     "other": "Install {count} parts"
   },
-  "engines.manage.restore.not_json": "That file is not a setup Ligandry can read here. Use ligandry install --from components.lock in a terminal.",
+  "engines.manage.restore.not_json": "That file is not a setup Ligandry can read. Choose a components.lock file saved with Save my setup.",
   "engines.manage.remove.title": "Remove {title}?",
   "engines.manage.remove.keep": "Keep it",
   "engines.manage.remove.wait": "Reading what would be removed...",

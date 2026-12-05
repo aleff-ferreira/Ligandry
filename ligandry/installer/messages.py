@@ -104,7 +104,7 @@ FALLBACK: Dict[str, Dict[str, str]] = {
     "S01": {"title": "Found an existing Ligandry", "cause": "Found an existing Ligandry in {prefix}: {n} parts, {size}.", "effect": "We will only read it unless you ask for changes."},
     "S02": {"title": "One-time system step", "cause": "{component} needs {items} that only an administrator can install.", "effect": "Copy this into your Ubuntu terminal, then check again."},
     "S03": {"title": "No way to download", "cause": "Neither curl nor wget is installed, and Python could not reach the internet.",
-            "effect": "Run the command once, then run the same command again. Or install from a bundle: ligandry install --offline {file}"},
+            "effect": "Run the command once, then run the same command again."},
     "S04": {"title": "Ligandry does not support this system yet",
             "cause": "Ligandry installs on Ubuntu 20.04, 22.04 and 24.04, and on Ubuntu inside WSL2. We found {distro} {version}.", "effect": "Nothing was installed."},
     "S05": {"title": "Supported, with limits", "cause": "GNINA needs glibc 2.35 and this computer has {glibc}, so GNINA is not offered. AutoDock-GPU is.",
