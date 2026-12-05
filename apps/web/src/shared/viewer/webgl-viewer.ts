@@ -337,7 +337,7 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
    * it over white and over black and keeping the difference. None of them has any of the page's controls: the canvas holds
    * only the scene.
    */
-  async function makeImage(variant: SnapshotVariant): Promise<Blob | null> {
+  async function renderImage(variant: SnapshotVariant): Promise<Blob | null> {
     if (lost || disposed || !renderer) return null;
     const toBlob = (c: HTMLCanvasElement) => new Promise<Blob | null>((resolve) => c.toBlob((blob) => resolve(blob), 'image/png'));
     if (variant === 'theme') {
@@ -361,6 +361,20 @@ export function createGlViewer(options: GlViewerOptions): GlViewer {
     ctx.putImageData(new ImageData(pixels, width, height), 0, 0);
     if (variant === 'publication') drawScaleBar(ctx, height, ratio, slotColor(base, SLOT.INK));
     return toBlob(out);
+  }
+
+  /**
+   * The image, or null when it cannot be made (the contract of `snapshot`, and what the page turns into "could not be made in this
+   * browser"). A GPU that cannot allocate the off-screen target (the one at twice the pixels, most of all) makes the renderer
+   * throw: that must not escape as a rejection, which nothing awaits, with the page left saying it is preparing an image.
+   */
+  async function makeImage(variant: SnapshotVariant): Promise<Blob | null> {
+    try {
+      return await renderImage(variant);
+    } catch (error) {
+      console.error('[viewer] the image could not be made', error);
+      return null;
+    }
   }
 
   // ---- overlays ---------------------------------------------------------------------------------------------------
