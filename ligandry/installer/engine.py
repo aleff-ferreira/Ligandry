@@ -229,8 +229,13 @@ class Installer:
                  executor: Optional[Any] = None, delay_scale: float = 1.0, resume: Optional[dict] = None,
                  plan_hash: Optional[str] = None, selection: Optional[dict] = None, plan_doc: Optional[dict] = None,
                  epoch: int = 1, stall_seconds: float = STALL_SECONDS, skip: Optional[Set[str]] = None,
-                 control_file: Optional[Path] = None, control_poll_s: float = 0.2):
+                 control_file: Optional[Path] = None, control_poll_s: float = 0.2, repair: Optional[dict] = None):
         self.catalog, self.prefix = catalog, prefix
+        # An installed part that this job runs again (`{"component": id, "mode": "repair" | "rebuild"}`, F124). Its record stays in
+        # state.json until a check replaces it; here it only counts as not satisfied, so its steps run.
+        repair = repair or {}
+        self.repair_id: Optional[str] = (repair.get("component") or None) if not dry_run else None
+        self.repair_mode: str = repair.get("mode") or "repair"
         self.system = system or detect(prefix.root)
         self.install_id = install_id or unique_install_id()
         self.face, self.dry_run, self.delay_scale = face, dry_run, delay_scale
@@ -308,13 +313,32 @@ class Installer:
         self._log_lines += 1
         return offset
 
+    def _satisfied(self, cid: str, state: Dict[str, dict]) -> bool:
+        """Installed according to the record, except the part this job repairs or rebuilds: that one runs again."""
+        return cid != self.repair_id and self.catalog.satisfied(cid, state)
+
+    def _keeps_files(self, comp: Component) -> bool:
+        """A repair runs over an install that worked, so rollback must never delete it, whatever the repair does or fails to do.
+        A rebuild starts from nothing, and what it made is rolled back like any other part's."""
+        return comp.id == self.repair_id and self.repair_mode != "rebuild"
+
+    def _begin_rebuild(self) -> None:
+        """A rebuild starts the part again from nothing (S42): its files and its remembered build times go. This is done inside the
+        install lock, and only by the job that began the rebuild, never by one that resumes it (what its journal says finished is kept)."""
+        comp = self.catalog.components.get(self.repair_id or "")
+        if comp is None or self.repair_mode != "rebuild" or self.resume_from is not None:
+            return
+        for path in component_paths(self.prefix, comp):
+            shutil.rmtree(path, ignore_errors=True)
+        self.prefix.forget_durations(comp.id)
+
     # ---- weighted progress (SETUP.INSTALL: transfer steps by bytes, builds by remembered duration) ----------------------
     def _weigh(self, plan: List[Component], state: Dict[str, dict]) -> None:
         caps = self.system.capabilities
         remembered = self.prefix.remembered_durations() if not self.dry_run else {}
         planned = {c["id"]: c for c in (self.plan_doc or {}).get("components", [])}
         for comp in plan:
-            if self.catalog.satisfied(comp.id, state):
+            if self._satisfied(comp.id, state):
                 continue
             for i, step in enumerate(comp.install):
                 if not step_applies(step, caps):
@@ -427,6 +451,7 @@ class Installer:
             if self.prefix.recovery:
                 self._emit_error(None, None, error_object("E_STATE_CORRUPT", rebuilt=" and rebuilt it from what is on disk" if self.prefix.recovery["from"] == "scan" else "",
                                                           raw=self.prefix.recovery.get("raw", ""), subject={"kind": "install", "id": self.install_id}))
+            self._begin_rebuild()
             self._weigh(plan, state)
             self._emit_progress("Starting", force=True)
             for index, comp in enumerate(plan):
@@ -440,7 +465,7 @@ class Installer:
                     self._emit("component.finished", component=comp.id, status="not_attempted", reason="skipped", waiting_for=None,
                                version=None, sha256=None, smoke_test=None, error=None, duration_s=0.0)
                     continue
-                if not self.dry_run and self.catalog.satisfied(comp.id, state):
+                if not self.dry_run and self._satisfied(comp.id, state):
                     self.results[comp.id] = ComponentResult(comp.id, "skipped", message="already installed")
                     self._emit("component.finished", component=comp.id, status="skipped", reason="already installed", waiting_for=None,
                                version=(state.get(comp.id) or {}).get("version"), sha256=None, smoke_test=None, error=None, duration_s=0.0)
@@ -745,7 +770,8 @@ class Installer:
     def _fail(self, comp: Component, result: ComponentResult, err: InstallError, started: float) -> None:
         duration = time.monotonic() - started
         cancelled = err.code in ("E_CANCELLED", "E_SKIPPED")
-        if cancelled or err.rollback:
+        rolled_back = (cancelled or err.rollback) and not self._keeps_files(comp)
+        if rolled_back:
             self._rollback(comp, reason="cancelled" if err.code == "E_CANCELLED" else ("skipped" if cancelled else err.code))
         result.status = "cancelled" if err.code == "E_CANCELLED" else ("not_attempted" if err.code == "E_SKIPPED" else "failed")
         result.code, result.message, result.duration_s = err.code, str(err), round(duration, 1)
@@ -759,7 +785,7 @@ class Installer:
                            system_step=self._system_step(comp, err))
             self._emit_error(comp, None, result.error)
         self._emit("component.finished", component=comp.id, status=result.status, code=result.code, duration_s=result.duration_s,
-                   message=result.message, rolled_back=cancelled or err.rollback, error=result.error, smoke_test=None, version=None, sha256=None,
+                   message=result.message, rolled_back=rolled_back, error=result.error, smoke_test=None, version=None, sha256=None,
                    waiting_for=None, reason="skipped" if err.code == "E_SKIPPED" else None)
 
     def _rollback(self, comp: Component, reason: str) -> None:

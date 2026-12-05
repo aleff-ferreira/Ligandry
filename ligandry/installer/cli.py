@@ -56,9 +56,7 @@ def build_installer(job: Dict[str, Any], *, on_event: Optional[Callable[[dict], 
     journal = prefix.journal_file(job["install_id"])
     if job.get("resume") and journal.exists():
         resume = summarize_journal(read_journal(journal))
-    repair = job.get("repair") or {}
-    if repair.get("component") and not job.get("dry_run"):
-        _prepare_repair(prefix, catalog, repair)
+    repair = job.get("repair") or {}        # run by the Installer, inside its lock: the install record is not touched before that (F124)
     if not fixture:
         _register_verifiers()
     delay_scale = 1.0
@@ -70,28 +68,8 @@ def build_installer(job: Dict[str, Any], *, on_event: Optional[Callable[[dict], 
                      dry_run=bool(job.get("dry_run")), executor=_executor(fixture), delay_scale=delay_scale, resume=resume,
                      plan_hash=(job.get("plan") or {}).get("plan_hash"), selection=job.get("selection"), plan_doc=job.get("plan"),
                      epoch=int(job.get("epoch") or 1), stall_seconds=stall, skip=set(job.get("skip") or []),
-                     control_file=prefix.control_file(job["install_id"]) if not job.get("dry_run") else None)
-
-
-def _prepare_repair(prefix: Prefix, catalog: Catalog, repair: Dict[str, Any]) -> None:
-    """Repair re-runs the failing steps with the files kept; rebuild starts the hardware-bound component from nothing (S42)."""
-    cid = repair["component"]
-    state = prefix.read_state()
-    state.pop(cid, None)
-    prefix.write_state(state)
-    if repair.get("mode") == "rebuild":
-        import shutil
-
-        from .steps import component_paths
-        comp = catalog.components.get(cid)
-        if comp is not None:
-            for path in component_paths(prefix, comp):
-                shutil.rmtree(path, ignore_errors=True)
-        durations = prefix.remembered_durations()
-        for key in [k for k in durations if k.startswith(cid + ":")]:
-            durations.pop(key)
-        prefix.install_dir.mkdir(parents=True, exist_ok=True)
-        prefix.durations_file.write_text(json.dumps(durations, indent=2, sort_keys=True))
+                     control_file=prefix.control_file(job["install_id"]) if not job.get("dry_run") else None,
+                     repair=repair if repair.get("component") else None)
 
 
 def run_job(job_file: Path, *, json_mode: bool = True, stream=None) -> int:

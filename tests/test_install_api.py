@@ -541,6 +541,29 @@ def test_repair_previews_then_runs_as_an_install_job(host, tmp_path):
     assert Prefix(tmp_path / "prefix").read_state()["autodock-gpu"]["installed_at"]
 
 
+def test_a_repair_that_fails_leaves_the_part_installed_and_its_retry_is_still_a_repair(host, tmp_path, monkeypatch):
+    """F124: the record is not removed before the job runs, so a failed repair is a part that is still installed (and the card
+    says so), and `retry-step` on it must repair again instead of finding the part 'already installed' and doing nothing."""
+    c = host("HF01")
+    install_starter(c)
+    prefix = Prefix(tmp_path / "prefix")
+    before = prefix.read_state()["autodock-gpu"]
+    monkeypatch.setenv("LIGANDRY_FAULT", "net_down")                                       # the repair's job process inherits it
+    r = c.post("/api/components/autodock-gpu/repair", json={"mode": "repair"})
+    assert r.status_code == 202
+    assert wait_job(c, r.json()["job_id"])["status"] == "failed"
+    assert prefix.read_state()["autodock-gpu"] == before
+    assert next(x for x in c.get("/api/components").json() if x["id"] == "autodock-gpu")["installed"] is True
+    repair_id = next(p.name[:-len(".job.json")] for p in prefix.install_dir.glob("*.job.json") if json.loads(p.read_text()).get("repair"))
+    monkeypatch.delenv("LIGANDRY_FAULT")
+    r = c.post(f"/api/install/{repair_id}/retry-step", json={"component": "autodock-gpu"})
+    assert r.status_code == 202, r.text
+    assert json.loads(prefix.job_file(repair_id).read_text())["repair"] == {"component": "autodock-gpu", "mode": "repair"}
+    state = wait_status(c, repair_id, {"finished"})
+    assert state["result"] == "success"
+    assert prefix.read_state()["autodock-gpu"]["install_id"] == repair_id and prefix.read_state()["autodock-gpu"]["installed_at"] != before["installed_at"]
+
+
 def test_remove_previews_refuses_referenced_and_runs_as_a_job(host, tmp_path):
     c = host("HF01")
     install_starter(c)
