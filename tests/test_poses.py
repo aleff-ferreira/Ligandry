@@ -806,15 +806,19 @@ def test_geometry_aware_typed_interactions_opt_in(client):
         {"chain": "A", "resnum": "50", "resname": "ALA", "name": "CB", "element": "C", "x": 40.0, "y": 0.0, "z": 0.0},
     ]
     lig_atoms = [
-        # Salt bridge N at 2.9 A from ASP10 OD1
+        # Salt bridge: an ammonium N (a carbon and three hydrogens) at 2.9 A from ASP10 OD1. The nitrogen alone is not charged: since the
+        # fix of F279 a salt bridge needs a group that carries its charge, and a neutral amide nitrogen at this distance is an H-bond.
         {"name": "N1", "element": "N", "x": 2.9, "y": 0.0, "z": 0.0, "index": 0},
+        {"name": "C0", "element": "C", "x": 4.3, "y": 0.2, "z": 0.0, "index": 9},
+        {"name": "H1", "element": "H", "x": 2.6, "y": 0.9, "z": 0.0, "index": 10},
+        {"name": "H2", "element": "H", "x": 2.6, "y": -0.5, "z": 0.8, "index": 11},
+        {"name": "H3", "element": "H", "x": 2.6, "y": -0.5, "z": -0.8, "index": 12},
         # H-bond O at 2.8 A from SER20 OG, bonded to C at (12.8, 1.0, 0.0) so angle > 100 deg
         {"name": "O1", "element": "O", "x": 12.8, "y": 0.0, "z": 0.0, "index": 1},
         {"name": "C1", "element": "C", "x": 14.0, "y": 0.8, "z": 0.0, "index": 2},
-        # Aromatic ring atom C at 3.6 A from PHE30 CZ with two bonded neighbors
-        {"name": "C2", "element": "C", "x": 23.6, "y": 0.0, "z": 0.0, "index": 3},
-        {"name": "C3", "element": "C", "x": 24.5, "y": 1.0, "z": 0.0, "index": 4},
-        {"name": "C4", "element": "C", "x": 24.5, "y": -1.0, "z": 0.0, "index": 5},
+        # Stacking: a flat benzene ring, 3.6 A above PHE30 CZ (a chain atom with two neighbours is not an aromatic ring: F279)
+        *[{"name": f"R{k}", "element": "C", "x": 20.0 + 1.4 * math.cos(k * math.pi / 3), "y": 1.4 * math.sin(k * math.pi / 3), "z": 3.6, "index": 20 + k}
+          for k in range(6)],
         # Nonpolar C at 3.6 A from LEU40 CD1
         {"name": "C5", "element": "C", "x": 33.6, "y": 0.0, "z": 0.0, "index": 6},
         {"name": "C6", "element": "C", "x": 35.0, "y": 0.0, "z": 0.0, "index": 7},

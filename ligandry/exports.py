@@ -103,8 +103,9 @@ def _plan_hash(run: Dict[str, Any]) -> str:
 
 def _done_cells(table: ResultsTable, names: Sequence[str]) -> List[tuple]:
     out = []
+    wanted = set(names)                                  # once: a set built for every row made this quadratic
     for row in table.rows:
-        if row["ligand"] not in set(names):
+        if row["ligand"] not in wanted:
             continue
         for engine, cell in row["engines"].items():
             if cell.get("has_pose"):
@@ -334,7 +335,9 @@ def _build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path
     from . import report as report_module
 
     run = get_run(run_id)
-    table = results_api.table_for(run_id)
+    table = results_api.ranked_table_for(run_id)         # the screen's ranking, when one is saved: the files follow it (UX_SPEC 6.6)
+    ranking = ({"score_table": table.score_table(derived=True), "terms": table.recipe_terms(), "method": table.recipe["method"]}
+               if table.recipe is not None else {})
     include, csv_opts = request.get("include", {}), request.get("csv", {})
     folder = _folder(run)
     plan_hash = _plan_hash(run)
@@ -390,6 +393,7 @@ def _build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path
                     names=names,
                     header_comments=bool(csv_opts.get("header_comments")),
                     bom=bool(csv_opts.get("bom")),
+                    **ranking,
                 ),
                 count=len(names),
             )
@@ -403,7 +407,7 @@ def _build(run_id: str, request: Dict[str, Any], names: Sequence[str], out: Path
             shipped["export"] = {"what": request.get("what"), "molecules": len(names), "hashes": record_module.export_hashes(sealed, shipped)}
             add_text(zf, "record.json", json.dumps(shipped, indent=2, default=str))
         if include.get("table_xlsx", True):
-            add_bytes(zf, "table.xlsx", results_xlsx_bytes(run, table, names=names), count=len(names))
+            add_bytes(zf, "table.xlsx", results_xlsx_bytes(run, table, names=names, **ranking), count=len(names))
         cells = _done_cells(table, names)
         receptor_text = None
         try:

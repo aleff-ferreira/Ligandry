@@ -280,7 +280,8 @@ def render(run: Dict[str, Any], doc: Dict[str, Any], table: ResultsTable, top: i
     """The report page. `doc` is the run document (`api.runs.run_document`); `names` restricts the molecule table."""
     plan_hash = doc.get("plan_hash") or ""
     funnel = doc.get("funnel") or {}
-    rows = [r for r in table.sort(table.rows, None) if names is None or r["ligand"] in set(names)]
+    wanted = None if names is None else set(names)                 # once: a set built for every row made this quadratic
+    rows = [r for r in table.sort(table.rows, None) if wanted is None or r["ligand"] in wanted]
     engines = table.engines
     banner = doc.get("banner") or {}
     chips = [banner.get("protein"), banner.get("molecules"), banner.get("seed"), banner.get("skipped"),
@@ -409,6 +410,13 @@ def render(run: Dict[str, Any], doc: Dict[str, Any], table: ResultsTable, top: i
             '<p class="warn">At least one search ended at the search budget limit before convergence '
             "(recorded notice); best poses and scores can change with a larger search budget.</p>"
         )
+    ranking_note = ""
+    if table.recipe is not None:                                     # the order and the # column are the recipe's, not the main engine's
+        formula = " + ".join(f"{t['weight']:g} × {t['source']} ({'higher' if t['direction'] == 'higher_better' else 'lower'} is better)"
+                             for t in table.recipe["terms"])
+        ranking_note = (f'<p class="muted" data-ranking="{_e(table.recipe["source"])}">Ranked by a consensus recipe '
+                        f'({_e(table.recipe["source"])}, {_e(table.recipe["method"])} normalisation): {_e(formula)}. '
+                        "A molecule that lacks a term of it is not ranked.</p>")
     enr_note = ""
     if isinstance(enrichment, dict):
         enr_note = (
@@ -434,6 +442,7 @@ def render(run: Dict[str, Any], doc: Dict[str, Any], table: ResultsTable, top: i
 <h2>Scores</h2>
 <figure>{distribution_svg(table)}<figcaption class="muted">Score distribution per engine (server-computed bins; the unit and direction are in each panel's title).</figcaption></figure>
 <h2>Top {min(top, len(rows))} of {len(rows)} molecules</h2>
+{ranking_note}
 <table><thead><tr><th class="num">#</th><th>Molecule</th>{head_cells}<th class="num">Free bonds<br><span class="muted">written; engine-confirmed</span></th><th class="num">Problems</th></tr></thead>
 <tbody>{"".join(body_rows) or '<tr><td colspan="99" class="muted">No molecules in this selection.</td></tr>'}</tbody></table>
 <h2>Flexibility</h2>

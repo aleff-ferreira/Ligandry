@@ -466,9 +466,15 @@ class RunStore:
         return [r["ligand"] for r in self._rows("SELECT DISTINCT ligand FROM results WHERE run_id=? ORDER BY ligand", (run_id,))]
 
     def results_version(self, run_id: str) -> tuple:
-        """(row count, newest update) of a run's results: a cheap key for caching the shaped table."""
-        row = self._rows("SELECT COUNT(*) AS n, MAX(updated) AS t FROM results WHERE run_id=?", (run_id,))[0]
-        return int(row["n"]), row["t"]
+        """(row count, newest update, sum of the updates) of a run's results: a cheap key for caching the shaped table. A result saved again
+        gets a new stamp, which moves the sum even when a wall clock that stepped back keeps it from being the newest."""
+        row = self._rows("SELECT COUNT(*) AS n, MAX(updated) AS t, SUM(updated) AS s FROM results WHERE run_id=?", (run_id,))[0]
+        return int(row["n"]), row["t"], row["s"]
+
+    def notices_version(self, run_id: str) -> tuple:
+        """(count, newest sequence number) of a run's notices: the shaped table lists them, so its cache key has to move with them."""
+        row = self._rows("SELECT COUNT(*) AS n, COALESCE(MAX(seq), 0) AS m FROM notices WHERE run_id=?", (run_id,))[0]
+        return int(row["n"]), int(row["m"])
 
     def result_by_key(self, run_id: str, key: str) -> Optional[Dict[str, Any]]:
         rows = self._rows("SELECT * FROM results WHERE run_id=? AND key=?", (run_id, key))

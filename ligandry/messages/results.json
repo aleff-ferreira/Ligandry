@@ -563,6 +563,7 @@
   "results.molecule.interaction.salt_bridge": "Salt bridge",
   "results.molecule.interaction.pi_stacking": "Aromatic stacking",
   "results.molecule.interaction.halogen_bond": "Halogen bond",
+  "results.molecule.interaction.metal_coordination": "Metal coordination",
   "results.molecule.interaction.hydrophobic": "Hydrophobic",
   "results.molecule.interaction.steric_clash": "Steric clash",
   "results.molecule.interaction.proximity": "Proximity",
