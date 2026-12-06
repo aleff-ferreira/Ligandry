@@ -2635,6 +2635,9 @@ Tokens are authored once in `apps/web/tokens/tokens.json` (owner W2) and generat
 | Vina-GPU | **VG** | `#a075e0` | `#8b6cbc` | diamond | arrow entering a box |
 | Boltz-2 | **B2** | `#a24d80` | `#853d68` | square | folded ribbon |
 | DynamicBind | **DB** | `#b76417` | `#b65c00` | pin | wave with a hinge |
+| CellGemma | **CG** | none: the neutral ink | none: the neutral ink | none yet | none yet |
+
+CellGemma has no accent colour, marker or glyph yet: a sixth hue must pass the all-pairs colour-blind separation below together with the other five, which is a design decision of its own, so its chip prints `CG` and its name in the neutral ink the chip already uses for an engine it does not know, and charts and sentences name it the same way. The spectrum band of 8.1 stays at five hues.
 
 **Validation [V].** I ran the data-visualisation palette validator on these five hues with `--pairs all` (the strictest setting, because any two engines can sit side by side in a scatter, a matrix or an UpSet plot) against every shipped surface:
 
@@ -2758,7 +2761,7 @@ No emoji and no icon fonts (the previous interface's icons rendered as missing-g
 
 ### 8.10 Chart rules
 
-All charts are `ChartFrame` children. **One axis, never dual.** Colour follows the entity: an engine is always its own colour, even when others are hidden. A legend is always present for two or more series; direct labels on at most four series. Hover crosshair and tooltip; recessive gridlines (`--line-1`); baseline `--line-2` at 1.5 px; lines 2 px; markers at least 8 px;
+All charts are `ChartFrame` children. **One axis, never dual.** Colour follows the entity: an engine is always its own colour, even when others are hidden, and an engine colour is used for that engine and nothing else (the dots of the rank comparison between two screens are neutral ink, the funnel of a screen is not drawn in engine hues, and the contacts of the pocket map are not drawn in the colours of AutoDock-GPU, GNINA and Vina-GPU: they are told apart by dash and glyph). A legend is always present for two or more series; direct labels on at most four series. Hover crosshair and tooltip; recessive gridlines (`--line-1`); baseline `--line-2` at 1.5 px; lines 2 px; markers at least 8 px;
 a 2 px surface gap between adjacent fills. Engines may be overlaid (8.3) but always with their marker shape and name in the legend. Engine marks sit on `--bg-1` or `--bg-2` only. Every chart has a **table view**, a one-sentence text summary and, for brushes, range inputs. Sequential ramps (`--seq-*`) encode continuous magnitude only and never in a cell that also encodes an engine; diverging (`--div-*`) for correlation, with numeric labels in cells.
 In `forced-colors` and print, texture and marker shapes replace hue. The charts read the CSS custom properties (and `tokens.ts` where a script needs a value), so charts and CSS cannot disagree. Above 20,000 points the server returns bins, not points.
 
@@ -2893,9 +2896,9 @@ Live streams are rate-limited: progress at 4 Hz, log lines batched per animation
 
 | Case | Behaviour |
 |---|---|
-| **The interface with no internet** (normal: the page comes from `127.0.0.1`) | complete: no CDN, no remote fonts, images or analytics. CSP: `default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; style-src-attr 'unsafe-inline'; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'` (`style-src-attr` because `motion` sets inline styles [I]; the 3D viewer's and the charts' requirements are verified in the gallery and any loosening needs a recorded reason). A Playwright test aborts every non-localhost request and asserts none was attempted (HT13). |
+| **The interface with no internet** (normal: the page comes from `127.0.0.1`) | complete: no CDN, no remote fonts, images or analytics. CSP: `default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; style-src-attr 'unsafe-inline'; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'` (`style-src-attr` because `motion` sets inline styles [I]; the 3D viewer's and the charts' requirements are verified in the gallery and any loosening needs a recorded reason). The policy has no `unsafe-eval`, and the console stays clean under it: zod 4 compiles its parsers with `new Function` when it can and finds out by trying, which a strict policy reports as an error on every load, so every `z` of the interface comes from `apps/web/src/shared/lib/zod.ts`, which sets zod's `jitless` before any schema is built and is the only module that imports zod at run time (ESLint `no-restricted-imports` keeps it so; a call in the entry file runs too late, because the production build evaluates the shared chunk first). A Playwright test aborts every non-localhost request and asserts none was attempted (HT13). |
 | **Features that need the internet** | enumerated and carry a globe glyph: PDB and AlphaFold DB fetch, compound lookup (PubChem), installs and updates, the Boltz-2 alignment server, model downloads. Offline each is disabled with a reason and an alternative (`Upload the file instead`), and the server refuses a request of its own to any of them while Work offline is on, with 409 `E_OFFLINE` and before anything is sent (the switches PDB fetch and compound lookup of Settings, Privacy refuse the same way). |
-| **Installing with no internet** | the offline bundle (S19, S24). |
+| **Installing with no internet** | the offline bundle (S19, S24): planned and not built (`offline_bundle` is false and its button is disabled with its reason); with Work offline on, a step that needs a download fails with `E_OFFLINE` before any request, and a verified file already in the cache needs none. |
 | **The server is not reachable** | the banner of 2.9; the open page keeps its draft; reads fail gracefully. |
 
 ### 9.4 Error philosophy and the message catalogue
@@ -2918,7 +2921,7 @@ The browser has a small override layer only for layout-specific button text.
 | `net.unreachable` | Cannot reach {host} | `No answer after {n} tries.` | Retry, Network settings, Use a bundle |
 | `ENGINE_DISAGREES` | This score is not valid | `The engine used {a} free bonds; Ligandry wrote {b}.` | `Re-prepare and re-dock this molecule` |
 
-**Catalogue rules.** Ids are `domain.id.field` (`install.S05.title`, `flex.OVER_LIMIT.body`, `engine.adg.card.protein`); placeholders are `{name}`; plurals are explicit objects; no component concatenates sentence fragments. English only (the structure allows more later). A **contract test** fails when the server emits a flag, notice, error or reason code that has no catalogue entry, and when a catalogue entry is unused (HT16).
+**Catalogue rules.** Ids are `domain.id.field` (`install.S05.title`, `flex.OVER_LIMIT.body`, `engine.adg.card.protein`); placeholders are `{name}`; plurals are explicit objects (`{ "one": ..., "other": ... }`, chosen by the count `n`, 1 reading `one`); a notice's `title`, `cause` and `effect` may be plural entries too, picked by the count the notice is given as `n`, so one molecule, one atom or one water is never `1 molecules`, `1 atoms` or `1 waters` (`ADG-RUNS-LOW` and `B2-LIG-SIZE` are plural entries; the target step's `T-ALTLOC` and `T-WATER` say `1 atom has` and `1 water is` in the singular as well); no component concatenates sentence fragments. English only (the structure allows more later). A **contract test** fails when the server emits a flag, notice, error or reason code that has no catalogue entry, and when a catalogue entry is unused (HT16).
 **Golden-text tests** pin the Sentence, the flexibility headline and every Decision text for fixed plans. A length lint caps `About this step` at two sentences and 220 characters. The catalogue is split by domain (`messages/install.json`, `plan.json`, `flex.json`, `results.json`, `engines.json`, `errors.json`, `ui.json`), each owned by the stream that owns the domain (10.3), merged at build.
 Copy is a deliverable that needs an editor; this is risk R5.
 
@@ -2949,7 +2952,7 @@ Versions are exact in `package.json`; `package-lock.json` is committed; a weekly
 | 3D | own WebGL 2 renderer in `shared/viewer` (no library; Mol* was removed from `package.json` on 2026-11-21 because nothing imported it) | n/a | see 10.8 |
 | API types and client | `openapi-typescript`; `openapi-fetch` | 7.13.0; 0.17.0 | generated from the live OpenAPI; today's output is almost untyped [N], hence the backend response-model work |
 | Small state | zustand | 5.0.15 | theme, density, panels, query-based selection |
-| Runtime validation | zod | 4.6.7 | stream events, URL search params, form schema subset |
+| Runtime validation | zod | 4.6.7 | stream events, URL search params, form schema subset; imported only through `shared/lib/zod.ts`, which sets `jitless` first (9.3) |
 | Command palette | cmdk | 1.1.1 | |
 | Icons | lucide-react | 1.56.0 | tree-shaken |
 | Tests | Vitest 5.0.4, `@testing-library/react` 16.3.3, `@testing-library/user-event` 14.6.8, jsdom 30.1.2, msw 3.0.3, `@playwright/test` 1.64.0, `playwright-core` 1.64.0, `@axe-core/playwright` 4.13.0, `@lhci/cli` 0.15.1 | exact | `@axe-core/playwright` is MPL-2.0 and test-only |
@@ -3132,12 +3135,14 @@ Status column: **exists** (usable as is), **change** (exists, needs the change n
 | `DELETE /api/session` | new | P0 | M1 | B1 | quit and sign out (revokes the session, stops the screens and their engines, then the server; SEC-7) |
 | `GET /api/health` | exists | | | B1 | liveness and version; `web` (`built`, `placeholder` or `missing`) is the page the server mounted when it started and does not follow later changes on disk; `uptime_s` is measured on the monotonic clock |
 | `GET /api/system` | change | P0 | M1 | B2 | add Ubuntu `VERSION_ID`, glibc, kernel, WSL kind, RAM, free disk per mount and filesystem types, driver CUDA version and `nvidia-smi` stderr, per-GPU index and free VRAM, OpenCL platforms, fetchers, CPU affinity and cgroup limits, proxy settings, each with its `source`; plus `capabilities` |
-| `GET /api/status` | new | P0 | M1 | B2 | the polled strip: connection, per-GPU free VRAM and utilisation (null with a reason), open Decision count (of the drafts' last Plans), the `attention` count of the Home list (snoozed items left out), install state, free disk, engine states |
-| `GET /api/home` | new | P1 | M2 | B3 | next best action (rule id plus card) and the attention list (2.5), the one list that the Home strip, the notices bell and the `attention` count of `GET /api/status` share |
+| `GET /api/status` | new | P0 | M1 | B2 | the polled strip: connection, per-GPU free VRAM and utilisation (null with a reason), open Decision count (of the drafts' last Plans), the `attention` count (the length of the list of `GET /api/home/attention`, snoozed items left out), install state, free disk, engine states with `has_selftest` |
+| `GET /api/home` | new | P1 | M2 | B3 | next best action (rule id plus card) and the first three items of the attention list that the card is not already about, with `attention_more` (2.5) |
+| `GET /api/home/attention` | new | P1 | M2 | B3 | the whole attention list: every notice that is not snoozed, most pressing first, the item of Home's card included; the notices bell reads it (7.3) and its length is the `attention` count of `GET /api/status` |
 | `POST /api/home/attention/{id}/snooze` | new | P1 | M2 | B3 | snooze one non-blocking item for 7 days (`days` is 7 and nothing else; 404 for an item that does not exist now, 409 `BLOCKING` for one that cannot be snoozed); the snoozes are the only thing stored (`<data>/notices.json`) |
+| `DELETE /api/home/attention/snoozes` | new | P1 | M2 | B3 | forget every snooze (Settings, Advanced, `Reset snoozed notices`); answers `{ ok, cleared }`, the number of notices that were snoozed and are listed again |
 | `GET /api/devices` | new | P1 | M3 | B2 | GPUs with stable ids, names, free memory, utilisation and **the index base each engine uses** |
 | `GET /api/network`, `POST /api/network/test` | new | P1 | M1 | B2 | online state; per-host probe with timings |
-| `GET /api/settings`, `PUT /api/settings` | new | P1 | M1 | B1 | settings of 7.4 (secrets write-only) |
+| `GET /api/settings`, `PUT /api/settings` | new | P1 | M1 | B1 | settings of 7.4 (secrets write-only), with `not_applied`: the settings that are stored and shown but read by nothing in this version, each with its sentence |
 | `GET/POST/PUT/DELETE /api/settings/policies` | new | P1 | M4 | B3 | named Policies (2.8) |
 | `GET /api/messages` | new | P1 | M1 | B6 | the catalogue (codes to sentences), by domain |
 | `GET /api/storage`, `POST /api/storage/clean` | new | P1 | M5 | B2 | usage by category; previewed cleanups of caches Ligandry created |
@@ -3291,9 +3296,13 @@ interface Notice { id: string; severity: Severity; title: string; cause?: string
                    fixes: Fix[]; evidence?: Evidence; persistent: boolean }
 
 interface Decision { id: string; kind: 'over_limit'|'rigid_ack'|'rigid_body_found'|'supplied_pdbqt'|'engine_cannot_honour'
-                     |'hetero_group'|'nonstandard_residue'|'msa_server'|'box_conflict'; question: string; required: boolean
-                     options: { id: string; label: string; consequence: string; recommended?: boolean; patch: JsonPatch[]; needs_ack?: boolean }[]
-                     affects: { ligands: number; engines: string[] }; answered_by?: { option: string; at: string; policy?: string; reason?: string } }
+                     |'hetero_group'|'nonstandard_residue'|'msa_server'|'box_conflict'|'over_limit_remainder'|'prep_failed'|'metal_model'|'salts'
+                     question: string; required: boolean
+                     options: { id: string; label: string; consequence: string; recommended?: boolean; patch: JsonPatch[]; needs_ack?: boolean
+                                available?: boolean; why_not?: string | null }[]            // available false: listed, with its reason, and not the person's to choose now (2.8)
+                     affects: { ligands: number /* 0: the protein, an engine or the screen as a whole */; engines: string[]; ligand_names?: string[] | null }
+                     step?: 'target'|'pocket'|'molecules'|'engines'|'flexibility'|'review'; ligands?: string[]; link?: Fix | null
+                     answered_by?: { option: string; at: string; policy?: string; reason?: string } }
 
 interface SentenceToken { text: string; status?: 'default'|'chosen'|'decision'; ref?: { step: 'target'|'pocket'|'molecules'|'engines'|'flexibility'; field: string } }
 
@@ -3642,7 +3651,7 @@ Engine limits (57 torsions, 256 atoms, 32 atom types), the 0.2983 kcal/mol per t
 ### B.3 Not verified
 
 Any behaviour of the interface (none exists); any usability claim; any screen-reader result; WebGL in Firefox or Safari (Windows Chrome and Edge, headless and headed, were measured, 13.10); Mol* box dragging (Mol* is no longer used); a build of the exact pinned combination; Lighthouse scores; real installs on Ubuntu 20.04 or 22.04, aarch64, AMD or Intel GPUs, old drivers, proxies, TLS interception, WSL1 (every state tagged [I] in 3.7); the minimum-driver table; every Windows-side WSL command; the size of slim `cuda-core` wheels; the Blackwell compile time; the preparation time of the 15,000-atom protein;
-GNINA without any NVIDIA driver; AutoDock-GPU on a processor OpenCL runtime; whether a cheaper embedding yields the same torsion tree; the docking-quality effect of handing GNINA the PDBQT; everything about Boltz-2 and DynamicBind, and about Vina-GPU beyond one small molecule on one machine; whether one `EventSource` plus polling suffices for several tabs; the proposal probe build sizes (9.2).
+GNINA without any NVIDIA driver; AutoDock-GPU on a processor OpenCL runtime; whether a cheaper embedding yields the same torsion tree; the docking-quality effect of handing GNINA the PDBQT; everything about Boltz-2, DynamicBind and CellGemma (CellGemma's worker was written against stand-ins for torch and transformers and has never loaded the weights; `docs/design/notes/cellgemma.md` lists what to check on the first real run), and about Vina-GPU beyond one small molecule on one machine; whether one `EventSource` plus polling suffices for several tabs; the proposal probe build sizes (9.2).
 
 > **Review note 2026-11-20 (trust wording).** The trust-check and control sentences used to say the box and effort "are adequate" and that a control shows "how far the engines can be
 > trusted for this protein". A one-molecule re-dock shows that this molecule's pose was reproduced, not that the setup suits a screen: an independent full-text study found no exploitable
