@@ -2672,7 +2672,8 @@ Errors: 404; 409 `NOT_READY` (the zip is still being built, or has no file; `err
 
 The files of a zip, besides those named by `include`: `inputs/` (the molecules the script reads and the screen's own receptor file as `inputs/<receptor file name>`; when the receptor cannot be bundled, `inputs/RECEPTOR_NOT_BUNDLED.txt` says where
 to put it), `engine_outputs/<engine>/<molecule>/...` (with `engine_outputs`), `ro-crate-metadata.json` and `MANIFEST.json` (the plan hash, the record hash, the run id, the time and the files); the preview lists them all. Poses of molecules whose names collapse to one file name
-get a hash suffix, so none overwrites another. `figures/enrichment_roc.svg` is the ROC curve of the controls. The `record.json` of a zip is the sealed Record with the folders of the server replaced (UX_SPEC 11.1) and carries `export`:
+get a hash suffix, so none overwrites another. `figures/enrichment_roc.svg` is the ROC curve of the controls. Pose files (`best_pose_sdf`, `all_poses`, `pdbqt_poses`, `complexes_pdb`, the viewer script) are made only for results that have a pose: a screen of
+CellGemma alone has none, so its zip holds the table, the workbook, the report, the Record and the rest without them, and its report says that the protein was not used **[code: `exports._done_cells`, `report.py`]**. The `record.json` of a zip is the sealed Record with the folders of the server replaced (UX_SPEC 11.1) and carries `export`:
 ```ts
 interface ExportedRecord { exported_at: Timestamp; export: { hashes: { recipe: string; record_hash: string | null; content_hash: string; redacted: boolean; redacted_fields: string[] } } }
 ```
