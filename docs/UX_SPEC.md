@@ -782,6 +782,7 @@ Header: `/setup/choose`, M1. Goal cards, not component lists. The server presele
 | **Add AI re-scoring (GNINA)** | GNINA plus `cuda-dnn` GPU libraries, added automatically with a visible "added because" | `2.0 GB + 2.3 GB of GPU libraries to download (3.5 GB on disk)` [N: 1960.9 MB; the GPU libraries download 2,345 MB per the `cuda-dnn` manifest and occupy 3.5 to 3.6 GB] |
 | **Predict how molecules bind with AI (Boltz-2)** | Boltz-2 and its model download step | `Not verified` chip; per-GPU rating; an old GPU shows why it cannot |
 | **Flexible-protein docking (DynamicBind)** | DynamicBind | **blocked** on a Blackwell GPU with the reason (old PyTorch stack, OD5); `Not verified` chip |
+| **Predict how cells respond to a molecule (CellGemma)** | CellGemma (`cellgemma`), its model and decoders, and molecule preparation (`core`, `rdkit-meeko`): no docking engine, no scoring maps, no Example data. It does not dock and does not use a protein | `Not verified` chip; about 20 GB to download (the manifest: 19,870 MB, of which about 4,300 MB are Python packages) and 23,570 MB on disk; needs an NVIDIA GPU (without one the card reads the component's caveat and says to install it for orchestration and run it on a GPU computer) |
 | **Just look around with the Example** | sample data only | `40 MB` |
 | **Use another computer for the heavy parts** | remote backends | disabled: `Coming later` (backend G15 is P2) |
 
@@ -863,9 +864,9 @@ Header: `/setup/install/:installId`, M1, survives reload and tab close (backed b
 Behaviour:
 - **Weighted bar**: transfer steps by bytes, builds by remembered duration; labelled `estimate` when any part is indeterminate. Never a fake percentage; a build with no percentage shows elapsed time, a line counter and the last log line (heartbeat; text only under reduced motion). The elapsed time is the server's, measured on a monotonic clock and summed over the steps, not this browser's clock minus a start time, so a sleep or a stepping clock adds none.
 - **Phase words**: `Downloading 812 MB of 3.6 GB - 4.1 MB/s - about 11 min left`, `Unpacking`, `Linking`, `Compiling for your RTX 5070 - this step has no percentage - 3 min 20 s so far`, `Checking`.
-- **Stall detection**: no bytes or output for 45 s shows `No data for 45 s. Still trying (attempt 2 of 5, next retry in 8 s).` Retries are visible; downloads resume with HTTP Range from a persistent `.part` cache.
+- **Stall detection**: no bytes or output for 45 s shows `No data for 45 s. Still trying (attempt 2 of 5, next retry in 8 s).` Retries are visible; downloads resume with HTTP Range from a persistent `.part` cache. A step that waits for the person (a paused download on a full disk) is not reported as stalled while it waits, and its silence is counted again from the end of the wait.
 - **Start before the tail**: once the Starter parts are installed and their smoke tests passed, a banner offers **Run the Example now**; optional parts keep installing and show in the Install pill. The Example may run alongside downloads, not alongside a compile (the pill says `waiting for the build`).
-- **Needs-input pause**: if a step needs a root-only prerequisite that Check did not catch, only that component pauses and shows the System step card; the others continue. While a part waits there, **Pause** is disabled with `Not available while a part waits for the system step below.`
+- **Needs-input pause**: if a step needs a root-only prerequisite that Check did not catch, only that component pauses and shows the System step card; the others continue. **Pause** (and `p`) is offered while a part waits there: the install then reads `paused` and the page answers with **Resume**, while the open system step stays below (the server reads the status in the order stopping, paused, needs input, and `POST /api/install/{id}/pause` is accepted while it is `needs_input`). Pause is disabled only while the install is stopping (`cancelling`).
 - **Run in the background** closes the page's attention, not the job: Home shows the pill. Closing the tab or terminal never cancels.
 - **Log drawer**: virtualised, filterable by component and stream, Copy and Save; the full text is `<prefix>/logs/install-<id>.log`. Tokens and proxy credentials are redacted in display and in the file.
 - Live region: progress announced at milestones (component finished, failure), at most every 10 s.
@@ -891,7 +892,7 @@ Smoke tests are real, not `--version` (a binary compiled for another GPU generat
 | scoring maps | build maps for the 81-atom fragment | `Built maps in {seconds} s.` |
 | AutoDock-GPU | one-second real docking of a test molecule; read the DLG; **probe limits** (N and N+1 torsions, N and N+1 atoms, 0.5 s each [N]) | `Docked a test molecule in {s} s on your {gpu}. This build accepts up to {torsions} free bonds and {atoms} atoms (checked just now).` |
 | GNINA | dock one molecule against the fragment; confirm GPU use | `Docked in {s} s using your GPU.` |
-| Boltz-2, DynamicBind | tiny prediction; check the PyTorch build contains this GPU's architecture | `PyTorch includes kernels for your GPU.` or `PyTorch does not include kernels for your GPU. See why.` |
+| Boltz-2, DynamicBind, CellGemma | check that the PyTorch of the engine's own environment contains this GPU's architecture (`torch.cuda.get_arch_list()` against the compute capability the CUDA probe reports); no prediction is run, and the test document says so (`prediction: not_run`); CellGemma's step is named `Check that PyTorch has kernels for this GPU` | `PyTorch includes kernels for your GPU.` or `PyTorch does not include kernels for your GPU. See why.` |
 
 A component whose test fails shows **Installed but not working** with the decoded reason (S35), never "installed".
 
@@ -920,7 +921,7 @@ Severity words used in the Check step: `ok`, `note`, `fix`, `blocked`.
 Title `Found an existing Ligandry`. Body `Found an existing Ligandry in {prefix}: {n} parts, {size}. We will only read it unless you ask for changes.`
 Buttons: **Verify it** (runs each component's check, read-only; reports ok, needs repair, can't start), **Choose another folder**. Effect: no write endpoint is called until the user asks. This protects a working install (the owner's real prefix). Fixture `HF01` variant `a`.
 
-**S03 No way to download.** Detect: P07, no curl, no wget, no Python with a working CA store (terminal phase only). Copy and exit code 3: see 3.4.2. Offers the offline bundle path: `Or install from a bundle: ligandry install --offline {file}` (planned [D]: `--offline` and the bundle are not built, 3.4.5, and the bootstrap does not print this line yet).
+**S03 No way to download.** Detect: P07, no curl, no wget, no Python with a working CA store (terminal phase only). Copy and exit code 3: see 3.4.2. No command is printed for an offline bundle: `ligandry install --offline {file}` and the bundle do not exist (3.4.5), so neither the bootstrap nor the interface says to run them.
 
 **S04 Not Ubuntu.** Detect: P01 `ID` not `ubuntu` and `ID_LIKE` lacks `ubuntu`.
 Title `Ligandry does not support this system yet`. Body `Ligandry installs on Ubuntu 20.04, 22.04 and 24.04, and on Ubuntu inside WSL2. We found {distro} {version}.` Buttons: **Copy diagnostics**. Effect: all components blocked; exit 4. macOS and Windows without WSL read
@@ -983,7 +984,7 @@ Title `This computer has more than one kind of graphics card`. Body: a table (na
 **S44 Small GPU memory.** Detect: free VRAM below an engine's minimum. Chip on the engine card: `Boltz-2 may not fit in {vram} GB for proteins over about 500 residues.` [I] Not a blocker. Fixture `HF11` variant `b`.
 
 **S42 The machine changed.** Detect: startup health check compares the host fingerprint stored at install (glibc, arch, GPU compute capabilities, driver, prefix path) with the present one.
-Home attention item and Engines tile: `AutoDock-GPU was built for {old gpu} but this computer now has {new gpu}.` or `This install was made somewhere else. Parts may not work.` Buttons: **Rebuild for this computer**. Effect: tile state `Needs rebuild`; no silent rebuild. Fixture `HF13` variant `g`. [N: the AutoDock-GPU build has an absolute `RUNPATH`]
+Home attention item and Engines tile: `AutoDock-GPU was built for {old gpu} but this computer now has {new gpu}.` or `This install was made somewhere else. Parts may not work.` Buttons: **Rebuild for this computer**. Effect: tile state `Needs rebuild`; no silent rebuild. A sentence is said once wherever it appears (the system document, the Setup check row, the Doctor, Home): `This install was made somewhere else. Parts may not work.` is one sentence however many parts were built elsewhere, and the sentences that name a part stay one per part. Fixture `HF13` variant `g`. [N: the AutoDock-GPU build has an absolute `RUNPATH`]
 
 #### Group C. Tools, permissions, filesystem
 
@@ -1006,7 +1007,7 @@ Title `This folder is on a Windows or network drive`. Body `Programs are slower 
 
 **S39 The folder also holds your data.** Detect: `libraries/`, `runs/` present in the prefix. Note: `This folder also holds your screens and molecule sets. We will never delete them during repair or uninstall.` (3.14)
 
-**S33 Another install is running.** Detect: lock held with a live pid. Title `Another installation is running` Body `It started {time} ago from the {terminal or browser}.` Buttons: **Watch it**. Stale lock (dead pid): `A previous installation stopped without finishing.` **Clear it**, **Resume**. HTTP 409 with the install id. [N: no lock today]
+**S33 Another install is running.** Detect: lock held with a live pid. Title `Another installation is running` Body `It started {time} ago from the {terminal or browser}.` (the age is the server's, said once from one clock in the `cause` of the 409 `E_LOCKED` error, `It started 3 min ago from the browser.`; the card takes that sentence as its body and never subtracts this browser's clock from the start time, which a sleep or a stepped clock can make wrong by any amount; with no cause from the server it says only what is known) Buttons: **Watch it**. Stale lock (dead pid): `A previous installation stopped without finishing.` **Clear it**, **Resume**. HTTP 409 with the install id. [N: no lock today]
 
 **S38 The browser cannot reach the server.** Terminal prints the link, the tunnel command (3.4.4) and tries the next free port. Browser side: `Lost connection to Ligandry at 127.0.0.1:{port}. An installation in progress keeps running. Run ligandry open to reopen this page.`
 
@@ -1023,7 +1024,7 @@ Line: `Other programs' caches (uv {a}, pip {b}, conda {c}) are not Ligandry's. T
 
 **S19 No internet.** Detect: P08 all hosts fail, DNS failure.
 Title `This computer cannot reach the internet`. Body `We tried {n} sites; none answered. The interface works offline; installing needs a connection or an offline bundle.`
-Buttons: **Set proxy and certificates**, **Choose bundle file...**, **Try again**. Terminal equivalent `ligandry install --offline {file}`; on a connected computer `ligandry bundle --with starter --for ubuntu-24.04-x86_64 -o ligandry-bundle.tar.xz` (neither command is built yet, 3.4.5).
+Buttons: **Set proxy and certificates**, **Choose bundle file...** (disabled with its reason: the bundle is planned and not built), **Try again**. No terminal command is printed: `ligandry install --offline {file}` and, on a connected computer, `ligandry bundle --with starter --for ubuntu-24.04-x86_64 -o ligandry-bundle.tar.xz` do not exist (3.4.5), and a test reads every sentence the interface can print (the catalogue, the installer's fallback copy, the literals of the web sources) and checks each `ligandry <word> --flag` against the real command parser, so a command that does not exist cannot be printed again. The body above still names a bundle as a remedy, which is the planned path and not a command.
 The bundle is `.tar.xz` (Python's `tarfile` has no zstd before 3.14 [N]) and holds pinned `uv`, `micromamba`, a Python archive, wheelhouse, conda packages, release assets, source tarballs, weights and a checksum manifest. A GPU-bound build cannot be bundled; the bundle holds source and builder for the stated target. Features that need the internet later (PDB fetch, the Boltz-2 alignment server) carry the globe glyph and are disabled with a reason. The bundle command is `capabilities.offline_bundle` (P1); until then the button reads `Not available yet in this version`. Fixture `HF09`.
 
 **S20 Some hosts blocked, proxy or TLS inspection.** Detect: P08 partial failure; `https_proxy` set; certificate verification failure.
@@ -1083,14 +1084,16 @@ Goal cards resolve to server-side profiles (`GET /api/profiles`); the CLI keeps 
 | cuda-dnn | 2,345 MB to download (cuDNN 766, cuBLAS 581, cuFFT 201, cuSPARSE 366, cuSOLVER 338, nvrtc 53, nvJitLink 40); 3.5 to 3.6 GB on disk | the manifest's `download_mb = 2345`, `disk_mb = 3500` |
 | sample-data | about 40 MB | the Example |
 | vina-gpu, boltz2, dynamicbind | built from source, about 6 GB, about 9 GB respectively [I] | Not verified; no time shown |
+| cellgemma | 19,870 MB to download (the model, the expression decoders and the example cells, 15,570 MB at the pinned commit; the Python packages, about 4,300 MB), 23,570 MB on disk | the manifest's `download_mb` and `disk_mb` [I]; every file pinned to its size and SHA-256; needs an NVIDIA GPU; Not verified, never run here; no time shown |
 
 | Profile | Contains (resolved for this host) |
 |---|---|
 | `starter` | core, rdkit-meeko, autogrid4, the cheapest working docking engine for this GPU (prebuilt AutoDock-GPU with `cuda-core`; the source build on Blackwell; the OpenCL build when no NVIDIA GPU and an OpenCL driver exists; none otherwise, in which case Starter is "prepare only"), sample-data |
 | `minimal` | core |
 | `docking` | core, rdkit-meeko, openbabel, autodock-gpu, autogrid4, vina-gpu, gnina (components unavailable on this host are dropped with the reason) |
-| `full` | `docking` plus s4pred, seqkit, boltz2, dynamicbind, backends, sample-data (unavailable ones dropped) |
-| `hpc-worker` | `docking` plus boltz2 and dynamicbind, no interface |
+| `full` | `docking` plus s4pred, seqkit, boltz2, dynamicbind, cellgemma, backends, sample-data (unavailable ones dropped) |
+| `hpc-worker` | `docking` plus boltz2 and dynamicbind, no interface (CellGemma is not part of it) |
+| `example_only`, `gnina`, `boltz2`, `dynamicbind`, `cellgemma` | the one-engine goal cards of SETUP.CHOOSE, each resolved with its dependencies (`example_only`: core, sample-data; `gnina`: core, rdkit-meeko, autogrid4, gnina, sample-data, then `cuda-core` and `cuda-dnn` added; `boltz2`: core, rdkit-meeko, boltz2, sample-data; `dynamicbind`: core, rdkit-meeko, dynamicbind, sample-data; `cellgemma`: core, rdkit-meeko, cellgemma, with no docking engine, no scoring maps and no Example data) |
 
 ### 3.9 The System step card (root-only prerequisites)
 
