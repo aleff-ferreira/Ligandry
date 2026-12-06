@@ -2169,6 +2169,7 @@ interface RecordDoc {
             library: { id: Id; name: string; sha256: string; total: number; selected: number; protonation?: object }; selection: SelectionDoc }   // protonation: the receipt of the analysis a protonation set was saved from (6.4)
   commands: { engine: EngineId; batch: string | null; argv: string[]; cwd: string; env_keys: string[] }[]   // redacted
   seeds: Record<EngineId, number[]>; effective_seeds: Record<EngineId, number[]>   // effective: what the engine reported (DLG 'Random seed')
+  conformer_seed: number                                                 // the seed the molecules were prepared with: the screen's own, else the Plan's `molecules.shape_seed`, else 42; sealed with the Plan; the `CONFORMER_SEED` of an exported script (8.15)
   timeline: { stage: string; engine: EngineId | null; started_at: Timestamp; finished_at: Timestamp | null; seconds: number | null }[]
   receipts_summary: { confirmed: number; differs: number; not_verifiable: number; not_applicable: number; pending: number }
   decisions: Decision[]; acks: Ack[]; policies: { decision_id: string; policy: Policy }[]
@@ -2181,7 +2182,8 @@ interface RecordDoc {
   controls?: { names: string[]; roles: Record<string, 'control_binder' | 'control_nonbinder'>; no_role_counted_as_binder: string[]; read_from: string }   // the controls and roles the screen started with, so they are in its hash; absent for a screen without controls
   observed?: { status: string; started_at: Timestamp | null; finished_at: Timestamp; counts: object; active_s: number | null; funnel: object; summary: string; seeds: object; effective_seeds: object; versions: object
                host: object | null; devices: object | null; commands: Record<EngineId, string[]>; timeline: object[]; stopped_batch: object | null; epoch_reason: string | null
-               failures: object[]; failures_total: number; molecules: number; prep_failed: number }   // what the screen measured; active_s = the time it worked, on a monotonic clock, pauses and the days between sessions left out
+               failures: object[]; failures_total: number; molecules: number; prep_failed: number
+               buckets?: Record<EngineId, Record<string, { max_free_bonds: number | null; params: Record<string, unknown>; command: string[] }>> }   // what the screen measured; active_s = the time it worked, on a monotonic clock, pauses and the days between sessions left out; buckets: for an engine whose Plan showed different values per band of free bonds, what each band's batches ran with (key: the band's number as text, 0 for the smallest; command redacted), absent for a screen from before the bands were applied
   schema: number; legacy: boolean; sealed_by: string                        // sealed_by 'ligandry.record.seal'
 }
 ```
@@ -2190,6 +2192,13 @@ block and the `audit` hash of a Record sealed before they existed are not recomp
 screen finished and never replaces it**; `integrity` compares it with the hash of the Record as the stored results and the screen's meta make it now (`matches` is false when something a hash
 covers changed after the seal), and is null while the screen is not over. A Record that was never hashed (a screen from before records were hashed) is sealed, once, by the first read.
 A Record sealed before the host fingerprint of 2.8 was written keeps its old `environment.host` (GPU objects in `gpus`, `driver` null, the distribution's name in `distro_version`); readers accept both.
+
+**Folders are redacted where a screen ends, and on every read.** What a screen observed (the commands as the engines ran them) is stored with the server's folders replaced (`<ligandry>` for the data
+folder and the install prefix, `<home>` for the home folder; a folder that is the filesystem root, as a container's home can be, is never replaced), and the hash covers the document as it is stored, shown and
+shipped. The API sends the Record through the same replacement for every field but `notes` (the person's own words), after `integrity` is computed from the content as sealed. A Record stored before this still
+holds the real folders in `observed.commands` in the database and in `record.json` and keeps the hash it was sealed with, so `POST .../record/verify` still says it matches while the answer shows no folder
+**[code: `record.public`, `runstore.finalize_record`]**. A screen that has its own copy of the protein (8.1) is verified against that copy: `receptor.sha256_now` is the hash of `<run>/receptor/<file>`, so
+preparing or deleting the target changes neither the screen nor the verdict, and the check turns false only if the copy itself is altered.
 
 `POST /api/runs/{id}/record/verify` → `{ receptor: { matches: boolean; sha256_now: string | null }; library: { matches: boolean | null }; record: { stored: string | null; recomputed: string | null; matches: boolean | null } }`
 ('Verify: the protein file on disk still matches', and the Record itself: `record.matches` is null while the screen is not over). `PATCH /api/runs/{id}/record` body `{ notes?: { text, tags } }` → the
@@ -2216,6 +2225,9 @@ The `files` receipt of an engine (planned `{ expected }`, observed `{ complete, 
 expected (a molecule skipped by choice expects none), and its `reason` says how many are missing or incomplete and how many end before the closing line
 (`ADG-DLG-TRUNCATED`); otherwise it is `confirmed`. In this version the `device`, `frozen_bonds_held` and `pose_inside_box` receipts are always `not_verifiable`: the engine log
 is not parsed for the device, the Record holds no pose measurement (9.2 measures a molecule's poses when its page is opened), and pose centroids are not checked **[code]**.
+For an engine whose Plan showed different values per band of free bonds (AutoDock-GPU's presets) the `command` receipt compares band by band: `planned` and `observed` are keyed by the band's label, each with the
+command the Plan showed for that band (`buckets[].command`, 7.2) and the one the band's batches ran (`observed.buckets`, 7.11), and `differs` names the bands that differ beyond file paths; the
+`runs_and_stop_reason` receipt names `nrun` per band when they differ. A screen from before the bands were applied is read as it always was **[code: `record.py`]**.
 
 Response `Page<Receipt>` plus `summary: RecordDoc['receipts_summary']`. The free-bond receipt compares the written
 `BRANCH` count with the DLG `Number of rotatable bonds` minus the flexible-residue count (I2) **[code: dlg.py parses the
@@ -2246,8 +2258,16 @@ Two bodies are accepted; both go through the same audit and Decision gate (FX-7,
 (`events_url` is the v2 stream, `/api/runs/{id}/events?v=2`; `status` and `gate`, the verdict of the audit and Decision gate, are the legacy extras).
 The server re-verifies the Plan before starting: input hashes unchanged (receptor file, prepared receptor, library),
 engines healthy, no open Decision, `over_limit_remainder` answered when the audit was sampled, an `Ack` present when
-`mode` is `rigid`. The roles of the controls are read from the molecule set at Start (the Plan holds the control names only). The Plan is sealed into
+`mode` is `rigid`. The Plan keeps the flags of its controls (binder or non-binder) as it saw them; at Start they are read from the molecule set again and compared, and a
+control flagged the other way, or un-flagged, since the Plan was reviewed is `PLAN_STALE`, with the change `control flags` (`path: 'molecules.controls'`; `before` and `after` map each
+changed molecule to its role, the text names up to five). A molecule the Plan does not list is no change, and a Plan stored before it kept the flags has nothing to compare. The Plan is sealed into
 the Record (with the controls and their roles, 7.11) and the draft becomes `started`.
+
+**The screen keeps its own protein.** At the first Start the files the configuration names (the cleaned structure, the prepared PDBQT and the reference molecule an engine's box can name) are
+copied into the screen's own folder (`<run>/receptor/`, the reference under `<run>/receptor/reference/`), and the stored configuration points at the copies (`receptor_kept: true`; `target_id`
+stays as the provenance). The run document, the results, the receptor route (9.3), the Record's verification (7.11), a restart, a rescore and every export read the copy, so preparing the
+target again, changing its choices or deleting it changes nothing about a screen that ran; a rescore of such a screen no longer stops when the target is gone. A screen started before this has no copy
+and reads the path it has; a restart copies nothing, because the file may have changed since **[code: `runs._keep_the_receptor`]**.
 
 Errors: **409** `PLAN_STALE` with `current: { plan: Plan; diff: PlanDiff }` (the fresh Plan and what changed, so the
 Review shows 'Changed since you looked'; the diff can name the prepared protein, and a set whose control flags cannot be read is
@@ -2330,6 +2350,14 @@ interface RunDoc {
   seeds: object; effective_seeds: Record<EngineId, number[]>; gate: object; decisions: object; stopped_batch: object | null; prep: object; total: number | null; controls_first: object | null
 }
 ```
+`config` is the stored configuration with the server's folders redacted (`<ligandry>`, `<home>`) and without `overrides`, `ligand_dir`, `audited_by_plan` and `planned_ligand_names` (the
+name of every molecule of a screen that took them from a set), which the run keeps and the document never shows. In `engines[]`, `expected` is what the engine is to dock (the molecules of
+the screen less those skipped for it, planned or found over its limit), so `pending` is `expected` less what was docked or failed: a skipped row is not taken off twice, and a screen with
+three skips and two molecules to dock does not read as finished while one is still running. A document that stored no `expected` falls back to the molecules of the whole set, and only
+there do the skipped rows come off **[code: `runs._lane`]**.
+`banner.protein` reads 'Protein held rigid', 'Protein predicted with the ligand', 'Protein can move', 'Protein treatment varies by engine' or, when every engine of the screen ignores the protein
+(CellGemma), 'Protein not used'. The Sentence of such a screen says what it does ('Predicting how cells respond to 2 molecules with CellGemma (Balanced). The protein is not used.'; past tense once it
+ended) and names no pocket, no box and no docking **[code: `plan/sentence.py`, `runs._plain_sentence`]**.
 Errors: 404. Files: `ligandry/runstore.py`, `ligandry/runner.py` (per-ligand progress parsed from AutoDock-GPU `Job #N took`
 lines **[N]**; reconcile on startup), `ligandry/plan/sentence.py`.
 
@@ -2464,7 +2492,10 @@ ranking (null for a molecule that lacks a term) and `combined` its score. Query 
 Ligand efficiency and LLE of a molecule are `ligand_efficiency` and `lle` (a `Figure` each, with the formula in 8.12); a ranking can use them as terms `<engine>.ligand_efficiency` and `<engine>.lle` (8.13).
 `preset` accepts the existing ids (`dbsa`, `dbsa-legacy`, `vina+cnn` **[code]**, with `+` encoded) and the URL-safe ids
 of `GET /api/consensus/presets` (`dbsa_legacy`, `vina_cnn`, `adg_gnina`, `boltz2_docking`, `efficiency_consensus`, ...); `weights=<json>` with
-`method` (`minmax`, `rank` or `rrf`; **no default**: omitted, the method of the saved ranking, else `minmax`) gives a custom ranking. A request that names no `preset` and no `weights` is ranked by the ranking saved for
+`method` (`minmax`, `rank` or `rrf`; **no default**: omitted, the method of the saved ranking, else `minmax`) gives a custom ranking. A `preset` named alone is ranked with the method its recipe declares in
+`GET /api/consensus/presets` (`rrf` for `cofold_induced_fit` and `tri_paradigm`, whose terms have no common scale; `minmax` for the others, whichever spelling of the id), a `method` in the request still wins,
+`weights` stay `minmax` unless a method is named, and a saved ranking keeps the method it was saved with; so `ranking.method` and the numbers of `/results`, `results.csv`, `results.xlsx` and the exports agree
+**[code: `results._ranking_in_force`, `consensus.recipe_method`]**. A request that names no `preset` and no `weights` is ranked by the ranking saved for
 the screen (8.13), else by the engines' own order. Errors: 404; 422 unknown preset or method (unchanged messages); 422 `E_CURSOR` (a cursor is opaque and bound to its view: sort, filters, search, failed rows and
 ranking; a cursor of another view, or of a molecule that left the view, is refused); 422 `E_FILTER` (a filter the server cannot read).
 
@@ -2507,6 +2538,10 @@ default is server-computed (with a control that has a score: better than it by m
 returned in `rule`; no threshold lives in the page (AC-RESULTS-03). The rule ranks by the main engine whatever ranking a request shows. A rule the server does not know is **422** `E_HIT_RULE`. Hit calls are **withheld**
 (`hit_gated`; `hits` 0 and `hit_names` empty) when a designated positive control did not score, or when the controls' ROC AUC is at most 0.5 (`hit_gate.reason_code` `HIT_GATED_CONTROL_FAILED` or
 `HIT_GATED_LOW_AUC`). `hit_names` lists at most 200 hits and `hit_names_truncated` says when there are more: whether one molecule is a hit is `is_hit` of its row or its page (the whole list).
+
+`receptor_mode` says what an engine did with the protein: `holo` (the receptor as prepared), `sequence_only` (Boltz-2 reads the sequence), `protein_only` (DynamicBind removes the cofactors) or `not_used`
+(CellGemma never reads the protein). An engine with `holo` or `not_used` strips nothing from the protein (`cofactors_excluded` and `waters_excluded` false, `excluded_cofactors` empty) and raises no entry in
+`cofactor_warnings`; the other two always do **[code: `poses.engine_receptor_provenance`]**.
 
 `GET /api/runs/{id}/results/aggregates` query `charts=distribution,size,agreement,matrix,overlap,profile,stability&top_n=20&bins=30` (a section that `charts` did not
 name is absent; no `charts` means all; an unknown name is **422** `E_CHARTS`) → one shape (settled 2026-11-21 after the service and this text had drifted apart; the service
@@ -2653,6 +2688,18 @@ every effective parameter (I15, HT12), the flexibility options passed to the emb
 in the script. The `RECEPTOR=` of a script is a file name inside the work folder. The AutoGrid and AutoDock stages are written only for a screen with AutoDock-GPU, with the flags the adapter uses, and each ligand is run with `--xmloutput 1`
 as the runner does. Response `text/plain` as today. Errors: existing 422s, and 422 for a screen with flexible residues, for a GNINA run whose box comes from a reference ligand, and for a screen with no engine; 404 unknown run or plan. A screen for which no script
 can be made says why in `RunDoc.script_unavailable_reason` (8.3).
+
+A script has two seeds. `SEED` is AutoDock-GPU's alone (`--seed`; a screen without that engine has no `SEED`). `CONFORMER_SEED` is the RDKit ETKDG seed of the ligand preparation, the one
+the screen prepared its molecules with: the screen's `conformer_seed`, else the stored Plan's `molecules.shape_seed`, else 42. The Plan door passes the Plan's own, the config door reads a `seed`
+given the old way when no `conformer_seed` is given, and the Record names it (`conformer_seed`, sealed with the Plan), so a script run on another computer builds the conformers the screen built.
+A `config` may carry `extra_stages`: a list of at most 20 lines, each one plain command of 1 to 200 letters, digits, spaces and `. _ / : = , + @ % -` (no quote, `$`, backtick, `;`, `&`, `|`, `<`, `>`,
+parenthesis, backslash, `#`, wildcard, tab, new line or character outside ASCII), added one line each after the script's own stages; anything else is **422** `E_VALIDATION`, for either flavour, and the answer
+does not repeat what was refused. The stages the server writes itself for a screen's other engines (GNINA) are never read from a config. The `thesis` flavour uses a receptor that is already a PDBQT as it is (the file the
+zip carries) and prepares a PDB with MGLTools, as the thesis does. The `results.csv` the script writes is quoted like the screen's own (`ligandry/csvtext.py`, embedded in the script as the DLG parser is).
+
+The `citations.bib` of a zip cites the engines the screen used (and AutoGrid4 beside AutoDock-GPU), then PDB2PQR and PROPKA when the Record says PDB2PQR added the protein's hydrogens (neither when it knows nothing of the
+preparation: a supplied PDBQT, or a target prepared again since the plan), then Meeko and RDKit, so it names the same tools as the Record's own `citations` list. CellGemma is cited by its model card, which cites no paper
+**[code: `exports.preparation_tools`, `exports._citations`, `record._citations`]**.
 Files: new `ligandry/exports.py` (zip builder, CSV with the new columns, SDF properties), new `ligandry/report.py`,
 `ligandry/export.py` (per-engine sections; `flexibility` in the embedded job), `ligandry/prep/meeko_worker.py` (shared with the export).
 
@@ -2675,7 +2722,7 @@ interface CampaignIn {
 }
 interface CampaignPreflight {
   n_treatments: number; n_engines: number; replicates: number; n_ligands: number
-  n_total_cells: number; n_active_cells: number; n_deduplicated_cells: number; n_runs_to_launch: number   // treatments that give the same protein collapse into one cell
+  n_total_cells: number; n_active_cells: number; n_deduplicated_cells: number; n_runs_to_launch: number   // an engine that does not see the waters (Boltz-2: sequence only; DynamicBind: polymer only; CellGemma: the protein is not used) runs one cell, and its other treatments are deduplicated to it
   applicability?: object[]; warnings?: string[]
 }
 interface Campaign {
@@ -2716,7 +2763,7 @@ Fixed-geometry rescoring of a docked pose across receptor and water treatments, 
 `ligandry/api/rescore.py`; records are kept in `<data>/runs/<id>/rescore/<rescore id>.json`.
 ```ts
 interface RescoreIn {
-  ligand: string; source_engine: EngineId; pose_rank?: number          // pose_rank default 1
+  ligand: string; source_engine: EngineId; pose_rank?: number          // pose_rank default 1; it is the engine's own number of the pose (`n` of the pose list, 9.1: run 92 of an AutoDock-GPU search is 92), not a position in a ranking
   rescore_engine?: 'gnina'; cnn_scoring?: string                       // defaults 'gnina' and 'rescore'; any of the GNINA modes of 4.17
   minimize?: boolean                                                   // default false: the geometry stays fixed
   treatments: { id: string; label?: string | null; receptor_id?: Id | null; waters?: 'remove' | 'keep' | 'selected'; selected_waters?: string[] }[]   // at least one; id 1 to 64 characters
@@ -2735,8 +2782,9 @@ interface WaterContacts {
 `POST` → **200** `RescoreRecord` (the record is stored); `GET` (query `ligand`) → `{ run_id: Id; rows: RescoreRecord[] }`, newest first. A water is a **clash** when a ligand heavy atom is closer than that atom allows: a ligand N or O closer than 2.4 Å (nearer than any
 hydrogen bond), any other atom closer than the sum of its van der Waals radius and the water oxygen's (1.52 Å) minus 0.4 Å. A water is a **hydrogen-bond candidate** when the nearest ligand N or O (never a carbon) lies 2.4 to 3.5 Å from it;
 `min_water_dist_A` and `nearest_water_id` still come from the nearest heavy atom of any element. Errors: 404 `E_NOT_FOUND` (no result of that molecule with that engine in the screen); 422 `E_NO_POSE` (the result has no saved pose),
-`E_RESCORE_UNSUPPORTED` (an engine other than GNINA: AutoDock-GPU, Vina-GPU, Boltz-2 and DynamicBind have no fixed-pose rescoring, and `cause` says why), `E_VALIDATION` (a `cnn_scoring` that is not a GNINA mode, or no treatment); 503
-`ENGINE_NOT_INSTALLED` (GNINA is not installed).
+`E_RESCORE_UNSUPPORTED` (a rescoring engine other than GNINA: AutoDock-GPU, Vina-GPU, Boltz-2, DynamicBind and CellGemma have no fixed-pose rescoring, and `cause` says why; CellGemma makes no pose, so a result of it is also `E_NO_POSE` as the source), `E_VALIDATION` (a `cnn_scoring` that is not a GNINA mode, or no treatment); 503
+`ENGINE_NOT_INSTALLED` (GNINA is not installed). A treatment is built from the target's variant (5.12); when the target is gone, a screen that has its own copy of the
+protein (8.1) has the water treatment applied to that copy, and any other screen is refused with the target's own error **[code: `rescore.py`]**.
 
 ---
 
