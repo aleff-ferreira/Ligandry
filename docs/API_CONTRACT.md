@@ -1365,7 +1365,7 @@ interface ReceptorDoc {
   bounding_box: { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }
   center_of_mass: Vec3
   flexibility: { treatment: 'rigid'; text: string; available: false; reason: string }   // X-REC-RIGID; a control appears only with features.receptor_flex (U14)
-  notices: Notice[]                                // T-NOH-ADDED, X-REC-NONPROTEIN, X-REC-CHAINS, X-REC-GAPS, X-REC-HYDROGENS, T-WATER (counts only the waters of kept chains), T-HIS-METAL-OVERRIDE (heads_up: a histidine form you chose puts a hydrogen on the ring nitrogen a kept metal binds; the choice is kept and reported)
+  notices: Notice[]                                // T-NOH-ADDED, X-REC-NONPROTEIN, X-REC-CHAINS, X-REC-GAPS, X-REC-HYDROGENS, T-WATER (counts only the waters of kept chains), and one heads_up for each histidine that binds a kept metal, as the preparation recorded it (`prepared.metal_warnings`): T-HIS-METAL-FLIP (the ring was kept from flipping away from the metal), T-HIS-METAL-CLASH (the form was set so that the metal-binding nitrogen stays unprotonated) and T-HIS-METAL-OVERRIDE (a histidine form you chose puts a hydrogen on the ring nitrogen the metal binds; the choice is kept and reported)
   decisions: Decision[]                            // hetero_group, nonstandard_residue (unanswered ones block Start through the Plan); their patches are rooted at the choices (2.3)
   prepared: PreparedReceptor | null
   prepared_state: { state: 'none' | 'running' | 'done' | 'failed' | 'stale'; text: string | null; error: string | null; job_id: Id | null }   // 'stale': the choices changed after the preparation (`prepared` is then null)
@@ -1451,7 +1451,7 @@ Produces a box from one of the six ways (UX_SPEC 4.2). Pure.
 interface BoxSuggestIn {
   mode: 'ligand' | 'residues' | 'pocket' | 'reference_file' | 'blind'
   hetero_key?: string                           // mode ligand
-  residues?: string[]                           // mode residues: 'A:461', 'B:466' (chain:resnum[icode])
+  residues?: string[]                           // mode residues: 'A:461', 'B:466', 'A:461A' (chain:resnum[icode], below)
   pocket_id?: Id                                // mode pocket (from 5.8, or a `p2rank-...` id from 5.8a)
   reference_file_id?: Id                        // mode reference_file: an uploaded SDF/PDB/MOL2 (POST /api/receptors/{id}/reference)
   padding?: number                              // default 4.0 Å (GNINA autobox_add default [N]); 0 to 20
@@ -1462,6 +1462,10 @@ interface BoxSuggestIn {
 ```
 `mode` also accepts `reference` as a legacy spelling of `reference_file`, and the request still takes the legacy names `group` (for
 `hetero_key`), `chain`, `resseq`, `pocket_rank` (a pocket's rank instead of its id) and `reference` (the file inline).
+A residue reference names one residue as the structure does, `chain:number` and its insertion code when it has one: `A:461` is residue 461 with no insertion code (not 461A or 461B) and `A:461A` is the
+residue inserted after it, so an id the server returns (`A:THR461A`) selects exactly the residue it names when it comes back (box/check takes the `selection` of box/suggest). A range (`A:460-462`) takes every
+residue numbered in it, insertion codes included; a code at its end (`A:460-461A`) stops the last number at that code (none, then A); a range written backwards with a code (`A:462-460B`) is refused with
+`BOX-PICK-TEXT`, because the code would belong to the wrong end, and one written backwards without a code is read the other way round **[code: `pocket.parse_residue_selection`]**.
 Response **200**: `{ box: BoxDoc; rationale: string; residues_inside: { count: number; names: string[] }; reference: { kind: string; atoms: number; extent: Vec3; reference_file_id?: Id } | null; check: BoxCheckDoc; mode: string; selection?: string[]; selection_atoms?: number; evidence: string; pocket?: object | null }`
 (`selection`: the residues or group the box was built around).
 Errors: 404; 422 with the code of what was wrong: `BOX-GROUP` (no molecule named, or none by that name in the structure), `BOX-PICK-TEXT`,
@@ -2802,7 +2806,7 @@ Query: `engine=` (default all). **404** for a ligand not in the run (never anoth
 interface PoseListDoc {
   ligand: string
   engines: Record<EngineId, {
-    available: boolean; reason: string | null               // 'This engine's poses are not saved yet.' (DB-POSES-LOST)
+    available: boolean; reason: string | null; code?: string | null   // 'This engine's poses are not saved yet.' (DB-POSES-LOST); CellGemma makes no pose: available false, native_format 'none', code 'VAL-NO-POSES', 'CellGemma predicts gene expression, not a position in the protein: there is no pose.'
     native_format: 'pdbqt' | 'sdf' | 'pdb' | 'none'; frame: 'receptor' | 'prediction'
     best_pose_id: string | null; engine_top_pose_id: string | null
     pose_choice?: { shown: 'best_vina'; pose: number; gnina_favourite: number; id: 'GN-RANK'; text: string }   // GNINA only: which pose the numbers are for, and which pose GNINA ranks first
@@ -2936,9 +2940,11 @@ Query: `pose_id=` (default the best pose), `cutoff_A=` (default 4.5, above 0 and
   checks?: object | null; pairs?: object[]                      // pairs: the atom pairs within the cut-off, nearest first, capped
   note: string }                                                // 'distance only: not a hydrogen-bond claim'
 ```
-The typed rows are **geometric candidates**, not measured interactions. A receptor metal ion is judged on its own: a donor within bonding distance is `metal_coordination`, an atom that is too close is a `steric_clash`, whatever the flat
-cut-off says for other atoms. A `salt_bridge` needs a ligand atom that is charged by its structure (an oppositely charged side chain within 2.4 to 4.0 Å), and `pi_stacking` a flat ring on the ligand and the ring of an aromatic
-side chain (3.3 to 4.2 Å); a contact that is neither falls through to the hydrogen bond.
+The typed rows are **geometric candidates**, not measured interactions. A receptor metal ion is judged on its own, whatever the flat cut-off says for other atoms (2.10 Å): a ligand donor (N, O, S, Se, P, As or a halogen) nearer than 0.9 of the sum
+of the two covalent radii is a `steric_clash` and one up to 1.3 of it is `metal_coordination`. This holds for the transition metals (Zn, Fe, Mn, Co, Ni, Cu, Cd) and, for a donor, for magnesium and calcium, so a Mg-O bond of 2.05 Å is a
+coordination and not a clash. An atom that cannot donate is a clash when it is closer than 2.8 Å to a transition metal, and keeps the flat 2.10 Å beside Mg and Ca, where no rule is calibrated **[code: `poses._metal_pair`]**. A `salt_bridge` needs a ligand atom that is
+charged by its structure and an oppositely charged side-chain atom within 2.4 to 4.0 Å; for each residue the pair reported is the closest one (the first met of equal distances), whatever the order of the atoms, and the other contacts of
+that residue are what they are besides. `pi_stacking` needs a flat ring on the ligand and the ring of an aromatic side chain (3.3 to 4.2 Å); a contact that is none of these falls through to the hydrogen bond.
 Errors: 404; 409 `NOT_COLLECTED`; 503. Files: `ligandry/prep/chem_worker.py`, `ligandry/poses.py`.
 
 ### 9.6 `GET /api/runs/{id}/results/{ligand}/validity`, `GET /api/runs/{id}/poses/{pose_id}/validity`, `GET /api/validity/reference`
@@ -2965,7 +2971,7 @@ type PoseValidity =
                                                                              // bond_lengths, bond_angles, aromatic_ring_flatness, double_bond_flatness, internal_steric_clash, internal_energy,
                                                                              // minimum_distance_to_protein, ..._organic_cofactors, ..._inorganic_cofactors, volume_overlap_with_protein, ..._organic_cofactors, ..._inorganic_cofactors
       added_checks: Check[]                                                  // checks the package added after the paper: reported, never part of 'passes'
-                                                                             // and Ligandry's own: `metal_contact` (no atom that cannot coordinate a metal within 1.3 x the covalent-radii sum of one; detail { closest_A, limit_A, relative, ligand_atom, ligand_element, metal_element, atoms_in_range }, threshold { bond_factor, radii })
+                                                                             // and Ligandry's own: `metal_contact` (no atom that cannot coordinate a metal within 1.3 x the covalent-radii sum of one; the metals are Zn, Fe, Mn, Co, Ni, Cu and Cd: the worker does not read magnesium or calcium, which the typed contacts of 9.5 do judge; detail { closest_A, limit_A, relative, ligand_atom, ligand_element, metal_element, atoms_in_range }, threshold { bond_factor, radii })
       computed_at: string; cached: boolean; tool: { name: 'PoseBusters'; version: string; rdkit: string; preset: string }
       planned: { source: 'prepared_sdf' | 'prepared_pdbqt_smiles' | 'input_smiles' | null; how?: string; stereo?: object } | null
       inputs: { receptor_sha256: string; pose_sha256: string; receptor: string; cofactor_atoms: number } }
@@ -2977,7 +2983,7 @@ type ValidityDoc = {
   planned: object | null; receptor: { source: string; frame: 'docking'; sha256: string; cofactor_atoms: number } | null
   reference_url: '/api/validity/reference'
   engines: Record<string, { state: 'value'; frame: 'receptor'; scope: 'top' | 'all'; poses: PoseValidity[]; computed: number; total_poses: number; best_pose_id: string | null }
-                         | { state: 'not_applicable'; frame: string; reason: string; code: string; poses: [] }> }   // Boltz-2 'VAL-BOLTZ2-FRAME', DynamicBind 'DB-POSES-LOST', no result 'VAL-NO-RESULT'
+                         | { state: 'not_applicable'; frame: string; reason: string; code: string; poses: [] }> }   // Boltz-2 'VAL-BOLTZ2-FRAME', DynamicBind 'DB-POSES-LOST', CellGemma 'VAL-NO-POSES', no result 'VAL-NO-RESULT'
 ```
 `GET /api/validity/reference` answers the published numbers the interface quotes next to a flag: per method (AutoDock Vina, GOLD, five deep-learning methods, the crystal ligands) on the Astex
 Diverse set (85) and the PoseBusters Benchmark (308), counts of correct poses (RMSD at most 2 A), poses that pass all 18 checks, both, and the two conditional rates `valid_given_correct` and
