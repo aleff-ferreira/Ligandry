@@ -3,8 +3,8 @@
 Status: binding contract for every endpoint and event the interface specified in `docs/UX_SPEC.md` needs and the
 current API does not provide or provides differently. Written 2026-10-14 against the uncommitted working tree of
 `/home/aleff/vs/Ligandry` (version 0.1.0). Owner review pending. The application (version 0.3.7) serves every operation
-below; the operations, status codes and response fields were reconciled with its OpenAPI document on 2026-12-05
-(section 0.1).
+below; the operations, status codes and response fields were reconciled with its OpenAPI document on 2026-12-05 and again
+after the fixes of that day's third and fourth waves, CellGemma and the browser pass (section 0.1).
 
 The product is called **Ligandry**. No earlier working name is used anywhere in the contract, in field names or in copy.
 
@@ -32,6 +32,11 @@ The product is called **Ligandry**. No earlier working name is used anywhere in 
   operation (172) is listed there, and status codes, error codes and the response fields the
   response models declare were brought in line **[code]**. Fields that a model does not declare (the audit, the record and
   the engine document carry more than their models list) were not compared with live payloads.
+- **Second reconciliation, 2026-12-05 (late).** The fixes merged since (per-band engine values, the `salts` Decision, the
+  upload guard, redacted Records, the installer's network settings, `GET /api/home/attention` and its reset, `not_applied` in the
+  settings, CellGemma) were read in the code and written into the sections they belong to; the operations now number **174**
+  (two were added, none removed). `packages/api-client/openapi.json` is kept equal to the served operations by
+  `tests/test_contract_parity.py`; this text is for people and is not compared by a test **[code]**.
 
 ### 0.2 Scope
 
@@ -104,7 +109,7 @@ operation **[code]**.
 | Session | Every `/api/*` route except `GET /api/health`, `/api/session` (`GET`, `POST` and `DELETE`; a `DELETE` without a session is answered 401 by the route itself), `POST /api/session/links` (it needs the launcher's control key instead) and `GET /api/messages` requires the cookie `ligandry_sid` (HttpOnly, SameSite=Strict, Path=/, Max-Age 2592000 sliding). Missing or unknown cookie: **401** with error code `E_NOT_SIGNED_IN`. |
 | Host and Origin | Every `/api/*` request except `GET /api/health`, and `GET /openapi.json`, requires `Host` in the allow-list (`127.0.0.1:{port}`, `localhost:{port}`, `[::1]:{port}`, plus this computer's own names when LAN access is enabled); a mutating route (POST, PUT, PATCH, DELETE) also requires, when an `Origin` header is present, `Origin` equal to the server's own origin. Otherwise **403** `E_ORIGIN`. The answer to a wrong `Host` quotes only that request's `Host` (cut at 80 characters), never the names the server answers to. |
 | Content types | JSON routes require `Content-Type: application/json` (**415** `E_CONTENT_TYPE` otherwise). Multipart upload routes require the header `X-Ligandry-Upload: 1` (**403** `E_UPLOAD_HEADER` otherwise). |
-| Body size | A request body that is not a multipart upload is limited to 32 MiB (the largest legitimate field is a proteome FASTA of about 13 MB): **413** `E_TOO_LARGE`, answered before the route reads it (a body without a length is counted as it arrives). A multipart upload keeps the limit of the route that takes it (64 MB for a target, 16 MB for a reference molecule, 2 GB for a molecule set). |
+| Body size | A request body that is not a multipart upload is limited to 32 MiB (the largest legitimate field is a proteome FASTA of about 13 MB): **413** `E_TOO_LARGE`, answered before the route reads it (a body without a length is counted as it arrives). A multipart upload keeps the limit of the route that takes it (64 MB for a target, 16 MB for a reference molecule, 2 GB for a molecule set), and the four routes that take one (`POST /api/libraries`, `POST /api/libraries/{id}/files`, `POST /api/receptors`, `POST /api/receptors/{id}/reference`) are guarded before the form is parsed (`ligandry/api/uploadlimit.py`, inside the session check): a declared length above the limit plus 1 MiB for the form's own lines is refused with the route's own 413 code (`E_UPLOAD_TOO_LARGE`, `T-TOO-BIG`, `E_TOO_LARGE`) before a byte is read, and a body that declares no length, or too small a one, is counted as it arrives and stopped past the limit, so nothing is written to disk. The routes keep their own checks for a file just over the limit inside that allowance. |
 | Documentation pages | `/docs` and `/redoc` are not served (they load third-party scripts inside the origin whose cookie authorises the whole API). The schema is `GET /openapi.json`; it answers to the `Host` check and needs no cookie, for the tooling that diffs it. |
 | CORS | No `Access-Control-Allow-*` header is ever sent. |
 | Paths | No endpoint in this contract accepts a server file path from the client. Files are uploaded, or chosen through the sandboxed chooser rooted in folders listed in Settings, Storage (`GET /api/storage/browse`, section 4.13). `POST /api/libraries/paths` and the path fields of the legacy `POST /api/runs` body are deprecated (section 12) and refused when `settings.advanced.allow_server_paths` is false (default false once the session model ships; true until then so the existing tests pass). |
@@ -148,16 +153,21 @@ interface Fix {
 }
 ```
 
-The web client applies the `patch` of an `apply` fix to the draft and sends the part it touched as a merge patch (7.1), which deletes by `null` or by an empty
-answer and never by absence. So a fix that clears an answer `replace`s it with `[]` or `null` (`retype_clear`, 5.9a), and a fix that adds names to a list appends them one `add` at a time
+The web client applies the `patch` of an `apply` fix to the draft and sends what changed as a merge patch (7.1), which deletes by `null` or by an empty
+answer and never by absence: inside an object a key that an operation removed is sent as `null` (`remove /target/hetero/ZN` deletes that key and no other), a changed key as its new value, and its
+siblings are not mentioned, so another tab's edit of a sibling is not written over; an array is sent whole, because a merge patch cannot address one element; a fix that changes nothing sends no request.
+So a fix that clears an answer `replace`s it with `[]` or `null` (`retype_clear`, 5.9a), and a fix that adds names to a list appends them one `add` at a time
 (`/molecules/exclude/-`, the `leave_out` fix of a `PREP_FAILED` group), which keeps what the list already holds **[code]**.
 
-`to` is an absolute interface route (`/screens/new`, `/settings/network`) or a bare name the interface resolves: a wizard
-step (`overview`, `target`, `pocket`, `molecules`, `engines`, `flexibility`, `review`) or a section (`doctor`, `setup`,
-`targets`). The interface follows nothing else, so a file to download or an external address is not a route. Two fixes
-do not follow the rule today: the `own_address` link of `E_ORIGIN` (the absolute address `http://127.0.0.1:{port}/`, sent to
-a page that reached the server under a wrong name) and the `download_problems` link of a set's problem list (`problems.csv`)
-**[code]**.
+`to` of a `navigate` fix is an absolute interface route (`/screens/new`, `/settings/network`) or a bare name the interface
+resolves: a wizard step (`overview`, `target`, `pocket`, `molecules`, `engines`, `flexibility`, `review`) or a section (`doctor`,
+`setup`, `targets`). The bare name `engines` is the wizard's Engines step; the engines manager is the route `/engines`. The
+interface follows nothing else for a `navigate` fix, so a file to download or an external address is not a route. A `link` fix may
+also carry an absolute `http` or `https` address, which opens in a new tab (the `own_address` link of `E_ORIGIN`:
+`http://127.0.0.1:{port}/`, sent to a page that reached the server under a wrong name), or a path under `/api/`, which the
+browser downloads (the `download_problems` link of a set's problem list: `/api/libraries/{id}/problems?format=csv`); any other
+scheme, a protocol-relative address and a name nobody knows are not followed. `tests/test_fx_f7_fix_routes.py` reads every fix the
+message catalogue and the Python package can send and checks that its target is one the interface follows **[code]**.
 
 `fields` lists at most 50 invalid fields (`cause` says "and N more"). The `input` of an item is the rejected value only when
 it is short: a text is cut at 200 characters, a longer list or object is replaced by its size (`"[40 items]"`,
@@ -346,13 +356,13 @@ interface Notice {
 }
 type DecisionKind = 'over_limit' | 'rigid_ack' | 'rigid_body_found' | 'supplied_pdbqt' | 'engine_cannot_honour'
                   | 'hetero_group' | 'nonstandard_residue' | 'msa_server' | 'box_conflict' | 'over_limit_remainder'
-                  | 'prep_failed' | 'metal_model'
+                  | 'prep_failed' | 'metal_model' | 'salts'
 interface DecisionOption { id: string; label: string; consequence: string; recommended: boolean; patch: JsonPatch[]; needs_ack: boolean; policy_answerable: boolean
                            available?: boolean; why_not?: string | null }   // an option that cannot be chosen says why ('needs a structure or SMILES'); default true, null
 interface Decision {
   id: string; kind: DecisionKind; question: string; required: boolean
   options: DecisionOption[]     // 2 to 4; never a preselected risky option: the client renders no default
-  affects: { ligands: number; engines: EngineId[]; ligand_names: string[] | null }   // names when 20 or fewer
+  affects: { ligands: number; engines: EngineId[]; ligand_names: string[] | null }   // names when 20 or fewer; ligands 0: the Decision is about the protein, an engine or the screen as a whole, not about molecules
   step: 'target' | 'pocket' | 'molecules' | 'engines' | 'flexibility' | 'review'
   answered_by: { option: string; at: Timestamp; policy: Id | null; reason: string | null } | null
   ligands?: string[]            // names of the molecules the question is about, when the page should list them; default []
@@ -368,7 +378,33 @@ The `patch` of an option is rooted where the answer is stored. A Decision of the
 molecule's Decision holds the name, escaped as one path segment). A **receptor** Decision (`hetero_group`,
 `nonstandard_residue`: 5.2) carries paths rooted at the receptor's choices (`/hetero/ZN`, `/nonstandard/MSE`) and is answered
 through `PATCH /api/receptors/{id}` (5.3); the plan's own fallback Decisions for the same questions are rooted at the draft
-(`/target/hetero/ZN`).
+(`/target/hetero/ZN`). The receptor document's own Decisions are sent through the narrower response model of `ligandry/api/problem.py`, which
+has no `available`, `why_not`, `ligands`, `link`, `step` or `affects.ligand_names` (nor `policy_answerable`) and so does not send them; the Plan's Decisions carry all of them **[code]**.
+
+`affects.ligands` counts the molecules a Decision is about. **0 means it is about the protein, an engine or the screen as a whole** (`hetero_group`,
+`nonstandard_residue`, `msa_server`, `box_conflict`, `metal_model`, `over_limit_remainder`), and a page says so ('Affects the whole screen') instead
+of 'Affects 0 molecules'. `ligands` names the first 50 of the molecules for display; the answer is applied to every molecule the Decision is about
+(the server keeps the complete list, which is neither published nor stored with the Plan), so an `over_limit` answer for 60 molecules reaches all 60.
+`link` is where to go instead of answering (`over_limit`: 'Change engines', to `engines`; `salts`: 'Choose on the Molecules step', to `molecules`).
+
+An answer under `decisions` is recorded only for an option that has an effect of its own. An option whose whole effect is the change its `patch` makes in the draft
+(`metal_model` `leave_engine_out`, `rigid_ack` `keep_free`, `hetero_group` `keep` and `remove`) is not recorded as an answer: the Decision stays open and `E_DECISION_ANSWER`
+says that it takes effect when the draft says so. The Decisions of a target that has its own (5.2) are receptor-owned: the target keeps their answers with its choices, so the
+stored choice wins over an answer left in the draft, and an answer that differs from it, or answers a Decision the target has not answered, is named in the heads-up
+`E_DECISION_ANSWER_IGNORED:<decision id>` (fix: the Target step), never as a second blocker beside the open Decision **[code: `plan/decisions.py`, `plan/plan.py`]**.
+
+An option with `available: false` is listed with its reason in `why_not` and cannot be chosen now: an answer that names it is not recorded, the
+Decision stays open and the blocker `E_DECISION_ANSWER` says why. Today these are `re_prepare` of `rigid_body_found` ('needs a structure or SMILES') and of
+`supplied_pdbqt` ('N of these files carry no structure or SMILES') when the file holds none; and, for `msa_server` (Boltz-2's alignment), `colabfold` while
+Work offline is on (the reason is the Network setting's) and `own_file` always, because an answer has no room for a file (its reason names the engine's `msa` setting, a path:
+with that set, the question is not asked) **[code: `plan/decisions.py`]**. A page renders such an option as a disabled choice with the reason beside it and never preselects it.
+
+Two Decisions are about molecules and are not answered through the draft. **`salts`** (step `molecules`) is open while a selected entry of several pieces has no
+`salt_choice`; its options `keep_largest` and `reject` carry no `patch`, because the answer is the entry's own: `PATCH /api/libraries/{id}/ligands/{name}` with
+`salt_choice: 'largest' | 'reject'` (6.3). An answer written under `decisions.salts` is refused like any answer the draft can only carry out
+(`E_DECISION_ANSWER`, the Decision stays open), no Policy answers it (7.9), and it is open, so it blocks Start (`DECISIONS_OPEN`), until every selected entry has a choice.
+**`over_limit_remainder`** (step `review`, `affects.ligands` 0) has the two answers `skip_and_list` and `fail_visibly` (7.1). **`prep_failed`** is one per molecule
+(`prep_failed:<name>`, step `molecules`): `re_prepare` runs the worker again, `leave_out` takes the molecule out of every engine; there is no rigid fallback.
 
 ### 2.4 Box and grid
 
@@ -619,7 +655,7 @@ interface SystemDoc {
   fetchers: { curl: string | null; wget: string | null; python3: string | null; ca_bundle: string | null }
   proxy: { https_proxy: string | null; http_proxy: string | null; no_proxy: string | null; ca_file: string | null; localhost_proxied: boolean }
   network: { online: boolean | null; checked_at: Timestamp | null; work_offline: boolean }   // from the cached probe (4.11)
-  fingerprint: HostFingerprint; fingerprint_at_install: HostFingerprint | null; machine_changed: { changed: string[]; text: string } | null   // S42
+  fingerprint: HostFingerprint; fingerprint_at_install: HostFingerprint | null; machine_changed: { changed: string[]; text: string } | null   // S42; `text` says 'This install was made somewhere else. Parts may not work.' once, and one sentence for each part that names a cause
   simulated: { fixture: string; faults: string[] } | null                                     // only with --simulate-host (SEC-9)
   features: Record<string, boolean>            // capability flags (1.7, section 13)
   version: string                              // Ligandry version
@@ -659,9 +695,9 @@ interface StatusDoc {
   needs_you: number                               // open Decisions of the drafts' last Plans (no screen waits on a Decision in this version: 8.3)
   install: { id: Id; status: InstallStatus; component: string | null; fraction: number | null; indeterminate: boolean; needs_input: boolean } | null
   disk: { data_free_bytes: number; data_total_bytes: number; prefix_free_bytes: number; warning: string | null }   // warning below 10 GB or 10 % [UX_SPEC 2.2]
-  engines: { id: EngineId; state: EngineState; selftest_age_s: number | null }[]   // the same state as GET /api/engines and GET /api/home
+  engines: { id: EngineId; state: EngineState; selftest_age_s: number | null; has_selftest: boolean }[]   // the same state as GET /api/engines and GET /api/home; has_selftest is false for an engine that has no self-test at all (Vina-GPU today): its state stays `check_again` and there is nothing to run, so the top bar's amber dot and Home's stale-self-test items leave it out
   runs: { running: number; paused: number }
-  attention: number                               // how many Needs-attention items are not snoozed: the ones GET /api/home lists plus its attention_more (7.10); the notices bell shows them
+  attention: number                               // how many Needs-attention items are not snoozed: every item of GET /api/home/attention (7.10), including the one Home's card is about; the notices bell lists exactly these
   sampled_at: Timestamp
 }
 type EngineState = 'ready' | 'check_again' | 'needs_repair' | 'needs_rebuild' | 'not_installed' | 'not_available' | 'update_available' | 'installing'
@@ -726,6 +762,15 @@ interface ProfileDoc {
 }
 ```
 
+The `cellgemma` card (title "Predict how cells respond to a molecule (CellGemma)") resolves to `core`, `rdkit-meeko` and `cellgemma`, adds `engine: 'cellgemma'` and has
+`verified: false` (the component's manifest says nothing was run here). The component's manifest declares `download_mb` 19,870 (the model, its decoders
+and the example cells, 15,570 MB, and about 4,300 MB of Python packages) and `disk_mb` 23,570; for the component alone the API sends `sizes.download_bytes` of about 19.87e9 and `sizes.disk_bytes` of about 23.57e9 (a size is
+`megabytes × 1e6`; for a component that is still to be installed the sizes are the plan's: its steps' downloads, plus the small step that fetches uv where one is needed) and the interface prints `19 GB` and `22 GB` (it divides by 1024³ and writes GB). The card's own text says "about 20 GB" (`PROFILE_TITLES`), and the size line under it is the plan
+total of the profile (`download_bytes` and `disk_bytes` of the card in `GET /api/profiles`): the component plus `core` and `rdkit-meeko` where they are not installed yet, which add 160 MB to download and
+504 MB on disk, so at the manifest's numbers the line also reads `19 GB` and `22 GB`; it needs an NVIDIA GPU (a computer without one reads the component's caveat and is told to install it for orchestration and run it elsewhere).
+The model is `google/cellgemma-e4b`; every file of it is pinned to one commit (`6212145`, version `e4b-6212145`) with its size and SHA-256, so the download is the same files everywhere.
+`full` includes the component; `hpc-worker` does not **[code: `components.PROFILES`, `ligandry/components/cellgemma.toml`]**.
+
 Files: `ligandry/components.py` (`PROFILES` gains `starter`; `resolve`, `rate`), `ligandry/system.py`, the preflight cache.
 
 ### 4.7 `GET /api/components` (changed, additive)
@@ -766,8 +811,14 @@ interface SmokeTest { id: string; title: string; status: 'ok' | 'failed' | 'not_
 The `state` of an engine's component is what the engine says of itself, by the one readiness rule that `GET /api/engines`,
 `GET /api/status` and `GET /api/home` also read: `ready` is `installed`; `check_again` (no passing self-test on record, one older
 than 7 days, or another GPU than the one it ran on) is `check_stale`; `needs_repair`, `needs_rebuild` and `not_available` stay
-as they are, and an engine that the installer has but the engine registry does not find is `needs_repair`. Any other component
-is `check_stale` after 30 days without a passing self-test **[code]**.
+as they are, and an engine that the installer has but the engine registry does not find is `needs_repair`. An engine whose install record says its program does not start
+(`health.state: 'cannot_start'`, with its code and message) and that has recorded nothing itself (no health check and no self-test, as with Vina-GPU, which has no self-test) is `needs_repair` (`needs_rebuild`
+for `E_WRONG_ARCH` and `E_EXEC_FORMAT`) on every surface, including those that read records only (Home, the status strip); a later health check or self-test of the engine wins, and `refresh` (Check again) starts
+the program instead of reading the old verdict. Any other component is `check_stale` after 30 days without a passing self-test; an engine's 7 days apply when it gives no state of its own **[code: `engines/describe.py`
+`readiness`, `api/install.py`]**.
+
+`version.installed` is the version line the install recorded, made fit to show: an install made by an older Ligandry recorded the first line a tool printed, which for a tool that warns on start-up
+(the ligand protonation program: `SyntaxWarning: invalid escape sequence`) was the warning, and a warning is never shown as a version (the banner when the text holds one, else `null`) **[code: `runtime.clean_version`]**.
 
 Query: `group=<group>`; `refresh=1` re-reads manifests and state. Errors: **503** `E_STATE_CORRUPT` only when `state.json`
 and its `.bak` are both unreadable (the server restores or rebuilds it first, S34, and then answers 200 with
@@ -845,6 +896,11 @@ Starts the install described by a plan.
 Request: `{ plan_hash: string; dry_run?: boolean; source?: 'browser' | 'terminal' }`.
 Response **202**: `{ install_id: Id; events_url: '/api/install/{id}/events'; state_url: '/api/install/{id}'; notices?: Notice[] }`
 (`notices` names a stale lock that was cleared, S33).
+The install runs as its own process and follows Settings, Network (4.22, 4.23) **[code]**: the server tells it which data folder holds the
+settings (`LIGANDRY_DATA`, which can differ from the prefix a person chose), its downloads and probes go through the proxy, the no-proxy list
+and the certificate file, the programs it starts (uv, micromamba, git, curl) receive them as the standard variables, and with Work offline on a step
+that needs a download fails with `E_OFFLINE` before any request is made (the component's `error`; the terminal face exits with its `network` code). A
+verified file that is already in the cache needs no download. Per-tool command-line flags are not used, and `install.sh` reads the proxy variables of its own environment, not the settings.
 Errors: **409** `E_LOCKED` `{ error.subject: {kind:'install', id}, current: InstallState }` (another install runs; a stale
 lock with a dead pid is cleared automatically and reported as a notice), **409** `PLAN_STALE` (the host, prefix or
 manifests changed since the plan: `error.fixes` has `recheck`; body `current: InstallPlan` holds the fresh plan),
@@ -881,6 +937,11 @@ type InstallStatus = 'running' | 'paused' | 'needs_input' | 'cancelling' | 'fini
 
 `GET /api/install/current` returns `{ install: InstallState | null }`: the running install, else the last one when it is
 `interrupted` (journal without `install.finished`, S32), else `null`. `GET /api/install/{id}`: **404** unknown.
+
+`status` of an install that has not finished is read from the journal and the controls asked for, in this order: `cancelling` (a stop was asked),
+then `paused` (a pause is answered by Resume, whatever else the install waits for; `needs_input` still names the open system step), then `needs_input`;
+`interrupted` when the process is gone without `install.finished`. `stall` describes a step that is silent for no reason: a step that waits for
+the person (a full disk) is not reported as stalled while it waits, and its silence is counted again from the end of the wait **[code: `jobs.state_from_events`]**.
 Files: `ligandry/install_jobs.py` (state rebuilt from the journal; pid liveness check).
 
 ### 4.11 `GET /api/install/{id}/events`, `GET /api/install/{id}/log`
@@ -894,8 +955,8 @@ Secrets (tokens, proxy credentials) are redacted in both.
 
 | Method and path | Body | Response | Errors |
 |---|---|---|---|
-| `POST /api/install/{id}/pause` | `{}` | 202 `{ ok: true, at: 'step_boundary', waiting_for: {component, step} }` | 404; 409 `NOT_RUNNING` |
-| `POST /api/install/{id}/resume` | `{}` | 202 `{ ok: true }` (also resumes an `interrupted` install from its journal, skipping finished steps; S32) | 404; 409 `NOT_PAUSED` |
+| `POST /api/install/{id}/pause` | `{}` | 202 `{ ok: true, at: 'step_boundary', waiting_for: {component, step} }` (accepted while the install is `running` and while it is `needs_input`: it then reads `paused`, and the open system step stays in `needs_input`) | 404; 409 `NOT_RUNNING` (any other status) |
+| `POST /api/install/{id}/resume` | `{}` | 202 `{ ok: true }` (also resumes an `interrupted` install from its journal, skipping finished steps; S32) | 404; 409 `NOT_PAUSED` (not `paused`, `needs_input` or `interrupted`) |
 | `POST /api/install/{id}/cancel` | `{ mode: 'stop_and_clean' \| 'after_component' }` | 202 `{ ok: true, mode, will_keep: string[], will_remove: string[], downloads_kept: true }` | 404; 409 `NOT_RUNNING` |
 | `POST /api/install/{id}/retry-step` | `{ component: string; step?: number; delay_s?: number }` | 202 `{ ok: true }` (re-runs only that step with the cache intact; a download resumes from its `.part`) | 404; 409 `STEP_NOT_FAILED`; 422 |
 | `POST /api/install/{id}/skip` | `{ component: string }` | 202 `{ ok: true, not_attempted: string[] }` (S22 'Skip {component}') | 404; 409 |
@@ -1033,7 +1094,7 @@ interface EngineDoc {
   timing: { per_ligand_s: Range | null; evidence: Evidence; basis: string | null; measured_at: Timestamp | null }
   presets: PresetDoc[]                                       // also inside the schema's x-ligandry
   pose: { format: 'pdbqt' | 'sdf' | 'pdb' | 'none'; collected: boolean; frame: 'receptor' | 'prediction'; note: string | null }   // dynamicbind: collected=false (DB-POSES-LOST)
-  notices: Notice[]                                          // always-on facts (X-REC-RIGID, B2-NOT-DOCKING, DB-BLIND, GN-RANK)
+  notices: Notice[]                                          // always-on facts (X-REC-RIGID, B2-NOT-DOCKING, DB-BLIND, GN-RANK, and for CellGemma CG-NOT-DOCKING and CG-RESEARCH-ONLY, plus CG-SMALL-GPU when this computer's card has under 18 GB)
   citation: { text: string; bibtex: string; url: string }; licence: string
   schema_url: string
 }
@@ -1046,8 +1107,8 @@ interface PresetDoc {
   accuracy_note: string | null                               // 'mean +0.20 kcal/mol against Max accuracy' [N]
 }
 ```
-In the buckets of AutoDock-GPU, those of `balanced` and `max_accuracy` from 16 free bonds up are `evidence: 'unverified'` (no run
-measured them) and every other bucket is `estimate` **[code]**.
+In the buckets of AutoDock-GPU, those of every preset (`fast_triage`, `balanced` and `max_accuracy`) from 16 free bonds up are `evidence: 'unverified'` (no run
+measured them: Fast triage was run on drug-like molecules only, up to 15 free bonds) and every other bucket is `estimate` **[code: `plan/presets.py` `ADG_BUCKETS`]**.
 
 Query: `refresh=1`. Files: `ligandry/engines/base.py` (`Engine.describe(prefix) -> EngineDoc`, `Engine.limits(prefix)`
 reading `<prefix>/components/<id>/limits.json` written by the probe, `Engine.selftest(prefix)`), each adapter, `ligandry/runtime.py`.
@@ -1062,6 +1123,14 @@ are in it, and the Plan enforces them (a value outside is the blocker `E_PARAM_I
 - `gnina.cnn_scoring.enum` is `["none","rescore","refinement","metrorescore","metrorefine","all"]` (GN-CNN-INVALID **[N]**).
 - `vina-gpu.variant` carries `x-ligandry.honoured: false` until the adapter reads it.
 - `dynamicbind.no_relax` and `num_workers` carry `x-ligandry.level: 'managed'` and `visible_if: "mode != 'hts'"` (no effect in screening mode **[N]**).
+- `boltz2.msa` defaults to `empty`, Boltz's own "no alignment": the ColabFold server (`api.colabfold.com`) is asked, and the protein's sequence sent to it, only when `msa` is `server`; with no setting, or an
+  empty one, nothing is sent, whatever door the screen came through. The other values are the path of an alignment file. The alignment question of a Plan (`msa_server`, 2.3) is answered into this setting
+  (`colabfold` is `server`, `skip` is `empty`; `own_file` has no value of its own, because the file is the setting itself), and an alignment already found for a protein is reused for `server` without
+  asking the server again **[code: `engines/boltz2.py`, `plan/presets.py` `msa_of_answer`]**.
+- `cellgemma` has 15 properties: `dataset` (`tahoe`, `l1000`, `emeraldbay` or `sciplex`; default `tahoe`), `concentration` (µM, default 0.5), `cell_index`, `baseline_file`, `readout` (`response_strength` or
+  `signature`), `up_genes` and `down_genes` (shown for `signature`), `n_samples` (default 1, recommended 1 to 5), `temperature` (0.7), `max_new_tokens` (8192), `seed`, `precision` (`auto`, `bf16`, `8bit`, `4bit`;
+  `level: 'managed'`), `max_gpu_memory_gb`, `device` (0-based) and `save_expression`. Its two presets set only `n_samples`: `balanced` one sampled answer, `max_accuracy` five, both `unverified` with no
+  time estimate **[code: `engines/cellgemma.py`, `engines/annotations.py`, `plan/presets.py` `CELLGEMMA_PRESETS`]**.
 - Every property carries an `x-ligandry` object; the schema root carries one too:
 
 ```ts
@@ -1083,8 +1152,8 @@ interface XLigandryProperty {
 interface XLigandryRoot {
   presets: PresetDoc[]
   groups: { id: string; title: string; order: number }[]
-  rules: { id: string; severity: Severity; fields: string[]; text: string; fix: Fix | null }[]   // ADG-LS-HEUR, ADG-LS-NOT-DOCKING, ADG-RUNS-LOW, ADG-BUDGET-CAP, GN-FLEX-PAIR, GN-CNN-INVALID, GN-CNN-SLOW, GN-CPU-OVERSUB, GN-EXH-BOX, GN-RANK, VG-NO-OPENCL, VG-BOX, B2-CHAINS, B2-LIG-SIZE, DB-NO-RELAX, DB-SCORE-DIR (the server enforces them in POST /api/plan, which puts the blockers among them in `plan.blockers`)
-  managed: string[]                                                   // properties the platform sets (maps_fld, gbest, xmloutput, opencl_binary_path, python, relax_python, output_format)
+  rules: { id: string; severity: Severity; fields: string[]; text: string; fix: Fix | null }[]   // ADG-LS-HEUR, ADG-LS-NOT-DOCKING, ADG-RUNS-LOW, ADG-BUDGET-CAP, GN-FLEX-PAIR, GN-CNN-INVALID, GN-CNN-SLOW, GN-CPU-OVERSUB, GN-EXH-BOX, GN-RANK, VG-NO-OPENCL, VG-BOX, B2-CHAINS, B2-LIG-SIZE, B2-MSA-OFFLINE, DB-NO-RELAX, DB-SCORE-DIR, CG-NO-SIGNATURE, CG-NOT-DOCKING, CG-RESEARCH-ONLY, CG-SMALL-GPU (the server enforces them in POST /api/plan, which puts the blockers among them in `plan.blockers`)
+  managed: string[]                                                   // properties the platform sets (maps_fld, gbest, xmloutput, opencl_binary_path, python, relax_python, output_format, precision)
 }
 ```
 Errors: 404 unknown engine. Files: each adapter's `schema()` (annotations live beside the properties in code, never in the interface).
@@ -1113,7 +1182,8 @@ probes (about 0.5 s each **[N]**). Result (`GET /api/jobs/{id}` → `result_ref`
 `selftest: SmokeTest` and, when probed, `limits` (`probe_limits` is true by default for AutoDock-GPU, the engine that has a
 probe). An engine that has no self-test (Vina-GPU today) ends the job `finished`, and its `selftest.result` event carries a
 `SmokeTest` with `status: 'not_run'` and the reason in `detail`; nothing is recorded (a test that does not exist is not a
-test that failed), so `EngineDoc.selftest` stays as it was **[code]**.
+test that failed), so `EngineDoc.selftest` stays as it was **[code]**. Boltz-2, DynamicBind and CellGemma cannot be run for a test: theirs checks that the PyTorch of the engine's own environment carries
+kernels for this GPU, which is what their first prediction would otherwise fail on **[code: `engines/selftest.py`]**.
 Errors: 404; 409 `NOT_INSTALLED`; 409 `E_LOCKED` (an install is writing the prefix).
 Files: `ligandry/engines/base.py` (`selftest`), each adapter (`selftest_job()`), `ligandry/dlg.py`, new `ligandry/engines/probes.py`
 (hand-built PDBQT chains with N and N+1 `BRANCH` lines and 256/257 atoms; stores `<prefix>/components/<id>/limits.json`).
@@ -1141,7 +1211,9 @@ Files: `ligandry/system.py`, each adapter (`device_index_base`).
 `GET` → `{ online: boolean | null; checked_at: Timestamp | null; work_offline: boolean; proxy: SystemDoc['proxy']; hosts: HostProbe[]; speed: PreflightDoc['network_speed'] }`
 with `HostProbe = { host: string; purpose: string; ok: boolean | null; ms: number | null; status: number | null; error: string | null; code: 'E_NET_HOST' | 'E_TLS' | 'E_LOCALHOST_PROXIED' | 'E_NET_UNREACHABLE' | null }`.
 The probe result is cached 60 s. `POST /api/network/test` body `{ hosts?: string[]; settings?: NetworkSettings }` (test
-proposed settings before saving) → **202** `JobRef` (`kind: 'network.test'`); result: the same document.
+proposed settings before saving) → **202** `JobRef` (`kind: 'network.test'`); result: the same document. The installer's own probes (the
+hosts, the 2 MB speed probe, the GitHub quota) go through the proxy and the certificate file of Settings, Network too; with none set they use the
+environment, as before **[code]**.
 Files: `ligandry/preflight.py` (P08), `ligandry/settings.py`.
 
 ### 4.23 `GET /api/settings`, `PUT /api/settings`
@@ -1155,6 +1227,7 @@ interface SettingsDoc {
   privacy: { pdb_fetch: boolean; msa_server: boolean; update_checks: 'manual'; model_downloads: boolean; compound_lookup: boolean; sends: { feature: string; what: string }[] }   // compound_lookup (default true): a compound name, CAS number or CID may be sent to PubChem when a molecule is looked up (6.3); sends: one entry per feature that contacts a host
   advanced: { expert_controls: boolean; lan_access: boolean; port: number; background_at_login: boolean; log_level: 'info' | 'debug'; allow_server_paths: boolean }
   about: { version: string; licences_url: string; citations: object[] }
+  not_applied: Record<string, string>                      // the settings that are stored and shown but that nothing in this version reads: dotted path -> one plain sentence
   updated_at: Timestamp; etag: string
 }
 interface NetworkSettings { proxy_url: string | null; no_proxy: string | null; ca_file: string | null; mirrors: { github: string | null; pypi: string | null; conda: string | null; python: string | null }; github_token_set: boolean; proxy_auth_set: boolean; work_offline: boolean }
@@ -1170,11 +1243,21 @@ a blank `proxy_url` or `null` clears the proxy and its credentials). `proxy_url`
 proxy: a host, no path or query, a port from 1 to 65535 when one is given. Anything else is **422** `E_VALIDATION`, and its
 `fields` name the rule and never quote the text.
 
-Where a setting takes effect in this version **[code: `settings.APPLIED`, `settings.NOT_APPLIED`]**: the proxy, `no_proxy` and the
-CA file apply to the update check and to the PDB, AlphaFold, UniProt and PubChem fetches, not to installer downloads;
-`computer.gpus_allowed` sets the `allowed` flag of `GET /api/devices`. These are stored and returned but read by nothing yet:
-`computer.cpu_thread_limit`, `network.mirrors.*`, `privacy.msa_server` (the Decision of each screen decides whether a sequence is
-sent), `privacy.model_downloads` and `advanced.background_at_login`.
+`not_applied` is always present (an empty object when every setting has a reader). It has one entry for each setting that is stored and returned but
+read by nothing in this version, by its dotted path, with one plain sentence that says so (the message catalogue's
+`ui.settings.not_applied.<path, with the dots written as underscores>`): today `computer.cpu_thread_limit`, `network.mirrors.github`,
+`network.mirrors.pypi`, `network.mirrors.conda`, `network.mirrors.python`, `privacy.msa_server` (the Decision of each screen decides whether a sequence is
+sent), `privacy.model_downloads` and `advanced.background_at_login`. It is in the `GET` answer, in the `PUT` answer and in the settings document that a
+**412** carries as `current`. The Settings page keeps the controls of those settings disabled and prints the sentence beside each (UX_SPEC 0.6, 7.4; it has no field for `network.mirrors.python`); an entry
+leaves the list in the change that gives its setting a reader **[code: `settings.NOT_APPLIED`; `tests/test_fx_b9_settings.py` reads the source to keep it true]**.
+
+Where a setting takes effect in this version **[code: `settings.APPLIED`]**: `appearance.*` and `advanced.expert_controls` are read by the interface alone, and
+`privacy.update_checks` is the constant `'manual'`. The proxy (with its stored credentials, unless the host is on the `no_proxy` list), `no_proxy`, the CA file and
+`work_offline` apply to the update check, to the PDB, AlphaFold, UniProt and PubChem fetches and to the installer: its downloads and probes, and the programs it
+starts (4.9). Every route that opens a connection to another computer asks `ligandry/api/outbound.py` first, so the refusal is the server's and not only the page's:
+Work offline on, or the Privacy switch of the feature off (`pdb_fetch`, `compound_lookup`), is **409** `E_OFFLINE` before anything is sent.
+`computer.gpus_allowed` sets the `allowed` flag of `GET /api/devices`; `storage.upload_roots` are the roots of the sandboxed chooser (4.13); `advanced.lan_access`
+and `advanced.allow_server_paths` are read by the session guard and the path routes, and `advanced.port` and `advanced.log_level` by `ligandry serve`.
 
 ### 4.24 `GET /api/messages`
 
@@ -1182,7 +1265,10 @@ The message catalogue, so the browser, the CLI and exports share one set of sent
 `domain=install,plan,flex,results,engines,errors,ui` (default all), `since=<version>`.
 Response: `{ version: string; domains: Record<string, Record<string, MessageEntry>> }` with
 `MessageEntry = { title?: string; body?: string; cause?: string; effect?: string; fixes?: { id: string; label: string }[]; one?: string; other?: string }`.
-Ids are `domain.id.field` (`install.S05.title`). A contract test fails when the server can emit a code with no entry.
+Ids are `domain.id.field` (`install.S05.title`). A field is a sentence, a list (`fixes`) or a plural entry `{ one: string; other: string }`: a count `n` of 1 picks `one`, any other value `other`. The
+server renders the `title`, `cause` and `effect` of a notice the same way when it is given the count as `n` (the cause of `ADG-RUNS-LOW` and `B2-LIG-SIZE`, the title of `X-LIG-DUPLICATES`), so such a notice about one
+molecule reads in the singular.
+A contract test fails when the server can emit a code with no entry.
 Public (no cookie), read-only, `Cache-Control: max-age=300`. Files: `ligandry/messages/*.json`, new `ligandry/messages.py`.
 
 ### 4.25 `GET /api/defaults` (2026-11-21)
@@ -1294,7 +1380,7 @@ interface ReceptorDoc {
   bounding_box: { min: Vec3; max: Vec3; center: Vec3; size: Vec3 }
   center_of_mass: Vec3
   flexibility: { treatment: 'rigid'; text: string; available: false; reason: string }   // X-REC-RIGID; a control appears only with features.receptor_flex (U14)
-  notices: Notice[]                                // T-NOH-ADDED, X-REC-NONPROTEIN, X-REC-CHAINS, X-REC-GAPS, X-REC-HYDROGENS, T-WATER (counts only the waters of kept chains), T-HIS-METAL-OVERRIDE (heads_up: a histidine form you chose puts a hydrogen on the ring nitrogen a kept metal binds; the choice is kept and reported)
+  notices: Notice[]                                // T-NOH-ADDED, X-REC-NONPROTEIN, X-REC-CHAINS, X-REC-GAPS, X-REC-HYDROGENS, T-WATER (counts only the waters of kept chains), and one heads_up for each histidine that binds a kept metal, as the preparation recorded it (`prepared.metal_warnings`): T-HIS-METAL-FLIP (the ring was kept from flipping away from the metal), T-HIS-METAL-CLASH (the form was set so that the metal-binding nitrogen stays unprotonated) and T-HIS-METAL-OVERRIDE (a histidine form you chose puts a hydrogen on the ring nitrogen the metal binds; the choice is kept and reported)
   decisions: Decision[]                            // hetero_group, nonstandard_residue (unanswered ones block Start through the Plan); their patches are rooted at the choices (2.3)
   prepared: PreparedReceptor | null
   prepared_state: { state: 'none' | 'running' | 'done' | 'failed' | 'stale'; text: string | null; error: string | null; job_id: Id | null }   // 'stale': the choices changed after the preparation (`prepared` is then null)
@@ -1380,7 +1466,7 @@ Produces a box from one of the six ways (UX_SPEC 4.2). Pure.
 interface BoxSuggestIn {
   mode: 'ligand' | 'residues' | 'pocket' | 'reference_file' | 'blind'
   hetero_key?: string                           // mode ligand
-  residues?: string[]                           // mode residues: 'A:461', 'B:466' (chain:resnum[icode])
+  residues?: string[]                           // mode residues: 'A:461', 'B:466', 'A:461A' (chain:resnum[icode], below)
   pocket_id?: Id                                // mode pocket (from 5.8, or a `p2rank-...` id from 5.8a)
   reference_file_id?: Id                        // mode reference_file: an uploaded SDF/PDB/MOL2 (POST /api/receptors/{id}/reference)
   padding?: number                              // default 4.0 Å (GNINA autobox_add default [N]); 0 to 20
@@ -1391,6 +1477,10 @@ interface BoxSuggestIn {
 ```
 `mode` also accepts `reference` as a legacy spelling of `reference_file`, and the request still takes the legacy names `group` (for
 `hetero_key`), `chain`, `resseq`, `pocket_rank` (a pocket's rank instead of its id) and `reference` (the file inline).
+A residue reference names one residue as the structure does, `chain:number` and its insertion code when it has one: `A:461` is residue 461 with no insertion code (not 461A or 461B) and `A:461A` is the
+residue inserted after it, so an id the server returns (`A:THR461A`) selects exactly the residue it names when it comes back (box/check takes the `selection` of box/suggest). A range (`A:460-462`) takes every
+residue numbered in it, insertion codes included; a code at its end (`A:460-461A`) stops the last number at that code (none, then A); a range written backwards with a code (`A:462-460B`) is refused with
+`BOX-PICK-TEXT`, because the code would belong to the wrong end, and one written backwards without a code is read the other way round **[code: `pocket.parse_residue_selection`]**.
 Response **200**: `{ box: BoxDoc; rationale: string; residues_inside: { count: number; names: string[] }; reference: { kind: string; atoms: number; extent: Vec3; reference_file_id?: Id } | null; check: BoxCheckDoc; mode: string; selection?: string[]; selection_atoms?: number; evidence: string; pocket?: object | null }`
 (`selection`: the residues or group the box was built around).
 Errors: 404; 422 with the code of what was wrong: `BOX-GROUP` (no molecule named, or none by that name in the structure), `BOX-PICK-TEXT`,
@@ -1559,7 +1649,11 @@ The existing endpoints keep every field and behaviour the tests assert **[code]*
   `POST /api/libraries/{id}/mapping` (6.3).
 - Form fields added: `name` (optional), `mapping` (optional JSON `{ file: string; smiles_column: string; name_column: string | null }[]`).
 - Every SMILES is validated at intake by the chem worker (today an invalid SMILES is accepted and fails later **[N]**).
-  Invalid lines become problems with their line number; salts (multi-fragment entries) become a **choice**, never a silent cut.
+  Invalid lines become problems with their line number; salts (multi-fragment entries) become a **choice**, never a silent cut: a Plan that
+  uses a set holds a selected salt that has no `salt_choice` open as the Decision `salts` (2.3, 7.2).
+- A file whose format cannot be told is a problem with the code `UNKNOWN_FORMAT`. Its text says what was seen ("the first line does not
+  look like SMILES, SDF, MOL2, FASTA, PDB or PDBQT") and quotes no byte of the file: the upload's 422, the set's `errors`, the problems
+  list and its CSV name the file and never print its content **[code: `library.detect_format`]**.
 - Names that collapse after file-safe renaming (`[^A-Za-z0-9_.-]` becomes `_` **[code: runner.sanitize_ligand_names]**)
   are reported as `name_collisions` and the set cannot be used in a Plan until resolved (`PATCH .../ligands/{name}`).
 - A molecule's name is all of the name its file gives it (a SMILES title, a name column, an SD title), made file-safe: runs of
@@ -1621,8 +1715,10 @@ compatibility with `load_ligands` **[code]**).
 
 - `offset`/`limit` keep working exactly as today (`limit` clamped to 1..1000, default 100). New query: `cursor`, `sort`, `filter`,
   `q`, `fields`, `selection=all|selected|controls|problems`. When any of those is present the response is `Page<LigandRow>`
-  (`limit` then defaults to 200); otherwise the legacy envelope (`...summary, offset, limit, ligands: LigandRow[]`), which has no
-  `next_cursor`: a client that wants to follow a cursor through every row sends one of them.
+  (`limit` then defaults to 200); otherwise the legacy envelope (`...summary, offset, limit, ligands: LigandRow[], next_cursor: string | null,
+  applied: { sort: 'seq'; filter: ''; q: '' }`). `next_cursor` continues right after the window in the plain view (by `seq`; null when the window
+  reaches the end of the set, whatever the `offset`), so `limit` alone pages a set of any size: `?cursor=<next_cursor>&limit=N` answers the next
+  `Page<LigandRow>`, and a cursor of this view is refused (**422** `E_CURSOR`) under another sort **[code]**.
 - `LigandRow` keeps `name`, `smiles`, `sequence`, `files`, `is_3d` **[code]** and adds:
 ```ts
 interface LigandRow {
@@ -1653,14 +1749,14 @@ Errors: 404; 422 `E_CURSOR`. Files: `ligandry/librarystore.py` (indexed, paged q
 |---|---|---|---|
 | `GET /api/libraries` (changed) | query 1.4 optional (`cursor`, `limit`, `q`) | as today: the summaries without `preview`, newest first (by when the set was last written) **[code]**, each with the added fields of 6.1; with `cursor`/`limit`: `Page<LibrarySummary>`, and only the sets of that page are summarised | 422 `E_CURSOR`, `E_VALIDATION` (a limit outside 1..1000) |
 | `GET /api/libraries/{id}/funnel` | | `{ funnel: LibrarySummary['funnel']; by_reason: { code: string; count: number; text: string }[]; selection: SelectionDoc; validator: LibrarySummary['validator'] }` | 404 |
-| `GET /api/libraries/{id}/problems` | query 1.4; `format=json\|csv` | `Page<{ file: string; line: number \| null; text: string; code: string; reason: string; choice: Fix[] }>` or a CSV attachment | 404 |
+| `GET /api/libraries/{id}/problems` | query 1.4; `format=json\|csv` | `Page<{ file: string; line: number \| null; text: string; code: string; reason: string; choice: Fix[] }>` or a CSV attachment (`<id>-problems.csv`; the file name, the line's text and the reason are quoted like the cells of `results.csv`, 8.10, so an upload named `=f.smi` is not a formula) | 404 |
 | `POST /api/libraries/{id}/mapping` | `{ file: string; smiles_column: string; name_column: string \| null }[]` | 200 `LibrarySummary` (ingest completes for those files) | 404; 422 unknown column |
 | `POST /api/libraries/{id}/files` | multipart `files` (append more files to an existing set; resumable uploads send `Content-Range`) | 200 `LibrarySummary` | 404; 409 `REFERENCED` (used by a started run) |
 | `POST /api/libraries/{id}/depictions` | `{ names: string[] }` (at most 50) | `{ depictions: Record<string, Drawing \| null> }` (2D coordinates and bond lists from a long-lived worker) | 404; 422 over 50 |
 | `POST /api/libraries/{id}/subset` | `{ kind: 'random'; n: number; seed?: number } \| { kind: 'selection'; names: string[] } \| { kind: 'query'; filter: string; q?: string }` | 201 `LibrarySummary` of a **new** set with `derived_from: { library_id, kind, seed }` | 404; 422 |
-| `POST /api/libraries/{id}/selection` | `{ kind: 'all' \| 'names' \| 'query' \| 'random'; names?: string[]; filter?: string; q?: string; n?: number; seed?: number }` | 200 `SelectionDoc` (what a Plan will use; never 'the first N'; written to the set's own `selected` flags: repeats and rejected salts never enter a selection) | 404; 422 |
+| `POST /api/libraries/{id}/selection` | `{ kind: 'all' \| 'names' \| 'query' \| 'random'; names?: string[]; filter?: string; q?: string; n?: number; seed?: number }` | 200 `SelectionDoc` (what a Plan will use; never 'the first N'; written to the set's own `selected` flags: repeats and rejected salts never enter a selection) | 404; 409 `E_DESCRIPTORS_PENDING` (`kind: 'query'` on properties the set's check has not filled yet, below); 422 |
 | `PATCH /api/libraries/{id}/ligands/{name}` | `{ role?: 'control_binder' \| 'control_nonbinder'; clear_role?: boolean; tags?: string[]; rename?: string; salt_choice?: 'largest' \| 'reject' }` (below) | 200 `LigandRow` | 404; 409 `REFERENCED`; 422 duplicate name; 422 for a salt choice on a one-piece molecule; 503 `E_WORKER_UNAVAILABLE` |
-| `POST /api/libraries/{id}/filters/preview` | `{ filter: string; q?: string }` | `{ would_remove: number; would_keep: number; sample: string[] }` ('would remove N' before a filter is turned on: it counts the set's **selected** molecules; `sample` is at most 20 names) | 404; 422 |
+| `POST /api/libraries/{id}/filters/preview` | `{ filter: string; q?: string }` | `{ would_remove: number; would_keep: number; sample: string[] }` ('would remove N' before a filter is turned on: it counts the set's **selected** molecules; `sample` is at most 20 names) | 404; 409 `E_DESCRIPTORS_PENDING` (below); 422 |
 | `POST /api/libraries/kmers` (changed) | existing body plus `preview?: boolean`, `source_names?: boolean` | `preview: true` → 200 `{ total_generated, unique, duplicates_removed, length_distribution, per_source: {source, windows}[] }` without creating a set; otherwise the existing 201 plus `provenance_ready: true` (each piece carries `source`, `start`, `end`, `mw`, `charge_ph7` in its `LigandRow.descriptors`/`source`) | existing 422s |
 | `POST /api/libraries/{id}/flex-sample` (reserved) | `{ n?: number; seed?: number; engines?: EngineId[] }` | planned: 202 `JobRef` (`kind: 'plan.audit'`, 'Check free bonds on a sample'); result: `{ sampled: number; free_bonds: { min, median, max }; over_limit: Record<EngineId, number>; seed: number }`. Today: **501** `E_NOT_AVAILABLE`, after the set is found, and no job exists; the Plan's own audit (`POST /api/plan`, 7.2) is where every selected molecule is checked | 404; 501 |
 | `POST /api/libraries/{id}/validate` | | 200 `LibrarySummary`: checks again the rows that were never checked, after a check that was cancelled, failed or stopped with the server (`validator: 'pending'`). It runs as the first check does: before the answer for a small set, as a job (`validation`) for a large one. While a check runs, and when every row has been checked, nothing starts and the summary comes back | 404; 503 `E_WORKER_UNAVAILABLE` |
@@ -1678,7 +1774,17 @@ again; a subset that asks for it by name or query copies it unselected); `larges
 descriptors, pre-check flags and atom-ceiling flags are recomputed for that piece, and a molecule that came from a structure file gets
 a one-piece SDF as its staged file in place of the whole-salt file (the upload itself stays). Both refuse a one-piece molecule (**422**), and
 `largest` needs the RDKit worker (**503** otherwise). `rename` and `salt_choice` change the set's identity (`sha256`), follow the rename in the
-set's recorded selection, and are refused (**409** `REFERENCED`) while a stored screen uses the set; a role or a tag changes neither.
+set's recorded selection, and are refused (**409** `REFERENCED`) while a stored screen uses the set; a role or a tag changes neither. A rename is also
+followed in the drafts that use the set, except those that started a screen: the molecules a draft selects or leaves out, its controls, its retype
+answers, the answer about the molecule's own `rigid_body_found` Decision and its per-molecule flexibility overrides take the new name, so a Plan made
+from the draft still finds the molecule **[code: `libraries._rename_in_drafts`]**.
+
+**A filter before the properties exist.** A filter that reads a property the set's check fills (`mw`, `heavy_atoms`, `atoms`, `rotatable_bonds`, `hbd`,
+`hba`, `logp`, `charge`, `longest_a`, `formula`, `fragments`, `described`, `flag`, `flags`, `precheck`, `prechecks`) is refused with **409**
+`E_DESCRIPTORS_PENDING` by `POST .../filters/preview` and by `POST .../selection` with `kind: 'query'`, while the check of the set is not `done` or any row's
+properties are still pending: a row without them would count as failing every clause, and "would remove all of them" or a selection of none would be computed from
+nothing. The error's `current` is `{ state, pending, fields }` (the check's state, how many rows have no properties yet, the fields the filter reads), and nothing is
+counted or selected. A filter on what the intake knows (name, role, tags, format, file) is answered as before **[code: `libraries._require_the_check`]**.
 
 Files: `ligandry/librarystore.py`, `ligandry/prep/chem_worker.py`, `ligandry/peptides.py` (`Fragment.mw`, `charge_ph7` already exist **[code]**), `ligandry/prep/audit.py` (flex-sample).
 
@@ -1722,7 +1828,7 @@ interface ProtonationAnalysis {
 | `GET /api/protonation/analyses` | | the eight most recent distinct analyses, newest first: `{ id, name, ph, states: number, parent: string, charge: number, range, source, basis: string, conditional_ph: number \| null, mixed_scale: boolean }[]` | |
 | `POST /api/protonation/analyses` | `ProtonationAnalyzeIn` | 200 `ProtonationAnalysis` (a request that was answered before returns the stored analysis at once) | 409 `E_PROTONATION_INSTALL` (the component is not installed), `E_PROTONATION_BUSY` (one calculation runs at a time); 422 `E_PROTONATION_INPUT`, `E_PROTONATION_PH`, `E_PROTONATION_TIME` (over 150 s: narrow the range or raise the step) |
 | `GET /api/protonation/analyses/{key}` | | 200 `ProtonationAnalysis` | 404 `E_PROTONATION_GONE` |
-| `GET /api/protonation/analyses/{key}/populations.csv` | query `group=state\|charge` (default `state`) | `text/csv` attachment: one row per state (or per formal charge) and pH with the fraction, the model and its version, the population basis and the measurement fields | 404 |
+| `GET /api/protonation/analyses/{key}/populations.csv` | query `group=state\|charge` (default `state`) | `text/csv` attachment: one row per state (or per formal charge) and pH with the fraction, the model and its version, the population basis and the measurement fields; a text cell that a spreadsheet would run as a formula (it starts with `=`, `+`, `-`, `@`, a tab or a carriage return: a SMILES, a state id, the source or conditions the person typed) gets a leading quote, numbers and booleans are untouched (`ligandry/csvtext.py`) | 404 |
 | `POST /api/protonation/analyses/{key}/sdf` | `{ ph: number; states: string[] }` (1 to 512 state ids; `ph` one of `points`) | `chemical/x-mdl-sdfile` attachment: one record per state with its SMILES, formal charge, pH, predicted fraction, predictor, population basis and measurement fields as one-line data fields | 404; 422 `E_PROTONATION_PH` (not a calculated pH), `E_PROTONATION_STATE` (a state the analysis lacks, or a repeat) |
 | `GET /api/protonation/analyses/{key}/sites.png` | | `image/png`: the molecule with its ionisable sites | 404 |
 | `GET /api/protonation/analyses/{key}/structures/{state}.png`, `.../{state}.mol` | | `image/png` or `chemical/x-mdl-molfile` of one state | 404 `E_PROTONATION_STATE` |
@@ -1822,7 +1928,8 @@ interface Plan {
   blockers: Notice[]; notices: Notice[]; decisions: Decision[]      // notices grouped by `group` for Heads-up
   sentence: SentenceToken[]; sentence_plain: string; sentence_past: string
   readiness: Record<'target' | 'pocket' | 'molecules' | 'engines' | 'flexibility' | 'disk' | 'gpu' | 'network', { status: 'ok' | 'note' | 'needs_you' | 'missing' | 'blocked'; text: string }>
-  target: { receptor_id: Id; name: string; sha256: string; prepared: PreparedReceptor | null; chains: string[]; hetero_actions: { key: string; action: 'keep' | 'remove'; by: 'default' | 'you' }[]; hydrogens: 'kept' | 'added'; ph: number | null; flexibility: 'rigid'; sentence: string } | null
+  target: { receptor_id: Id; name: string; sha256: string; prepared: { sha256: string; state: 'done'; tool_versions?: { pdb2pqr?: string; propka?: string } } | null   // the Plan's own short form of PreparedReceptor (5.2): tool_versions only for the tools the preparation card names
+            chains: string[]; hetero_actions: { key: string; action: 'keep' | 'remove'; by: 'default' | 'you' }[]; hydrogens: 'kept' | 'added' | 'auto'; ph: number | null; flexibility: 'rigid'; sentence: string } | null   // sentence: 'The protein is held rigid.', or 'The protein is not used.' when every engine ignores it
   box: BoxDoc | null; box_check: BoxCheckDoc | null
   molecules: { library_id: Id; name: string; sha256: string; total: number; selected: number; selection: SelectionDoc; controls: string[]; supplied_pdbqt: number; shape: Draft['molecules']['shape']; shape_seed: number; protonation_note: string; drawn_neutral: number } | null
   na_tz?: NaTzDoc   // 5.9a: present only when supplied TZ maps meet molecules with atoms typed NA
@@ -1851,8 +1958,9 @@ interface PlanEngine {
   quality_bands?: QualityBands | null; seed?: number | null
   effective_params: Record<string, { value: unknown; provenance: 'default' | 'preset' | 'chosen' | 'managed' | 'derived' | 'policy'; label: string; unit: string | null; level: XLigandryProperty['level'] }>
   workers: number; batch_size: number; batch_rule: string; timeout_s: number | null
-  buckets: { label: string; max_free_bonds: number | null; ligands: number; molecules: number; nrun: number | null; heurmax: number | null; warn: string | null; params: Record<string, unknown>; evidence: Evidence }[] | null   // AutoDock-GPU batches grouped by free bonds; the per-bucket values are informational: an engine's command takes one set of values (`params`: the preset's values for the bucket that holds the most molecules)
-  command: string[]
+  buckets: { label: string; max_free_bonds: number | null; ligands: number; molecules: number; nrun: number | null; heurmax: number | null; warn: string | null; params: Record<string, unknown>; evidence: Evidence
+             command: string[] | null }[] | null   // AutoDock-GPU batches grouped by free bonds (up to 8, 9 to 15, 16 to 24, 25 or more): each band's batches RUN with that band's `params`, and `command` is the command line of those batches, present only when the bands do not all run the same values
+  command: string[]                                                 // built from `params`, which for a banded engine are the values of the band that holds the most molecules; what another band runs is in `buckets[]`
   honours: Record<'free_bonds' | 'opened_macrocycle' | 'frozen_bonds' | 'rigid_body', Honour>
   limits: Limits; reads_file: ReadsFile; reads_file_reason: string
   device: { id: string; index_for_engine: number | null; name: string }
@@ -1894,7 +2002,29 @@ the Plan adds only the blockers that check did not say, so none appears twice. T
 parameters of every engine: their blockers are in `plan.blockers`, their heads-ups in `plan.notices`, and all of them in
 `engines[].rules` (the blockers the Plan adds itself are in `blockers` only). An answer that does not fit its Decision is the blocker `E_DECISION_ANSWER` (id `E_DECISION_ANSWER:<decision id>`).
 `estimates.evidence` is the weakest evidence of the pieces the estimate is made of, so it can be `unverified` (AutoDock-GPU
-molecules of 16 or more free bonds under Balanced or Max accuracy are timed by an inference, 4.16); `start_label` then ends '(not verified)'.
+molecules of 16 or more free bonds under any preset are timed by an inference, 4.16); `start_label` then ends '(not verified)'.
+
+**Settings an engine cannot run with.** An engine may check its own settings (`Engine.check_params`; CellGemma does today). Each problem it finds is the blocker `E_ENGINE_PARAMS` (id `E_ENGINE_PARAMS:<engine>:<n>`,
+subject the engine, `title` the problem in one sentence, effect 'This engine cannot start with these settings.', fix 'Open engine settings' to `engines`). When a rule of the same engine already says it with its own
+fix, the Plan keeps the rule and drops the duplicate (`Engine.rule_covers`): CellGemma's 'A signature readout needs at least one gene' is the rule `CG-NO-SIGNATURE`, whose fix goes back to `response_strength`.
+
+**A screen of cell responses.** When every engine of a Plan predicts a cell's response (capability `cell_response`: CellGemma) nothing is docked and the protein is not used: the Sentence reads 'Predicting how cells
+respond to N molecules with CellGemma (Balanced). The protein is not used.', `X-REC-RIGID` is not raised, `BOX-MISSING` cannot be (no such engine needs a box), `target.sentence` and the readiness of the target say that the
+protein is not used, and `methods` says that each molecule was given to the model as its SMILES string and name, that no structure was built, and then, for each such engine, that it 'predicted how a cell's gene
+expression responds to each molecule' with its settings and that 'the protein and the box were not used'. A Plan that mixes docking and CellGemma keeps each engine's own words; the protein is 'not used' only when
+every engine ignores it. Every engine that was never run here, CellGemma included, raises the info notice `X-NOT-VERIFIED`.
+
+**What the Plan says about its inputs.** `X-LIB-NOT-CHECKED` (heads-up; subject the molecule set; fix: the Molecules step) when the check of the set (syntax, properties, flags) is `pending`, `failed`, `cancelled`,
+`interrupted` or still `running`: the Plan calls none of its molecules valid and blocks nothing, and the cause names the state in words. `X-CONTROL-NO-ROLE` (heads-up; subject the set; `count`, the first 50 `ligands`; fix:
+the Molecules step) names the controls that carry no flag, which count as binders in the hit gate and the ROC AUC (the Record lists them, 7.11). `T-HIS-METAL-FLIP`, `T-HIS-METAL-CLASH` and `T-HIS-METAL-OVERRIDE` (heads-up,
+persistent; one per histidine, id `<code>:<histidine id>`; subject the target) repeat what the preparation of the protein recorded about a histidine that binds a kept metal (5.2), only from a preparation that is `done`
+(never from a stale one, nor for a PDBQT used as supplied). `methods` names PDB2PQR and PROPKA with their versions when `target.prepared.tool_versions` knows them (the Record's preparation block takes the versions the
+Plan saw), and the names alone otherwise; for AutoDock-GPU it names the values of every band that holds molecules when the bands differ.
+
+**The alignment of Boltz-2.** The answer to the alignment question (`msa_server`, 2.3) is part of the engine's effective parameters (`engines[].params.msa`, shown as chosen: `colabfold` is `server`, `skip` is `empty`;
+the older `use_msa_server` setting is an explicit choice of the server), so the Plan's parameters, its planned command, the run's configuration and the sealed Record are one thing. A Plan stored before this is run with
+its answer too. With Work offline on, `B2-MSA-OFFLINE` (blocker; fixes: skip the alignment, or give a file) says that nothing starts for Boltz-2 while its alignment would come from the server. The planned command of a batch
+engine is described with the Plan's first molecule, and AutoDock-GPU's command leaves `--heurmax` out when the heuristics are off (`--heuristics 0`), where it has no effect **[code]**.
 
 Errors: 404 unknown draft, receptor, library; 403 `E_SERVER_PATHS_OFF` (the draft names a file by its path while server paths are
 off: nothing is read); 422 `E_VALIDATION` (also a number that is not finite); 503 `E_WORKER_UNAVAILABLE` (the Plan is still returned
@@ -1990,11 +2120,11 @@ interface Policy { id: Id; name: string; class: 'over_limit' | 'supplied_pdbqt' 
 answers an `over_limit` Decision with `skip_engine` and the remainder Decision with `skip_and_list`; there is no third answer: a request that names
 `pause_and_ask` is **422** `E_VALIDATION`, and a stored Policy that has it is not loaded);
 `supplied_pdbqt`: `re_prepare_when_structure_else_ask`; `engine_cannot_honour`: `run_with_change` | `skip_for_engine`. A policy MUST NOT answer `rigid_ack`, `hetero_group`,
-`msa_server`, `box_conflict`, `nonstandard_residue` or `metal_model` (**422** `POLICY_CLASS` otherwise). `GET` → `{ policies: Policy[] }`;
+`msa_server`, `box_conflict`, `nonstandard_residue`, `metal_model` or `salts` (**422** `POLICY_CLASS` otherwise). `GET` → `{ policies: Policy[] }`;
 `POST` **201** `Policy`; `PUT` **200**; `DELETE` **200** `{ ok: true }` (never changes a finished screen's Record).
 Files: new `ligandry/plan/policies.py` (`<data>/policies.json`).
 
-### 7.10 `GET /api/home`, `POST /api/home/attention/{id}/snooze`
+### 7.10 `GET /api/home`, `GET /api/home/attention`, `POST /api/home/attention/{id}/snooze`, `DELETE /api/home/attention/snoozes`
 
 The next best action, computed on the server (AC-HOME-03): the page renders `rule_id` and the card and holds no rule of its own. The routes are
 served by `ligandry/api/plan.py`; the computation is `ligandry/api/home.py`.
@@ -2002,7 +2132,7 @@ served by `ligandry/api/plan.py`; the computation is `ligandry/api/home.py`.
 interface HomeDoc {
   rule_id: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8
   card: { title: string; body: string; primary: Fix; secondary: Fix | null; values: Record<string, string | number> }
-  attention: { id: string; code: string; text: string; blocking: boolean; snoozed_until: Timestamp | null; fix: Fix }[]   // at most 3 shown; `attention_more` counts the rest
+  attention: AttentionItem[]                          // at most 3 shown, not counting the item the card is already about; `attention_more` counts the rest
   attention_more: number
   computer: { line: string; details_url: '/api/system' }   // 'Ubuntu 24.04 (WSL2) – NVIDIA RTX 5070 Laptop, 8 GB – 444 GB free – 24 threads'; 'no graphics card' in place of the GPU part when none was found
   recent: { id: Id; name: string; status: string; finished_at: Timestamp | null; flags: number }[]   // the three newest screens; flags = failed + skipped, as GET /api/runs counts
@@ -2019,13 +2149,26 @@ ever the card (rules 1 and 2), never an item.
 
 An attention item is an unresolved notice computed from what the server knows now; nothing is stored but the snoozes. Its `id` is `<code>:<subject>`: `S42:machine` (a build for another
 machine: blocking), `<code>:<engine>` with the code of the engine's own record (`E_LIB_MISSING`, `E_WRONG_ARCH`, `E_EXEC_FORMAT`, `E_SELFTEST_FAILED`, `S35`: an engine that needs repair or a rebuild is blocking
-only when no other engine is usable), `ENG-STALE:<engine>` (no self-test, one older than 7 days, or another GPU), `DISK-LOW:data`, `DRAFT-DECISIONS:<draft id>` and
-`RUN-STOPPED:<run id>`. A snoozed item is left out of `attention`, of `attention_more`, of the notices bell and of `GET /api/status`.`attention` until its date, so `snoozed_until` is
-always null in this list. Timestamps of this document are ISO UTC with milliseconds and `Z` (`finished_at`, `drafts[].updated_at`).
+only when no other engine is usable), `ENG-STALE:<engine>` (an engine that has a self-test and has no passing one on record, or one older than 7 days, or another GPU; an engine that has
+no self-test at all, Vina-GPU today, is never listed: its state stays `check_again` and there is nothing to run), `DISK-LOW:data`, `DRAFT-DECISIONS:<draft id>` and
+`RUN-STOPPED:<run id>`. A snoozed item is left out of `attention`, of `attention_more`, of `GET /api/home/attention`, of the notices bell and of `GET /api/status`.`attention` until its date, so
+`snoozed_until` is always null in these lists. Timestamps of this document are ISO UTC with milliseconds and `Z` (`finished_at`, `drafts[].updated_at`).
+
+```ts
+interface AttentionItem { id: string; code: string; text: string; blocking: boolean; snoozed_until: Timestamp | null; fix: Fix }
+```
+
+`GET /api/home/attention` (`getAttention`) → **200** `{ items: AttentionItem[] }`: **every** item that is not snoozed, most pressing first (a build for another machine, engines that cannot
+start, a low data disk, stale self-tests, drafts that wait for a person, screens interrupted when the server stopped), in the shape of Home's items and **including the one Home's card is about**, which Home
+leaves out of its own three. It is the list the notices bell shows: its length is `GET /api/status`.`attention`, so the number on the bell and the list under it cannot disagree. No query, no body.
 
 `POST /api/home/attention/{id}/snooze` body `{ days: 7 }` (7 is the only value) → **200** `{ ok: true, snoozed_until: string }`: the item is hidden for 7 days and comes back sooner only if it resolved and
 happened again. Errors: **404** `E_NOT_FOUND` (no item has that id now: it may have resolved), **409** `BLOCKING` (the item blocks what the person came to do and cannot be snoozed; `fixes` names
 what to do), 422. Snoozes are kept in `<data>/notices.json` (`{ snoozed: { <id>: { until, at } } }`).
+
+`DELETE /api/home/attention/snoozes` (`clearAttentionSnoozes`; Settings, Advanced, "Reset snoozed notices") → **200** `{ ok: true, cleared: number }`: forgets every snooze (the file goes with them: nothing else
+is in it), so each notice is listed again on Home, in the bell and in the status count. `cleared` is how many notices were still snoozed and are listed again; a snooze that had run out hid nothing and is not
+counted, a damaged file is cleared too and counts none. A notice that resolved meanwhile is simply not there. The route has the guards of every mutating route (the session, `Host` and `Origin`, 1.1).
 Files: `ligandry/api/home.py`, `ligandry/plan/store.py` (`open_decisions_of`), `ligandry/runstore.py`, `ligandry/system.py`.
 
 ### 7.11 `GET /api/runs/{id}/record`, `POST /api/runs/{id}/record/verify`, `PATCH /api/runs/{id}/record`
@@ -2045,6 +2188,7 @@ interface RecordDoc {
             library: { id: Id; name: string; sha256: string; total: number; selected: number; protonation?: object }; selection: SelectionDoc }   // protonation: the receipt of the analysis a protonation set was saved from (6.4)
   commands: { engine: EngineId; batch: string | null; argv: string[]; cwd: string; env_keys: string[] }[]   // redacted
   seeds: Record<EngineId, number[]>; effective_seeds: Record<EngineId, number[]>   // effective: what the engine reported (DLG 'Random seed')
+  conformer_seed: number                                                 // the seed the molecules were prepared with: the screen's own, else the Plan's `molecules.shape_seed`, else 42; sealed with the Plan; the `CONFORMER_SEED` of an exported script (8.15)
   timeline: { stage: string; engine: EngineId | null; started_at: Timestamp; finished_at: Timestamp | null; seconds: number | null }[]
   receipts_summary: { confirmed: number; differs: number; not_verifiable: number; not_applicable: number; pending: number }
   decisions: Decision[]; acks: Ack[]; policies: { decision_id: string; policy: Policy }[]
@@ -2057,7 +2201,8 @@ interface RecordDoc {
   controls?: { names: string[]; roles: Record<string, 'control_binder' | 'control_nonbinder'>; no_role_counted_as_binder: string[]; read_from: string }   // the controls and roles the screen started with, so they are in its hash; absent for a screen without controls
   observed?: { status: string; started_at: Timestamp | null; finished_at: Timestamp; counts: object; active_s: number | null; funnel: object; summary: string; seeds: object; effective_seeds: object; versions: object
                host: object | null; devices: object | null; commands: Record<EngineId, string[]>; timeline: object[]; stopped_batch: object | null; epoch_reason: string | null
-               failures: object[]; failures_total: number; molecules: number; prep_failed: number }   // what the screen measured; active_s = the time it worked, on a monotonic clock, pauses and the days between sessions left out
+               failures: object[]; failures_total: number; molecules: number; prep_failed: number
+               buckets?: Record<EngineId, Record<string, { max_free_bonds: number | null; params: Record<string, unknown>; command: string[] }>> }   // what the screen measured; active_s = the time it worked, on a monotonic clock, pauses and the days between sessions left out; buckets: for an engine whose Plan showed different values per band of free bonds, what each band's batches ran with (key: the band's number as text, 0 for the smallest; command redacted), absent for a screen from before the bands were applied
   schema: number; legacy: boolean; sealed_by: string                        // sealed_by 'ligandry.record.seal'
 }
 ```
@@ -2066,6 +2211,13 @@ block and the `audit` hash of a Record sealed before they existed are not recomp
 screen finished and never replaces it**; `integrity` compares it with the hash of the Record as the stored results and the screen's meta make it now (`matches` is false when something a hash
 covers changed after the seal), and is null while the screen is not over. A Record that was never hashed (a screen from before records were hashed) is sealed, once, by the first read.
 A Record sealed before the host fingerprint of 2.8 was written keeps its old `environment.host` (GPU objects in `gpus`, `driver` null, the distribution's name in `distro_version`); readers accept both.
+
+**Folders are redacted where a screen ends, and on every read.** What a screen observed (the commands as the engines ran them) is stored with the server's folders replaced (`<ligandry>` for the data
+folder and the install prefix, `<home>` for the home folder; a folder that is the filesystem root, as a container's home can be, is never replaced), and the hash covers the document as it is stored, shown and
+shipped. The API sends the Record through the same replacement for every field but `notes` (the person's own words), after `integrity` is computed from the content as sealed. A Record stored before this still
+holds the real folders in `observed.commands` in the database and in `record.json` and keeps the hash it was sealed with, so `POST .../record/verify` still says it matches while the answer shows no folder
+**[code: `record.public`, `runstore.finalize_record`]**. A screen that has its own copy of the protein (8.1) is verified against that copy: `receptor.sha256_now` is the hash of `<run>/receptor/<file>`, so
+preparing or deleting the target changes neither the screen nor the verdict, and the check turns false only if the copy itself is altered.
 
 `POST /api/runs/{id}/record/verify` → `{ receptor: { matches: boolean; sha256_now: string | null }; library: { matches: boolean | null }; record: { stored: string | null; recomputed: string | null; matches: boolean | null } }`
 ('Verify: the protein file on disk still matches', and the Record itself: `record.matches` is null while the screen is not over). `PATCH /api/runs/{id}/record` body `{ notes?: { text, tags } }` → the
@@ -2092,6 +2244,9 @@ The `files` receipt of an engine (planned `{ expected }`, observed `{ complete, 
 expected (a molecule skipped by choice expects none), and its `reason` says how many are missing or incomplete and how many end before the closing line
 (`ADG-DLG-TRUNCATED`); otherwise it is `confirmed`. In this version the `device`, `frozen_bonds_held` and `pose_inside_box` receipts are always `not_verifiable`: the engine log
 is not parsed for the device, the Record holds no pose measurement (9.2 measures a molecule's poses when its page is opened), and pose centroids are not checked **[code]**.
+For an engine whose Plan showed different values per band of free bonds (AutoDock-GPU's presets) the `command` receipt compares band by band: `planned` and `observed` are keyed by the band's label, each with the
+command the Plan showed for that band (`buckets[].command`, 7.2) and the one the band's batches ran (`observed.buckets`, 7.11), and `differs` names the bands that differ beyond file paths; the
+`runs_and_stop_reason` receipt names `nrun` per band when they differ. A screen from before the bands were applied is read as it always was **[code: `record.py`]**.
 
 Response `Page<Receipt>` plus `summary: RecordDoc['receipts_summary']`. The free-bond receipt compares the written
 `BRANCH` count with the DLG `Number of rotatable bonds` minus the flexible-residue count (I2) **[code: dlg.py parses the
@@ -2122,8 +2277,16 @@ Two bodies are accepted; both go through the same audit and Decision gate (FX-7,
 (`events_url` is the v2 stream, `/api/runs/{id}/events?v=2`; `status` and `gate`, the verdict of the audit and Decision gate, are the legacy extras).
 The server re-verifies the Plan before starting: input hashes unchanged (receptor file, prepared receptor, library),
 engines healthy, no open Decision, `over_limit_remainder` answered when the audit was sampled, an `Ack` present when
-`mode` is `rigid`. The roles of the controls are read from the molecule set at Start (the Plan holds the control names only). The Plan is sealed into
+`mode` is `rigid`. The Plan keeps the flags of its controls (binder or non-binder) as it saw them; at Start they are read from the molecule set again and compared, and a
+control flagged the other way, or un-flagged, since the Plan was reviewed is `PLAN_STALE`, with the change `control flags` (`path: 'molecules.controls'`; `before` and `after` map each
+changed molecule to its role, the text names up to five). A molecule the Plan does not list is no change, and a Plan stored before it kept the flags has nothing to compare. The Plan is sealed into
 the Record (with the controls and their roles, 7.11) and the draft becomes `started`.
+
+**The screen keeps its own protein.** At the first Start the files the configuration names (the cleaned structure, the prepared PDBQT and the reference molecule an engine's box can name) are
+copied into the screen's own folder (`<run>/receptor/`, the reference under `<run>/receptor/reference/`), and the stored configuration points at the copies (`receptor_kept: true`; `target_id`
+stays as the provenance). The run document, the results, the receptor route (9.3), the Record's verification (7.11), a restart, a rescore and every export read the copy, so preparing the
+target again, changing its choices or deleting it changes nothing about a screen that ran; a rescore of such a screen no longer stops when the target is gone. A screen started before this has no copy
+and reads the path it has; a restart copies nothing, because the file may have changed since **[code: `runs._keep_the_receptor`]**.
 
 Errors: **409** `PLAN_STALE` with `current: { plan: Plan; diff: PlanDiff }` (the fresh Plan and what changed, so the
 Review shows 'Changed since you looked'; the diff can name the prepared protein, and a set whose control flags cannot be read is
@@ -2206,6 +2369,14 @@ interface RunDoc {
   seeds: object; effective_seeds: Record<EngineId, number[]>; gate: object; decisions: object; stopped_batch: object | null; prep: object; total: number | null; controls_first: object | null
 }
 ```
+`config` is the stored configuration with the server's folders redacted (`<ligandry>`, `<home>`) and without `overrides`, `ligand_dir`, `audited_by_plan` and `planned_ligand_names` (the
+name of every molecule of a screen that took them from a set), which the run keeps and the document never shows. In `engines[]`, `expected` is what the engine is to dock (the molecules of
+the screen less those skipped for it, planned or found over its limit), so `pending` is `expected` less what was docked or failed: a skipped row is not taken off twice, and a screen with
+three skips and two molecules to dock does not read as finished while one is still running. A document that stored no `expected` falls back to the molecules of the whole set, and only
+there do the skipped rows come off **[code: `runs._lane`]**.
+`banner.protein` reads 'Protein held rigid', 'Protein predicted with the ligand', 'Protein can move', 'Protein treatment varies by engine' or, when every engine of the screen ignores the protein
+(CellGemma), 'Protein not used'. The Sentence of such a screen says what it does ('Predicting how cells respond to 2 molecules with CellGemma (Balanced). The protein is not used.'; past tense once it
+ended) and names no pocket, no box and no docking **[code: `plan/sentence.py`, `runs._plain_sentence`]**.
 Errors: 404. Files: `ligandry/runstore.py`, `ligandry/runner.py` (per-ligand progress parsed from AutoDock-GPU `Job #N took`
 lines **[N]**; reconcile on startup), `ligandry/plan/sentence.py`.
 
@@ -2273,6 +2444,8 @@ interface LedgerDoc {
   total_rows: number
 }
 ```
+`counts.by_engine[engine].not_attempted` is what the engine was to dock (the molecules of the screen less those skipped for it) less what it docked or failed, so a skipped molecule is not taken off twice; a document that stored
+no such count falls back to the molecules of the whole set **[code: `runs._lane`]**.
 `POST /api/runs/{id}/retry` body `{ items: { ligand: string; engine: EngineId }[] | { group: string } | { all_retryable: true }; re_prepare?: boolean }` (the legacy `all_failed: true` and `codes: string[]`
 are also read) → **202** `{ id: Id; retrying: number; retried: number; launched: boolean; message: string }` (`retrying` = `retried` = the pairs forgotten; `launched` is false when there was nothing to redo; the screen re-enters `running`
 for those pairs and for the molecules never attempted; events continue in a new epoch). The failures are forgotten only once the relaunch is accepted: a retry that is refused leaves them, and their diagnosis, where
@@ -2340,7 +2513,10 @@ ranking (null for a molecule that lacks a term) and `combined` its score. Query 
 Ligand efficiency and LLE of a molecule are `ligand_efficiency` and `lle` (a `Figure` each, with the formula in 8.12); a ranking can use them as terms `<engine>.ligand_efficiency` and `<engine>.lle` (8.13).
 `preset` accepts the existing ids (`dbsa`, `dbsa-legacy`, `vina+cnn` **[code]**, with `+` encoded) and the URL-safe ids
 of `GET /api/consensus/presets` (`dbsa_legacy`, `vina_cnn`, `adg_gnina`, `boltz2_docking`, `efficiency_consensus`, ...); `weights=<json>` with
-`method` (`minmax`, `rank` or `rrf`; **no default**: omitted, the method of the saved ranking, else `minmax`) gives a custom ranking. A request that names no `preset` and no `weights` is ranked by the ranking saved for
+`method` (`minmax`, `rank` or `rrf`; **no default**: omitted, the method of the saved ranking, else `minmax`) gives a custom ranking. A `preset` named alone is ranked with the method its recipe declares in
+`GET /api/consensus/presets` (`rrf` for `cofold_induced_fit` and `tri_paradigm`, whose terms have no common scale; `minmax` for the others, whichever spelling of the id), a `method` in the request still wins,
+`weights` stay `minmax` unless a method is named, and a saved ranking keeps the method it was saved with; so `ranking.method` and the numbers of `/results`, `results.csv`, `results.xlsx` and the exports agree
+**[code: `results._ranking_in_force`, `consensus.recipe_method`]**. A request that names no `preset` and no `weights` is ranked by the ranking saved for
 the screen (8.13), else by the engines' own order. Errors: 404; 422 unknown preset or method (unchanged messages); 422 `E_CURSOR` (a cursor is opaque and bound to its view: sort, filters, search, failed rows and
 ranking; a cursor of another view, or of a molecule that left the view, is refused); 422 `E_FILTER` (a filter the server cannot read).
 
@@ -2383,6 +2559,10 @@ default is server-computed (with a control that has a score: better than it by m
 returned in `rule`; no threshold lives in the page (AC-RESULTS-03). The rule ranks by the main engine whatever ranking a request shows. A rule the server does not know is **422** `E_HIT_RULE`. Hit calls are **withheld**
 (`hit_gated`; `hits` 0 and `hit_names` empty) when a designated positive control did not score, or when the controls' ROC AUC is at most 0.5 (`hit_gate.reason_code` `HIT_GATED_CONTROL_FAILED` or
 `HIT_GATED_LOW_AUC`). `hit_names` lists at most 200 hits and `hit_names_truncated` says when there are more: whether one molecule is a hit is `is_hit` of its row or its page (the whole list).
+
+`receptor_mode` says what an engine did with the protein: `holo` (the receptor as prepared), `sequence_only` (Boltz-2 reads the sequence), `protein_only` (DynamicBind removes the cofactors) or `not_used`
+(CellGemma never reads the protein). An engine with `holo` or `not_used` strips nothing from the protein (`cofactors_excluded` and `waters_excluded` false, `excluded_cofactors` empty) and raises no entry in
+`cofactor_warnings`; the other two always do **[code: `poses.engine_receptor_provenance`]**.
 
 `GET /api/runs/{id}/results/aggregates` query `charts=distribution,size,agreement,matrix,overlap,profile,stability&top_n=20&bins=30` (a section that `charts` did not
 name is absent; no `charts` means all; an unknown name is **422** `E_CHARTS`) → one shape (settled 2026-11-21 after the service and this text had drifted apart; the service
@@ -2509,7 +2689,8 @@ Errors: 404; 409 `NOT_READY` (the zip is still being built, or has no file; `err
 
 The files of a zip, besides those named by `include`: `inputs/` (the molecules the script reads and the screen's own receptor file as `inputs/<receptor file name>`; when the receptor cannot be bundled, `inputs/RECEPTOR_NOT_BUNDLED.txt` says where
 to put it), `engine_outputs/<engine>/<molecule>/...` (with `engine_outputs`), `ro-crate-metadata.json` and `MANIFEST.json` (the plan hash, the record hash, the run id, the time and the files); the preview lists them all. Poses of molecules whose names collapse to one file name
-get a hash suffix, so none overwrites another. `figures/enrichment_roc.svg` is the ROC curve of the controls. The `record.json` of a zip is the sealed Record with the folders of the server replaced (UX_SPEC 11.1) and carries `export`:
+get a hash suffix, so none overwrites another. `figures/enrichment_roc.svg` is the ROC curve of the controls. Pose files (`best_pose_sdf`, `all_poses`, `pdbqt_poses`, `complexes_pdb`, the viewer script) are made only for results that have a pose: a screen of
+CellGemma alone has none, so its zip holds the table, the workbook, the report, the Record and the rest without them, and its report says that the protein was not used **[code: `exports._done_cells`, `report.py`]**. The `record.json` of a zip is the sealed Record with the folders of the server replaced (UX_SPEC 11.1) and carries `export`:
 ```ts
 interface ExportedRecord { exported_at: Timestamp; export: { hashes: { recipe: string; record_hash: string | null; content_hash: string; redacted: boolean; redacted_fields: string[] } } }
 ```
@@ -2529,6 +2710,18 @@ every effective parameter (I15, HT12), the flexibility options passed to the emb
 in the script. The `RECEPTOR=` of a script is a file name inside the work folder. The AutoGrid and AutoDock stages are written only for a screen with AutoDock-GPU, with the flags the adapter uses, and each ligand is run with `--xmloutput 1`
 as the runner does. Response `text/plain` as today. Errors: existing 422s, and 422 for a screen with flexible residues, for a GNINA run whose box comes from a reference ligand, and for a screen with no engine; 404 unknown run or plan. A screen for which no script
 can be made says why in `RunDoc.script_unavailable_reason` (8.3).
+
+A script has two seeds. `SEED` is AutoDock-GPU's alone (`--seed`; a screen without that engine has no `SEED`). `CONFORMER_SEED` is the RDKit ETKDG seed of the ligand preparation, the one
+the screen prepared its molecules with: the screen's `conformer_seed`, else the stored Plan's `molecules.shape_seed`, else 42. The Plan door passes the Plan's own, the config door reads a `seed`
+given the old way when no `conformer_seed` is given, and the Record names it (`conformer_seed`, sealed with the Plan), so a script run on another computer builds the conformers the screen built.
+A `config` may carry `extra_stages`: a list of at most 20 lines, each one plain command of 1 to 200 letters, digits, spaces and `. _ / : = , + @ % -` (no quote, `$`, backtick, `;`, `&`, `|`, `<`, `>`,
+parenthesis, backslash, `#`, wildcard, tab, new line or character outside ASCII), added one line each after the script's own stages; anything else is **422** `E_VALIDATION`, for either flavour, and the answer
+does not repeat what was refused. The stages the server writes itself for a screen's other engines (GNINA) are never read from a config. The `thesis` flavour uses a receptor that is already a PDBQT as it is (the file the
+zip carries) and prepares a PDB with MGLTools, as the thesis does. The `results.csv` the script writes is quoted like the screen's own (`ligandry/csvtext.py`, embedded in the script as the DLG parser is).
+
+The `citations.bib` of a zip cites the engines the screen used (and AutoGrid4 beside AutoDock-GPU), then PDB2PQR and PROPKA when the Record says PDB2PQR added the protein's hydrogens (neither when it knows nothing of the
+preparation: a supplied PDBQT, or a target prepared again since the plan), then Meeko and RDKit, so it names the same tools as the Record's own `citations` list. CellGemma is cited by its model card, which cites no paper
+**[code: `exports.preparation_tools`, `exports._citations`, `record._citations`]**.
 Files: new `ligandry/exports.py` (zip builder, CSV with the new columns, SDF properties), new `ligandry/report.py`,
 `ligandry/export.py` (per-engine sections; `flexibility` in the embedded job), `ligandry/prep/meeko_worker.py` (shared with the export).
 
@@ -2551,7 +2744,7 @@ interface CampaignIn {
 }
 interface CampaignPreflight {
   n_treatments: number; n_engines: number; replicates: number; n_ligands: number
-  n_total_cells: number; n_active_cells: number; n_deduplicated_cells: number; n_runs_to_launch: number   // treatments that give the same protein collapse into one cell
+  n_total_cells: number; n_active_cells: number; n_deduplicated_cells: number; n_runs_to_launch: number   // an engine that does not see the waters (Boltz-2: sequence only; DynamicBind: polymer only; CellGemma: the protein is not used) runs one cell, and its other treatments are deduplicated to it
   applicability?: object[]; warnings?: string[]
 }
 interface Campaign {
@@ -2592,7 +2785,7 @@ Fixed-geometry rescoring of a docked pose across receptor and water treatments, 
 `ligandry/api/rescore.py`; records are kept in `<data>/runs/<id>/rescore/<rescore id>.json`.
 ```ts
 interface RescoreIn {
-  ligand: string; source_engine: EngineId; pose_rank?: number          // pose_rank default 1
+  ligand: string; source_engine: EngineId; pose_rank?: number          // pose_rank default 1; it is the engine's own number of the pose (`n` of the pose list, 9.1: run 92 of an AutoDock-GPU search is 92), not a position in a ranking
   rescore_engine?: 'gnina'; cnn_scoring?: string                       // defaults 'gnina' and 'rescore'; any of the GNINA modes of 4.17
   minimize?: boolean                                                   // default false: the geometry stays fixed
   treatments: { id: string; label?: string | null; receptor_id?: Id | null; waters?: 'remove' | 'keep' | 'selected'; selected_waters?: string[] }[]   // at least one; id 1 to 64 characters
@@ -2611,8 +2804,9 @@ interface WaterContacts {
 `POST` → **200** `RescoreRecord` (the record is stored); `GET` (query `ligand`) → `{ run_id: Id; rows: RescoreRecord[] }`, newest first. A water is a **clash** when a ligand heavy atom is closer than that atom allows: a ligand N or O closer than 2.4 Å (nearer than any
 hydrogen bond), any other atom closer than the sum of its van der Waals radius and the water oxygen's (1.52 Å) minus 0.4 Å. A water is a **hydrogen-bond candidate** when the nearest ligand N or O (never a carbon) lies 2.4 to 3.5 Å from it;
 `min_water_dist_A` and `nearest_water_id` still come from the nearest heavy atom of any element. Errors: 404 `E_NOT_FOUND` (no result of that molecule with that engine in the screen); 422 `E_NO_POSE` (the result has no saved pose),
-`E_RESCORE_UNSUPPORTED` (an engine other than GNINA: AutoDock-GPU, Vina-GPU, Boltz-2 and DynamicBind have no fixed-pose rescoring, and `cause` says why), `E_VALIDATION` (a `cnn_scoring` that is not a GNINA mode, or no treatment); 503
-`ENGINE_NOT_INSTALLED` (GNINA is not installed).
+`E_RESCORE_UNSUPPORTED` (a rescoring engine other than GNINA: AutoDock-GPU, Vina-GPU, Boltz-2, DynamicBind and CellGemma have no fixed-pose rescoring, and `cause` says why; CellGemma makes no pose, so a result of it is also `E_NO_POSE` as the source), `E_VALIDATION` (a `cnn_scoring` that is not a GNINA mode, or no treatment); 503
+`ENGINE_NOT_INSTALLED` (GNINA is not installed). A treatment is built from the target's variant (5.12); when the target is gone, a screen that has its own copy of the
+protein (8.1) has the water treatment applied to that copy, and any other screen is refused with the target's own error **[code: `rescore.py`]**.
 
 ---
 
@@ -2630,7 +2824,7 @@ Query: `engine=` (default all). **404** for a ligand not in the run (never anoth
 interface PoseListDoc {
   ligand: string
   engines: Record<EngineId, {
-    available: boolean; reason: string | null               // 'This engine's poses are not saved yet.' (DB-POSES-LOST)
+    available: boolean; reason: string | null; code?: string | null   // 'This engine's poses are not saved yet.' (DB-POSES-LOST); CellGemma makes no pose: available false, native_format 'none', code 'VAL-NO-POSES', 'CellGemma predicts gene expression, not a position in the protein: there is no pose.'
     native_format: 'pdbqt' | 'sdf' | 'pdb' | 'none'; frame: 'receptor' | 'prediction'
     best_pose_id: string | null; engine_top_pose_id: string | null
     pose_choice?: { shown: 'best_vina'; pose: number; gnina_favourite: number; id: 'GN-RANK'; text: string }   // GNINA only: which pose the numbers are for, and which pose GNINA ranks first
@@ -2764,9 +2958,11 @@ Query: `pose_id=` (default the best pose), `cutoff_A=` (default 4.5, above 0 and
   checks?: object | null; pairs?: object[]                      // pairs: the atom pairs within the cut-off, nearest first, capped
   note: string }                                                // 'distance only: not a hydrogen-bond claim'
 ```
-The typed rows are **geometric candidates**, not measured interactions. A receptor metal ion is judged on its own: a donor within bonding distance is `metal_coordination`, an atom that is too close is a `steric_clash`, whatever the flat
-cut-off says for other atoms. A `salt_bridge` needs a ligand atom that is charged by its structure (an oppositely charged side chain within 2.4 to 4.0 Å), and `pi_stacking` a flat ring on the ligand and the ring of an aromatic
-side chain (3.3 to 4.2 Å); a contact that is neither falls through to the hydrogen bond.
+The typed rows are **geometric candidates**, not measured interactions. A receptor metal ion is judged on its own, whatever the flat cut-off says for other atoms (2.10 Å): a ligand donor (N, O, S, Se, P, As or a halogen) nearer than 0.9 of the sum
+of the two covalent radii is a `steric_clash` and one up to 1.3 of it is `metal_coordination`. This holds for the transition metals (Zn, Fe, Mn, Co, Ni, Cu, Cd) and, for a donor, for magnesium and calcium, so a Mg-O bond of 2.05 Å is a
+coordination and not a clash. An atom that cannot donate is a clash when it is closer than 2.8 Å to a transition metal, and keeps the flat 2.10 Å beside Mg and Ca, where no rule is calibrated **[code: `poses._metal_pair`]**. A `salt_bridge` needs a ligand atom that is
+charged by its structure and an oppositely charged side-chain atom within 2.4 to 4.0 Å; for each residue the pair reported is the closest one (the first met of equal distances), whatever the order of the atoms, and the other contacts of
+that residue are what they are besides. `pi_stacking` needs a flat ring on the ligand and the ring of an aromatic side chain (3.3 to 4.2 Å); a contact that is none of these falls through to the hydrogen bond.
 Errors: 404; 409 `NOT_COLLECTED`; 503. Files: `ligandry/prep/chem_worker.py`, `ligandry/poses.py`.
 
 ### 9.6 `GET /api/runs/{id}/results/{ligand}/validity`, `GET /api/runs/{id}/poses/{pose_id}/validity`, `GET /api/validity/reference`
@@ -2793,7 +2989,7 @@ type PoseValidity =
                                                                              // bond_lengths, bond_angles, aromatic_ring_flatness, double_bond_flatness, internal_steric_clash, internal_energy,
                                                                              // minimum_distance_to_protein, ..._organic_cofactors, ..._inorganic_cofactors, volume_overlap_with_protein, ..._organic_cofactors, ..._inorganic_cofactors
       added_checks: Check[]                                                  // checks the package added after the paper: reported, never part of 'passes'
-                                                                             // and Ligandry's own: `metal_contact` (no atom that cannot coordinate a metal within 1.3 x the covalent-radii sum of one; detail { closest_A, limit_A, relative, ligand_atom, ligand_element, metal_element, atoms_in_range }, threshold { bond_factor, radii })
+                                                                             // and Ligandry's own: `metal_contact` (no atom that cannot coordinate a metal within 1.3 x the covalent-radii sum of one; the metals are Zn, Fe, Mn, Co, Ni, Cu and Cd: the worker does not read magnesium or calcium, which the typed contacts of 9.5 do judge; detail { closest_A, limit_A, relative, ligand_atom, ligand_element, metal_element, atoms_in_range, is_donor }, threshold { bond_factor, radii }) and `non_donor_metal_contact` (no atom that cannot coordinate a metal closer than 2.8 A to one of the same metals; detail { closest_A, limit_A, covalent_limit_A, ligand_atom, ligand_element, metal_element, atoms_in_range, is_donor }, threshold { cutoff_A })
       computed_at: string; cached: boolean; tool: { name: 'PoseBusters'; version: string; rdkit: string; preset: string }
       planned: { source: 'prepared_sdf' | 'prepared_pdbqt_smiles' | 'input_smiles' | null; how?: string; stereo?: object } | null
       inputs: { receptor_sha256: string; pose_sha256: string; receptor: string; cofactor_atoms: number } }
@@ -2805,7 +3001,7 @@ type ValidityDoc = {
   planned: object | null; receptor: { source: string; frame: 'docking'; sha256: string; cofactor_atoms: number } | null
   reference_url: '/api/validity/reference'
   engines: Record<string, { state: 'value'; frame: 'receptor'; scope: 'top' | 'all'; poses: PoseValidity[]; computed: number; total_poses: number; best_pose_id: string | null }
-                         | { state: 'not_applicable'; frame: string; reason: string; code: string; poses: [] }> }   // Boltz-2 'VAL-BOLTZ2-FRAME', DynamicBind 'DB-POSES-LOST', no result 'VAL-NO-RESULT'
+                         | { state: 'not_applicable'; frame: string; reason: string; code: string; poses: [] }> }   // Boltz-2 'VAL-BOLTZ2-FRAME', DynamicBind 'DB-POSES-LOST', CellGemma 'VAL-NO-POSES', no result 'VAL-NO-RESULT'
 ```
 `GET /api/validity/reference` answers the published numbers the interface quotes next to a flag: per method (AutoDock Vina, GOLD, five deep-learning methods, the crystal ligands) on the Astex
 Diverse set (85) and the PoseBusters Benchmark (308), counts of correct poses (RMSD at most 2 A), poses that pass all 18 checks, both, and the two conditional rates `valid_given_correct` and
@@ -2835,7 +3031,7 @@ interface SampleDoc {
   engines_required: EngineId[]; engines_optional: EngineId[]; engines_ready: EngineId[]; runnable: boolean; reason: string | null
   duration: { seconds: Range; machines: number; evidence: 'measured_here' } | null      // null in this version: printed only once measured on two machines (promise policy)
   provenance: { text: string; files: { name: string; sha256: string | null }[] }
-  last_run: { run_id: Id; finished_at: string | null; seconds: number | null } | null     // finished_at is local time with its offset ('2026-12-05T17:00:00-0300'), not a Timestamp
+  last_run: { run_id: Id; finished_at: Timestamp | null; seconds: number | null } | null
 }
 ```
 Response `{ samples: SampleDoc[] }`. The list always has the three samples, in the order of `id` above: a sample whose files are
@@ -2885,7 +3081,7 @@ Every event also carries `install_id: Id`.
 | `step.progress` | `component; step; phase: Phase; bytes_done: number \| null; bytes_total: number \| null; items_done: number \| null; items_total: number \| null; rate_bps: number \| null; eta_s: number \| null; indeterminate: boolean; elapsed_s: number; lines: number; last_line: string \| null; fraction: number \| null` (at most 4 per second) |
 | `step.log` | `component; step; stream: 'stdout' \| 'stderr'; lines: string[]; offset: number` (batched; the full text is in the log file) |
 | `step.retrying` | `component; step; attempt: number; max_attempts: number; delay_s: number; error: LigandryError` |
-| `step.stalled` | `component; step; since_s: number; attempt: number; next_retry_s: number` |
+| `step.stalled` | `component; step; since_s: number; attempt: number; next_retry_s: number` (no byte and no output line for 45 s; not sent while the step waits for the person, as a paused download on a full disk does: the silence is counted again from the end of the wait) |
 | `step.finished` | `component; step; status: 'ok' \| 'failed' \| 'cancelled' \| 'skipped'; duration_s: number; bytes_transferred: number \| null; sha256: string \| null` |
 | `component.verifying` | `component; test: string; title: string` |
 | `component.finished` | `component; status: 'installed' \| 'installed_not_working' \| 'failed' \| 'rolled_back' \| 'skipped' \| 'cancelled' \| 'not_attempted'; version: string \| null; sha256: string \| null; smoke_test: SmokeTest \| null; error: LigandryError \| null; duration_s: number; waiting_for: string \| null` |
@@ -2914,8 +3110,8 @@ sanitised names **[N]**); `safe_name` is added where a file name matters.
 | `run.stage` | `stage: 'prep' \| 'engine' \| 'rank' \| 'finished'; state: 'running' \| 'done' \| 'failed' \| 'skipped'; engine: EngineId \| null; counts: Partial<RunDoc['funnel']>` |
 | `prep.started` | `ligands: number; receptor: boolean; maps: 'build' \| 'cached' \| 'none'` |
 | `prep.ligand` | `name: string; safe_name: string; ok: boolean; free_bonds: number \| null; flags: AuditFlagCode[]; seconds: number; error: string \| null; source: FlexAudit['source']['kind']; chunk: number` |
-| `prep.receptor` | `status: 'done' \| 'failed'; hydrogens: 'kept' \| 'added'; seconds: number; sha256: string \| null; error: string \| null` |
-| `prep.maps` | `status: 'cached' \| 'built' \| 'failed'; key: string \| null; seconds: number; bytes: number \| null; error: string \| null` |
+| `prep.receptor` | `status: 'done' \| 'failed'; hydrogens: 'kept' \| 'added'; seconds: number; sha256: string \| null; error: string \| null` (`seconds` is measured on a monotonic clock around the work itself, also until it gave up; 0 for a file adopted from an earlier attempt) |
+| `prep.maps` | `status: 'cached' \| 'built' \| 'failed'; key: string \| null; seconds: number; bytes: number \| null; error: string \| null` (`built` only when AutoGrid ran for them, `cached` when they were found in the cache; `seconds` as above) |
 | `prep.finished` | `ligand_errors: number; engine_errors: Record<EngineId, string>; by_reason: { code: string; count: number }[]; flagged: number; rigid_bodies: number; seconds: number` |
 | `engine.started` | `engine; total; pending; batches: number \| null; version: string \| null; device: string \| null; seeds: number[]` |
 | `engine.progress` | `engine; done; total; failed; skipped; batch: { index: number; count: number; started_at: Timestamp } \| null; rate_per_s: number \| null; eta_s: number \| null; source: 'engine_log' \| 'batch' \| 'per_ligand'` (at most 4 per second) |
@@ -2974,7 +3170,7 @@ Every event also carries `job_id: Id` and `kind: JobKind`.
 | `POST /api/libraries/paths` | behaviour | deprecated | refused (403) when `advanced.allow_server_paths` is false; default stays true until the session model ships: SEC-8 |
 | `POST /api/libraries/kmers` | body and response | adds `preview`, provenance fields | none |
 | `GET /api/libraries` | list | adds summary fields | none |
-| `GET /api/libraries/{id}` | `offset`, `limit`, envelope | adds cursor mode and row fields | none |
+| `GET /api/libraries/{id}` | `offset`, `limit`, envelope | adds cursor mode and row fields; the envelope gains `next_cursor` and `applied` | none |
 | `DELETE /api/libraries/{id}` | `{ok: true}` | | **409** `REFERENCED` when a run uses it: UX_SPEC 11.2 ("refuse while a screen references it") |
 | `POST /api/runs` | the legacy body, 201 `{id}`, its 404/422s | adds `{plan_id}`, `flexibility`, `receptor_id`, `seeds`; 409 `DECISIONS_OPEN` / `PLAN_STALE` / `RIGID_ACK_REQUIRED` | the gate can refuse a legacy body with open Decisions (409): FX-7, MD18, U7. Server paths refused (403) once `allow_server_paths` is false: SEC-8 |
 | `POST /api/runs/{id}/restart` | 202 `{id}`, 404, 409 active | restarts from the stored Plan; answers like 8.1; 409 `PLAN_STALE`; epoch increments | a moved receptor now yields 409 `PLAN_STALE` instead of 422 "receptor file not found": UX_SPEC 6.1 ("resumes from the stored plan, the plan, not the receptor path") |
@@ -2982,9 +3178,9 @@ Every event also carries `job_id: Id` and `kind: JobKind`.
 | `GET /api/runs/{id}` | every field | adds the fields of 8.3; `counts.skipped` | none |
 | `POST /api/runs/{id}/stop`, `POST /api/runs/{id}/pause`, `POST /api/runs/{id}/resume` | 200 `{ok: true}`, 404, 409 | response gains state fields; `stop` takes an optional body | none |
 | `GET /api/runs/{id}/events` | v1 framing and types by default | `?v=2`; keep-alive; `end` on an id past the last event | the hang on `Last-Event-ID` = last id becomes `end` + close: UX_SPEC 10.6, 11.2 ("fix the hang") |
-| `GET /api/runs/{id}/results` | `{results, ranking?}`, `preset`, `method`, 422 messages | adds row fields of 8.10; cursor mode; new preset ids and `weights` | none (`pose_path` deprecated, still sent) |
+| `GET /api/runs/{id}/results` | `{results, ranking?}`, `preset`, `method`, 422 messages | adds row fields of 8.10; cursor mode; new preset ids and `weights`; a `preset` alone is ranked with the method its recipe declares (`rrf` for two recipes, not `minmax`) | none (`pose_path` deprecated, still sent) |
 | `GET /api/runs/{id}/results.csv` | existing columns first, in their order; filename; 422s | appends the columns of 8.10 | `complete` written `true`/`false` instead of `True`/`False`: UX_SPEC 6.10 ("booleans lower-case"); failed rows carry `error` text (today empty cells **[N]**) |
-| `POST /api/export/script` | `{flavor, format, config}`, `text/plain`, 422s | adds `{run_id}` / `{plan_id}` bodies | none |
+| `POST /api/export/script` | `{flavor, format, config}`, `text/plain`, 422s | adds `{run_id}` / `{plan_id}` bodies; `config.extra_stages` is checked (at most 20 plain lines, 8.15); the script prepares molecules with `CONFORMER_SEED`, and `SEED` is AutoDock-GPU's alone | the preparation seed is no longer AutoDock-GPU's `seed` (the old script built other conformers than the screen did); an `extra_stages` that is not a list of plain lines is 422 |
 
 Everything else in this document is new. No existing test in `tests/` needs to change for the "keeps" and "changes"
 columns; the "deliberate breaks" column names the assertions that would change (`test_results_csv` for the boolean
@@ -3059,8 +3255,10 @@ Open items the implementation must settle (each is a line in `docs/CONTRACTS_CHA
    pose or a molecule's audit is asked for, not for every molecule of a screen, so the Record's `frozen_bonds_held` receipt is still
    `not_verifiable` (with that reason) and `FROZEN_MOVED` is not raised in the results table; and it was demonstrated on real
    AutoDock-GPU, AutoDock Vina 1.2.7 (CPU), Vina-GPU 2.1 and GNINA output.
-4. **Boltz-2 and DynamicBind** have never run on this host, and **Vina-GPU ran once** (2026-11-21, one small molecule on this host's RTX 5070 Laptop GPU
-   through PoCL's CUDA backend: `tests/data/vina_gpu_benznidazole_out.README.md`). Their `EngineDoc.verified` is false, their timing fields are `null`
+4. **Boltz-2, DynamicBind and CellGemma** have never run on this host, and **Vina-GPU ran once** (2026-11-21, one small molecule on this host's RTX 5070 Laptop GPU
+   through PoCL's CUDA backend: `tests/data/vina_gpu_benznidazole_out.README.md`). CellGemma's worker was written against stand-ins for torch and transformers and has
+   never loaded the weights; it reads `Not installed` until its component (about 20 GB) is installed, and `docs/design/notes/cellgemma.md` lists what to check on the first
+   real run. Their `EngineDoc.verified` is false, their timing fields are `null`
    with `evidence: 'unverified'`, and their limits have `source: 'unknown'` until a probe exists. Vina-GPU's output keeps the Meeko `REMARK` lines and the
    order of the atoms, as plain AutoDock Vina 1.2.7's does (run on the CPU the same day, `tests/data/vina_benznidazole_out.README.md`).
 5. **The receptor worker's hetero-group lookup** (role labels, the additive list of OD14) is a bundled table the owner
@@ -3074,13 +3272,23 @@ Open items the implementation must settle (each is a line in `docs/CONTRACTS_CHA
    comparison is meaningful across torsion models is a scientific question the interface states, not answers.
 10. **OD4 (ship the rigid-body mode)**: the contract carries the mode, the acknowledgement and the stamp; the flag
     `fixed_shape_mode` decides whether the interface offers it.
+11. **No way back from a saved ranking.** `GET` and `POST /api/runs/{id}/ranking` are all there is (8.13); nothing takes a saved ranking back to the engines' own order, and
+    on a screen docked with one engine the Consensus page says that consensus needs two or more engines while the ranking saved earlier keeps ordering the table. A
+    `DELETE` would be the owner's decision.
+12. **A control with no flag.** A control listed with no role counts as a binder in the hit gate and the ROC AUC (`results.control_kind`): the list held binders alone before controls
+    could be flagged. The Plan says so before Start (`X-CONTROL-NO-ROLE`, 7.2) and the Record lists them (`controls.no_role_counted_as_binder`, 7.11). A fourth value, `unknown`, would have to
+    be agreed by the Record's block, the runner and the results together.
+13. **Timestamps that are not the contract's form.** The fields of 0.3 are `Timestamp`s. What the code still sends in another form is stored that way: the Record, plans, policies, limits and
+    engine records on disk, the pocket scan's `at`, `Draft.plan.at`, `created` and `updated` beside `created_at` and `updated_at`, the `at` of a Decision's answer and of an acknowledgement (the
+    client's own), and the other times of an engine record (limits, timing). The session, the result rows, the saved ranking, the molecule-set summaries, the Examples' last run, receptors, drafts and the
+    health and self-test of an engine are converted where the response is made (`ligandry/timestamps.py`) **[code]**.
 
 
 ---
 
 ## Appendix A. Endpoint index (generated from the headings and tables of sections 4 to 10)
 
-172 operations in this contract: 149 new, 23 changed. `GET /api/health` is described in section 12. The last column is the module that serves the operation **[code]**.
+174 operations in this contract: 151 new, 23 changed. `GET /api/health` is described in section 12. The last column is the module that serves the operation **[code]**.
 
 | Method | Path | Status | Section | Owner module |
 |---|---|---|---|---|
@@ -3201,7 +3409,9 @@ Open items the implementation must settle (each is a line in `docs/CONTRACTS_CHA
 | `PUT` | `/api/settings/policies/{id}` | new | 7.9 | `ligandry/api/plan.py` |
 | `DELETE` | `/api/settings/policies/{id}` | new | 7.9 | `ligandry/api/plan.py` |
 | `GET` | `/api/home` | new | 7.10 | `ligandry/api/plan.py` |
+| `GET` | `/api/home/attention` | new | 7.10 | `ligandry/api/plan.py` |
 | `POST` | `/api/home/attention/{id}/snooze` | new | 7.10 | `ligandry/api/plan.py` |
+| `DELETE` | `/api/home/attention/snoozes` | new | 7.10 | `ligandry/api/plan.py` |
 | `GET` | `/api/runs/{id}/record` | new | 7.11 | `ligandry/api/plan.py` |
 | `POST` | `/api/runs/{id}/record/verify` | new | 7.11 | `ligandry/api/plan.py` |
 | `PATCH` | `/api/runs/{id}/record` | new | 7.11 | `ligandry/api/plan.py` |
