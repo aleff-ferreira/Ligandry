@@ -142,7 +142,7 @@ Audit stochastic sensitivity across seeds, flexibility rules, or engines with in
 </p>
 
 ### 7. Cryptographically Sealed Scientific Record & RO-Crate Archival
-Every completed screen seals an immutable audit trail (`record.json`) with SHA-256 digests of raw input structures, libraries, and engine executables, installed component lockfiles, recorded RNG seeds, engine torsion receipts, and protocol decisions — exportable as a self-contained **W3C RO-Crate 1.1** bundle (`ro-crate-metadata.json`, SHA-256 `MANIFEST.json`, and `REFERENCES.bib`) ready to deposit alongside a manuscript.
+Every completed screen seals an immutable audit trail (`record.json`) with SHA-256 digests of raw input structures, libraries, and engine executables, installed component lockfiles, recorded RNG seeds, engine torsion receipts, and protocol decisions — exportable as a self-contained **W3C RO-Crate 1.1** bundle (`ro-crate-metadata.json`, SHA-256 `MANIFEST.json`, and `citations.bib`) ready to deposit alongside a manuscript.
 
 The record names the Ligandry build that sealed it (the version, and the git commit and whether tracked files were modified when it runs from a checkout), and the **Record** page shows the sealed **Methods text** and the citations (with BibTeX) beside copy buttons. The Methods text prints the search box exactly as the engine received it, and the page says so when the text still names two ways the molecules may have been built, because a Methods section cannot say "A, or B".
 
@@ -245,7 +245,7 @@ Campaign(
 | `POST /api/drafts`, `POST /api/plan/audit` | Interactive screen planning, torsion-tree auditing, and pre-flight decision validation |
 | `POST /api/runs`, `GET /api/runs/{id}/events`, `GET /api/runs/{id}/results` | Launch campaigns, stream real-time SSE progress (`Last-Event-ID` resumable), and query ranked hits |
 | `POST /api/runs/{id}/pause`, `/resume`, `/stop`, `/restart` | Campaign lifecycle control (`restart` salvages partial batches and resumes cleanly from settled checkpoints) |
-| `POST /api/runs/{id}/exports`, `POST /api/export/script` | Build archival **W3C RO-Crate 1.1** bundles (`MANIFEST.json`, `REFERENCES.bib`) or standalone **Bash / SLURM** cluster scripts |
+| `POST /api/runs/{id}/exports`, `POST /api/export/script` | Build archival **W3C RO-Crate 1.1** bundles (`MANIFEST.json`, `citations.bib`) or standalone **Bash / SLURM** cluster scripts |
 
 > **Scientific note on stochasticity:** Molecular docking uses stochastic search. Ligands with high torsional freedom docked at low run counts can fluctuate by ~1 kcal/mol across seeds; always compare candidates against known controls (`/compare`) and verify top hits across multiple seeds or higher exhaustiveness/run presets.
 

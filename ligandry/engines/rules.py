@@ -236,8 +236,10 @@ def b2_not_docking(ctx: Context) -> Optional[Dict[str, Any]]:
 
 
 def msa_choice_of(params: Dict[str, Any]) -> str:
-    """What the alignment of a Boltz-2 run is, read from the parameters the adapter is given: `server` (the adapter's default), `empty` or a file."""
-    msa = params.get("msa", "server")
+    """What the alignment of a Boltz-2 run is, read from the parameters the adapter is given: `empty` when none is named (the adapter's default, whatever door
+    the run came through: it sends nothing), `server` (the sequence is sent to the ColabFold server) or a file. Read as the adapter reads it (`msa or empty`), so a
+    run that would send nothing is never refused for what it would send."""
+    msa = params.get("msa") or "empty"
     return "server" if msa == "server" else "empty" if msa == "empty" else "file"
 
 

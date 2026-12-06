@@ -14,6 +14,7 @@ from ligandry.engines import REGISTRY, rules
 from ligandry.engines import describe
 from ligandry.plan.models import Draft
 from ligandry.plan.plan import PlanContext, ReceptorInfo, compute_plan
+from test_api_runs import wait_done
 from test_fx_b5_plan_rules import codes, engines, stand_in
 from test_plan import draft_doc, home, supplied   # noqa: F401  (home is a fixture)
 
@@ -38,7 +39,7 @@ def boltz_of(plan):
 
 # ---- the rule ---------------------------------------------------------------------------------------------------------------
 def test_the_alignment_choice_is_read_from_the_parameters_the_adapter_will_get():
-    assert rules.msa_choice_of({}) == "server"                                   # the adapter's own default is the server
+    assert rules.msa_choice_of({}) == "empty" and rules.msa_choice_of({"msa": ""}) == "empty"      # the adapter's own default sends nothing (`msa or empty`)
     assert rules.msa_choice_of({"msa": "server"}) == "server"
     assert rules.msa_choice_of({"msa": "empty"}) == "empty"
     assert rules.msa_choice_of({"msa": "/data/alignments/protein.a3m"}) == "file"
@@ -86,7 +87,8 @@ def test_the_alignment_decision_cannot_be_answered_with_the_server_while_working
     assert list(options) == ["colabfold", "own_file", "skip"] and not any(o.recommended for o in options.values())
     assert options["colabfold"].available is False and "Work offline" in options["colabfold"].why_not
     assert options["skip"].available and options["own_file"].available is False and "MSA setting" in options["own_file"].why_not
-    assert "B2-MSA-OFFLINE" in codes(plan.blockers)                                # the default alignment is the server: the engine would send the sequence
+    assert "B2-MSA-OFFLINE" not in codes(plan.blockers)                            # the engine's default alignment is empty: it sends nothing, so there is nothing to refuse
+    assert not plan.can_start and any(d.kind == "msa_server" and d.answered_by is None for d in plan.decisions)    # the open question is what stops the start
     refused = planned(home, tmp_path, {}, decisions={"msa_server:boltz2": {"option": "colabfold"}})
     assert decision_of(refused).answered_by is None and any(b.code == "E_DECISION_ANSWER" for b in refused.blockers)
     assert "Work offline" in next(b.cause for b in refused.blockers if b.code == "E_DECISION_ANSWER")
@@ -103,15 +105,29 @@ def test_the_engine_card_does_not_change_with_the_switch(home):
 
 
 # ---- a body without a plan ----------------------------------------------------------------------------------------------------
-def test_a_body_without_a_plan_meets_the_same_blocker(tmp_path, monkeypatch):
+def test_a_body_without_a_plan_meets_the_same_blocker_when_it_names_the_server(tmp_path, monkeypatch):
     monkeypatch.setenv("LIGANDRY_HOME", str(tmp_path / "home"))
     monkeypatch.setitem(REGISTRY, "boltz2", stand_in(type(REGISTRY["boltz2"])))
     (tmp_path / "rec.pdb").write_text("")
     client = make_client(app)
     work_offline()
-    refused = client.post("/api/runs", json={"name": "t", "receptor": str(tmp_path / "rec.pdb"), "ligands": [{"name": "aa", "smiles": "CCO"}],
-                                             "box": {"center": [0, 0, 0], "size": [20, 20, 20]}, "engines": [{"engine_id": "boltz2"}]})
+    body = {"name": "t", "receptor": str(tmp_path / "rec.pdb"), "ligands": [{"name": "aa", "smiles": "CCO"}], "box": {"center": [0, 0, 0], "size": [20, 20, 20]}}
+    refused = client.post("/api/runs", json={**body, "engines": [{"engine_id": "boltz2", "params": {"msa": "server"}}]})
     assert refused.status_code == 409, refused.text
     error = refused.json()["error"]
     assert error["code"] == "PLAN_INVALID" and "sequence" in error["title"] and "Work offline" in error["cause"]
     assert client.get("/api/runs").json() == []                                    # no screen was created
+
+
+def test_a_body_that_names_no_alignment_sends_nothing_and_is_not_refused_for_it(tmp_path, monkeypatch):
+    """The adapter's default alignment is empty (`msa or empty`), so a body with no `msa` sends no sequence anywhere: Work offline has nothing to refuse. The
+    rule used to read a missing `msa` as the server, and the legacy door refused such a body offline for a transfer that would not have happened."""
+    monkeypatch.setenv("LIGANDRY_HOME", str(tmp_path / "home"))
+    monkeypatch.setitem(REGISTRY, "boltz2", stand_in(type(REGISTRY["boltz2"])))
+    (tmp_path / "rec.pdb").write_text("")
+    client = make_client(app)
+    work_offline()
+    accepted = client.post("/api/runs", json={"name": "t", "receptor": str(tmp_path / "rec.pdb"), "ligands": [{"name": "aa", "smiles": "CCO"}],
+                                              "box": {"center": [0, 0, 0], "size": [20, 20, 20]}, "engines": [{"engine_id": "boltz2"}]})
+    assert accepted.status_code == 201, accepted.text
+    wait_done(client, accepted.json()["id"])
