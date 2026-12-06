@@ -457,7 +457,7 @@ def _controls_without_role_notice(library_id: str, names: List[str]) -> Notice:
     """`X-CONTROL-NO-ROLE`: a control with no flag counts as a binder in the hit gate and the ROC AUC (`results.control_kind`: the list of controls held
     binders alone before flags existed; the sealed Record names the ones counted that way). Said before Start, so it is never a surprise afterwards."""
     cat = _catalogue()
-    return _notice("X-CONTROL-NO-ROLE", "heads_up", cat.text("plan.X-CONTROL-NO-ROLE.title", count=len(names)),
+    return _notice("X-CONTROL-NO-ROLE", "heads_up", cat.text("plan.X-CONTROL-NO-ROLE.title", count=len(names), n=len(names)),     # a plural entry is picked by `n`
                    cause=cat.text("plan.X-CONTROL-NO-ROLE.cause"), effect=cat.text("plan.X-CONTROL-NO-ROLE.effect"), count=len(names), ligands=names[:50],
                    subject=Subject(kind="library", id=library_id), id=f"X-CONTROL-NO-ROLE:{library_id}",
                    fixes=[Fix(id="molecules", label="Flag them on the Molecules step", kind="navigate", to="molecules")])

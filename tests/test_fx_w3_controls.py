@@ -117,6 +117,8 @@ def test_the_plan_says_which_controls_have_no_flag_and_so_count_as_binders(clien
     assert notice["subject"] == {"kind": "library", "id": lib_id} and "2 controls have no flag" in notice["title"] and "binders" in notice["title"]
     assert [(f["kind"], f["to"]) for f in notice["fixes"]] == [("navigate", "molecules")] and plan["can_start"]
     flag(client, lib_id, "ethylamine", "control_nonbinder")
+    [one] = notice_of(plan_of(client, document(tmp_path, lib_id, controls=("ethanol", "ethylamine", "propane"))))
+    assert one["count"] == 1 and one["title"].startswith("1 control has no flag, so it counts as a binder")             # one control is not "1 controls have"
     flag(client, lib_id, "propane", "control_binder")
     assert notice_of(plan_of(client, document(tmp_path, lib_id, controls=("ethanol", "ethylamine", "propane")))) == []
 
