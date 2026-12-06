@@ -653,7 +653,7 @@ interface SystemDoc {
   fetchers: { curl: string | null; wget: string | null; python3: string | null; ca_bundle: string | null }
   proxy: { https_proxy: string | null; http_proxy: string | null; no_proxy: string | null; ca_file: string | null; localhost_proxied: boolean }
   network: { online: boolean | null; checked_at: Timestamp | null; work_offline: boolean }   // from the cached probe (4.11)
-  fingerprint: HostFingerprint; fingerprint_at_install: HostFingerprint | null; machine_changed: { changed: string[]; text: string } | null   // S42
+  fingerprint: HostFingerprint; fingerprint_at_install: HostFingerprint | null; machine_changed: { changed: string[]; text: string } | null   // S42; `text` says 'This install was made somewhere else. Parts may not work.' once, and one sentence for each part that names a cause
   simulated: { fixture: string; faults: string[] } | null                                     // only with --simulate-host (SEC-9)
   features: Record<string, boolean>            // capability flags (1.7, section 13)
   version: string                              // Ligandry version
@@ -806,8 +806,11 @@ interface SmokeTest { id: string; title: string; status: 'ok' | 'failed' | 'not_
 The `state` of an engine's component is what the engine says of itself, by the one readiness rule that `GET /api/engines`,
 `GET /api/status` and `GET /api/home` also read: `ready` is `installed`; `check_again` (no passing self-test on record, one older
 than 7 days, or another GPU than the one it ran on) is `check_stale`; `needs_repair`, `needs_rebuild` and `not_available` stay
-as they are, and an engine that the installer has but the engine registry does not find is `needs_repair`. Any other component
-is `check_stale` after 30 days without a passing self-test **[code]**.
+as they are, and an engine that the installer has but the engine registry does not find is `needs_repair`. An engine whose install record says its program does not start
+(`health.state: 'cannot_start'`, with its code and message) and that has recorded nothing itself (no health check and no self-test, as with Vina-GPU, which has no self-test) is `needs_repair` (`needs_rebuild`
+for `E_WRONG_ARCH` and `E_EXEC_FORMAT`) on every surface, including those that read records only (Home, the status strip); a later health check or self-test of the engine wins, and `refresh` (Check again) starts
+the program instead of reading the old verdict. Any other component is `check_stale` after 30 days without a passing self-test; an engine's 7 days apply when it gives no state of its own **[code: `engines/describe.py`
+`readiness`, `api/install.py`]**.
 
 Query: `group=<group>`; `refresh=1` re-reads manifests and state. Errors: **503** `E_STATE_CORRUPT` only when `state.json`
 and its `.bak` are both unreadable (the server restores or rebuilds it first, S34, and then answers 200 with
@@ -1171,7 +1174,8 @@ probes (about 0.5 s each **[N]**). Result (`GET /api/jobs/{id}` → `result_ref`
 `selftest: SmokeTest` and, when probed, `limits` (`probe_limits` is true by default for AutoDock-GPU, the engine that has a
 probe). An engine that has no self-test (Vina-GPU today) ends the job `finished`, and its `selftest.result` event carries a
 `SmokeTest` with `status: 'not_run'` and the reason in `detail`; nothing is recorded (a test that does not exist is not a
-test that failed), so `EngineDoc.selftest` stays as it was **[code]**.
+test that failed), so `EngineDoc.selftest` stays as it was **[code]**. Boltz-2, DynamicBind and CellGemma cannot be run for a test: theirs checks that the PyTorch of the engine's own environment carries
+kernels for this GPU, which is what their first prediction would otherwise fail on **[code: `engines/selftest.py`]**.
 Errors: 404; 409 `NOT_INSTALLED`; 409 `E_LOCKED` (an install is writing the prefix).
 Files: `ligandry/engines/base.py` (`selftest`), each adapter (`selftest_job()`), `ligandry/dlg.py`, new `ligandry/engines/probes.py`
 (hand-built PDBQT chains with N and N+1 `BRANCH` lines and 256/257 atoms; stores `<prefix>/components/<id>/limits.json`).
@@ -1253,7 +1257,10 @@ The message catalogue, so the browser, the CLI and exports share one set of sent
 `domain=install,plan,flex,results,engines,errors,ui` (default all), `since=<version>`.
 Response: `{ version: string; domains: Record<string, Record<string, MessageEntry>> }` with
 `MessageEntry = { title?: string; body?: string; cause?: string; effect?: string; fixes?: { id: string; label: string }[]; one?: string; other?: string }`.
-Ids are `domain.id.field` (`install.S05.title`). A contract test fails when the server can emit a code with no entry.
+Ids are `domain.id.field` (`install.S05.title`). A field is a sentence, a list (`fixes`) or a plural entry `{ one: string; other: string }`: a count `n` of 1 picks `one`, any other value `other`. The
+server renders the `title`, `cause` and `effect` of a notice the same way when it is given the count as `n` (the cause of `ADG-RUNS-LOW` and `B2-LIG-SIZE`, the title of `X-LIG-DUPLICATES`), so such a notice about one
+molecule reads in the singular.
+A contract test fails when the server can emit a code with no entry.
 Public (no cookie), read-only, `Cache-Control: max-age=300`. Files: `ligandry/messages/*.json`, new `ligandry/messages.py`.
 
 ### 4.25 `GET /api/defaults` (2026-11-21)
@@ -2429,6 +2436,8 @@ interface LedgerDoc {
   total_rows: number
 }
 ```
+`counts.by_engine[engine].not_attempted` is what the engine was to dock (the molecules of the screen less those skipped for it) less what it docked or failed, so a skipped molecule is not taken off twice; a document that stored
+no such count falls back to the molecules of the whole set **[code: `runs._lane`]**.
 `POST /api/runs/{id}/retry` body `{ items: { ligand: string; engine: EngineId }[] | { group: string } | { all_retryable: true }; re_prepare?: boolean }` (the legacy `all_failed: true` and `codes: string[]`
 are also read) → **202** `{ id: Id; retrying: number; retried: number; launched: boolean; message: string }` (`retrying` = `retried` = the pairs forgotten; `launched` is false when there was nothing to redo; the screen re-enters `running`
 for those pairs and for the molecules never attempted; events continue in a new epoch). The failures are forgotten only once the relaunch is accepted: a retry that is refused leaves them, and their diagnosis, where
@@ -3014,7 +3023,7 @@ interface SampleDoc {
   engines_required: EngineId[]; engines_optional: EngineId[]; engines_ready: EngineId[]; runnable: boolean; reason: string | null
   duration: { seconds: Range; machines: number; evidence: 'measured_here' } | null      // null in this version: printed only once measured on two machines (promise policy)
   provenance: { text: string; files: { name: string; sha256: string | null }[] }
-  last_run: { run_id: Id; finished_at: string | null; seconds: number | null } | null     // finished_at is local time with its offset ('2026-12-05T17:00:00-0300'), not a Timestamp
+  last_run: { run_id: Id; finished_at: Timestamp | null; seconds: number | null } | null
 }
 ```
 Response `{ samples: SampleDoc[] }`. The list always has the three samples, in the order of `id` above: a sample whose files are
@@ -3064,7 +3073,7 @@ Every event also carries `install_id: Id`.
 | `step.progress` | `component; step; phase: Phase; bytes_done: number \| null; bytes_total: number \| null; items_done: number \| null; items_total: number \| null; rate_bps: number \| null; eta_s: number \| null; indeterminate: boolean; elapsed_s: number; lines: number; last_line: string \| null; fraction: number \| null` (at most 4 per second) |
 | `step.log` | `component; step; stream: 'stdout' \| 'stderr'; lines: string[]; offset: number` (batched; the full text is in the log file) |
 | `step.retrying` | `component; step; attempt: number; max_attempts: number; delay_s: number; error: LigandryError` |
-| `step.stalled` | `component; step; since_s: number; attempt: number; next_retry_s: number` |
+| `step.stalled` | `component; step; since_s: number; attempt: number; next_retry_s: number` (no byte and no output line for 45 s; not sent while the step waits for the person, as a paused download on a full disk does: the silence is counted again from the end of the wait) |
 | `step.finished` | `component; step; status: 'ok' \| 'failed' \| 'cancelled' \| 'skipped'; duration_s: number; bytes_transferred: number \| null; sha256: string \| null` |
 | `component.verifying` | `component; test: string; title: string` |
 | `component.finished` | `component; status: 'installed' \| 'installed_not_working' \| 'failed' \| 'rolled_back' \| 'skipped' \| 'cancelled' \| 'not_attempted'; version: string \| null; sha256: string \| null; smoke_test: SmokeTest \| null; error: LigandryError \| null; duration_s: number; waiting_for: string \| null` |
@@ -3093,8 +3102,8 @@ sanitised names **[N]**); `safe_name` is added where a file name matters.
 | `run.stage` | `stage: 'prep' \| 'engine' \| 'rank' \| 'finished'; state: 'running' \| 'done' \| 'failed' \| 'skipped'; engine: EngineId \| null; counts: Partial<RunDoc['funnel']>` |
 | `prep.started` | `ligands: number; receptor: boolean; maps: 'build' \| 'cached' \| 'none'` |
 | `prep.ligand` | `name: string; safe_name: string; ok: boolean; free_bonds: number \| null; flags: AuditFlagCode[]; seconds: number; error: string \| null; source: FlexAudit['source']['kind']; chunk: number` |
-| `prep.receptor` | `status: 'done' \| 'failed'; hydrogens: 'kept' \| 'added'; seconds: number; sha256: string \| null; error: string \| null` |
-| `prep.maps` | `status: 'cached' \| 'built' \| 'failed'; key: string \| null; seconds: number; bytes: number \| null; error: string \| null` |
+| `prep.receptor` | `status: 'done' \| 'failed'; hydrogens: 'kept' \| 'added'; seconds: number; sha256: string \| null; error: string \| null` (`seconds` is measured on a monotonic clock around the work itself, also until it gave up; 0 for a file adopted from an earlier attempt) |
+| `prep.maps` | `status: 'cached' \| 'built' \| 'failed'; key: string \| null; seconds: number; bytes: number \| null; error: string \| null` (`built` only when AutoGrid ran for them, `cached` when they were found in the cache; `seconds` as above) |
 | `prep.finished` | `ligand_errors: number; engine_errors: Record<EngineId, string>; by_reason: { code: string; count: number }[]; flagged: number; rigid_bodies: number; seconds: number` |
 | `engine.started` | `engine; total; pending; batches: number \| null; version: string \| null; device: string \| null; seeds: number[]` |
 | `engine.progress` | `engine; done; total; failed; skipped; batch: { index: number; count: number; started_at: Timestamp } \| null; rate_per_s: number \| null; eta_s: number \| null; source: 'engine_log' \| 'batch' \| 'per_ligand'` (at most 4 per second) |
@@ -3153,7 +3162,7 @@ Every event also carries `job_id: Id` and `kind: JobKind`.
 | `POST /api/libraries/paths` | behaviour | deprecated | refused (403) when `advanced.allow_server_paths` is false; default stays true until the session model ships: SEC-8 |
 | `POST /api/libraries/kmers` | body and response | adds `preview`, provenance fields | none |
 | `GET /api/libraries` | list | adds summary fields | none |
-| `GET /api/libraries/{id}` | `offset`, `limit`, envelope | adds cursor mode and row fields | none |
+| `GET /api/libraries/{id}` | `offset`, `limit`, envelope | adds cursor mode and row fields; the envelope gains `next_cursor` and `applied` | none |
 | `DELETE /api/libraries/{id}` | `{ok: true}` | | **409** `REFERENCED` when a run uses it: UX_SPEC 11.2 ("refuse while a screen references it") |
 | `POST /api/runs` | the legacy body, 201 `{id}`, its 404/422s | adds `{plan_id}`, `flexibility`, `receptor_id`, `seeds`; 409 `DECISIONS_OPEN` / `PLAN_STALE` / `RIGID_ACK_REQUIRED` | the gate can refuse a legacy body with open Decisions (409): FX-7, MD18, U7. Server paths refused (403) once `allow_server_paths` is false: SEC-8 |
 | `POST /api/runs/{id}/restart` | 202 `{id}`, 404, 409 active | restarts from the stored Plan; answers like 8.1; 409 `PLAN_STALE`; epoch increments | a moved receptor now yields 409 `PLAN_STALE` instead of 422 "receptor file not found": UX_SPEC 6.1 ("resumes from the stored plan, the plan, not the receptor path") |
@@ -3161,9 +3170,9 @@ Every event also carries `job_id: Id` and `kind: JobKind`.
 | `GET /api/runs/{id}` | every field | adds the fields of 8.3; `counts.skipped` | none |
 | `POST /api/runs/{id}/stop`, `POST /api/runs/{id}/pause`, `POST /api/runs/{id}/resume` | 200 `{ok: true}`, 404, 409 | response gains state fields; `stop` takes an optional body | none |
 | `GET /api/runs/{id}/events` | v1 framing and types by default | `?v=2`; keep-alive; `end` on an id past the last event | the hang on `Last-Event-ID` = last id becomes `end` + close: UX_SPEC 10.6, 11.2 ("fix the hang") |
-| `GET /api/runs/{id}/results` | `{results, ranking?}`, `preset`, `method`, 422 messages | adds row fields of 8.10; cursor mode; new preset ids and `weights` | none (`pose_path` deprecated, still sent) |
+| `GET /api/runs/{id}/results` | `{results, ranking?}`, `preset`, `method`, 422 messages | adds row fields of 8.10; cursor mode; new preset ids and `weights`; a `preset` alone is ranked with the method its recipe declares (`rrf` for two recipes, not `minmax`) | none (`pose_path` deprecated, still sent) |
 | `GET /api/runs/{id}/results.csv` | existing columns first, in their order; filename; 422s | appends the columns of 8.10 | `complete` written `true`/`false` instead of `True`/`False`: UX_SPEC 6.10 ("booleans lower-case"); failed rows carry `error` text (today empty cells **[N]**) |
-| `POST /api/export/script` | `{flavor, format, config}`, `text/plain`, 422s | adds `{run_id}` / `{plan_id}` bodies | none |
+| `POST /api/export/script` | `{flavor, format, config}`, `text/plain`, 422s | adds `{run_id}` / `{plan_id}` bodies; `config.extra_stages` is checked (at most 20 plain lines, 8.15); the script prepares molecules with `CONFORMER_SEED`, and `SEED` is AutoDock-GPU's alone | the preparation seed is no longer AutoDock-GPU's `seed` (the old script built other conformers than the screen did); an `extra_stages` that is not a list of plain lines is 422 |
 
 Everything else in this document is new. No existing test in `tests/` needs to change for the "keeps" and "changes"
 columns; the "deliberate breaks" column names the assertions that would change (`test_results_csv` for the boolean
@@ -3238,8 +3247,10 @@ Open items the implementation must settle (each is a line in `docs/CONTRACTS_CHA
    pose or a molecule's audit is asked for, not for every molecule of a screen, so the Record's `frozen_bonds_held` receipt is still
    `not_verifiable` (with that reason) and `FROZEN_MOVED` is not raised in the results table; and it was demonstrated on real
    AutoDock-GPU, AutoDock Vina 1.2.7 (CPU), Vina-GPU 2.1 and GNINA output.
-4. **Boltz-2 and DynamicBind** have never run on this host, and **Vina-GPU ran once** (2026-11-21, one small molecule on this host's RTX 5070 Laptop GPU
-   through PoCL's CUDA backend: `tests/data/vina_gpu_benznidazole_out.README.md`). Their `EngineDoc.verified` is false, their timing fields are `null`
+4. **Boltz-2, DynamicBind and CellGemma** have never run on this host, and **Vina-GPU ran once** (2026-11-21, one small molecule on this host's RTX 5070 Laptop GPU
+   through PoCL's CUDA backend: `tests/data/vina_gpu_benznidazole_out.README.md`). CellGemma's worker was written against stand-ins for torch and transformers and has
+   never loaded the weights; it reads `Not installed` until its component (about 20 GB) is installed, and `docs/design/notes/cellgemma.md` lists what to check on the first
+   real run. Their `EngineDoc.verified` is false, their timing fields are `null`
    with `evidence: 'unverified'`, and their limits have `source: 'unknown'` until a probe exists. Vina-GPU's output keeps the Meeko `REMARK` lines and the
    order of the atoms, as plain AutoDock Vina 1.2.7's does (run on the CPU the same day, `tests/data/vina_benznidazole_out.README.md`).
 5. **The receptor worker's hetero-group lookup** (role labels, the additive list of OD14) is a bundled table the owner
@@ -3253,6 +3264,16 @@ Open items the implementation must settle (each is a line in `docs/CONTRACTS_CHA
    comparison is meaningful across torsion models is a scientific question the interface states, not answers.
 10. **OD4 (ship the rigid-body mode)**: the contract carries the mode, the acknowledgement and the stamp; the flag
     `fixed_shape_mode` decides whether the interface offers it.
+11. **No way back from a saved ranking.** `GET` and `POST /api/runs/{id}/ranking` are all there is (8.13); nothing takes a saved ranking back to the engines' own order, and
+    on a screen docked with one engine the Consensus page says that consensus needs two or more engines while the ranking saved earlier keeps ordering the table. A
+    `DELETE` would be the owner's decision.
+12. **A control with no flag.** A control listed with no role counts as a binder in the hit gate and the ROC AUC (`results.control_kind`): the list held binders alone before controls
+    could be flagged. The Plan says so before Start (`X-CONTROL-NO-ROLE`, 7.2) and the Record lists them (`controls.no_role_counted_as_binder`, 7.11). A fourth value, `unknown`, would have to
+    be agreed by the Record's block, the runner and the results together.
+13. **Timestamps that are not the contract's form.** The fields of 0.3 are `Timestamp`s. What the code still sends in another form is stored that way: the Record, plans, policies, limits and
+    engine records on disk, the pocket scan's `at`, `Draft.plan.at`, `created` and `updated` beside `created_at` and `updated_at`, the `at` of a Decision's answer and of an acknowledgement (the
+    client's own), and the other times of an engine record (limits, timing). The session, the result rows, the saved ranking, the molecule-set summaries, the Examples' last run, receptors, drafts and the
+    health and self-test of an engine are converted where the response is made (`ligandry/timestamps.py`) **[code]**.
 
 
 ---
