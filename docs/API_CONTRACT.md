@@ -1083,7 +1083,7 @@ interface EngineDoc {
   timing: { per_ligand_s: Range | null; evidence: Evidence; basis: string | null; measured_at: Timestamp | null }
   presets: PresetDoc[]                                       // also inside the schema's x-ligandry
   pose: { format: 'pdbqt' | 'sdf' | 'pdb' | 'none'; collected: boolean; frame: 'receptor' | 'prediction'; note: string | null }   // dynamicbind: collected=false (DB-POSES-LOST)
-  notices: Notice[]                                          // always-on facts (X-REC-RIGID, B2-NOT-DOCKING, DB-BLIND, GN-RANK)
+  notices: Notice[]                                          // always-on facts (X-REC-RIGID, B2-NOT-DOCKING, DB-BLIND, GN-RANK, and for CellGemma CG-NOT-DOCKING and CG-RESEARCH-ONLY, plus CG-SMALL-GPU when this computer's card has under 18 GB)
   citation: { text: string; bibtex: string; url: string }; licence: string
   schema_url: string
 }
@@ -1096,8 +1096,8 @@ interface PresetDoc {
   accuracy_note: string | null                               // 'mean +0.20 kcal/mol against Max accuracy' [N]
 }
 ```
-In the buckets of AutoDock-GPU, those of `balanced` and `max_accuracy` from 16 free bonds up are `evidence: 'unverified'` (no run
-measured them) and every other bucket is `estimate` **[code]**.
+In the buckets of AutoDock-GPU, those of every preset (`fast_triage`, `balanced` and `max_accuracy`) from 16 free bonds up are `evidence: 'unverified'` (no run
+measured them: Fast triage was run on drug-like molecules only, up to 15 free bonds) and every other bucket is `estimate` **[code: `plan/presets.py` `ADG_BUCKETS`]**.
 
 Query: `refresh=1`. Files: `ligandry/engines/base.py` (`Engine.describe(prefix) -> EngineDoc`, `Engine.limits(prefix)`
 reading `<prefix>/components/<id>/limits.json` written by the probe, `Engine.selftest(prefix)`), each adapter, `ligandry/runtime.py`.
@@ -1112,6 +1112,14 @@ are in it, and the Plan enforces them (a value outside is the blocker `E_PARAM_I
 - `gnina.cnn_scoring.enum` is `["none","rescore","refinement","metrorescore","metrorefine","all"]` (GN-CNN-INVALID **[N]**).
 - `vina-gpu.variant` carries `x-ligandry.honoured: false` until the adapter reads it.
 - `dynamicbind.no_relax` and `num_workers` carry `x-ligandry.level: 'managed'` and `visible_if: "mode != 'hts'"` (no effect in screening mode **[N]**).
+- `boltz2.msa` defaults to `empty`, Boltz's own "no alignment": the ColabFold server (`api.colabfold.com`) is asked, and the protein's sequence sent to it, only when `msa` is `server`; with no setting, or an
+  empty one, nothing is sent, whatever door the screen came through. The other values are the path of an alignment file. The alignment question of a Plan (`msa_server`, 2.3) is answered into this setting
+  (`colabfold` is `server`, `skip` is `empty`; `own_file` has no value of its own, because the file is the setting itself), and an alignment already found for a protein is reused for `server` without
+  asking the server again **[code: `engines/boltz2.py`, `plan/presets.py` `msa_of_answer`]**.
+- `cellgemma` has 15 properties: `dataset` (`tahoe`, `l1000`, `emeraldbay` or `sciplex`; default `tahoe`), `concentration` (µM, default 0.5), `cell_index`, `baseline_file`, `readout` (`response_strength` or
+  `signature`), `up_genes` and `down_genes` (shown for `signature`), `n_samples` (default 1, recommended 1 to 5), `temperature` (0.7), `max_new_tokens` (8192), `seed`, `precision` (`auto`, `bf16`, `8bit`, `4bit`;
+  `level: 'managed'`), `max_gpu_memory_gb`, `device` (0-based) and `save_expression`. Its two presets set only `n_samples`: `balanced` one sampled answer, `max_accuracy` five, both `unverified` with no
+  time estimate **[code: `engines/cellgemma.py`, `engines/annotations.py`, `plan/presets.py` `CELLGEMMA_PRESETS`]**.
 - Every property carries an `x-ligandry` object; the schema root carries one too:
 
 ```ts
@@ -1133,8 +1141,8 @@ interface XLigandryProperty {
 interface XLigandryRoot {
   presets: PresetDoc[]
   groups: { id: string; title: string; order: number }[]
-  rules: { id: string; severity: Severity; fields: string[]; text: string; fix: Fix | null }[]   // ADG-LS-HEUR, ADG-LS-NOT-DOCKING, ADG-RUNS-LOW, ADG-BUDGET-CAP, GN-FLEX-PAIR, GN-CNN-INVALID, GN-CNN-SLOW, GN-CPU-OVERSUB, GN-EXH-BOX, GN-RANK, VG-NO-OPENCL, VG-BOX, B2-CHAINS, B2-LIG-SIZE, DB-NO-RELAX, DB-SCORE-DIR (the server enforces them in POST /api/plan, which puts the blockers among them in `plan.blockers`)
-  managed: string[]                                                   // properties the platform sets (maps_fld, gbest, xmloutput, opencl_binary_path, python, relax_python, output_format)
+  rules: { id: string; severity: Severity; fields: string[]; text: string; fix: Fix | null }[]   // ADG-LS-HEUR, ADG-LS-NOT-DOCKING, ADG-RUNS-LOW, ADG-BUDGET-CAP, GN-FLEX-PAIR, GN-CNN-INVALID, GN-CNN-SLOW, GN-CPU-OVERSUB, GN-EXH-BOX, GN-RANK, VG-NO-OPENCL, VG-BOX, B2-CHAINS, B2-LIG-SIZE, B2-MSA-OFFLINE, DB-NO-RELAX, DB-SCORE-DIR, CG-NO-SIGNATURE, CG-NOT-DOCKING, CG-RESEARCH-ONLY, CG-SMALL-GPU (the server enforces them in POST /api/plan, which puts the blockers among them in `plan.blockers`)
+  managed: string[]                                                   // properties the platform sets (maps_fld, gbest, xmloutput, opencl_binary_path, python, relax_python, output_format, precision)
 }
 ```
 Errors: 404 unknown engine. Files: each adapter's `schema()` (annotations live beside the properties in code, never in the interface).
@@ -1901,7 +1909,8 @@ interface Plan {
   blockers: Notice[]; notices: Notice[]; decisions: Decision[]      // notices grouped by `group` for Heads-up
   sentence: SentenceToken[]; sentence_plain: string; sentence_past: string
   readiness: Record<'target' | 'pocket' | 'molecules' | 'engines' | 'flexibility' | 'disk' | 'gpu' | 'network', { status: 'ok' | 'note' | 'needs_you' | 'missing' | 'blocked'; text: string }>
-  target: { receptor_id: Id; name: string; sha256: string; prepared: PreparedReceptor | null; chains: string[]; hetero_actions: { key: string; action: 'keep' | 'remove'; by: 'default' | 'you' }[]; hydrogens: 'kept' | 'added'; ph: number | null; flexibility: 'rigid'; sentence: string } | null
+  target: { receptor_id: Id; name: string; sha256: string; prepared: { sha256: string; state: 'done'; tool_versions?: { pdb2pqr?: string; propka?: string } } | null   // the Plan's own short form of PreparedReceptor (5.2): tool_versions only for the tools the preparation card names
+            chains: string[]; hetero_actions: { key: string; action: 'keep' | 'remove'; by: 'default' | 'you' }[]; hydrogens: 'kept' | 'added' | 'auto'; ph: number | null; flexibility: 'rigid'; sentence: string } | null   // sentence: 'The protein is held rigid.', or 'The protein is not used.' when every engine ignores it
   box: BoxDoc | null; box_check: BoxCheckDoc | null
   molecules: { library_id: Id; name: string; sha256: string; total: number; selected: number; selection: SelectionDoc; controls: string[]; supplied_pdbqt: number; shape: Draft['molecules']['shape']; shape_seed: number; protonation_note: string; drawn_neutral: number } | null
   na_tz?: NaTzDoc   // 5.9a: present only when supplied TZ maps meet molecules with atoms typed NA
@@ -1930,8 +1939,9 @@ interface PlanEngine {
   quality_bands?: QualityBands | null; seed?: number | null
   effective_params: Record<string, { value: unknown; provenance: 'default' | 'preset' | 'chosen' | 'managed' | 'derived' | 'policy'; label: string; unit: string | null; level: XLigandryProperty['level'] }>
   workers: number; batch_size: number; batch_rule: string; timeout_s: number | null
-  buckets: { label: string; max_free_bonds: number | null; ligands: number; molecules: number; nrun: number | null; heurmax: number | null; warn: string | null; params: Record<string, unknown>; evidence: Evidence }[] | null   // AutoDock-GPU batches grouped by free bonds; the per-bucket values are informational: an engine's command takes one set of values (`params`: the preset's values for the bucket that holds the most molecules)
-  command: string[]
+  buckets: { label: string; max_free_bonds: number | null; ligands: number; molecules: number; nrun: number | null; heurmax: number | null; warn: string | null; params: Record<string, unknown>; evidence: Evidence
+             command: string[] | null }[] | null   // AutoDock-GPU batches grouped by free bonds (up to 8, 9 to 15, 16 to 24, 25 or more): each band's batches RUN with that band's `params`, and `command` is the command line of those batches, present only when the bands do not all run the same values
+  command: string[]                                                 // built from `params`, which for a banded engine are the values of the band that holds the most molecules; what another band runs is in `buckets[]`
   honours: Record<'free_bonds' | 'opened_macrocycle' | 'frozen_bonds' | 'rigid_body', Honour>
   limits: Limits; reads_file: ReadsFile; reads_file_reason: string
   device: { id: string; index_for_engine: number | null; name: string }
@@ -1973,7 +1983,29 @@ the Plan adds only the blockers that check did not say, so none appears twice. T
 parameters of every engine: their blockers are in `plan.blockers`, their heads-ups in `plan.notices`, and all of them in
 `engines[].rules` (the blockers the Plan adds itself are in `blockers` only). An answer that does not fit its Decision is the blocker `E_DECISION_ANSWER` (id `E_DECISION_ANSWER:<decision id>`).
 `estimates.evidence` is the weakest evidence of the pieces the estimate is made of, so it can be `unverified` (AutoDock-GPU
-molecules of 16 or more free bonds under Balanced or Max accuracy are timed by an inference, 4.16); `start_label` then ends '(not verified)'.
+molecules of 16 or more free bonds under any preset are timed by an inference, 4.16); `start_label` then ends '(not verified)'.
+
+**Settings an engine cannot run with.** An engine may check its own settings (`Engine.check_params`; CellGemma does today). Each problem it finds is the blocker `E_ENGINE_PARAMS` (id `E_ENGINE_PARAMS:<engine>:<n>`,
+subject the engine, `title` the problem in one sentence, effect 'This engine cannot start with these settings.', fix 'Open engine settings' to `engines`). When a rule of the same engine already says it with its own
+fix, the Plan keeps the rule and drops the duplicate (`Engine.rule_covers`): CellGemma's 'A signature readout needs at least one gene' is the rule `CG-NO-SIGNATURE`, whose fix goes back to `response_strength`.
+
+**A screen of cell responses.** When every engine of a Plan predicts a cell's response (capability `cell_response`: CellGemma) nothing is docked and the protein is not used: the Sentence reads 'Predicting how cells
+respond to N molecules with CellGemma (Balanced). The protein is not used.', `X-REC-RIGID` is not raised, `BOX-MISSING` cannot be (no such engine needs a box), `target.sentence` and the readiness of the target say that the
+protein is not used, and `methods` says that each molecule was given to the model as its SMILES string and name, that no structure was built, and then, for each such engine, that it 'predicted how a cell's gene
+expression responds to each molecule' with its settings and that 'the protein and the box were not used'. A Plan that mixes docking and CellGemma keeps each engine's own words; the protein is 'not used' only when
+every engine ignores it. Every engine that was never run here, CellGemma included, raises the info notice `X-NOT-VERIFIED`.
+
+**What the Plan says about its inputs.** `X-LIB-NOT-CHECKED` (heads-up; subject the molecule set; fix: the Molecules step) when the check of the set (syntax, properties, flags) is `pending`, `failed`, `cancelled`,
+`interrupted` or still `running`: the Plan calls none of its molecules valid and blocks nothing, and the cause names the state in words. `X-CONTROL-NO-ROLE` (heads-up; subject the set; `count`, the first 50 `ligands`; fix:
+the Molecules step) names the controls that carry no flag, which count as binders in the hit gate and the ROC AUC (the Record lists them, 7.11). `T-HIS-METAL-FLIP`, `T-HIS-METAL-CLASH` and `T-HIS-METAL-OVERRIDE` (heads-up,
+persistent; one per histidine, id `<code>:<histidine id>`; subject the target) repeat what the preparation of the protein recorded about a histidine that binds a kept metal (5.2), only from a preparation that is `done`
+(never from a stale one, nor for a PDBQT used as supplied). `methods` names PDB2PQR and PROPKA with their versions when `target.prepared.tool_versions` knows them (the Record's preparation block takes the versions the
+Plan saw), and the names alone otherwise; for AutoDock-GPU it names the values of every band that holds molecules when the bands differ.
+
+**The alignment of Boltz-2.** The answer to the alignment question (`msa_server`, 2.3) is part of the engine's effective parameters (`engines[].params.msa`, shown as chosen: `colabfold` is `server`, `skip` is `empty`;
+the older `use_msa_server` setting is an explicit choice of the server), so the Plan's parameters, its planned command, the run's configuration and the sealed Record are one thing. A Plan stored before this is run with
+its answer too. With Work offline on, `B2-MSA-OFFLINE` (blocker; fixes: skip the alignment, or give a file) says that nothing starts for Boltz-2 while its alignment would come from the server. The planned command of a batch
+engine is described with the Plan's first molecule, and AutoDock-GPU's command leaves `--heurmax` out when the heuristics are off (`--heuristics 0`), where it has no effect **[code]**.
 
 Errors: 404 unknown draft, receptor, library; 403 `E_SERVER_PATHS_OFF` (the draft names a file by its path while server paths are
 off: nothing is read); 422 `E_VALIDATION` (also a number that is not finite); 503 `E_WORKER_UNAVAILABLE` (the Plan is still returned
