@@ -153,8 +153,10 @@ interface Fix {
 }
 ```
 
-The web client applies the `patch` of an `apply` fix to the draft and sends the part it touched as a merge patch (7.1), which deletes by `null` or by an empty
-answer and never by absence. So a fix that clears an answer `replace`s it with `[]` or `null` (`retype_clear`, 5.9a), and a fix that adds names to a list appends them one `add` at a time
+The web client applies the `patch` of an `apply` fix to the draft and sends what changed as a merge patch (7.1), which deletes by `null` or by an empty
+answer and never by absence: inside an object a key that an operation removed is sent as `null` (`remove /target/hetero/ZN` deletes that key and no other), a changed key as its new value, and its
+siblings are not mentioned, so another tab's edit of a sibling is not written over; an array is sent whole, because a merge patch cannot address one element; a fix that changes nothing sends no request.
+So a fix that clears an answer `replace`s it with `[]` or `null` (`retype_clear`, 5.9a), and a fix that adds names to a list appends them one `add` at a time
 (`/molecules/exclude/-`, the `leave_out` fix of a `PREP_FAILED` group), which keeps what the list already holds **[code]**.
 
 `to` of a `navigate` fix is an absolute interface route (`/screens/new`, `/settings/network`) or a bare name the interface
@@ -376,8 +378,8 @@ The `patch` of an option is rooted where the answer is stored. A Decision of the
 molecule's Decision holds the name, escaped as one path segment). A **receptor** Decision (`hetero_group`,
 `nonstandard_residue`: 5.2) carries paths rooted at the receptor's choices (`/hetero/ZN`, `/nonstandard/MSE`) and is answered
 through `PATCH /api/receptors/{id}` (5.3); the plan's own fallback Decisions for the same questions are rooted at the draft
-(`/target/hetero/ZN`). The receptor document's own Decisions are built by the narrower model of `ligandry/api/problem.py`, which
-does not carry `available`, `why_not`, `ligands`, `link` or `affects.ligand_names` (nor `policy_answerable`); the Plan's Decisions carry all of them **[code]**.
+(`/target/hetero/ZN`). The receptor document's own Decisions are sent through the narrower response model of `ligandry/api/problem.py`, which
+has no `available`, `why_not`, `ligands`, `link`, `step` or `affects.ligand_names` (nor `policy_answerable`) and so does not send them; the Plan's Decisions carry all of them **[code]**.
 
 `affects.ligands` counts the molecules a Decision is about. **0 means it is about the protein, an engine or the screen as a whole** (`hetero_group`,
 `nonstandard_residue`, `msa_server`, `box_conflict`, `metal_model`, `over_limit_remainder`), and a page says so ('Affects the whole screen') instead
@@ -762,8 +764,11 @@ interface ProfileDoc {
 
 The `cellgemma` card (title "Predict how cells respond to a molecule (CellGemma)") resolves to `core`, `rdkit-meeko` and `cellgemma`, adds `engine: 'cellgemma'` and has
 `verified: false` (the component's manifest says nothing was run here). The component's manifest declares `download_mb` 19,870 (the model, its decoders
-and the example cells at 15.6 GB, and about 4.3 GB of Python packages) and `disk_mb` 23,570, so the card says "about 20 GB" before anything is
-downloaded; it needs an NVIDIA GPU (a computer without one reads the component's caveat and is told to install it for orchestration and run it elsewhere).
+and the example cells, 15,570 MB, and about 4,300 MB of Python packages) and `disk_mb` 23,570; for the component alone the API sends `sizes.download_bytes` of about 19.87e9 and `sizes.disk_bytes` of about 23.57e9 (a size is
+`megabytes × 1e6`; for a component that is still to be installed the sizes are the plan's: its steps' downloads, plus the small step that fetches uv where one is needed) and the interface prints `19 GB` and `22 GB` (it divides by 1024³ and writes GB). The card's own text says "about 20 GB" (`PROFILE_TITLES`), and the size line under it is the plan
+total of the profile (`download_bytes` and `disk_bytes` of the card in `GET /api/profiles`): the component plus `core` and `rdkit-meeko` where they are not installed yet, which add 160 MB to download and
+504 MB on disk, so at the manifest's numbers the line also reads `19 GB` and `22 GB`; it needs an NVIDIA GPU (a computer without one reads the component's caveat and is told to install it for orchestration and run it elsewhere).
+The model is `google/cellgemma-e4b`; every file of it is pinned to one commit (`6212145`, version `e4b-6212145`) with its size and SHA-256, so the download is the same files everywhere.
 `full` includes the component; `hpc-worker` does not **[code: `components.PROFILES`, `ligandry/components/cellgemma.toml`]**.
 
 Files: `ligandry/components.py` (`PROFILES` gains `starter`; `resolve`, `rate`), `ligandry/system.py`, the preflight cache.
@@ -811,6 +816,9 @@ as they are, and an engine that the installer has but the engine registry does n
 for `E_WRONG_ARCH` and `E_EXEC_FORMAT`) on every surface, including those that read records only (Home, the status strip); a later health check or self-test of the engine wins, and `refresh` (Check again) starts
 the program instead of reading the old verdict. Any other component is `check_stale` after 30 days without a passing self-test; an engine's 7 days apply when it gives no state of its own **[code: `engines/describe.py`
 `readiness`, `api/install.py`]**.
+
+`version.installed` is the version line the install recorded, made fit to show: an install made by an older Ligandry recorded the first line a tool printed, which for a tool that warns on start-up
+(the ligand protonation program: `SyntaxWarning: invalid escape sequence`) was the warning, and a warning is never shown as a version (the banner when the text holds one, else `null`) **[code: `runtime.clean_version`]**.
 
 Query: `group=<group>`; `refresh=1` re-reads manifests and state. Errors: **503** `E_STATE_CORRUPT` only when `state.json`
 and its `.bak` are both unreadable (the server restores or rebuilds it first, S34, and then answers 200 with
@@ -1240,7 +1248,7 @@ read by nothing in this version, by its dotted path, with one plain sentence tha
 `ui.settings.not_applied.<path, with the dots written as underscores>`): today `computer.cpu_thread_limit`, `network.mirrors.github`,
 `network.mirrors.pypi`, `network.mirrors.conda`, `network.mirrors.python`, `privacy.msa_server` (the Decision of each screen decides whether a sequence is
 sent), `privacy.model_downloads` and `advanced.background_at_login`. It is in the `GET` answer, in the `PUT` answer and in the settings document that a
-**412** carries as `current`. The Settings page keeps the controls of those settings disabled and prints the sentence beside each (UX_SPEC 0.6, 7.4); an entry
+**412** carries as `current`. The Settings page keeps the controls of those settings disabled and prints the sentence beside each (UX_SPEC 0.6, 7.4; it has no field for `network.mirrors.python`); an entry
 leaves the list in the change that gives its setting a reader **[code: `settings.NOT_APPLIED`; `tests/test_fx_b9_settings.py` reads the source to keep it true]**.
 
 Where a setting takes effect in this version **[code: `settings.APPLIED`]**: `appearance.*` and `advanced.expert_controls` are read by the interface alone, and
@@ -2151,7 +2159,7 @@ interface AttentionItem { id: string; code: string; text: string; blocking: bool
 ```
 
 `GET /api/home/attention` (`getAttention`) → **200** `{ items: AttentionItem[] }`: **every** item that is not snoozed, most pressing first (a build for another machine, engines that cannot
-start, a low data disk, stale self-tests, drafts that wait for a person, screens that stopped), in the shape of Home's items and **including the one Home's card is about**, which Home
+start, a low data disk, stale self-tests, drafts that wait for a person, screens interrupted when the server stopped), in the shape of Home's items and **including the one Home's card is about**, which Home
 leaves out of its own three. It is the list the notices bell shows: its length is `GET /api/status`.`attention`, so the number on the bell and the list under it cannot disagree. No query, no body.
 
 `POST /api/home/attention/{id}/snooze` body `{ days: 7 }` (7 is the only value) → **200** `{ ok: true, snoozed_until: string }`: the item is hidden for 7 days and comes back sooner only if it resolved and
@@ -2981,7 +2989,7 @@ type PoseValidity =
                                                                              // bond_lengths, bond_angles, aromatic_ring_flatness, double_bond_flatness, internal_steric_clash, internal_energy,
                                                                              // minimum_distance_to_protein, ..._organic_cofactors, ..._inorganic_cofactors, volume_overlap_with_protein, ..._organic_cofactors, ..._inorganic_cofactors
       added_checks: Check[]                                                  // checks the package added after the paper: reported, never part of 'passes'
-                                                                             // and Ligandry's own: `metal_contact` (no atom that cannot coordinate a metal within 1.3 x the covalent-radii sum of one; the metals are Zn, Fe, Mn, Co, Ni, Cu and Cd: the worker does not read magnesium or calcium, which the typed contacts of 9.5 do judge; detail { closest_A, limit_A, relative, ligand_atom, ligand_element, metal_element, atoms_in_range }, threshold { bond_factor, radii })
+                                                                             // and Ligandry's own: `metal_contact` (no atom that cannot coordinate a metal within 1.3 x the covalent-radii sum of one; the metals are Zn, Fe, Mn, Co, Ni, Cu and Cd: the worker does not read magnesium or calcium, which the typed contacts of 9.5 do judge; detail { closest_A, limit_A, relative, ligand_atom, ligand_element, metal_element, atoms_in_range, is_donor }, threshold { bond_factor, radii }) and `non_donor_metal_contact` (no atom that cannot coordinate a metal closer than 2.8 A to one of the same metals; detail { closest_A, limit_A, covalent_limit_A, ligand_atom, ligand_element, metal_element, atoms_in_range, is_donor }, threshold { cutoff_A })
       computed_at: string; cached: boolean; tool: { name: 'PoseBusters'; version: string; rdkit: string; preset: string }
       planned: { source: 'prepared_sdf' | 'prepared_pdbqt_smiles' | 'input_smiles' | null; how?: string; stereo?: object } | null
       inputs: { receptor_sha256: string; pose_sha256: string; receptor: string; cofactor_atoms: number } }
