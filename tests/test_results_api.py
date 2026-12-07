@@ -371,8 +371,11 @@ def test_export_job_previews_then_builds_the_zip(client):
     report = z.read("ligandry_t/report.html").decode()
     assert f'<meta name="ligandry-plan-hash" content="{doc["plan_hash"]}"' in report and "@media print" in report
     script = z.read("ligandry_t/run.sh").decode()
-    assert script.startswith("#!/usr/bin/env bash") and "nrun = 7" in script and 'GRID_CENTER="1 2 3"' in script and "NRUN=7" in script
-    assert "# engine apifake: every effective parameter" in script and f"# plan_hash {doc['plan_hash']}" in script
+    # `apifake` is neither AutoDock-GPU nor GNINA: its parameters are listed in the header (nrun = 7) but it drives no stage, and the
+    # script is not given AutoGrid and AutoDock-GPU stages that run with its parameters (F105).
+    assert script.startswith("#!/usr/bin/env bash") and "nrun = 7" in script and "NRUN=" not in script and "[4/5]" not in script
+    assert "# engine apifake: every effective parameter" in script and f"# plan_hash {doc['plan_hash']}" in script and "not exported as a stage" in script
+    assert "ligandry_t/inputs/rec.pdb" in names and 'RECEPTOR=inputs/rec.pdb' in script                      # the receptor travels in the zip (F104)
     proc = subprocess.run(["bash", "-n", "-"], input=script, capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
     assert z.read("ligandry_t/inputs/library.smi").decode().startswith("# 2 molecule(s) have no SMILES recorded")   # said in the file, never silent
@@ -520,7 +523,11 @@ def test_plan_door_starts_from_a_stored_plan_and_refuses_stale_or_open_plans(cli
     assert legacy_doc["engines"][0]["seeds"] == [11, 12] and legacy_doc["flexibility"]["mode"] == "flexible"
     assert c.post("/api/runs", json=body(tmp, flexibility={"mode": "rigid"})).json()["error"]["code"] == "RIGID_ACK_REQUIRED"
     script = c.post("/api/export/script", json={"plan_id": "aaaaaaaaaaaa"})
-    assert script.status_code == 200 and "nrun = 3" in script.text and "SEED=7" in script.text and 'GRID_CENTER="1 2 3"' in script.text
+    # `apifake` is neither AutoDock-GPU nor GNINA: its parameters are listed, but its nrun is not borrowed to drive AutoGrid and AutoDock-GPU (F105).
+    assert script.status_code == 200 and "nrun = 3" in script.text and "planned seeds: [7]" in script.text and "not exported as a stage" in script.text
+    # the molecules are prepared with the plan's conformer seed (42 here, the default), never with an engine's seed: `SEED=7` was the engine's (N001)
+    assert "CONFORMER_SEED=42" in script.text and "\nSEED=" not in script.text
+    assert "NRUN=" not in script.text and "GRID_CENTER" not in script.text and "[4/5]" not in script.text
     assert c.post("/api/export/script", json={"plan_id": "ffffffffffff"}).status_code == 404
     assert c.post("/api/export/script", json={"run_id": created["id"]}).status_code == 200
 
@@ -773,7 +780,14 @@ def test_a_run_keeps_the_roles_its_controls_had_when_it_started(client):
     for name, role in (("aa", "control_binder"), ("bbbb", "control_nonbinder")):
         assert c.patch(f"/api/libraries/{lib}/ligands/{name}", json={"role": role}).status_code == 200
     assert _control_roles(lib, ["aa", "bbbb", "cccccc"]) == {"aa": "control_binder", "bbbb": "control_nonbinder"}
-    assert _control_roles(lib, []) == {} and _control_roles("no-such-set", ["aa"]) == {}
+    assert _control_roles(lib, []) == {}
+    # F323: a set whose flags cannot be read is not "no roles" (this asserted `== {}`, which made every listed control a binder
+    # in the hit gate and the ROC AUC without a word): the start is refused with the reason
+    from ligandry.api.errors import LigandryError
+
+    with pytest.raises(LigandryError) as refused:
+        _control_roles("no-such-set", ["aa"])
+    assert refused.value.status == 409 and refused.value.error.code == "PLAN_STALE"
 
 
 def test_protomer_aware_clustering_charge_provenance_small_set_and_charged_le_cautions(client):

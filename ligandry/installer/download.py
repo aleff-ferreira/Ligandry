@@ -13,6 +13,7 @@ import os
 import shutil
 import socket
 import stat
+import subprocess
 import tarfile
 import threading
 import time
@@ -23,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
+from .. import settings
 from ..system import SystemInfo, detect
 from .errors import InstallError
 from .messages import fix
@@ -78,15 +80,27 @@ def classify_url_error(exc: BaseException, url: str) -> InstallError:
     return InstallError(f"could not reach {host}: {getattr(exc, 'reason', exc)}", "E_NET_UNREACHABLE", data={"host": host})
 
 
+def settings_opener(request, timeout: Optional[float] = None):
+    """`urllib.request.urlopen` that honours Settings, Network (`settings.network_handlers`): the proxy with its credentials unless the host is on
+    the no-proxy list, and the certificate file. With neither set it is plain `urlopen`, so the environment's proxy variables apply as before.
+    The installer runs as its own process (`python -m ligandry.installer --job`) that reads the settings from the data folder it is given
+    (`LIGANDRY_DATA`, set by `InstallJobs._spawn`)."""
+    handlers = settings.network_handlers(request.full_url if hasattr(request, "full_url") else str(request))
+    if not handlers:
+        return urllib.request.urlopen(request, timeout=timeout)
+    return urllib.request.build_opener(*handlers).open(request, timeout=timeout)
+
+
 class Downloader:
     """One policy for every download the installer makes (steps, bootstrap, speed probe)."""
 
     def __init__(self, *, on_progress: Optional[Callable[[Transfer], None]] = None,
                  on_retry: Optional[Callable[[dict], None]] = None, cancel: Optional[threading.Event] = None,
                  timeout: float = 30.0, stall_timeout: float = 45.0, attempts: int = 5, delay_scale: float = 1.0,
-                 opener: Callable = urllib.request.urlopen):
+                 opener: Optional[Callable] = None):
         self.on_progress, self.on_retry, self.cancel = on_progress, on_retry, cancel or threading.Event()
-        self.timeout, self.stall_timeout, self.attempts, self.delay_scale, self.opener = timeout, stall_timeout, attempts, delay_scale, opener
+        self.timeout, self.stall_timeout, self.attempts, self.delay_scale = timeout, stall_timeout, attempts, delay_scale
+        self.opener = opener or settings_opener
 
     def fetch(self, url: str, dest: Path, *, sha256: Optional[str] = None, size: Optional[int] = None) -> Path:
         """Download `url` to `dest` (resuming `dest.part`), verify, and return `dest`. A cached, verified file is reused."""
@@ -94,6 +108,9 @@ class Downloader:
         if dest.exists() and self._verified(dest, sha256, size):
             self._progress(Transfer(dest.stat().st_size, dest.stat().st_size, None, 0))
             return dest
+        if settings.work_offline():                    # Work offline stops every download (UX_SPEC 7.4); a verified file that is here needs none
+            raise InstallError(f"Work offline is on, so {_host(url)} was not contacted", "E_OFFLINE", data={"host": _host(url), "url": url},
+                               fixes=[fix("network", "Open Network settings", "navigate", to="/settings/network")])
         dest.parent.mkdir(parents=True, exist_ok=True)
         part = dest.with_name(dest.name + ".part")
         checksum_failures = 0
@@ -222,16 +239,49 @@ def micromamba_platform(system: SystemInfo) -> str:
     return plat
 
 
+_WORKS: Dict[Tuple[str, int, int], bool] = {}
+
+
+def _runs(path: Path, timeout: float = 15.0) -> bool:
+    """`path --version` exits 0."""
+    try:
+        return subprocess.run([str(path), "--version"], capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def tool_works(path: Path) -> bool:
+    """A tool that is in the prefix counts only if it is a file that runs. A zero-byte or truncated binary (a killed extraction, a full disk)
+    used to count for ever because it existed (F135). Judged once per state of the file: the plan asks often."""
+    try:
+        st = path.stat()
+    except OSError:
+        return False
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    if key not in _WORKS:
+        _WORKS[key] = st.st_size > 0 and os.access(path, os.X_OK) and _runs(path)
+    return _WORKS[key]
+
+
 def uv_present(prefix) -> Optional[str]:
     local = prefix.root / "bin" / "uv"
-    if local.exists():
+    if tool_works(local):
         return str(local)
     return shutil.which("uv")
 
 
 def micromamba_present(prefix) -> Optional[str]:
     local = prefix.root / "bin" / "micromamba"
-    return str(local) if local.exists() else None
+    return str(local) if tool_works(local) else None
+
+
+def _put_in_place(fresh: Path, local: Path, name: str) -> None:
+    """Make `fresh` (written beside `local`) executable, check that it runs, and only then replace `local` by it: a half-written or broken tool
+    never has its final name."""
+    fresh.chmod(fresh.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    if not _runs(fresh):
+        raise InstallError(f"the downloaded {name} does not run on this computer", "E_INTERNAL", data={"reason": f"{name} --version failed"})
+    os.replace(fresh, local)
 
 
 def ensure_uv(prefix, log: Callable[[str], None], dry_run: bool = False, system: Optional[SystemInfo] = None,
@@ -250,11 +300,16 @@ def ensure_uv(prefix, log: Callable[[str], None], dry_run: bool = False, system:
         return str(local)
     archive = (downloader or Downloader()).fetch(url, prefix.downloads_dir / f"uv-{UV_VERSION}-{triple}.tar.gz", sha256=sha, size=size)
     local.parent.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(archive) as tf:
-        member = next(m for m in tf.getmembers() if m.name.endswith("/uv") or m.name == "uv")
-        member.name = "uv"
-        tf.extract(member, local.parent)
-    local.chmod(local.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    fresh = local.with_name(f".uv.{os.getpid()}.new")
+    try:
+        with tarfile.open(archive) as tf:
+            member = next(m for m in tf.getmembers() if m.name.endswith("/uv") or m.name == "uv")
+            member.name = fresh.name
+            tf.extract(member, local.parent)
+        _put_in_place(fresh, local, "uv")
+    finally:
+        fresh.unlink(missing_ok=True)
+    _WORKS.pop((str(local), 0, 0), None)
     return str(local)
 
 
@@ -274,8 +329,12 @@ def ensure_micromamba(prefix, log: Callable[[str], None], dry_run: bool = False,
         return str(local)
     fetched = (downloader or Downloader()).fetch(url, prefix.downloads_dir / f"micromamba-{MICROMAMBA_VERSION}-{plat}", sha256=sha, size=size)
     local.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(fetched, local)
-    local.chmod(local.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    fresh = local.with_name(f".micromamba.{os.getpid()}.new")
+    try:
+        shutil.copy2(fetched, fresh)
+        _put_in_place(fresh, local, "micromamba")
+    finally:
+        fresh.unlink(missing_ok=True)
     return str(local)
 
 

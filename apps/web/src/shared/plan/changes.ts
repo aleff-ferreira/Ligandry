@@ -10,6 +10,7 @@ import type { Defaults } from './defaults';
 import { applyPreset, editAllEngines, editEngine, isUsed } from './engineEdits';
 import type { PatchMeta } from './history';
 import type { StepId } from './model';
+import { RETYPE_UNDO, hasRetypeAnswer, retypeState, retypeText } from './natz';
 import type { NormalizedReceptor } from './receptor';
 import { applyMergePatch, composePatches, deepEqual, type Plain } from './patch';
 import type { DraftChange } from './store';
@@ -372,6 +373,15 @@ function targetChanges({ receptor, defaults, applyChoices }: ChangeSources): Set
   return out;
 }
 
+/**
+ * The answer to the AutoDock4Zn NA-TZ notice (5.9a): the default is that no atom is retyped. It is reviewed on the Engines step, where the maps are chosen, so that is where
+ * the tray lists it; the reset is the edit that takes the answer back (the rule and the atoms), and Undo takes the reset back.
+ */
+function retypeChanges({ draft, plan }: ChangeSources): SettingChange[] {
+  if (!hasRetypeAnswer(draft)) return [];
+  return [{ id: 'molecules:retype', step: 'engines', group: null, label: copy('plan.na_tz.setting'), from: copy('plan.na_tz.state_none'), to: retypeText(retypeState(plan, draft)), reset: RETYPE_UNDO, field: 'natz' }];
+}
+
 /** Every setting that differs from its recommended default, in the order of the steps. */
 export function collectChanges(sources: ChangeSources): SettingChange[] {
   return [...screenChangesByStep(sources)];
@@ -379,7 +389,7 @@ export function collectChanges(sources: ChangeSources): SettingChange[] {
 
 const STEP_ORDER: readonly (StepId | 'review')[] = ['target', 'pocket', 'molecules', 'engines', 'flexibility'];
 function screenChangesByStep(sources: ChangeSources): SettingChange[] {
-  const all = [...targetChanges(sources), ...screenChanges(sources), ...engineChanges(sources)];
+  const all = [...targetChanges(sources), ...screenChanges(sources), ...engineChanges(sources), ...retypeChanges(sources)];
   const rank = (step: StepId | 'review') => (step === 'review' ? STEP_ORDER.length : STEP_ORDER.indexOf(step));
   return all.map((c, i) => ({ c, i })).sort((a, b) => rank(a.c.step) - rank(b.c.step) || a.i - b.i).map(({ c }) => c);
 }

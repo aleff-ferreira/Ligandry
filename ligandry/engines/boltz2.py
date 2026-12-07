@@ -8,6 +8,10 @@ Screening defaults to the binder probability as the primary score; choose with `
 
 Batches share one prediction process and load each model once. Alignments can be reused
 for the same protein sequence via the optional managed `msa_cache` directory.
+
+The alignment server (ColabFold, api.colabfold.com) receives the protein's sequence, so it is contacted only when `msa` says `server`: the person's
+answer to the alignment Decision (the Plan turns it into this parameter, `plan.presets.msa_of_answer`) or an explicit setting. A screen that never said
+so, whatever door it came through, runs on the sequence alone (`NO_SERVER`) and sends nothing.
 """
 
 from __future__ import annotations
@@ -24,9 +28,11 @@ from .annotations import annotate
 from .base import BatchEngine, BatchSpec, EngineStatus, JobSpec, Result, register, unknown_limits
 from .evidence import ENGINE_DOCS, UNVERIFIED
 
-MAX_AFFINITY_LIGAND_ATOMS = 128          # hard limit in Boltz-2; training limit is 56
+MAX_AFFINITY_LIGAND_ATOMS = 128          # hard limit in Boltz-2, in heavy atoms (it removes the hydrogens first); training limit is 56
 AFFINITY_TRAINED_ATOMS = 56
 MSA_SUFFIXES = (".a3m", ".csv")
+SERVER = "server"                        # `msa` value: build the alignment on the ColabFold server (the protein's sequence is sent to api.colabfold.com)
+NO_SERVER = "empty"                      # `msa` value: no alignment, Boltz works from the sequence alone and nothing leaves this computer
 
 
 def _q(value: str) -> str:
@@ -106,8 +112,8 @@ class Boltz2(BatchEngine):
 
     def constraints(self) -> List[Dict[str, Any]]:
         return [{"id": "affinity_ligand_atoms", "max": MAX_AFFINITY_LIGAND_ATOMS, "trained_up_to": AFFINITY_TRAINED_ATOMS,
-                 "unit": "atoms", "source": "engine_docs", "evidence": ENGINE_DOCS,
-                 "basis": "Boltz docs: at most 128 atoms; not trained far above 56 (engine-params 3.4)"},
+                 "unit": "heavy atoms", "source": "engine_docs", "evidence": ENGINE_DOCS,
+                 "basis": "Boltz docs: at most 128 atoms, counted without hydrogens (heavy atoms); not trained far above 56 (engine-params 3.4)"},
                 {"id": "chains", "max": 1, "source": "adapter", "evidence": UNVERIFIED,
                  "basis": "the adapter folds one chain of the receptor (engine-params 3.4.3 B2-CHAINS)"}]
 
@@ -118,8 +124,9 @@ class Boltz2(BatchEngine):
             "predict_affinity": {"type": "boolean", "default": True},
             "primary_score": {"type": "string", "enum": ["binder_probability", "affinity_value"],
                               "default": "binder_probability"},
-            "msa": {"type": "string", "default": "server",
-                    "title": "MSA: 'server' (ColabFold), 'empty', or path to an .a3m/.csv"},
+            "msa": {"type": "string", "default": NO_SERVER,
+                    "title": "MSA: 'server' (ColabFold: your protein's sequence is sent to api.colabfold.com), 'empty' (no alignment: nothing is sent), "
+                             "or the path of an .a3m/.csv file"},
             "msa_cache": {"type": "string", "title": "Directory holding alignments already fetched, one per protein"},
             "pocket_residues": {"type": "array", "items": {"type": "integer"},
                                 "title": "Pocket constraint: receptor residue indices (1-based)"},
@@ -137,7 +144,7 @@ class Boltz2(BatchEngine):
             "no_kernels": {"type": "boolean", "default": False,
                            "title": "Disable custom CUDA kernels (needed on some new GPU architectures)"},
             "output_format": {"type": "string", "enum": ["pdb", "mmcif"], "default": "pdb"},
-            "seed": {"type": "integer"},
+            "seed": {"type": "integer", "minimum": 0, "maximum": 4_294_967_295},      # outside it, `seed_everything` runs seed 0 (and warns)
         }})
 
     # ---- input ---------------------------------------------------------------------------------
@@ -153,11 +160,13 @@ class Boltz2(BatchEngine):
         return Path(cache) if cache else None
 
     def effective_msa(self, job: JobSpec) -> str:
-        """`server`, `empty` or a file path: the server choice becomes the cached file once one exists."""
-        msa = job.params.get("msa", "server")
-        if msa == "server":
-            cached = cached_alignment(self._cache_dir(job), self._sequence(job))
-            return str(cached) if cached else "server"
+        """`server`, `empty` or a file path: the server choice becomes the cached file once one exists. Without an `msa` setting it is `empty`: the
+        sequence goes to the server only when the setting says `server` (the person's answer or an explicit setting), never by default."""
+        msa = job.params.get("msa") or NO_SERVER
+        if msa == SERVER:
+            cache = self._cache_dir(job)
+            cached = cached_alignment(cache, self._sequence(job)) if cache is not None else None       # the protein is read only when there is a cache to look in
+            return str(cached) if cached else SERVER
         return msa
 
     def render_yaml(self, job: JobSpec) -> str:
@@ -167,9 +176,9 @@ class Boltz2(BatchEngine):
         seq = self._sequence(job)
         msa = self.effective_msa(job)
         lines = ["version: 1", "sequences:", "  - protein:", "      id: A", f"      sequence: {_q(seq)}"]
-        if msa == "empty":
-            lines.append("      msa: empty")
-        elif msa != "server":
+        if msa == NO_SERVER:
+            lines.append(f"      msa: {NO_SERVER}")
+        elif msa != SERVER:
             lines.append(f"      msa: {_q(str(msa))}")
         lines += ["  - ligand:", "      id: B", f"      smiles: {_q(job.ligand.smiles)}"]
         if p.get("pocket_residues"):
@@ -200,7 +209,7 @@ class Boltz2(BatchEngine):
             cache = executable.parents[3] / "components" / self.component / "models"
             if (cache / "mols").is_dir():
                 cmd += ["--cache", str(cache)]
-        if self.effective_msa(job) == "server":
+        if self.effective_msa(job) == SERVER:                         # the only place the server is asked for
             cmd.append("--use_msa_server")
         if p.get("predict_affinity", True):
             cmd += ["--diffusion_samples_affinity", str(p.get("diffusion_samples_affinity", 5)),
@@ -224,7 +233,7 @@ class Boltz2(BatchEngine):
 
     def parse_batch(self, batch: BatchSpec, stdout: str) -> List[Result]:
         cache = batch.params.get("msa_cache")
-        if cache and batch.params.get("msa", "server") == "server":
+        if cache and batch.params.get("msa") == SERVER:
             example = JobSpec(batch.receptor, batch.ligands[0], batch.workdir, batch.box, batch.params)
             try:
                 harvest_alignment(batch.workdir, Path(cache), self._sequence(example))
@@ -245,7 +254,7 @@ class Boltz2(BatchEngine):
     def parse(self, job: JobSpec, stdout: str) -> Result:
         name = job.ligand.name
         cache = self._cache_dir(job)
-        if cache is not None and job.params.get("msa", "server") == "server":
+        if cache is not None and job.params.get("msa") == SERVER:
             try:
                 harvest_alignment(job.workdir, cache, self._sequence(job))     # once per protein, for the next ligand
             except (OSError, ValueError):
@@ -265,7 +274,7 @@ class Boltz2(BatchEngine):
             return Result(name, self.id, score=conf.get("confidence_score"), score_direction="higher_better",
                           pose_path=pose, extras=conf_extras)
         if not aff:
-            return Result(name, self.id, error="no affinity output found (is the ligand over 128 atoms?)",
+            return Result(name, self.id, error="no affinity output found (is the ligand over 128 heavy atoms?)",
                           pose_path=pose, extras={"_details": dict(rec_prov)})
         extras: Dict[str, Any] = {k: float(v) for k, v in aff.items() if isinstance(v, (int, float))}
         extras["binder_probability"] = extras.get("affinity_probability_binary", float("nan"))

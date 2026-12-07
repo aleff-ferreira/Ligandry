@@ -13,6 +13,8 @@ import { copy, hasCopy } from '../messages';
 import { Button, IconButton } from './Button';
 import { cn } from './cn';
 import { Term } from './misc';
+import { readNumber } from './numberText';
+import { useReportFieldError } from './settings';
 
 // ---- Field frame ----------------------------------------------------------------------------------------------------------
 export interface FieldProps {
@@ -78,14 +80,31 @@ function Frame({ field, id, helpId, errorId, children }: { field: FieldProps; id
 export interface TextFieldProps extends FieldProps, Omit<InputHTMLAttributes<HTMLInputElement>, 'className' | 'required'> {
   mono?: boolean;
   inputClassName?: string;
+  /** Why the field cannot be edited (2.8 Why-not): it is disabled and the reason is printed under it, linked by `aria-describedby`, as every other input does. */
+  disabledReason?: string;
 }
 
-export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function TextField({ label, help, error, mark, required, className, labelHidden, term, mono, inputClassName, id: explicitId, ...rest }, ref) {
+export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function TextField({ label, help, error, mark, required, className, labelHidden, term, mono, inputClassName, id: explicitId, disabledReason, disabled, ...rest }, ref) {
   const field = { label, help, error, mark, required, className, labelHidden, term };
   const f = useField(field, explicitId);
+  const whyId = disabledReason ? `${f.id}-why` : undefined;
   return (
     <Frame field={field} id={f.id} helpId={f.helpId} errorId={f.errorId}>
-      <input ref={ref} id={f.id} className={cn('control w-full', mono && 'mono', inputClassName)} aria-invalid={error ? 'true' : undefined} aria-describedby={f.describedBy} aria-required={required || undefined} {...rest} />
+      <input
+        ref={ref}
+        id={f.id}
+        className={cn('control w-full', mono && 'mono', disabledReason && 'text-ink-disabled', inputClassName)}
+        aria-invalid={error ? 'true' : undefined}
+        aria-describedby={describedBy(f.helpId, f.errorId, whyId)}
+        aria-required={required || undefined}
+        disabled={Boolean(disabledReason) || disabled}
+        {...rest}
+      />
+      {disabledReason ? (
+        <p id={whyId} className="text-sm text-ink-2">
+          {disabledReason}
+        </p>
+      ) : null}
     </Frame>
   );
 });
@@ -112,6 +131,8 @@ export interface NumberFieldProps extends FieldProps {
   min?: number;
   max?: number;
   step?: number;
+  /** Where Increase and Decrease start while the field is empty: the data's own end (a score near -8 does not start at 0). Without it, `min`, else 0. */
+  origin?: number;
   decimals?: number;
   id?: string;
   disabledReason?: string;
@@ -119,20 +140,20 @@ export interface NumberFieldProps extends FieldProps {
   boundsFromServer?: boolean;
 }
 
-/** Parses typed text with Intl-aware rules: grouping separators and the U+2212 minus are accepted; nothing else is guessed. */
-export function parseNumberText(text: string): number | null {
-  const cleaned = text.trim().replace(/−/g, '-').replace(/,/g, '').replace(/\s/g, '');
-  if (cleaned === '' || cleaned === '-' || cleaned === '.') return null;
-  if (!/^-?\d*(\.\d+)?$/.test(cleaned)) return Number.NaN;
-  return Number(cleaned);
+export { parseNumberText } from './numberText';
+
+/** How many decimals a number is written with: 0.375 has three, 1e-7 seven, 12 none. */
+function decimalPlaces(n: number): number {
+  if (!Number.isFinite(n)) return 0;
+  const [mantissa = '', exponent = '0'] = n.toString().split('e');
+  return Math.max(0, (mantissa.split('.')[1]?.length ?? 0) - Number(exponent));
 }
 
-export function NumberField({ label, help, error, mark, required, className, labelHidden, term, value, onChange, unit, min, max, step = 1, decimals, id: explicitId, disabledReason, boundsFromServer = true }: NumberFieldProps) {
+export function NumberField({ label, help, error, mark, required, className, labelHidden, term, value, onChange, unit, min, max, step = 1, origin, decimals, id: explicitId, disabledReason, boundsFromServer = true }: NumberFieldProps) {
   const field = { label, help, error, mark, required, className, labelHidden, term };
   const f = useField(field, explicitId);
   const fmt = (v: number) => (decimals === undefined ? (Number.isInteger(v) ? formatInteger(v) : formatDecimal(v, 2)) : formatDecimal(v, decimals));
   const [text, setText] = useState(value === null ? '' : fmt(value));
-  const [bad, setBad] = useState(false);
   // The text follows the value when the value changes from outside (a Reset, an Undo, a fix, the other tab's draft). This is the documented pattern for state
   // derived from a prop: the previous value is *state*, and the update is made while rendering. It must not be a ref written during render: React renders a
   // component twice in a development build, and the second pass then saw the ref already updated and missed the change (the charts re-keyed their fields around it).
@@ -142,43 +163,54 @@ export function NumberField({ label, help, error, mark, required, className, lab
   const [sent, setSent] = useState<{ value: number | null } | null>(null);
   if (seen !== value) {
     setSeen(value);
-    if (sent === null || sent.value !== value) {
-      setText(value === null ? '' : fmt(value));
-      setBad(false);
-    }
+    if (sent === null || sent.value !== value) setText(value === null ? '' : fmt(value));
     setSent(null);
   }
+  // What the text says, read again on every render, so the message always follows the text and never a flag an earlier keystroke left behind. A comma is read by
+  // the rules of numberText.ts (a decimal comma is the decimal mark; 1,234 is refused because it could be 1.234 or 1234), and a number that needed one says how.
+  const reading = readNumber(text);
+  const problem =
+    reading.kind === 'bad'
+      ? copy('ui.number.not_a_number')
+      : reading.kind === 'ambiguous'
+        ? copy('ui.number.ambiguous', { text: text.trim(), decimal: String(reading.decimal), whole: String(reading.whole) })
+        : undefined;
+  const readAs = reading.kind === 'value' && reading.reformatted ? copy('ui.number.read_as', { value: String(reading.value) }) : undefined;
+  const readId = readAs ? `${f.id}-read` : undefined;
+  // Text that cannot be read never reaches `onChange`, so a page that checks the numbers it is given (useCheckedNumber) never hears of it. The step still has to:
+  // the problem goes to the error summary, which lists it and blocks Continue, because the draft holds the last text that was a number and the screen does not.
+  useReportFieldError(problem ? { id: `${f.id}:text`, label, message: problem, fieldId: f.id } : null);
   const bounds: string[] = [];
   if (boundsFromServer && min !== undefined) bounds.push(copy('ui.number.min', { min: fmt(min) }));
   if (boundsFromServer && max !== undefined) bounds.push(copy('ui.number.max', { max: fmt(max) }));
   const boundsId = bounds.length ? `${f.id}-bounds` : undefined;
   const commit = (e: ChangeEvent<HTMLInputElement>) => {
-    setText(e.target.value);
-    const parsed = parseNumberText(e.target.value);
-    if (parsed === null) {
-      setBad(false);
+    const typed = e.target.value;
+    setText(typed);
+    const next = readNumber(typed);
+    if (next.kind === 'empty') {
       setSent({ value: null });
       onChange(null);
-      return;
+    } else if (next.kind === 'value') {
+      setSent({ value: next.value });
+      onChange(next.value);
     }
-    if (Number.isNaN(parsed)) {
-      setBad(true);
-      return;
-    }
-    setBad(false);
-    setSent({ value: parsed });
-    onChange(parsed);
+    // Text that is not a number, or that could be two: nothing is written; the message under the field says why.
   };
   const nudge = (dir: 1 | -1) => {
-    const base = value ?? min ?? 0;
-    let next = base + dir * step;
+    // An empty field starts from the origin it was given (the data's own end), else from its minimum, else from zero.
+    const base = value ?? origin ?? min ?? 0;
+    // Binary floats do not add decimals exactly (0.7 + 0.1 = 0.7999999999999999): the step is taken in the decimals the base and the step are written with.
+    const scale = 10 ** Math.min(12, Math.max(decimalPlaces(base), decimalPlaces(step)));
+    let next = Math.round((base + dir * step) * scale) / scale + 0;
     if (min !== undefined) next = Math.max(min, next);
     if (max !== undefined) next = Math.min(max, next);
     onChange(next);
   };
   const disabled = Boolean(disabledReason);
   const whyId = disabledReason ? `${f.id}-why` : undefined;
-  const msg = error ?? (bad ? copy('ui.number.not_a_number') : undefined);
+  // The text on screen speaks first: a message from the parent is about the last number it was given.
+  const msg = problem ?? error;
   return (
     <Frame field={{ ...field, error: msg }} id={f.id} helpId={f.helpId} errorId={msg ? `${f.id}-error` : undefined}>
       <div className="flex items-stretch">
@@ -192,21 +224,27 @@ export function NumberField({ label, help, error, mark, required, className, lab
             onChange={commit}
             disabled={disabled}
             aria-invalid={msg ? 'true' : undefined}
-            aria-describedby={describedBy(f.helpId, msg ? `${f.id}-error` : undefined, boundsId, whyId)}
+            aria-describedby={describedBy(f.helpId, msg ? `${f.id}-error` : undefined, boundsId, readId, whyId)}
             aria-required={required || undefined}
           />
           {unit ? <span className="unit text-sm">{unit}</span> : null}
         </div>
-        <IconButton label={copy('ui.number.decrease')} className="rounded-none border-l-0" onClick={() => nudge(-1)} disabledReason={disabledReason} size="md">
+        {/* The field says why once (below); its two steppers are disabled and described by that text, not by a copy each. */}
+        <IconButton label={copy('ui.number.decrease')} className="rounded-none border-l-0" onClick={() => nudge(-1)} disabledReason={disabledReason} reasonElsewhere={whyId} size="md">
           <Minus size={16} />
         </IconButton>
-        <IconButton label={copy('ui.number.increase')} className="rounded-l-none border-l-0" onClick={() => nudge(1)} disabledReason={disabledReason} size="md">
+        <IconButton label={copy('ui.number.increase')} className="rounded-l-none border-l-0" onClick={() => nudge(1)} disabledReason={disabledReason} reasonElsewhere={whyId} size="md">
           <Plus size={16} />
         </IconButton>
       </div>
       {bounds.length ? (
         <p id={boundsId} className="text-xs text-ink-3">
           {bounds.join(' · ')}
+        </p>
+      ) : null}
+      {readAs ? (
+        <p id={readId} className="text-xs text-ink-3">
+          {readAs}
         </p>
       ) : null}
       {disabledReason ? (
@@ -666,9 +704,14 @@ export function FileDrop({ label, accept, formats, onFiles, multiple = false, di
 }
 
 // ---- ResidueInput, SmilesInput, SeedInput ---------------------------------------------------------------------------------
-const RESIDUE = /^[A-Za-z0-9]:-?\d+[A-Za-z]?$/;
+/**
+ * The grammar of the server's `parse_residue_selection` (ligandry/pocket.py `_RES_REF`): an optional chain of one or two characters and a colon, an optional
+ * three-letter residue name, a number, an optional range end (`10-20`) and an optional insertion code. The browser must not be stricter than the server: a list
+ * the server reads would be refused here, with a message that is wrong, and "Suggest box" would stay disabled.
+ */
+const RESIDUE = /^(?:[A-Za-z0-9]{1,2}:)?(?:[A-Z]{3})?-?\d+(?:--?\d+)?[A-Z]?$/;
 
-/** Parses `A:461, B:466` into tokens and reports the first bad one (syntax only; the server validates meaning, L11). */
+/** Parses `A:461, B:466, A:10-20, 455` into tokens and reports the first bad one (syntax only; the server validates meaning, L11). */
 export function parseResidues(text: string): { tokens: string[]; bad: string | null } {
   const tokens = text
     .split(/[\s,;]+/)

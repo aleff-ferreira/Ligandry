@@ -1,6 +1,7 @@
 // Tolerant readers and pure box helpers for NEW.POCKET (UX_SPEC 4.2, owner W5).
 // Normalises both the full FastAPI ReceptorDoc and the simplified fake-api shapes, without inventing coordinates.
 import type { BoxCheckDoc, BoxSource, ReceptorDoc } from '../../../shared/api';
+import { gridIntervals } from '../../../shared/lib';
 import type { ViewerBox } from '../../../shared/viewer';
 
 export type PocketWay = 'ligand' | 'residues' | 'pocket' | 'reference_file' | 'coordinates' | 'blind';
@@ -56,18 +57,27 @@ export function readDraftBox(box: { center?: number[]; size?: number[] } | null 
   return { center, size };
 }
 
+/**
+ * The groups a box can be fitted around, one option for each group in each chain. The receptor lists one entry per name and chain under the same `key`,
+ * so a group found in two chains would give two options with one value, and the second could never be chosen; the value then names the chain too
+ * (`ZN:B`, which the server reads as that group in chain B). A group found once keeps its plain `key`.
+ */
 export function extractHeteroOptions(doc: ReceptorDoc | null | undefined): NormalizedHeteroOption[] {
   if (!doc) return [];
   const rawList = Array.isArray((doc as Record<string, unknown>).hetero) ? ((doc as Record<string, unknown>).hetero as Record<string, unknown>[]) : [];
+  const keyOf = (item: Record<string, unknown>) => String(item.key ?? item.resname ?? item.code ?? '').trim();
+  const times = new Map<string, number>();
+  for (const item of rawList) times.set(keyOf(item), (times.get(keyOf(item)) ?? 0) + 1);
   const out: NormalizedHeteroOption[] = [];
   for (const item of rawList) {
     const resname = String(item.resname ?? item.code ?? '').trim();
     if (!resname || resname === 'HOH' || resname === 'WAT') continue;
     const key = String(item.key ?? resname);
-    const chain = typeof item.chain === 'string' && item.chain ? ` (chain ${item.chain})` : '';
+    const chainId = typeof item.chain === 'string' && item.chain ? item.chain : null;
+    const chain = chainId ? ` (chain ${chainId})` : '';
     const role = typeof item.role_label === 'string' && item.role_label ? ` — ${item.role_label}` : '';
     const category = typeof item.category === 'string' ? item.category : undefined;
-    out.push({ key, label: `${resname}${chain}${role}`, category });
+    out.push({ key: chainId && (times.get(keyOf(item)) ?? 0) > 1 ? `${key}:${chainId}` : key, label: `${resname}${chain}${role}`, category });
   }
   return out;
 }
@@ -116,9 +126,10 @@ export function computeGridReadout(box: ViewerBox, spacing: number | null, check
   // Without the server's own readout and without a spacing there is nothing honest to compute: no readout, not one made with a spacing of the page's own.
   if (spacing === null || !(spacing > 0)) return null;
   const safeStep = spacing;
-  const ix = Math.max(1, Math.round(box.size[0] / safeStep));
-  const iy = Math.max(1, Math.round(box.size[1] / safeStep));
-  const iz = Math.max(1, Math.round(box.size[2] / safeStep));
+  // The intervals the run will build for these edges (an even number, AutoGrid's rule), not the edges rounded to spacings.
+  const ix = gridIntervals(box.size[0], safeStep);
+  const iy = gridIntervals(box.size[1], safeStep);
+  const iz = gridIntervals(box.size[2], safeStep);
   const sx = ix * safeStep;
   const sy = iy * safeStep;
   const sz = iz * safeStep;

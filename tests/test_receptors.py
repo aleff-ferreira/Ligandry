@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 from fastapi.responses import JSONResponse, Response
 
+import real_env
 from documented import documented, file_answer, operation
 from ligandry import targets
 from ligandry.api import session
@@ -1031,8 +1032,9 @@ def test_delete_refuses_while_a_screen_references_the_target(client, home):
     assert client.get(f"/api/receptors/{other}").status_code == 404
 
 
-# ---- the worker and the real tools (opt-in) ---------------------------------------------------------------------
+# ---- the worker and the real tools (opt-in: LIGANDRY_TEST_REAL=1, tests/real_env.py) -----------------------------------------------
 def real_tool(tool):
+    real_env.require()
     try:
         return find_tool(Path.home() / ".ligandry", tool)
     except PrepError:
@@ -1134,7 +1136,8 @@ def test_mmcif_is_made_from_what_has_residues_and_a_failing_conversion_leaks_no_
 
 
 def test_the_prepared_structure_converts_to_mmcif_with_the_real_worker(home):
-    """The documented `chemical/x-mmcif` answer for every view, made by the real gemmi worker of ~/.ligandry (read-only)."""
+    """The documented `chemical/x-mmcif` answer for every view, made by the real gemmi worker of ~/.ligandry (read-only; only with `LIGANDRY_TEST_REAL=1`)."""
+    real_env.require()
     real = Path.home() / ".ligandry"
     try:
         for tool in ("meeko-python", "mk_prepare_receptor", "pdb2pqr"):

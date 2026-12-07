@@ -1,11 +1,12 @@
 // RECEIPTS (UX_SPEC 6.7, route /screens/$id/receipts): Plan claims checked against observed engine outputs, with
 // verdict filtering (AC-RECEIPTS-01, AC-RECEIPTS-02) and source basis tags. Owner: W7, milestone M2.
 import { useQuery } from '@tanstack/react-query';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
-import { asAppError, receiptsQuery, runQuery } from '../../shared/api';
+import { asAppError, capNote, receiptsQuery, runQuery } from '../../shared/api';
 import { formatCount } from '../../shared/lib';
 import { copy } from '../../shared/messages';
+import { ScreenRoute } from '../../shared/run-state';
 import { useBreadcrumb } from '../../shared/shell';
 import {
   Button,
@@ -47,8 +48,12 @@ function isFigureObject(val: unknown): val is FigureProps['figure'] {
   return Boolean(val && typeof val === 'object' && 'state' in val);
 }
 
+/** Keyed by the screen: the verdict filter of one screen's receipts does not carry over to another's (N088). */
 export function ReceiptsPage() {
-  const { id = 'run-finished' } = useParams({ strict: false }) as { id?: string };
+  return <ScreenRoute>{(id) => <Receipts key={id} id={id} />}</ScreenRoute>;
+}
+
+function Receipts({ id }: { id: string }) {
   const [filter, setFilter] = useState<VerdictFilter>('all');
   const run = useQuery(runQuery(id));
   const receipts = useQuery(receiptsQuery(id));
@@ -70,6 +75,8 @@ export function ReceiptsPage() {
     [rawDoc],
   );
   const summary = rawDoc?.summary;
+  // The summary counts every receipt; the table holds them up to the cap (F202), and says so when the screen has more.
+  const cappedRows = capNote(rawDoc, 'controls');
   const matched = summary?.matched ?? summary?.confirmed ?? 0;
   const claims = summary?.claims ?? matched + (summary?.differs ?? 0) + (summary?.not_verifiable ?? 0)
     + (summary?.pending ?? 0) + (summary?.not_applicable ?? 0);
@@ -139,6 +146,11 @@ export function ReceiptsPage() {
         />
       ) : (
         <div className="panel-scroll">
+          {cappedRows ? (
+            <p className="pb-2 text-sm text-ink-3" data-list-capped="">
+              {cappedRows}
+            </p>
+          ) : null}
           <table className="w-full border-collapse text-sm">
             <caption className="sr-only">{copy('ui.receipts_page.title')}</caption>
             <thead>

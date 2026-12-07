@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -25,10 +26,12 @@ import hashlib
 
 from . import atom_map
 from . import frozen_check as frozen_check_module
+from . import natz
 from .dlg import DlgResult, extract_pose, parse_dlg
 from .messages import load as _catalogue
 from .prep.tools import PrepError, find_tool
 from .results import EXTRA_META, score_metadata, contacts as distance_contacts, figure, missing, not_applicable, parse_atoms
+from .validity_worker import ALKALINE_EARTH_IONS, METAL_BOND_FACTOR, METAL_DONORS, METAL_IONS, NON_DONOR_METAL_CLASH_A
 
 WORKER = Path(__file__).parent / "pose_worker.py"
 _SDF_TAG = re.compile(r">\s*<([^>]+)>[^\n]*\n([^\n]*)")
@@ -36,7 +39,7 @@ _MODEL = re.compile(r"^MODEL\s+(\d+)", re.M)
 _POSE_ID = re.compile(r"^([0-9a-f]{16})-(\d+)$")
 POSE_FORMATS = ("sdf", "pdbqt", "pdb")
 MEDIA = {"sdf": "chemical/x-mdl-sdfile", "pdbqt": "chemical/x-pdbqt", "pdb": "chemical/x-pdb", "cif": "chemical/x-mmcif"}
-NATIVE_FORMAT = {"autodock-gpu": "pdbqt", "gnina": "sdf", "vina-gpu": "pdbqt", "boltz2": "pdb", "dynamicbind": "none"}
+NATIVE_FORMAT = {"autodock-gpu": "pdbqt", "gnina": "sdf", "vina-gpu": "pdbqt", "boltz2": "pdb", "dynamicbind": "none", "cellgemma": "none"}
 FRAME = {"boltz2": "prediction"}
 DEFAULT_CONTACT_CUTOFF_A = 4.5                   # UX_SPEC 6.5: pocket residues within 4.5 A by default, adjustable
 
@@ -309,6 +312,45 @@ def _dlg_path(result: Dict[str, Any]) -> Optional[Path]:
     return dlg if dlg.is_file() else None
 
 
+_DLG_BLOCKS_LOCK = threading.Lock()
+_DLG_BLOCKS: "OrderedDict[Tuple[str, int, int], Dict[int, str]]" = OrderedDict()      # (path, mtime, size) -> {run: PDBQT of the pose}, least recently used first
+_DLG_BLOCKS_KEPT = 6                                                                  # DLGs whose poses are kept (a few hundred kB each): the molecule being looked at
+_DLG_MODEL = re.compile(r"DOCKED:\s*MODEL\s+(\d+)")
+
+
+def _dlg_pose_blocks(dlg: Path) -> Dict[int, str]:
+    """`{run: PDBQT text of its pose}` for every run of a DLG, read in one pass (what `extract_pose` returns for each run, which reads the whole
+    file every time: 100 poses of a 500 kB DLG were read 200 times for one molecule page). Kept for the last few DLGs, keyed by the file's
+    modification time and size, so a rewritten file is read again."""
+    stat = dlg.stat()
+    key = (str(dlg), stat.st_mtime_ns, stat.st_size)
+    with _DLG_BLOCKS_LOCK:
+        if key in _DLG_BLOCKS:
+            _DLG_BLOCKS.move_to_end(key)
+            return _DLG_BLOCKS[key]
+    blocks: Dict[int, str] = {}
+    run: Optional[int] = None
+    lines: List[str] = []
+    for line in _read_text(dlg).splitlines():
+        m = _DLG_MODEL.match(line)
+        if m:
+            run, lines = int(m.group(1)), []
+        if run is None or not line.startswith("DOCKED:") or line.startswith("DOCKED: USER"):
+            continue
+        lines.append(line[8:] if line.startswith("DOCKED: ") else line[7:])
+        if line.startswith("DOCKED: ENDMDL"):
+            blocks.setdefault(run, "\n".join(lines) + "\n")
+            run, lines = None, []
+    if run is not None and lines:                                        # a run the file stops in the middle of is what `extract_pose` returns too
+        blocks.setdefault(run, "\n".join(lines) + "\n")
+    with _DLG_BLOCKS_LOCK:
+        _DLG_BLOCKS[key] = blocks
+        _DLG_BLOCKS.move_to_end(key)
+        while len(_DLG_BLOCKS) > _DLG_BLOCKS_KEPT:
+            _DLG_BLOCKS.popitem(last=False)
+    return blocks
+
+
 def adg_poses(result: Dict[str, Any]) -> Dict[str, Any]:
     dlg = _dlg_path(result)
     if dlg is None:
@@ -318,12 +360,13 @@ def adg_poses(result: Dict[str, Any]) -> Dict[str, Any]:
         return {"available": False, "reason": "the DLG holds no docking result", "poses": []}
     rmsd_rows = {r.run: r for r in parsed.rmsd_table}
     cluster_of = {c.run: c for c in parsed.clusters}
-    best_atoms = parse_atoms(extract_pose(dlg, parsed.best_run) or "")
+    blocks = _dlg_pose_blocks(dlg)
+    best_atoms = parse_atoms(blocks.get(parsed.best_run) or "")
     poses = []
     for run in sorted(parsed.energies):
         cluster = next((c for c in parsed.clusters if any(r.run == run and r.rank == c.rank for r in parsed.rmsd_table)), None)
         row = rmsd_rows.get(run)
-        atoms = parse_atoms(extract_pose(dlg, run) or "")
+        atoms = parse_atoms(blocks.get(run) or "")
         poses.append({"n": run, "run": run, "energy_kcal_mol": parsed.energies[run], "is_best": run == parsed.best_run,
                       "cluster": (row.rank if row else (cluster_of[run].rank if run in cluster_of else None)),
                       "rank_in_cluster": row.sub_rank if row else None,
@@ -341,7 +384,33 @@ def adg_poses(result: Dict[str, Any]) -> Dict[str, Any]:
 
 def adg_pose_pdbqt(result: Dict[str, Any], n: int) -> Optional[str]:
     dlg = _dlg_path(result)
-    return extract_pose(dlg, n) if dlg else None
+    return _dlg_pose_blocks(dlg).get(n) if dlg else None
+
+
+def adg_pose_atoms(result: Dict[str, Any]) -> Dict[int, List[Dict[str, Any]]]:
+    """The atoms of every pose (run) in the DLG of an AutoDock-GPU result, read in one pass: `{run: [atom, ...]}`, empty when there is no DLG.
+
+    `extract_pose` reads the whole file for each pose; the re-docking check needs all of them (best-sampled recovery) and this reads it once.
+    """
+    dlg = _dlg_path(result)
+    if dlg is None:
+        return {}
+    out: Dict[int, List[Dict[str, Any]]] = {}
+    run: Optional[int] = None
+    block: List[str] = []
+    for line in _read_text(dlg).splitlines():
+        if not line.startswith("DOCKED:"):
+            continue
+        body = line[8:] if line.startswith("DOCKED: ") else line[7:]
+        if body.startswith("MODEL"):
+            parts = body.split()
+            run, block = (int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None), []
+        elif body.startswith(("ATOM", "HETATM")):
+            block.append(body)
+        elif body.startswith("ENDMDL") and run is not None:
+            out[run] = parse_atoms("\n".join(block))
+            run, block = None, []
+    return out
 
 
 def adg_pose_properties(parsed: DlgResult) -> Dict[str, Dict[str, Any]]:
@@ -786,7 +855,7 @@ _WATER_RESNAMES = frozenset({"HOH", "WAT", "H2O", "DOD", "TIP", "TIP3", "SOL", "
 _COVALENT_RADII_A: Dict[str, float] = {
     "H": 0.31, "B": 0.84, "C": 0.76, "N": 0.71, "O": 0.66, "F": 0.57,
     "SI": 1.11, "P": 1.07, "S": 1.05, "CL": 1.02, "AS": 1.19, "SE": 1.20, "BR": 1.20, "I": 1.39,
-    "ZN": 1.22, "FE": 1.32, "MN": 1.39, "CO": 1.26, "NI": 1.24, "CU": 1.32, "CD": 1.44,
+    "ZN": 1.22, "FE": 1.32, "MN": 1.39, "CO": 1.26, "NI": 1.24, "CU": 1.32, "CD": 1.44, "MG": 1.41, "CA": 1.76,
 }
 
 
@@ -817,9 +886,9 @@ def engine_receptor_provenance(
     result: Optional[Dict[str, Any]] = None,
     receptor_text: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Whether an engine sees the holo receptor or strips cofactors/waters (`sequence_only` / `protein_only`)."""
-    mode = "sequence_only" if engine == "boltz2" else ("protein_only" if engine == "dynamicbind" else "holo")
-    if mode == "holo":
+    """Whether an engine sees the holo receptor or strips cofactors/waters (`sequence_only` / `protein_only`), or never reads it (`not_used`)."""
+    mode = "sequence_only" if engine == "boltz2" else ("protein_only" if engine == "dynamicbind" else ("not_used" if engine == "cellgemma" else "holo"))
+    if mode in ("holo", "not_used"):
         return {"receptor_mode": mode, "cofactors_excluded": False, "excluded_cofactors": [], "waters_excluded": False}
     meta = (result or {}).get("meta") or {}
     if isinstance(meta.get("excluded_cofactors"), list):
@@ -1043,6 +1112,8 @@ def list_poses(result: Dict[str, Any], receptor_text: Optional[str] = None) -> D
         return boltz_poses(result, receptor_text=receptor_text)
     if engine == "dynamicbind":
         return dynamicbind_poses(result, receptor_text=receptor_text)
+    if engine == "cellgemma":
+        return {"available": False, "reason": "CellGemma predicts gene expression, not a position in the protein: there is no pose.", "code": "VAL-NO-POSES", "poses": []}
     return {"available": False, "reason": f"{engine} does not provide poses", "poses": []}
 
 
@@ -1336,13 +1407,19 @@ def _pose_atoms(result: Dict[str, Any], n: int, receptor_text: Optional[str] = N
 
 
 def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[Dict[str, Any]] = None,
-                  engine: Optional[str] = None, receptor_text: Optional[str] = None) -> Dict[str, Any]:
-    """`PoseListDoc` (API_CONTRACT 9.1) for one molecule from its stored result rows (one per engine)."""
+                  engine: Optional[str] = None, receptor_text: Optional[str] = None,
+                  zinc_model: Optional[natz.ZincModel] = None) -> Dict[str, Any]:
+    """`PoseListDoc` (API_CONTRACT 9.1) for one molecule from its stored result rows (one per engine).
+
+    With `zinc_model` (the TZ pseudo-atoms of the run's maps, `natz.run_zinc_model`) every AutoDock-GPU pose that has an atom typed NA carries
+    `na_tz`: the nearest NA atom to a TZ and whether it is within the capture distance, and the engine's entry carries the pool's count.
+    """
     engines: Dict[str, Any] = {}
     best_atoms_by_engine: Dict[str, List[Dict[str, Any]]] = {}
     ligand = results[0]["ligand"] if results else ""
     ref_rec_for_checks = _discover_receptor_text(results[0], receptor_text) if results else receptor_text
     rec_atoms_for_checks = parse_atoms(ref_rec_for_checks) if ref_rec_for_checks else []
+    rec_grid_for_checks = _ReceptorGrid(rec_atoms_for_checks) if rec_atoms_for_checks else None      # one lookup structure for every pose
     for result in results:
         eid = result["engine"]
         if engine and eid != engine:
@@ -1363,6 +1440,7 @@ def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[
         engine_top = {"autodock-gpu": best, "gnina": 1, "vina-gpu": 1, "boltz2": 1, "dynamicbind": 1}.get(eid, best)
         dlg = _dlg_path(result) if eid == "autodock-gpu" else None
         source = dlg.name if dlg is not None else Path(result.get("pose_path") or "").name
+        readings = natz.dlg_readings(dlg, zinc_model.positions) if (dlg is not None and zinc_model is not None and zinc_model.draws_na) else {}
         poses = []
         for p in listing["poses"]:
             n = int(p["n"])
@@ -1431,8 +1509,11 @@ def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[
                 "in_box": in_box_val, "centroid": centroid,
                 "atoms": len(atoms) or None, "url": f"/api/runs/{run_id}/poses/{pose_id(key, n)}",
                 "checks_frame": checks_frame,
-                "checks": pose_plausibility_checks(atoms, checks_receptor, in_box_val) if atoms else None,
+                "checks": pose_plausibility_checks(atoms, checks_receptor, in_box_val,
+                                                   receptor_grid=rec_grid_for_checks if checks_receptor is rec_atoms_for_checks else None) if atoms else None,
             }
+            if n in readings and readings[n].n_na:
+                pose_entry["na_tz"] = readings[n].as_doc()                   # AutoDock4Zn: an NA atom this close to a TZ is the NA-TZ artefact
             if p.get("backbone_rmsd_angstrom") is not None:
                 pose_entry["backbone_rmsd_A"] = _rmsd_figure(p["backbone_rmsd_angstrom"], f"derived:kabsch_ca_rmsd:{basis}")
             if p.get("pocket_backbone_rmsd_angstrom") is not None:
@@ -1446,6 +1527,8 @@ def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[
         doc.update({"poses": poses, "best_pose_id": pose_id(key, best) if best is not None else None,
                     "engine_top_pose_id": pose_id(key, engine_top) if engine_top is not None else None,
                     "clusters": listing.get("clusters"), "n_runs": listing.get("n_runs")})
+        if readings and zinc_model is not None:
+            doc["na_tz"] = natz.result_stat(readings, best, len(zinc_model.positions))
         engines[eid] = doc
     for eid, doc in engines.items():
         if doc.get("available") and eid in best_atoms_by_engine:
@@ -1477,7 +1560,65 @@ def pose_list_doc(run_id: str, results: Sequence[Dict[str, Any]], box: Optional[
 
 
 # ---- serving one pose (API_CONTRACT 9.2) ------------------------------------------------------------------
+def _strip_hydrogens_sdf_record(lines: List[str]) -> List[str]:
+    """One V2000 record without its hydrogens: their atom lines and every bond to them go, the counts line and the atom numbers of the bonds and
+    of the `M  CHG`, `M  RAD` and `M  ISO` lines follow. A record that is not V2000 (or does not parse) is returned as it is."""
+    if len(lines) < 4 or "V2000" not in lines[3]:
+        return lines
+    try:
+        n_atoms, n_bonds = int(lines[3][0:3]), int(lines[3][3:6])
+    except ValueError:
+        return lines
+    atoms, bonds, rest = lines[4:4 + n_atoms], lines[4 + n_atoms:4 + n_atoms + n_bonds], lines[4 + n_atoms + n_bonds:]
+    if len(atoms) != n_atoms or len(bonds) != n_bonds:
+        return lines
+    keep = [k for k, line in enumerate(atoms) if line[31:34].strip() not in ("H", "D", "T")]
+    new_number = {old + 1: new + 1 for new, old in enumerate(keep)}
+    kept_bonds = []
+    for line in bonds:
+        try:
+            a, b = int(line[0:3]), int(line[3:6])
+        except ValueError:
+            return lines
+        if a in new_number and b in new_number:
+            kept_bonds.append(f"{new_number[a]:3d}{new_number[b]:3d}{line[6:]}")
+    out_rest: List[str] = []
+    for line in rest:
+        if line.startswith(("M  CHG", "M  RAD", "M  ISO")):
+            tag = line[:6]
+            try:
+                count = int(line[6:9])
+                pairs = [(int(line[9 + 8 * k + 1:9 + 8 * k + 4]), int(line[9 + 8 * k + 5:9 + 8 * k + 8])) for k in range(count)]
+            except ValueError:
+                out_rest.append(line)
+                continue
+            pairs = [(new_number[a], v) for a, v in pairs if a in new_number]
+            for start in range(0, len(pairs), 8):
+                chunk = pairs[start:start + 8]
+                out_rest.append(f"{tag}{len(chunk):3d}" + "".join(f" {a:3d} {v:3d}" for a, v in chunk))
+        else:
+            out_rest.append(line)
+    counts = f"{len(keep):3d}{len(kept_bonds):3d}{lines[3][6:]}"
+    return lines[:3] + [counts] + [atoms[k] for k in keep] + kept_bonds + out_rest
+
+
+def _strip_hydrogens_sdf(text: str) -> str:
+    """An SDF (one record or several) without hydrogens, as the pdb and pdbqt forms already are."""
+    lines = text.split("\n")
+    out: List[str] = []
+    record: List[str] = []
+    for line in lines:
+        record.append(line)
+        if line.startswith("$$$$"):
+            out.extend(_strip_hydrogens_sdf_record(record))
+            record = []
+    out.extend(_strip_hydrogens_sdf_record(record) if record and any(l.strip() for l in record) else record)
+    return "\n".join(out)
+
+
 def _strip_hydrogens(text: str, fmt: str) -> str:
+    if fmt == "sdf":
+        return _strip_hydrogens_sdf(text)
     if fmt not in ("pdb", "pdbqt"):
         return text
     out = []
@@ -1745,53 +1886,228 @@ def energy_doc(result: Dict[str, Any], n: Optional[int], per_bond_kcal: float) -
 
 
 # ---- contacts & geometry-aware typed interactions (API_CONTRACT 9.5) ----------------------------------
+# Histidine goes by several names: Ligandry's own prepared receptors write HID, HIE and HIP (the real 3shi_h.pdbqt holds 96 HID atoms and 12 HIS),
+# CHARMM writes HSD, HSE and HSP. It is a cation only protonated on both nitrogens (HIP, HSP); every form is an aromatic ring.
+_HIS_FORMS = frozenset({"HIS", "HID", "HIE", "HIP", "HSD", "HSE", "HSP"})
 _CHARGED_REC_ATOMS = {
     ("ASP", "OD1"): "neg", ("ASP", "OD2"): "neg",
     ("GLU", "OE1"): "neg", ("GLU", "OE2"): "neg",
     ("LYS", "NZ"): "pos",
     ("ARG", "NH1"): "pos", ("ARG", "NH2"): "pos", ("ARG", "NE"): "pos",
-    ("HIS", "ND1"): "pos", ("HIS", "NE2"): "pos",
+    ("HIP", "ND1"): "pos", ("HIP", "NE2"): "pos", ("HSP", "ND1"): "pos", ("HSP", "NE2"): "pos",
 }
-_AROMATIC_REC_RES = {"PHE", "TYR", "TRP", "HIS"}
+_RING_ATOMS = {                                                         # the ring atoms of the aromatic side chains (not the tyrosine hydroxyl)
+    "PHE": frozenset({"CG", "CD1", "CD2", "CE1", "CE2", "CZ"}),
+    "TYR": frozenset({"CG", "CD1", "CD2", "CE1", "CE2", "CZ"}),
+    "TRP": frozenset({"CG", "CD1", "CD2", "NE1", "CE2", "CE3", "CZ2", "CZ3", "CH2"}),
+    **{form: frozenset({"CG", "ND1", "CD2", "CE1", "NE2"}) for form in _HIS_FORMS},
+}
 _HYDROPHOBIC_REC_RES = {"ALA", "VAL", "LEU", "ILE", "MET", "PHE", "TRP", "PRO", "TYR"}
+
+# Where a metal ion of the receptor and a ligand atom meet (the validity worker's own constants, so one number says "bonded" everywhere):
+# a donor (N, O, S, a halogen ...) is what coordination is made of, and it is judged by the radii of the pair: closer than
+# METAL_DONOR_CLASH_FACTOR times their covalent sum is a clash (Zn-O below 1.69 A: coordination bonds are observed at 1.03 to 1.06 times that sum,
+# Zn-O 1.9 to 2.1 A, Zn-N 2.0 to 2.1 A, Zn-S 2.3 A), up to METAL_BOND_FACTOR times (RDKit's bonding distance, Zn-O 2.44 A) is coordinated. An atom that cannot
+# donate (carbon) is a clash below NON_DONOR_METAL_CLASH_A, the 2.8 A the validity check uses (the shortest carbon contact of the 966C crystal complex is 2.82 A).
+# Magnesium and calcium are metal ions to a donor (Mg-O 2.0 to 2.1 A is a bond, not a clash) and ordinary atoms to a carbon (`ALKALINE_EARTH_IONS`).
+METAL_DONOR_CLASH_FACTOR = 0.9
+_ALKALINE_EARTH_UPPER = frozenset(m.upper() for m in ALKALINE_EARTH_IONS)
+_METAL_IONS_UPPER = frozenset(m.upper() for m in METAL_IONS) | _ALKALINE_EARTH_UPPER
+_METAL_DONORS_UPPER = frozenset(d.upper() for d in METAL_DONORS)
+_CLASH_A = 2.10                                                          # any other pair of heavy atoms closer than this is a clash
+
+
+def _metal_pair(metal: str, ligand_element: str, distance: float) -> Optional[str]:
+    """`'clash'`, `'coordination'` or None for a receptor metal ion and a ligand heavy atom `distance` angstrom apart."""
+    lig = ligand_element.upper()
+    if lig in _METAL_DONORS_UPPER:
+        radii = (_COVALENT_RADII_A.get(lig), _COVALENT_RADII_A.get(metal.upper()))
+        if None in radii:                                                # no radius for the pair: the flat cut-off, as for any atom
+            return "clash" if distance < _CLASH_A else None
+        reach = radii[0] + radii[1]
+        if distance < METAL_DONOR_CLASH_FACTOR * reach:
+            return "clash"
+        return "coordination" if distance <= METAL_BOND_FACTOR * reach else None
+    if metal.upper() in _ALKALINE_EARTH_UPPER:                           # an atom that cannot donate: no rule is calibrated for these ions, so the flat cut-off
+        return "clash" if distance < _CLASH_A else None
+    return "clash" if distance < NON_DONOR_METAL_CLASH_A else None
+
+
+def _is_clash(r: Dict[str, Any], l: Dict[str, Any], distance: float) -> bool:
+    """Whether a receptor heavy atom and a ligand heavy atom `distance` apart are in clash: a metal ion by `_metal_pair`, anything else by the flat cut-off."""
+    if str(r.get("element", "")).upper() in _METAL_IONS_UPPER:
+        return _metal_pair(str(r["element"]), str(l.get("element", "")), distance) == "clash"
+    return distance < _CLASH_A
+
+
+def _ligand_neighbours(lig_heavy: Sequence[Dict[str, Any]]) -> Dict[int, List[int]]:
+    """Covalent neighbours (by distance) of every heavy atom of the ligand, as indices into `lig_heavy`."""
+    n = len(lig_heavy)
+    nbs: Dict[int, List[int]] = {i: [] for i in range(n)}
+    for i in range(n):
+        ei = lig_heavy[i]["element"]
+        for j in range(i + 1, n):
+            ej = lig_heavy[j]["element"]
+            cutoff = 2.25 if (ei in _LONG_BOND_ELEMENTS or ej in _LONG_BOND_ELEMENTS) else 1.90
+            if 0.16 <= _dist_sq(lig_heavy[i], lig_heavy[j]) <= cutoff * cutoff:
+                nbs[i].append(j)
+                nbs[j].append(i)
+    return nbs
+
+
+def _ligand_charges(ligand_atoms: Sequence[Dict[str, Any]], lig_heavy: Sequence[Dict[str, Any]], nbs: Dict[int, List[int]]) -> Dict[int, str]:
+    """`{index in lig_heavy: 'neg' | 'pos'}` for the ligand atoms that are charged by their structure: a pose has no formal charges, so a salt
+    bridge is only called where the group is one that carries its charge. Anions are the terminal oxygens (one heavy neighbour, no hydrogen) of a
+    carboxylate (a carbon with two such oxygens), a sulfonate or sulfate (a sulfur with three) and a phosphate or phosphonate (a phosphorus with two
+    or more); a neutral acid is told by its hydrogen, an ester, an amide, a sulfonamide and a nitro group by their other neighbours. Cations are an
+    ammonium (a nitrogen with four neighbours counting its hydrogens) and a guanidinium or amidinium (a carbon with no oxygen, sulfur or halogen
+    and two or more nitrogens, every one of them carrying a hydrogen, which tells a protonated group from an aminopyrimidine). Cations need the
+    hydrogens to be in the pose; without them none is called, and the contact stays a hydrogen bond."""
+    hydrogens = [a for a in ligand_atoms if a.get("element") == "H"]
+    h_on = [0] * len(lig_heavy)
+    for h in hydrogens:                                                  # a hydrogen belongs to the heavy atom it is bonded to (nearest within 1.25 A)
+        best, best_d2 = None, 1.25 * 1.25
+        for i, a in enumerate(lig_heavy):
+            d2 = _dist_sq(h, a)
+            if d2 <= best_d2:
+                best, best_d2 = i, d2
+        if best is not None:
+            h_on[best] += 1
+
+    def terminal_oxygens(centre: int) -> List[int]:
+        return [k for k in nbs[centre] if lig_heavy[k]["element"] == "O" and len(nbs[k]) == 1 and h_on[k] == 0]
+
+    hints: Dict[int, str] = {}
+    for i, a in enumerate(lig_heavy):
+        element = a["element"]
+        if element == "C":
+            oxygens = [k for k in nbs[i] if lig_heavy[k]["element"] == "O"]
+            if len(oxygens) == 2 and len(terminal_oxygens(i)) == 2:      # R-COO-: both oxygens terminal and bare (an acid has an O-H, an ester a second neighbour)
+                hints.update({k: "neg" for k in oxygens})
+        elif element in ("S", "P"):
+            bare = terminal_oxygens(i)
+            if len(bare) >= (3 if element == "S" else 2):
+                hints.update({k: "neg" for k in bare})
+        elif element == "N":
+            if len(nbs[i]) + h_on[i] >= 4:
+                hints[i] = "pos"
+    if hydrogens:
+        for i, a in enumerate(lig_heavy):
+            if a["element"] != "N" or h_on[i] < 1:
+                continue
+            for j in nbs[i]:
+                centre = lig_heavy[j]
+                around = nbs[j]
+                if centre["element"] != "C" or len(around) != 3 or any(lig_heavy[k]["element"] not in ("N", "C") for k in around):
+                    continue
+                nitrogens = [k for k in around if lig_heavy[k]["element"] == "N"]
+                if len(nitrogens) >= 2 and all(h_on[k] >= 1 for k in nitrogens):
+                    hints[i] = "pos"
+    return hints
+
+
+def _flat_ring_atoms(lig_heavy: Sequence[Dict[str, Any]], nbs: Dict[int, List[int]], flat_within: float = 0.15) -> set:
+    """Indices of the ligand atoms that lie in a flat five- or six-membered ring of C, N, O and S (the partner of an aromatic side chain in a
+    stack). A ring is flat when none of its atoms is more than `flat_within` angstrom from the plane through them: an aromatic ring of a pose is
+    within a few hundredths of an angstrom, a chair cyclohexane alternates 0.25 angstrom above and below it."""
+    found: set = set()
+    n = len(lig_heavy)
+    eligible = [a["element"] in ("C", "N", "O", "S") for a in lig_heavy]
+
+    def planar(ring: List[int]) -> bool:
+        pts = [(lig_heavy[k]["x"], lig_heavy[k]["y"], lig_heavy[k]["z"]) for k in ring]
+        cx, cy, cz = (sum(p[c] for p in pts) / len(pts) for c in range(3))
+        nx = ny = nz = 0.0                                               # Newell's normal of the polygon
+        for k, (x1, y1, z1) in enumerate(pts):
+            x2, y2, z2 = pts[(k + 1) % len(pts)]
+            nx += (y1 - y2) * (z1 + z2)
+            ny += (z1 - z2) * (x1 + x2)
+            nz += (x1 - x2) * (y1 + y2)
+        norm = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if norm < 1e-9:
+            return False
+        return all(abs((x - cx) * nx + (y - cy) * ny + (z - cz) * nz) / norm <= flat_within for x, y, z in pts)
+
+    def walk(start: int, path: List[int]) -> None:
+        for nxt in nbs[path[-1]]:
+            if nxt == start and len(path) >= 5:
+                if len(set(path)) == len(path) and planar(path):
+                    found.update(path)
+            elif nxt > start and nxt not in path and len(path) < 6 and eligible[nxt]:
+                walk(start, path + [nxt])
+
+    for s in range(n):
+        if eligible[s]:
+            walk(s, [s])
+    return found
+
+
+def _closest_salt_pairs(rec_heavy: Sequence[Dict[str, Any]], lig_heavy: Sequence[Dict[str, Any]], lig_charge: Dict[int, str],
+                        lo: Sequence[float], hi: Sequence[float]) -> Dict[Tuple[str, str, str], Tuple[int, int]]:
+    """`{(chain, resnum, resname): (index in rec_heavy, index in lig_heavy)}` for the residues that hold a salt bridge: the closest pair of a charged
+    side-chain atom and an oppositely charged ligand atom, 2.4 to 4.0 A apart. Of two pairs at the same distance the first one met counts. The pair a salt bridge
+    reports is that one, not the first pair the loops came across (a residue with two charged atoms, an Arg, meets them in file order)."""
+    best: Dict[Tuple[str, str, str], Tuple[float, int, int]] = {}
+    for ri, r in enumerate(rec_heavy):
+        charge = _CHARGED_REC_ATOMS.get((r.get("resname", ""), r.get("name", "")))
+        if not charge or not (lo[0] <= r["x"] <= hi[0] and lo[1] <= r["y"] <= hi[1] and lo[2] <= r["z"] <= hi[2]):
+            continue
+        opposite = "pos" if charge == "neg" else "neg"
+        key = (r.get("chain", "A"), str(r.get("resnum", "")), r.get("resname", ""))
+        for li, l in enumerate(lig_heavy):
+            if lig_charge.get(li) != opposite:
+                continue
+            d2 = _dist_sq(r, l)
+            if d2 > 20.25:                                                   # the 4.5 A cut-off of every typed contact
+                continue
+            dist = round(math.sqrt(d2), 2)
+            if 2.40 <= dist <= 4.00 and (key not in best or dist < best[key][0]):
+                best[key] = (dist, ri, li)
+    return {key: (ri, li) for key, (_dist, ri, li) in best.items()}
 
 
 def typed_interactions(receptor_atoms: Sequence[Dict[str, Any]], ligand_atoms: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Geometry-aware non-covalent interaction classification (H-bond, salt bridge, halogen bond, pi-stacking,
-    cation-pi, hydrophobic contact, and steric clash telemetry) between receptor and ligand heavy atoms."""
+    metal coordination, hydrophobic contact, and steric clash telemetry) between receptor and ligand heavy atoms.
+
+    A receptor metal ion is judged on its own (`_metal_pair`): a donor within bonding distance coordinates it (`metal_coordination`), an atom
+    that is too close is a clash, whatever the flat cut-off says for other atoms (magnesium and calcium are judged so for a donor only). A salt
+    bridge needs a ligand atom that is charged by its structure (`_ligand_charges`), and it is reported with the closest such pair of its
+    residue; pi-stacking needs a flat ring on the ligand (`_flat_ring_atoms`) and the ring of an aromatic side chain (any histidine form); a
+    contact that is neither falls through to the hydrogen bond."""
     rec_heavy = [a for a in receptor_atoms if a.get("element") != "H"]
     lig_heavy = [a for a in ligand_atoms if a.get("element") != "H"]
     if not rec_heavy or not lig_heavy:
         return []
 
     # Build ligand heavy-atom covalent neighbor map for angle and polarity checks
-    n_lig = len(lig_heavy)
-    lig_nbs: Dict[int, List[int]] = {i: [] for i in range(n_lig)}
-    for i in range(n_lig):
-        ei = lig_heavy[i]["element"]
-        for j in range(i + 1, n_lig):
-            ej = lig_heavy[j]["element"]
-            cutoff = 2.25 if (ei in _LONG_BOND_ELEMENTS or ej in _LONG_BOND_ELEMENTS) else 1.90
-            if 0.16 <= _dist_sq(lig_heavy[i], lig_heavy[j]) <= cutoff * cutoff:
-                lig_nbs[i].append(j)
-                lig_nbs[j].append(i)
+    lig_nbs = _ligand_neighbours(lig_heavy)
 
     # Identify nonpolar ligand carbons (C bonded only to C or H)
     nonpolar_lig_c = {
         i for i, a in enumerate(lig_heavy)
         if a["element"] == "C" and all(lig_heavy[nb]["element"] == "C" for nb in lig_nbs[i])
     }
+    lig_charge = _ligand_charges(ligand_atoms, lig_heavy, lig_nbs)
+    lig_flat_ring = _flat_ring_atoms(lig_heavy, lig_nbs)
+    lo = [min(a[k] for a in lig_heavy) - 4.5 for k in ("x", "y", "z")]            # a receptor atom outside the ligand's box +4.5 A has no contact
+    hi = [max(a[k] for a in lig_heavy) + 4.5 for k in ("x", "y", "z")]
 
     interactions: List[Dict[str, Any]] = []
     seen_res_kind: set[Tuple[str, str, str, str]] = set()
+    salt_pair = _closest_salt_pairs(rec_heavy, lig_heavy, lig_charge, lo, hi)
 
-    for r in rec_heavy:
+    for ri, r in enumerate(rec_heavy):
+        if not (lo[0] <= r["x"] <= hi[0] and lo[1] <= r["y"] <= hi[1] and lo[2] <= r["z"] <= hi[2]):
+            continue
         r_el = r.get("element", "")
         r_name = r.get("name", "")
         r_res = r.get("resname", "")
         r_chain = r.get("chain", "A")
         r_num = str(r.get("resnum", ""))
         r_charge = _CHARGED_REC_ATOMS.get((r_res, r_name))
+        r_ring = _RING_ATOMS.get(r_res)
+        r_is_metal = str(r_el).upper() in _METAL_IONS_UPPER
 
         for li, l in enumerate(lig_heavy):
             l_el = l.get("element", "")
@@ -1802,8 +2118,19 @@ def typed_interactions(receptor_atoms: Sequence[Dict[str, Any]], ligand_atoms: S
                 continue
             dist = round(math.sqrt(d2), 2)
 
+            # 0. A metal ion: coordination by a donor, a clash by an atom too close (a metal has no other typed contact)
+            if r_is_metal:
+                verdict = _metal_pair(str(r_el), str(l_el), dist)
+                if verdict is not None:
+                    interactions.append({
+                        "kind": "steric_clash" if verdict == "clash" else "metal_coordination", "chain": r_chain, "resnum": r_num,
+                        "resname": r_res, "receptor_atom": r_name, "ligand_atom": l_name, "ligand_atom_index": l_idx,
+                        "distance_A": dist, "angle_deg": None,
+                    })
+                continue
+
             # 1. Steric clash (< 2.10 A between heavy atoms)
-            if dist < 2.10:
+            if dist < _CLASH_A:
                 interactions.append({
                     "kind": "steric_clash", "chain": r_chain, "resnum": r_num, "resname": r_res,
                     "receptor_atom": r_name, "ligand_atom": l_name, "ligand_atom_index": l_idx,
@@ -1811,18 +2138,15 @@ def typed_interactions(receptor_atoms: Sequence[Dict[str, Any]], ligand_atoms: S
                 })
                 continue
 
-            # 2. Salt bridge (charged side chain <-> N/O on ligand, 2.5 - 4.0 A)
-            if r_charge and l_el in ("N", "O") and 2.40 <= dist <= 4.00:
-                if (r_charge == "neg" and l_el == "N") or (r_charge == "pos" and l_el == "O"):
-                    key = (r_chain, r_num, r_res, "salt_bridge")
-                    if key not in seen_res_kind:
-                        seen_res_kind.add(key)
-                        interactions.append({
-                            "kind": "salt_bridge", "chain": r_chain, "resnum": r_num, "resname": r_res,
-                            "receptor_atom": r_name, "ligand_atom": l_name, "ligand_atom_index": l_idx,
-                            "distance_A": dist, "angle_deg": None,
-                        })
-                        continue
+            # 2. Salt bridge (charged side chain <-> an oppositely charged ligand group, 2.4 - 4.0 A): one per residue, with its closest such pair;
+            #    the other pairs of the residue are what they are besides (a hydrogen bond, usually)
+            if salt_pair.get((r_chain, r_num, r_res)) == (ri, li):
+                interactions.append({
+                    "kind": "salt_bridge", "chain": r_chain, "resnum": r_num, "resname": r_res,
+                    "receptor_atom": r_name, "ligand_atom": l_name, "ligand_atom_index": l_idx,
+                    "distance_A": dist, "angle_deg": None,
+                })
+                continue
 
             # 3. Halogen bond (C-X ... O/N/S, X in Cl/Br/I, 2.6 - 3.8 A, angle >= 135 deg)
             if l_el in ("Cl", "Br", "I") and r_el in ("O", "N", "S") and 2.50 <= dist <= 3.80 and lig_nbs[li]:
@@ -1867,8 +2191,8 @@ def typed_interactions(receptor_atoms: Sequence[Dict[str, Any]], ligand_atoms: S
                         })
                         continue
 
-            # 5. Pi-stacking / aromatic contact (aromatic side-chain ring atom <-> planar/ring ligand atom, 3.3 - 4.2 A)
-            if r_res in _AROMATIC_REC_RES and r_name not in ("N", "CA", "C", "O", "CB") and len(lig_nbs[li]) >= 2 and 3.30 <= dist <= 4.20:
+            # 5. Pi-stacking / aromatic contact (ring atom of an aromatic side chain <-> atom of a flat ligand ring, 3.3 - 4.2 A)
+            if r_ring is not None and r_name in r_ring and li in lig_flat_ring and 3.30 <= dist <= 4.20:
                 key = (r_chain, r_num, r_res, "pi_stacking")
                 if key not in seen_res_kind:
                     seen_res_kind.add(key)
@@ -1894,19 +2218,49 @@ def typed_interactions(receptor_atoms: Sequence[Dict[str, Any]], ligand_atoms: S
     return interactions
 
 
+class _ReceptorGrid:
+    """The heavy atoms of a receptor in cubes of `CELL` angstrom, so that the atoms near a point are looked up rather than searched for among
+    thousands: every atom within `CELL` of a point is in the 27 cubes around it."""
+    CELL = 4.0
+
+    def __init__(self, receptor_atoms: Sequence[Dict[str, Any]]):
+        self.atoms = [a for a in receptor_atoms if a.get("element") != "H"]
+        self.cells: Dict[Tuple[int, int, int], List[Dict[str, Any]]] = {}
+        for a in self.atoms:
+            self.cells.setdefault(self._key(a), []).append(a)
+
+    @classmethod
+    def _key(cls, a: Dict[str, Any]) -> Tuple[int, int, int]:
+        return (math.floor(a["x"] / cls.CELL), math.floor(a["y"] / cls.CELL), math.floor(a["z"] / cls.CELL))
+
+    def near(self, point: Dict[str, Any]) -> List[Dict[str, Any]]:
+        kx, ky, kz = self._key(point)
+        out: List[Dict[str, Any]] = []
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    out.extend(self.cells.get((kx + dx, ky + dy, kz + dz), ()))
+        return out
+
+
 def pose_plausibility_checks(
     ligand_atoms: Sequence[Dict[str, Any]],
     receptor_atoms: Optional[Sequence[Dict[str, Any]]] = None,
     in_box_val: Optional[bool] = None,
+    receptor_grid: Optional[_ReceptorGrid] = None,
 ) -> Dict[str, Any]:
     """Non-blocking PoseBusters-inspired geometric plausibility telemetry for a 3D ligand pose.
 
     Evaluates:
     1. `bond_lengths_ok`: Covalent heavy-atom bond lengths are within [0.95 A, cutoff] and no heavy atom is isolated when N >= 2.
     2. `intramolecular_clash_free`: Non-1,2 and non-1,3 heavy-atom pairs maintain >= 1.85 A separation.
-    3. `intermolecular_clash_free`: Receptor-ligand heavy-atom pairs maintain >= 2.10 A separation (when receptor is present).
+    3. `intermolecular_clash_free`: Receptor-ligand heavy-atom pairs maintain >= 2.10 A separation (when receptor is present). A metal ion of
+       the receptor is judged by `_metal_pair`: a donor may sit as close as coordination puts it, a carbon may not come within 2.8 A of a
+       transition metal (beside magnesium and calcium a carbon keeps the 2.10 A cut-off).
     4. `in_box`: Centroid sits inside the docking search box (when applicable).
-    """
+
+    `receptor_grid` is the receptor's `_ReceptorGrid` when the caller checks many poses against one receptor (it is built from `receptor_atoms`
+    otherwise)."""
     lig_heavy = [a for a in ligand_atoms if a.get("element") != "H"]
     n = len(lig_heavy)
     if n == 0:
@@ -1965,17 +2319,21 @@ def pose_plausibility_checks(
     inter_clashes = 0
     min_inter: Optional[float] = None
     inter_ok: Optional[bool] = None
-    if receptor_atoms:
-        rec_heavy = [a for a in receptor_atoms if a.get("element") != "H"]
-        if rec_heavy:
-            for r in rec_heavy:
-                for l in lig_heavy:
-                    d2 = _dist_sq(r, l)
-                    if min_inter is None or d2 < min_inter * min_inter:
-                        min_inter = math.sqrt(d2)
-                    if d2 < 4.41:  # 2.10^2
-                        inter_clashes += 1
-            inter_ok = inter_clashes == 0
+    grid = receptor_grid if receptor_grid is not None else (_ReceptorGrid(receptor_atoms) if receptor_atoms else None)
+    if grid is not None and grid.atoms:
+        for l in lig_heavy:
+            nearest_sq: Optional[float] = None
+            for r in grid.near(l):                                       # every receptor atom within the cell size of `l` is among these
+                d2 = _dist_sq(r, l)
+                if nearest_sq is None or d2 < nearest_sq:
+                    nearest_sq = d2
+                if _is_clash(r, l, math.sqrt(d2)):
+                    inter_clashes += 1
+            if nearest_sq is None or nearest_sq > _ReceptorGrid.CELL ** 2:   # nothing that close: the nearest atom is farther, so look at them all
+                nearest_sq = min(_dist_sq(r, l) for r in grid.atoms)
+            if min_inter is None or nearest_sq < min_inter * min_inter:
+                min_inter = math.sqrt(nearest_sq)
+        inter_ok = inter_clashes == 0
 
     check_booleans = [bond_lengths_ok, intra_ok]
     if inter_ok is not None:
@@ -2057,7 +2415,7 @@ def contacts_doc(
         "typed": typed_list,
         "checks": checks,
         "note": (
-            "geometric heuristic interactions (H-bond, salt bridge, pi-stacking, halogen bond, hydrophobic, clash)"
+            "geometric heuristic interactions (H-bond, salt bridge, pi-stacking, halogen bond, metal coordination, hydrophobic, clash)"
             if include_typed
             else "distance only: not a hydrogen-bond claim"
         ),
@@ -2066,6 +2424,7 @@ def contacts_doc(
 
 
 _INTERACTION_PRIORITY = {
+    "metal_coordination": 0,
     "salt_bridge": 1,
     "hbond": 2,
     "halogen_bond": 3,

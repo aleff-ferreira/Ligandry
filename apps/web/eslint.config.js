@@ -7,6 +7,10 @@ import ligandry from './eslint-rules/index.js';
 
 // Layering (UX_SPEC 10.4): shared imports nothing from features; entities import only shared/lib; features import
 // entities and shared; routes import features; features never import features (10.3 rule 4).
+//
+// The plugin prints deprecation warnings for this shape, and the shape stays on purpose: moving it to `policies` is not mechanical (PINS.md). The new
+// `partialMatch: false` is not the old `mode: 'full'`: it matches folders, so one file can belong to several elements (`src/shared/api/errors.ts` became a
+// `root`), and a first attempt made eight of the nine layering fixtures of test/lint-rules.test.ts fail. Port it with those in front of you.
 const elements = [
   { type: 'routes', pattern: 'src/routes/**/*', mode: 'full' },
   { type: 'app', pattern: 'src/app/**/*', mode: 'full' },
@@ -50,6 +54,9 @@ export default tseslint.config(
     plugins: { ligandry, boundaries },
     languageOptions: { globals: { ...globals.browser, __GALLERY__: 'readonly', __APP_VERSION__: 'readonly' } },
     settings: {
+      // Every import under src is extensionless ('../run'). The plugin classifies an import only when it can resolve it to a file, so
+      // without a resolver `boundaries/element-types` stayed silent on the whole tree (F304); test/lint-rules.test.ts keeps it honest.
+      'import/resolver': { node: { extensions: ['.ts', '.tsx', '.js', '.mjs', '.json'] } },
       'boundaries/elements': elements,
       'boundaries/include': ['src/**/*', 'gallery/**/*', 'messages/**/*'],
       'boundaries/ignore': ['**/*.test.{ts,tsx}'],
@@ -92,8 +99,12 @@ export default tseslint.config(
       '@typescript-eslint/consistent-type-imports': ['error', { fixStyle: 'inline-type-imports' }],
       'no-restricted-globals': ['error', { name: 'alert', message: 'No modal alerts (1.5).' }],
       'no-console': ['error', { allow: ['warn', 'error', 'info'] }],
+      // The page's CSP has no 'unsafe-eval'; zod probes for it on the first schema and the refused probe is logged as an error on every load unless `jitless` is
+      // set first. `shared/lib/zod.ts` sets it and is the one place that imports zod.
+      'no-restricted-imports': ['error', { paths: [{ name: 'zod', message: "Import `z` from the shared lib: it sets zod's `jitless` before any schema is built (the page's CSP refuses the eval zod would probe for)." }] }],
     },
   },
+  { files: ['src/shared/lib/zod.ts'], rules: { 'no-restricted-imports': 'off' } },
   {
     files: ['**/*.{mjs,js}', 'e2e/**/*.ts', 'test/**/*.ts', 'scripts/**', 'fake-api/**', '*.config.ts'],
     languageOptions: { globals: { ...globals.node } },

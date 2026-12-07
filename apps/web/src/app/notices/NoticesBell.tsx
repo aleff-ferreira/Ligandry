@@ -1,27 +1,42 @@
-// The notices centre (UX_SPEC 7.3): the bell collects what needs attention and outlives a page. Items come from the
-// attention list of GET /api/home; each has a code, text and a fix; blocking items have no snooze; a snoozed item
-// hides until its date; everything resolves itself when the underlying check passes (the list is server-computed).
+// The notices centre (UX_SPEC 7.3): the bell collects what needs attention and outlives a page. Items come from
+// GET /api/home/attention, the whole list of notices that are not snoozed (Home lists three and counts the rest, so the
+// bell does not read Home's: its number and its list must be the same); each has a code, text and a fix; blocking items
+// have no snooze; a snoozed item hides until its date; everything resolves itself when the underlying check passes (the
+// list is server-computed, and the bell asks for it again whenever the status strip's count of notices changes).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bell } from 'lucide-react';
-import { api, homeQuery, keys } from '../../shared/api';
-import { formatAbsolute } from '../../shared/lib';
+import { useEffect, useRef } from 'react';
+import { api, asAppError, attentionQuery, keys, statusQuery, unwrap } from '../../shared/api';
 import { copy } from '../../shared/messages';
 import { useFixRunner } from '../../shared/shell';
-import { Button, IconButton, Popover, StatusPill, Tag } from '../../shared/ui';
+import { Banner, Button, IconButton, Popover, StatusPill, Tag } from '../../shared/ui';
 
 export function NoticesBell({ enabled }: { enabled: boolean }) {
-  const { data } = useQuery({ ...homeQuery(), enabled });
+  const { data } = useQuery({ ...attentionQuery(), enabled });
+  const status = useQuery({ ...statusQuery(false), enabled });          // the strip polls this; the bell only listens
   const queryClient = useQueryClient();
   const runFix = useFixRunner();
   const snooze = useMutation({
-    mutationFn: (id: string) => api.POST('/api/home/attention/{id}/snooze', { params: { path: { id } }, body: { days: 7 } }),
+    mutationFn: async (id: string) => unwrap(await api.POST('/api/home/attention/{id}/snooze', { params: { path: { id } }, body: { days: 7 } })),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: keys.home() }),
   });
-  const items = (data?.attention ?? []).filter((a) => !a.snoozed_until || Date.parse(a.snoozed_until) < Date.now());
-  const count = items.length + (data?.attention_more ?? 0);
+  // A notice appears or resolves on the server: the strip's count moves, and the list is asked for again.
+  const counted = status.data?.attention;
+  const lastCount = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (counted === undefined) return;
+    if (lastCount.current !== undefined && lastCount.current !== counted) void queryClient.invalidateQueries({ queryKey: keys.home() });
+    lastCount.current = counted;
+  }, [counted, queryClient]);
+  const items = (data?.items ?? []).filter((a) => !a.snoozed_until || Date.parse(a.snoozed_until) <= Date.now());
+  const count = items.length;
+  const failure = snooze.isError ? asAppError(snooze.error) : null;
   return (
     <Popover
       label={copy('ui.notices.title')}
+      // The whole list can be long: the popover keeps to the room the window has and scrolls inside it. Radix sets the
+      // available-height property on the content while it is open; the fallback is the cap itself, for anywhere it is not set.
+      className="max-h-[min(32rem,var(--radix-popover-content-available-height,32rem))] overflow-y-auto"
       trigger={
         <IconButton label={count ? copy('ui.topbar.notices_count', { count }) : copy('ui.topbar.notices')} variant="ghost" className="relative">
           <Bell size={18} />
@@ -51,7 +66,7 @@ export function NoticesBell({ enabled }: { enabled: boolean }) {
                 {n.blocking ? (
                   <span className="self-center text-xs text-ink-3">{copy('ui.notices.blocking')}</span>
                 ) : (
-                  <Button size="sm" variant="ghost" onClick={() => snooze.mutate(n.id)} title={n.snoozed_until ? copy('ui.notices.snoozed', { until: formatAbsolute(n.snoozed_until) }) : undefined}>
+                  <Button size="sm" variant="ghost" onClick={() => snooze.mutate(n.id)} loading={snooze.isPending && snooze.variables === n.id}>
                     {copy('ui.action.snooze')}
                   </Button>
                 )}
@@ -60,6 +75,11 @@ export function NoticesBell({ enabled }: { enabled: boolean }) {
           ))}
         </ul>
       )}
+      {failure ? (
+        <Banner className="mt-3" kind="failure" live="alert" title={copy('ui.notices.snooze_failed')} onDismiss={() => snooze.reset()}>
+          {[failure.title, failure.cause_text].filter(Boolean).join(' ')}
+        </Banner>
+      ) : null}
     </Popover>
   );
 }

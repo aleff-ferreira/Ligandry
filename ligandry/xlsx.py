@@ -24,6 +24,7 @@ from .results import (
     ResultsTable,
     added_columns,
     csv_cell,
+    recipe_signature,
     score_metadata,
     search_census,
     summary as results_summary,
@@ -52,7 +53,7 @@ _ADDED_META: Dict[str, Tuple[str, str, str]] = {
     "protonation_label": ("", "", "Selected protonation state / tautomer label."),
     "protonation_ph": ("pH", "", "Target pH used for protomer enumeration."),
     "protonation_probability": ("probability", "higher_better", "Estimated protomer population fraction at target pH."),
-    "receptor_mode": ("", "", "Receptor preparation mode used by the primary engine (holo, sequence_only, protein_only)."),
+    "receptor_mode": ("", "", "Receptor preparation mode used by the primary engine (holo, sequence_only, protein_only, not_used)."),
     "waters_excluded": ("", "", "Whether crystallographic waters were excluded from the primary engine input."),
     "validity_outcome": ("", "", "Cached PoseBusters physical validity outcome (passes, fails, incomplete)."),
     "non_donor_metal_clash": ("", "", "Cached non-donor metal contact clash status (< 2.8 A, e.g. C-Zn)."),
@@ -129,7 +130,7 @@ def _sheet_xml(rows: Sequence[Sequence[Any]], freeze_header: bool = True) -> byt
 
 def _typed_added(row: Dict[str, Any], run: Dict[str, Any], main_engine: Optional[str]) -> List[Any]:
     """Typed values aligned 1-to-1 with ADDED_CSV_COLUMNS (preserving ints/floats/booleans cleanly)."""
-    raw_strs = added_columns(row, run, main_engine)
+    raw_strs = added_columns(row, run, main_engine, guard=False)             # a workbook's text cells are never read as formulas
     flex = row.get("flex") or {}
     main = row["engines"].get(main_engine or "") or {}
     torsional = ((main.get("extras") or {}).get("torsional_term_kcal") or {}).get("value")
@@ -166,6 +167,10 @@ def _column_meta(col: str, table: ResultsTable) -> Tuple[str, str, str]:
     if field in EXTRA_META:
         em = EXTRA_META[field]
         return str(em.get("unit") or ""), str(em.get("direction") or ""), f"{engine} {field} output."
+    if field == "ligand_efficiency":                    # derived by Ligandry (a ranking recipe can name it): -score / heavy atoms
+        return "kcal/(mol·atom)", "higher_better", f"{engine} ligand efficiency: binding free energy per heavy atom."
+    if field == "lle":
+        return "pKd − logP", "higher_better", f"{engine} lipophilic ligand efficiency: potency minus lipophilicity."
     return "", "", ""
 
 
@@ -203,7 +208,8 @@ def results_xlsx_bytes(
             for c in all_cols
         ]
         sheet1_rows: List[List[Any]] = [header_labels]
-        for r in consensus.combine(score_table, terms, method):
+        same_recipe = table.recipe is not None and table.recipe["signature"] == recipe_signature(terms, method)[1]
+        for r in (table.ranking if same_recipe else consensus.combine(score_table, terms, method)):       # a recipe view has combined it already
             if wanted is not None and r["ligand"] not in wanted:
                 continue
             row = rows_by_name.get(r["ligand"])
@@ -221,8 +227,9 @@ def results_xlsx_bytes(
         ]
         sheet1_rows = [header_labels]
         ordered = [r["ligand"] for r in table.sort(table.rows, None)] if names is None else list(names)
+        ordered_set = set(ordered)                                       # once: a set built for every row made this quadratic
         seen = set()
-        for ligand in ordered + [l for l in score_table if l not in set(ordered)]:
+        for ligand in ordered + [l for l in score_table if l not in ordered_set]:
             if ligand in seen or (wanted is not None and ligand not in wanted):
                 continue
             seen.add(ligand)

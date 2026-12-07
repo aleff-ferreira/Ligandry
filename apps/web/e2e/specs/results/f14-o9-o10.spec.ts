@@ -8,7 +8,7 @@ test.describe('F14 metalloprotein contacts, paired-receptor validity and provena
     await signIn(page, '/', { state: 'screens' });
     await open(page, '/screens/run-finished/results/nifurtimox', { state: 'screens' });
 
-    await expect(page.locator('[data-molecule-cofactor-warning]')).toContainText('boltz2');
+    await expect(page.locator('[data-molecule-cofactor-warning]')).toContainText('Boltz-2');            // the engine's name, not its id (N049)
     await expect(page.locator('[data-molecule-cofactor-warning]')).toContainText('ZN');
     await expect(page.locator('[data-molecule-paired-clash-warning]')).toContainText('intermolecular_clash');
 
@@ -52,9 +52,9 @@ test.describe('F14 metalloprotein contacts, paired-receptor validity and provena
 
     const banner = page.locator('[data-results-cofactor-warning]');
     await expect(banner).toBeVisible();
-    await expect(banner).toContainText('boltz2');
+    await expect(banner).toContainText('Boltz-2');
     await expect(banner).toContainText('ZN');
-    await expect(banner).toContainText('dynamicbind');
+    await expect(banner).toContainText('DynamicBind');
     await expectNoSeriousAxeViolations(page);
   });
 });

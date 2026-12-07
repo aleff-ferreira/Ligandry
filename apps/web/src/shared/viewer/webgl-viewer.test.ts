@@ -1,0 +1,392 @@
+// The controller against a recording renderer and a counted fake context (jsdom has no WebGL). What is checked is the logic
+// around the GPU, not the pixels: what the controller asks the renderer to hold and when, what it says in words, and what it
+// gives back to the page. What only a real context can show (an image target the GPU cannot make, a context the browser takes
+// away) is left to the browser specs in e2e/specs/viewer. Time is faked, so a fade runs in frames this file steps by hand.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { demoLigandPdb, demoReceptorPdb } from './fixtures';
+import { createGlViewer } from './webgl-viewer';
+import type { GlViewer, StageElements, StageInput, ViewerPoseOverlay } from './types';
+
+const gpu = vi.hoisted(() => ({
+  parts: new Map<string, unknown>(),
+  log: [] as string[],
+  /** The GPU cannot make the target of an image: renderToPixels throws, as the real one does when the framebuffer is incomplete. */
+  failImage: false,
+  /** The renderer cannot be made (a shader that does not compile, a driver that refuses): its constructor throws, as the real one does. */
+  failConstruct: false,
+}));
+
+vi.mock('./gl/renderer', () => ({
+  Renderer: class {
+    constructor() {
+      if (gpu.failConstruct) throw new Error('viewer: the shaders did not compile');
+    }
+    maxTargetSize = 4096;
+    setPart(id: string, data: unknown): void {
+      gpu.log.push(`${id}:${data ? 'set' : 'null'}`);
+      if (data) gpu.parts.set(id, data);
+      else gpu.parts.delete(id);
+    }
+    setDots(): void {}
+    appendDots(): void {}
+    draw(): void {}
+    renderToPixels(): Uint8Array {
+      if (gpu.failImage) throw new Error('viewer: the image target is not complete');
+      return new Uint8Array(0);
+    }
+    dispose(): void {
+      gpu.log.push('renderer:dispose');
+    }
+  },
+}));
+
+const RECEPTOR = demoReceptorPdb();
+const LIGAND = demoLigandPdb();
+const LIGAND_ELSEWHERE = demoLigandPdb([6.5, 6, 17]);
+
+/** A pose id as the server writes it: a hash of the run, engine and molecule, then the pose number (runstore.result_key). */
+const OPAQUE_ID = '4f2a9c01d3e7b8a2-1';
+const OTHER_OPAQUE_ID = '9be01d44a7c3f5e0-2';
+const OPAQUE_TOKEN = /[0-9a-f]{16}-\d+/;
+
+interface Stage {
+  viewer: GlViewer;
+  host: HTMLElement;
+  canvas: HTMLCanvasElement;
+  tooltip: HTMLElement;
+  hooks: { onBoxCommit: ReturnType<typeof vi.fn>; onLifecycle: ReturnType<typeof vi.fn>; onInfo: ReturnType<typeof vi.fn>; onSurface: ReturnType<typeof vi.fn>; onAnnounce: ReturnType<typeof vi.fn>; onHandleSelect: ReturnType<typeof vi.fn>; onRenderer: ReturnType<typeof vi.fn> };
+  /** The sentences the live region was given, in order. */
+  said: () => string[];
+}
+
+const frames = (milliseconds: number): void => {
+  vi.advanceTimersByTime(milliseconds);
+};
+
+/** The contexts a canvas was given and the ones given back (`WEBGL_lose_context.loseContext`), counted across the stages of a test. */
+const contexts = { created: 0, released: 0 };
+
+function makeStage(): Stage {
+  const host = document.createElement('div');
+  Object.defineProperty(host, 'clientWidth', { value: 800 });
+  Object.defineProperty(host, 'clientHeight', { value: 600 });
+  host.tabIndex = 0;
+  document.body.appendChild(host);
+  const canvas = document.createElement('canvas');
+  // A canvas keeps the one context it was first asked for, as a browser's does; losing it is what `loseContext` does, and it tells
+  // the canvas with an event, as the browser does.
+  let gl: object | null = null;
+  (canvas as unknown as { getContext: () => unknown }).getContext = () => {
+    if (!gl) {
+      contexts.created += 1;
+      gl = {
+        getExtension: (name: string) =>
+          name === 'WEBGL_lose_context'
+            ? {
+                loseContext: () => {
+                  contexts.released += 1;
+                  canvas.dispatchEvent(new Event('webglcontextlost'));
+                },
+              }
+            : null,
+        getParameter: () => '',
+        isContextLost: () => false,
+      };
+    }
+    return gl;
+  };
+  host.appendChild(canvas);
+  const span = () => document.createElement('span');
+  const svg = (tag: 'line' | 'text') => document.createElementNS('http://www.w3.org/2000/svg', tag);
+  const tooltip = span();
+  const elements = {
+    host,
+    swatchRoot: host,
+    canvas,
+    handles: Object.fromEntries(['centre', 'px', 'nx', 'py', 'ny', 'pz', 'nz'].map((id) => [id, span()])),
+    scaleBar: span(),
+    scaleLabel: span(),
+    triad: { x: { line: svg('line'), label: svg('text') }, y: { line: svg('line'), label: svg('text') }, z: { line: svg('line'), label: svg('text') } },
+    hud: span(),
+    tooltip,
+  } as unknown as StageElements;
+  const hooks = { onBoxCommit: vi.fn(), onLifecycle: vi.fn(), onInfo: vi.fn(), onSurface: vi.fn(), onAnnounce: vi.fn(), onHandleSelect: vi.fn(), onRenderer: vi.fn() };
+  const viewer = createGlViewer({ elements, hooks });
+  return { viewer, host, canvas, tooltip, hooks, said: () => hooks.onAnnounce.mock.calls.map((call) => String(call[0])) };
+}
+
+const input = (poses: ViewerPoseOverlay[], extra: Partial<StageInput> = {}): StageInput => ({
+  structureText: RECEPTOR,
+  poses,
+  box: null,
+  editable: false,
+  cube: false,
+  surface: false,
+  activeHandle: 'centre',
+  measure: 'distance',
+  showRoles: false,
+  ...extra,
+});
+
+const press = (host: HTMLElement, key: string): void => {
+  host.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+};
+
+beforeEach(() => {
+  gpu.parts.clear();
+  gpu.log.length = 0;
+  gpu.failImage = false;
+  gpu.failConstruct = false;
+  contexts.created = 0;
+  contexts.released = 0;
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  document.body.replaceChildren();
+});
+
+describe('how a docked atom is named in the tooltip and the live region (F217)', () => {
+  it('uses the label the page gave the pose, never the opaque id the server keys it by', () => {
+    const { viewer, host, tooltip, said } = makeStage();
+    viewer.update(input([{ id: OPAQUE_ID, label: 'rank 1', structureText: LIGAND }]));
+    frames(400);
+    // The keyboard walk starts on the pose's first atom: the live region and the tooltip beside the ring say where it is.
+    press(host, ']');
+    expect(said().at(-1)).toMatch(/^Atom 1 of \d+: rank 1 · C C1 · -?\d+\.\d\d, -?\d+\.\d\d, -?\d+\.\d\d Å$/);
+    expect(tooltip.textContent).toMatch(/^rank 1 · C C1 · /);
+    // Two atoms make a distance, three an angle: the sentences name each atom by element, atom and pose.
+    press(host, 'Enter');
+    press(host, ']');
+    press(host, 'Enter');
+    expect(said().at(-1)).toBe('Distance 1.39 Å between C C1 rank 1 and C C2 rank 1.');
+    for (const sentence of said()) expect(sentence).not.toMatch(OPAQUE_TOKEN);
+    expect(tooltip.textContent).not.toMatch(OPAQUE_TOKEN);
+    viewer.update(input([{ id: OPAQUE_ID, label: 'rank 1', structureText: LIGAND }], { measure: 'angle' }));
+    press(host, ']');
+    press(host, 'Enter');
+    press(host, ']');
+    press(host, 'Enter');
+    press(host, ']');
+    press(host, 'Enter');
+    expect(said().at(-1)).toMatch(/^Angle \d+\.\d degrees at C C\d rank 1, between C C\d rank 1 and C C\d rank 1\.$/);
+    expect(said().at(-1)).not.toMatch(OPAQUE_TOKEN);
+  });
+
+  it('follows a new label of the same pose, even when its coordinates did not change', () => {
+    const { viewer, host, tooltip, said } = makeStage();
+    viewer.update(input([{ id: OPAQUE_ID, label: 'rank 1', structureText: LIGAND }]));
+    frames(400);
+    viewer.update(input([{ id: OPAQUE_ID, label: 'rank 2', structureText: LIGAND }]));
+    press(host, ']');
+    expect(said().at(-1)).toMatch(/^Atom 1 of \d+: rank 2 · C C1 · /);
+    expect(said().at(-1)).not.toContain('rank 1');
+    // The tooltip that is showing is not left with the old name either.
+    viewer.update(input([{ id: OPAQUE_ID, label: 'rank 3', structureText: LIGAND }]));
+    expect(tooltip.textContent).toMatch(/^rank 3 · C C1 · /);
+  });
+
+  // The demo ligand draws eleven atoms (the four hydrogens on carbon are left out), and the keyboard walk takes the first pose's
+  // atoms before the second's.
+  const LIGAND_ATOMS = 11;
+
+  it('tells two poses of the same label apart by their engines: the main pose and the comparison pose are both rank 1', () => {
+    const { viewer, host, said } = makeStage();
+    viewer.update(
+      input([
+        { id: OPAQUE_ID, label: 'rank 1', structureText: LIGAND, engine: 'autodock-gpu' },
+        { id: OTHER_OPAQUE_ID, label: 'rank 1', structureText: LIGAND_ELSEWHERE, engine: 'gnina' },
+      ]),
+    );
+    frames(400);
+    press(host, ']');
+    expect(said().at(-1)).toContain('rank 1 (AutoDock-GPU) · C C1');
+    for (let i = 0; i < LIGAND_ATOMS; i += 1) press(host, ']');
+    expect(said().at(-1)).toContain('rank 1 (GNINA) · C C1');
+    // A pose of its own name is not given an engine it does not need.
+    viewer.update(
+      input([
+        { id: OPAQUE_ID, label: 'rank 1', structureText: LIGAND, engine: 'autodock-gpu' },
+        { id: OTHER_OPAQUE_ID, label: 'rank 2', structureText: LIGAND_ELSEWHERE, engine: 'gnina' },
+      ]),
+    );
+    press(host, ']');
+    expect(said().at(-1)).toMatch(/: rank \d · /);
+    expect(said().at(-1)).not.toContain('(');
+  });
+
+  it('numbers two poses that share a label and have no engine to tell them apart, in the order the page lists them', () => {
+    const { viewer, host, said } = makeStage();
+    viewer.update(
+      input([
+        { id: OPAQUE_ID, label: 'ref', structureText: LIGAND },
+        { id: OTHER_OPAQUE_ID, label: 'ref', structureText: LIGAND_ELSEWHERE },
+      ]),
+    );
+    frames(400);
+    press(host, ']');
+    expect(said().at(-1)).toMatch(/: ref \(1\) · C C1 · /);
+    for (let i = 0; i < LIGAND_ATOMS; i += 1) press(host, ']');
+    expect(said().at(-1)).toMatch(/: ref \(2\) · C C1 · /);
+  });
+});
+
+describe('the keyboard walk reaches the hetero groups of the receptor (N009)', () => {
+  it('ends on the zinc: the walk is the pose, the pocket residues, then the cofactors, metals and ions, and Previous from nowhere starts there', () => {
+    const forward = makeStage();
+    forward.viewer.update(input([{ id: OPAQUE_ID, label: 'rank 1', structureText: LIGAND }]));
+    frames(400);
+    press(forward.host, ']');
+    const total = Number(/^Atom 1 of (\d+):/.exec(forward.said().at(-1) ?? '')?.[1]);
+    expect(total).toBeGreaterThan(LIGAND_ATOMS_OF_DEMO);
+    for (let i = 1; i < total; i += 1) press(forward.host, ']');
+    expect(forward.said().at(-1)).toMatch(new RegExp(`^Atom ${total} of ${total}: .*ZN`));
+    const back = makeStage();
+    back.viewer.update(input([{ id: OPAQUE_ID, label: 'rank 1', structureText: LIGAND }]));
+    frames(400);
+    press(back.host, '[');
+    expect(back.said().at(-1)).toMatch(new RegExp(`^Atom ${total} of ${total}: .*ZN`));
+  });
+});
+
+/** The demo ligand draws eleven atoms (the four hydrogens on carbon are left out). */
+const LIGAND_ATOMS_OF_DEMO = 11;
+
+describe('a pose that is taken away and shown again while it fades out (F219)', () => {
+  const KEY = `pose:${OPAQUE_ID}`;
+  const POSE: ViewerPoseOverlay = { id: OPAQUE_ID, label: 'rank 1', structureText: LIGAND };
+  const poseCounts = (hooks: Stage['hooks']): number[] => hooks.onInfo.mock.calls.map((call) => (call[0] as { poseCount: number }).poseCount);
+
+  it('is still drawn after the fade-out it interrupted would have ended, and the page still counts it', () => {
+    const { viewer, hooks } = makeStage();
+    viewer.update(input([POSE]));
+    frames(400);
+    expect(gpu.parts.has(KEY)).toBe(true);
+    viewer.update(input([]));
+    frames(32); // two frames into the 0.24 s fade-out
+    viewer.update(input([POSE]));
+    frames(1000); // far past where the first fade-out would have ended
+    expect(gpu.parts.has(KEY), 'the renderer still holds the pose the page says is shown').toBe(true);
+    expect(gpu.log.at(-1)).not.toBe(`${KEY}:null`);
+    expect(poseCounts(hooks).at(-1)).toBe(1);
+  });
+
+  it('is the same pose, not a second one: nothing is built or uploaded again for it, and nothing is taken away', () => {
+    const { viewer } = makeStage();
+    viewer.update(input([POSE]));
+    frames(400);
+    const made = gpu.log.filter((entry) => entry === `${KEY}:set`).length;
+    viewer.update(input([]));
+    frames(32);
+    viewer.update(input([POSE]));
+    frames(1000);
+    expect(gpu.log.filter((entry) => entry === `${KEY}:set`).length).toBe(made);
+    expect(gpu.log.filter((entry) => entry === `${KEY}:null`)).toHaveLength(0);
+  });
+
+  it('draws the new coordinates when the pose comes back moved', () => {
+    const { viewer } = makeStage();
+    viewer.update(input([POSE]));
+    frames(400);
+    viewer.update(input([]));
+    frames(32);
+    viewer.update(input([{ ...POSE, structureText: LIGAND_ELSEWHERE }]));
+    frames(1000);
+    const part = gpu.parts.get(KEY) as { center: number[] } | undefined;
+    expect(part, 'the pose is drawn').toBeDefined();
+    expect(part!.center[1]).toBeGreaterThan(3); // the ligand of the second file lies 6 A along y
+  });
+
+  it('is brought back the same way where motion is reduced and the removal was at once', () => {
+    document.documentElement.setAttribute('data-motion', 'reduce');
+    try {
+      const { viewer, hooks } = makeStage();
+      viewer.update(input([POSE]));
+      frames(100);
+      viewer.update(input([]));
+      viewer.update(input([POSE])); // before a frame has taken the pose away
+      frames(1000);
+      expect(gpu.parts.has(KEY)).toBe(true);
+      expect(poseCounts(hooks).at(-1)).toBe(1);
+    } finally {
+      document.documentElement.removeAttribute('data-motion');
+    }
+  });
+
+  it('is taken out of the renderer when it is not shown again, once its fade-out has ended', () => {
+    const { viewer, hooks } = makeStage();
+    viewer.update(input([POSE]));
+    frames(400);
+    viewer.update(input([]));
+    expect(gpu.parts.has(KEY), 'still there while it fades').toBe(true);
+    frames(1000);
+    expect(gpu.parts.has(KEY)).toBe(false);
+    expect(poseCounts(hooks).at(-1)).toBe(0);
+  });
+});
+
+describe('saving an image that the GPU cannot make (F220)', () => {
+  it('answers null for every image drawn off screen, which is what the page turns into "could not be made", and does not reject', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { viewer } = makeStage();
+    viewer.update(input([{ id: OPAQUE_ID, label: 'rank 1', structureText: LIGAND }]));
+    frames(400);
+    gpu.failImage = true;
+    for (const variant of ['white', 'publication', 'transparent'] as const) await expect(viewer.snapshot(variant), variant).resolves.toBeNull();
+    // The cause is not lost with the sentence: it is in the console for whoever looks.
+    expect(error).toHaveBeenCalled();
+  });
+
+  it('answers null, not a failure, when the viewer has no context any more', async () => {
+    const { viewer } = makeStage();
+    viewer.dispose();
+    await expect(viewer.snapshot('white')).resolves.toBeNull();
+  });
+});
+
+describe('giving the WebGL context back when the viewer goes (F222)', () => {
+  it('releases the context of a viewer whose canvas has left the page, once for each context it made', () => {
+    for (let i = 1; i <= 3; i += 1) {
+      const { viewer, host, hooks } = makeStage();
+      viewer.update(input([{ id: OPAQUE_ID, label: 'rank 1', structureText: LIGAND }]));
+      frames(100);
+      expect(contexts.created).toBe(i);
+      // The page takes the canvas away (React removes the DOM, then runs the cleanup that disposes the viewer).
+      host.remove();
+      viewer.dispose();
+      viewer.dispose(); // asking twice gives nothing back twice
+      expect(contexts.released, `after ${i} viewers`).toBe(i);
+      // Giving the context back must not read as the browser losing it: the viewer is gone and says nothing more.
+      expect(hooks.onLifecycle).not.toHaveBeenCalledWith('lost');
+    }
+    expect(contexts.created).toBe(contexts.released);
+  });
+
+  // N010: a viewer that cannot be made has no dispose to give its context back; the stage that failed is taken out of the page and Try again makes a new canvas.
+  it('gives the context back when the renderer cannot be made, and still says why', () => {
+    gpu.failConstruct = true;
+    expect(() => makeStage()).toThrow('the shaders did not compile');
+    expect(contexts.created).toBe(1);
+    expect(contexts.released).toBe(1);
+  });
+
+  it('keeps the context of a canvas that is still in the page: it can be given to a new viewer, which a context lost on purpose could not serve', () => {
+    const { viewer, host } = makeStage();
+    viewer.update(input([]));
+    frames(100);
+    viewer.dispose();
+    expect(contexts.released).toBe(0);
+    expect(host.isConnected).toBe(true);
+  });
+});
+
+describe('a prepared receptor, whose ions are ATOM records (F218)', () => {
+  it('tells the legend about its metals, which are drawn', () => {
+    const { viewer, hooks } = makeStage();
+    // The prepared receptor is a PDBQT converted to PDB: the zinc of the demo protein is an ATOM record there.
+    viewer.update(input([], { structureText: RECEPTOR.replace(/^HETATM/gm, 'ATOM  ') }));
+    const info = hooks.onInfo.mock.calls.at(-1)![0] as { cofactors: string[] };
+    expect(info.cofactors).toEqual(['ZN']);
+    expect(gpu.parts.has('receptor')).toBe(true);
+  });
+});

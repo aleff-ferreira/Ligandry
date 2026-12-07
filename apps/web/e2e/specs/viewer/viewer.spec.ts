@@ -307,7 +307,9 @@ test.describe('the 3D viewer: measuring and the keyboard', () => {
       await page.keyboard.press('Enter');
     }
     await expect(page.locator('[data-viewer-hud]')).toHaveText(/Angle \d+\.\d°$/, { timeout: 30_000 });
-    await expect.poll(async () => (await live(page).textContent()) ?? '', { timeout: 30_000 }).toMatch(/^Angle \d+\.\d degrees at [A-Z][a-z]? \S+ benznidazole-1, between [A-Z][a-z]? \S+ benznidazole-1 and [A-Z][a-z]? \S+ benznidazole-1\.$/);
+    // The pose is said by its label ("rank 1"), never by its id: the server's ids are a hash and a number (F217). The mock API gives
+    // readable ids, so the label is what these two specs have to find in the sentence, and the id what they have to miss.
+    await expect.poll(async () => (await live(page).textContent()) ?? '', { timeout: 30_000 }).toMatch(/^Angle \d+\.\d degrees at [A-Z][a-z]? \S+ rank 1, between [A-Z][a-z]? \S+ rank 1 and [A-Z][a-z]? \S+ rank 1\.$/);
     // Escape clears the picks and leaves the focus where it is; the readout goes.
     await page.keyboard.press('Escape');
     await expect(page.locator('[data-viewer-hud]')).not.toContainText('Angle');                 // the box lines stay; the measurement goes
@@ -330,7 +332,7 @@ test.describe('the 3D viewer: measuring and the keyboard', () => {
     await openMolecule(page);
     await stage(page).focus();
     await page.keyboard.press(']');
-    await expect.poll(async () => (await live(page).textContent()) ?? '', { timeout: 30_000 }).toMatch(/^Atom 1 of \d+: benznidazole-1 · [A-Z][a-z]? \S+ · -?\d+\.\d\d, -?\d+\.\d\d, -?\d+\.\d\d Å$/);
+    await expect.poll(async () => (await live(page).textContent()) ?? '', { timeout: 30_000 }).toMatch(/^Atom 1 of \d+: rank 1 · [A-Z][a-z]? \S+ · -?\d+\.\d\d, -?\d+\.\d\d, -?\d+\.\d\d Å$/);
     const total = Number(/of (\d+):/.exec((await live(page).textContent()) ?? '')![1]);
     expect(total).toBeGreaterThan(20);
     // The tooltip carries the same words next to the ringed atom, for anyone looking.

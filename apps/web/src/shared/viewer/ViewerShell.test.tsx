@@ -91,6 +91,63 @@ describe('ViewerShell without WebGL 2', () => {
     await user.keyboard('{ArrowUp}');
     await waitFor(() => expect(document.querySelector('[data-live-region="polite"]')?.textContent).toBe('Box now 20.0 by 20.0 by 20.0 angstrom, 41 points on the long axis'));
   });
+
+  it('keeps the text summary the spec promises: what the file holds, the box and the poses, in words, where the canvas would have been (F223)', () => {
+    render(<ViewerShell webgl2Available={false} structureText={SAMPLE_PDB} box={BOX} poses={[{ id: 'p1', label: 'pose 1', structureText: POSE, engine: 'gnina' }]} />);
+    const summary = document.querySelector('[data-viewer-summary]');
+    expect(summary, 'the summary is on the page').not.toBeNull();
+    expect(summary!.textContent).toBe('1 chain, 3 atoms. Box 20.0 × 20.0 × 20.0 Å. Docked ligand: pose 1.');
+    expect(screen.getByText(/3D view needs WebGL 2/)).toBeTruthy();
+    expect(document.querySelector('[data-viewer-fallback]')!.getAttribute('role')).toBeNull();
+  });
+
+  // N011: the light reader of this module counted every ATOM and HETATM record (waters, the alternate positions of an atom, the atoms of later models) and only the
+  // chains that have a C-alpha, so the summary of the same file said other numbers than the view does when it can draw (stats of the viewer's own reader).
+  it('N011: counts the atoms and the chains of the file the way the view does: no water, one position of an atom, the first model, every protein chain', () => {
+    const file = [
+      'MODEL        1',
+      SAMPLE_PDB,
+      'HETATM    4  O   HOH A 600      20.000  20.000  20.000  1.00 20.00           O',
+      'HETATM    5  O   HOH A 601      21.000  20.000  20.000  1.00 20.00           O',
+      'ATOM      6  N  AVAL A   3      14.000  12.000  14.000  1.00 20.00           N',
+      'ATOM      7  N  BVAL A   3      14.100  12.000  14.000  1.00 20.00           N',
+      'ATOM      8  C1  LIG B   1       1.000   2.000   3.000  1.00  0.00           C',
+      'ENDMDL',
+      'MODEL        2',
+      'ATOM      1  CA  ALA A   1      10.500  12.000  14.000  1.00 20.00           C',
+      'ENDMDL',
+    ].join('\n');
+    render(<ViewerShell webgl2Available={false} structureText={file} />);
+    // atoms 1, 2, 3, 6 and 8 (the water, the B position and the second model are not counted); chains A and B (B has no C-alpha, and is a chain)
+    expect(document.querySelector('[data-viewer-summary]')!.textContent).toBe('2 chains, 5 atoms.');
+  });
+
+  it('says what a molecule alone holds, and says nothing when there is nothing to say', () => {
+    const { rerender } = render(<ViewerShell webgl2Available={false} structureText={POSE} />);
+    expect(document.querySelector('[data-viewer-summary]')!.textContent).toBe('1 atom in the file.');
+    rerender(<ViewerShell webgl2Available={false} />);
+    expect(document.querySelector('[data-viewer-summary]')).toBeNull();
+    expect(screen.getByText(/3D view needs WebGL 2/)).toBeTruthy();
+  });
+});
+
+describe('the grid points the box announcement states (F221)', () => {
+  // The run builds an even number of intervals (AutoGrid wants even counts) and a map holds one point more than that: 31.0 A at
+  // 0.375 A is 84 intervals, 85 points. The announcement used to round the edge over the spacing and add one: 84.
+  it.each([
+    { shown: '31.0', edge: 31, points: 85 },
+    { shown: '26.3', edge: 26.3, points: 73 },
+    { shown: '20.0', edge: 20, points: 55 },
+    { shown: '30.0', edge: 30, points: 81 },
+    { shown: '22.5', edge: 22.5, points: 61 },
+    { shown: '31.5', edge: 31.5, points: 85 },
+  ])('says an edge of $shown A is $points grid points on the long axis at 0.375 A', async ({ shown, edge, points }) => {
+    const user = userEvent.setup();
+    render(<ViewerShell webgl2Available={false} box={{ center: [0, 0, 0], size: [edge, 12, 12] }} spacing={0.375} onBoxChange={vi.fn()} />);
+    screen.getByRole('button', { name: 'Centre' }).focus();
+    await user.keyboard('{ArrowUp}');
+    await waitFor(() => expect(document.querySelector('[data-live-region="polite"]')?.textContent).toBe(`Box now ${shown} by 12.0 by 12.0 angstrom, ${points} points on the long axis`));
+  });
 });
 
 describe('ViewerShell with WebGL 2', () => {
@@ -167,19 +224,55 @@ describe('ViewerShell with WebGL 2', () => {
     expect(screen.queryByRole('button', { name: '+X face' })).toBeNull();
   });
 
-  it('falls back to the honest message when the context cannot be made', async () => {
+  // The stage failing to start is not the browser lacking WebGL 2 (the chunk may not have loaded, the context may have failed once):
+  // the person is not told the browser "does not offer it", and is given a way to try again (F223). These two used to expect the
+  // no-WebGL 2 sentence, which is untrue of a failure.
+  it('says the view could not be started, not that WebGL 2 is missing, when the context cannot be made', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     mocks.failToCreate = true;
     render(<ViewerShell webgl2Available structureText={SAMPLE_PDB} />);
-    await waitFor(() => expect(screen.getByText(/3D view needs WebGL 2/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/The 3D view could not be started/)).toBeTruthy());
+    expect(logged, 'the cause is not swallowed').toHaveBeenCalled();
+    // It appears after the page is up, so a screen reader is told; the no-WebGL sentence is there from the first paint and is not.
+    expect(document.querySelector('[data-viewer-fallback]')!.getAttribute('role')).toBe('status');
+    expect(screen.queryByText(/needs WebGL 2/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
     expect(document.querySelector('canvas')).toBeNull();
   });
 
-  it('falls back when the controller reports a failure', async () => {
-    render(<ViewerShell webgl2Available structureText={SAMPLE_PDB} />);
+  it('says the same when the controller reports a failure, and keeps the text summary under it', async () => {
+    render(<ViewerShell webgl2Available structureText={SAMPLE_PDB} box={BOX} />);
     const { options } = await controller();
     act(() => options.hooks.onLifecycle('failed'));
-    expect(screen.getByText(/3D view needs WebGL 2/)).toBeTruthy();
+    expect(screen.getByText(/The 3D view could not be started/)).toBeTruthy();
+    expect(screen.queryByText(/needs WebGL 2/)).toBeNull();
+    expect(document.querySelector('[data-viewer-summary]')!.textContent).toBe('1 chain, 3 atoms. Box 20.0 × 20.0 × 20.0 Å.');
     expect(document.querySelector('canvas')).toBeNull();
+  });
+
+  it('starts the stage again when the person asks, where the first start failed, and drops the sentence', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const user = userEvent.setup();
+    mocks.failToCreate = true;
+    render(<ViewerShell webgl2Available structureText={SAMPLE_PDB} />);
+    const retry = await screen.findByRole('button', { name: 'Try again' });
+    mocks.failToCreate = false; // whatever stopped it has passed
+    await user.click(retry);
+    await controller();
+    expect(screen.queryByText(/could not be started/)).toBeNull();
+    expect(document.querySelector('canvas')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    await waitFor(() => expect(lastInput().structureText).toBe(SAMPLE_PDB));
+  });
+
+  it('says it could not be started again, with the same way to try, when the second start fails too', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const user = userEvent.setup();
+    mocks.failToCreate = true;
+    render(<ViewerShell webgl2Available structureText={SAMPLE_PDB} />);
+    await user.click(await screen.findByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.getByText(/The 3D view could not be started/)).toBeTruthy());
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
   });
 
   it('covers a lost context with the same sentence and takes it away when the context is back', async () => {
@@ -339,6 +432,25 @@ describe('ViewerShell with WebGL 2', () => {
     rerender(<ViewerShell webgl2Available />);
     expect(screen.getByText('Structure coordinates will appear here once loaded.')).toBeTruthy();
   });
+
+  it('keeps its stage, and the context behind it, while a structure is fetched again in place of the old one (F222)', async () => {
+    const { rerender } = render(<ViewerShell webgl2Available structureText={SAMPLE_PDB} />);
+    const { viewer } = await controller();
+    // The page asked for another structure (the Original and As prepared switch of the target report): the old text is gone, the
+    // new one is not here yet. A stage that went and came back would make a new canvas and a new WebGL context each time.
+    rerender(<ViewerShell webgl2Available loading />);
+    expect(document.querySelector('canvas')).not.toBeNull();
+    expect(screen.getByText('Loading the structure...')).toBeTruthy();
+    rerender(<ViewerShell webgl2Available structureText={SAMPLE_PDB} />);
+    expect(mocks.created).toHaveLength(1);
+    expect(viewer.dispose).not.toHaveBeenCalled();
+    // Nothing came after all: the stage goes, with the words for a view that has nothing to show.
+    rerender(<ViewerShell webgl2Available loading />);
+    rerender(<ViewerShell webgl2Available />);
+    expect(document.querySelector('canvas')).toBeNull();
+    expect(viewer.dispose).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Structure coordinates will appear here once loaded.')).toBeTruthy();
+  });
 });
 
 
@@ -438,6 +550,23 @@ describe('ViewerShell tools (measure, images, link, full screen, renderer, bond 
     await user.click(screen.getByRole('button', { name: 'Save image' }));
     await user.click(screen.getByRole('button', { name: /Transparent background/ }));
     await waitFor(() => expect(document.querySelector('[data-live-region="polite"]')?.textContent).toBe('The image could not be made in this browser.'));
+  });
+
+  it('says so, and stops saying it is preparing, when making the image fails outright (F220)', async () => {
+    const user = userEvent.setup();
+    render(<ViewerShell webgl2Available structureText={SAMPLE_PDB} />);
+    const { viewer } = await controller();
+    // The live region outlives a test: what an earlier one said must not pass for what this one says.
+    const live = () => document.querySelector('[data-live-region="polite"]');
+    if (live()) live()!.textContent = '';
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    // A GPU that cannot allocate the target makes the controller's snapshot reject (or a controller other than ours: the shell does not trust it to answer null).
+    viewer.snapshot!.mockRejectedValue(new Error('viewer: the image target is not complete'));
+    await user.click(screen.getByRole('button', { name: 'Save image' }));
+    await user.click(screen.getByRole('button', { name: /Publication/ }));
+    await waitFor(() => expect(live()?.textContent).toBe('The image could not be made in this browser.'));
+    expect(screen.queryByText('Preparing the image...')).toBeNull();
+    expect(logged).toHaveBeenCalled();
   });
 
   it('copies the link of the page, says the camera is not in it, and announces it', async () => {

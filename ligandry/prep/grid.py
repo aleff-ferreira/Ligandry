@@ -29,6 +29,7 @@ _FILE = re.compile(r"\bfile=(\S+)")
 _BANNER = re.compile(r"AutoGrid\s+(\d+\.\d+[\w.]*)")
 _NEINT = re.compile(r"NEINT=(\d+)")
 A_DIV = 128                                      # AutoGrid's distance-table resolution (entries per angstrom)
+PAIR_TOLERANCE = 1e-3                            # of a pair of grid intervals: 0.001 A at 0.5 A spacing, above the four-decimal rounding of a snapped size
 _CACHE_VERSION = "1"
 _GLUE = re.compile(r"^(CG|G)\d+$")                # Meeko's ring-closure pseudo-atom types
 
@@ -41,7 +42,10 @@ class GridSpec:
 
     @classmethod
     def from_box(cls, box: Box, spacing: float = 0.375) -> "GridSpec":
-        npts = tuple(max(2, 2 * math.ceil(s / spacing / 2)) for s in box.size)     # AutoGrid wants even counts
+        # AutoGrid wants even counts. A size that is already a whole number of spacing pairs (`pocket.snap_size` rounds it to
+        # four decimals) must not gain a pair from floating-point noise (8.4 / 0.3 is 28.000000000000004): the grid a run builds
+        # is the box the page reported, for any spacing.
+        npts = tuple(max(2, 2 * math.ceil(s / spacing / 2 - PAIR_TOLERANCE)) for s in box.size)
         return cls(tuple(float(c) for c in box.center), npts, spacing)             # type: ignore[arg-type]
 
     @property
@@ -56,6 +60,7 @@ class GridMaps:
     ligand_types: Tuple[str, ...]
     grid: GridSpec
     provenance: Dict[str, object] = field(default_factory=dict)    # AutoGrid version and vdW/H-bond cutoff
+    built: bool = False                              # `ensure_grid` ran AutoGrid for these maps (False: they were found in the cache)
 
     @property
     def directory(self) -> Path:
@@ -211,6 +216,10 @@ def ensure_grid(receptor_pdbqt: Path, grid: GridSpec, cache_dir: Path, autogrid4
     if meta.is_file():
         if log:
             log(f"using cached grid maps {key}")
+        try:
+            os.utime(dest)                       # Storage cleans maps "unused for 30 days" by this folder's mtime: a hit is a use (F126)
+        except OSError:
+            pass
         saved = json.loads(meta.read_text())
         return GridMaps(dest / saved["fld"], types, grid, saved.get("provenance", {}))
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -227,4 +236,4 @@ def ensure_grid(receptor_pdbqt: Path, grid: GridSpec, cache_dir: Path, autogrid4
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
-    return GridMaps(dest / built.fld.name, types, grid, built.provenance)
+    return GridMaps(dest / built.fld.name, types, grid, built.provenance, built=True)

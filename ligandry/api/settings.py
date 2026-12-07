@@ -3,8 +3,10 @@
 The document is the one of 4.23, field for field. `PUT` takes a partial document (JSON merge patch: a `null` resets a
 value to its default) and answers with the full document; `If-Match` against `etag` guards against two tabs writing
 over each other (412 with the current document under `current`). Secrets are write-only: `network.github_token` is
-accepted and never returned (`network.github_token_set` says one is stored), and turning `advanced.lan_access` on
-returns `lan_token` once, in that response only (SEC-1). Policies live at `/api/settings/policies` (B3, plan.py).
+accepted and never returned (`network.github_token_set` says one is stored), and so is the password of a proxy: it is
+taken out of `network.proxy_url` (`http://user:password@host:port`), kept with the secrets, and the address comes back
+without it (`network.proxy_auth_set` says one is stored). Turning `advanced.lan_access` on returns `lan_token` once, in
+that response only (SEC-1). Policies live at `/api/settings/policies` (B3, plan.py).
 """
 
 from __future__ import annotations
@@ -12,9 +14,10 @@ from __future__ import annotations
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Header, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .. import settings as store
+from ..messages import load as load_messages
 from . import machine
 from .errors import LigandryError
 
@@ -76,11 +79,12 @@ class Mirrors(BaseModel):
 
 
 class NetworkSettings(BaseModel):
-    proxy_url: Optional[str] = None
+    proxy_url: Optional[str] = Field(None, description="the proxy address without its credentials, which are write-only")
     no_proxy: Optional[str] = None
     ca_file: Optional[str] = None
     mirrors: Mirrors
     github_token_set: bool = Field(description="a token is stored; the token itself is never returned")
+    proxy_auth_set: bool = Field(description="a proxy user name and password are stored; they are never returned")
     work_offline: bool
 
 
@@ -94,6 +98,7 @@ class Privacy(BaseModel):
     msa_server: bool
     update_checks: Literal["manual"]
     model_downloads: bool
+    compound_lookup: bool = Field(description="a compound name, CAS number or CID may be sent to PubChem when you look it up")
     sends: List[Send] = Field(description="every feature that contacts a host and the exact thing it sends")
 
 
@@ -120,6 +125,9 @@ class SettingsDoc(BaseModel):
     privacy: Privacy
     advanced: Advanced
     about: About
+    not_applied: Dict[str, str] = Field(description="the settings that are stored and shown but that nothing in this version reads, by dotted path "
+                                                    "(`privacy.model_downloads`), each with one plain sentence saying so: the page keeps their "
+                                                    "controls disabled and prints the sentence beside them (UX_SPEC 0.6)")
     updated_at: str
     etag: str
 
@@ -163,12 +171,24 @@ class MirrorsPatch(_Partial):
 
 
 class NetworkPatch(_Partial):
-    proxy_url: Optional[str] = None
+    proxy_url: Optional[str] = Field(None, description="`http://[user[:password]@]host[:port]`; the credentials are taken out and "
+                                                       "kept write-only, and a blank value or `null` clears the proxy with them")
     no_proxy: Optional[str] = None
     ca_file: Optional[str] = None
     mirrors: Optional[MirrorsPatch] = None
     github_token: Optional[str] = Field(None, description="write-only; an empty string clears the stored token")
     work_offline: Optional[bool] = None
+
+    @field_validator("proxy_url")
+    @classmethod
+    def _an_http_proxy(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or not value.strip():
+            return None
+        try:
+            store.split_proxy_url(value)
+        except store.ProxyUrlError as exc:
+            raise ValueError(str(exc)) from None          # the text may hold a password: only the rule is named
+        return value.strip()
 
 
 class PrivacyPatch(_Partial):
@@ -176,6 +196,7 @@ class PrivacyPatch(_Partial):
     msa_server: Optional[bool] = None
     update_checks: Optional[Literal["manual"]] = None
     model_downloads: Optional[bool] = None
+    compound_lookup: Optional[bool] = None
 
 
 class AdvancedPatch(_Partial):
@@ -203,8 +224,15 @@ def _detected() -> Dict[str, Any]:
             "source": "sched_getaffinity" if info.cpu_affinity else "os.cpu_count"}
 
 
+def not_applied_words() -> Dict[str, str]:
+    """`{setting: one plain sentence}` for every setting that is stored and shown but read by nothing (`settings.NOT_APPLIED`; its own text is
+    for the developer). The words are the catalogue's, `ui.settings.not_applied.<setting with the dots as underscores>`."""
+    cat = load_messages()
+    return {leaf: cat.text("ui.settings.not_applied." + leaf.replace(".", "_")) for leaf in store.NOT_APPLIED}
+
+
 def _document() -> Dict[str, Any]:
-    return store.document(detected=_detected())
+    return {**store.document(detected=_detected()), "not_applied": not_applied_words()}
 
 
 @router.get("", response_model=SettingsDoc)
@@ -222,6 +250,12 @@ def put_settings(body: SettingsPatch, response: Response, if_match: Optional[str
     network = patch.get("network")
     if isinstance(network, dict) and "github_token" in network:
         secrets["github_token"] = network.pop("github_token")
+    if isinstance(network, dict) and "proxy_url" in network:
+        # Writing the address replaces the credentials with the ones it carries (none clears them): a password never
+        # follows an address it was not typed with. The address is kept without them, the password with the secrets.
+        address, credentials = (store.split_proxy_url(network["proxy_url"]) if network["proxy_url"] else (None, None))
+        network["proxy_url"] = address
+        secrets["proxy_auth"] = credentials
     try:
         _, lan_token = store.apply(patch, if_match=if_match, secrets=secrets)
     except store.EtagMismatch as exc:

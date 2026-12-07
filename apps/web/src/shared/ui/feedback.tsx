@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useMemo, useR
 import type { AppError } from '../api';
 import { announce, formatElapsed, formatPercent } from '../lib';
 import { copy } from '../messages';
-import { Button, IconButton } from './Button';
+import { Button, IconButton, useCopy } from './Button';
 import { cn } from './cn';
 import { ContourField } from './ContourField';
 import { StateGlyph, isFilledMark, stateTextClass, type StateKind } from './StateGlyph';
@@ -280,7 +280,9 @@ export interface ErrorPanelProps {
 /** Four parts, always: what happened, why, what it affects, what to do; plus the code in mono and Copy details (2.9, 9.4). */
 export function ErrorPanel({ error, actions, alert = false, className }: ErrorPanelProps) {
   const id = useId();
-  const [copied, setCopied] = useState(false);
+  const { copied, copyText } = useCopy();
+  // When the browser will not copy (no Clipboard API on plain http, a refused permission) the details are shown to be selected and copied by hand.
+  const [copyFailed, setCopyFailed] = useState(false);
   const details = () => (error.details ? error.details() : [error.code, error.title, error.cause_text, error.effect, error.todo, error.raw].filter(Boolean).join('\n'));
   useEffect(() => {
     if (alert) announce(error.title, { politeness: 'assertive' });
@@ -318,12 +320,25 @@ export function ErrorPanel({ error, actions, alert = false, className }: ErrorPa
               <Button
                 size="sm"
                 onClick={() => {
-                  void navigator.clipboard.writeText(details()).then(() => setCopied(true));
+                  void copyText(details()).then((ok) => setCopyFailed(!ok));
                 }}
               >
                 {copied ? copy('ui.action.copied') : copy('ui.action.copy_details')}
               </Button>
             </div>
+            {copyFailed ? (
+              <div className="mt-2 space-y-1" role="status">
+                <p className="text-sm text-ink-2">{copy('ui.error.copy_failed')}</p>
+                <textarea
+                  readOnly
+                  rows={4}
+                  aria-label={copy('ui.error.details_label')}
+                  className="control mono h-auto w-full resize-y py-2 text-xs"
+                  value={details()}
+                  onFocus={(event) => event.currentTarget.select()}
+                />
+              </div>
+            ) : null}
           </div>
           {error.raw ? (
             <blockquote className="mono rounded-1 border-l-2 border-line-2 bg-inset p-2 text-xs text-ink-2">

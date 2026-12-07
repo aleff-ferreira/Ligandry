@@ -1,10 +1,16 @@
 """Named Policies: a saved, visible answer to one class of Decision (UX_SPEC 2.8, API_CONTRACT 7.9).
 
-Allowed classes and answers (the contract's words): `over_limit` (`skip_and_list` | `fail_visibly` | `pause_and_ask`;
+Allowed classes and answers (the contract's words): `over_limit` (`skip_and_list` | `fail_visibly`;
 it answers `over_limit` and `over_limit_remainder` as one class), `supplied_pdbqt` (`re_prepare_when_structure_else_ask`),
 `engine_cannot_honour` (`run_with_change` | `skip_for_engine`). A Policy never answers `rigid_ack`, `hetero_group`,
 `msa_server`, `box_conflict`, `nonstandard_residue` or `metal_model` (422 `POLICY_CLASS`): those have no safe pre-answer. There is no
 default Policy; a Policy applies only when a draft lists it, and the Plan, the Sentence and the Record name it.
+
+`pause_and_ask` was an answer of the `over_limit` class until December 2026 and nothing could carry it out: a screen cannot wait for a
+Decision. It is not accepted any more (422 `E_VALIDATION`), and a Policy an earlier version saved with it is not loaded: `PolicyStore.load`
+skips a row that no longer fits the model, like any damaged row, so the Policies list is not broken by it, a draft that still lists it is
+told the Policy no longer exists (`E_POLICY_UNKNOWN`) and its Decision stays open. The next write of the Policies leaves the row out of the
+file; saving a Policy again under the same name gives it an answer that works.
 """
 
 from __future__ import annotations
@@ -21,9 +27,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from .models import AnsweredBy, Decision
 
 PolicyClass = Literal["over_limit", "supplied_pdbqt", "engine_cannot_honour"]
-FORBIDDEN_CLASSES = ("rigid_ack", "hetero_group", "msa_server", "box_conflict", "nonstandard_residue", "metal_model")
+FORBIDDEN_CLASSES = ("rigid_ack", "hetero_group", "msa_server", "box_conflict", "nonstandard_residue", "metal_model", "salts")
 ANSWERS: Dict[str, List[str]] = {
-    "over_limit": ["skip_and_list", "fail_visibly", "pause_and_ask"],
+    "over_limit": ["skip_and_list", "fail_visibly"],
     "supplied_pdbqt": ["re_prepare_when_structure_else_ask"],
     "engine_cannot_honour": ["run_with_change", "skip_for_engine"],
 }
@@ -31,7 +37,6 @@ ANSWERS: Dict[str, List[str]] = {
 OPTION_FOR: Dict[str, Dict[str, Optional[str]]] = {
     "skip_and_list": {"over_limit": "skip_engine", "over_limit_remainder": "skip_and_list"},
     "fail_visibly": {"over_limit": "fail_visibly", "over_limit_remainder": "fail_visibly"},
-    "pause_and_ask": {"over_limit": None, "over_limit_remainder": "pause_and_ask"},
     "re_prepare_when_structure_else_ask": {"supplied_pdbqt": "re_prepare"},
     "run_with_change": {"engine_cannot_honour": "run_with_change"},
     "skip_for_engine": {"engine_cannot_honour": "skip_engine"},
@@ -123,7 +128,7 @@ def apply_policies(decisions: List[Decision], policies: Dict[str, Policy], chose
     (`{decision_id, policy_id, policy_name, option}`, API_CONTRACT 7.2).
 
     `supplied_pdbqt` with `re_prepare_when_structure_else_ask` re-prepares when a structure exists and otherwise leaves
-    the Decision open; `pause_and_ask` answers only the remainder radio and leaves a concrete over-limit Decision open.
+    the Decision open.
     """
     applied = []
     by_class = {policies[pid].decision_class: policies[pid] for pid in chosen if pid in policies}

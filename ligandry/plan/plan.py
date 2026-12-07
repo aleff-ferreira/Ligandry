@@ -14,16 +14,24 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import os
 import random
+import re
 import statistics
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from .. import settings as _settings
 from ..engines import REGISTRY, BatchEngine, BatchSpec, Box, Engine, JobSpec, Ligand
+from ..engines import params as _engine_params
+from ..engines import rules as _rules
 from ..engines.base import known_version
 from ..library import protonation_receipt
+from ..libstore import DUPLICATES_RULE
+from ..messages import load as _catalogue
 from ..paths import get_data, get_home
 from ..prep.grid import DEFAULT_LIGAND_TYPES, GridSpec, grid_key, pdbqt_atom_types, supplied_grid_hash
 from ..prep.ligands import tool_versions, worker_python, worker_script
@@ -35,14 +43,15 @@ from . import copy, decisions as D
 from .audit import (FULL_AUDIT_MAX, SAMPLE_METHOD, AuditJob, cached_audits, expected_for, job_for_key, ligand_dir, options_key,
                     set_hash, start_audit, stratified_sample)
 from .limits import MAX_SPACING, QUALITY_BANDS, Limits, engine_limits
-from .metals import zinc_exposure
+from .metals import na_tz_check, zinc_exposure, zinc_in_supplied_maps
 from .models import (Ack, AuditDoc, Bucket, CommandDoc, Decision, DeviceDoc, Draft, EffectiveParam, EngineCell, EngineCounts,
                      EngineEstimate, EnginePlan, Estimates, Fix, FlexPlan, FlexSummary, FrozenSummary, GninaInput, Histogram,
                      InputRef, LedgerRow, LimitsModel, Notice, PerEngineEstimate, PerEngineFlex, Plan, PlanMolecules, PlanTarget,
                      PrepCell, PresetDoc, QualityBands, Range, Readiness, Reproducibility, SentenceToken, Step, Subject,
                      TrustChecksDoc, RIGID_ACK_TEXT_VERSION)
 from .policies import PolicyStore, apply_policies
-from .presets import PRESET_NAMES, effective_params, preset_id, preset_values, rate
+from .presets import (PRESET_NAMES, bucket_overlay, bucket_settings, effective_params, last_band_values, msa_of_answer, preset_id, preset_values, rate,
+                      seconds_per_molecule)
 from .sentence import fmt_duration, fmt_molecules, headline, join_names, methods, plain, sentence
 from .store import content_hash
 
@@ -59,7 +68,7 @@ HONOURS: Dict[str, Dict[str, Dict[str, str]]] = {   # engine -> reads_file -> re
     "vina-gpu": {"pdbqt": {"free_bonds": "honoured", "opened_macrocycle": "changed", "frozen_bonds": "honoured", "rigid_body": "honoured"}},
 }
 INTERNAL = {k: "n/a" for k in HONOUR_KEYS}
-UNVERIFIED_ENGINES = {"vina-gpu", "boltz2", "dynamicbind"}
+UNVERIFIED_ENGINES = {"vina-gpu", "boltz2", "dynamicbind", "cellgemma"}
 PROTONATION_NOTE = ("Docking uses each molecule in the charge state supplied in the selected set. "
                     "The Protonation tool can calculate alternative states before docking.")
 # the words of the per-engine status cells (UX_SPEC 5.5): internal kind -> (CellStatus, final copy)
@@ -102,10 +111,26 @@ class ReceptorInfo:
     hydrogens_will_add: Optional[bool] = None
     has_reference: bool = False
     redock: Optional[Dict[str, Any]] = None
+    selected_waters: List[str] = field(default_factory=list)     # the waters kept when `water_choice` is `selected`: the Methods paragraph names them
+    metal_warnings: List[dict] = field(default_factory=list)     # what the preparation said about histidines that bind a metal (`prepared.metal_warnings`)
+    tool_versions: Dict[str, str] = field(default_factory=dict)  # the versions of PDB2PQR and PROPKA the preparation card names (`prepared.tool_versions`), the ones it knows
 
 
 def file_sha(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def audit_seconds(job: Any) -> Optional[float]:
+    """How long an audit job took: the job's own duration, measured with a monotonic clock, or (for a job that has none) the wall-clock
+    difference of its start and finish. Never negative, because the wall clock can step back during a job."""
+    if not job:
+        return None
+    seconds = getattr(job, "seconds", None)
+    if seconds is None:
+        if not getattr(job, "finished", None) or getattr(job, "started", None) is None:
+            return None
+        seconds = job.finished - job.started
+    return round(max(0.0, seconds), 2)
 
 
 def default_receptor_resolver(target) -> Optional[ReceptorInfo]:
@@ -176,7 +201,12 @@ def default_receptor_resolver(target) -> Optional[ReceptorInfo]:
                             {k: v for k, v in (choices.get("hetero") or {}).items() if v},
                             as_supplied=as_supplied, water_choice="keep" if as_supplied else choices.get("waters", "remove"),
                             ions=ions, histidines=histidines, hydrogens_will_add=hydrogens_will_add,
-                            has_reference=has_reference, redock=doc.get("redock"))
+                            has_reference=has_reference, redock=doc.get("redock"),
+                            selected_waters=[] if as_supplied or choices.get("waters") != "selected" else list(choices.get("selected_waters") or []),
+                            metal_warnings=[] if as_supplied or prepared.get("state") != "done"            # a preparation that is stale is not the protein the plan uses
+                            else [dict(w) for w in prepared.get("metal_warnings") or [] if isinstance(w, dict)],
+                            tool_versions={} if as_supplied or prepared.get("state") != "done"
+                            else {k: str(v) for k, v in (prepared.get("tool_versions") or {}).items() if k in PROTEIN_TOOLS and v})
     if target.path and Path(target.path).is_file():
         return ReceptorInfo(Path(target.path), Path(target.path).name, file_sha(Path(target.path)))
     return None
@@ -351,6 +381,125 @@ def _drawn_neutral_names(draft: Draft, active: Sequence[Ligand], ctx: PlanContex
             return []
 
 
+REPEATS_LISTED = 8                      # entries the sentence of `X-LIG-DUPLICATES` names; the first 50 names travel in `ligands`
+
+
+def _library_repeats(draft: Draft, ctx: PlanContext) -> Tuple[int, List[Dict[str, Any]], int]:
+    """How many entries the molecule set left out as repeats of an earlier entry, the first 50 of them, and the rule that marked
+    them (`libstore.DUPLICATES_RULE`; a set made before files were compared by content says 1)."""
+    lib_id = draft.molecules.library_id
+    if not lib_id:
+        return 0, [], DUPLICATES_RULE
+
+    def read(store: Any) -> Tuple[int, List[Dict[str, Any]], int]:
+        return (store.count("duplicate_of IS NOT NULL"), store.rows("duplicate_of IS NOT NULL", limit=50),
+                int(store.get_meta("duplicates_rule", 1)))
+
+    try:
+        from ..api.libraries import _dir, _store
+        return read(_store(_dir(lib_id)))
+    except Exception:                                          # noqa: BLE001  a mocked load_library: look in the plan's own data folder
+        sqlite_path = ctx.data_dir / "libraries" / lib_id / "set.sqlite"
+        if not sqlite_path.is_file():
+            return 0, [], DUPLICATES_RULE
+        try:
+            from ..libstore import LibStore
+            local_store = LibStore(sqlite_path)
+            try:
+                return read(local_store)
+            finally:
+                local_store.close()
+        except Exception:                                      # noqa: BLE001
+            return 0, [], DUPLICATES_RULE
+
+
+CHECK_STATES = {"pending": "has not run", "failed": "did not finish", "cancelled": "was stopped", "interrupted": "was interrupted",
+                "running": "is still running"}
+
+
+def _library_checks(draft: Draft, ctx: PlanContext) -> Tuple[Optional[str], List[str]]:
+    """(the state of the molecule set's check, the names of the entries that are salts nobody chose a treatment for), read from the set itself.
+
+    The state is `done` for a set that was checked and the words of `libraries._validation_state` for one that was not; None when the set cannot be
+    read here (a mocked loader, no set): nothing is claimed either way. The salts are the entries with several pieces (`fragments` > 1) that are selected
+    and have no `salt_choice`."""
+    lib_id = draft.molecules.library_id
+    if not lib_id:
+        return None, []
+
+    def read(store: Any, state: str) -> Tuple[Optional[str], List[str]]:
+        return state, store.names("selected=1 AND fragments > 1 AND salt_choice IS NULL")
+
+    try:
+        from ..api.libraries import _dir, _store, _validation_state
+        store = _store(_dir(lib_id))
+        return read(store, _validation_state(store)[1])
+    except Exception:                                          # noqa: BLE001  a mocked load_library, or a set that cannot be opened: nothing is claimed
+        return None, []
+
+
+CONTROL_ROLES = ("control_binder", "control_nonbinder")
+
+
+def library_control_roles(library_id: str, names: Sequence[str]) -> Dict[str, str]:
+    """name -> `control_binder` or `control_nonbinder` for those of `names` the molecule set flags that way now (a name with no flag is not in it). The Plan
+    keeps what it saw when it was made and Start compares it with this (`gate.stale_inputs`): a control flagged the other way, or un-flagged, in between
+    is a change the person has not reviewed (N023). Raises when the set cannot be read."""
+    wanted = set(names)
+    if not wanted:
+        return {}
+    from ..api.libraries import _dir, _store
+    rows = list(_store(_dir(library_id)).iter_columns(("name", "role"), where="role IS NOT NULL"))
+    return {name: role for name, role in rows if name in wanted and role in CONTROL_ROLES}
+
+
+def _controls_without_role_notice(library_id: str, names: List[str]) -> Notice:
+    """`X-CONTROL-NO-ROLE`: a control with no flag counts as a binder in the hit gate and the ROC AUC (`results.control_kind`: the list of controls held
+    binders alone before flags existed; the sealed Record names the ones counted that way). Said before Start, so it is never a surprise afterwards."""
+    cat = _catalogue()
+    return _notice("X-CONTROL-NO-ROLE", "heads_up", cat.text("plan.X-CONTROL-NO-ROLE.title", count=len(names), n=len(names)),     # a plural entry is picked by `n`
+                   cause=cat.text("plan.X-CONTROL-NO-ROLE.cause"), effect=cat.text("plan.X-CONTROL-NO-ROLE.effect"), count=len(names), ligands=names[:50],
+                   subject=Subject(kind="library", id=library_id), id=f"X-CONTROL-NO-ROLE:{library_id}",
+                   fixes=[Fix(id="molecules", label="Flag them on the Molecules step", kind="navigate", to="molecules")])
+
+
+def _unchecked_notice(library_id: str, state: str) -> Notice:
+    """`X-LIB-NOT-CHECKED`: the check of the set (syntax, properties, flags) did not finish, so nothing the plan reads from it was ever known to be valid."""
+    cat = _catalogue()
+    return _notice("X-LIB-NOT-CHECKED", "heads_up", cat.text("plan.X-LIB-NOT-CHECKED.title"),
+                   cause=cat.text("plan.X-LIB-NOT-CHECKED.cause", state=CHECK_STATES.get(state, "did not finish")),
+                   effect=cat.text("plan.X-LIB-NOT-CHECKED.effect"), subject=Subject(kind="library", id=library_id),
+                   fixes=[Fix(id="molecules", label="Open the Molecules step", kind="navigate", to="molecules")])
+
+
+def _repeats_notice(library_id: str, count: int, first: List[Dict[str, Any]], rule: int = DUPLICATES_RULE) -> Notice:
+    """`X-LIG-DUPLICATES`: the entries of the set that the plan never sees because they repeat another, named, and why.
+
+    The intake keeps the first of each group of repeats and takes the others out of the selection, which is right for what
+    Ligandry prepares itself and was silent: a Review that says 6 molecules when the person uploaded 10 files has to say where
+    the other 4 went. A set whose marks were made by the first rule matched its prepared files by structure, so it says that and
+    never claims that the files were compared by content."""
+    cat = _catalogue()
+    entries = []
+    for row in first[:REPEATS_LISTED]:
+        if row.get("format") == "pdbqt":
+            kind = "entry_file" if rule >= DUPLICATES_RULE else "entry_file_older"
+        else:
+            kind = "entry_sequence" if row.get("sequence") else "entry_structure"
+        file = row.get("source_file")
+        where = f" ({file})" if file and Path(file).stem != row["name"] else ""                    # the file, when the name does not say it
+        entries.append(cat.text(f"plan.X-LIG-DUPLICATES.{kind}", name=row["name"], where=where, kept=row.get("duplicate_of")))
+    if count > len(entries):
+        entries.append(cat.text("plan.X-LIG-DUPLICATES.more", more=f"{count - len(entries):,}"))
+    older = rule < DUPLICATES_RULE and any(row.get("format") == "pdbqt" for row in first)
+    return _notice("X-LIG-DUPLICATES", "heads_up", cat.text("plan.X-LIG-DUPLICATES.title", n=count, count=f"{count:,}"),
+                   cause=cat.text("plan.X-LIG-DUPLICATES.cause", entries="; ".join(entries)),
+                   effect=cat.text("plan.X-LIG-DUPLICATES.effect_older" if older else "plan.X-LIG-DUPLICATES.effect"),
+                   count=count, ligands=[row["name"] for row in first],
+                   persistent=True, subject=Subject(kind="library", id=library_id),
+                   fixes=[Fix(id="molecules", label=cat.text("plan.X-LIG-DUPLICATES.fix"), kind="navigate", to="molecules")])
+
+
 def resolve_molecules(draft: Draft, ctx: PlanContext) -> Tuple[List[Ligand], InputRef, List[Notice], int]:
     """(selected ligands, the set reference, notices, total in the set)."""
     notices: List[Notice] = []
@@ -381,7 +530,7 @@ def resolve_molecules(draft: Draft, ctx: PlanContext) -> Tuple[List[Ligand], Inp
     sample = m.sample
     if sample is None and selection.get("kind") == "random" and selection.get("n"):
         from .models import SampleDraft
-        sample = SampleDraft(n=int(selection["n"]), seed=int(selection.get("seed") or 7))
+        sample = SampleDraft(n=int(selection["n"]), seed=7 if selection.get("seed") is None else int(selection["seed"]))     # 0 is a seed
     if sample and sample.n < len(ligands):
         rng = random.Random(sample.seed)
         ligands = sorted(rng.sample(ligands, sample.n), key=lambda l: l.name)
@@ -414,6 +563,58 @@ def _engine_seed(dhash: str, engine_id: str, given: Optional[int]) -> Tuple[int,
     if given is not None:
         return given, "chosen"
     return random.Random(f"{dhash}:{engine_id}").randint(1, 99999), "managed"
+
+
+SEED_MAX = 2 ** 32 - 1                  # engines read a seed as an unsigned 32-bit number (AutoDock-GPU: sscanf %u): another value runs with another seed
+
+
+def _seed_in(params: Dict[str, Any]) -> Optional[int]:
+    """The seed the person typed among an engine's parameters, when it is a whole number."""
+    seed = params.get("seed")
+    return seed if isinstance(seed, int) and not isinstance(seed, bool) else None
+
+
+def _replicate_seeds(given: Sequence[int], first: int, replicates: int) -> List[int]:
+    """The seed of each replicate: the seeds the person listed, in the order given, one per replicate; a list shorter than the replicates (a single
+    seed, or the managed one) goes on counting up from its last seed. A listed [10, 20, 30] became [10, 11, 12]."""
+    out = list(given[:replicates]) or [first]
+    while len(out) < replicates:
+        out.append(out[-1] + 1)
+    return out
+
+
+def param_problems(schema: Dict[str, Dict[str, Any]], params: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """What the engine's own schema says is wrong with `params`, as (field, sentence): a value of another type, one outside `minimum` and `maximum`,
+    one that is not in `enum`. A key the schema does not know is the engine's business and a null is unset; the schema is whatever the engine
+    declares, so a range it adds is checked without a change here."""
+    def shown(bound: float) -> str:
+        return str(int(bound)) if float(bound).is_integer() else f"{bound:g}"
+
+    out: List[Tuple[str, str]] = []
+    for key, value in params.items():
+        prop = schema.get(key)
+        if not isinstance(prop, dict) or value is None:
+            continue
+        number = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        kind = prop.get("type")
+        low, high = prop.get("minimum"), prop.get("maximum")
+        span = ("" if low is None and high is None else f" from {shown(low)} to {shown(high)}" if None not in (low, high)
+                else f" from {shown(low)}" if high is None else f" up to {shown(high)}")
+        if kind == "integer" and not (number and float(value).is_integer()):
+            out.append((key, f"{key} must be a whole number{span}, not {value!r}."))
+        elif kind == "number" and not number:
+            out.append((key, f"{key} must be a number{span}, not {value!r}."))
+        elif kind == "boolean" and not isinstance(value, bool):
+            out.append((key, f"{key} must be on or off, not {value!r}."))
+        elif kind == "string" and not isinstance(value, str):
+            out.append((key, f"{key} must be text, not {value!r}."))
+        elif kind == "array" and not isinstance(value, (list, tuple)):
+            out.append((key, f"{key} must be a list, not {value!r}."))
+        elif number and ((low is not None and value < low) or (high is not None and value > high)):
+            out.append((key, f"{key} must be a {'whole ' if kind == 'integer' else ''}number{span}, not {value!r}."))
+        elif prop.get("enum") and value not in prop["enum"]:
+            out.append((key, f"{key} must be one of {', '.join(str(o) for o in prop['enum'])}, not {value!r}."))
+    return out
 
 
 def _device_index(device: Optional[str], engine: Engine) -> Optional[int]:
@@ -470,12 +671,37 @@ def _limits_model(limits: Optional[Limits]) -> Optional[LimitsModel]:
 def _command(engine: Engine, params: Dict[str, Any], box: Optional[Box]) -> List[str]:
     exe = Path(f"<{engine.id}>")
     try:
-        if isinstance(engine, BatchEngine):
-            return engine.build_batch_command(BatchSpec(Path("<receptor>"), [], Path("<workdir>"), box, dict(params)), exe)
+        if isinstance(engine, BatchEngine):                           # a batch is described by its first molecule too (Boltz-2 reads its command from it)
+            return engine.build_batch_command(BatchSpec(Path("<receptor>"), [Ligand("<molecule>", path=Path("<molecule file>"))], Path("<workdir>"), box, dict(params)), exe)
         return engine.build_command(JobSpec(Path("<receptor>"), Ligand("<molecule>", path=Path("<molecule file>")),
                                             Path("<workdir>"), box, dict(params)), exe)
     except Exception as exc:                                      # noqa: BLE001  the adapter may need files that do not exist yet
         return [f"<command not available: {exc}>"]
+
+
+def _in_draft(fix: Dict[str, Any], index: int) -> Fix:
+    """A rule's fix with its JSON patch moved from the engine's parameters (`/nrun`) to the draft (`/engines/<index>/params/nrun`),
+    where the page applies it. `add` also sets a parameter the person never chose (it stood at its default or its preset's value)."""
+    patch = [{**op, "op": "add", "path": f"/engines/{index}/params{op['path']}"} for op in fix.get("patch") or []] or None
+    return Fix(**{**fix, "patch": patch})
+
+
+def _rule_notices(engine: Engine, ctx: _rules.Context, draft_index: int, seeds: Sequence[int] = ()) -> List[Notice]:
+    """The engine's setting rules (`ligandry.engines.rules`) on this plan's effective parameters, and its parameters against its
+    own schema (`ligandry.engines.params`), as the plan's notices: the blockers stop the start, the heads-ups reach Review and the
+    Methods. The notices that hold whatever the settings are (the protein is held rigid, GNINA's ranking) belong to the engine's
+    card, not to the plan."""
+    out: List[Notice] = []
+    by_rule = _rules.check(engine.id, ctx)
+    wanted = [*_engine_params.beyond_the_rules(_engine_params.problems(engine, ctx.params, seeds), by_rule), *by_rule]
+    for found in sorted(wanted, key=lambda n: n["severity"] != "blocker"):                  # blockers first, the rest in the rules' order
+        if found["code"] in _rules.ALWAYS.get(engine.id, ()):
+            continue
+        out.append(Notice(id=found["id"], code=found["code"], severity=found["severity"], title=found["title"], cause=found["cause"],
+                          effect=found["effect"], raw=found["raw"], subject=Subject(**found["subject"]) if found["subject"] else None,
+                          fixes=[_in_draft(f, draft_index) for f in found["fixes"]], evidence=found["evidence"],
+                          persistent=bool(found["persistent"]), group=found["code"]))
+    return out
 
 
 def _schema_labels(engine: Engine) -> Dict[str, Dict[str, Any]]:
@@ -507,7 +733,62 @@ def _effective(engine: Engine, params: Dict[str, Any], chosen: Dict[str, Any], f
     return out
 
 
-def _target_doc(receptor: ReceptorInfo, draft: Draft) -> PlanTarget:
+def engine_label(engine: Any, version: Optional[str]) -> str:
+    """The engine as the Methods paragraph names it: its name and the version of the build (`AutoDock-GPU v1.6`), without the name twice
+    (a build can report `gnina v1.3.3`); just the name when the version is not known."""
+    version = known_version(version)
+    rest = re.sub(rf"^(?:{re.escape(engine.name)}|{re.escape(engine.id)})\s*", "", version, flags=re.IGNORECASE) if version else ""
+    return f"{engine.name} {rest}" if rest else engine.name
+
+
+def _search_defaults(engine: Engine) -> Dict[str, Any]:
+    """The schema's default of every parameter that sets how long and how hard the engine searches (the annotation group `search_effort`): what an
+    engine uses for a setting that neither the preset nor the person set, which the Methods paragraph prints beside the ones they did."""
+    return {key: prop["default"] for key, prop in _schema_labels(engine).items()
+            if "default" in prop and str((prop.get("x-ligandry") or {}).get("group") or "").lower().replace(" ", "_") == "search_effort"}
+
+
+def _unreliable_cause(engine_id: str, preset: Optional[str]) -> str:
+    """What the notice about molecules with 25 or more free bonds says about the preset the screen uses: the time it quotes was measured at 20 runs and
+    the default budget, so a preset that runs more or fewer runs, with another limit, has not been timed there. The numbers are the preset's own."""
+    pid = preset_id(preset)
+    values = last_band_values(engine_id, pid)
+    if not values.get("nrun") or not values.get("heurmax"):
+        return _catalogue().text("plan.ADG-TORS-UNRELIABLE.cause_custom")
+    return _catalogue().text("plan.ADG-TORS-UNRELIABLE.cause", preset=PRESET_NAMES[pid], nrun=values["nrun"], heurmax=f"{values['heurmax']:,}")
+
+
+def _setting(key: str, value: Any) -> str:
+    return f"{key} {'on' if value is True else 'off' if value is False else value}"
+
+
+def _search_text(engine: Engine, params: Dict[str, Any], buckets: List[dict], band_values: Dict[str, Any], sampled: bool) -> str:
+    """The search settings the Methods paragraph prints for an engine: what sets how long and how hard it searches, the defaults beside the values the
+    preset or the person set. Where the bands of free bonds run different values (AutoDock-GPU's presets) and more than one band holds molecules, every
+    band's values are printed: the text never gives one band's numbers to molecules that ran with another's. `sampled`: an audit of a sample does not
+    say which bands the molecules it did not check fall in, so every band counts."""
+    defaults = _search_defaults(engine)
+
+    def settings(values: Dict[str, Any]) -> Dict[str, Any]:
+        return {**defaults, **{k: v for k, v in values.items() if k != "maps_fld"}}
+
+    if not band_values:
+        return ", ".join(_setting(k, v) for k, v in sorted(settings(params).items()))
+    used = [i for i, b in enumerate(buckets) if b.get("ligands") or sampled] or [0]
+    per_band = {i: settings(bucket_overlay(params, band_values["bucket_params"], i)) for i in used}
+    first = per_band[used[0]]
+    if all(values == first for values in per_band.values()):
+        return ", ".join(_setting(k, v) for k, v in sorted(first.items()))
+    shared = {k: v for k, v in first.items() if all(values.get(k) == v for values in per_band.values())}
+    by_band = []
+    for i, values in per_band.items():
+        label = buckets[i]["label"]
+        by_band.append(f"{label if label.endswith('free bonds') else label + ' free bonds'}: "
+                       + ", ".join(_setting(k, v) for k, v in sorted(values.items()) if k not in shared))
+    return ", ".join(_setting(k, v) for k, v in sorted(shared.items())) + "; by free bonds, " + "; ".join(by_band)
+
+
+def _target_doc(receptor: ReceptorInfo, draft: Draft, sentence: str = copy.PROTEIN_RIGID) -> PlanTarget:
     actions = []
     for key, choice in sorted(receptor.hetero_choices.items()):
         actions.append({"key": key, "action": choice, "by": "you"})
@@ -519,9 +800,36 @@ def _target_doc(receptor: ReceptorInfo, draft: Draft) -> PlanTarget:
             actions.append({"key": name, "action": "keep" if receptor.as_supplied else draft.target.additives, "by": "default"})
     hydrogens = receptor.hydrogens if receptor.hydrogens != "auto" else ({"keep": "kept", "add": "added"}.get(draft.target.hydrogens, "auto"))
     return PlanTarget(receptor_id=receptor.id, name=receptor.name, sha256=receptor.sha256,
-                      prepared={"sha256": receptor.prepared_sha, "state": "done"} if receptor.prepared_sha else None,
+                      prepared={"sha256": receptor.prepared_sha, "state": "done", **({"tool_versions": dict(receptor.tool_versions)} if receptor.tool_versions else {})}
+                      if receptor.prepared_sha else None,
                       chains=list(receptor.chains), hetero_actions=actions, hydrogens=hydrogens,     # type: ignore[arg-type]
-                      ph=receptor.ph if receptor.ph is not None else draft.target.ph, sentence=copy.PROTEIN_RIGID)
+                      ph=receptor.ph if receptor.ph is not None else draft.target.ph, sentence=sentence)
+
+
+PROTEIN_TOOLS = ("pdb2pqr", "propka")                           # what adds a protein's hydrogens: their versions are named by the preparation card (N045)
+METAL_WARNING_FIELDS = {"T-HIS-METAL-FLIP": ("his", "metal", "state"), "T-HIS-METAL-CLASH": ("his", "metal", "state"),
+                        "T-HIS-METAL-OVERRIDE": ("his", "metal", "state", "enforced")}
+
+
+def _metal_warning_notices(receptor: ReceptorInfo) -> List[Notice]:
+    """What the preparation of the protein said about a histidine that binds a metal (`prepared.metal_warnings`), as heads-ups of the Plan, one per
+    histidine, in the catalogue's words (N120): the ring was kept from flipping away, the nitrogen was left unprotonated, or the form the person chose
+    puts a hydrogen next to the metal. A warning stored before its words could be filled (it lacks the form that would keep the nitrogen free) is said
+    in the words it was stored with."""
+    cat = _catalogue()
+    out: List[Notice] = []
+    for warning in receptor.metal_warnings:
+        code = warning.get("code")
+        if code not in METAL_WARNING_FIELDS:
+            continue
+        fields = {"his": f"HIS {warning.get('his_id')}", "metal": warning.get("metal"), "state": warning.get("state"), "enforced": warning.get("enforced")}
+        kw: Dict[str, Any] = dict(id=f"{code}:{warning.get('his_id')}", subject=Subject(kind="target", id=receptor.id or receptor.name), persistent=True)
+        if all(fields[key] for key in METAL_WARNING_FIELDS[code]) and warning.get("his_id"):
+            out.append(_notice(code, "heads_up", cat.text(f"plan.{code}.title", **fields), cause=cat.text(f"plan.{code}.cause", **fields),
+                               effect=cat.text(f"plan.{code}.effect", **fields), **kw))
+        else:
+            out.append(_notice(code, "heads_up", str(warning.get("text") or code), **kw))
+    return out
 
 
 def _target_decisions(receptor: ReceptorInfo) -> List[Decision]:
@@ -543,6 +851,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     """Returns (plan, ledger rows as documents, private facts the API keeps out of public responses: paths, ids, dirs)."""
     notices: List[Notice] = []
     decisions: List[Decision] = []
+    receptor_owned: set = set()
     dhash = draft_hash(draft)
     answers = draft.decisions
 
@@ -558,7 +867,9 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                                    fixes=[Fix(id="target", label="Choose a protein", kind="navigate", to="target")]))
     else:
         if receptor.decisions:
-            decisions.extend(_target_decisions(receptor))
+            owned = _target_decisions(receptor)
+            decisions.extend(owned)
+            receptor_owned = {d.id for d in owned}                 # the target keeps their answers with its choices: what it says is what they say
         else:
             for group in receptor.hetero_groups:
                 if group["id"] not in draft.target.hetero and group["id"] not in receptor.hetero_choices:
@@ -567,10 +878,30 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                 decisions.append(D.nonstandard_residue(res["id"], res.get("count", 1), res.get("standard")))
         for d in decisions:
             d.step = "target"
+        notices.extend(_metal_warning_notices(receptor))
 
     # ---- molecules --------------------------------------------------------------------------------
     ligands, mol_ref, mol_notices, set_total = resolve_molecules(draft, ctx)
     notices.extend(mol_notices)
+    repeats, repeats_first, repeats_rule = _library_repeats(draft, ctx)
+    if repeats and draft.molecules.library_id:
+        notices.append(_repeats_notice(draft.molecules.library_id, repeats, repeats_first, repeats_rule))
+    check_state, salt_names = _library_checks(draft, ctx)
+    if draft.molecules.library_id and check_state not in (None, "done"):         # the set's own check did not finish: the plan says so (N072)
+        notices.append(_unchecked_notice(draft.molecules.library_id, check_state))
+    control_roles: Optional[Dict[str, str]] = None                              # the flags of the controls as the set has them now: Start compares them (N023)
+    if draft.molecules.library_id and draft.molecules.controls:
+        try:
+            control_roles = library_control_roles(draft.molecules.library_id, draft.molecules.controls)
+        except Exception:                                                       # noqa: BLE001  a set that cannot be read here (a mocked loader): nothing is claimed
+            control_roles = None
+    unflagged = [name for name in draft.molecules.controls if control_roles is not None and name not in control_roles]
+    if unflagged:
+        notices.append(_controls_without_role_notice(draft.molecules.library_id, unflagged))      # type: ignore[arg-type]
+    in_the_plan = {l.name for l in ligands}
+    unresolved = [name for name in salt_names if name in in_the_plan]           # a salt nobody chose a treatment for is a Decision, never a silent cut (N063)
+    if unresolved:
+        decisions.append(D.salts(unresolved))
     left_out: Dict[str, str] = {}                                  # name -> decision that left it out
     supplied_all = [l for l in ligands if "pdbqt" in l.files]
     supplied_answer = answers.get("supplied_pdbqt")
@@ -632,6 +963,8 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         notices.append(_notice("E_NO_ENGINES", "blocker", "No engine chosen yet.",
                                fixes=[Fix(id="engines", label="Choose an engine", kind="navigate", to="engines")]))
     engine_names = {e.id: e.name for e, _, _, _ in engine_rows}
+    cell_only = bool(engine_rows) and all("cell_response" in e.capabilities for e, _, _, _ in engine_rows)     # no engine here docks or reads the protein (CellGemma)
+    protein_unused = bool(engine_rows) and all(getattr(e, "protein_treatment", "rigid") == "not_used" for e, _, _, _ in engine_rows)
 
     # ---- box --------------------------------------------------------------------------------------
     box = _box(draft)
@@ -644,6 +977,10 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     needs_box_any = False
     for engine, ed, _, _ in engine_rows:
         caps = engine.capabilities
+        for n_problem, problem in enumerate(engine.check_params(ed.params)):            # settings an engine cannot run with (CellGemma: a signature without genes)
+            notices.append(_notice("E_ENGINE_PARAMS", "blocker", problem, id=f"E_ENGINE_PARAMS:{engine.id}:{n_problem}", subject=Subject(kind="engine", id=engine.id),
+                                   effect="This engine cannot start with these settings.",
+                                   fixes=[Fix(id="engines", label="Open engine settings", kind="navigate", to="engines")]))
         needs_box = "needs_box" in caps or "needs_grid_maps" in caps or ("needs_box_or_reference" in caps and not ed.params.get("autobox_ligand"))
         needs_box_any = needs_box_any or needs_box
         if needs_box and box is None:
@@ -652,7 +989,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         if "needs_box_or_reference" in caps and ed.params.get("autobox_ligand") and box is not None:
             decisions.append(D.box_conflict(engine.id, engine.name))
         if engine.id == "boltz2" and not ed.params.get("msa") and not ed.params.get("use_msa_server"):
-            decisions.append(D.msa_server(engine.id))
+            decisions.append(D.msa_server(engine.id, online=not _settings.work_offline()))
         if box is not None and "needs_grid_maps" in caps:
             spec = GridSpec.from_box(box, draft.pocket.spacing)
             limits = limits_by_engine.get(engine.id)
@@ -712,12 +1049,14 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                                    fixes=[Fix(id="install:rdkit-meeko", label="Install RDKit and Meeko", kind="install", component="rdkit-meeko")]))
         audit_message = str(exc)
 
-    # A kept zinc that a plain-ion engine would score without the AutoDock4Zn model is a Decision, never silent (plan/metals.py).
+    # A kept zinc that a plain-ion engine would score without the AutoDock4Zn model is a Decision, never silent (plan/metals.py): when Ligandry
+    # builds the maps, and when the person supplies maps that carry no TZ pseudo-atoms.
     zinc = None
+    scored_receptor = (receptor.prepared_path or (receptor.path if receptor.path.suffix.lower() == ".pdbqt" else None)) if receptor is not None else None
+    zinc_choices = {k.upper(): v for k, v in {**receptor.hetero_choices, **draft.target.hetero}.items()} if receptor is not None else {}
     if receptor is not None and box is not None and any(getattr(e, "metal_treatment", None) == "plain_ion" and not ed.params.get("maps_fld")
                                                          for e, ed, _, _ in engine_rows):
-        scored = receptor.prepared_path or (receptor.path if receptor.path.suffix.lower() == ".pdbqt" else None)
-        zinc = zinc_exposure(box, scored, receptor.ions, {k.upper(): v for k, v in {**receptor.hetero_choices, **draft.target.hetero}.items()})
+        zinc = zinc_exposure(box, scored_receptor, receptor.ions, zinc_choices)
 
     # Supplied maps are a scientific input and their contents can change in place.
     supplied_grids = {}
@@ -742,6 +1081,12 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
             notices.append(_notice("E_SUPPLIED_MAPS", "blocker", "Check the supplied AutoGrid maps.",
                                    cause=str(exc), subject=Subject(kind="engine", id=engine.id),
                                    fixes=[Fix(id="maps", label="Open engine settings", kind="navigate", to="engines")]))
+        else:
+            if receptor is not None and getattr(engine, "metal_treatment", None) == "plain_ion":
+                exposed = zinc_in_supplied_maps(box, Path(str(path)), scored_receptor, receptor.ions, zinc_choices)
+                if exposed is not None:
+                    index = next(i for i, e in enumerate(draft.engines) if e.id == engine.id)
+                    decisions.append(D.metal_model(engine.id, engine.name, index, len(exposed.positions), maps=True))
 
     # ---- the plan's identity: its inputs ------------------------------------------------------------
     plan_hash = content_hash({"draft": dhash, "receptor": receptor.sha256 if receptor else None,
@@ -944,9 +1289,19 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         decisions.append(D.over_limit_remainder(join_names([n for n, _ in named]), join_names([str(v) for _, v in named])))
 
     # ---- answers and Policies ---------------------------------------------------------------------
-    problems = D.apply_answers(decisions, answers, ack)
-    for problem in problems:
-        notices.append(_notice("E_DECISION_ANSWER", "blocker", "An answer does not match its Decision.", cause=problem))
+    for d in decisions:                                            # an answer left in the draft for a Decision the protein answers itself: the protein's choice counts (N058)
+        left = answers.get(d.id) if d.id in receptor_owned else None
+        if left is not None and (d.answered_by is None or d.answered_by.option != left.option):
+            cat = _catalogue()
+            notices.append(_notice("E_DECISION_ANSWER_IGNORED", "heads_up", cat.text("plan.E_DECISION_ANSWER_IGNORED.title", decision=d.id),
+                                   cause=cat.text("plan.E_DECISION_ANSWER_IGNORED.cause_open" if d.answered_by is None else "plan.E_DECISION_ANSWER_IGNORED.cause_answered",
+                                                  choice=d.answered_by.option if d.answered_by else ""),
+                                   id=f"E_DECISION_ANSWER_IGNORED:{d.id}", subject=Subject(kind="target", id=receptor.id or receptor.name) if receptor else None,
+                                   fixes=[Fix(id="target", label="Open the Target step", kind="navigate", to="target")]))
+    problems = D.apply_answers(decisions, answers, ack, receptor_owned)
+    for decision_id, problem in problems:                          # one notice per answer, told apart by the Decision (API_CONTRACT 2.3: the id is the instance)
+        notices.append(_notice("E_DECISION_ANSWER", "blocker", "An answer does not match its Decision.", cause=problem,
+                               id=f"E_DECISION_ANSWER:{decision_id}"))
     policies = PolicyStore(ctx.data_dir).load()
     policies_applied = apply_policies(decisions, policies, draft.policies)
     for pid in draft.policies:
@@ -964,6 +1319,16 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                                    effect="Poses near the zinc are scored by charge alone, without coordination geometry. Check each metal contact before trusting a pose.",
                                    subject=Subject(kind="engine", id=eid), persistent=True))
 
+    # ---- the NA-TZ artefact: supplied maps with TZ pseudo-atoms meet molecules with atoms typed NA (plan/metals.py, ligandry/natz.py) ----
+    na_tz = None
+    for engine, ed, _, _ in engine_rows:
+        if engine.id in supplied_grids and active:
+            scored_pdbqt = (receptor.prepared_path or (receptor.path if receptor.path.suffix.lower() == ".pdbqt" else None)) if receptor is not None else None
+            na_tz = na_tz_check(engine, ed.params, scored_pdbqt, active, directory, cached, draft.molecules.retype, draft.molecules.retype_rule)
+            if na_tz is not None:
+                notices.extend(na_tz.notices)
+                break
+
     # ---- grouped heads-ups ------------------------------------------------------------------------
     def with_flag(flag: str) -> List[str]:
         return [r.name for r in rows if flag in r.flags]
@@ -974,7 +1339,9 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
             _group(notices, "HIGH_TORSIONS", "heads_up", many, f"{len(many):,} molecule{'s have' if len(many) != 1 else ' has'} {band['caution'] + 1}+ free bonds: "
                    "scores may move 1 kcal/mol between seeds.", evidence=band["evidence"], persistent=True)
             break
-    _group(notices, "ADG-TORS-UNRELIABLE", "heads_up", with_flag("ADG-TORS-UNRELIABLE"), copy.FLAGS["ADG-TORS-UNRELIABLE"][1], persistent=True)
+    unreliable = next((ed for e, ed, _, _ in engine_rows if bands.get(e.id) and reads[e.id]), None)       # the engine whose molecules are flagged, and its preset
+    _group(notices, "ADG-TORS-UNRELIABLE", "heads_up", with_flag("ADG-TORS-UNRELIABLE"), copy.FLAGS["ADG-TORS-UNRELIABLE"][1], persistent=True,
+           cause=_unreliable_cause(unreliable.id if unreliable else "autodock-gpu", unreliable.preset if unreliable else None))
     _group(notices, "MACRO_KEPT_RIGID", "heads_up", with_flag("MACRO_KEPT_RIGID"), "A large ring stays fixed: no carbon-carbon single bond "
            "could be cut open.", persistent=True, fixes=[Fix(id="allow_aromatic_cut", label="Allow cutting aromatic bonds", kind="apply",
                                                                  patch=[{"op": "replace", "path": "/flexibility/macrocycle_allow_aromatic_cut", "value": True}])])
@@ -985,6 +1352,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     _group(notices, "PENALTY", "info", with_flag("PENALTY"), f"AutoDock adds more than {copy.PENALTY_FLAG_KCAL:g} kcal/mol of torsional term "
            "to these molecules.", persistent=True)
     by_code: Dict[str, List[str]] = {}
+    left_out_by_you = set(draft.molecules.exclude)
     for name, (error, code) in failures.items():
         by_code.setdefault(code, []).append(name)
     for code, names in by_code.items():
@@ -992,7 +1360,10 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         _group(notices, "PREP_FAILED", "failure", names, f"{len(names):,} molecule{'s' if len(names) != 1 else ''} could not be prepared ({code}).",
                id=f"PREP_FAILED:{code}", cause=sample_error, effect="Not docked by any engine; listed as failed. No rigid file was made.",
                persistent=True, fixes=[Fix(id="leave_out", label="Leave them out", kind="apply",
-                                           patch=[{"op": "add", "path": "/molecules/exclude", "value": names}])])
+                                           # appended to the list as the draft holds it when the fix is applied: an `add` of the list itself would replace
+                                           # the molecules the person already left out, and the group of another failure code applied before it
+                                           patch=[{"op": "add", "path": "/molecules/exclude/-", "value": n} for n in names
+                                                  if n not in left_out_by_you])])
     gnina_row = next(((e, i) for i, (e, _, _, _) in enumerate(engine_rows) if e.id == "gnina"), None)
     gnina_sdf = gnina_row is not None and bool(reads["gnina"]) and reads["gnina"][0] != "pdbqt"
     if gnina_sdf:
@@ -1004,7 +1375,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         if engine.id in UNVERIFIED_ENGINES:
             notices.append(_notice("X-NOT-VERIFIED", "info", f"{engine.name} was never run on this computer: no time estimate "
                                    "and every claim about it is marked Not verified.", subject=Subject(kind="engine", id=engine.id), evidence="unverified"))
-    if receptor is not None:
+    if receptor is not None and not protein_unused:
         notices.append(_notice("X-REC-RIGID", "info", copy.PROTEIN_RIGID, subject=Subject(kind="target", id=receptor.id or receptor.name)))
     if audit_mode == "sample":
         notices.append(_notice("X-SAMPLED-AUDIT", "info", copy.SAMPLED_AUDIT.format(audited=len(audited_names), of=len(active), seed=draft.audit.seed)))
@@ -1015,6 +1386,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     seeds: Dict[str, List[int]] = {}
     facts_engines: List[Tuple[str, str]] = []
     engine_methods: List[Tuple[str, str]] = []
+    response_methods: List[Tuple[str, str]] = []                    # engines that predict a cell's response instead of docking
     commands: List[CommandDoc] = []
     any_chosen_engine = False
     per_engine_flex: Dict[str, PerEngineFlex] = {}
@@ -1022,23 +1394,69 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     sample_name = active[0].name if active else "<molecule>"
     for engine, ed, installed, message in engine_rows:
         pid = preset_id(ed.preset)
-        seed_value, seed_status = _engine_seed(dhash, engine.id, ed.seed)
+        seed_value, seed_status = _engine_seed(dhash, engine.id, ed.seed if ed.seed is not None else _seed_in(ed.params))
         params, buckets = effective_params(engine.id, pid, ed.params, seed_value, free_counts)
+        if seed_status == "chosen":
+            params["seed"] = seed_value                  # the first seed of the plan is the one the command gets, whichever of `seeds` and the parameters named one
         from_preset = preset_values(engine.id, pid, free_counts)
         device_key = getattr(engine, "device_param", None)
         device = _device_index(ed.device, engine)
         if device is not None and device_key:
             params[device_key] = device
-        seeds[engine.id] = [seed_value + i for i in range(ed.replicates)]
+        msa_from_answer = False
+        if engine.id == "boltz2" and not params.get("msa"):          # the answer to the alignment question is what Boltz-2 is run with, not only a record of it
+            answer = next((d.answered_by.option for d in decisions if d.id == f"msa_server:{engine.id}" and d.answered_by is not None), None)
+            value = msa_of_answer(answer) or ("server" if ed.params.get("use_msa_server") else None)      # that setting is an explicit choice of the server
+            if value:
+                params["msa"], msa_from_answer = value, True
+        seeds[engine.id] = _replicate_seeds(ed.seeds, seed_value, ed.replicates)
+        own_blockers: List[Notice] = []                               # the plan's own checks of a seed and of the values a schema forbids
+        out_of_range = [s for s in seeds[engine.id] if not 0 <= s <= SEED_MAX]
+        if out_of_range:
+            cat = _catalogue()
+            own_blockers.append(_notice("E_SEED_RANGE", "blocker", cat.text("plan.E_SEED_RANGE.title", engine=engine.name, seed=out_of_range[0]),
+                                        cause=cat.text("plan.E_SEED_RANGE.cause", max=f"{SEED_MAX:,}"), effect=cat.text("plan.E_SEED_RANGE.effect"),
+                                        subject=Subject(kind="engine", id=engine.id),
+                                        fixes=[Fix(id="engines", label="Open engine settings", kind="navigate", to="engines")]))
+        for key, problem in param_problems(_schema_labels(engine), {k: v for k, v in params.items() if k != "seed"}):
+            cat = _catalogue()
+            own_blockers.append(_notice("E_PARAM_INVALID", "blocker", cat.text("plan.E_PARAM_INVALID.title", engine=engine.name, field=key),
+                                        cause=cat.text("plan.E_PARAM_INVALID.cause", problem=problem), effect=cat.text("plan.E_PARAM_INVALID.effect"),
+                                        subject=Subject(kind="engine", id=engine.id), id=f"E_PARAM_INVALID:{engine.id}:{key}",
+                                        fixes=[Fix(id="engines", label="Open engine settings", kind="navigate", to="engines")]))
+        rule_ctx = _rules.Context(
+            params=dict(params), free_bonds=free_counts, ligand_atoms=[r.heavy_atoms for r in rows if r.heavy_atoms is not None],
+            n_molecules=len(active), box_size=list(box.size) if box is not None else None,
+            has_reference=bool((receptor is not None and receptor.has_reference) or draft.pocket.reference_file_id),
+            receptor_chains=len(receptor.chains) if receptor is not None and receptor.chains else 1,
+            receptor_chain_used=receptor.chains[0] if receptor is not None and receptor.chains else None,
+            workers=ed.workers or 1, cpu_count=os.cpu_count(), online=not _settings.work_offline(),
+            msa_choice=_rules.msa_choice_of(params) if engine.id == "boltz2" else None)
+        engine_rules = _rule_notices(engine, rule_ctx, next(i for i, e in enumerate(draft.engines) if e.id == engine.id), seeds[engine.id])
+        said = {n.id for n in engine_rules}                           # the engine's own check of its schema (`ligandry.engines.params`) says a value first, and in its own words
+        named = {field for n in engine_rules if n.severity == "blocker" for field in _rules.RULE_META.get(n.code, {}).get("fields", ())}   # a rule that names the field says it with its fix
+        for own in own_blockers:
+            if (own.id in said or (own.code == "E_SEED_RANGE" and f"E_PARAM_INVALID:{engine.id}:seed" in said)
+                    or (own.code == "E_PARAM_INVALID" and own.id.rsplit(":", 1)[-1] in named)):
+                continue                                              # never the same blocker twice; the plan's seed check still covers an engine whose schema has no seed range
+            notices.append(own)
+        rule_blockers = {n.code for n in engine_rules if n.severity == "blocker"}
+        if rule_blockers:                                             # the engine's own check of its settings and one of its rules can say the same thing: the rule says it with its fix
+            notices[:] = [n for n in notices if not (n.code == "E_ENGINE_PARAMS" and n.subject is not None and n.subject.id == engine.id
+                                                     and engine.rule_covers(n.title, rule_blockers))]
+        notices.extend(engine_rules)                                  # blockers end up in `plan.blockers`, heads-ups in `plan.notices`
         formats = reads[engine.id]
         reads_file = formats[0] if formats else "smiles"
         honours = dict(HONOURS.get(engine.id, {}).get(reads_file) or (HONOURS.get(engine.id, {}).get("pdbqt") if formats else INTERNAL) or INTERNAL)
         counts = EngineCounts()
         flex_counts = PerEngineFlex(estimated=reads_file not in ("pdbqt",) and bool(formats))
+        docked_free: List[int] = []                                 # the free bonds of the molecules this engine will dock: they set its time
         for row in rows:
             kind = row.cells.get(engine.id, ("pending", ""))[0]
             if kind in DOCKED_KINDS:
                 counts.will_dock += 1
+                if row.free is not None:
+                    docked_free.append(row.free)
             if kind in ("ok", "supplied", "rigid"):
                 flex_counts.ok += 1
             elif kind == "caution":
@@ -1070,13 +1488,16 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
             elif kind == "will_fail":
                 flex_counts.failed += 1
         per_engine_flex[engine.id] = flex_counts
-        r = rate(engine.id, pid)
+        r = seconds_per_molecule(engine.id, pid, docked_free)       # by free-bond bucket: a peptide is not a drug-like molecule
         protein, molecule_line = copy.ENGINE_SENTENCES.get(engine.id, (copy.PROTEIN_RIGID, ""))
         n_docked = counts.will_dock or len(active)
         if r:
+            basis = "measured on 31 drug-like molecules on the thesis protein (engine-params.md)"
+            if r[2] != rate(engine.id, pid)[2]:                     # type: ignore[index]  some molecules fall in a bucket the preset only infers
+                basis += ("; the molecules with 16 or more free bonds are timed from single peptides at 20 runs (engine-params.md 3.1.3), "
+                          "which this preset was not measured on, and are not verified")
             estimate = EngineEstimate(seconds=Range(low=r[0] * n_docked * ed.replicates, high=r[1] * n_docked * ed.replicates),
-                                      per_ligand_s=Range(low=r[0], high=r[1]), evidence=r[2],      # type: ignore[arg-type]
-                                      basis="measured on 31 drug-like molecules on the thesis protein (engine-params.md)")
+                                      per_ligand_s=Range(low=r[0], high=r[1]), evidence=r[2], basis=basis)      # type: ignore[arg-type]
         else:
             estimate = EngineEstimate(seconds=None, per_ligand_s=None, evidence="unverified", basis=copy.NO_ESTIMATE)
         per_engine_estimate[engine.id] = PerEngineEstimate(seconds=estimate.seconds, per_ligand_s=estimate.per_ligand_s,
@@ -1101,11 +1522,16 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         chosen = ed.params
         if engine.id == "boltz2" and affinity_derived:
             chosen = {k: v for k, v in ed.params.items() if k != "predict_affinity"}
+        if msa_from_answer:
+            chosen = {**chosen, "msa": params["msa"]}                 # the person's answer, shown as chosen
         effective = _effective(engine, params, chosen, from_preset, seed_status, device_key)
         if engine.id == "boltz2" and affinity_derived:
             effective["predict_affinity"].provenance = "derived"
         diff = [{"key": k, "preset": from_preset[k], "value": v} for k, v in chosen.items() if k in from_preset and from_preset[k] != v]
         command = _command(engine, params, box)
+        band_values = bucket_settings(engine.id, pid, buckets)       # the bands run different values: each band's batches run their own command
+        for i, bucket in enumerate(buckets if band_values else []):
+            bucket["command"] = _command(engine, bucket_overlay(params, band_values["bucket_params"], i), box)
         engine_plans.append(EnginePlan(
             id=engine.id, name=engine.name, use=True, installed=installed, status=status, reason=reason,   # type: ignore[arg-type]
             preset=PresetDoc(id=pid, name=PRESET_NAMES[pid], diff=diff),                                   # type: ignore[arg-type]
@@ -1116,15 +1542,16 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
             limits=_limits_model(limits_by_engine.get(engine.id)), reads_file=reads_file, reads_file_reason=reads_reason,   # type: ignore[arg-type]
             count_basis="n/a" if not formats else ("estimated" if reads_file != "pdbqt" else "engine"),
             device=DeviceDoc(id=ed.device, index_for_engine=device, name=None), seeds=seeds[engine.id], seed=seed_value,
-            replicates=ed.replicates, protein=protein, molecule=molecule_line, counts=counts, estimate=estimate, rules=[],
+            replicates=ed.replicates, protein=protein, molecule=molecule_line, counts=counts, estimate=estimate, rules=engine_rules,
             evidence="unverified" if engine.id in UNVERIFIED_ENGINES else "estimate",
             seconds_per_molecule=estimate.per_ligand_s, quality_bands=_bands_model(bands.get(engine.id))))
         commands.append(CommandDoc(engine=engine.id, argv=command, cwd=None, env=sorted(engine.environment(ctx.prefix)) if installed else [],
                                    sample_ligand=sample_name))
         role = PRESET_NAMES[pid] if engine.id != "gnina" else ("re-scoring" if ed.params.get("cnn_scoring", "rescore") == "rescore" else PRESET_NAMES[pid])
         facts_engines.append((engine.name, role))
-        engine_methods.append((engine.name, f"{PRESET_NAMES[pid]}: " + ", ".join(
-            f"{k} {'on' if v is True else 'off' if v is False else v}" for k, v in sorted(params.items()) if k not in ("maps_fld",))))
+        (response_methods if "cell_response" in engine.capabilities else engine_methods).append(
+            (engine_label(engine, engine_versions.get(f"engine:{engine.id}")),             # what sets the search, not only what was chosen
+             f"{PRESET_NAMES[pid]}: " + _search_text(engine, params, buckets, band_values, audit_mode == "sample")))
         any_chosen_engine = any_chosen_engine or pid != "balanced" or bool(chosen)
 
     # ---- flexibility summary ----------------------------------------------------------------------
@@ -1144,11 +1571,15 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     head, clause = headline(len(active), mode_shown, statistics.median(frees) if frees else None, max(frees) if frees else None,
                             rigid_bodies, needs_you, frozen_by_user, rules_changed, len(audited_rows),
                             "default" if is_default_flexibility(flex) else "chosen")
-    remaining_policy = answers.get("over_limit_remainder").option if answers.get("over_limit_remainder") else draft.over_limit_remainder
+    # What happens to the molecules the audit did not check is what the Decision was answered with, by the draft or by a named Policy: the run reads
+    # this (`planner.remainder_policy_of`), so a Policy's answer has to be here too. Without a Decision (a full audit) it is whatever the draft holds.
+    remainder_decision = next((d for d in decisions if d.id == "over_limit_remainder" and d.answered_by is not None), None)
+    remaining_policy = (remainder_decision.answered_by.option if remainder_decision is not None
+                        else answers.get("over_limit_remainder").option if answers.get("over_limit_remainder") else draft.over_limit_remainder)
     audit_doc = AuditDoc(status=audit_status, job_id=job.id if job else None, audited=len(audited_names), of=len(active),   # type: ignore[arg-type]
                          method="full" if audit_mode == "full" else SAMPLE_METHOD,                                       # type: ignore[arg-type]
                          seed=draft.audit.seed if audit_mode == "sample" else None, remaining_policy=remaining_policy,
-                         seconds=round((job.finished or 0) - job.started, 2) if job and job.finished else None, message=audit_message,
+                         seconds=audit_seconds(job), message=audit_message,
                          pending=len([r for r in rows if r.state == "pending"]), failed=len(failures))
     conformer_text = (f"your 3D file, or ETKDGv3 seed {seed} + {'MMFF94' if optimize else 'no minimisation'}" if conformer.method == "file_or_build"
                       else f"ETKDGv3 seed {seed} + {'MMFF94' if optimize else 'no minimisation'} for every molecule")
@@ -1225,15 +1656,20 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         disk_mb += OUTPUT_MB_PER_RESULT * n_docked * ep.replicates
     steps.append(Step(id="rank", title="Rank and save", seconds=Range(low=2, high=30), evidence="estimate"))
     total_low, total_high = total_low + 2, total_high + 30
+    # the total is as sure as its least sure part: a dock step the preset only infers (peptides in a bucket it was not measured on) is not verified
+    total_evidence = "estimate" if total_known and not any(s.evidence == "unverified" for s in steps if s.seconds is not None) else "unverified"
     estimates = Estimates(seconds=Range(low=total_low, high=total_high) if total_known and engine_plans else None, disk_bytes=int(disk_mb * 1_000_000),
-                          disk_mb=round(disk_mb, 1), vram_bytes=None, vram_mb=None, evidence="estimate" if total_known else "unverified",
+                          disk_mb=round(disk_mb, 1), vram_bytes=None, vram_mb=None, evidence=total_evidence,       # type: ignore[arg-type]
                           per_engine=per_engine_estimate)
 
     # ---- the Sentence -----------------------------------------------------------------------------
     removed_phrases: List[str] = []
     kept: List[str] = []
+    selected_waters: List[str] = []
     if receptor is not None:
         water_choice = receptor.water_choice if receptor.id else draft.target.waters
+        if water_choice == "selected":
+            selected_waters = list(receptor.selected_waters if receptor.id else draft.target.selected_waters)
         hetero_answers = receptor.hetero_choices if receptor.as_supplied else {**receptor.hetero_choices, **draft.target.hetero}
         removed_groups = [g for g, choice in sorted(hetero_answers.items()) if choice == "remove"]
         kept = [g for g, choice in sorted(hetero_answers.items()) if choice == "keep"]
@@ -1257,11 +1693,17 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     remainder = None
     if audit_mode == "sample":
         answer = next((d.answered_by for d in decisions if d.id == "over_limit_remainder" and d.answered_by), None)
-        if answer:
-            remainder = "Molecules found over a limit while preparing: " + {"skip_and_list": "skipped and listed", "fail_visibly": "failed visibly",
-                                                                            "pause_and_ask": "the screen pauses and asks you"}[answer.option] + "."
-    protein_modes = {getattr(e, "protein_treatment", "rigid") for e, _, _, _ in engine_rows}
-    if protein_modes == {"predicted"}:
+        # what the run does with each answer (`runner.Campaign._run_engine`), in the words of the answer and nothing the run does not do; the question
+        # is about free bonds (`copy.REMAINDER_QUESTION`), the one limit the run checks before it hands a molecule to the engine
+        handling = {"skip_and_list": "skipped and listed for the engine whose limit they exceed",
+                    "fail_visibly": "failed visibly, with the engine's own refusal"}.get(answer.option) if answer else None
+        if handling:
+            remainder = "Molecules found over an engine's free-bond limit while preparing: " + handling + "."
+    # an engine that never reads the protein changes nothing for the others: only when every engine is like that is the protein "not used"
+    protein_modes = {getattr(e, "protein_treatment", "rigid") for e, _, _, _ in engine_rows} - {"not_used"}
+    if protein_unused:
+        protein_treatment = copy.PROTEIN_NOT_USED
+    elif protein_modes == {"predicted"}:
         protein_treatment = "The protein is predicted together with each ligand."
     elif protein_modes == {"moves"}:
         protein_treatment = "The protein can move during coordinate prediction."
@@ -1276,16 +1718,17 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
     )
     facts = {"n": len(active), "flex_clause": clause, "needs_box": needs_box_any, "chains": f"chains {join_names(receptor.chains)}" if receptor and receptor.chains else None,
              "receptor": receptor.name if receptor else None, "box": (box.size, box.center) if box else None, "engines": facts_engines,
-             "protein": protein_treatment, "removed": removed_phrases, "kept": kept, "seed": shared_seed,
-             "seed_status": "chosen" if any(ed.seed is not None for ed in draft.engines) else "default",
-             "estimate": (total_high, "estimate") if total_known and engine_plans else None, "policies": policy_texts, "remainder": remainder,
+             "protein": protein_treatment, "removed": removed_phrases, "kept": kept, "selected_waters": selected_waters, "seed": shared_seed,
+             "seed_status": "chosen" if any(ed.seed is not None or _seed_in(ed.params) is not None for ed in draft.engines) else "default",
+             "estimate": (total_high, total_evidence) if total_known and engine_plans else None, "policies": policy_texts, "remainder": remainder,
              "engines_status": "chosen" if any_chosen_engine else "default", "rigid_ack": ack_ok and rigid_requested,
              "hetero_status": "decision" if any(d.kind == "hetero_group" for d in open_) else ("chosen" if (draft.target.hetero or (receptor and receptor.hetero_choices)) else "default"),
              "tools": versions, "conformer": conformer_text, "flex_text": _flex_text(flex), "spacing": draft.pocket.spacing,
              "protein_prep": "prepared PDBQT used as supplied" if receptor and receptor.as_supplied else None,
-             "prep_ph": prep_ph, "histidine_overrides": dict(receptor.histidines) if receptor else {},
+             "prep_ph": prep_ph, "prep_tools": dict(receptor.tool_versions) if receptor else {}, "histidine_overrides": dict(receptor.histidines) if receptor else {},
              "supplied_ligands": len(supplied_all) if supplied_answer and supplied_answer.option == "dock_as_is" else 0,
-             "supplied_grids": supplied_grids, "engine_methods": engine_methods, "metal_treatments": metal_treatments}
+             "supplied_grids": supplied_grids, "engine_methods": engine_methods, "response_methods": response_methods, "cell_only": cell_only,
+             "metal_treatments": metal_treatments, "na_tz_retype": na_tz.facts if na_tz is not None else None}
     tokens, sentence_plain = sentence(facts, "future")
     _, sentence_past = sentence(facts, "past")
 
@@ -1308,7 +1751,7 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         else:
             label += f" · {len(engine_plans)} engine{'s' if len(engine_plans) != 1 else ''}"
             if estimates.seconds:
-                label += f" · about {fmt_duration(estimates.seconds.high)}"
+                label += f" · about {fmt_duration(estimates.seconds.high)}" + (" (not verified)" if estimates.evidence == "unverified" else "")
     elif audit_doc.status == "running":
         label = "Checking the plan..."
     else:
@@ -1340,7 +1783,8 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
         plan_id=plan_id, plan_hash=plan_hash, draft_id=draft.id, draft_hash=dhash, created_at=now(), created=now(), valid=valid,
         can_start=can_start, start_label=label, blockers=blockers, notices=others, decisions=decisions, sentence=tokens,
         sentence_plain=sentence_plain, sentence_past=sentence_past, readiness=readiness,
-        target=_target_doc(receptor, draft) if receptor else None, box=_box_doc(box, draft) if box else None, box_check=None,
+        target=_target_doc(receptor, draft, copy.PROTEIN_NOT_USED if protein_unused else copy.PROTEIN_RIGID) if receptor else None,
+        box=_box_doc(box, draft) if box else None, box_check=None,
         molecules=PlanMolecules(library_id=draft.molecules.library_id, name=mol_ref.name, sha256=mol_ref.sha256, total=set_total,
                                 selected=len(active), selection=draft.molecules.selection or {"kind": "all", "count": len(active), "total": set_total,
                                                                                                "names": None, "filter": None, "q": None, "n": None, "seed": None, "recorded": True},
@@ -1351,7 +1795,8 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                                         limits={eid: _limits_model(lim) for eid, lim in limits_by_engine.items() if lim},
                                         hashes={"receptor": receptor.sha256 if receptor else None, "prepared_receptor": receptor.prepared_sha if receptor else None,
                                                 "library": mol_ref.sha256, "options": okey,
-                                                **{f"supplied_maps:{eid}": sha for eid, sha in supplied_grids.items()}}, seeds=seeds,
+                                                **{f"supplied_maps:{eid}": sha for eid, sha in supplied_grids.items()},
+                                                **({"na_tz_retype": na_tz.doc.retype.sha256} if na_tz is not None and na_tz.retype else {})}, seeds=seeds,
                                         device={"id": d, "name": d} if (d := next((ed.device for _, ed, _, _ in engine_rows if ed.device), None)) else None),
         policies_applied=policies_applied, commands=commands, methods=methods(facts),
         trust_checks=TrustChecksDoc(redock=redock_doc,
@@ -1360,11 +1805,13 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                                     pilot=draft.trust_checks.pilot),
         legacy=ctx.legacy, name=draft.name,
         inputs={"receptor": InputRef(kind="receptor", id=receptor.id, name=receptor.name, sha256=receptor.sha256) if receptor else InputRef(kind="receptor"),
-                "molecules": mol_ref}, seeds=seeds, audit=audit_doc)
+                "molecules": mol_ref}, seeds=seeds, audit=audit_doc, na_tz=na_tz.doc if na_tz is not None else None)
     ledger = [ledger_row(r, plan_id).model_dump() for r in rows]
     private = {"receptor_path": str(receptor.path) if receptor else None,
                "receptor_path_sha256": file_sha(receptor.path) if receptor and Path(receptor.path).is_file() else None,
                "prepared_receptor_path": str(receptor.prepared_path) if receptor and receptor.prepared_path else None,
+               "prepared_receptor_sha256": (file_sha(receptor.prepared_path) if receptor and receptor.prepared_path and Path(receptor.prepared_path).is_file()
+                                            else None),            # the file the engines read: the gate compares it when the run starts
                "receptor_id": receptor.id if receptor else None, "library_id": draft.molecules.library_id,
                "ligands": [{"name": l.name, "smiles": l.smiles, "sequence": l.sequence, "path": str(l.path) if l.path else None,
                             "files": {f: str(p) for f, p in l.files.items()}} for l in ligands],
@@ -1373,11 +1820,13 @@ def compute_plan(draft: Draft, ctx: PlanContext) -> Tuple[Plan, List[Dict[str, A
                "left_out": left_out, "audit_mode": audit_mode, "scope": [l.name for l in scope],
                "skips": {ep.id: {r.name: r.cells[ep.id][1] for r in rows if r.cells.get(ep.id, ("", ""))[0] in ("skipped", "left_out")} for ep in engine_plans},
                "engine_params": {ep.id: ep.params for ep in engine_plans}, "box": {"center": list(box.center), "size": list(box.size)} if box else None,
-               "ph": draft.target.ph, "spacing": draft.pocket.spacing, "controls": list(draft.molecules.controls),
+               "ph": draft.target.ph, "spacing": draft.pocket.spacing, "controls": list(draft.molecules.controls), "control_roles": control_roles,
                "controls_first": bool(draft.trust_checks.controls_first), "redock": bool(draft.trust_checks.redock),
                "keep_waters": (receptor.water_choice in ("keep", "selected")) if receptor else (draft.target.waters in ("keep", "selected")),
                "histidines": dict(receptor.histidines) if receptor else {},
-               "needs_audit": needs_audit, "versions": versions, "supplied_grids": supplied_grids}
+               "needs_audit": needs_audit, "versions": versions, "supplied_grids": supplied_grids,
+               "retype": dict(na_tz.retype) if na_tz is not None else {},
+               "retype_rule": draft.molecules.retype_rule if na_tz is not None else None}
     return plan, ledger, private
 
 
@@ -1397,6 +1846,8 @@ def _readiness(receptor, box, needs_box: bool, active, engine_rows, open_, block
         out["target"] = r("missing", "No protein chosen yet.")
     elif target_open:
         out["target"] = r("needs_you", f"{len(target_open)} decision{'s' if len(target_open) != 1 else ''} about the protein.")
+    elif engine_rows and all(getattr(e, "protein_treatment", "rigid") == "not_used" for e, _, _, _ in engine_rows):
+        out["target"] = r("ok", f"{receptor.name}: not used by the chosen engines.")
     else:
         out["target"] = r("ok", f"{receptor.name}: held rigid.")
     if any(b.code in ("ADG-BOX-MAX", "ADG-SPACING") for b in blockers):
@@ -1457,7 +1908,7 @@ def _apply_cells(rows: List[_Row], decisions: List[Decision], names: Dict[str, s
         if decision.answered_by is None:
             continue
         option = decision.answered_by.option
-        affected = set(decision.ligands)
+        affected = set(decision.affected or decision.ligands)       # every molecule it is about; `ligands` is only the short list a page shows
         for row in rows:
             if decision.kind == "over_limit" and row.name in affected:
                 for eid in decision.affects.engines:

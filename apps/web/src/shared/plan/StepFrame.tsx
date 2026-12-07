@@ -32,7 +32,8 @@ import {
   type StepStatus,
   type WizardStepId,
 } from './model';
-import { NoticeRow } from './NoticeRow';
+import { DraftElsewhereBanner } from './DraftElsewhereBanner';
+import { NoticeRow } from '../notices';
 import { Sentence } from './Sentence';
 import { SoftLink } from './SoftLink';
 
@@ -79,7 +80,8 @@ export const stepLabel = (step: WizardStepId): string => copyCode('ui', 'new_wiz
 
 // ---- the stepper ---------------------------------------------------------------------------------------------------------------------
 
-function StepperNav({ current, states, go, draftId }: { current: WizardStepId; states: ReturnType<typeof stepStates>; go: (href: string) => void; draftId?: string }) {
+/** `pending`: the first Plan of the draft is still being computed or fetched, so no step has a status yet; saying "Not started" for them would be a claim nobody checked. */
+function StepperNav({ current, states, go, draftId, pending = false }: { current: WizardStepId; states: ReturnType<typeof stepStates>; go: (href: string) => void; draftId?: string; pending?: boolean }) {
   const steps = FRAME_STEPS.filter((s) => s !== 'overview') as Exclude<WizardStepId, 'overview'>[];
   return (
     <nav aria-label={copy('ui.new_wizard.stepper_label')} data-stepper="">
@@ -110,7 +112,7 @@ function StepperNav({ current, states, go, draftId }: { current: WizardStepId; s
                   </span>
                   <span className={cn('text-sm', isCurrent ? 'font-[600]' : 'font-[500]')}>{stepLabel(id)}</span>
                 </span>
-                <StatusPill kind={STEP_STATUS_KIND[state.status]} word={word} className="pl-7 text-xs" />
+                <StatusPill kind={STEP_STATUS_KIND[state.status]} word={word} className={cn('pl-7 text-xs', pending && 'invisible')} />
               </a>
               {state.status === 'locked' && state.reason ? <p className="pl-8 text-xs text-ink-3">{state.reason}</p> : null}
             </li>
@@ -416,7 +418,7 @@ export function StepFrame({ step, title, children, notes, primary, continueDisab
   useActiveDraftLookup();
   const go = useGo();
   const { draft, planApi, saveNow } = useWizard();
-  const { plan } = planApi;
+  const { plan, phase } = planApi;
   const states = useMemo(() => stepStates(plan), [plan]);
   const next = neighbour(step, 1);
   const prev = neighbour(step, -1);
@@ -478,8 +480,8 @@ export function StepFrame({ step, title, children, notes, primary, continueDisab
   usePageShortcut(shortcuts.next);
   usePageShortcut(shortcuts.save);
 
-  // Undo and Redo of settings (4.4). Outside text fields only: inside one, Ctrl+Z keeps undoing what was typed. The redo chord is listed
-  // first because the map matches `ctrl+z` for `ctrl+shift+z` too (single keys ignore Shift).
+  // Undo and Redo of settings (4.4). Outside text fields only: inside one, Ctrl+Z keeps undoing what was typed. The order the chords are listed in decides
+  // nothing: the map does not match `ctrl+z` for `ctrl+shift+z` (a chord without Shift is not the chord with it).
   const history = useHistory();
   const historyRef = useRef(history);
   historyRef.current = history;
@@ -487,8 +489,8 @@ export function StepFrame({ step, title, children, notes, primary, continueDisab
     const idle = () => !isTextField(document.activeElement);
     return {
       undo: { id: 'wizard-undo', keys: 'ctrl+z', description: 'ui.keys.undo', scope: 'ui.keys.scope.wizard', when: () => idle() && historyRef.current.undoCount > 0, handler: () => historyRef.current.undo() },
-      redo: { id: 'wizard-redo', keys: 'ctrl+shift+z', description: 'ui.keys.redo', scope: 'ui.keys.scope.wizard', priority: 1, when: () => idle() && historyRef.current.redoCount > 0, handler: () => historyRef.current.redo() },
-      redoY: { id: 'wizard-redo-y', keys: 'ctrl+y', description: 'ui.keys.redo', scope: 'ui.keys.scope.wizard', priority: 1, when: () => idle() && historyRef.current.redoCount > 0, handler: () => historyRef.current.redo() },
+      redo: { id: 'wizard-redo', keys: 'ctrl+shift+z', description: 'ui.keys.redo', scope: 'ui.keys.scope.wizard', when: () => idle() && historyRef.current.redoCount > 0, handler: () => historyRef.current.redo() },
+      redoY: { id: 'wizard-redo-y', keys: 'ctrl+y', description: 'ui.keys.redo', scope: 'ui.keys.scope.wizard', when: () => idle() && historyRef.current.redoCount > 0, handler: () => historyRef.current.redo() },
     };
   }, []);
   usePageShortcut(historyShortcuts.undo);
@@ -528,10 +530,11 @@ export function StepFrame({ step, title, children, notes, primary, continueDisab
       <header className="content-gutter space-y-3 border-b border-line bg-surface-1 py-3">
         <div className="mx-auto w-full max-w-[var(--layout-wizard-column)] space-y-3">
           <DraftHeader step={step} />
-          {step === 'overview' ? null : <StepperNav current={step} states={states} go={go} draftId={draft?.id} />}
+          {step === 'overview' ? null : <StepperNav current={step} states={states} go={go} draftId={draft?.id} pending={!plan && phase === 'updating'} />}
         </div>
       </header>
       <div className="content-gutter mx-auto w-full max-w-[var(--layout-wizard-column)] flex-1 space-y-6 pb-8 pt-6">
+        <DraftElsewhereBanner />
         <ConflictBanner />
         <h1 className="page-title">{title}</h1>
         <ErrorSummary errors={fieldErrors} />

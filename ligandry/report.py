@@ -11,9 +11,11 @@ from __future__ import annotations
 import html
 import json
 import time
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .results import ResultsTable, aggregates as results_aggregates, histogram, search_census, summary as results_summary
+
+NO_PROTEIN_ENGINES = ("cellgemma",)        # engines that predict a cell's response and never read the protein
 
 CSS = """
 :root { color-scheme: light dark; --ink: #1b1f24; --muted: #5c6670; --line: #d9dee3; --accent: #2b6cb0; --bg: #ffffff; }
@@ -129,25 +131,69 @@ def size_scatter_svg(table: ResultsTable, width: int = 440, height: int = 240) -
             f'aria-label="Free bonds versus docking score">{"".join(parts)}</svg>')
 
 
+def roc_points(flags: Sequence[bool], scores: Optional[Sequence[Optional[float]]] = None, cap: int = 1500) -> List[Tuple[float, float]]:
+    """The ROC curve of a ranked list (best first) as (false-positive rate, true-positive rate) vertices. Molecules that share a score are
+    one diagonal step, the tie rule of `results.enrichment_metrics`, so the area under this line is that function's ROC-AUC. Steps in
+    one direction are merged, and a line that still has more than `cap` vertices is thinned, so a screen of 100,000 molecules draws a short line."""
+    total = len(flags)
+    n_act = sum(1 for f in flags if f)
+    n_inact = total - n_act
+    if n_act == 0 or n_inact == 0:
+        return []
+    ranked = scores is not None and len(scores) == total
+    points: List[Tuple[float, float]] = [(0.0, 0.0)]
+    hits = misses = 0
+    i = 0
+    while i < total:
+        j = i
+        while ranked and j + 1 < total and scores[j + 1] == scores[i]:     # type: ignore[index]
+            j += 1
+        group_hits = sum(1 for r in range(i, j + 1) if flags[r])
+        hits, misses = hits + group_hits, misses + (j - i + 1 - group_hits)
+        x, y = misses / n_inact, hits / n_act
+        if len(points) >= 2:                                                # a step on the same line as the two before it only lengthens it
+            (x0, y0), (x1, y1) = points[-2], points[-1]
+            if abs((x1 - x0) * (y - y1) - (y1 - y0) * (x - x1)) < 1e-12:
+                points.pop()
+        points.append((x, y))
+        i = j + 1
+    if len(points) > cap:
+        step = len(points) / cap
+        points = [points[int(k * step)] for k in range(cap)] + [points[-1]]
+    return points
+
+
+def _ranked_flags(table: ResultsTable) -> Tuple[List[bool], List[Optional[float]]]:
+    """The ranked list behind the ROC-AUC of `results.summary`: a binder control or a molecule tagged active is an active, a non-binder
+    control and every other molecule is not (the same rule as the summary's `enrichment`)."""
+    ranked = sorted((r for r in table.rows if r["rank"] is not None), key=lambda r: r["rank"])
+    flags = [False if r["control"] == "nonbinder"
+             else bool(r["control"] == "binder" or "active" in (r.get("tags") or []) or "binder" in (r.get("tags") or []))
+             for r in ranked]
+    return flags, [r["main_score"] for r in ranked]
+
+
 def enrichment_svg(table: ResultsTable, enrichment: Optional[Dict[str, Any]] = None, width: int = 440, height: int = 240) -> str:
-    """ROC / active enrichment curve as standalone SVG."""
+    """The ROC curve of the controls and actives as standalone SVG: false-positive rate against true-positive rate, with the ROC-AUC of
+    the summary in its title. (`enrichment_metrics`' own `curve` is another curve, the fraction of the actives found against the fraction of
+    the list screened, whose area is not the ROC-AUC; it is drawn by the web page under its own labels, never here.)"""
     enr = enrichment if isinstance(enrichment, dict) else (results_summary(table).get("enrichment") or {})
-    curve = enr.get("roc_curve") or enr.get("curve") or []
+    supplied = enr.get("roc_curve")
+    points = ([(float(pt.get("fpr", pt.get("x", 0.0))), float(pt.get("tpr", pt.get("y", 0.0)))) for pt in supplied] if supplied
+              else roc_points(*_ranked_flags(table)))
     pad_l, pad_r, pad_t, pad_b = 44, 18, 24, 34
     plot_w, plot_h = max(1, width - pad_l - pad_r), max(1, height - pad_t - pad_b)
     auc_fig = enr.get("roc_auc") if isinstance(enr, dict) else None
     auc_val = auc_fig.get("value") if isinstance(auc_fig, dict) else None
     auc_str = f"{auc_val:.3f}" if isinstance(auc_val, (int, float)) else "n/a"
     parts = [
-        f'<text x="{pad_l}" y="15">Control / active ROC enrichment (AUC = {_e(auc_str)})</text>',
+        f'<text x="{pad_l}" y="15">Control / active ROC curve (AUC = {_e(auc_str)})</text>',
         f'<line x1="{pad_l}" y1="{pad_t + plot_h}" x2="{pad_l + plot_w}" y2="{pad_t}" stroke="#9aa5b1" stroke-dasharray="4 3" stroke-width="1"/>',
         f'<rect x="{pad_l}" y="{pad_t}" width="{plot_w}" height="{plot_h}" fill="none" stroke="#9aa5b1" stroke-width="1"/>',
     ]
-    if curve:
+    if points:
         coords = []
-        for pt in curve:
-            fpr = float(pt.get("fpr", pt.get("x", 0.0)))
-            tpr = float(pt.get("tpr", pt.get("y", 0.0)))
+        for fpr, tpr in points:
             px = pad_l + max(0.0, min(1.0, fpr)) * plot_w
             py = pad_t + plot_h - max(0.0, min(1.0, tpr)) * plot_h
             coords.append(f"{px:.1f},{py:.1f}")
@@ -156,6 +202,8 @@ def enrichment_svg(table: ResultsTable, enrichment: Optional[Dict[str, Any]] = N
         parts.append(f'<text x="{pad_l + 12}" y="{height // 2}">No ROC curve points</text>')
     parts.append(f'<text x="{pad_l}" y="{height - 10}">FPR 0.0</text>')
     parts.append(f'<text x="{pad_l + plot_w - 42}" y="{height - 10}">FPR 1.0</text>')
+    parts.append(f'<text x="2" y="{pad_t + 9}">TPR 1.0</text>')
+    parts.append(f'<text x="2" y="{pad_t + plot_h}">TPR 0.0</text>')
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img" '
             f'aria-label="Enrichment ROC curve">{"".join(parts)}</svg>')
 
@@ -218,15 +266,20 @@ def _methods(doc: Dict[str, Any], table: ResultsTable, run: Dict[str, Any]) -> s
     box_text = (f"The search box was centred at ({', '.join(f'{c:g}' for c in box['center'])}) Å with edges "
                 f"{' × '.join(f'{s:g}' for s in box['size'])} Å." if box else "No search box was recorded.")
     flex_engines = [e for e in table.engines if e in ("boltz2", "dynamicbind")]
-    rigid_engines = [e for e in table.engines if e not in ("boltz2", "dynamicbind")]
+    unused_engines = [e for e in table.engines if e in NO_PROTEIN_ENGINES]
+    rigid_engines = [e for e in table.engines if e not in ("boltz2", "dynamicbind") and e not in NO_PROTEIN_ENGINES]
     if flex_engines and rigid_engines:
         receptor_note = ("The protein was held rigid for classical/CNN engines, while co-folded/induced-fit complexes "
                          f"({', '.join(flex_engines)}) were Kabsch-superposed onto the reference receptor Cα frame.")
     elif flex_engines:
         receptor_note = (f"Receptor flexibility was modelled by {', '.join(flex_engines)} and complexes were "
                          "Kabsch-superposed onto the reference receptor Cα frame.")
-    else:
+    elif rigid_engines or not unused_engines:
         receptor_note = "The protein was held rigid."
+    else:
+        receptor_note = "The protein was not used."
+    if unused_engines and (rigid_engines or flex_engines):
+        receptor_note += f" {', '.join(unused_engines)} did not use the protein: it predicts how cells respond, not binding."
     return f"{doc.get('sentence_plain', '')} Engines: {engines}. {prep} {box_text} Random seeds: {seed_text}. {receptor_note}"
 
 
@@ -234,7 +287,8 @@ def render(run: Dict[str, Any], doc: Dict[str, Any], table: ResultsTable, top: i
     """The report page. `doc` is the run document (`api.runs.run_document`); `names` restricts the molecule table."""
     plan_hash = doc.get("plan_hash") or ""
     funnel = doc.get("funnel") or {}
-    rows = [r for r in table.sort(table.rows, None) if names is None or r["ligand"] in set(names)]
+    wanted = None if names is None else set(names)                 # once: a set built for every row made this quadratic
+    rows = [r for r in table.sort(table.rows, None) if wanted is None or r["ligand"] in wanted]
     engines = table.engines
     banner = doc.get("banner") or {}
     chips = [banner.get("protein"), banner.get("molecules"), banner.get("seed"), banner.get("skipped"),
@@ -289,11 +343,14 @@ def render(run: Dict[str, Any], doc: Dict[str, Any], table: ResultsTable, top: i
             metal_clashes = cached_metal_clashes(rdir, raw_rows)
         except Exception:                                            # noqa: BLE001  report render never crashes on missing run dir
             metal_clashes = []
+    na_tz = sum_doc.get("na_tz") if isinstance(sum_doc.get("na_tz"), dict) else None
+    na_tz_captured = int((na_tz or {}).get("top_captured") or 0)
     has_caveats = bool(
         total_not_converged > 0
         or unconverged_notices
         or sum_doc.get("hit_gated")
         or metal_clashes
+        or na_tz_captured
     )
     summary_text = str(doc.get("summary") or "")
     if has_caveats and "No problems." in summary_text:
@@ -323,6 +380,18 @@ def render(run: Dict[str, Any], doc: Dict[str, Any], table: ResultsTable, top: i
             f'<strong>Non-donor metal clash detected ({len(metal_clashes)} pose(s)):</strong> '
             f'Short C/non-donor–metal contact(s) below 2.8 Å (not polar O/N/S coordination): {_e(items)}.</div>'
         )
+    na_tz_callout = ""
+    if na_tz is not None:
+        if na_tz_captured:
+            shown = ", ".join(na_tz.get("captured") or [])
+            more = f" and {na_tz_captured - len(na_tz.get('captured') or [])} more" if na_tz_captured > len(na_tz.get("captured") or []) else ""
+            na_tz_callout = (
+                f'<div class="warn-box" role="alert" data-na-tz-capture="true">'
+                f'<strong>AutoDock4Zn NA-TZ artefact ({_e(na_tz_captured)} top pose(s)):</strong> {_e(na_tz.get("text"))} '
+                f'Molecules: {_e(shown)}{_e(more)}.</div>'
+            )
+        else:
+            na_tz_callout = f'<p class="muted" data-na-tz="measured">{_e(na_tz.get("text"))}</p>'
     if problems == 0 and has_caveats:
         caveat_bits = []
         if total_not_converged > 0 or unconverged_notices:
@@ -331,6 +400,8 @@ def render(run: Dict[str, Any], doc: Dict[str, Any], table: ResultsTable, top: i
             caveat_bits.append("hit calls are withheld by control validation")
         if metal_clashes:
             caveat_bits.append(f"{len(metal_clashes)} pose(s) have cached non-donor metal clashes (< 2.8 Å)")
+        if na_tz_captured:
+            caveat_bits.append(f"{na_tz_captured} top pose(s) are held by a nitrogen typed NA on an AutoDock4Zn TZ pseudo-atom")
         problems_line = (
             f'<p class="warn" data-honest-problems="true">0 execution or flexibility failures, '
             f'but scientific cautions apply: {"; ".join(caveat_bits)}.</p>'
@@ -346,6 +417,13 @@ def render(run: Dict[str, Any], doc: Dict[str, Any], table: ResultsTable, top: i
             '<p class="warn">At least one search ended at the search budget limit before convergence '
             "(recorded notice); best poses and scores can change with a larger search budget.</p>"
         )
+    ranking_note = ""
+    if table.recipe is not None:                                     # the order and the # column are the recipe's, not the main engine's
+        formula = " + ".join(f"{t['weight']:g} × {t['source']} ({'higher' if t['direction'] == 'higher_better' else 'lower'} is better)"
+                             for t in table.recipe["terms"])
+        ranking_note = (f'<p class="muted" data-ranking="{_e(table.recipe["source"])}">Ranked by a consensus recipe '
+                        f'({_e(table.recipe["source"])}, {_e(table.recipe["method"])} normalisation): {_e(formula)}. '
+                        "A molecule that lacks a term of it is not ranked.</p>")
     enr_note = ""
     if isinstance(enrichment, dict):
         enr_note = (
@@ -360,7 +438,7 @@ def render(run: Dict[str, Any], doc: Dict[str, Any], table: ResultsTable, top: i
 <body>
 <header><h1>{_e(run.get('name'))}</h1><div class="muted">Ligandry report, generated {generated}. Status: {_e(doc.get('status'))}. {_e(summary_text)}</div>
 <p class="sentence">{_e(doc.get('sentence_plain'))}</p>
-<div class="chips">{"".join(f"<span>{_e(c)}</span>" for c in chips if c)}</div>{gate_callout}{metal_callout}</header>
+<div class="chips">{"".join(f"<span>{_e(c)}</span>" for c in chips if c)}</div>{gate_callout}{metal_callout}{na_tz_callout}</header>
 <h2>What happened</h2>
 <table><thead><tr>{"".join(f"<th class=num>{_e(k.replace('_', ' '))}</th>" for k in ("input", "prepared", "prep_failed", "docked", "failed", "skipped", "not_attempted"))}</tr></thead>
 <tbody><tr>{"".join(f"<td class=num>{_e(funnel.get(k, 0))}</td>" for k in ("input", "prepared", "prep_failed", "docked", "failed", "skipped", "not_attempted"))}</tr></tbody></table>
@@ -371,6 +449,7 @@ def render(run: Dict[str, Any], doc: Dict[str, Any], table: ResultsTable, top: i
 <h2>Scores</h2>
 <figure>{distribution_svg(table)}<figcaption class="muted">Score distribution per engine (server-computed bins; the unit and direction are in each panel's title).</figcaption></figure>
 <h2>Top {min(top, len(rows))} of {len(rows)} molecules</h2>
+{ranking_note}
 <table><thead><tr><th class="num">#</th><th>Molecule</th>{head_cells}<th class="num">Free bonds<br><span class="muted">written; engine-confirmed</span></th><th class="num">Problems</th></tr></thead>
 <tbody>{"".join(body_rows) or '<tr><td colspan="99" class="muted">No molecules in this selection.</td></tr>'}</tbody></table>
 <h2>Flexibility</h2>

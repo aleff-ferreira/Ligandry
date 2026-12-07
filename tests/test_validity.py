@@ -7,7 +7,8 @@ folder that holds posebusters and RDKit for Python 3.12 (never the owner's insta
     LIGANDRY_TEST_POSEBUSTERS_SITE=/tmp/pbsite .venv/bin/python -m pytest tests/test_validity.py
 
 Without it the tests that need a real checker are skipped; the ones about a missing component, honest states and the table of checks
-always run. AutoDock-GPU poses also need the real `rdkit-meeko` environment (linked read-only, as in test_poses.py).
+always run. AutoDock-GPU poses also need the real `rdkit-meeko` environment (linked read-only, as in test_poses.py: only with
+`LIGANDRY_TEST_REAL=1`, tests/real_env.py).
 """
 
 import json
@@ -18,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+import real_env
 from ligandry import validity, validity_worker
 from ligandry.api.app import app
 from ligandry.api.runstate import run_dir, store
@@ -191,7 +193,7 @@ def test_a_gnina_pose_gets_the_eighteen_published_checks_and_the_second_call_is_
 def test_an_autodock_pose_is_converted_and_checked_and_scope_all_checks_every_pose(client, validity_tool):
     c, home = client
     if not has_worker(home):
-        pytest.skip("needs the real rdkit-meeko environment to convert a PDBQT pose to SDF")
+        pytest.skip("needs the real rdkit-meeko environment to convert a PDBQT pose to SDF" if real_env.enabled() else real_env.REASON)
     rid = seeded_run(home)
     top = c.get(url(rid, "results/benznidazole/validity?engine=autodock-gpu"))
     assert top.status_code == 200, top.text

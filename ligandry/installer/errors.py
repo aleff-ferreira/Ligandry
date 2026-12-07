@@ -6,7 +6,7 @@ import re
 from typing import List, Optional
 
 # Codes the installer may emit. Each has a catalogue entry (messages.py); a test fails when one is missing.
-CODES = ("E_NET_UNREACHABLE", "E_NET_HOST", "E_TLS", "E_LOCALHOST_PROXIED", "E_CHECKSUM_MISMATCH", "E_DISK_FULL",
+CODES = ("E_NET_UNREACHABLE", "E_NET_HOST", "E_TLS", "E_OFFLINE", "E_LOCALHOST_PROXIED", "E_CHECKSUM_MISMATCH", "E_DISK_FULL",
          "E_BUILD_FAILED", "E_ENV_FAILED", "E_LIB_MISSING", "E_GLIBC_TOO_OLD", "E_DRIVER_TOO_OLD", "E_WRONG_ARCH",
          "E_GLIBCXX_TOO_OLD", "E_STATE_CORRUPT", "E_LOCKED", "E_SUDO_NEEDED", "E_UNSUPPORTED_OS", "E_NO_FETCHER",
          "E_PREFIX_BAD", "E_CANCELLED", "E_SKIPPED", "E_PLAN_STALE", "E_NOT_FOUND", "E_INVALID", "E_INTERNAL")

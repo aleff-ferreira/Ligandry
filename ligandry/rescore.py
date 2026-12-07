@@ -25,9 +25,15 @@ from .replicates import _parse_sdf_heavy_atoms
 from .results import figure
 from .runner import LocalBackend
 
-WATER_CLASH_CUTOFF_A = 2.2
-WATER_HBOND_MIN_A = 2.4
+WATER_HBOND_MIN_A = 2.4              # closer than this to a polar atom is no hydrogen bond: a clash
 WATER_HBOND_MAX_A = 3.5
+WATER_CLASH_CUTOFF_A = WATER_HBOND_MIN_A   # a water this close to a ligand N or O has no room for a hydrogen bond
+WATER_CLASH_OVERLAP_A = 0.4          # any other heavy atom: a water closer than the van der Waals radii allow, less this overlap
+POLAR_ELEMENTS = ("N", "O")          # the ligand atoms a water oxygen can hydrogen-bond to
+WATER_OXYGEN_VDW_A = 1.52
+VDW_RADIUS_A = {"C": 1.70, "N": 1.55, "O": 1.52, "F": 1.47, "P": 1.80, "S": 1.80, "CL": 1.75, "BR": 1.85, "I": 1.98,
+                "B": 1.92, "SI": 2.10, "SE": 1.90}
+DEFAULT_VDW_A = 1.80                 # an element not in the table (a metal, an unusual atom): sulfur-sized
 
 SUPPORTED_RESCORE_ENGINES: Dict[str, str] = {
     "gnina": "Supports fixed-pose SDF rescoring via --score_only (and optional local --minimize) with Vina & CNN scores.",
@@ -37,6 +43,7 @@ UNSUPPORTED_RESCORE_REASONS: Dict[str, str] = {
     "vina-gpu": "Vina-GPU does not implement a fixed-pose SDF --score_only CLI mode in Ligandry.",
     "boltz2": "Boltz-2 is a sequence-only co-folding model and cannot rescore fixed coordinates against an explicit water PDB.",
     "dynamicbind": "DynamicBind generates induced-fit protein-ligand conformations from sequence/apo structure and cannot score fixed coordinates.",
+    "cellgemma": "CellGemma predicts how a cell's gene expression responds to a molecule: it makes no pose and has no structure to rescore.",
 }
 
 
@@ -78,47 +85,52 @@ def _parse_water_oxygens(pdb_text: str) -> List[Dict[str, Any]]:
     return waters
 
 
+def _clash_cutoff_A(element: str) -> float:
+    """How close a water oxygen may come to a ligand heavy atom before it is a clash. A ligand N or O can hydrogen-bond the
+    water, so only closer than any hydrogen bond (2.4 A) counts; any other atom is judged by its van der Waals radius."""
+    el = element.upper()
+    if el in POLAR_ELEMENTS:
+        return WATER_CLASH_CUTOFF_A
+    return VDW_RADIUS_A.get(el, DEFAULT_VDW_A) + WATER_OXYGEN_VDW_A - WATER_CLASH_OVERLAP_A
+
+
 def compute_water_contacts(ligand_sdf: str, receptor_pdb_text: str) -> Dict[str, Any]:
-    """Deterministic distance metrics between fixed ligand heavy atoms and retained receptor waters."""
+    """Deterministic distance metrics between fixed ligand heavy atoms and retained receptor waters.
+
+    Every count is of waters. `clash_count` is the waters that have a ligand heavy atom closer than that atom allows
+    (see `_clash_cutoff_A`); `hbond_candidate_count` the waters whose nearest ligand N or O (never a carbon) lies in the
+    hydrogen-bond window, 2.4 to 3.5 A. `min_water_dist_A` and `nearest_water_id` still come from the nearest heavy atom of any element."""
     lig_atoms = _parse_sdf_heavy_atoms(ligand_sdf)
     waters = _parse_water_oxygens(receptor_pdb_text)
+    doc = {"clash_cutoff_A": WATER_CLASH_CUTOFF_A, "clash_overlap_A": WATER_CLASH_OVERLAP_A,
+           "hbond_window_A": [WATER_HBOND_MIN_A, WATER_HBOND_MAX_A], "hbond_elements": list(POLAR_ELEMENTS)}
     if not waters or not lig_atoms:
-        return {
-            "water_count": len(waters),
-            "min_water_dist_A": None,
-            "nearest_water_id": None,
-            "clash_count": 0,
-            "hbond_candidate_count": 0,
-            "clash_cutoff_A": WATER_CLASH_CUTOFF_A,
-            "hbond_window_A": [WATER_HBOND_MIN_A, WATER_HBOND_MAX_A],
-        }
+        return {"water_count": len(waters), "min_water_dist_A": None, "nearest_water_id": None, "clash_count": 0,
+                "hbond_candidate_count": 0, **doc}
     min_d: Optional[float] = None
     nearest_id: Optional[str] = None
     clashes = 0
     hbonds = 0
     for w in waters:
         w_min: Optional[float] = None
+        polar_min: Optional[float] = None
+        clashing = False
         for a in lig_atoms:
             d = math.sqrt((w["x"] - a["x"]) ** 2 + (w["y"] - a["y"]) ** 2 + (w["z"] - a["z"]) ** 2)
             if w_min is None or d < w_min:
                 w_min = d
-            if d < WATER_CLASH_CUTOFF_A:
-                clashes += 1
-        if w_min is not None:
-            if min_d is None or w_min < min_d:
-                min_d = w_min
-                nearest_id = w["id"]
-            if WATER_HBOND_MIN_A <= w_min <= WATER_HBOND_MAX_A:
-                hbonds += 1
-    return {
-        "water_count": len(waters),
-        "min_water_dist_A": round(min_d, 2) if min_d is not None else None,
-        "nearest_water_id": nearest_id,
-        "clash_count": clashes,
-        "hbond_candidate_count": hbonds,
-        "clash_cutoff_A": WATER_CLASH_CUTOFF_A,
-        "hbond_window_A": [WATER_HBOND_MIN_A, WATER_HBOND_MAX_A],
-    }
+            if a["element"].upper() in POLAR_ELEMENTS and (polar_min is None or d < polar_min):
+                polar_min = d
+            if d < _clash_cutoff_A(a["element"]):
+                clashing = True
+        clashes += clashing
+        if w_min is not None and (min_d is None or w_min < min_d):
+            min_d = w_min
+            nearest_id = w["id"]
+        if polar_min is not None and WATER_HBOND_MIN_A <= polar_min <= WATER_HBOND_MAX_A:
+            hbonds += 1
+    return {"water_count": len(waters), "min_water_dist_A": round(min_d, 2) if min_d is not None else None,
+            "nearest_water_id": nearest_id, "clash_count": clashes, "hbond_candidate_count": hbonds, **doc}
 
 
 def _resolve_treatment_pdb(
@@ -146,9 +158,12 @@ def _resolve_treatment_pdb(
                 "waters_removed": vinfo["waters_removed"],
             }
         except targets.TargetError as exc:
-            raise RescoreError(exc.status, exc.code, exc.title, cause=exc.cause) from exc
+            if not (run.get("config") or {}).get("receptor_kept"):
+                raise RescoreError(exc.status, exc.code, exc.title, cause=exc.cause) from exc
+            # a screen that has its own copy of the protein (N121) is not stopped by a target that was deleted: the treatment is applied to that copy
 
-    rec_path = (run.get("config") or {}).get("receptor")
+    config = run.get("config") or {}
+    rec_path = config.get("cleaned_receptor_path") or config.get("receptor")          # the cleaned structure the screen kept, else the file it read
     if not rec_path or not Path(rec_path).is_file():
         raise RescoreError(422, "E_RECEPTOR_NOT_FOUND", "No base receptor structure is available for this screen.")
     atoms, _, _, _ = ra.read_structure(Path(rec_path))

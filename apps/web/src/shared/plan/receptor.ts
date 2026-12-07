@@ -1,6 +1,6 @@
 // Tolerant reader for ReceptorDoc across both the contract server (API_CONTRACT 5.2) and fake-api fixtures. It lives in shared/plan because the settings
 // tray reads the receptor's choices from any step. Holds no scientific threshold or default of its own (AC-NEW-01, L2).
-import type { Decision, ReceptorDoc } from '../api';
+import type { Decision, Notice, ReceptorDoc } from '../api';
 
 export interface NormalizedChain {
   id: string;
@@ -37,8 +37,12 @@ export interface NormalizedReceptor {
   models: number;
   modelChosen: number;
   chains: NormalizedChain[];
+  /** How many atoms have alternate positions (`altlocs.atoms`). */
   altlocCount: number;
-  altlocChoice: 'highest_occupancy' | 'A' | 'B';
+  /** The server's policy for them: `highest_occupancy`, or the label of one position (`A`, `B`, ...; any label that is in the file). */
+  altlocChoice: string;
+  /** The labels of the alternate positions in the file, as the server lists them; empty when it names none. */
+  altlocLabels: string[];
   waterCount: number;
   waterChoice: 'remove' | 'keep' | 'selected';
   additives: NormalizedHetero[];
@@ -54,6 +58,36 @@ export interface NormalizedReceptor {
   prepareJobId: string | null;
   preparedState: 'none' | 'running' | 'done' | 'failed' | 'stale';
   preparedError: string | null;
+  /** The notices the server holds for this receptor (`ReceptorDoc.notices`): what the analysis found and what the preparation did, such as a histidine kept off a metal. */
+  notices: Notice[];
+}
+
+const NOTICE_SEVERITIES = ['info', 'heads_up', 'decision', 'blocker', 'failure', 'invalid'];
+
+/** The notices of a receptor document, each completed with the fields a row needs (a fake-api fixture may leave some out); anything that is not a notice is dropped. */
+function normalizeNotices(raw: unknown): Notice[] {
+  if (!Array.isArray(raw)) return [];
+  const out: Notice[] = [];
+  for (const n of raw as Record<string, unknown>[]) {
+    if (!n || typeof n !== 'object' || typeof n.title !== 'string') continue;
+    const code = typeof n.code === 'string' ? n.code : typeof n.id === 'string' ? n.id : '';
+    if (!code) continue;
+    out.push({
+      id: typeof n.id === 'string' ? n.id : code,
+      code,
+      severity: (NOTICE_SEVERITIES.includes(String(n.severity)) ? n.severity : 'info') as Notice['severity'],
+      title: n.title,
+      cause: typeof n.cause === 'string' ? n.cause : null,
+      effect: typeof n.effect === 'string' ? n.effect : null,
+      raw: typeof n.raw === 'string' ? n.raw : null,
+      subject: (n.subject ?? null) as Notice['subject'],
+      fixes: Array.isArray(n.fixes) ? (n.fixes as Notice['fixes']) : [],
+      evidence: (n.evidence ?? null) as Notice['evidence'],
+      persistent: Boolean(n.persistent),
+      group: typeof n.group === 'string' ? n.group : null,
+    });
+  }
+  return out;
 }
 
 export function normalizeReceptor(raw: ReceptorDoc): NormalizedReceptor {
@@ -84,16 +118,13 @@ export function normalizeReceptor(raw: ReceptorDoc): NormalizedReceptor {
     waterChoice = w.choice === 'keep' ? 'keep' : w.choice === 'selected' ? 'selected' : 'remove';
   }
 
-  // Altlocs: array in fake-api, {count, choice} or array in contract
-  let altlocCount = 0;
-  let altlocChoice: 'highest_occupancy' | 'A' | 'B' = 'highest_occupancy';
-  if (Array.isArray(rec.altlocs)) {
-    altlocCount = rec.altlocs.length;
-  } else if (rec.altlocs && typeof rec.altlocs === 'object') {
-    const a = rec.altlocs as Record<string, unknown>;
-    altlocCount = typeof a.count === 'number' ? a.count : 0;
-    if (a.choice === 'A' || a.choice === 'B') altlocChoice = a.choice;
-  }
+  // Alternate positions: the contract (5.2) and the server send `{atoms, policy, near_pocket, labels}`; the fake API sent a list of the atoms, or `{count, choice}`.
+  // The policy is `highest_occupancy` or the label of one position; the server accepts any label that is in the file, so it is not narrowed to A and B.
+  const choicesRaw = rec.choices && typeof rec.choices === 'object' ? (rec.choices as Record<string, unknown>) : null;
+  const altRaw = rec.altlocs && typeof rec.altlocs === 'object' && !Array.isArray(rec.altlocs) ? (rec.altlocs as Record<string, unknown>) : null;
+  const altlocCount = Array.isArray(rec.altlocs) ? rec.altlocs.length : typeof altRaw?.atoms === 'number' ? altRaw.atoms : typeof altRaw?.count === 'number' ? altRaw.count : 0;
+  const altlocChoice = [altRaw?.policy, altRaw?.choice, choicesRaw?.altloc].find((v): v is string => typeof v === 'string' && v !== '') ?? 'highest_occupancy';
+  const altlocLabels = Array.isArray(altRaw?.labels) ? altRaw.labels.filter((l): l is string => typeof l === 'string' && l !== '') : [];
 
   // Hetero groups
   const heteroRaw = Array.isArray(rec.hetero) ? (rec.hetero as Record<string, unknown>[]) : [];
@@ -205,6 +236,7 @@ export function normalizeReceptor(raw: ReceptorDoc): NormalizedReceptor {
     chains,
     altlocCount,
     altlocChoice,
+    altlocLabels,
     waterCount,
     waterChoice,
     additives,
@@ -219,6 +251,7 @@ export function normalizeReceptor(raw: ReceptorDoc): NormalizedReceptor {
     prepareJobId,
     preparedState,
     preparedError,
+    notices: normalizeNotices(rec.notices),
   };
 }
 

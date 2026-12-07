@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from ..components import Catalog
+from ..paths import get_data
 from ..system import SystemInfo, display_path
 from .errors import InstallError
 from .state import Prefix, now_iso, pid_alive, read_controls, read_journal, unique_install_id, write_control
@@ -295,10 +296,10 @@ def state_from_events(events: List[dict], *, install_id: str, prefix: Prefix, al
             stop_requested = any(c.get("cmd") in ("stop",) for c in (controls or []))
             if stop_requested:
                 doc["status"] = "cancelling"
+            elif paused:
+                doc["status"] = "paused"                       # a pause is answered by Resume, whatever else the install waits for (`needs_input` still says what)
             elif needs_input_component is not None and doc["needs_input"]:
                 doc["status"] = "needs_input"
-            elif paused:
-                doc["status"] = "paused"
     doc["components"] = [comps[c] for c in order]
     return doc
 
@@ -417,7 +418,9 @@ class InstallJobs:
         return install_id, notices
 
     def _spawn(self, install_id: str, job_file: Path) -> None:
-        env = {**os.environ, "LIGANDRY_HOME": str(self.prefix.root), "PYTHONUNBUFFERED": "1"}
+        # The job reads Settings (proxy, certificate file, Work offline) from the data folder, and it finds that folder from its own environment: the
+        # prefix it installs into can be one the person chose, which is not the prefix this server holds its data in, so it is told which folder.
+        env = {**os.environ, "LIGANDRY_HOME": str(self.prefix.root), "LIGANDRY_DATA": str(get_data()), "PYTHONUNBUFFERED": "1"}
         out = open(self.prefix.output_file(install_id), "ab")
         try:
             proc = subprocess.Popen([sys.executable, "-m", "ligandry.installer", "--job", str(job_file), "--json"], stdin=subprocess.DEVNULL,
@@ -501,7 +504,7 @@ class InstallJobs:
         if job_file.exists():
             job = json.loads(job_file.read_text())
             return self.start(job["plan"], source=job.get("source", "browser"), selected=job.get("selected"), skip=job.get("skip"),
-                              resume_id=install_id, epoch=epoch)
+                              resume_id=install_id, epoch=epoch, repair=job.get("repair"))     # a repair stays a repair: its record is still there (F124)
         started = next((e for e in (tail.all_events if tail else []) if e.get("type") == "install.started"), None)
         selected = [c for c in (started or {}).get("selected") or [] if c]
         if replan is None or not selected:

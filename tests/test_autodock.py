@@ -1,5 +1,6 @@
 import gzip
 import os
+import re
 import shutil
 import stat
 import sys
@@ -7,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from ligandry.engines import REGISTRY, BatchSpec, JobSpec, Ligand
+from ligandry.engines import REGISTRY, BatchSpec, JobSpec, Ligand, adg_log
 from ligandry.engines.autodock_gpu import BatchLog, best_pose_pdbqt, count_branches, fld_map_files
 from ligandry.runner import Campaign, EngineRun
 from ligandry.runstore import RunStore
@@ -183,6 +184,32 @@ def test_parse_partial_keeps_only_complete_dlgs(engine, tmp_path):
     assert "incomplete" in truncated.error and truncated.extras["_details"]["code"] == "ADG-DLG-TRUNCATED"
 
 
+NEGATIVE_RUN_TIME = "Run time -0.034 sec"
+
+
+def negative_dlg() -> str:
+    """KKFW as the engine wrote it, except for the closing line: run 3534a646c4d9 had `Run time -0.034 sec` on a complete DLG."""
+    return re.sub(r"^Run time \S+ sec", NEGATIVE_RUN_TIME, gzip.open(DATA / "KKFW.dlg.gz", "rt").read(), flags=re.M)
+
+
+def test_a_job_the_engine_timed_backwards_is_counted_and_its_complete_dlg_is_a_result(engine, tmp_path):
+    """The engine times a job with the wall clock (`gettimeofday`). On 28 Nov 2026 a step of the clock during job 5 made the console say
+    `Job #5 took -0.034 sec` and close its DLG with `Run time -0.034 sec`; the DLG was complete and the molecule was flagged ADG-DLG-TRUNCATED."""
+    wd = tmp_path / "work"
+    wd.mkdir()
+    (wd / "KKFW.dlg").write_text(negative_dlg())
+    log = engine.log_reader()
+    console = ["Running Job #5:", "    Ligand file: ligands/KKFW.pdbqt", "Job #5 took -0.034 sec after waiting 0.000 sec for setup"]
+    events = [e for line in console for e in log.feed(line)]
+    assert [(e.kind, e.ligand) for e in events] == [("started", "KKFW"), ("finished", "KKFW")]      # the molecule is counted as done
+    assert log.finished == {"KKFW": pytest.approx(-0.034)}
+    (result,) = engine.parse_batch(BatchSpec(Path("r"), [Ligand("KKFW")], wd), "", log=log)
+    assert result.error is None and result.score == -10.66
+    details = result.extras["_details"]
+    assert "code" not in details and details["run_time_s"] == pytest.approx(-0.034)               # what the engine wrote, not a verdict on it
+    assert adg_log.job_seconds("Job #5 took -0.034 sec after waiting 0.000 sec for setup\nJob #6 took 1.784 sec") == {5: -0.034, 6: 1.784}
+
+
 def test_single_ligand_api_is_a_batch_of_one(engine, maps, tmp_path):
     job = JobSpec(Path("r"), ligands(tmp_path, "solo")[0], tmp_path / "w", params={"maps_fld": str(maps), "nrun": 5})
     engine.prepare(job)
@@ -240,3 +267,32 @@ def test_campaign_docks_a_library_in_batches_with_a_stand_in_binary(engine, maps
     assert max(e["done"] for e in progress) == 3
     assert any(e["source"] == "engine_log" for e in progress)                 # per-molecule counts from `Job #N took`
     assert res["l1"]["meta"]["engine_version"] == "v1.6" and res["l1"]["meta"]["seeds"] == [1789858570, 1109653]
+
+
+def test_campaign_keeps_the_molecules_of_a_batch_whose_engine_timed_a_job_backwards(engine, maps, tmp_path):
+    """Whole path with the console and the DLGs of run 3534a646c4d9: every DLG closes with `Run time -0.034 sec` and job 2 of the first
+    batch prints `took -0.034 sec`. No molecule is failed as truncated, and each one is counted when its job finishes."""
+    prefix = tmp_path / "prefix"
+    exe = prefix / "components" / "autodock-gpu" / "autodock_gpu"
+    exe.parent.mkdir(parents=True)
+    dlg = tmp_path / "KKFW.dlg"
+    dlg.write_text(negative_dlg())
+    script = STAND_IN.replace('print("Job #%d took 0.100 sec after waiting 0.000 sec for setup" % n)',
+                              'print("Job #%d took %s sec after waiting 0.000 sec for setup" % (n, "-0.034" if n == 2 else "0.100"))')
+    assert script != STAND_IN
+    exe.write_text(script.format(python=sys.executable, dlg=str(dlg)))
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    (prefix / "envs" / "cuda-runtime" / "lib" / "python3.12" / "site-packages" / "nvidia" / "curand" / "lib").mkdir(parents=True)
+
+    store = RunStore(tmp_path / "db.sqlite")
+    rid = store.create_run("t", {})
+    events = []
+    camp = Campaign(store, rid, tmp_path / "rec.pdb", ligands(tmp_path, "l1", "l2", "l3"),
+                    [EngineRun("autodock-gpu", {"maps_fld": str(maps), "nrun": 3}, batch_size=2)],
+                    prefix, tmp_path / "work", on_event=events.append)
+    assert camp.run() == "done"
+    res = {r["ligand"]: r for r in store.results(rid)}
+    assert {name: (r["status"], r["score"]) for name, r in res.items()} == {name: ("done", -10.66) for name in ("l1", "l2", "l3")}
+    assert res["l2"]["meta"]["run_time_s"] == pytest.approx(-0.034)
+    counted = [e for e in events if e["type"] == "engine.progress" and e["source"] == "engine_log"]
+    assert len(counted) == 3                                                   # one per finished job, the backwards-timed one included

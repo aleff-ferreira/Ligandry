@@ -38,6 +38,42 @@ def test_sequence_chain_selection(receptor):
         sequence_from_pdb(receptor, "Z")
 
 
+# A residue written as HETATM is still a residue of the protein (selenomethionine mapped to methionine, a phosphoserine);
+# the sequence Boltz-2 folds used to lose it (F028).
+HETATM_PROTEIN = """\
+HETATM    1  CA  MSE A   1      0.0 0.0 0.0  1.00  0.00          SE
+ATOM      2  CA  PRO A   2      0.0 0.0 0.0  1.00  0.00           C
+HETATM    3  CA  SEP A   3      0.0 0.0 0.0  1.00  0.00           C
+ATOM      4  CA  ARG A   4      0.0 0.0 0.0  1.00  0.00           C
+HETATM    5  CA  MET A   5      0.0 0.0 0.0  1.00  0.00           C
+HETATM    6 CA    CA A 301      0.0 0.0 0.0  1.00  0.00          CA
+HETATM    7  CA  HOH A 302      0.0 0.0 0.0  1.00  0.00           C
+HETATM    8  CA  UNK A   6      0.0 0.0 0.0  1.00  0.00           C
+"""
+
+
+def test_sequence_includes_residues_written_as_hetatm_but_not_ions():
+    assert pdb_chain_sequences(HETATM_PROTEIN) == {"A": "MPSRM"}          # MSE -> M, SEP -> S (its parent), a calcium ion is not a residue
+
+
+def test_sequence_of_the_cleaned_cofactor_fixture_has_the_selenomethionine():
+    from ligandry.prep import receptor_analysis as ra
+    atoms, _, _, _ = ra.read_structure(Path(__file__).parent / "data" / "cofactor_fixture.pdb")
+    lines, _ = ra.clean_atoms(atoms, {"chains": ["A"], "nonstandard": {"MSE": "MET"}, "hetero": {"FAD": "remove", "NDP": "remove", "ZN": "remove"}})
+    cleaned = "\n".join(lines)
+    assert any(l.startswith("HETATM") and l[17:20] == "MET" for l in lines)          # the converted residue keeps its record type
+    assert pdb_chain_sequences(cleaned) == {"A": "MPRAYDLVVL"}                       # it used to start at P: "PRAYDLVVL"
+
+
+def test_a_blank_chain_does_not_take_the_place_of_chain_a():
+    text = ("ATOM      1  CA  ALA A   1      0.0 0.0 0.0  1.00  0.00           C\n"
+            "ATOM      2  CA  GLY     1      0.0 0.0 0.0  1.00  0.00           C\n")
+    seqs = pdb_chain_sequences(text)
+    assert seqs["A"] == "A" and sorted(seqs.values()) == ["A", "G"] and len(seqs) == 2        # the two chains used to merge into "AG"
+    only_blank = "ATOM      1  CA  GLY     1      0.0 0.0 0.0  1.00  0.00           C\n"
+    assert pdb_chain_sequences(only_blank) == {"A": "G"}                                    # a chain without an id is still reachable as "A"
+
+
 # ---- GNINA -----------------------------------------------------------------------------------
 SDF = """mol
 $$$$
@@ -113,6 +149,8 @@ def test_gnina_parses_real_output(tmp_path, receptor):
     shutil.copy(Path(__file__).parent / "data" / "gnina_benznidazole_out.sdf.gz", tmp_path / "benznidazole.sdf.gz")
     res = REGISTRY["gnina"].parse(JobSpec(receptor, Ligand("benznidazole", path=Path("b.sdf")), tmp_path, BOX), "")
     assert res.score == pytest.approx(-7.37788)                       # best Vina pose is mode 4, not GNINA's first
+    details = res.extras.pop("_details")                              # the non-numeric facts: since F088 the result says which pose it scored
+    assert details == {"best_run": 4}
     assert res.extras == pytest.approx({"cnn_score": 0.6196968555, "cnn_affinity": 5.2275657654,
                                         "cnn_vs": 3.2395060062, "cnn_variance": 0.1268140823, "n_poses": 9.0})
 
@@ -194,8 +232,11 @@ def test_boltz_yaml_is_valid_and_quotes_smiles(tmp_path, receptor):
 def test_boltz_msa_modes_and_command(tmp_path, receptor):
     eng = REGISTRY["boltz2"]
     assert "msa: empty" in eng.render_yaml(boltz_job(tmp_path, receptor, msa="empty"))
-    cmd = eng.build_command(boltz_job(tmp_path, receptor, no_kernels=True, seed=7), Path("/x/boltz"))
+    # the server gets the protein's sequence, so it is asked for only by `msa: server` (the answer to the alignment question or a setting); this asserted
+    # the opposite for a job with no `msa` at all, which sent the sequence to api.colabfold.com whatever the person had answered
+    cmd = eng.build_command(boltz_job(tmp_path, receptor, msa="server", no_kernels=True, seed=7), Path("/x/boltz"))
     assert cmd[1] == "predict" and "--use_msa_server" in cmd and "--no_kernels" in cmd and "--sampling_steps_affinity" in cmd
+    assert "--use_msa_server" not in eng.build_command(boltz_job(tmp_path, receptor, no_kernels=True, seed=7), Path("/x/boltz"))
     local = eng.build_command(boltz_job(tmp_path, receptor, msa="empty"), Path("b"))
     assert "--use_msa_server" not in local
 

@@ -122,7 +122,11 @@ def notice(code: str, severity: str, subject: Optional[Dict[str, str]] = None, r
     if found is None:
         raise KeyError(f"code {code!r} has no catalogue entry")
     _, fields = found
-    render = lambda key: fields[key].format_map(_Partial(values)) if isinstance(fields.get(key), str) else None  # noqa: E731
+    def render(key: str) -> Optional[str]:
+        raw = fields.get(key)
+        if isinstance(raw, dict) and "other" in raw:               # a plural entry ({"one", "other"}) picks by `n`, as `Catalog.text` does
+            raw = raw["one"] if values.get("n") == 1 and "one" in raw else raw["other"]
+        return raw.format_map(_Partial(values)) if isinstance(raw, str) else None
     catalogued = fields.get("fixes", [])
     if only is not None:
         keep = set(only)

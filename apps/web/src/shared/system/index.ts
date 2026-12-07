@@ -5,7 +5,7 @@ export { SystemStepCard, type SystemStepCardProps } from './SystemStepCard';
 export { InstallStepRow, COMPONENT_KIND, componentWord, phaseText, stepFraction, type InstallStepRowProps } from './InstallStepRow';
 export { CommandPreview, type CommandPreviewProps } from './CommandPreview';
 export { LogViewer, type LogViewerProps, type LogLine } from './LogViewer';
-export { ComponentCard, cardPlan, cardWord, type ComponentCardProps, type CardAction, type CardPlan } from './ComponentCard';
+export { ComponentCard, cardPlan, cardWord, type ComponentCardProps, type CardAction, type CardPlan, type CardPlanOptions } from './ComponentCard';
 export { DeviceCard, type DeviceCardProps } from './DeviceCard';
 export { StorageBar, categoryName, type StorageBarProps } from './StorageBar';
 export { SupportReportPreview, type SupportReportPreviewProps } from './SupportReportPreview';
@@ -23,7 +23,7 @@ export { redactLine, redactLines, homeToTilde, REDACTED } from './redact';
 export { buildSupportReport, supportReport, hostLines, type SupportReportInput, type ReportCheck } from './report';
 export { storageQuery } from './queries';
 export { asSystemStep, normalizePreflight, normalizePlan, normalizeInstall, normalizeDoctor, normalizeProfiles } from './tolerant';
-export { useJobRun, useDoctorRun, type JobRun, type JobStatus, type DoctorRun } from './jobs';
+export { useJobRun, useDoctorRun, jobFailure, type JobRun, type JobStatus, type DoctorRun } from './jobs';
 export type * from './types';
 export {
   EMPTY_SELECTION,

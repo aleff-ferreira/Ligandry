@@ -1,12 +1,12 @@
 // The previews before anything changes (UX_SPEC 7.1, 3.10.3, 3.14): Remove lists what goes, what stays and who needs it;
 // Repair lists the steps that run again and says when "reinstalling will not fix this"; the plan preview lists what an
 // install of one part would do. The primary button names the consequence, and none of these ever touches the data folder.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, asAppError, unwrap, type AppError, type ComponentDoc } from '../../shared/api';
 import { formatBytes, formatDurationRange } from '../../shared/lib';
 import { copy } from '../../shared/messages';
-import { Measure, SystemStepCard, useJobRun, type InstallPlan, type RemovePreview, type RepairPreview } from '../../shared/system';
-import { Button, Checkbox, Dialog, EvidenceChip, Skeleton } from '../../shared/ui';
+import { Measure, SystemStepCard, jobFailure, useJobRun, type InstallPlan, type JobRef, type RemovePreview, type RepairPreview } from '../../shared/system';
+import { Button, Checkbox, Dialog, ErrorPanel, EvidenceChip, Skeleton } from '../../shared/ui';
 import { titleOf } from './model';
 
 interface DialogBase {
@@ -39,33 +39,41 @@ export function RemoveDialog({ component, onClose, onDone }: DialogBase) {
   const title = titleOf(component);
   const [withDependants, setWithDependants] = useState(false);
   const [alsoOffer, setAlsoOffer] = useState(false);
-  const preview = useStatic<RemovePreview>(async () => unwrap(await api.DELETE('/api/components/{id}', { params: { path: { id: component.id }, query: { preview: 1 } } })) as unknown as RemovePreview, [component.id]);
-  const second = useJobRun(() => onDone());
-  const job = useJobRun((finished) => {
-    if (finished?.status === 'finished' && alsoOffer && preview.data?.also_remove_offer) {
+  const preview = useStatic<RemovePreview>(async () => unwrap(await api.DELETE('/api/components/{id}', { params: { path: { id: component.id }, query: { preview: 1 } } })) as RemovePreview, [component.id]);
+  // The dialog closes when its job finished, and only then (N061): a removal that failed, was stopped, could not be started or could not be followed any more stays here with
+  // its error, so that nobody takes a removal that did not happen for done. When the first part is gone and the offered one is not, the list still has to learn of the first.
+  const firstRemoved = useRef(false);
+  const second = useJobRun((finished, failed) => {
+    if (!failed && finished?.status === 'finished') onDone();
+  });
+  const job = useJobRun((finished, failed) => {
+    if (failed || finished?.status !== 'finished') return;
+    firstRemoved.current = true;
+    if (alsoOffer && preview.data?.also_remove_offer) {
       const offer = preview.data.also_remove_offer.id;
-      second.start(async () => unwrap(await api.DELETE('/api/components/{id}', { params: { path: { id: offer }, query: { preview: 0 } } })) as never);
+      second.start(async () => unwrap(await api.DELETE('/api/components/{id}', { params: { path: { id: offer }, query: { preview: 0 } } })) as JobRef);
     } else onDone();
   });
   const data = preview.data;
   const installedDependants = (data?.dependants ?? []).filter((d) => d.installed);
   const needsTick = installedDependants.length > 0 && !withDependants;
   const busy = job.status === 'starting' || job.status === 'running' || second.status === 'starting' || second.status === 'running';
-  const error = preview.error ?? job.error ?? second.error;
+  const error = preview.error ?? jobFailure(job, copy('engines.manage.remove.job', { title })) ?? jobFailure(second, copy('engines.manage.remove.job', { title: preview.data?.also_remove_offer?.id ?? title }));
+  const close = () => (firstRemoved.current ? onDone() : onClose());
   return (
     <Dialog
       open
-      onOpenChange={(open) => !open && onClose()}
+      onOpenChange={(open) => !open && close()}
       title={copy('engines.manage.remove.title', { title })}
       actions={
         <>
-          <Button onClick={onClose}>{copy('engines.manage.remove.keep')}</Button>
+          <Button onClick={close}>{copy('engines.manage.remove.keep')}</Button>
           <Button
             variant="danger"
             loading={busy}
             disabledReason={!data ? copy('engines.manage.remove.wait') : needsTick ? copy('engines.manage.remove.tick_first') : undefined}
             onClick={() =>
-              job.start(async () => unwrap(await api.DELETE('/api/components/{id}', { params: { path: { id: component.id }, query: { preview: 0, ...(withDependants ? { with_dependants: 1 } : {}) } } })) as never)
+              job.start(async () => unwrap(await api.DELETE('/api/components/{id}', { params: { path: { id: component.id }, query: { preview: 0, ...(withDependants ? { with_dependants: 1 } : {}) } } })) as JobRef)
             }
           >
             {data ? copy('engines.manage.remove.confirm', { title, size: formatBytes(data.frees_bytes) }) : copy('engines.manage.remove.confirm_plain', { title })}
@@ -73,7 +81,7 @@ export function RemoveDialog({ component, onClose, onDone }: DialogBase) {
         </>
       }
     >
-      {error ? <p className="text-sm text-crit-text" role="alert">{error.title}</p> : null}
+      {error ? <ErrorPanel className="mb-3" error={error} alert /> : null}
       {!data && !error ? <Skeleton lines={4} label={copy('ui.state.loading')} /> : null}
       {data ? (
         <div className="space-y-3 text-sm" data-remove-preview="">
@@ -118,11 +126,15 @@ export function RemoveDialog({ component, onClose, onDone }: DialogBase) {
 // ---- Repair and rebuild ---------------------------------------------------------------------------------------------------------
 export function RepairDialog({ component, mode, onClose, onDone }: DialogBase & { mode: 'repair' | 'rebuild' }) {
   const title = titleOf(component);
-  const preview = useStatic<RepairPreview>(async () => unwrap(await api.POST('/api/components/{id}/repair', { params: { path: { id: component.id } }, body: { mode, preview: true } })) as unknown as RepairPreview, [component.id, mode]);
-  const job = useJobRun(() => onDone());
+  const preview = useStatic<RepairPreview>(async () => unwrap(await api.POST('/api/components/{id}/repair', { params: { path: { id: component.id } }, body: { mode, preview: true } })) as RepairPreview, [component.id, mode]);
+  // Closes when the repair finished and only then (N061), as the Remove dialog does: a failure stays on screen with its error.
+  const job = useJobRun((finished, failed) => {
+    if (!failed && finished?.status === 'finished') onDone();
+  });
   const data = preview.data;
   const [stillMissing, setStillMissing] = useState<string[]>([]);
   const busy = job.status === 'starting' || job.status === 'running';
+  const failure = preview.error ?? jobFailure(job, mode === 'rebuild' ? copy('engines.manage.repair.rebuild_job', { title }) : copy('engines.manage.repair.job', { title }));
   return (
     <Dialog
       open
@@ -135,14 +147,14 @@ export function RepairDialog({ component, mode, onClose, onDone }: DialogBase & 
             variant="primary"
             loading={busy}
             disabledReason={!data ? copy('engines.manage.remove.wait') : data.needs_root ? copy('engines.manage.repair.needs_root') : data.environment_cause ? copy('engines.manage.repair.no_use') : undefined}
-            onClick={() => job.start(async () => unwrap(await api.POST('/api/components/{id}/repair', { params: { path: { id: component.id } }, body: { mode } })) as never)}
+            onClick={() => job.start(async () => unwrap(await api.POST('/api/components/{id}/repair', { params: { path: { id: component.id } }, body: { mode } })) as JobRef)}
           >
             {mode === 'rebuild' ? copy('engines.manage.repair.rebuild_confirm', { title }) : copy('engines.manage.repair.confirm', { title })}
           </Button>
         </>
       }
     >
-      {preview.error || job.error ? <p className="text-sm text-crit-text" role="alert">{(preview.error ?? job.error)?.title}</p> : null}
+      {failure ? <ErrorPanel className="mb-3" error={failure} alert /> : null}
       {!data && !preview.error ? <Skeleton lines={3} label={copy('ui.state.loading')} /> : null}
       {data ? (
         <div className="space-y-3 text-sm" data-repair-preview="">
@@ -196,7 +208,7 @@ export function PlanDialog({ component, onClose }: { component: ComponentDoc; on
   const data = plan.data;
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()} title={copy('engines.manage.plan.title', { title })} description={copy('engines.manage.plan.body')} actions={<Button onClick={onClose}>{copy('ui.action.close')}</Button>}>
-      {plan.error ? <p className="text-sm text-crit-text" role="alert">{plan.error.title}</p> : null}
+      {plan.error ? <ErrorPanel className="mb-3" error={plan.error} alert /> : null}
       {!data && !plan.error ? <Skeleton lines={3} label={copy('ui.state.loading')} /> : null}
       {data ? (
         <div className="space-y-3 text-sm" data-plan-preview="">

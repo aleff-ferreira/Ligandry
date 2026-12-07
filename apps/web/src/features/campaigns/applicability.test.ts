@@ -29,4 +29,14 @@ describe('computeApplicabilityMatrix', () => {
     expect(dyn[0]?.sensitivityMode).toBe('protein_only');
     expect(dyn[1]?.deduplicatedTo).toBe('dry__dynamicbind');
   });
+
+  it('collapses duplicate water treatments for cellgemma, which never reads the protein, as the server does', () => {
+    const cells = computeApplicabilityMatrix(treatments, ['autodock-gpu', 'cellgemma']);
+    const cell = cells.filter((c) => c.engineId === 'cellgemma');
+    expect(cell.map((c) => c.active)).toEqual([true, false, false]);
+    expect(cell[0]?.sensitivityMode).toBe('not_used');
+    expect(cell[1]?.deduplicatedTo).toBe('dry__cellgemma');
+    expect(cell[1]?.rationale).toContain('never reads the protein');
+    expect(cells.filter((c) => c.engineId === 'autodock-gpu').every((c) => c.active)).toBe(true);
+  });
 });

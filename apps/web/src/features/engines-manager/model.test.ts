@@ -1,7 +1,7 @@
 // What a card of Engines and tools shows is worked out from the documents the server sent (UX_SPEC 7.1).
 import { describe, expect, it } from 'vitest';
 import type { ComponentDoc, EngineDoc } from '../../shared/api';
-import { cardState, causeOf, groupOf, selfTestLine, updateVersion, versionOf } from './model';
+import { cardState, causeOf, groupOf, selfTestLine, sizeFacts, updateVersion, versionOf } from './model';
 
 const part = (over: Partial<ComponentDoc>): ComponentDoc =>
   ({ id: 'gnina', name: 'GNINA', title: 'GNINA', description: '', group: 'engine', installed: true, reasons: [], remote_possible: false, requires: [], size_mb: 1, status: 'ok', ...over }) as ComponentDoc;
@@ -27,6 +27,12 @@ describe('the facts of a card', () => {
     expect(causeOf(part({}), engine, { 'cuda-dnn': 'GPU libraries (cuda-dnn)' })).toEqual({ code: 'E_LIB_MISSING', text: 'It needs libcudnn.so.9, which GPU libraries (cuda-dnn) provides.' });
     const unnamed = { ...engine, health: { ...engine.health, decoded: { library: 'libcudnn.so.9', need: null, have: null, provided_by: null } } } as unknown as EngineDoc;
     expect(causeOf(part({}), unnamed)?.text).toBe('raw');
+  });
+  it('F254 reads the install time of a card as the {low, high} range the server sends, never as "0 to 0 s"', () => {
+    const NBSP = ' ';
+    const doc = part({ time: { seconds: { low: 125, high: 1022 }, evidence: 'estimate' } as ComponentDoc['time'] });
+    expect(sizeFacts(doc).time).toBe(`2${NBSP}min 5${NBSP}s to 17${NBSP}min`);
+    expect(sizeFacts(part({ time: { seconds: null, evidence: 'unverified' } as ComponentDoc['time'] })).time).toBeNull();
   });
   it('words the last self-test, never inventing a duration', () => {
     expect(selfTestLine({ selftest: { status: 'failed', at: null } } as unknown as EngineDoc)).toBe('The last self-test failed');

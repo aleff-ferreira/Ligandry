@@ -5,6 +5,7 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { asAppError, validityQuery, validityReferenceQuery, type PoseValidity, type ValidityCheck, type ValidityDoc, type ValidityReference } from '../../shared/api';
+import { engineName } from '../../shared/chem';
 import { formatCount, formatDecimal } from '../../shared/lib';
 import { copy, copyCode, hasCopy, type Params } from '../../shared/messages';
 import { useFeature } from '../../shared/shell';
@@ -197,7 +198,7 @@ function EngineSection({ engine, group, selectedPoseId }: { engine: string; grou
   };
   const excludedCofactors = Array.isArray(extGroup.excluded_cofactors) ? extGroup.excluded_cofactors : [];
   const hasCofactorWarning = Boolean(extGroup.cofactors_excluded || extGroup.waters_excluded);
-  const engineLabel = hasCopy(`engines.${engine}.name`) ? copyCode('engines', engine, 'name') : engine;
+  const engineLabel = engineName(engine);
   const cofactorWarningText = hasCofactorWarning
     ? excludedCofactors.length > 0
       ? copy('results.validity.cofactor_free_warning', { engine: engineLabel, cofactors: excludedCofactors.join(', ') })
@@ -278,7 +279,23 @@ function ReadingGuide({ reference }: { reference: ValidityReference | undefined 
   );
 }
 
-export function ValidityPanel({ id, ligand, selectedPoseId }: { id: string; ligand: string; selectedPoseId?: string | null }) {
+interface ValidityPanelProps {
+  id: string;
+  ligand: string;
+  selectedPoseId?: string | null;
+}
+
+/**
+ * One panel per molecule. The page stays mounted while a reader steps from molecule to molecule (j and k), and the checks of the next one take a
+ * few seconds: without this the previous molecule's poses and verdicts stayed on screen under the new name until the new ones arrived, and a
+ * `Check every pose` pressed for one molecule was asked again for the next (F175). The panel's own `keepPreviousData` still smooths the change of
+ * scope within one molecule.
+ */
+export function ValidityPanel(props: ValidityPanelProps) {
+  return <MoleculeChecks key={`${props.id}/${props.ligand}`} {...props} />;
+}
+
+function MoleculeChecks({ id, ligand, selectedPoseId }: ValidityPanelProps) {
   const feature = useFeature('pose_validity');
   const [scope, setScope] = useState<Scope>('top');
   const checks = useQuery({ ...validityQuery(id, ligand, scope), enabled: feature.enabled, placeholderData: keepPreviousData });

@@ -1,7 +1,7 @@
 // MOLECULE (UX_SPEC 6.4, route /screens/$id/results/$ligand): per-molecule scores, tabbed Pose & 3D ViewerShell,
 // honest Energy breakdown (AC-MOLECULE-02), distance-only Contacts (AC-MOLECULE-04), and read-only FlexAuditPanel (FX-11).
 import { useQuery } from "@tanstack/react-query";
-import { Link, useNavigate, useParams } from "@tanstack/react-router";
+import { Link, Navigate, useNavigate, useParams } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import {
   asAppError,
@@ -15,15 +15,13 @@ import {
   resultsQuery,
   runQuery,
 } from "../../shared/api";
-import {
-  FlexAuditPanel,
-  PocketDiagram2D,
-  type FlexAudit,
-} from "../../shared/chem";
-import { controlKindWord, formatCount, formatDecimal, formatKiBounds, kiToNanomolar } from "../../shared/lib";
+import { engineName, PocketDiagram2D } from "../../shared/chem";
+import { formatCount, formatDecimal } from "../../shared/lib";
 import { PoseLandscape } from "./PoseLandscape";
 import { poseLandscape } from "./poseLandscape";
-import { copy, copyCode } from "../../shared/messages";
+import { FlagTag, naTzOfEngines } from "../../shared/flags";
+import { copy } from "../../shared/messages";
+import { ScreenRoute } from "../../shared/run-state";
 import { useBreadcrumb, usePageShortcut } from "../../shared/shell";
 import {
   Banner,
@@ -35,72 +33,30 @@ import {
   Skeleton,
   Tabs,
   Tag,
+  controlKindWord,
   type FigureProps,
 } from "../../shared/ui";
 import { ViewerShell, type ViewerPoseOverlay } from "../../shared/viewer";
 import { ReferenceLigandOverlay, type ReferenceLigand } from "./ReferenceLigandOverlay";
+import { FlexTab } from "./FlexTab";
 import { FrozenCheckLine } from "./FrozenCheckLine";
 import { frozenCheckView } from "./frozenCheck";
 import { poseRolesForViewer } from "./poseRoles";
 import { selectedPoseContacts } from "./poseContacts";
 import { ValidityPanel } from "./ValidityPanel";
 import { energyReasonOf, energyRowsOf } from "./energyTerms";
-
-type FigureLike = FigureProps["figure"];
-
-interface AuditBondRow {
-  a: number;
-  b: number;
-  atoms: string;
-  state: string;
-  reason: string;
-  moves_heavy_atoms?: number | null;
-}
-
-interface PoseChecksSummary {
-  passed?: boolean;
-  passed_count?: number;
-  total_checks?: number;
-  bond_lengths_ok?: boolean;
-  intramolecular_clash_free?: boolean;
-  intramolecular_clashes?: number;
-  min_intra_distance_A?: number | null;
-  intermolecular_clash_free?: boolean | null;
-  intermolecular_clashes?: number;
-  min_inter_distance_A?: number | null;
-  in_box?: boolean | null;
-  plausible?: boolean;
-  failed_checks?: string[];
-}
-
-interface NormalizedPose {
-  pose_id: string;
-  rank: number;
-  engine: string;
-  score: FigureLike;
-  rmsd_to_best: FigureLike;
-  cluster_size?: number | null;
-  url?: string;
-  backbone_rmsd_A?: FigureLike | null;
-  pocket_backbone_rmsd_A?: FigureLike | null;
-  plddt_mean?: number | null;
-  protein_url?: string | null;
-  checks?: PoseChecksSummary | null;
-}
-
-interface RawBackendPose {
-  pose_id: string;
-  index: number;
-  scores?: Record<string, FigureLike>;
-  rmsd_to_best_A: FigureLike;
-  cluster?: { size?: number | null } | null;
-  backbone_rmsd_A?: FigureLike | null;
-  pocket_backbone_rmsd_A?: FigureLike | null;
-  plddt_mean?: number | null;
-  protein_url?: string | null;
-  checks_frame?: string | null;
-  checks?: PoseChecksSummary | null;
-}
+import { EngineScores, ScoreCardView } from "./EngineScores";
+import { fetchExplain } from "./explain";
+import { invalidOf, legacyScoreCards, NA_TZ_CAPTURE, type EngineCell, type ScoreFigure } from "./engineScores";
+import {
+  complexUrlOf,
+  hasNaTz,
+  normalizePoses,
+  type EnginePoses,
+  type FigureLike,
+  type NormalizedPose,
+  type PoseChecksSummary,
+} from "./poseList";
 
 const CONTACT_CUTOFFS = [3.5, 4.0, 4.5] as const;
 
@@ -109,6 +65,11 @@ function describeInteraction(kind?: string | null): {
   tone: "strong" | "neutral";
 } {
   switch (kind) {
+    case "metal_coordination":
+      return {
+        label: copy("results.molecule.interaction.metal_coordination"),
+        tone: "strong",
+      };
     case "hbond":
       return {
         label: copy("results.molecule.interaction.hbond"),
@@ -178,63 +139,20 @@ function poseForViewer(text: string): string {
   return text.split("$$$$")[0] ?? text;
 }
 
-/** The two ends of a derived Ki, worded in their own units, or null when the server sent no range (a bare point is never given a range here). */
-function kiRange(fig: FigureLike): string | null {
-  const range = fig.uncertainty;
-  if (!range) return null;
-  const low = kiToNanomolar(range.low, fig.unit);
-  const high = kiToNanomolar(range.high, fig.unit);
-  return low === null || high === null ? null : formatKiBounds(low, high);
-}
-
-function describeScoreColumn(
-  colId: string,
-  fig: FigureLike,
-): { label: string; hint: string; engine: string | null; isKi?: boolean } {
-  const key = colId.toLowerCase();
-  if (key === "adg.dg" || key === "autodock_dg" || key === "autodock-gpu") {
-    return {
-      label: copy("results.molecule.score.adg_dg.label"),
-      hint: copy("results.molecule.score.adg_dg.hint"),
-      engine: "autodock-gpu",
-    };
-  }
-  if (key === "gn.cnnaffinity" || key === "gnina") {
-    return {
-      label: copy("results.molecule.score.gn_cnnaffinity.label"),
-      hint: copy("results.molecule.score.gn_cnnaffinity.hint"),
-      engine: "gnina",
-    };
-  }
-  if (key === "gn.cnnscore") {
-    return {
-      label: copy("results.molecule.score.gn_cnnscore.label"),
-      hint: copy("results.molecule.score.gn_cnnscore.hint"),
-      engine: "gnina",
-    };
-  }
-  if (key === "adg.ki") {
-    return {
-      label: copy("results.molecule.score.adg_ki.label"),
-      hint: copy("results.molecule.score.adg_ki.hint"),
-      engine: "autodock-gpu",
-      isKi: true,
-    };
-  }
-  return {
-    label: colId,
-    hint:
-      fig.direction === "higher_better"
-        ? copy("results.molecule.score.generic_higher")
-        : copy("results.molecule.score.generic_lower"),
-    engine: null,
-  };
-}
-
+/**
+ * The route component. Both names come from the route: a page that took a fixture's (`run-finished`, `benznidazole`) when the route named none asked the
+ * server for a molecule nobody chose (N088). Keyed by the screen, so nothing chosen on one screen's molecule is carried to another's.
+ */
 export function MoleculePage() {
-  const { id = "run-finished", ligand = "benznidazole" } = useParams({
-    strict: false,
-  }) as { id?: string; ligand?: string };
+  const { ligand } = useParams({ strict: false }) as { ligand?: string };
+  return (
+    <ScreenRoute>
+      {(id) => (ligand ? <Molecule key={id} id={id} ligand={ligand} /> : <Navigate to="/screens/$id/results" params={{ id }} replace />)}
+    </ScreenRoute>
+  );
+}
+
+function Molecule({ id, ligand }: { id: string; ligand: string }) {
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState("pose");
   // The pose on show is part of the page's address (`?pose=`), so a link copied from the viewer opens the same pose.
@@ -265,7 +183,7 @@ export function MoleculePage() {
   const [rawPoseModel, setRawPoseModel] = useState<string | null>(null);
   const [poseText, setPoseText] = useState<string | null>(null);
   const [comparePoseModel, setComparePoseModel] = useState<string | null>(null);
-  const [inducedProteinText, setInducedProteinText] = useState<string | null>(
+  const [inducedComplexText, setInducedComplexText] = useState<string | null>(
     null,
   );
   const [structureLoading, setStructureLoading] = useState(false);
@@ -273,7 +191,6 @@ export function MoleculePage() {
   const run = useQuery(runQuery(id));
   const mol = useQuery(resultQuery(id, ligand));
   const poses = useQuery(posesQuery(id, ligand));
-  const energy = useQuery(energyQuery(id, ligand));
   const resultsList = useQuery({ ...resultsQuery(id, {}), retry: false });
   const summary = useQuery({ ...resultSummaryQuery(id), retry: false });
 
@@ -347,7 +264,8 @@ export function MoleculePage() {
 
   const rawPoses = poses.data as
     | (typeof poses.data & {
-        poses?: NormalizedPose[];
+        /** The first design of the list, one flat array; the real server sends `engines` (see poseList.ts). */
+        poses?: Array<Omit<NormalizedPose, "engineIndex"> & { engineIndex?: number }>;
         receptor_url?: string;
         box?: {
           center: [number, number, number];
@@ -375,52 +293,37 @@ export function MoleculePage() {
     | undefined;
   const poseList: NormalizedPose[] = useMemo(
     () =>
-      rawPoses?.poses ??
-      Object.entries(rawPoses?.engines ?? {}).flatMap(([engId, grp]) => {
-        const rows = (grp.poses ?? []) as RawBackendPose[];
-        const energy = (p: RawBackendPose) => p.scores?.energy?.value ?? Infinity;
-        const byRank = engId === "autodock-gpu"
-          ? [...rows].sort((a, b) =>
-            Number(b.pose_id === grp.best_pose_id) - Number(a.pose_id === grp.best_pose_id) ||
-            energy(a) - energy(b) || a.index - b.index)
-          : rows;
-        return byRank.map((p, index) => ({
-          pose_id: p.pose_id,
-          rank: engId === "autodock-gpu" ? index + 1 : p.index,
-          engine: engId,
-          score: Object.values(p.scores ?? {})[0] ?? {
-            state: "missing" as const,
-            basis: `pose:${p.pose_id}`,
-          },
-          rmsd_to_best: p.rmsd_to_best_A,
-          cluster_size: p.cluster?.size ?? null,
-          url: `/api/runs/${encodeURIComponent(id)}/poses/${encodeURIComponent(p.pose_id)}`,
-          backbone_rmsd_A: p.backbone_rmsd_A ?? null,
-          pocket_backbone_rmsd_A: p.pocket_backbone_rmsd_A ?? null,
-          plddt_mean: p.plddt_mean ?? null,
-          protein_url: p.protein_url ?? null,
-          checks: p.checks ?? null,
-        }));
-      }),
+      rawPoses?.poses?.map((p) => ({ ...p, engineIndex: p.engineIndex ?? p.rank })) ??
+      normalizePoses(
+        rawPoses?.engines as unknown as Record<string, EnginePoses> | undefined,
+        (poseId) => `/api/runs/${encodeURIComponent(id)}/poses/${encodeURIComponent(poseId)}`,
+      ),
     [rawPoses, id],
   );
 
-  // How decisive rank 1 is: only AutoDock-GPU's run energies are read this way (one search, many starts, one scale).
-  const landscape = useMemo(
-    () =>
-      poseLandscape(
-        poseList
-          .filter((p) => p.engine === "autodock-gpu")
-          .map((p) => ({ energy: p.score?.value ?? null, rmsdToBest: p.rmsd_to_best?.value ?? null })),
-      ),
-    [poseList],
-  );
+  // How decisive rank 1 is: only AutoDock-GPU's run energies are read this way (one search, many starts, one scale). The distance to rank 1
+  // is the symmetry-corrected one when the server measured it for every pose (the file-order distance reads a flipped symmetric group as a
+  // different binding mode), and the page says which of the two it used.
+  const landscape = useMemo(() => {
+    const search = poseList.filter((p) => p.engine === "autodock-gpu");
+    const symmetric = search.length > 0 && search.every((p) => typeof p.rmsd_symmetry_to_best?.value === "number");
+    return poseLandscape(
+      search.map((p) => ({ energy: p.score?.value ?? null, rmsdToBest: (symmetric ? p.rmsd_symmetry_to_best : p.rmsd_to_best)?.value ?? null })),
+      symmetric ? "symmetry" : "file_order",
+    );
+  }, [poseList]);
 
   const defaultPoseId = Object.values(rawPoses?.engines ?? {}).find((engine) => engine.best_pose_id)?.best_pose_id;
   const effectivePose =
     poseList.find((p) => p.pose_id === selectedPoseId) ??
     poseList.find((p) => p.pose_id === defaultPoseId) ??
     poseList[0] ?? null;
+
+  // The energy terms are those of the pose on show, like every other tab (F177). They are asked for once the poses are known, so the best pose is not read first for nothing.
+  const energy = useQuery({
+    ...energyQuery(id, ligand, effectivePose ? { poseId: effectivePose.pose_id, engine: effectivePose.engine } : undefined),
+    enabled: !poses.isPending,
+  });
 
   const comparePose = useMemo(
     () =>
@@ -470,26 +373,26 @@ export function MoleculePage() {
       (comparePose
         ? `/api/runs/${encodeURIComponent(id)}/poses/${encodeURIComponent(comparePose.pose_id)}`
         : null);
-    const protUrl =
-      effectivePose?.protein_url && showInducedBackbone
-        ? effectivePose.protein_url
-        : null;
+    // An induced-fit pose (Boltz-2, DynamicBind) is drawn from its complex: the protein the model predicted and the pose in ONE PDB, the
+    // ligand as HETATM. The pose route serves SDF unless asked otherwise, and a PDB followed by an SDF is read as a PDB that has no ligand,
+    // so the two texts are never joined (F216).
+    const complexUrl = effectivePose && showInducedBackbone ? complexUrlOf(effectivePose) : null;
     let active = true;
     setStructureLoading(true);
     void Promise.all([
       fetchText(recUrl).catch(() => null),
       poseUrl ? fetchText(poseUrl).catch(() => null) : Promise.resolve(null),
       cmpUrl ? fetchText(cmpUrl).catch(() => null) : Promise.resolve(null),
-      protUrl ? fetchText(protUrl).catch(() => null) : Promise.resolve(null),
+      complexUrl ? fetchText(complexUrl).catch(() => null) : Promise.resolve(null),
     ])
-      .then(([rec, pose, cmp, prot]) => {
+      .then(([rec, pose, cmp, complex]) => {
         if (!active) return;
         setReceptorText(rec);
         const firstModel = pose ? (pose.split("$$$$")[0] ?? pose) : null;
         setRawPoseModel(firstModel);
         setPoseText(pose ? poseForViewer(pose) : null);
         setComparePoseModel(cmp ? (cmp.split("$$$$")[0] ?? cmp) : null);
-        setInducedProteinText(prot);
+        setInducedComplexText(complex);
       })
       .finally(() => {
         if (active) setStructureLoading(false);
@@ -599,29 +502,20 @@ export function MoleculePage() {
       distance_A: number;
       interaction?: string | null;
     }>;
-    audit?: FlexAudit & {
-      bonds?: AuditBondRow[];
-      flags?: Array<{ code: string; text: string }>;
-    };
   };
-  const audit = data.audit;
-  const hasFullAudit = Boolean(
-    audit &&
-    "counts" in audit &&
-    audit.counts &&
-    "drawing" in audit &&
-    audit.drawing,
-  );
-  const bonds: AuditBondRow[] =
-    (audit?.bonds as AuditBondRow[] | undefined) ?? [];
-  const scoreMap: Record<string, FigureLike> =
-    data.scores ??
-    Object.fromEntries(
-      Object.entries(data.engines ?? {}).map(([engId, cell]) => [
-        engId,
-        cell.score,
-      ]),
-    );
+  // What each engine reported for this molecule (API_CONTRACT 8.11 `engines`), in the order the server lists them (the main engine first). The
+  // first design of the document sent a `scores` map keyed by column instead; one that still does is read as it was.
+  const engineCells = (data.engines ?? {}) as unknown as Record<string, EngineCell>;
+  const engineIds = Object.keys(engineCells);
+  const mainEngine = engineIds[0] ?? null;
+  const legacyScores =
+    data.scores && !Array.isArray(data.scores) && Object.keys(data.scores).length > 0
+      ? (data.scores as Record<string, ScoreFigure>)
+      : null;
+  // Whether the score the efficiencies derive from was declared not valid: the document's own code, else the main engine's verdict.
+  const mainCell = mainEngine ? engineCells[mainEngine] : undefined;
+  const scoreInvalid: string | null = data.invalid ?? invalidOf(mainCell, mainCell?.score);
+  const runNotices = run.data?.notices;
 
   const overlayStructure = rawPoseModel ?? poseText;
   const viewerPoses: ViewerPoseOverlay[] = [
@@ -630,11 +524,10 @@ export function MoleculePage() {
           {
             id: effectivePose.pose_id,
             label: copy("results.molecule.reference_rank", { rank: formatCount(effectivePose.rank) }),
-            structureText: inducedProteinText
-              ? `${inducedProteinText}\n${overlayStructure}`
-              : overlayStructure,
+            // The complex of an induced-fit pose, else the pose alone (its bond roles count the atoms of that SDF, not of the complex).
+            structureText: inducedComplexText ?? overlayStructure,
             engine: effectivePose.engine,
-            roles: rolesInput,
+            roles: inducedComplexText ? null : rolesInput,
           },
         ]
       : []),
@@ -659,6 +552,13 @@ export function MoleculePage() {
       structureText: peptideInput.model, tint: "peptide" });
   }
   const crossRmsdEntries = Object.entries(rawPoses?.cross_engine_rmsd_A ?? {});
+  // Why the pose shown is the one the page opens on, in the server's own sentence (GN-RANK: GNINA lists its poses by CNN score, the page shows
+  // the one with the best Vina score), and the engines that have such a sentence.
+  const poseChoices = Object.entries((rawPoses?.engines ?? {}) as unknown as Record<string, EnginePoses>).flatMap(([engine, group]) =>
+    typeof group.pose_choice?.text === "string" && group.pose_choice.text ? [[engine, group.pose_choice.text] as const] : [],
+  );
+  const choiceEngines = new Set(poseChoices.map(([engine]) => engine));
+  const naTzColumn = hasNaTz(poseList);
 
   const poseTabContent = (
     <div className="space-y-4">
@@ -773,6 +673,11 @@ export function MoleculePage() {
         ) : (
           <>
           {landscape ? <PoseLandscape view={landscape} /> : null}
+          {poseChoices.map(([engine, text]) => (
+            <p key={engine} className="text-sm text-ink-2" data-pose-choice={engine}>
+              {text}
+            </p>
+          ))}
           <div className="panel-scroll">
             <table className="w-full border-collapse text-sm">
               <caption className="sr-only">
@@ -795,6 +700,11 @@ export function MoleculePage() {
                   <th scope="col" className="py-2 pr-3 text-right">
                     {copy("ui.molecule_page.col.pose_cluster")}
                   </th>
+                  {naTzColumn ? (
+                    <th scope="col" className="py-2 pr-3">
+                      {copy("results.molecule.col_na_tz")}
+                    </th>
+                  ) : null}
                   <th scope="col" className="py-2 text-right">
                     {copy("results.molecule.pose_select")}
                   </th>
@@ -804,6 +714,7 @@ export function MoleculePage() {
                 {poseList.map((p: NormalizedPose) => {
                   const isCurrent = effectivePose?.pose_id === p.pose_id;
                   const isComparing = comparePose?.pose_id === p.pose_id;
+                  const sameEngine = poseList.filter((q) => q.engine === p.engine).length;
                   return (
                     <tr
                       key={p.pose_id}
@@ -815,9 +726,33 @@ export function MoleculePage() {
                         className="num py-2 pr-3 text-left font-[500]"
                       >
                         {formatCount(p.rank)}
+                        {p.engineIndex !== p.rank ? (
+                          <span className="block text-xs font-[400] text-ink-3" data-pose-number={p.engineIndex}>
+                            {copy("results.molecule.pose_number", { n: formatCount(p.engineIndex) })}
+                          </span>
+                        ) : null}
                       </th>
                       <td className="py-2 pr-3">
-                        <EngineChip engine={p.engine} full />
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <EngineChip engine={p.engine} full />
+                          {p.is_best && sameEngine > 1 ? (
+                            <span data-pose-tag="best">
+                              <Tag tone="strong">
+                                {choiceEngines.has(p.engine) ? copy("results.molecule.pose_best_vina") : copy("results.molecule.pose_best")}
+                              </Tag>
+                            </span>
+                          ) : null}
+                          {p.is_engine_top && choiceEngines.has(p.engine) ? (
+                            <span data-pose-tag="engine_top">
+                              <Tag>{copy("results.molecule.pose_engine_top", { engine: engineName(p.engine) })}</Tag>
+                            </span>
+                          ) : null}
+                          {p.in_box === false ? (
+                            <span data-pose-tag="outside_box">
+                              <Tag>{copy("results.molecule.pose_outside_box")}</Tag>
+                            </span>
+                          ) : null}
+                        </div>
                       </td>
                       <td className="py-2 pr-3 text-right">
                         <Figure
@@ -837,6 +772,21 @@ export function MoleculePage() {
                           ? formatCount(p.cluster_size)
                           : null}
                       </td>
+                      {naTzColumn ? (
+                        <td className="py-2 pr-3" data-pose-na-tz={p.na_tz ? (p.na_tz.captured ? "captured" : p.na_tz.near ? "near" : "far") : undefined}>
+                          {p.na_tz ? (
+                            typeof p.na_tz.min_distance_A === "number" ? (
+                              <Tag tone={p.na_tz.captured ? "strong" : "neutral"}>
+                                {p.na_tz.captured
+                                  ? copy("results.molecule.na_tz_captured", { distance: formatDecimal(p.na_tz.min_distance_A, 2) })
+                                  : p.na_tz.near
+                                    ? copy("results.molecule.na_tz_near", { distance: formatDecimal(p.na_tz.min_distance_A, 2) })
+                                    : copy("results.molecule.na_tz_far", { distance: formatDecimal(p.na_tz.min_distance_A, 2) })}
+                              </Tag>
+                            ) : null
+                          ) : null}
+                        </td>
+                      ) : null}
                       <td className="py-2 text-right">
                         <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                           <Button
@@ -964,7 +914,9 @@ export function MoleculePage() {
               : ""}
           </p>
         ) : null}
-        {energyDoc?.pose_id ? (
+        {typeof energyDoc?.run === "number" ? (
+          <p className="text-xs text-ink-3">{copy("results.molecule.energy_source_run", { run: energyDoc.run })}</p>
+        ) : energyDoc?.pose_id ? (
           <p className="text-xs text-ink-3">{copy("results.molecule.energy_source", { pose: energyDoc.pose_id })}</p>
         ) : null}
       </section>
@@ -1240,89 +1192,6 @@ export function MoleculePage() {
     </div>
   );
 
-  const flexTabContent = audit ? (
-    <section
-      className="space-y-3 panel p-5"
-      data-flex-audit={audit.ligand}
-    >
-      {hasFullAudit ? (
-        <FlexAuditPanel audit={audit} readOnly />
-      ) : (
-        <>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-base font-[600] text-ink">
-              {copy("ui.molecule_page.audit")}
-            </h2>
-            <span className="text-sm text-ink-2">{data.flex?.label}</span>
-          </div>
-          {bonds.length > 0 ? (
-            <div className="panel-scroll">
-              <table className="w-full border-collapse text-sm">
-                <caption className="sr-only">
-                  {copy("ui.molecule_page.bonds", {
-                    count: formatCount(bonds.length),
-                  })}
-                </caption>
-                <thead>
-                  <tr className="border-b border-line-2 text-left legend">
-                    <th scope="col" className="py-2 pr-3">
-                      {copy("ui.molecule_page.col.atoms")}
-                    </th>
-                    <th scope="col" className="py-2 pr-3">
-                      {copy("ui.molecule_page.col.state")}
-                    </th>
-                    <th scope="col" className="py-2 pr-3">
-                      {copy("ui.molecule_page.col.reason")}
-                    </th>
-                    <th scope="col" className="py-2 text-right">
-                      {copy("ui.molecule_page.col.moves")}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {bonds.map((b: AuditBondRow) => (
-                    <tr
-                      key={`${b.a}-${b.b}`}
-                      className="border-b border-line last:border-0"
-                    >
-                      <th
-                        scope="row"
-                        className="mono py-2 pr-3 text-left font-[500]"
-                      >
-                        {b.atoms}
-                      </th>
-                      <td className="py-2 pr-3">
-                        <Tag tone={b.state === "free" ? "strong" : "neutral"}>
-                          {b.state}
-                        </Tag>
-                      </td>
-                      <td className="py-2 pr-3 text-ink-2">
-                        {copyCode(
-                          "flex",
-                          `reason.${b.reason}`,
-                          "title",
-                          undefined,
-                          b.reason,
-                        )}
-                      </td>
-                      <td className="num py-2 text-right text-ink-2">
-                        {typeof b.moves_heavy_atoms === "number"
-                          ? formatCount(b.moves_heavy_atoms)
-                          : null}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : null}
-        </>
-      )}
-    </section>
-  ) : (
-    <p className="text-sm text-ink-2">{copy("ui.state.no_data")}</p>
-  );
-
   const mc = data.medchem ?? null;
   const sarRows = data.sar_neighbors ?? [];
   const motifAlerts = mc?.alerts ?? [];
@@ -1550,6 +1419,8 @@ export function MoleculePage() {
     <p className="text-sm text-ink-2">{copy("ui.state.no_data")}</p>
   );
 
+  // The flags of this molecule as the server lists them: the audit's codes and, for a top pose held by a TZ pseudo-atom, ADG-NA-TZ-CAPTURE.
+  const flags: string[] = Array.isArray(data.flags) ? (data.flags as unknown[]).filter((f): f is string => typeof f === "string") : [];
   const formatCharge = (q: number) => (q > 0 ? `+${q}` : q < 0 ? `−${Math.abs(q)}` : "0");
   const isChargedProtomer = typeof data.formal_charge === "number" && data.formal_charge !== 0;
 
@@ -1586,7 +1457,7 @@ export function MoleculePage() {
   const cofactorExcludedEngines = (() => {
     const map = new Map<string, { cofactors: string[]; excluded: boolean }>();
     for (const [eng, cell] of Object.entries(rawMol.engines ?? {})) {
-      if (cell?.cofactors_excluded || cell?.waters_excluded || (cell?.receptor_mode && cell.receptor_mode !== "holo")) {
+      if (cell?.cofactors_excluded || cell?.waters_excluded || (cell?.receptor_mode && cell.receptor_mode !== "holo" && cell.receptor_mode !== "not_used")) {
         map.set(eng, {
           cofactors: Array.isArray(cell.excluded_cofactors) ? cell.excluded_cofactors : [],
           excluded: Boolean(cell.cofactors_excluded || cell.waters_excluded),
@@ -1600,7 +1471,7 @@ export function MoleculePage() {
         waters_excluded?: boolean | null;
         receptor_mode?: string | null;
       };
-      if (ext?.cofactors_excluded || ext?.waters_excluded || (ext?.receptor_mode && ext.receptor_mode !== "holo")) {
+      if (ext?.cofactors_excluded || ext?.waters_excluded || (ext?.receptor_mode && ext.receptor_mode !== "holo" && ext.receptor_mode !== "not_used")) {
         const prev = map.get(eng);
         map.set(eng, {
           cofactors: Array.isArray(ext.excluded_cofactors) ? ext.excluded_cofactors : (prev?.cofactors ?? []),
@@ -1722,6 +1593,16 @@ export function MoleculePage() {
                   })}
             </Tag>
           ) : null}
+          {flags.map((code) => (
+            <span key={code} data-molecule-flag={code}>
+              <FlagTag
+                code={code}
+                ligand={data.ligand}
+                naTz={naTzOfEngines(engineCells)}
+                tone={code === NA_TZ_CAPTURE || code === "ENGINE_DISAGREES" || code === "FROZEN_MOVED" ? "strong" : "neutral"}
+              />
+            </span>
+          ))}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {currentRankIdx >= 0 ? (
@@ -1762,7 +1643,7 @@ export function MoleculePage() {
             <Link
               to="/screens/$id/rescore"
               params={{ id }}
-              search={{ ligand: data.ligand, engine: effectivePose.engine, pose: effectivePose.rank }}
+              search={{ ligand: data.ligand, engine: effectivePose.engine, pose: effectivePose.engineIndex }}
               className="no-underline"
             >
               <Button size="sm" variant="secondary">{copy("ui.rescore_page.open_btn")}</Button>
@@ -1790,7 +1671,7 @@ export function MoleculePage() {
         <div data-molecule-cofactor-warning="">
           <Banner kind="heads_up" title={copy("results.molecule.cofactor_banner_title")}>
             {copy("results.molecule.cofactor_banner_body", {
-              engines: cofactorExcludedEngines.map(([eng]) => eng).join(", "),
+              engines: cofactorExcludedEngines.map(([eng]) => engineName(eng)).join(", "),
               cofactors:
                 [...new Set(cofactorExcludedEngines.flatMap(([, info]) => info.cofactors))].join(", ") ||
                 (cofactorExcludedEngines.some(([, info]) => info.excluded)
@@ -1805,49 +1686,37 @@ export function MoleculePage() {
         <div data-molecule-paired-clash-warning="">
           <Banner kind="failure" title={copy("results.molecule.paired_clash_banner_title")}>
             {copy("results.molecule.paired_clash_banner_body", {
-              engines: pairedClashEngines.map((e) => e.engine).join(", "),
+              engines: pairedClashEngines.map((e) => engineName(e.engine)).join(", "),
               checks: [...new Set(pairedClashEngines.flatMap((e) => e.checks))].join(", "),
             })}
           </Banner>
         </div>
       ) : null}
 
-      <section className="space-y-3 panel p-5">
+      <section className="space-y-4 panel p-5" data-molecule-scores="">
         <h2 className="text-base font-[600] text-ink">
           {copy("ui.molecule_page.scores")}
         </h2>
+        {legacyScores ? (
+          <dl className="grid gap-4 sm:grid-cols-3">
+            {legacyScoreCards(legacyScores, data.explain, scoreInvalid).map((card) => (
+              <ScoreCardView key={card.id} card={card} runId={id} ligand={data.ligand} showEngine />
+            ))}
+          </dl>
+        ) : (
+          engineIds.map((engine) => (
+            <EngineScores
+              key={engine}
+              runId={id}
+              ligand={data.ligand}
+              engine={engine}
+              cell={engineCells[engine] ?? {}}
+              runNotices={runNotices}
+            />
+          ))
+        )}
+        {data.ligand_efficiency || data.lle || mc?.qed_figure ? (
         <dl className="grid gap-4 sm:grid-cols-3">
-          {Object.entries(scoreMap).map(([colId, fig]) => {
-            const meta = describeScoreColumn(colId, fig);
-            return (
-              <div
-                key={colId}
-                className="flex flex-col justify-between space-y-2 rounded-2 border border-line bg-surface-2 p-3.5"
-              >
-                <dt className="flex items-center gap-2 text-xs font-[600] text-ink">
-                  {meta.engine ? <EngineChip engine={meta.engine} /> : null}
-                  <span>{meta.label}</span>
-                </dt>
-                <dd className="space-y-1">
-                  <div className="text-base font-[600]">
-                    <Figure
-                      figure={fig}
-                      basis={fig.basis ?? `score:${colId}:${data.ligand}`}
-                      provenance={data.explain?.[colId]}
-                      invalid={data.invalid ?? null}
-                      kind={meta.isKi ? "ki" : undefined}
-                    />
-                  </div>
-                  {meta.isKi && kiRange(fig) ? (
-                    <p className="num text-xs text-ink-2" data-ki-range>
-                      {copy("results.molecule.score.adg_ki.range", { range: kiRange(fig) })}
-                    </p>
-                  ) : null}
-                  <p className="text-xs text-ink-3">{meta.hint}</p>
-                </dd>
-              </div>
-            );
-          })}
           {data.ligand_efficiency ? (
             <div
               className="flex flex-col justify-between space-y-2 rounded-2 border border-line bg-surface-2 p-3.5"
@@ -1865,7 +1734,8 @@ export function MoleculePage() {
                     figure={data.ligand_efficiency}
                     basis={data.ligand_efficiency.basis ?? `le:${data.ligand}`}
                     kind="decimal"
-                    invalid={data.invalid ?? null}
+                    invalid={scoreInvalid}
+                    explain={mainEngine ? () => fetchExplain(id, data.ligand, `${mainEngine}.ligand_efficiency`) : undefined}
                   />
                 </div>
                 <p className="text-xs text-ink-3">
@@ -1898,7 +1768,8 @@ export function MoleculePage() {
                     figure={data.lle}
                     basis={data.lle.basis ?? `lle:${data.ligand}`}
                     kind="decimal"
-                    invalid={data.invalid ?? null}
+                    invalid={scoreInvalid}
+                    explain={mainEngine ? () => fetchExplain(id, data.ligand, `${mainEngine}.lle`) : undefined}
                   />
                 </div>
                 <p className="text-xs text-ink-3">
@@ -1929,7 +1800,6 @@ export function MoleculePage() {
                     basis={mc.qed_figure.basis ?? `qed:${data.ligand}`}
                     kind="decimal"
                     decimals={2}
-                    invalid={data.invalid ?? null}
                   />
                 </div>
                 <p className="text-xs text-ink-3">
@@ -1939,6 +1809,7 @@ export function MoleculePage() {
             </div>
           ) : null}
         </dl>
+        ) : null}
       </section>
 
       <Tabs
@@ -1980,7 +1851,7 @@ export function MoleculePage() {
           {
             value: "flex",
             label: copy("results.molecule.tab_flex"),
-            content: flexTabContent,
+            content: <FlexTab id={id} ligand={ligand} />,
           },
         ]}
       />

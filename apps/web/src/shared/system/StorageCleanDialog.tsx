@@ -7,7 +7,7 @@ import { formatBytes } from '../lib';
 import { copy } from '../messages';
 import { Button, Dialog, Skeleton } from '../ui';
 import { useJobRun } from './jobs';
-import type { StorageCleanPreview } from './types';
+import type { JobRef, StorageCleanPreview } from './types';
 
 export interface StorageCleanDialogProps {
   open: boolean;
@@ -36,7 +36,7 @@ export function StorageCleanDialog({ open, onOpenChange, actionIds, onDone }: St
     api
       .POST('/api/storage/clean', { body: { actions: actionIds, preview: true } })
       .then((r) => {
-        if (alive) setPreview(unwrap(r) as unknown as StorageCleanPreview);
+        if (alive) setPreview(unwrap(r) as StorageCleanPreview);                 // `preview: true` answers the preview, `preview: false` a job (202)
       })
       .catch((e: unknown) => {
         if (alive) setError(asAppError(e));
@@ -61,7 +61,7 @@ export function StorageCleanDialog({ open, onOpenChange, actionIds, onDone }: St
             variant="primary"
             loading={busy}
             disabledReason={preview ? undefined : copy('engines.manage.storage.preview_wait')}
-            onClick={() => job.start(async () => unwrap(await api.POST('/api/storage/clean', { body: { actions: actionIds, preview: false } })) as never)}
+            onClick={() => job.start(async () => unwrap(await api.POST('/api/storage/clean', { body: { actions: actionIds, preview: false } })) as JobRef)}
           >
             {preview ? copy('engines.manage.storage.confirm', { size: formatBytes(preview.frees_bytes) }) : copy('engines.manage.storage.confirm_plain')}
           </Button>

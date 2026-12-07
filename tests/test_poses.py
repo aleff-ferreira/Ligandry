@@ -1,7 +1,8 @@
 """Pose, receptor, energy and contacts endpoints (API_CONTRACT 9) on real AutoDock-GPU and GNINA output fixtures.
 
 The SDF conversion runs the pose worker in the real `rdkit-meeko` environment when it is installed under ~/.ligandry
-(linked into the scratch prefix, never written to); without it the SDF checks are skipped and the 503 is asserted.
+(linked into the scratch prefix, never written to) and `LIGANDRY_TEST_REAL=1` is set (tests/real_env.py); without it the SDF checks
+are skipped and the 503 is asserted.
 """
 
 import gzip
@@ -17,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+import real_env
 from ligandry.api.app import app
 from ligandry.api.runstate import run_dir, store
 from ligandry.api.session import make_client
@@ -37,10 +39,15 @@ SMILES = "Cc1ccc(CNC(=O)Cn2cnc([N+](=O)[O-])n2)cc1"
 def client(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
-    if (REAL_ENVS / "rdkit-meeko").is_dir():
-        (home / "envs").symlink_to(REAL_ENVS)                      # read-only use of the real worker environment
+    if real_env.enabled() and (REAL_ENVS / "rdkit-meeko").is_dir():
+        (home / "envs").symlink_to(REAL_ENVS)                      # read-only use of the real worker environment, only when asked for
     monkeypatch.setenv("LIGANDRY_HOME", str(home))
     return make_client(app), home
+
+
+def no_worker() -> str:
+    """Why a test that needs the real RDKit and Meeko worker is skipped here."""
+    return "the rdkit-meeko worker is not installed on this machine" if real_env.enabled() else real_env.REASON
 
 
 def header_center_x(home: Path) -> str:
@@ -281,7 +288,7 @@ def test_autodock_gpu_roles_equal_the_bonds_its_own_output_declares_free(client)
     pose, and the five bonds placed are the five BRANCH bonds of AutoDock-GPU's own best-pose file."""
     c, home = client
     if not has_worker(home):
-        pytest.skip("the rdkit-meeko worker is not installed on this machine")
+        pytest.skip(no_worker())
     rid = seeded_run(home)
     write_audit(rid)
     key = result_key(rid, "autodock-gpu", "benznidazole")
@@ -309,7 +316,7 @@ def test_the_measured_check_holds_every_pose_of_a_real_autodock_gpu_run_to_its_a
     every frozen bond keeps its dihedral to a tenth of a degree and the five free bonds are the ones that moved."""
     c, home = client
     if not has_worker(home):
-        pytest.skip("the rdkit-meeko worker is not installed on this machine")
+        pytest.skip(no_worker())
     rid = seeded_run(home)
     write_prepared(rid, prepared_of_the_run())
     key = result_key(rid, "autodock-gpu", "benznidazole")
@@ -400,7 +407,7 @@ def test_real_vina_output_goes_through_the_whole_pose_route_and_its_frozen_bonds
     real worker through the `REMARK SMILES` lines Vina kept, their bond roles placed on the pose, and the frozen bonds measured against the prepared file."""
     c, home = client
     if not has_worker(home):
-        pytest.skip("the rdkit-meeko worker is not installed on this machine")
+        pytest.skip(no_worker())
     rid = seeded_run(home)
     key = seed_vina(rid)
     write_prepared(rid, (DATA / "benznidazole_prepared.pdbqt").read_text())
@@ -427,7 +434,7 @@ def test_real_vina_gpu_output_goes_through_the_whole_pose_route_and_its_frozen_b
     lines it kept, its bond roles placed and its frozen bonds measured against the prepared file, exactly as for AutoDock-GPU, GNINA and plain Vina."""
     c, home = client
     if not has_worker(home):
-        pytest.skip("the rdkit-meeko worker is not installed on this machine")
+        pytest.skip(no_worker())
     rid = seeded_run(home)
     key = seed_vina(rid, "vina_gpu_benznidazole_out.pdbqt.gz", -4.8)
     write_prepared(rid, (DATA / "benznidazole_prepared.pdbqt").read_text())
@@ -447,7 +454,7 @@ def test_real_vina_gpu_output_goes_through_the_whole_pose_route_and_its_frozen_b
 def test_the_after_run_audit_carries_the_measured_verdict_over_every_pose_and_says_what_was_not_measured(client):
     c, home = client
     if not has_worker(home):
-        pytest.skip("the rdkit-meeko worker is not installed on this machine")
+        pytest.skip(no_worker())
     rid = seeded_run(home)
     write_prepared(rid, prepared_of_the_run())
     verdict = c.get(f"/api/runs/{rid}/results/benznidazole/flex").json()["frozen_verified"]
@@ -806,15 +813,19 @@ def test_geometry_aware_typed_interactions_opt_in(client):
         {"chain": "A", "resnum": "50", "resname": "ALA", "name": "CB", "element": "C", "x": 40.0, "y": 0.0, "z": 0.0},
     ]
     lig_atoms = [
-        # Salt bridge N at 2.9 A from ASP10 OD1
+        # Salt bridge: an ammonium N (a carbon and three hydrogens) at 2.9 A from ASP10 OD1. The nitrogen alone is not charged: since the
+        # fix of F279 a salt bridge needs a group that carries its charge, and a neutral amide nitrogen at this distance is an H-bond.
         {"name": "N1", "element": "N", "x": 2.9, "y": 0.0, "z": 0.0, "index": 0},
+        {"name": "C0", "element": "C", "x": 4.3, "y": 0.2, "z": 0.0, "index": 9},
+        {"name": "H1", "element": "H", "x": 2.6, "y": 0.9, "z": 0.0, "index": 10},
+        {"name": "H2", "element": "H", "x": 2.6, "y": -0.5, "z": 0.8, "index": 11},
+        {"name": "H3", "element": "H", "x": 2.6, "y": -0.5, "z": -0.8, "index": 12},
         # H-bond O at 2.8 A from SER20 OG, bonded to C at (12.8, 1.0, 0.0) so angle > 100 deg
         {"name": "O1", "element": "O", "x": 12.8, "y": 0.0, "z": 0.0, "index": 1},
         {"name": "C1", "element": "C", "x": 14.0, "y": 0.8, "z": 0.0, "index": 2},
-        # Aromatic ring atom C at 3.6 A from PHE30 CZ with two bonded neighbors
-        {"name": "C2", "element": "C", "x": 23.6, "y": 0.0, "z": 0.0, "index": 3},
-        {"name": "C3", "element": "C", "x": 24.5, "y": 1.0, "z": 0.0, "index": 4},
-        {"name": "C4", "element": "C", "x": 24.5, "y": -1.0, "z": 0.0, "index": 5},
+        # Stacking: a flat benzene ring, 3.6 A above PHE30 CZ (a chain atom with two neighbours is not an aromatic ring: F279)
+        *[{"name": f"R{k}", "element": "C", "x": 20.0 + 1.4 * math.cos(k * math.pi / 3), "y": 1.4 * math.sin(k * math.pi / 3), "z": 3.6, "index": 20 + k}
+          for k in range(6)],
         # Nonpolar C at 3.6 A from LEU40 CD1
         {"name": "C5", "element": "C", "x": 33.6, "y": 0.0, "z": 0.0, "index": 6},
         {"name": "C6", "element": "C", "x": 35.0, "y": 0.0, "z": 0.0, "index": 7},

@@ -44,7 +44,13 @@ _INT = {
     "evals_performed": re.compile(r"^Number of energy evaluations performed:\s+(\d+)"),
     "generations_used": re.compile(r"^Number of generations used:\s+(\d+)"),
 }
-_RUN_TIME = re.compile(r"^Run time\s+([\d.]+)\s*sec")
+# The closing line of a DLG. AutoDock-GPU times a job with the wall clock (`gettimeofday`). On a WSL2 host that clock is stepped
+# back by 1 to 2 s about every 30 s (measured on Ligandry's own log stamps, which go backwards: 116 steps in 84 of 216 runs,
+# a median of 30.5 s apart), so a job that a step lands in comes out shorter than it was and, when the step is the larger,
+# negative: the engine itself writes `Run time -0.034 sec`. The line is the engine's closing mark whatever its number says:
+# completeness is the line, and `run_time_s` is the number as written (wrong for the one job in seventeen a step landed in).
+_SECONDS = r"[+-]?(?:\d+\.?\d*|\.\d+)"
+_RUN_TIME = re.compile(rf"^Run time\s+({_SECONDS})\s*sec")
 _VERSION = re.compile(r"^AutoDock-GPU version:\s+(\S+)")
 _SEED = re.compile(r"^Random seed:\s+(.+?)\s*$")
 _VEC = r"([+-]?[\d.]+),\s*([+-]?[\d.]+),\s*([+-]?[\d.]+)"
@@ -67,7 +73,8 @@ _BREAKDOWN = {
 def estimate_ki(delta_g_kcal: Optional[float]) -> Optional[float]:
     """Ki in mol/L from a binding free energy: exp(dG / RT). None when dG is missing or not finite.
 
-    AutoDock scores carry roughly +/- 2 kcal/mol of error, i.e. a ~30-fold uncertainty on Ki.
+    AutoDock scores carry roughly +/- 2 kcal/mol of error: exp(2 / RT) = 29, so Ki is uncertain by about 30-fold either way
+    (exp(4 / RT) = 855, about 860-fold, from the low end of the range to the high end).
     """
     if delta_g_kcal is None or not math.isfinite(delta_g_kcal):
         return None
@@ -91,7 +98,7 @@ _KI_UNITS = ((1e-9, 1e12, "pM"), (1e-6, 1e9, "nM"), (1e-3, 1e6, "µM"), (1.0, 1e
 def format_ki(ki_molar: Optional[float]) -> str:
     """A Ki with two significant digits and the unit its rounded number needs (`700 nM`, `1 µM`).
 
-    A docking score is good to about 2 kcal/mol, a thirty-fold range on Ki (UX_SPEC 8.11): a third digit, or the
+    A docking score is good to about 2 kcal/mol, thirty-fold either way on Ki (UX_SPEC 8.11): a third digit, or the
     `696.22 nM` this printed before, claims a precision the number does not have. The rounded number picks the unit,
     so 999.6 nM reads `1 µM`, never `1000 nM`.
     """

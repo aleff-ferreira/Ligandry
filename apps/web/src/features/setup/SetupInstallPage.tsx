@@ -28,12 +28,12 @@ import {
   updateSelection,
   writeRecord,
 } from '../../shared/system';
-import { engineKey, Banner, Button, EmptyState, ErrorPanel, Progress, Sheet, Skeleton } from '../../shared/ui';
+import { engineDisplayName, engineKey, Banner, Button, EmptyState, ErrorPanel, Progress, Sheet, Skeleton } from '../../shared/ui';
 import { engines as engineTokens } from '../../shared/theme';
 import { FailureCard } from './FailureCard';
 import { SetupFrame } from './SetupFrame';
 import { StopDialog } from './StopDialog';
-import { isActive, useInstallLogHistory, useInstallStream } from './installLive';
+import { installWorkedSeconds, isActive, useInstallLogHistory, useInstallStream } from './installLive';
 
 type Act =
   | { kind: 'pause' }
@@ -45,18 +45,7 @@ type Act =
 
 function engineName(id: string): string {
   const key = engineKey(id);
-  return key ? engineTokens[key].name : id;
-}
-
-/** A clock that ticks once a second while it is asked to, for the elapsed time of a bar that has no percentage. */
-function useNow(running: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!running) return;
-    const t = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(t);
-  }, [running]);
-  return now;
+  return key ? engineTokens[key].name : (engineDisplayName(id) ?? id);
 }
 
 export function SetupInstallPage() {
@@ -77,7 +66,6 @@ export function SetupInstallPage() {
   const install = snapshot.data;
   const active = isActive(install?.status);
   const stream = useInstallStream(id, install);
-  const now = useNow(active);
 
   const [logOpen, setLogOpen] = useState(false);
   const [logFilter, setLogFilter] = useState({ component: '', stream: '' });
@@ -94,6 +82,8 @@ export function SetupInstallPage() {
   const refresh = useCallback(() => {
     if (id) void queryClient.invalidateQueries({ queryKey: keys.install(id) });
     void queryClient.invalidateQueries({ queryKey: keys.installCurrent() });
+    // the strip's status says whether an install is on, and the pill asks about its progress only then
+    void queryClient.invalidateQueries({ queryKey: keys.status() });
   }, [id, queryClient]);
 
   const act = useMutation({
@@ -168,7 +158,7 @@ export function SetupInstallPage() {
 
   const togglePause = useCallback(() => {
     if (!install) return;
-    if (install.status === 'running') act.mutate({ kind: 'pause' });
+    if (install.status === 'running' || install.status === 'needs_input') act.mutate({ kind: 'pause' });
     else if (install.status === 'paused') act.mutate({ kind: 'resume' });
   }, [install, act]);
   const toggleLog = useCallback(() => setLogOpen((v) => !v), []);
@@ -226,7 +216,8 @@ export function SetupInstallPage() {
   const runningIndex = install ? install.components.findIndex((c) => c.status === 'running' || c.status === 'paused') : -1;
   const failed = install?.components.filter((c) => c.status === 'failed') ?? [];
   const runningStep = install?.components.flatMap((c) => c.steps).find((s) => s.status === 'running');
-  const elapsedSinceStart = install ? Math.max(0, (now - Date.parse(install.started_at)) / 1000) : 0;
+  // The bar's elapsed time is the server's (monotonic), not this browser's clock minus `started_at`: see installWorkedSeconds.
+  const workedSeconds = install ? installWorkedSeconds(install) : 0;
   const actError = act.error ? asAppError(act.error) : null;
 
   const statusText = (() => {
@@ -358,7 +349,14 @@ export function SetupInstallPage() {
                       {copy('ui.setup.install.resume')}
                     </Button>
                   ) : (
-                    <Button size="sm" onClick={() => act.mutate({ kind: 'pause' })} loading={act.isPending} disabledReason={stage === 'running' ? undefined : (statusText ?? copy('ui.setup.install.cancelling'))}>
+                    <Button
+                      size="sm"
+                      onClick={() => act.mutate({ kind: 'pause' })}
+                      loading={act.isPending}
+                      // Pause is offered while the install runs and while a part waits for the system step: the server accepts a pause in `needs_input` and then reports `paused` (the install state
+                      // is `cancelling`, then `paused`, then `needs_input`), which the page answers with Resume while the open step stays below. It is disabled only while stopping (`cancelling`).
+                      disabledReason={stage === 'running' || stage === 'needs_input' ? undefined : (statusText ?? copy('ui.setup.install.cancelling'))}
+                    >
                       {copy('ui.setup.install.pause')}
                     </Button>
                   )}
@@ -374,7 +372,7 @@ export function SetupInstallPage() {
             <Progress
               label={copy('ui.setup.install.bar_label')}
               fraction={fraction}
-              elapsedSeconds={fraction === null ? elapsedSinceStart : undefined}
+              elapsedSeconds={fraction === null ? workedSeconds : undefined}
               estimate={fraction !== null && install.progress.eta_s !== null}
               detail={
                 fraction !== null && install.progress.eta_s !== null

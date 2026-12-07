@@ -154,6 +154,11 @@ NON_DONOR_METAL_CLASH_A = 2.8
 METAL_DONORS = frozenset({"N", "O", "S", "Se", "P", "As", "F", "Cl", "Br", "I"})
 # the ions a few donors hold, for which "within bonding distance" means something at this factor (not the s-block ions)
 METAL_IONS = frozenset({"Zn", "Fe", "Mn", "Co", "Ni", "Cu", "Cd"})
+# Magnesium and calcium are held by donors as well (Mg-O 2.0 to 2.1 A, Ca-O 2.3 to 2.5 A), so a donor beside one is judged by the radii of the pair
+# (`poses._metal_pair`) and not by a flat cut-off that calls a Mg-O bond a clash. The other half of what `METAL_IONS` stands for, "an atom that cannot
+# donate must not come within bonding distance", is calibrated on the transition metals and not on these (a bidentate carboxylate holds a carbon 2.3
+# to 2.5 A from a magnesium): the two metal checks of this worker do not read these ions, and such an atom keeps the flat cut-off beside them.
+ALKALINE_EARTH_IONS = frozenset({"Mg", "Ca"})
 
 
 def read_metal_ions(pdb_path):

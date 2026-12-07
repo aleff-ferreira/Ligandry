@@ -140,6 +140,8 @@ export function openStream(options: StreamOptions): StreamHandle {
   };
 
   const handle = (raw: string, idField: string | null) => {
+    // A stream that was closed hands nothing on, whatever object delivers a late event.
+    if (closed) return;
     let data: unknown;
     try {
       data = JSON.parse(raw);
@@ -188,20 +190,34 @@ export function openStream(options: StreamOptions): StreamHandle {
 
   const connect = () => {
     if (closed) return;
+    // One source at a time. A backoff that is still pending (an error, then the tab becoming visible) and a source that is still open are
+    // replaced by this one, never added to: the one that was lost would stay open, unreachable from `close()`.
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    source?.close();
+    source = null;
     const url = new URL(options.url, typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1');
     if (lastSeq >= 0) url.searchParams.set('after', String(lastSeq));
     if (epoch !== undefined) url.searchParams.set('epoch', String(epoch));
-    source = new EventSource(url.toString(), { withCredentials: true });
-    source.onopen = () => {
-      armQuiet();
+    const es = new EventSource(url.toString(), { withCredentials: true });
+    source = es;
+    // Only the source this stream holds right now speaks for it: a replaced one reports nothing, and cannot close its replacement.
+    const current = () => source === es;
+    es.onopen = () => {
+      if (current()) armQuiet();
     };
-    source.onmessage = (e: MessageEvent<string>) => handle(e.data, e.lastEventId || null);
+    es.onmessage = (e: MessageEvent<string>) => {
+      if (current()) handle(e.data, e.lastEventId || null);
+    };
     // v2 frames name their type in `event:` (contract 1.6), so every known type needs a listener; `onmessage` keeps v1.
     for (const named of NAMED_EVENTS) {
-      source.addEventListener(named, (e) => handle((e as MessageEvent<string>).data, (e as MessageEvent<string>).lastEventId || null));
+      es.addEventListener(named, (e) => {
+        if (current()) handle((e as MessageEvent<string>).data, (e as MessageEvent<string>).lastEventId || null);
+      });
     }
     for (const named of ['reset', 'end']) {
-      source.addEventListener(named, (e) => {
+      es.addEventListener(named, (e) => {
+        if (!current()) return;
         const me = e as MessageEvent<string>;
         const data = me.data && me.data !== '{}' ? me.data : JSON.stringify({ type: named, seq: lastSeq, as_of: lastSeq });
         try {
@@ -212,9 +228,9 @@ export function openStream(options: StreamOptions): StreamHandle {
         }
       });
     }
-    source.onerror = () => {
-      if (closed) return;
-      source?.close();
+    es.onerror = () => {
+      if (closed || !current()) return;
+      es.close();
       source = null;
       const delay = timing.backoffMs[Math.min(attempt, timing.backoffMs.length - 1)] ?? 15_000;
       const jitter = Math.round(delay * (0.8 + Math.random() * 0.4));

@@ -1,9 +1,10 @@
 // The public surface of the design system (UX_SPEC 10.3: everything exported here, nothing deeper). Owner: W2.
 export { cn } from './cn';
 export { StateGlyph, stateTextClass, isFilledMark, type StateKind } from './StateGlyph';
-export { Button, IconButton, SplitButton, Link, CopyField, useCopy, type ButtonProps, type ButtonVariant, type ButtonSize, type IconButtonProps, type SplitButtonProps, type CopyFieldProps } from './Button';
-export { EngineChip, engineKey, ENGINE_KEY, EvidenceChip, evidenceLabel, ProvenanceChip, provenanceLabel, Kbd, Tag, RigidStamp, type EngineChipProps, type EvidenceChipProps, type ProvenanceChipProps, type ProvenanceKind } from './chips';
+export { Button, IconButton, SplitButton, Link, CopyField, copyToClipboard, useCopy, type ButtonProps, type ButtonVariant, type ButtonSize, type IconButtonProps, type SplitButtonProps, type CopyFieldProps } from './Button';
+export { EngineChip, engineKey, engineDisplayName, ENGINE_KEY, EvidenceChip, evidenceLabel, ProvenanceChip, provenanceLabel, Kbd, Tag, RigidStamp, type EngineChipProps, type EvidenceChipProps, type ProvenanceChipProps, type ProvenanceKind } from './chips';
 export { Figure, figureText, FIGURE_STATE_ORDER, type FigureProps, type FigureKind } from './Figure';
+export { controlKindWord } from './controlKind';
 export {
   StatusPill,
   statusWord,
@@ -21,7 +22,7 @@ export {
   type ErrorPanelProps,
   type Illustration,
 } from './feedback';
-export { Dialog, Sheet, Popover, HoverCard, Tooltip, TooltipProvider, type DialogProps, type SheetProps, type PopoverProps, type HoverCardProps } from './overlays';
+export { Dialog, Sheet, Popover, HoverCard, Tooltip, TooltipProvider, useReturnFocusOnClose, type DialogProps, type SheetProps, type PopoverProps, type HoverCardProps } from './overlays';
 export {
   TextField,
   TextArea,

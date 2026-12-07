@@ -55,3 +55,22 @@ def test_capability_tokens_and_build_targets():
 
 def test_gpu_with_unparseable_capability_does_not_crash():
     assert GPU("x", 1, "1", "n/a").cc_major is None
+
+
+def test_a_capability_nvidia_smi_cannot_report_is_unknown_not_stored(monkeypatch):
+    """F131: vGPUs, MIG and some drivers answer `[N/A]` or `[Not Supported]`; it was stored verbatim and then crashed `cuda_targets` (int())."""
+    for text in ("[N/A]", "[Not Supported]", "N/A", ""):
+        smi(monkeypatch, f"0, NVIDIA A16-4Q, 4096, 4000, 550.1, {text}")
+        (gpu,), _facts = system._detect_nvidia()
+        assert gpu.compute_cap is None, text
+        info = host(gpu)
+        assert info.cuda_targets == "" and info.to_dict()["cuda_targets"] == ""
+        assert "gpu:nvidia" in info.capabilities and not any(c.startswith("gpu:cc") for c in info.capabilities)
+
+
+def test_a_malformed_capability_in_a_saved_host_does_not_break_what_reads_it():
+    """A fixture or an older record may carry the text anyway: the targets and the tokens skip it, the good GPU still counts."""
+    info = host(GPU("vGPU", 4096, "550", "[N/A]"), GPU("RTX 3090", 24576, "550", "8.6"))
+    assert info.cuda_targets == "86"
+    assert "gpu:cc8.6" in info.capabilities and "gpu:cc[N/A]" not in info.capabilities
+    assert info.to_dict()["cuda_targets"] == "86" and SystemInfo.from_dict(info.to_dict()).cuda_targets == "86"

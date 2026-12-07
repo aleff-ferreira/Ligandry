@@ -1,8 +1,10 @@
 """The flexibility audit against the real `rdkit-meeko` environment and the real AutoDock-GPU (UX_SPEC 5.12 golden tests).
 
-Skipped when the environment is not installed; on this host it is (`~/.ligandry/envs/rdkit-meeko`). Every count is read
-from the worker's audit and checked against the written file (I2, I14), never typed from memory: the golden values in
-`tests/data/flex/golden.json` are the note's measured ones, so a Meeko or RDKit upgrade that moves a count fails here.
+The tests that use the worker or the binary run only with `LIGANDRY_TEST_REAL=1` (tests/real_env.py: they read `~/.ligandry`, and the
+real probe docks on the GPU) and are skipped, with that reason, in a plain `pytest`; they are skipped too when the environment is not
+installed (`~/.ligandry/envs/rdkit-meeko`). Every count is read from the worker's audit and checked against the written file (I2, I14),
+never typed from memory: the golden values in `tests/data/flex/golden.json` are the note's measured ones, so a Meeko or RDKit upgrade
+that moves a count fails here.
 """
 
 import json
@@ -12,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+import real_env
 from ligandry.engines import REGISTRY
 from ligandry.prep.grid import map_types
 from ligandry.prep.ligands import prepare_ligands, supplied_audit
@@ -37,6 +40,7 @@ def linked_prefix(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def prefix(tmp_path):
+    real_env.require()
     try:
         find_tool(REAL, "meeko-python")
     except PrepError as exc:

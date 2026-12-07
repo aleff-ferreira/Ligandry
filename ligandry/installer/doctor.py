@@ -22,7 +22,8 @@ from .state import Prefix, host_fingerprint, now_iso, read_journal
 
 STATUS_RANK = {"ok": 0, "pending": 0, "note": 1, "fix": 2, "blocked": 3}
 PREFLIGHT_GROUP = {"computer": "computer", "gpu": "gpu", "disk": "computer", "network": "computer", "tools": "computer", "permissions": "computer"}
-ENGINE_COMPONENTS = {"autodock-gpu": "autodock-gpu", "gnina": "gnina", "vina-gpu": "vina-gpu", "boltz2": "boltz2", "dynamicbind": "dynamicbind"}
+ENGINE_COMPONENTS = {"autodock-gpu": "autodock-gpu", "gnina": "gnina", "vina-gpu": "vina-gpu", "boltz2": "boltz2", "dynamicbind": "dynamicbind",
+                     "cellgemma": "cellgemma"}
 PREP_COMPONENTS = ("rdkit-meeko", "autogrid4", "openbabel", "pose-validity")
 
 
@@ -57,20 +58,28 @@ def _engine_rows(prefix: Prefix, system: SystemInfo, catalog: Catalog, installed
             row = _row(f"engine:{engine_id}", "engine", "ok", f"{comp.display_title} works (simulated host)", smoke.get("detail") or "simulated", smoke_test=smoke)
         elif engine_id in REGISTRY:
             try:
-                from ..engines.selftest import run_selftest
+                from ..engines.selftest import has_selftest, run_selftest
                 doc = run_selftest(engine_id, prefix.root, probe_limits=engine_id == "autodock-gpu", record=True)
+                untested = not has_selftest(engine_id) and (doc.get("error") or {}).get("code") == "E_SELFTEST_UNAVAILABLE"
             except Exception as exc:        # noqa: BLE001
-                doc = {"ok": False, "code": "E_INTERNAL", "detail": f"the self-test could not run: {exc}", "summary": ""}
-            ok = bool(doc.get("ok"))
-            error = doc.get("error") or {}
-            detail = doc.get("summary") or doc.get("detail") or error.get("title") or ("The engine docked the test molecule." if ok else "The self-test failed.")
-            smoke = {"id": comp.selftest or f"check:{comp_id}", "title": f"Run {comp.display_title}'s self-test", "status": "ok" if ok else "failed",
-                     "seconds": doc.get("seconds"), "detail": detail, "limits": doc.get("limits"),
-                     "decoded": {"code": error.get("code"), "library": None, "need": None, "have": None} if error.get("code") else None,
-                     "log_tail": list(doc.get("log_tail") or [])[-40:], "at": now_iso(), "gpu": system.gpus[0].name if system.gpus else None}
-            fixes = [fix("repair", "Repair", "install", component=comp_id), fix("engines", "Open Engines", "navigate", to=f"/engines/{engine_id}")] if not ok else []
-            row = _row(f"engine:{engine_id}", "engine", "ok" if ok else "fix", f"{comp.display_title} {'works' if ok else 'is installed but not working'}",
-                       _redact(detail), fixes=fixes, smoke_test=smoke)
+                doc, untested = {"ok": False, "code": "E_INTERNAL", "detail": f"the self-test could not run: {exc}", "summary": ""}, False
+            if untested and (doc.get("health") or {}).get("ok"):
+                # no test exists for this engine: the check can say that it starts, never that it works and never that it is broken
+                from ..messages import load
+                smoke = smoke_test_doc(comp, None, None, system.gpus[0].name if system.gpus else None)
+                row = _row(f"engine:{engine_id}", "engine", "ok", f"{comp.display_title} starts",
+                           _redact(load().text("engines.selftest.none_yet", engine=comp.display_title) + "."), smoke_test=smoke)
+            else:
+                ok = bool(doc.get("ok"))
+                error = doc.get("error") or {}
+                detail = doc.get("summary") or doc.get("detail") or error.get("title") or ("The engine docked the test molecule." if ok else "The self-test failed.")
+                smoke = {"id": comp.selftest or f"check:{comp_id}", "title": f"Run {comp.display_title}'s self-test", "status": "ok" if ok else "failed",
+                         "seconds": doc.get("seconds"), "detail": detail, "limits": doc.get("limits"),
+                         "decoded": {"code": error.get("code"), "library": None, "need": None, "have": None} if error.get("code") else None,
+                         "log_tail": list(doc.get("log_tail") or [])[-40:], "at": now_iso(), "gpu": system.gpus[0].name if system.gpus else None}
+                fixes = [fix("repair", "Repair", "install", component=comp_id), fix("engines", "Open Engines", "navigate", to=f"/engines/{engine_id}")] if not ok else []
+                row = _row(f"engine:{engine_id}", "engine", "ok" if ok else "fix", f"{comp.display_title} {'works' if ok else 'is installed but not working'}",
+                           _redact(detail), fixes=fixes, smoke_test=smoke)
         else:
             verdict = verify_component(comp, prefix, system)
             smoke = smoke_test_doc(comp, verdict, None, system.gpus[0].name if system.gpus else None)
@@ -156,14 +165,16 @@ def run_doctor(system: SystemInfo, probes: HostProbes, prefix: Prefix, catalog: 
     if progress:
         progress("record", 3, len(phases))
     rows += _record_rows(prefix, system, catalog, installed, emit)
+    worst = max(rows, key=lambda r: STATUS_RANK.get(r["status"], 0))["status"] if rows else "ok"      # the verdict is the checks'
+    worst = worst if worst in ("note", "fix", "blocked") else "ok"
     if include_test_screen:
         if progress:
             progress("test_screen", 4, len(phases))
-        row = _row("test_screen", "test_screen", "pending", "The Example in miniature", "Not available yet in this version: the Example runs from the Examples page.")
+        # This version has no end-to-end test screen: the row says so as a `note` (never `pending`, which every client draws as still running; the
+        # stream and the report agree because both read this row) and, being a statement about the version and not a result, it leaves `worst` alone.
+        row = _row("test_screen", "test_screen", "note", "The Example in miniature", "Not available yet in this version: the Example runs from the Examples page.")
         rows.append(row)
-        emit({"type": "doctor.step", "id": row["id"], "group": row["group"], "status": "note", "title": row["title"], "detail": row["detail"], "fixes": []})
-    worst = max(rows, key=lambda r: STATUS_RANK.get(r["status"], 0))["status"] if rows else "ok"
-    worst = worst if worst in ("note", "fix", "blocked") else "ok"
+        emit({"type": "doctor.step", "id": row["id"], "group": row["group"], "status": row["status"], "title": row["title"], "detail": row["detail"], "fixes": row["fixes"]})
     seconds = round(__import__("time").monotonic() - t0, 2)
     report = {"job_id": job_id, "at": now_iso(), "seconds": seconds, "rows": rows, "worst": worst, "support_report": "",
               "raw": {"system": system.to_dict(), "preflight": doc, "state": {cid: {k: v for k, v in e.items() if k != "steps"} for cid, e in installed.items()},

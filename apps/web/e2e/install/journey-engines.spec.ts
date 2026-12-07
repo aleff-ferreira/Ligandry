@@ -269,9 +269,12 @@ test.describe('DOCTOR', () => {
     await expect(page.getByRole('button', { name: 'Check everything', exact: true })).toBeEnabled({ timeout: 10_000 });
     await page.keyboard.press('Control+Enter');
     await expect.poll(() => mock.find('POST', '/api/doctor').length).toBe(2);
-    await page.getByRole('button', { name: 'Run a test screen', exact: true }).click();
-    await expect.poll(() => mock.find('POST', '/api/doctor').at(-1)?.body).toEqual({ include_test_screen: true });
-    await expect(page.locator('[data-check]')).toHaveCount(6);
+    // The end-to-end test screen is not in this version: its button says so and sends nothing (the Example runs from the Examples page).
+    await expect(page.getByRole('button', { name: 'Run a test screen', exact: true })).toBeDisabled();
+    await expect(page.getByText('Not available yet in this version: the Example runs from the Examples page.')).toBeVisible();
+    expect(mock.find('POST', '/api/doctor').length).toBe(2);
+    // Six rows from the job, and the browser's own check of the 3D view, which "Check everything" starts too: seven.
+    await expect(page.locator('[data-check]')).toHaveCount(7);
   });
 
   test('before any check there is one sentence and one action, and the report cannot be copied yet', async ({ page }) => {

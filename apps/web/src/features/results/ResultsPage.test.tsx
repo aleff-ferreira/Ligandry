@@ -1,9 +1,9 @@
 // Unit tests for RESULTS (UX_SPEC 6.3: AC-RESULTS-01, AC-RESULTS-02, AC-RESULTS-04, AC-RESULTS-05, AC-RESULTS-06, AC-NEW-04).
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
-import { fireEvent, render, screen } from '@testing-library/react';
-import { beforeAll, describe, expect, it } from 'vitest';
-import { resultSummaryQuery, resultsQuery, runQuery } from '../../shared/api';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { api, resultSummaryQuery, resultsQuery, runQuery } from '../../shared/api';
 import { parseAggregates, resultAggregatesQuery } from '../../shared/charts';
 import { unexplainedDisabledControls } from '../../shared/plan';
 import type * as ShellModule from '../../shared/shell';
@@ -27,7 +27,7 @@ beforeAll(() => {
 
 async function mountResults(rows: unknown[], summaryOverride?: unknown, aggregates?: unknown, columns: unknown[] = [
   { id: 'autodock_dg', label: 'AutoDock-GPU dG', engine: 'autodock-gpu', unit: 'kcal/mol', kind: 'energy', primary: true },
-]) {
+], runOverride?: Record<string, unknown>) {
   window.scrollTo = (() => undefined) as typeof window.scrollTo;
   window.history.replaceState(null, '', `/screens/${RUN_ID}/results`);
   const qc = new QueryClient({
@@ -37,6 +37,7 @@ async function mountResults(rows: unknown[], summaryOverride?: unknown, aggregat
     id: RUN_ID,
     name: 'Test Screen',
     status: 'finished',
+    ...runOverride,
   } as never);
   qc.setQueryData(
     resultSummaryQuery(RUN_ID).queryKey,
@@ -73,7 +74,7 @@ async function mountResults(rows: unknown[], summaryOverride?: unknown, aggregat
   );
   await router.load();
   await screen.findByRole('heading', { name: 'Results' });
-  return rendered;
+  return { ...rendered, router };
 }
 
 describe('ResultsPage', () => {
@@ -577,6 +578,31 @@ describe('ResultsPage', () => {
     expect(container.querySelectorAll('[data-hit-badge]').length).toBe(1);
   });
 
+  // N029: the summary lists at most 200 hit names (`hit_names_truncated` says when it is shorter than `hits`); whether a molecule is a hit is `is_hit` of its row.
+  it('N029: draws the hit badge on every row the server marks as a hit, even when the summary\'s capped list of names does not hold it', async () => {
+    const row = (ligand: string, rank: number, isHit: boolean) => ({
+      rank, ligand, status: 'done', is_hit: isHit,
+      scores: { autodock_dg: { state: 'value', value: -9 + rank / 10, unit: 'kcal/mol', basis: 'autodock-gpu' } },
+    });
+    const rows = [row('lig_first', 1, true), row('lig_second', 2, true), row('lig_third', 3, false), row('lig_beyond_the_list', 4, true)];
+    const { container } = await mountResults(rows, {
+      text: '3 of 4 molecules are hits.',
+      found: { hits: 3, hit_names: ['lig_first'], hit_names_truncated: true, total: 4, text: '3 of 4 molecules are hits.', hit_gated: false, rule: { kind: 'top_n', text: 'top 3' } },
+      hit_gated: false,
+    });
+    const badged = Array.from(container.querySelectorAll('[data-result-row]')).filter((tr) => tr.querySelector('[data-hit-badge]')).map((tr) => tr.getAttribute('data-result-row'));
+    expect(badged).toEqual(['lig_first', 'lig_second', 'lig_beyond_the_list']);
+  });
+
+  it('N029: a row that says it is not a hit has no badge, and a withheld hit call (hit gate) shows none at all', async () => {
+    const row = (ligand: string, isHit: boolean) => ({ rank: 1, ligand, status: 'done', is_hit: isHit, scores: { autodock_dg: { state: 'value', value: -9, unit: 'kcal/mol', basis: 'autodock-gpu' } } });
+    const open = await mountResults([row('lig_listed_but_not_a_hit', false)], { text: '0 hits.', found: { hits: 0, hit_names: ['lig_listed_but_not_a_hit'], total: 1, text: '0 hits.', hit_gated: false }, hit_gated: false });
+    expect(open.container.querySelector('[data-hit-badge]')).toBeNull();
+    cleanup();
+    const gated = await mountResults([row('lig_gated', true)], { text: '0 validated hits.', hit_gated: true, hit_gate: { gated: true, reason_code: 'HIT_GATED_LOW_AUC', reason: 'Control ROC-AUC 0.42 <= 0.50.', auc: 0.42, auc_threshold: 0.5, raw_hits: 1, raw_hit_names: ['lig_gated'] } });
+    expect(gated.container.querySelector('[data-hit-badge]')).toBeNull();
+  });
+
   it('surfaces cofactor-free receptor warning banner when extension engines excluded cofactors', async () => {
     const rows = [
       {
@@ -595,7 +621,9 @@ describe('ResultsPage', () => {
     });
     const banner = container.querySelector('[data-results-cofactor-warning]') as HTMLElement;
     expect(banner).toBeTruthy();
-    expect(banner.textContent).toContain('boltz2');
+    // N049: the engine is named as the interface names it (the chip's name), not by the id the server uses
+    expect(banner.textContent).toContain('Boltz-2');
+    expect(banner.textContent).not.toContain('boltz2');
     expect(banner.textContent).toContain('ZN, CA');
   });
 
@@ -617,8 +645,199 @@ describe('ResultsPage', () => {
     });
     const banner = container.querySelector('[data-results-cofactor-warning]') as HTMLElement;
     expect(banner).toBeTruthy();
-    expect(banner.textContent).toContain('boltz2');
+    expect(banner.textContent).toContain('Boltz-2');
+    expect(banner.textContent).not.toContain('boltz2');
     expect(banner.textContent).toContain('sequence-only prediction; no cofactors or waters in input');
     expect(banner.textContent).not.toContain('excluded');
+  });
+});
+
+// ---- F097: the AutoDock4Zn NA-TZ capture, in words ----------------------------------------------------------------------------
+describe('ResultsPage and the NA-TZ capture', () => {
+  /** What the server keeps of a result whose maps carry TZ pseudo-atoms (API_CONTRACT 5.9a, ligandry/natz.py `result_stat`). */
+  const NA_TZ = { tz_atoms: 1, pool: 20, pool_near: 7, pool_captured: 4, na_atoms: 2, top_run: 3, top: { min_distance_A: 0.31, atom: 12, n_na: 2, captured: true, near: true }, retyped: [], capture_A: 1.0, near_A: 2.6 };
+  const capturedRow = {
+    ligand: 'lig-na',
+    rank: 1,
+    status: 'done',
+    flags: ['ADG-NA-TZ-CAPTURE'],
+    engines: { 'autodock-gpu': { status: 'done', score: { state: 'value', value: -9.1, unit: 'kcal/mol', direction: 'lower_better' }, na_tz: NA_TZ } },
+  };
+  const SUMMARY_TEXT =
+    '1 of 3 top-ranked poses has an NA-typed atom within 1 Å of a TZ pseudo-atom; 14 of 60 poses of the pool have one within 2.6 Å. The AutoDock4Zn grid rewards that contact more than an oxygen coordinating the zinc: read these top poses as a possible artefact of the grid, not as binding to the zinc.';
+  const naSummary = (extra: Record<string, unknown> = {}) => ({
+    text: 'Completed.',
+    na_tz: { measured: 3, with_na: 2, top_captured: 1, captured: ['lig-na'], pool_poses: 60, pool_near: 14, retyped_molecules: 0, capture_A: 1.0, near_A: 2.6, text: SUMMARY_TEXT, ...extra },
+  });
+
+  it('F097: names the flag in words and opens the pose\'s numbers, instead of a bare code', async () => {
+    const { container } = await mountResults([capturedRow]);
+    const cell = container.querySelector('[data-result-row="lig-na"]')!;
+    const trigger = screen.getByRole('button', { name: /NA-TZ capture of lig-na/ });
+    expect(trigger.textContent).toContain('NA-TZ capture');
+    expect(cell.textContent).not.toContain('ADG-NA-TZ-CAPTURE');
+    fireEvent.click(trigger);
+    expect(await screen.findByText('The top pose holds a nitrogen typed NA 0.31 Å from a TZ pseudo-atom (atom 12).')).toBeTruthy();
+    expect(screen.getByText(/The AutoDock4Zn maps reward an atom typed NA that sits on a TZ pseudo-atom/)).toBeTruthy();
+    expect(screen.getByText(/7 of the 20 poses of this molecule have an NA atom within 2.6 Å of a TZ atom/)).toBeTruthy();
+    expect(screen.getByText('ADG-NA-TZ-CAPTURE')).toBeTruthy();
+  });
+
+  it('F097: says what it can when the row carries the flag but not the measurement', async () => {
+    const bare = { ligand: 'lig-bare', rank: 1, status: 'done', flags: ['ADG-NA-TZ-CAPTURE'], scores: { autodock_dg: { state: 'value', value: -9.1, unit: 'kcal/mol', basis: 'autodock-gpu' } } };
+    await mountResults([bare]);
+    fireEvent.click(screen.getByRole('button', { name: /NA-TZ capture of lig-bare/ }));
+    expect(await screen.findByText('The top pose holds a nitrogen typed NA on a TZ pseudo-atom.')).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/\{\w+\}/);
+  });
+
+  it('F097: prints the sentence the server wrote for the whole run, as a heads-up when a top pose is captured', async () => {
+    const { container } = await mountResults([capturedRow], naSummary());
+    const banner = container.querySelector('[data-na-tz-summary]')!;
+    expect(banner.textContent).toContain(SUMMARY_TEXT);
+    expect(banner.querySelector('[data-banner]')!.getAttribute('data-banner')).toBe('heads_up');
+  });
+
+  it('F097: is an information line when nothing was captured, and says how many molecules were retyped by choice', async () => {
+    const { container } = await mountResults([capturedRow], naSummary({ top_captured: 0, captured: [], retyped_molecules: 2, text: 'No top-ranked pose of 3 measured has an NA-typed atom within 1 Å of a TZ pseudo-atom; 4 of 60 poses of the pool have one within 2.6 Å.' }));
+    const banner = container.querySelector('[data-na-tz-summary]')!;
+    expect(banner.querySelector('[data-banner]')!.getAttribute('data-banner')).toBe('info');
+    expect(banner.textContent).toContain('2 molecules were docked with their NA atoms retyped to N, your choice, written in the plan.');
+  });
+
+  it('F097: has no NA-TZ line for a run that was not measured', async () => {
+    const { container } = await mountResults([{ ligand: 'plain', rank: 1, status: 'done', scores: {} }]);
+    expect(container.querySelector('[data-na-tz-summary]')).toBeNull();
+  });
+});
+
+// ---- F205: another screen is another view -------------------------------------------------------------------------------------
+describe('ResultsPage when the screen changes under the page', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('F205: the search text and status filter typed on one screen are not carried to the next', async () => {
+    const row = { ligand: 'lig-a', rank: 1, status: 'done', scores: { autodock_dg: { state: 'value', value: -7.5, unit: 'kcal/mol', basis: 'autodock-gpu' } } };
+    vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+      if (path === '/api/runs/{id}') return { data: { id: 'other-screen', name: 'Other screen', status: 'done' } };
+      if (path === '/api/runs/{id}/results') return { data: { columns: [], rows: [row], total: 1 } };
+      return { data: {} };
+    }) as never);
+    const { container, router } = await mountResults([row]);
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'ketone' } });
+    fireEvent.click(screen.getByRole('radio', { name: /Problems/i }));
+    expect(container.querySelector('[data-active-filter]')).toBeTruthy();
+
+    // Ctrl+K, "find screen": the browser's location moves to the other screen's results, the same page component stays mounted.
+    window.history.replaceState(null, '', '/screens/other-screen/results');
+    void router.navigate({ to: '/screens/$id/results', params: { id: 'other-screen' } });
+    await waitFor(() => expect(container.querySelector('[data-results-page="other-screen"]')).toBeTruthy());
+    expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('');
+    expect(container.querySelector('[data-active-filter]')).toBeNull();
+  });
+});
+
+// ---- F213: the search the server runs -----------------------------------------------------------------------------------------
+describe('ResultsPage search', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const score = { autodock_dg: { state: 'value', value: -7.5, unit: 'kcal/mol', basis: 'autodock-gpu' } };
+  const named = (ligand: string, rank: number, extra: Record<string, unknown> = {}) => ({ ligand, rank, status: 'done', scores: score, ...extra });
+
+  it('F213: keeps a molecule the server found by its SMILES or tag, though its name does not contain the text, and keeps the table while it asks', async () => {
+    const all = [named('benznidazole', 1), named('lig-007', 2, { smiles: 'CC(=O)c1ccccc1' })];
+    let release: (doc: unknown) => void = () => undefined;
+    const qCalls: Array<string | undefined> = [];
+    vi.spyOn(api, 'GET').mockImplementation((async (path: string, init?: { params?: { query?: { q?: string } } }) => {
+      if (path === '/api/runs/{id}/results') {
+        const q = init?.params?.query?.q;
+        qCalls.push(q);
+        // The server's rule: the name, the SMILES or a tag contains the text. Held back until the test lets it answer.
+        return { data: await new Promise((resolve) => { release = resolve; }) };
+      }
+      return { data: {} };
+    }) as never);
+    const { container } = await mountResults(all);
+    expect(container.querySelectorAll('[data-result-row]')).toHaveLength(2);
+
+    const box = screen.getByRole('searchbox');
+    fireEvent.change(box, { target: { value: 'C' } });
+    fireEvent.change(box, { target: { value: 'CC' } });
+    fireEvent.change(box, { target: { value: 'CC(=O)' } });
+    // Typing does not swap the table for a skeleton, and asks the server once the typing stops (not once per key).
+    expect(container.querySelector('[role="status"][aria-busy="true"]')).toBeNull();
+    expect(container.querySelectorAll('[data-result-row]')).toHaveLength(2);
+    await waitFor(() => expect(qCalls).toEqual(['CC(=O)']));
+    expect(container.querySelectorAll('[data-result-row]')).toHaveLength(2);
+
+    await act(async () => {
+      release({ columns: [], rows: [named('lig-007', 1, { smiles: 'CC(=O)c1ccccc1' })], total: 1 });
+    });
+    await waitFor(() => expect(container.querySelectorAll('[data-result-row]')).toHaveLength(1));
+    expect(container.querySelector('[data-result-row="lig-007"]')).toBeTruthy();
+    expect(screen.queryByText('Nothing matches these filters.')).toBeNull();
+  });
+});
+
+// ---- F203: a screen that is not over ------------------------------------------------------------------------------------------
+describe('ResultsPage while the screen behind it is not over', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  const oneRow = [{ ligand: 'lig-a', rank: 1, status: 'done', scores: { autodock_dg: { state: 'value', value: -7.5, unit: 'kcal/mol', basis: 'autodock-gpu' } } }];
+  const COUNTS = { counts: { done: 1, failed: 0, skipped: 0 }, expected: { ligands: 4, pairs: 4, per_engine: { 'autodock-gpu': 4 } } };
+
+  it('says a stopped screen holds only what was docked, and a finished one says nothing', async () => {
+    const { container } = await mountResults(oneRow, undefined, undefined, undefined, { status: 'stopped', ...COUNTS });
+    const notice = container.querySelector('[data-run-state="stopped"]')!;
+    expect(notice.textContent).toContain('This screen was stopped before it finished: 1 of 4 molecules docked.');
+    expect(notice.textContent).toContain('not the whole set');
+    cleanup();
+    const finished = await mountResults(oneRow, undefined, undefined, undefined, { status: 'done', ...COUNTS });
+    expect(finished.container.querySelector('[data-run-state]')).toBeNull();
+  });
+
+  it('says a screen found interrupted stopped when Ligandry stopped', async () => {
+    const { container } = await mountResults(oneRow, undefined, undefined, undefined, { status: 'interrupted', ...COUNTS });
+    expect(container.querySelector('[data-run-state="interrupted"]')!.textContent).toContain('This screen stopped when Ligandry stopped');
+  });
+
+  it('follows a running screen every 5 s, reads the results once more when it ends, and then stops asking', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const calls: string[] = [];
+    let status = 'running';
+    vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+      calls.push(path);
+      if (path === '/api/runs/{id}') return { data: { id: RUN_ID, name: 'Test Screen', status, ...COUNTS } };
+      if (path === '/api/runs/{id}/results') return { data: { columns: [], rows: oneRow, total: 1 } };
+      return { data: { text: 'Summary.' } };
+    }) as never);
+    const { container } = await mountResults(oneRow, undefined, undefined, undefined, { status: 'running', ...COUNTS });
+    expect(container.querySelector('[data-run-state="running"]')!.textContent).toContain('This screen is still running: 1 of 4 molecules docked.');
+
+    calls.length = 0;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5100);
+    });
+    expect(calls).toContain('/api/runs/{id}');
+    expect(calls).toContain('/api/runs/{id}/results');
+    expect(calls).toContain('/api/runs/{id}/results/summary');
+
+    // The screen ends: the page reads the run, sees it is over, reads the results one last time and no longer polls.
+    status = 'done';
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5100);
+    });
+    expect(container.querySelector('[data-run-state]')).toBeNull();
+    calls.length = 0;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    expect(calls).toEqual([]);
   });
 });

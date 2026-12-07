@@ -75,7 +75,7 @@ const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
 /** The namespace of an engine's own copy in the catalogue (`engines.adg.card.what`). */
-const CATALOGUE_KEY: Record<string, string> = { 'autodock-gpu': 'adg', gnina: 'gn', 'vina-gpu': 'vg', boltz2: 'b2', dynamicbind: 'db' };
+const CATALOGUE_KEY: Record<string, string> = { 'autodock-gpu': 'adg', gnina: 'gn', 'vina-gpu': 'vg', boltz2: 'b2', dynamicbind: 'db', cellgemma: 'cg' };
 export const catalogueKey = (id: string): string => CATALOGUE_KEY[id] ?? id;
 
 const slug = (title: string): string => title.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');

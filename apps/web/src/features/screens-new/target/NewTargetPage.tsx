@@ -22,9 +22,10 @@ import {
 } from '../../../shared/api';
 import { formatCount, formatHash } from '../../../shared/lib';
 import { copy } from '../../../shared/messages';
-import { DecisionInbox, StepFrame, planField, useDecisionActions, useEngineNames, useWizard, applyReceptorChoices } from '../../../shared/plan';
+import { DecisionInbox, FRAME_STEPS, SoftLink, StepFrame, planField, stepHref, useDecisionActions, useEngineNames, useWizard, applyReceptorChoices } from '../../../shared/plan';
 import type { MarginNotes } from '../../../shared/shell';
 import { Button, ChoiceCardGroup, ErrorPanel, FileDrop, Select, Skeleton, Tag, TextField } from '../../../shared/ui';
+import { heteroDecisionFor } from './heteroDecision';
 import { TargetReport } from './TargetReport';
 import { normalizeReceptor, targetDecisionsOf } from './model';
 
@@ -44,10 +45,10 @@ async function uploadReceptorFile(file: File): Promise<ReceptorDoc> {
     headers: UPLOAD_HEADERS,
     body: form,
   });
-  const body = (await res.json().catch(() => null)) as
-    ReceptorDoc | { error?: unknown } | null;
-  if (!res.ok || !body || "error" in body) {
-    throw asAppError(body ?? new Error(`HTTP ${res.status}`));
+  const body: unknown = await res.json().catch(() => null);
+  // A refusal is the server's own error object (T-NOT-PROTEIN, T-EMPTY ...): read as one it keeps its title, what it affected and its fix (F156).
+  if (!res.ok || !body || typeof body !== "object" || "error" in body) {
+    throw toAppError(res.status, body, API_ORIGIN);
   }
   return body as ReceptorDoc;
 }
@@ -136,6 +137,8 @@ export function NewTargetPage() {
       selectReceptor(doc.id, doc);
     },
   });
+
+  const uploadError = uploadMutation.error ? asAppError(uploadMutation.error) : null;
 
   const pdbMutation = useMutation({
     mutationFn: async (code: string) =>
@@ -319,21 +322,16 @@ export function NewTargetPage() {
     return base;
   }, [pdbDisabledReason, uploadRoots.length]);
 
+  // The Keep and Remove buttons change the receptor's own choices, and the receptor holds the answer to its Decisions (F230): the draft keeps none. An answer that an
+  // earlier version of this page left on the draft is taken back here, so that it cannot be laid over the choice.
   const onHeteroDecision = (
     heteroKey: string,
-    choice: "keep" | "remove",
+    _choice: "keep" | "remove",
     decisionId: string | null,
   ) => {
-    const match = stepDecisions.find(
-      (d) =>
-        d.id === decisionId ||
-        d.id.includes(heteroKey) ||
-        d.question.includes(heteroKey),
-    );
-    if (!match) return;
-    const opt = match.options.find((o) => o.id.toLowerCase().includes(choice));
-    if (opt && !opt.needs_ack) {
-      answer(match, opt);
+    const match = heteroDecisionFor(stepDecisions, heteroKey, decisionId);
+    if (match && draft?.decisions?.[match.id]) {
+      patch({ decisions: { [match.id]: null } });
     }
   };
 
@@ -365,18 +363,30 @@ export function NewTargetPage() {
         {/* Source panel */}
         {source === "upload" ? (
           <div className="space-y-3">
-            {uploadMutation.error ? (
+            {uploadError ? (
               <ErrorPanel
-                error={asAppError(uploadMutation.error)}
+                error={uploadError}
                 actions={
-                  chosenFiles.length > 0 ? (
-                    <Button
-                      size="sm"
-                      onClick={() => uploadMutation.mutate(chosenFiles)}
-                    >
-                      {copy("ui.action.try_again")}
-                    </Button>
-                  ) : undefined
+                  <>
+                    {/* The server's way out of its refusal (the Molecules step for a small molecule) is a button, not only words */}
+                    {uploadError.fixes.map((fix) => {
+                      const step = FRAME_STEPS.find((s) => s === fix.to);
+                      return fix.kind === "navigate" && step ? (
+                        <SoftLink key={fix.id} href={stepHref(step)} className="no-underline">
+                          <Button size="sm">{fix.label}</Button>
+                        </SoftLink>
+                      ) : null;
+                    })}
+                    {/* Again is for a request that got no answer or a server that failed; a refusal of this file repeats */}
+                    {chosenFiles.length > 0 && (uploadError.isNetwork || uploadError.status >= 500) ? (
+                      <Button
+                        size="sm"
+                        onClick={() => uploadMutation.mutate(chosenFiles)}
+                      >
+                        {copy("ui.action.try_again")}
+                      </Button>
+                    ) : null}
+                  </>
                 }
               />
             ) : null}

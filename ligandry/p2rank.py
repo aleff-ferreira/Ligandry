@@ -68,7 +68,9 @@ def protein_input(text: str):
     return "\n".join(lines) + "\nEND\n", atoms
 
 
-def parse_predictions(path: Path, atoms: dict, key: str) -> list:
+def parse_predictions(path: Path, atoms: dict, key: str, id_map=None) -> list:
+    """The pockets of a predictions table. P2Rank read the cleaned structure, so the residues it names carry the cleaned chain ids
+    and numbers; with the cleaning's `id_map` they are given back as the file's."""
     found = []
     with path.open(newline="") as source:
         reader = csv.DictReader(source)
@@ -84,7 +86,8 @@ def parse_predictions(path: Path, atoms: dict, key: str) -> list:
             half = np.max(np.abs(lining - center), axis=0)
             found.append({"id": f"p2rank-{key[:16]}-{rank}", "rank": rank, "center": center.tolist(),
                           "points": [(center - half).tolist(), (center + half).tolist()],
-                          "residues": [v.replace("_", ":", 1) for v in row["residue_ids"].split()],
+                          "residues": [(id_map.id_to_file(r) or r) if id_map else r
+                                       for r in (v.replace("_", ":", 1) for v in row["residue_ids"].split())],
                           "surface_atoms": len(lining), "probability": probability, "method": METHOD})
     return found
 
@@ -98,7 +101,8 @@ def predict(doc: dict) -> list:
             raise PredictionError("Install P2Rank in Components to predict pockets on this computer.")
         path = cache_path(doc)
         launcher, java = runtime()
-        clean, _ = targets.cleaned_pdb(doc)
+        clean, changes = targets.cleaned_pdb(doc)
+        id_map = targets.ra.IdMap(changes.get("id_map"))
         protein, atoms = protein_input(clean.read_text())
         with tempfile.TemporaryDirectory(dir=path.parent, prefix="p2rank-work-") as tmp:
             work = Path(tmp)
@@ -114,7 +118,7 @@ def predict(doc: dict) -> list:
             if result.returncode or not predictions.is_file():
                 raise PredictionError("P2Rank could not read this target. Check the protein chain selection and the P2Rank component.")
             try:
-                found = parse_predictions(predictions, atoms, path.stem.removeprefix("p2rank-"))
+                found = parse_predictions(predictions, atoms, path.stem.removeprefix("p2rank-"), id_map)
             except (KeyError, TypeError, ValueError) as exc:
                 raise PredictionError("P2Rank returned an unreadable pocket table. Check the target and run the prediction again.") from exc
             result_file = work / "result.json"

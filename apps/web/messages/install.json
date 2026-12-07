@@ -82,6 +82,10 @@
   "install.E_TLS.cause": "Your network re-signs secure connections, or the certificate store is missing.",
   "install.E_TLS.effect": "Downloads from {host} are refused.",
   "install.E_TLS.todo": "Choose the certificate file your network uses in Settings, Network.",
+  "install.E_OFFLINE.title": "Needs the internet. Working offline is turned on in Network settings.",
+  "install.E_OFFLINE.cause": "Installing {component} downloads from {host}. Work offline is enabled.",
+  "install.E_OFFLINE.effect": "Nothing was downloaded. Finished parts are kept.",
+  "install.E_OFFLINE.todo": "Turn off Work offline in Settings, Network, or install from an offline bundle.",
   "install.E_LOCALHOST_PROXIED.title": "Your proxy also captures this computer's own address",
   "install.E_LOCALHOST_PROXIED.cause": "Requests to 127.0.0.1 are sent through the proxy.",
   "install.E_LOCALHOST_PROXIED.effect": "The browser cannot reach Ligandry reliably.",
@@ -178,7 +182,7 @@
       "id": "remote",
       "label": "Use it on another computer later",
       "kind": "navigate",
-      "to": "engines"
+      "to": "/engines"
     }
   ],
   "install.E_DRIVER_TOO_OLD.fixes": [
@@ -258,7 +262,6 @@
   "install.S02.still_missing": "Not yet: {packages} still not found.",
   "install.S03.title": "No way to download",
   "install.S03.body": "Ligandry needs one program that can download files. Nothing else is needed yet.",
-  "install.S03.bundle": "Or install from a bundle: ligandry install --offline {file}",
   "install.S04.copy_diagnostics": "Copy diagnostics",
   "install.S04.derivative": "This is based on Ubuntu, so Ligandry will try. It has not been tested on {distro}.",
   "install.S04.other_os": "Ligandry installs on Ubuntu Linux and on Ubuntu inside WSL2 for now.",
@@ -320,9 +323,6 @@
   "install.S19.set_proxy": "Set proxy and certificates",
   "install.S19.choose_bundle": "Choose bundle file...",
   "install.S19.try_again": "Try again",
-  "install.S19.cli_hint": "On a connected computer, make a bundle:",
-  "install.S19.cli_offline": "ligandry install --offline {file}",
-  "install.S19.cli_bundle": "ligandry bundle --with starter --for ubuntu-24.04-x86_64 -o ligandry-bundle.tar.xz",
   "install.S20.open_network": "Set proxy and certificates",
   "install.S21.title": "GitHub is limiting requests from your network. Retry after {time}, or add a free access token (optional).",
   "install.S23.small_now": "Install the small parts now and {component} later",

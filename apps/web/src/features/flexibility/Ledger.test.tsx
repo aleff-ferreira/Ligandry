@@ -34,7 +34,7 @@ const row = (name: string, over: Record<string, unknown> = {}) => ({
   audit_url: `/api/plan/p/ligands/${name}/audit`,
   ...over,
 });
-const page = (rows: unknown[], total = rows.length, next: string | null = null) => ({ rows, total, total_is_estimate: false, next_cursor: next, applied: { sort: '', filter: '', q: '' } });
+const page = (rows: unknown[], total = rows.length, next: string | null = null, applied = '') => ({ rows, total, total_is_estimate: false, next_cursor: next, applied: { sort: '', filter: applied, q: '' } });
 
 function setup(over: Partial<LedgerProps> = {}) {
   const props: LedgerProps = {
@@ -91,6 +91,25 @@ describe('Ledger', () => {
     const mus = document.querySelector('[data-ledger-row="muscone"]') as HTMLElement;
     expect(mus.querySelector('[data-engine-status="gnina:changed"]')?.textContent).toContain('ring fixed in GNINA');
     expect(mus.querySelector('[data-engine-status="gnina:changed"]')?.textContent).toContain('estimated');
+  });
+
+  it('F266 words every status the server can send for an engine, never the code itself', async () => {
+    // `supplied` is every molecule of a supplied-PDBQT plan, `rigid_body` a molecule docked as one piece by choice, `pending` one still being audited.
+    vi.mocked(api.fetchLedgerPage).mockResolvedValue(
+      page([
+        row('supplied-one', { engines: { 'autodock-gpu': cell('supplied'), gnina: cell('rigid_body') } }),
+        row('waiting-one', { engines: { 'autodock-gpu': cell('pending'), gnina: cell('ok_caution') } }),
+      ]) as never,
+    );
+    setup();
+    await screen.findByText('supplied-one');
+    const word = (name: string, engine: string, status: string) => document.querySelector(`[data-ledger-row="${name}"] [data-engine-status="${engine}:${status}"]`)?.textContent;
+    expect(word('supplied-one', 'autodock-gpu', 'supplied')).toContain('ok (prepared elsewhere)');
+    expect(word('supplied-one', 'gnina', 'rigid_body')).toContain('rigid body (your choice)');
+    expect(word('waiting-one', 'autodock-gpu', 'pending')).toContain('not checked yet');
+    for (const raw of ['supplied', 'rigid_body', 'pending']) {
+      expect([...document.querySelectorAll('[data-engine-status]')].some((el) => el.textContent?.trim() === raw), raw).toBe(false);
+    }
   });
 
   it('gives the focus back to the row of the molecule whose drawer was just closed, and says it did (WCAG 2.4.3)', async () => {
@@ -151,6 +170,14 @@ describe('Ledger', () => {
     expect(document.querySelectorAll('[data-ledger-row="peptide"] [data-flag]')).toHaveLength(2);
   });
 
+  it('F178 gives a molecule only its own "I understand" marks, even when another name begins with its name and a bar', async () => {
+    vi.mocked(api.fetchLedgerPage).mockResolvedValue(page([row('a'), row('a|b')]) as never);
+    setup({ understood: new Set(['a|b|ENGINE_DISAGREES:autodock-gpu']) });
+    await screen.findByText('a|b');
+    expect(document.querySelector('[data-ledger-row="a"] [data-understood-flags]')).toBeNull();
+    expect(document.querySelector('[data-ledger-row="a|b"] [data-understood-flags]')?.textContent).toBe('a|b|ENGINE_DISAGREES:autodock-gpu');
+  });
+
   it('one tab stop; arrows, Home and End move between rows; Enter opens the drawer; Space selects', async () => {
     vi.mocked(api.fetchLedgerPage).mockResolvedValue(page([row('a'), row('b'), row('c')]) as never);
     const { props } = setup();
@@ -195,11 +222,45 @@ describe('Ledger', () => {
   });
 
   it('asks the server for the view it shows, with the status, the search and the sort in the request', async () => {
-    vi.mocked(api.fetchLedgerPage).mockResolvedValue(page([row('a')]) as never);
+    vi.mocked(api.fetchLedgerPage).mockResolvedValue(page([row('a')], 1, null, 'status=flags;free:0..4') as never);
     setup({ query: { status: 'flags', q: 'x', sort: '-free', filter: 'free:0..4' } });
     await screen.findByText('a');
     expect(api.fetchLedgerPage).toHaveBeenCalledWith('pln-1', { status: 'flags', q: 'x', sort: '-free', filter: 'free:0..4' }, undefined, expect.anything());
     expect(screen.getByRole('button', { name: 'Clear the filters' })).toBeTruthy();
+    expect(document.querySelector('[data-ledger-filter-ignored]')).toBeNull();            // the server applied it: nothing to warn about
+  });
+
+  it('F166 never lets a range brush stand over a list the server did not narrow: it says the filter was not applied', async () => {
+    // The server's answer names the view it served (`applied.filter`); a server that dropped the free-bond range answers `status=all` alone.
+    vi.mocked(api.fetchLedgerPage).mockResolvedValue(page([row('m01'), row('m03'), row('m07')], 3, null, 'status=all') as never);
+    setup({ query: { status: 'all', q: '', sort: '', filter: 'free:3..4' } });
+    await screen.findByText('m03');
+    const warning = await screen.findByRole('alert');
+    expect(warning.hasAttribute('data-ledger-filter-ignored')).toBe(true);
+    expect(warning.textContent).toContain('did not apply');
+  });
+
+  it('F166 shows the count of the narrowed list the server sent, and does not blame the previous list while the next range loads', async () => {
+    vi.mocked(api.fetchLedgerPage).mockResolvedValue(page([row('m03'), row('m04')], 2, null, 'status=all;free:3..4') as never);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const props: LedgerProps = {
+      planId: 'pln-1', engines, query: { status: 'all', q: '', sort: '', filter: 'free:3..4' }, onQuery: vi.fn(), auditing: false, onOpen: vi.fn(),
+      selection: new Set(), onSelection: vi.fn(), onExport: vi.fn(), exporting: null, onCancelExport: vi.fn(),
+    };
+    const view = render(<QueryClientProvider client={client}><Ledger {...props} /></QueryClientProvider>);
+    await screen.findByText('m03');
+    expect(document.querySelector('[data-ledger-count]')?.textContent).toContain('2 molecules');
+    expect(document.querySelector('[data-ledger-filter-ignored]')).toBeNull();
+    // the brush moves: the previous list stays on screen while the next one loads, and it is not blamed for the new range
+    let release: (value: unknown) => void = () => undefined;
+    vi.mocked(api.fetchLedgerPage).mockImplementation(() => new Promise((resolve) => { release = resolve; }) as never);
+    view.rerender(<QueryClientProvider client={client}><Ledger {...props} query={{ status: 'all', q: '', sort: '', filter: 'free:5..6' }} /></QueryClientProvider>);
+    await waitFor(() => expect(api.fetchLedgerPage).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText('m03')).not.toBeNull();                                    // still the previous list
+    expect(document.querySelector('[data-ledger-filter-ignored]')).toBeNull();
+    release(page([row('m05')], 1, null, 'status=all;free:5..6'));
+    await screen.findByText('m05');
+    expect(document.querySelector('[data-ledger-filter-ignored]')).toBeNull();
   });
 
   it('says it when the ledger cannot be read, offers Try again, and shows no number', async () => {

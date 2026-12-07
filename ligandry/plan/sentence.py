@@ -101,14 +101,21 @@ def sentence(facts: Dict[str, Any], tense: str = "future") -> Tuple[Tokens, str]
     """Build the Sentence from the facts of a Plan. `facts` keys: n, flex_clause (tokens), chains (str or None),
     receptor (name or None), box ((size, center) or None), engines ([(name, role)]), protein (str), removed ([str]),
     kept ([str]), seed (int or None), seed_status, estimate ((seconds, evidence) or None), policies ([str]), remainder (str or None),
-    engines_status, molecules_status."""
+    engines_status, molecules_status; `cell_only` (every engine predicts a cell's response: nothing is docked, no protein or box is used)."""
     past = tense == "past"
-    tokens: Tokens = [_tok("Docked " if past else "Docking ")]
+    cell_only = bool(facts.get("cell_only"))
+    if cell_only:
+        tokens: Tokens = [_tok("Predicted how cells responded to " if past else "Predicting how cells respond to ")]
+    else:
+        tokens = [_tok("Docked " if past else "Docking ")]
     tokens.append(_tok(fmt_molecules(facts['n']), facts.get("molecules_status", "chosen"), "molecules", "count"))
-    tokens.append(_tok(" ("))
-    tokens.extend(facts["flex_clause"])
-    tokens.append(_tok(")"))
-    if facts.get("receptor"):
+    if not cell_only:
+        tokens.append(_tok(" ("))
+        tokens.extend(facts["flex_clause"])
+        tokens.append(_tok(")"))
+    if cell_only:
+        pass                                                   # the target stays in the plan but is not part of what is predicted
+    elif facts.get("receptor"):
         where = f" into the pocket of {facts['chains']} of " if facts.get("chains") else " into the pocket of "
         if not facts.get("box") and not facts.get("needs_box", True):
             where = " using "
@@ -133,12 +140,12 @@ def sentence(facts: Dict[str, Any], tense: str = "future") -> Tuple[Tokens, str]
     tokens.append(_tok("."))
     tokens.append(_tok(" " + (facts.get("protein") or "The protein is held rigid.").replace(" is ", " was " if past else " is "),
                        "default", "target", "flexibility"))
-    removed = facts.get("removed") or []
+    removed = [] if cell_only else (facts.get("removed") or [])
     if removed:
         names = join_names(removed)
         tokens.append(_tok(f" {names[0].upper()}{names[1:]} {'were' if past else 'are'} removed.",
                            facts.get("hetero_status", "default"), "target", "hetero"))
-    kept = facts.get("kept") or []
+    kept = [] if cell_only else (facts.get("kept") or [])
     if kept:
         tokens.append(_tok(f" {join_names(kept)} {'were' if past else 'are'} kept as part of the protein.",
                            facts.get("hetero_status", "chosen"), "target", "hetero"))
@@ -162,11 +169,15 @@ def methods(facts: Dict[str, Any]) -> str:
     """The copyable Methods paragraph (4.6), from the same facts; unmeasured engines are named without claims."""
     parts = []
     tools = facts.get("tools") or {}
-    if facts.get("supplied_ligands"):
-        parts.append(f"{facts['supplied_ligands']} ligand PDBQT files used the charges and torsions supplied at intake.")
-    if not facts.get("supplied_ligands") or facts.get("n", 0) > facts["supplied_ligands"]:
-        parts.append(_ligand_preparation(facts, tools))
-    if facts.get("receptor"):
+    cell_only = bool(facts.get("cell_only"))
+    if cell_only:
+        parts.append("Each molecule was given to the model as its SMILES string and its name; no structure was built.")
+    else:
+        if facts.get("supplied_ligands"):
+            parts.append(f"{facts['supplied_ligands']} ligand PDBQT files used the charges and torsions supplied at intake.")
+        if not facts.get("supplied_ligands") or facts.get("n", 0) > facts["supplied_ligands"]:
+            parts.append(_ligand_preparation(facts, tools))
+    if facts.get("receptor") and not cell_only:
         treatment = facts.get("protein") or "The protein is held rigid."
         chains_note = f" ({facts['chains']})" if facts.get("chains") else ""
         if treatment == "The protein is held rigid.":
@@ -175,9 +186,13 @@ def methods(facts: Dict[str, Any]) -> str:
             parts.append(f"The input protein was {facts['receptor']}{chains_note}.")
             parts.append(treatment.replace(" is ", " was "))
         if facts.get("prep_ph") is not None:
-            parts.append(f"Hydrogens were added at pH {facts['prep_ph']:g} with PDB2PQR and PROPKA.")
+            prep = facts.get("prep_tools") or {}                  # the versions the preparation card names, for the ones it knows
+            named = " and ".join(f"{label}{' ' + prep[key] if prep.get(key) else ''}" for key, label in (("pdb2pqr", "PDB2PQR"), ("propka", "PROPKA")))
+            parts.append(f"Hydrogens were added at pH {facts['prep_ph']:g} with {named}.")
         if facts.get("kept"):
-            parts.append(f"Kept as part of the receptor: {join_names(facts['kept'])}.")
+            waters = ", ".join(facts.get("selected_waters") or [])
+            kept = [f"selected waters ({waters})" if waters and k == "selected waters" else k for k in facts["kept"]]      # which ones, so that a reader can find them
+            parts.append(f"Kept as part of the receptor: {join_names(kept)}.")
         if facts.get("removed"):
             parts.append(f"Removed before docking: {join_names(facts['removed'])}.")
         if facts.get("histidine_overrides"):
@@ -188,8 +203,21 @@ def methods(facts: Dict[str, Any]) -> str:
         parts.append(f"The search box was {fmt_box_exact(size, center)} ({facts.get('spacing', 0.375)} Å grid spacing).")
     for name, detail in facts.get("engine_methods") or []:
         parts.append(f"Docking used {name} ({detail}).")
+    for name, detail in facts.get("response_methods") or []:
+        parts.append(f"{name} predicted how a cell's gene expression responds to each molecule ({detail}); the protein and the box were not used.")
     for name, detail in facts.get("metal_treatments") or []:
         parts.append(f"{name} scored the zinc ion as a plain ion ({detail}).")
+    retyped = facts.get("na_tz_retype")
+    if retyped:
+        n, m = retyped["atoms"], retyped["molecules"]
+        what = f" ({retyped['kinds']})" if retyped.get("kinds") else ""
+        parts.append(f"{n} nitrogen atom{'s' if n != 1 else ''} in {m} molecule{'s' if m != 1 else ''}{what} had their AutoDock type changed from NA to N "
+                     f"before {retyped['engine']} (your choice), so that the NA-TZ term of the AutoDock4Zn maps could not draw them onto a TZ "
+                     f"pseudo-atom{' (every tertiary-amine and sulfonamide nitrogen of the molecules)' if retyped.get('rule') else ''}; "
+                     f"the list of atoms has SHA-256 {str(retyped.get('sha256') or '')[:12]}.")
+        if retyped.get("rule") and retyped.get("checked", 0) < retyped.get("total", 0):      # a rule reaches molecules that were not prepared yet
+            parts[-1] = parts[-1][:-1] + (f", counted among the {retyped['checked']:,} of {retyped['total']:,} molecules prepared when the plan was made; "
+                                          "the run's record lists every atom retyped.")
     for engine, sha in (facts.get("supplied_grids") or {}).items():
         parts.append(f"{engine} used supplied AutoGrid maps (SHA-256 {sha}).")
     if facts.get("seed") is not None:

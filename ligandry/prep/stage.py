@@ -13,6 +13,7 @@ defaults (UX_SPEC 5.8), so what the audit says and what the engine moves are the
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -21,7 +22,7 @@ from ..engines.base import Box, Engine, Ligand
 from .grid import GridSpec, ensure_grid, pdbqt_atom_types
 from .ligands import PrepResult, adopt_prepared, expected_hash, is_2d_sdf, prepare_ligands, tool_versions, worker_python, worker_script
 from .meeko_worker import effective_flexibility, is_default_flexibility
-from .receptor import has_hydrogens, prepare_receptor, protonate_pdb
+from .receptor import apply_chosen_histidines, cleaned_id_map, has_hydrogens, prepare_receptor, protonate_pdb, warnings_to_file
 from .tools import PrepError, find_tool
 
 Log = Callable[[str], None]
@@ -47,6 +48,11 @@ class Prepared:
     flags: Dict[str, List[str]] = field(default_factory=dict)       # ligand name -> flexibility flags
     prep_seconds: Dict[str, float] = field(default_factory=dict)
     reused: List[str] = field(default_factory=list)                 # files adopted from an earlier attempt (same options_hash)
+    # What this call spent on the receptor and the maps, measured with a monotonic clock around the work itself (the runner reports them as
+    # `prep.receptor` and `prep.maps`): 0.0 for a receptor file adopted from an earlier attempt, and the time to find maps in the cache.
+    receptor_seconds: float = 0.0
+    maps_seconds: float = 0.0
+    maps_built: bool = False                                        # AutoGrid ran in this call (False: every map set came from the cache)
 
 
 def ligand_event(record: dict) -> dict:
@@ -187,18 +193,27 @@ def prepare_inputs(engines: Sequence[Tuple[Engine, Dict[str, Any]]], receptor: P
                 receptor_pdbqt = existing
             else:
                 say(f"preparing receptor {rec_in.name}")
-                if rec_in.suffix.lower() == ".pdb" and histidines:
-                    import shutil
-                    from ..targets import apply_histidine_states
-                    rec_outdir.mkdir(parents=True, exist_ok=True)
-                    staged_rec = rec_outdir / rec_in.name
-                    shutil.copy2(rec_in, staged_rec)
-                    if not has_hydrogens(staged_rec):
-                        staged_rec = protonate_pdb(staged_rec, rec_outdir, prefix, ph=ph, keep_waters=keep_waters, log=log)
-                    apply_histidine_states(staged_rec, histidines)
-                    receptor_pdbqt = prepare_receptor(staged_rec, rec_outdir, prefix, ph=ph, keep_waters=keep_waters, log=log)
-                else:
-                    receptor_pdbqt = prepare_receptor(rec_in, rec_outdir, prefix, ph=ph, keep_waters=keep_waters, log=log)
+                t_receptor = time.monotonic()
+                try:
+                    if rec_in.suffix.lower() == ".pdb" and histidines:
+                        import shutil
+                        rec_outdir.mkdir(parents=True, exist_ok=True)
+                        staged_rec = rec_outdir / rec_in.name
+                        shutil.copy2(rec_in, staged_rec)
+                        if not has_hydrogens(staged_rec):
+                            staged_rec = protonate_pdb(staged_rec, rec_outdir, prefix, ph=ph, keep_waters=keep_waters, log=log)
+                        id_map = cleaned_id_map(rec_in)
+                        _, unmatched, overrides = apply_chosen_histidines(staged_rec, histidines, rec_in, id_map)
+                        for his_id in unmatched:
+                            say(f"histidine {his_id}: not found in the receptor, the form you chose was not applied")
+                        warnings_to_file(overrides, id_map)
+                        for warning in overrides:
+                            say(warning["text"])
+                        receptor_pdbqt = prepare_receptor(staged_rec, rec_outdir, prefix, ph=ph, keep_waters=keep_waters, log=log)
+                    else:
+                        receptor_pdbqt = prepare_receptor(rec_in, rec_outdir, prefix, ph=ph, keep_waters=keep_waters, log=log)
+                finally:
+                    result.receptor_seconds = time.monotonic() - t_receptor        # also the time until it gave up
         except (PrepError, OSError) as exc:
             receptor_error = f"receptor preparation failed: {exc}"
 
@@ -213,8 +228,13 @@ def prepare_inputs(engines: Sequence[Tuple[Engine, Dict[str, Any]]], receptor: P
                 continue
             try:
                 types = {t for l in result.ligands if "pdbqt" in l.files for t in pdbqt_atom_types(l.files["pdbqt"])}
-                maps = ensure_grid(receptor_pdbqt, GridSpec.from_box(box, spacing), Path(prefix) / "cache" / "grids",
-                                   find_tool(prefix, "autogrid4"), extra_types=types, log=log)
+                t_maps = time.monotonic()
+                try:
+                    maps = ensure_grid(receptor_pdbqt, GridSpec.from_box(box, spacing), Path(prefix) / "cache" / "grids",
+                                       find_tool(prefix, "autogrid4"), extra_types=types, log=log)
+                finally:
+                    result.maps_seconds += time.monotonic() - t_maps                 # building them, or finding them in the cache; also until it gave up
+                result.maps_built = result.maps_built or maps.built
                 params["maps_fld"] = str(maps.fld)
             except PrepError as exc:
                 result.engine_errors[engine.id] = f"grid maps failed: {exc}"

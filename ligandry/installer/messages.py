@@ -19,7 +19,7 @@ SEVERITIES = ("info", "heads_up", "decision", "blocker", "failure", "invalid")
 
 # Codes the installer may emit (errors.py CODES plus the API-side ones used by the install endpoints) and their severity.
 SEVERITY: Dict[str, str] = {
-    "E_NET_UNREACHABLE": "blocker", "E_NET_HOST": "failure", "E_TLS": "failure", "E_LOCALHOST_PROXIED": "heads_up",
+    "E_NET_UNREACHABLE": "blocker", "E_NET_HOST": "failure", "E_TLS": "failure", "E_OFFLINE": "blocker", "E_LOCALHOST_PROXIED": "heads_up",
     "E_CHECKSUM_MISMATCH": "failure", "E_DISK_FULL": "blocker", "E_BUILD_FAILED": "failure", "E_ENV_FAILED": "failure",
     "E_LIB_MISSING": "failure", "E_GLIBC_TOO_OLD": "failure", "E_GLIBCXX_TOO_OLD": "failure", "E_DRIVER_TOO_OLD": "blocker",
     "E_WRONG_ARCH": "failure", "E_STATE_CORRUPT": "heads_up", "E_LOCKED": "blocker", "E_SUDO_NEEDED": "blocker",
@@ -50,6 +50,9 @@ FALLBACK: Dict[str, Dict[str, str]] = {
     "E_NET_HOST": {"title": "{host} is not answering", "cause": "No answer after {attempts} tries.", "effect": "Everything before this step is kept."},
     "E_TLS": {"title": "A secure connection could not be verified", "cause": "The certificate presented by {host} is not trusted by this computer.",
               "effect": "Downloads from {host} stop until the proxy's certificate file is chosen."},
+    "E_OFFLINE": {"title": "Needs the internet. Working offline is turned on in Network settings.",
+                  "cause": "Installing {component} downloads from {host}. Work offline is enabled.",
+                  "effect": "Nothing was downloaded. Finished parts are kept."},
     "E_LOCALHOST_PROXIED": {"title": "Your proxy also catches local connections", "cause": "A proxy is set and no_proxy does not list 127.0.0.1.",
                             "effect": "The browser may fail to reach Ligandry on this computer."},
     "E_CHECKSUM_MISMATCH": {"title": "The downloaded file is damaged", "cause": "{file} does not match its published checksum.",
@@ -101,7 +104,7 @@ FALLBACK: Dict[str, Dict[str, str]] = {
     "S01": {"title": "Found an existing Ligandry", "cause": "Found an existing Ligandry in {prefix}: {n} parts, {size}.", "effect": "We will only read it unless you ask for changes."},
     "S02": {"title": "One-time system step", "cause": "{component} needs {items} that only an administrator can install.", "effect": "Copy this into your Ubuntu terminal, then check again."},
     "S03": {"title": "No way to download", "cause": "Neither curl nor wget is installed, and Python could not reach the internet.",
-            "effect": "Run the command once, then run the same command again. Or install from a bundle: ligandry install --offline {file}"},
+            "effect": "Run the command once, then run the same command again."},
     "S04": {"title": "Ligandry does not support this system yet",
             "cause": "Ligandry installs on Ubuntu 20.04, 22.04 and 24.04, and on Ubuntu inside WSL2. We found {distro} {version}.", "effect": "Nothing was installed."},
     "S05": {"title": "Supported, with limits", "cause": "GNINA needs glibc 2.35 and this computer has {glibc}, so GNINA is not offered. AutoDock-GPU is.",

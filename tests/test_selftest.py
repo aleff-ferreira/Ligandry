@@ -2,7 +2,8 @@
 
 The stub tests run everywhere. The real ones link the owner's installed engines into a scratch prefix (read-only, the
 pattern of tests/test_e2e_real.py) with their own data folder, dock the bundled molecule against the receptor fragment
-and probe the limits of the installed AutoDock-GPU build; they skip when the engines are not installed here.
+and probe the limits of the installed AutoDock-GPU build. They dock on the GPU, so they run only with `LIGANDRY_TEST_REAL=1`
+(tests/real_env.py) and are skipped, with that reason, in a plain `pytest`; they skip too when the engines are not installed here.
 """
 
 import json
@@ -14,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+import real_env
 from ligandry.api import jobs
 from ligandry.api.app import app
 from ligandry.api.engines import EngineDoc, EngineHealthOut, SmokeTestOut
@@ -109,8 +111,10 @@ def test_health_of_a_healthy_stub_and_the_endpoint_records_it(scratch):
     body = c.get("/api/engines/gnina/health").json()
     EngineHealthOut.model_validate(body)
     assert body["ok"] is True and body["code"] is None and body["version"] == "gnina v9.9 master:abc" and body["fixes"] == []
-    assert body["seconds"] >= 0 and body["checked_at"].endswith("+00:00") and body["raw"] is None
-    assert (Path(os.environ["LIGANDRY_DATA"]) / "engines" / "gnina" / "health.json").is_file()
+    # what the API sends is the contract's Timestamp (UTC, milliseconds, Z: N109); the record on disk keeps the form it was written in
+    assert body["seconds"] >= 0 and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", body["checked_at"]) and body["raw"] is None
+    stored = Path(os.environ["LIGANDRY_DATA"]) / "engines" / "gnina" / "health.json"
+    assert stored.is_file() and json.loads(stored.read_text())["checked_at"].endswith("+00:00")
     missing = c.get("/api/engines/autodock-gpu/health").json()
     assert missing["ok"] is False and missing["code"] == "E_NOT_INSTALLED" and missing["message"] == "component not installed"
     assert missing["fixes"][0] == {"id": "install_engine", "label": "Install AutoDock-GPU", "kind": "install", "component": "autodock-gpu"}
@@ -148,6 +152,7 @@ def test_selftest_is_refused_while_a_live_install_holds_the_lock(scratch):
 # ---- the real engines (4.19, 4.20) -------------------------------------------------------------------------------------
 @pytest.fixture
 def real_prefix(tmp_path, monkeypatch):
+    real_env.require()                                              # the self-test docks on the GPU
     for tool in ("autogrid4",):
         try:
             find_tool(REAL, tool)

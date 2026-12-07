@@ -2,15 +2,19 @@
 // Copy details and Open Doctor; stack traces stay in the console. Also the not-signed-in page and the server-down banner.
 import { useNavigate, useRouter } from '@tanstack/react-router';
 import { useEffect } from 'react';
-import { API_ORIGIN, AppError, asAppError } from '../../shared/api';
+import { API_ORIGIN, AppError, asAppError, staleAssetError } from '../../shared/api';
 import { copy } from '../../shared/messages';
 import { Banner, Button, CodeBlock, ErrorPanel } from '../../shared/ui';
+import { isChunkLoadError, reloadForStaleAsset, reloadPage } from '../staleAssets';
 
-export function RouteError({ error, reset }: { error: unknown; reset?: () => void }) {
-  const router = useRouter();
-  const navigate = useNavigate();
+/**
+ * What the boundary shows for `error`. A file of the page that is gone (Ligandry was upgraded while the tab was open) gets its own words: the browser says
+ * "Failed to fetch dynamically imported module", which `asAppError` would read as "Ligandry is not responding", and the person would look for a server problem.
+ */
+function boundaryError(error: unknown, stale: boolean): AppError {
+  if (stale) return staleAssetError(error);
   const appError = error instanceof AppError ? error : asAppError(error);
-  const internal = new AppError({
+  return new AppError({
     code: appError.code === 'UNKNOWN' ? 'E_INTERNAL' : appError.code,
     status: appError.status,
     severity: appError.severity,
@@ -22,9 +26,18 @@ export function RouteError({ error, reset }: { error: unknown; reset?: () => voi
     id: appError.id,
     fixes: appError.fixes,
   });
+}
+
+export function RouteError({ error, reset }: { error: unknown; reset?: () => void }) {
+  const router = useRouter();
+  const navigate = useNavigate();
+  const stale = isChunkLoadError(error);
+  const internal = boundaryError(error, stale);
   useEffect(() => {
     console.error('[route error]', error);
-  }, [error]);
+    // The router reloads for the files of its own routes; this covers the rest (a feature, a stylesheet, an import inside a loader). Once per file.
+    if (stale) reloadForStaleAsset(error);
+  }, [error, stale]);
   return (
     <div className="content-gutter mx-auto max-w-[var(--layout-wizard-column)] py-8">
       <ErrorPanel
@@ -36,6 +49,12 @@ export function RouteError({ error, reset }: { error: unknown; reset?: () => voi
               variant="primary"
               size="sm"
               onClick={() => {
+                // The browser keeps a module that failed to load until the page is loaded again, so a retry inside this page asks for the same file for
+                // ever: for a missing file only a new page load, at this address, builds the module graph again.
+                if (stale) {
+                  reloadPage();
+                  return;
+                }
                 reset?.();
                 void router.invalidate();
               }}

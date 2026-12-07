@@ -1,9 +1,7 @@
 // The application root (UX_SPEC 10.1, 2.9): the session bootstrap decides between the signed-in app, the not-signed-in
 // page and the server-down banner; the router renders the file-based tree; the palette and the shortcut sheet live here.
-import { useQuery } from '@tanstack/react-query';
 import { RouterProvider, createRouter, type ErrorComponentProps } from '@tanstack/react-router';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { healthQuery } from '../shared/api';
 import { routeTree } from '../routeTree.gen';
 import { NotFound, NotSignedIn, RouteError, ServerDownBanner } from './errors/RouteError';
 import { useGlobalShortcuts, ShortcutSheet } from './keyboard';
@@ -12,6 +10,7 @@ import { AppProviders, createQueryClient } from './providers';
 import { OfflineBanner } from './shell/OfflineBanner';
 import { Shell } from './shell/Shell';
 import { bootstrapSession, type SessionState } from './session';
+import { useConnection } from './useConnection';
 
 export const router = createRouter({
   routeTree,
@@ -36,21 +35,6 @@ interface AppContextValue {
 }
 const AppContext = createContext<AppContextValue>({ session: { kind: 'not_signed_in' }, openPalette: () => undefined, connected: true });
 export const useApp = () => useContext(AppContext);
-
-/** Polls /api/health while the server is down and announces `Reconnected.` once it answers (2.9). */
-function useConnection(initialDown: boolean): { connected: boolean; reconnected: boolean } {
-  const [down, setDown] = useState(initialDown);
-  const [reconnected, setReconnected] = useState(false);
-  const { data, error } = useQuery({ ...healthQuery(), refetchInterval: down ? 4_000 : 15_000, retry: false });
-  useEffect(() => {
-    if (data && down) {
-      setDown(false);
-      setReconnected(true);
-      window.setTimeout(() => setReconnected(false), 4_000);
-    } else if (error && !down) setDown(true);
-  }, [data, error, down]);
-  return { connected: !down, reconnected };
-}
 
 /** Everything inside the providers: the shell chrome decides by route whether it wraps the page (Setup lives outside). */
 export function Chrome({ session, children }: { session: SessionState; children: ReactNode }) {

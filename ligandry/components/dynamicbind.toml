@@ -37,6 +37,7 @@ est_seconds = [5, 120]
 [[install]]
 type = "copy_bundled"
 title = "Stage the pose recording patch"
+why = "Puts the pose recording change beside the source, so the next step can apply it."
 src = "components/patches/dynamicbind-save-poses.patch"
 dest = "{component_dir}/dynamicbind-save-poses.patch"
 
@@ -82,6 +83,7 @@ est_seconds = [120, 7200]
 [[install]]
 type = "download"
 title = "Download the matching ESM-2 contact checkpoint"
+why = "A small file that belongs with the embeddings model and that it will not run without."
 url = "https://dl.fbaipublicfiles.com/fair-esm/regression/esm2_t33_650M_UR50D-contact-regression.pt"
 sha256 = "8ffe6edbd4173dc8d45c2cd5cb27d43aad77ec26b4c768200c58ae1f96693575"
 size = 3687

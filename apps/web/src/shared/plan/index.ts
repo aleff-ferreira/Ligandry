@@ -1,13 +1,17 @@
 // The public surface of the plan module (UX_SPEC 10.3, owner W6): the frame every step of the new-screen journey renders
 // inside, the hooks that read and edit the one draft and the Plan computed for it, and the pieces that present them.
 export { StepFrame, stepLabel, stepNames, type StepFrameProps } from './StepFrame';
-export { adoptPlan, useDraft, usePlan, useWizard, useDecisionActions, useConflict, useHistory, answerChange, fixChange, type DraftApi, type HistoryApi, type PlanApi, type PlanPhaseWord } from './hooks';
+export { adoptPlan, useDraft, usePlan, useWizard, useDecisionActions, useConflict, useHistory, answerChange, fixChange, fixMeta, receptorChoicesOf, type DecisionActions, type DraftApi, type HistoryApi, type PlanApi, type PlanPhaseWord } from './hooks';
 export { inversePatch, type HistoryEntry, type PatchMeta } from './history';
 export { wizard, WizardStore, apiTransport, WIZARD_TIMING, type DraftChange, type DraftSync, type DraftTransport, type HistorySummary, type PlanPhase, type SavePhase, type WizardState } from './store';
 export { Sentence, type SentenceProps } from './Sentence';
 export { DecisionCard, type DecisionCardProps } from './DecisionCard';
 export { DecisionInbox, focusFirstDecision, INBOX_EXPANDED, type DecisionInboxProps } from './DecisionInbox';
-export { NoticeRow, type NoticeRowProps } from './NoticeRow';
+export { NoticeRow, type NoticeRowProps } from '../notices';
+export { NaTzReview, type NaTzReviewProps } from './NaTzReview';
+export { NaTzPanel } from './NaTzPanel';
+export { RETYPE_UNDO, hasRetypeAnswer, retypeState, retypeText, type RetypeState } from './natz';
+export { naTzPlan, type NaTzState } from './natzFixture';
 export { unexplainedDisabledControls } from './a11y';
 export { Disclosure, type DisclosureProps } from './Disclosure';
 export { Policy, POLICY_ANSWERS, POLICY_CLASSES, policyAnswerLabel, policyAppliedText, policyClassLabel, type PolicyClass, type PolicyProps } from './Policy';

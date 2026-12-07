@@ -168,7 +168,10 @@ def test_legacy_evals_fallback_in_search_census_and_report_honesty(tmp_path, mon
     table = ResultsTable(run, results, (), {})
     assert search_census(table) == {"autodock-gpu": {"searched": 1, "not_converged": 1}}
 
-    # Write a cached non_donor_metal_contact failure for legkey1
+    # Write a cached non_donor_metal_contact failure for legkey1, as the validity worker writes it (F321: this test used to hand-write the
+    # detail with key names the worker never produces, so the report's wrong reader looked tested): a carbon 2.42 A from a zinc ion
+    from ligandry import validity_worker
+    nd_check = validity_worker.non_donor_metal_contact_check([("C", (2.42, 0.0, 0.0))], [("Zn", 0.0, 0.0, 0.0)], {"C": 0.76, "Zn": 1.22}.get)
     vcache = tmp_path / "runs" / "runlegacy001" / "validity" / "legkey1.json"
     vcache.parent.mkdir(parents=True, exist_ok=True)
     vcache.write_text(json.dumps({
@@ -176,12 +179,7 @@ def test_legacy_evals_fallback_in_search_census_and_report_honesty(tmp_path, mon
         "poses": {
             "1": {
                 "checks": {},
-                "added": {
-                    "non_donor_metal_contact": {
-                        "state": "fail",
-                        "detail": {"ligand_atom": "C9", "metal_atom": "ZN", "closest_angstrom": 2.42, "cutoff_angstrom": 2.8},
-                    }
-                },
+                "added": {"non_donor_metal_contact": nd_check},
                 "versions": {"posebusters": "0.3.1"},
             }
         },
@@ -204,7 +202,7 @@ def test_legacy_evals_fallback_in_search_census_and_report_honesty(tmp_path, mon
     assert "No problems." not in html
     assert "0 molecule(s) have problems" not in html
     assert "data-metal-clash-warning=\"true\"" in html
-    assert "C9" in html and "2.42" in html
+    assert "C to Zn 2.42 Å" in html
     assert "ended at the search limit" in html
 
 

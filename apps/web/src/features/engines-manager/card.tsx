@@ -14,6 +14,9 @@ export function cardFor(c: ComponentDoc, engine: EngineDoc | null, titles: Recor
   const neededBy = (c.dependants ?? []).map((id) => titles[id] ?? id);
   const installed = state !== 'not_installed' && state !== 'not_available';
   const update = updateVersion(c);
+  // The status document says which engines have a self-test at all (`has_selftest`, false for Vina-GPU). One that has none stays in `check_again` for ever; its card says so and offers
+  // nothing to run (H8). A status that says nothing about it (an older server, or not read yet) leaves the card as it always was.
+  const noSelfTest = Boolean(c.engine_id) && status?.engines?.find((e) => e.id === c.engine_id)?.has_selftest === false;
   return {
     id: c.id,
     title: titleOf(c),
@@ -29,7 +32,8 @@ export function cardFor(c: ComponentDoc, engine: EngineDoc | null, titles: Recor
           download: <Measure kind="download" text={facts.download} basis={`component:${c.id}:download_bytes`} evidence={c.sizes?.evidence} />,
           disk: <Measure kind="disk" text={facts.disk} basis={`component:${c.id}:disk_bytes`} evidence={c.sizes?.evidence} />,
         }),
-    selfTestText: installed ? selfTestLine(engine) : null,
+    selfTestText: installed ? (noSelfTest ? copy('engines.state.no_selftest_line') : selfTestLine(engine)) : null,
+    noSelfTest,
     needsText: needs.length > 0 ? copy('engines.manage.needs', { list: needs.join(', ') }) : copy('engines.manage.needs_nothing'),
     neededByText: neededBy.length > 0 ? copy('engines.manage.needed_by', { list: neededBy.join(', ') }) : copy('engines.manage.needed_by_nothing'),
     limitsText: engine ? limitsLine(engine) : null,

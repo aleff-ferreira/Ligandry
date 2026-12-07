@@ -449,12 +449,15 @@ async function api(req, res, url, sel) {
   if (is('GET', '/api/settings/policies')) return send(res, 200, policiesDoc(sc));
   if (is('GET', '/api/home')) {
     if (sc.faults.includes('home_down')) return fail(res, 500, 'E_INTERNAL', { title: 'Something unexpected happened', cause: 'The fake API was asked for the home_down fault.' });
-    return send(res, 200, homeDoc(sc));
+    return send(res, 200, homeDoc(sc, sel.client));
   }
+  // The notices bell lists every item that is not snoozed (H3): in the fake, Home's own list is that whole list (it never holds more than three). Resetting the snoozes brings none back here.
+  if (is('GET', '/api/home/attention')) return send(res, 200, { items: homeDoc(sc, sel.client).attention });
+  if (is('DELETE', '/api/home/attention/snoozes')) return send(res, 200, { ok: true, cleared: 0 });
   {
     const m = is('POST', '/api/home/attention/{id}/snooze');
     if (m) {
-      const item = homeDoc(sc).attention.find((a) => a.id === m.id);
+      const item = homeDoc(sc, sel.client).attention.find((a) => a.id === m.id);
       if (item?.blocking) return fail(res, 409, 'BLOCKING', { title: 'This one cannot be snoozed.', cause: 'It blocks what you asked for.' });
       return send(res, 200, { ok: true, snoozed_until: new Date(Date.now() + 7 * 86400_000).toISOString() });
     }
@@ -1090,7 +1093,9 @@ async function api(req, res, url, sel) {
   }
   for (const action of ['stop', 'pause', 'resume', 'restart', 'duplicate', 'followup', 'retry']) {
     const m = is('POST', `/api/runs/{id}/${action}`);
-    if (m) return send(res, 200, { ok: true, id: m.id, action, status: action === 'pause' ? 'paused' : action === 'resume' ? 'running' : 'stopped' });
+    // The answer of a control carries the words the page prints (API_CONTRACT 8.6): what Stop discards, what Pause waits for.
+    const message = action === 'stop' ? 'The molecule in progress is discarded and will be redone if you continue. Finished molecules are kept.' : action === 'pause' ? 'Pausing: the molecule in progress is finished first.' : undefined;
+    if (m) return send(res, 200, { ok: true, id: m.id, action, status: action === 'pause' ? 'paused' : action === 'resume' ? 'running' : 'stopped', ...(message ? { message } : {}) });
   }
   {
     const m = is('GET', '/api/runs/{id}');

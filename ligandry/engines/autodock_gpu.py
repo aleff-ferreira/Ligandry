@@ -44,7 +44,7 @@ BIG_BOX_EDGE_A = 60.0                            # maps take minutes and hundred
 _RUNNING = re.compile(r"^Running Job #(\d+):")
 _SETUP_ERROR = re.compile(r"^Error in setup of Job #(\d+):")
 _LIGAND_FILE = re.compile(r"^\(?\s*Ligand file:\s+(\S+)\s*\)?$")
-_TOOK = re.compile(r"^Job #(\d+) took ([\d.]+) sec")
+_TOOK = re.compile(rf"^Job #(\d+) took ({adg_log.SECONDS}) sec")
 _BUDGET = re.compile(r"Warning: The set number of evals is ([\d.]+)% of the uncapped heuristics estimate of (\d+) evals")
 _EVALS_SET = re.compile(r"number of evaluations set to (\d+)")
 _UNSUCCESSFUL = re.compile(r"^\s*Job \d+: (\S+)\s*$")
@@ -258,6 +258,8 @@ class AutoDockGPU(BatchEngine):
 
     def schema(self) -> Dict[str, Any]:
         # `maps_fld` is not required: a run builds the maps from the protein and box unless maps are supplied.
+        # The ranges are the ones the engine enforces (`host/src/getparameters.cpp`, `common/defines.h`, v1.6): outside them it prints its
+        # own "Error: Value of --x must be ..." and stops before it docks anything. `--seed` is read with sscanf `%u` (an unsigned 32-bit number).
         return annotate(self.id, {"type": "object", "properties": {
             "maps_fld": {"type": "string", "title": "AutoGrid4 maps (.maps.fld)"},
             "flexres": {"type": "string", "title": "Flexible residues (PDBQT, applied to every ligand)"},
@@ -265,20 +267,20 @@ class AutoDockGPU(BatchEngine):
             "lsmet": {"type": "string", "enum": list(LS_METHODS), "default": "ad",
                       "title": "Local search (ad = ADADELTA, sw = Solis-Wets, sd = steepest descent, fire)"},
             "heuristics": {"type": "boolean", "default": True, "title": "Ligand-based evaluation budget"},
-            "heurmax": {"type": "integer", "default": 12_000_000, "title": "Heuristics: evaluation limit"},
-            "nev": {"type": "integer", "title": "Max score evaluations per run (hard cap with heuristics)"},
-            "ngen": {"type": "integer", "title": "Max generations per run"},
+            "heurmax": {"type": "integer", "default": 12_000_000, "minimum": 1, "maximum": 1_625_000_000, "title": "Heuristics: evaluation limit"},
+            "nev": {"type": "integer", "minimum": 1, "maximum": 2_147_483_646, "title": "Max score evaluations per run (hard cap with heuristics)"},
+            "ngen": {"type": "integer", "minimum": 1, "maximum": 16_249_999, "title": "Max generations per run"},
             "autostop": {"type": "boolean", "default": True},
-            "asfreq": {"type": "integer", "default": 5, "title": "Autostop test frequency (generations)"},
-            "stopstd": {"type": "number", "default": 0.15, "title": "Autostop tolerance (kcal/mol)"},
-            "psize": {"type": "integer", "default": 150, "title": "Population size"},
-            "lsit": {"type": "integer", "default": 300, "title": "Local-search iterations"},
+            "asfreq": {"type": "integer", "default": 5, "minimum": 1, "maximum": 100, "title": "Autostop test frequency (generations)"},
+            "stopstd": {"type": "number", "default": 0.15, "minimum": 0.01, "exclusiveMaximum": 2.0, "title": "Autostop tolerance (kcal/mol)"},
+            "psize": {"type": "integer", "default": 150, "minimum": 2, "maximum": 2048, "title": "Population size"},
+            "lsit": {"type": "integer", "default": 300, "minimum": 1, "maximum": 262_143, "title": "Local-search iterations"},
             "rmstol": {"type": "number", "default": 2.0, "title": "Clustering RMSD tolerance (Å)"},
             "gbest": {"type": "boolean", "default": True, "title": "Write the best pose as <name>-best.pdbqt"},
             "xmloutput": {"type": "boolean", "default": True},
             "device": {"type": "integer", "default": 1, "minimum": 1, "title": "GPU (1-based)"},
             "all_devices": {"type": "boolean", "default": False, "title": "Spread each batch over every GPU"},
-            "seed": {"type": "integer"},
+            "seed": {"type": "integer", "minimum": 0, "maximum": 4_294_967_295},
         }})
 
     # ---- batch API -----------------------------------------------------------------------------
@@ -326,6 +328,8 @@ class AutoDockGPU(BatchEngine):
         if p.get("flexres"):
             cmd += ["--flexres", str(p["flexres"])]
         for flag in ("heurmax", "nev", "ngen", "asfreq", "stopstd", "psize", "lsit", "rmstol", "seed"):
+            if flag == "heurmax" and not p.get("heuristics", True):
+                continue                                      # the limit of the automatic budget: with the heuristics off there is none, and the Record names the command line
             if p.get(flag) is not None:
                 cmd += [f"--{flag}", str(p[flag])]
         if not p.get("heuristics", True) and p.get("nev") is None:
